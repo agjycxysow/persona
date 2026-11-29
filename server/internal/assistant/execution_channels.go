@@ -828,6 +828,9 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
 		c.DiscoveredModels = old.DiscoveredModels
 		c.DiscoveryManual = old.DiscoveryManual
+		if c.ModelPolicy == nil && old.ModelPolicy != nil && !old.ModelPolicy.DiscoveredAt.IsZero() {
+			c.ModelPolicy = &proto.ModelPolicy{Mode: proto.EffectiveModelPolicy(nil, c.Models)}
+		}
 		if c.ModelPolicy != nil {
 			policy := *c.ModelPolicy
 			policy.DiscoveredAt = time.Time{} // read-only: a client cannot forge a successful discovery
