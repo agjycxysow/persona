@@ -136,9 +136,13 @@ func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, ke
 		if err != nil {
 			return nil, errModelDiscovery
 		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return nil, errModelDiscovery
+		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, budget+1))
 		resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || int64(len(body)) > budget {
+		if readErr != nil || int64(len(body)) > budget {
 			return nil, errModelDiscovery
 		}
 		budget -= int64(len(body))
