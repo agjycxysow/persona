@@ -323,6 +323,7 @@ func (s *Service) projectStartSpec(ctx context.Context, machine string, params m
 		return err
 	}
 	params["launcher"], params["runtime"], params["channel"] = pick.launcher, pick.spec.Runtime, pick.spec.Channel
+	params["agent_type"] = pick.spec.Runtime // a stale client launcher hint cannot select a different engine
 	if pick.spec.Model != "" {
 		params["model"] = pick.spec.Model
 	} else {

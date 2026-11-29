@@ -389,7 +389,7 @@ func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
 		t.Fatal(code, raw)
 	}
 	for _, model := range []string{"default", "custom-model"} {
-		params, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "gw", "model": model}})
+		params, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "gw", "model": model, "agent_type": "claude"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -398,7 +398,7 @@ func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
 		if model == "default" {
 			expected = ""
 		}
-		if !ok || turn.Spec.Runtime != "codex" || turn.Spec.Channel != "gw" || turn.Spec.Model != expected || params["launcher"] != "gw-codex" {
+		if !ok || turn.Spec.Runtime != "codex" || turn.Spec.Channel != "gw" || turn.Spec.Model != expected || params["launcher"] != "gw-codex" || params["agent_type"] != "codex" {
 			t.Fatalf("spec lost before start: %+v", params)
 		}
 		if params["runtime"] != nil {
