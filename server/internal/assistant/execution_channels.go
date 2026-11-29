@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,10 @@ func (n channelAliasName) sameSlot(o channelAliasName) bool {
 
 // storedChannel is a managed channel as kept: its key and headers sealed.
 type storedChannel struct {
+	// DiscoveredModels is the previous upstream snapshot, used to preserve manual field overrides.
+	DiscoveredModels []proto.ChannelModel `json:"discovered_models,omitempty"`
+	// DiscoveryManual records field ownership even when a manual value equals the upstream value.
+	DiscoveryManual map[string][]string `json:"discovery_manual,omitempty"`
 	// Name is the channel's name.
 	Name string `json:"name"`
 	// DisplayName is how people read it.
@@ -684,8 +689,8 @@ func checkChannel(in proto.ChannelConfig) error {
 	case len(in.Models) > maxChannelModels:
 		return bad("models")
 	case in.ModelPolicy != nil && (!in.ModelPolicy.Mode.Valid() ||
-		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 ||
-		in.ModelPolicy.Discover != nil && !strings.HasPrefix(in.ModelPolicy.Discover.Path, "/")):
+		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 && (in.ModelPolicy.Discover == nil || in.ModelPolicy.Discover.Refresh != "save") ||
+		!validModelDiscover(in.ModelPolicy.Discover, in.Endpoints)):
 		return bad("model_policy")
 	}
 	for i, m := range in.Models {
@@ -816,6 +821,8 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 		old := r.catalog[i].upgradeLegacy(caps)
 		c.Created, c.KeySealed, c.HeadersSealed = old.Created, old.KeySealed, old.HeadersSealed
 		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
+		c.DiscoveredModels = old.DiscoveredModels
+		c.DiscoveryManual = old.DiscoveryManual
 		c.AliasNames = slices.Clone(old.AliasNames) // the names it had stay its names
 	}
 	// An older client's bindings say only names and Base URLs.
@@ -878,6 +885,25 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 		}
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, shareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
+	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil && c.ModelPolicy.Discover.Refresh == "save" {
+		// Slow upstream IO must not hold up conversation picks or unrelated catalog readers. Recheck both
+		// channels and launchers after reacquiring the lock; a concurrent edit wins over this stale save.
+		s.models.mu.Unlock()
+		discoveryErr := s.discoverChannel(ctx, &c)
+		s.models.mu.Lock()
+		if discoveryErr != nil {
+			return discoveryErr
+		}
+		fresh, readErr := s.readChannelRecords(ctx)
+		if readErr != nil {
+			return readErr
+		}
+		if fresh.state.Revision != r.state.Revision || !reflect.DeepEqual(fresh.owned, r.owned) {
+			return errChannelRevision
+		}
+		now = time.Now().UTC()
+		c.Updated = now
+	}
 	r.point(now, "save", c.Name, removed, nil)
 	r.owned = slices.DeleteFunc(r.owned, func(l storedLauncher) bool { return slices.Contains(in.ReplaceLaunchers, l.Name) })
 	r.catalog = slices.Clone(r.catalog)

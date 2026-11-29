@@ -39,5 +39,6 @@
   "err_pool_id": "执行能力池 ID「{id}」不能用：只能用小写英文字母、数字、下划线和连字符，并以字母或数字开头。",
   "err_pool_alias_taken": "别名「{alias}」已被执行能力池「{pool}」占用，请换一个别名。",
   "err_pool_no_ready_machine": "执行能力池「{pool}」里目前没有可用的电脑能运行该任务。",
-  "err_pool_not_node": "执行能力池「{pool}」是 API 池，不能用于启动电脑上的 Agent 会话。"
+  "err_pool_not_node": "执行能力池「{pool}」是 API 池，不能用于启动电脑上的 Agent 会话。",
+  "err_discovery": "无法刷新模型清单，请检查连接设置后重试。"
 }

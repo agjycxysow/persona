@@ -5164,3 +5164,12 @@ Headers use the existing sidebar glyph, spacing, type and disclosure tokens; eve
 Foreground extension navigation supersedes older HTTP results, and unsuccessful tab changes restore authoritative selection.
 The UI change self-check follows principles 1–4 and 7; light/dark simulator review and optimized-build measurements remain
 required on an Apple build host before merge.
+
+## Connection model recommendations and refresh (web)
+
+Audience: people configuring model connections in Settings › Models › Connections, and specialists choosing an Agent
+model. Reuse the existing model select and form input tokens. A passthrough connection offers its recommendations
+plus an adjacent optional custom model ID field; typing an ID keeps the execution's other dimensions unchanged.
+Fixed connections retain their list-only choice. Connection details offer Refresh models with immediate busy state,
+a disabled duplicate action while pending, localized success/failure feedback and the saved list kept on failure.
+The refresh is explicit and never adds work to a conversation send. No new style or token is introduced.

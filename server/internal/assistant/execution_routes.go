@@ -148,6 +148,18 @@ func (s *Service) executionRoutes() {
 		}
 		changed(w, r, err, out)
 	}))
+	s.handle("POST /api/v1/execution/channels/{name}/refresh-models", full(func(w http.ResponseWriter, r *http.Request) {
+		var in channelRefreshRequest
+		if r.ContentLength != 0 {
+			if err := decodeBody(w, r, &in, 1<<12); err != nil {
+				writeBodyErr(w, err, err)
+				return
+			}
+		}
+		err := s.refreshChannelModels(r.Context(), r.PathValue("name"), in.Revision)
+		changed(w, r, err, map[string]any{})
+	}))
+
 	s.handle("GET /api/v1/execution/catalog", func(w http.ResponseWriter, r *http.Request) {
 		d := s.execDecl(r.Context())
 		out := d.catalog()
@@ -187,4 +199,9 @@ func queryRevision(r *http.Request) (*int64, bool) {
 		return nil, false
 	}
 	return &n, true
+}
+
+// channelRefreshRequest optionally rejects a refresh on an out-of-date catalog.
+type channelRefreshRequest struct {
+	Revision *int64 `json:"revision,omitempty"`
 }

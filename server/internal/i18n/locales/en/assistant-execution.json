@@ -39,5 +39,6 @@
   "err_pool_id": "Execution pool id \"{id}\" can't be used: use lowercase letters, digits, underscores and hyphens, starting with a letter or digit.",
   "err_pool_alias_taken": "Alias \"{alias}\" is already used by execution pool \"{pool}\". Choose another alias.",
   "err_pool_no_ready_machine": "No computer in execution pool \"{pool}\" is ready to run this right now.",
-  "err_pool_not_node": "Execution pool \"{pool}\" is an API pool and cannot start a computer Agent session."
+  "err_pool_not_node": "Execution pool \"{pool}\" is an API pool and cannot start a computer Agent session.",
+  "err_discovery": "Could not refresh models. Check the connection settings and try again."
 }
