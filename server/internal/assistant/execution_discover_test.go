@@ -389,7 +389,7 @@ func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
 		t.Fatal(code, raw)
 	}
 	for _, model := range []string{"default", "custom-model"} {
-		params, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "gw", "model": model, "agent_type": "claude"}})
+		params, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "gw", "model": model, "agent_type": "claude", "launcher": proto.ExternalLauncherName("example", "old")}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -404,6 +404,10 @@ func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
 		if params["runtime"] != nil {
 			t.Fatal("new execution runtime leaked into the legacy SDK runtime hint")
 		}
+	}
+	pick, err := s.projectPick(t.Context(), "", "", proto.ModelPick{Launcher: proto.ExternalLauncherName("example", "old"), Runtime: "codex", Channel: "gw", Model: "default"})
+	if err != nil || pick.Launcher != "gw-codex" || pick.Model != "" {
+		t.Fatalf("legacy launcher overrode explicit dimensions: %+v %v", pick, err)
 	}
 	if _, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "missing"}}); err == nil {
 		t.Fatal("unknown channel silently fell back")

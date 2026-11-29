@@ -113,7 +113,7 @@ func (d execDecl) projectSpec(launcher string, spec proto.ExecutionSpec, machine
 // projectPick is in as the spec it runs on the conversation's computer, with the alias that runs it there
 // (projectSpec): the model stays canonical, never the upstream's id.
 func (s *Service) projectPick(ctx context.Context, sid, machine string, in proto.ModelPick) (proto.ModelPick, error) {
-	if proto.IsExternalLauncher(in.Launcher) {
+	if proto.IsExternalLauncher(in.Launcher) && strings.TrimSpace(in.Runtime) == "" && strings.TrimSpace(in.Channel) == "" {
 		return in, nil
 	}
 	on := ""
@@ -226,7 +226,7 @@ func (s *Service) withBindingTurn(ctx context.Context, p map[string]any, launche
 // declaration stands for (an external adapter, a computer's own) is p as it is.
 func (s *Service) specSwitchRequest(ctx context.Context, p logicalSwitchRequest) (logicalSwitchRequest, error) {
 	p.Launcher, p.Runtime, p.Channel = strings.TrimSpace(p.Launcher), strings.TrimSpace(p.Runtime), strings.TrimSpace(p.Channel)
-	if proto.IsExternalLauncher(p.Launcher) || p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
+	if (proto.IsExternalLauncher(p.Launcher) && p.Runtime == "" && p.Channel == "") || p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
 		return p, nil
 	}
 	on := ""
