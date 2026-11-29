@@ -360,6 +360,14 @@ func TestDiscoveryTimestampIsReadOnly(t *testing.T) {
 	if !storedChannelNamed(t, s, "gw").ModelPolicy.DiscoveredAt.Equal(discoveredAt) {
 		t.Fatal("client overwrote the successful timestamp")
 	}
+	cfg.ModelPolicy = nil // an older client does not send the policy
+	if err := s.saveChannel(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedChannelNamed(t, s, "gw").ModelPolicy; got == nil || !got.DiscoveredAt.Equal(discoveredAt) {
+		t.Fatal("an omitted policy cleared the successful timestamp")
+	}
+
 }
 
 func TestDiscoveryKeepsImplicitPassthrough(t *testing.T) {
