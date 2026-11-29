@@ -244,3 +244,21 @@ func TestFitRequiredPoolLauncher(t *testing.T) {
 		t.Errorf("required terminal launcher: params %v, err %v", params, err)
 	}
 }
+
+// A task from a pool holds the pool's launcher as a pool start over HTTP does: no provider of the same kind runs in
+// its place (#18442).
+func TestFitTaskLauncherKeepsThePoolsLauncher(t *testing.T) {
+	s, f, _ := modelService(t)
+	f.sessions["box"] = nil
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Engine: proto.EnginePaseo}}
+	f.hostLaunchers = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: "paseo"}}}
+	m := f.devices[0]
+	fromPool := map[string]any{"launcher": "codex"}
+	if _, err := s.fitTaskLauncher(t.Context(), &PlanTask{Pool: "coding"}, m, startPick{}, fromPool); err == nil || fromPool["launcher"] != "codex" {
+		t.Errorf("pool task: params %v, err %v", fromPool, err)
+	}
+	plain := map[string]any{"launcher": "codex"}
+	if _, err := s.fitTaskLauncher(t.Context(), &PlanTask{}, m, startPick{}, plain); err != nil || plain["launcher"] != "codex-cpa" {
+		t.Errorf("task without a pool: params %v, err %v", plain, err)
+	}
+}

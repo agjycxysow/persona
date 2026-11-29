@@ -19,6 +19,10 @@ describe("remembered Settings destinations", () => {
   beforeEach(() => localStorage.removeItem(key));
   afterEach(() => vi.restoreAllMocks());
 
+  it("keeps the Models page a section's anchor opened, without the anchor (#18442)", () => {
+    expect(sanitizeSettingsDestination("/settings", "?tab=models", "#settings-runtimes")?.href).toBe("/settings?tab=models&view=computers");
+  });
+
   it.each([
     ["/settings/?tab=persona#repositories", "/settings?tab=persona"],
     // Models keeps its page (#18442): the use's page without its dialog, the providers' page without the wizard

@@ -329,7 +329,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     } else {
       // General can be unnamed on desktop. Store its explicit URL so it also opens as a page on a phone.
       const search = at.tab || new URLSearchParams(address.search).has("tab") ? address.search : "?tab=general";
-      writeLastSettingsPage(address.path, search, picked);
+      writeLastSettingsPage(address.path, search, picked, address.hash);
     }
   }, [address, at.tab, listed, picked, settled]);
   const rawHashAnchor = canonical.hash.startsWith("#") ? canonical.hash.slice(1) : "";

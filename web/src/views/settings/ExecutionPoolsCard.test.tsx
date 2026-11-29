@@ -438,6 +438,19 @@ describe("ExecutionPoolsCard", () => {
     expect(poolPuts()[1].body).toMatchObject({ name: "Renamed while someone else saved", revision: 7 });
   });
 
+  it("after a conflict keeps only the fields typed here and takes the rest from the latest version", async () => {
+    await act(async () => { root.render(<ExecutionPoolsCard />); });
+    await flush();
+    await typeName("Renamed here");
+    poolSaves = [409];
+    // another device capped the pool meanwhile: the reload brings it
+    view = { ...view, revision: 7, pools: view.pools.map((p, i) => (i === 0 ? { ...p, max_concurrent_tasks: 1 } : p)) };
+    await save();
+    await save();
+    expect(poolPuts()).toHaveLength(2);
+    expect(poolPuts()[1].body).toMatchObject({ name: "Renamed here", max_concurrent_tasks: 1, revision: 7 });
+  });
+
   it("checks a save against the revision its draft started from, not one a default slot's change brought", async () => {
     await act(async () => { root.render(<ExecutionPoolsCard />); });
     await flush();

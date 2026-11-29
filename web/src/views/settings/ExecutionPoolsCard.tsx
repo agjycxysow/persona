@@ -131,6 +131,16 @@ function candidateFromRoute(r: RouteRow, kind: ExecutionPoolKind): ExecutionPool
   };
 }
 
+/** After a conflict: the fields the person changed since `base` (the version they started from) stay theirs; every
+ *  other field takes `latest`, so a save does not put back what another device changed meanwhile. */
+export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): PoolDraft {
+  const next = { ...latest };
+  for (const key of Object.keys(mine) as (keyof PoolDraft)[]) {
+    if (JSON.stringify(mine[key]) !== JSON.stringify(base[key])) (next as Record<string, unknown>)[key] = mine[key];
+  }
+  return next;
+}
+
 function draftFromPool(p: ExecutionPoolView): PoolDraft {
   const kind: ExecutionPoolKind = p.kind || "node";
   const rawCands: ExecutionPoolCandidate[] =
@@ -219,6 +229,13 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
   const editBase = useRef<number | null>(null);
   const rebaseOnLoad = useRef(false);
+  // The server's version of the pool the draft started from: what a rebase after a conflict compares against.
+  const shown = useRef<PoolDraft | null>(null);
+  const showPool = (p: ExecutionPoolView) => {
+    const d = draftFromPool(p);
+    shown.current = d;
+    setDraft(d);
+  };
 
   const reload = () => setRound((n) => n + 1);
 
@@ -260,16 +277,22 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     if (view && rebaseOnLoad.current) {
       rebaseOnLoad.current = false;
       editBase.current = view.revision;
+      const latest = draft && !draft.isNew ? view.pools.find((p) => p.id === draft.id) : undefined;
+      if (draft && latest && shown.current) {
+        const next = draftFromPool(latest);
+        setDraft(rebaseDraft(draft, shown.current, next));
+        shown.current = next;
+      }
     }
     if (!view || dirty) return;
     if (selectedID && view.pools.some((p) => p.id === selectedID)) {
       const found = view.pools.find((p) => p.id === selectedID);
-      if (found) setDraft(draftFromPool(found));
+      if (found) showPool(found);
       return;
     }
     if (view.pools.length > 0) {
       setSelectedID(view.pools[0].id);
-      setDraft(draftFromPool(view.pools[0]));
+      showPool(view.pools[0]);
     } else if (!draft?.isNew) {
       setSelectedID(null);
       setDraft(null);
@@ -477,7 +500,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                     type="button"
                     onClick={() => {
                       setSelectedID(p.id);
-                      setDraft(draftFromPool(p));
+                      showPool(p);
                       setDirty(false);
                       setResolveResult(null);
                     }}

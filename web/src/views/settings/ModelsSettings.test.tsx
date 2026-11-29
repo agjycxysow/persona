@@ -122,6 +122,25 @@ describe("the pages a hub has", () => {
     expect(cards()).toEqual(["providers", "channels"]);
   });
 
+  it("offers another assistant's Pools when the hub announces them only for its default (#18442)", async () => {
+    hub.features = [];
+    const render = async () => {
+      await act(async () => {
+        root.render(<ModelsSettings requested="pools" manager="m-other" onPage={onPage} providers={<div data-card="providers" />} purpose={null} onPurpose={onPurpose} onProviders={() => {}} />);
+      });
+      await flush();
+    };
+    await render();
+    expect(shown()).toBe("pools");
+    expect(labels()).toContain(t("execution.models_page_pools"));
+    // that assistant older than pools answers 404, and the page goes as for the default's
+    status.pools = 404;
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    expect(labels()).not.toContain(t("execution.models_page_pools"));
+  });
+
   it("has no Computers page on a hub from before the execution catalog", async () => {
     hub.features = [];
     status.catalog = 404;

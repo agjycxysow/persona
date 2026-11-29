@@ -125,6 +125,9 @@ func checkAliasAgent(aliases proto.ModelAliases, agent startAgent) error {
 }
 
 func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, own startPick, params map[string]any) (startAgent, error) {
+	if t.Pool != "" {
+		params["require_launcher"] = true // the pool's launcher, named or chosen by it, is never swapped for another
+	}
 	note, agent, err := s.fitNewLauncher(ctx, m, own, params)
 	if err != nil {
 		return agent, err

@@ -927,6 +927,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Host != "" {
 			run["host"] = a.Host // an engine host's runtime runs its own launchers (#8140)
 		}
+		if a.Pool != "" {
+			run["require_launcher"] = true // the pool's launcher, named or chosen by it, is never swapped for another
+		}
 		if err := s.applyModel(ctx, "agent.new", run); err != nil {
 			return "", err
 		}

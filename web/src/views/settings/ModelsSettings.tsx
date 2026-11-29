@@ -46,10 +46,11 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
   // Until the hub says it has pools the tab is as it was before them, opening on the providers: nothing changes for
   // a hub that never says so.
   const announced = useStore((s) => hubHas(s.features, POOLS_FEATURE));
-  // A hub that announces pools while its manager is older answers 404: the card says so, and the page goes.
+  // The hub announces pools only for its default assistant: another assistant's pages ask that assistant itself. One
+  // older than pools answers 404: the card says so, and the page goes.
   const [poolsGone, setPoolsGone] = useState(false);
   const catalog = useExecutionCatalog(undefined, true);
-  const pages = availableModelsPages({ pools: announced && !poolsGone, catalog: !catalog.missing });
+  const pages = availableModelsPages({ pools: (announced || Boolean(manager)) && !poolsGone, catalog: !catalog.missing });
   const page = shownModelsPage(requested, pages);
   // A page is drawn when it is first opened, then kept, hidden, while the tab is open: a pool or a group being
   // edited and the provider wizard are as they were left when the person comes back, as on the one long page this

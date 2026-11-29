@@ -60,7 +60,10 @@ and health detours choose among every computer, so a full computer queues the ta
 it with its predecessor's. `agent_start` follows the same rules: the pool sees the start's directory (a project route
 matches it) and the start stays on the pool's computer when its launcher fails the health check there. Pools with
 `max_concurrent_tasks > 0` also enforce their concurrency cap through the admission gate (`withPoolLimit`), queueing
-saturated plan tasks until a slot frees up. Tasks that omit `pool` behave unchanged.
+saturated plan tasks until a slot frees up. The launcher a pool start runs, whether the caller named it or the pool
+chose it, is never swapped for another of the same kind (`require_launcher`): a computer without it refuses the start.
+`POST /api/v1/sessions` with `pool` answers `409 pool_saturated` for a full pool, but checks without reserving a slot,
+so starts that race for the last one can both pass (#18495). Tasks that omit `pool` behave unchanged.
 
 ## Default pool slots
 
