@@ -1069,10 +1069,10 @@ same repository as another delivery still cannot claim its PR. Recheck the saved
 role after a forge read so a stage mirror cannot act on a PR switched to reference
 while the poll was in flight.
 
-Before emitting a queue promotion, keep the first open and departure times with the saved PR
-observation (#18342). Refreshing the observation must preserve queue order. A blocker dismissal is
-a departure for that observed head, and a follower that joined after the departure has no promotion
-to recover. Test all three departures after rebuilding a manager from PostgreSQL.
+For PR conflicts, retain the forge observation independently of old queue rows (#18464). The compatibility view
+keeps its first-observed order across refresh and rollback. Exclude retired merge-train receipts before selecting the
+latest blocker receipt per to-do so they cannot displace an explicit blocker wake. Test both facts and receipts after
+reloading PostgreSQL.
 
 ## Manual compaction is not a main-only policy (#10064)
 
@@ -1253,3 +1253,9 @@ sentence (`model_refused`, `model_quota`); the rest stay 502. Neither failure le
 the manager's body as bytes, so its request line has no `detail`, and `model_usage` said only `result=error`. Whoever
 turns an error into a status logs it, and a counted failure carries its reason
 (`server/internal/assistant/translate_failure_test.go`).
+
+That reason first went into `model_usage` as the error's whole text, and an HTTP error's text is the upstream's
+response body. The line is written for every purpose, so Agent naming's failed calls logged the provider's body too,
+which its failure logs promise never to show (#7337), and its two tests went red on every run (#18514). A log line
+shared by every purpose has to keep the strictest of their rules: an HTTP failure is logged as its status and the
+gateway's error code (`ai.LogReason`), and a code that is not a short identifier is left out too.

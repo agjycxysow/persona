@@ -109,6 +109,9 @@ export interface PanelProvider {
 
 /** A setup: what a pick applies, what a favorite or a recent entry keeps. */
 export interface PanelConfig {
+  /** Explicit execution dimensions supplied by the hub, retained across picker edits. */
+  runtime?: string;
+  channel?: string;
   provider: string;
   model: string;
   effort?: string;
@@ -160,13 +163,13 @@ export const overrideKey = (provider: string, model: string) => `${provider}\n${
 
 /** A setup without empty effort or speed values. */
 export function cleanSetup(c: PanelConfig): PanelConfig {
-  return { provider: c.provider, model: c.model, ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
+  return { provider: c.provider, model: c.model, ...(c.runtime ? { runtime: c.runtime } : {}), ...(c.channel ? { channel: c.channel } : {}), ...(c.effort ? { effort: c.effort } : {}), ...(c.speed ? { speed: c.speed } : {}) };
 }
 
 /** The same setup: provider, model, effort and speed all alike. Legacy saved setups without speed are Standard. */
 export function sameSetup(a: PanelConfig | null | undefined, b: PanelConfig | null | undefined): boolean {
   if (!a || !b) return false;
-  return a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "") && (a.speed || "standard") === (b.speed || "standard");
+  return (a.runtime || "") === (b.runtime || "") && (a.channel || "") === (b.channel || "") && a.provider === b.provider && a.model === b.model && (a.effort || "") === (b.effort || "") && (a.speed || "standard") === (b.speed || "standard");
 }
 
 /** Favorites with `config` saved as a copy at the end; an identical setup already saved is not saved twice. */
@@ -251,7 +254,7 @@ const takesSpeed = (model: PanelModel, speed: string | undefined) => model.speed
 /** A saved copy as it applies to the model now, without choices the model no longer offers. */
 export function copySetup(copy: PanelConfig, model: PanelModel, listed: boolean): PanelConfig {
   if (!listed) return cleanSetup(copy);
-  return cleanSetup({ provider: copy.provider, model: model.id, effort: takes(model, copy.effort), speed: takesSpeed(model, copy.speed ?? "standard") });
+  return cleanSetup({ ...copy, provider: copy.provider, model: model.id, effort: takes(model, copy.effort), speed: takesSpeed(model, copy.speed ?? "standard") });
 }
 
 /** The effort a setup runs at: its own, else the model's default (the triple and the slider show this). */
@@ -354,7 +357,7 @@ function modelRows(p: PanelProvider, models: PanelModel[], state: PanelState, ov
 export function levelSetup(row: Pick<PanelRow, "provider" | "model" | "setup">, effort: string): PanelConfig | undefined {
   const level = row.model.variants?.levels.find((l) => l.effort === effort);
   if (!level) return undefined;
-  return cleanSetup({ provider: row.provider.id, model: level.id, speed: row.setup.speed });
+  return cleanSetup({ ...row.setup, provider: row.provider.id, model: level.id, effort: undefined, speed: row.setup.speed });
 }
 
 /** What the list shows: one rail cell's view. A search shows "all" whatever cell is on. */
@@ -427,6 +430,8 @@ export interface SectionsInput {
   presets?: PanelPreset[];
   /** Families the user unfolded (PanelBlock keys); the others keep their older versions folded. */
   openFamilies?: ReadonlySet<string>;
+  /** Set false to return all concrete rows without folding older family versions (used before cross-provider grouping). */
+  fold?: boolean;
   /** Flat launcher search keeps the real session setup without a Recommended projection. */
   promote?: boolean;
 }
@@ -455,7 +460,7 @@ function resolveCopy(providers: PanelProvider[], copy: PanelConfig): { provider:
  * the older versions folded unless unfolded (`openFamilies`), searched for or in use (lib/model-families.ts); the
  * ALL_GROUP_MAX cut counts the rows shown.
  */
-export function panelSections({ providers, state, view: chosen, query, favorites, recent, overrides, presets, openFamilies, promote = true }: SectionsInput): PanelSection[] {
+export function panelSections({ providers, state, view: chosen, query, favorites, recent, overrides, presets, openFamilies, fold = true, promote = true }: SectionsInput): PanelSection[] {
   const q = query.trim();
   const open = openFamilies ?? NONE_OPEN;
   // an older version the user is using never folds away: the one that runs or waits, a favorite's, a recent setup's,
@@ -515,7 +520,7 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     for (const p of shown) if (state.recommended.includes(p.id)) for (const r of groups.get(p.id) ?? []) if (r !== now) promoted.push(r);
     if (promoted.length) {
       // the model that runs stays first; the rest keep their families together
-      const blocks = familyBlocks(now ? promoted.slice(1) : promoted, { fold: !q, keep, open, scope: "recommended", listed });
+      const blocks = familyBlocks(now ? promoted.slice(1) : promoted, { fold: fold && !q, keep, open, scope: "recommended", listed });
       if (blocks && now) blocks.unshift({ key: "recommended\nnow", rows: [now], older: 0 });
       out.push({ key: "recommended", kind: "recommended", rows: blocks ? blocks.flatMap((b) => b.rows) : promoted, ...(blocks ? { blocks } : {}) });
       const moved = new Set(promoted);
@@ -545,7 +550,7 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     if (!rows.length) continue;
     // families together, older versions folded (not under a search)
     const key = `provider:${p.id}`;
-    const blocks = familyBlocks(rows, { fold: !q, keep, open, scope: key, listed });
+    const blocks = familyBlocks(rows, { fold: fold && !q, keep, open, scope: key, listed });
     const shownRows = blocks ? blocks.flatMap((b) => b.rows) : rows;
     // the model that runs now stays, wherever it is in the list
     const cut = capped && shownRows.length > ALL_GROUP_MAX ? shownRows.filter((r, i) => i < ALL_GROUP_MAX || r.current) : shownRows;

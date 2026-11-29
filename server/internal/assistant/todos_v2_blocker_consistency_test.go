@@ -29,35 +29,33 @@ func (c *countingBlockerQueueStore) TaskPlansQueued(ctx context.Context, now tim
 	return c.memBlockerQueueStore.TaskPlansQueued(ctx, now)
 }
 
-func TestTodosV2BlockerDismissalSurvivesARepeatObservation(t *testing.T) {
+func TestTodosV2LegacyMergeTrainDismissalLeavesConflictObservable(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := t.Context()
 	const repo = "github.com/example/repo"
-	head := newMergeTrainTask(t, s, "Conflicting PR", "https://github.com/example/repo/pull/101")
-	next := newMergeTrainTask(t, s, "Queued PR", "https://github.com/example/repo/pull/102")
+	task := newMergeTrainTask(t, s, "Conflicting PR", "https://github.com/example/repo/pull/101")
+	const legacyID = "mt_legacy"
+	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
+		ID: legacyID, TodoID: task.ID, Kind: todoBlockerKindMergeTrain, TargetRef: task.PRURL, State: db.TodoBlockerStateActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	conflict := TodoPRStatus{State: "open", HeadOID: "sha-1", Conflicts: true}
-	observeMergeTrainPR(t, s, head, conflict)
-	observeMergeTrainPR(t, s, next, TodoPRStatus{State: "open"})
-	blockerID := mergeTrainBlockerID(head.PRURL)
-
-	w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+head.ID+"/blockers/"+blockerID, "full", "")
+	observeMergeTrainPR(t, s, task, conflict)
+	w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+task.ID+"/blockers/"+legacyID, "full", "")
 	if w.Code != http.StatusOK {
-		t.Fatalf("DELETE merge_train blocker: status=%d body=%s", w.Code, w.Body.String())
+		t.Fatalf("DELETE legacy blocker: status=%d body=%s", w.Code, w.Body.String())
 	}
-	observeMergeTrainPR(t, s, head, conflict)
-	rows, err := st.ListTodoBlockersByTodo(ctx, head.ID)
+	observeMergeTrainPR(t, s, task, conflict)
+	rows, err := st.ListTodoBlockersByTodo(ctx, task.ID)
 	if err != nil || len(rows) != 1 || rows[0].State != db.TodoBlockerStateCancelled {
-		t.Fatalf("repeat observations revived a dismissed conflict: %+v, %v", rows, err)
+		t.Fatalf("repeat observations revived a dismissed legacy row: %+v, %v", rows, err)
 	}
-	queue, _ := findRepoSnapshot(readMergeTrainSnapshot(t, s), repo)
-	if queue.Head == nil || queue.Head.PRURL != next.PRURL || len(queue.Queue) != 0 {
-		t.Fatalf("repeat observation restored a dismissed PR to the queue: %+v", queue)
-	}
-	g, ok := pendingMergeTrainTurn(s, next.ID)
-	if !ok || g.MergeTrainTurn.PreviousState != "dismissed" || g.MergeTrainTurn.PreviousPRURL != head.PRURL {
-		t.Fatalf("dismissal did not notify the promoted queue head: %+v", g)
+	entry, ok := readMergeTrainSnapshot(t, s).Head(repo)
+	if !ok || entry.PRURL != task.PRURL || !entry.Conflicts {
+		t.Fatalf("dismissal hid the observed conflict: %+v", entry)
 	}
 }
 

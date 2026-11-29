@@ -1164,14 +1164,19 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 		}
 		return c, nil
 	}
-	in := taskDoneInput{Owner: s.owner(ctx), Language: answerLanguage(s.hello(ctx).Locale), Delivery: s.doneNeedsDelivery(ctx),
-		Title: t.Title, Notes: t.Notes, Replies: replies}
-	if t.hasTaskRuntime() {
+	brief, hasBrief := s.briefOfTodo(t.ID)
+	in := taskDoneInput{Owner: s.owner(ctx), Language: answerLanguage(s.hello(ctx).Locale),
+		Delivery: s.deliveryGateForMode(ctx, brief.CompletionModeNow) == deliveryGateLive, Title: t.Title, Notes: t.Notes, Replies: replies}
+	if t.hasStructuredDelivery(brief) {
 		d := t.Delivery
 		if d == nil {
+			bound, err := s.todoRepositoryBindings(ctx, t.ID)
 			d = &TodoDelivery{State: deliveryNone}
-			if t.PRURL != "" || len(t.PRs) > 0 {
+			if err != nil || len(deliveryPRURLs(t, bound)) > 0 {
 				d.State = deliveryPR
+			}
+			if err == nil && len(prerequisiteMergedPRs(t, bound, s.settings(ctx).todosV2On())) > 0 {
+				d.State = deliveryMerged
 			}
 		}
 		in.RuntimeDelivery = d
@@ -1186,12 +1191,15 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 			otherPR = otherPR || r.otherPR
 		}
 		in.Deployed = func(d TodoDelivery) TodoDelivery {
+			if d.State == "" && !otherPR && t.PRURL == "" && pr == "" {
+				d.State = deliveryNone
+			}
 			return s.gateDelivery(ctx, t, d, pr, otherPR)
 		}
 	}
 	// What it is judged against is its brief (#3822): the owner's words and the criteria as scope changes left them, not
 	// the latest hand-over prompt's.
-	if brief, ok := s.briefOfTodo(t.ID); ok {
+	if hasBrief {
 		in.Brief = &brief
 	}
 	if in.Brief != nil && len(in.Brief.Criteria) > 0 {
@@ -1328,31 +1336,22 @@ func judgeTaskDoneWith(ctx context.Context, m jsonModel, in taskDoneInput) (task
 	}
 	// Kept for wire compatibility. A judge may deliver a task for review, never close it (#5732).
 	c.WouldClose = false
-	if in.Checks {
-		d := judgedDelivery(out.Delivery, out.Gate, out.Unblock, in.Replies)
-		if !strings.EqualFold(strings.TrimSpace(out.Delivery), deliveryLive) &&
-			!strings.EqualFold(strings.TrimSpace(out.Delivery), deliveryOff) {
-			d.State = cmp.Or(strings.ToLower(strings.TrimSpace(out.Delivery)), deliveryNone) // live only on the judge's own word, never the agent's line alone
-		}
-		if !strings.EqualFold(strings.TrimSpace(out.Delivery), deliveryLive) && d.State == deliveryLive {
-			d.State = deliveryMerged
-		}
+	if in.Checks || in.Delivery {
+		d := judgedDelivery(out.Delivery, out.Gate, out.Unblock)
 		if in.Deployed != nil {
 			d = in.Deployed(d)
 		}
-		c.AutoCheck = autoCheckOf(in.Criteria, out.Checks, d.State)
-	}
-	if in.Delivery {
-		d := judgedDelivery(out.Delivery, out.Gate, out.Unblock, in.Replies)
-		if in.Deployed != nil {
-			d = in.Deployed(d) // live only when the running hub has the work (deploy_check.go)
+		if in.Checks {
+			c.AutoCheck = autoCheckOf(in.Criteria, out.Checks, d.State)
 		}
-		if d.State != "" {
-			d.At = time.Now()
-			c.Delivery = &d
-		}
-		if c.Verdict == verdictDone && !deliveryClosable(d.State) {
-			c.Verdict, c.WouldClose = verdictUndelivered, false
+		if in.Delivery {
+			if d.State != "" {
+				d.At = time.Now()
+				c.Delivery = &d
+			}
+			if c.Verdict == verdictDone && !deliveryClosable(d.State) {
+				c.Verdict = verdictUndelivered
+			}
 		}
 	}
 	return c, nil
@@ -1458,8 +1457,10 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if err == nil || ai.IsNotConfigured(err) {
 		s.keepTaskCheck(ctx, t, work, c) // why it is (not) done, on the todo (task_check.go)
 	}
-	if !t.hasTaskRuntime() && err == nil && c.Delivery != nil && c.Verdict != verdictNotDone {
-		s.writeTaskDelivery(ctx, t.ID, *c.Delivery, true)
+	if err == nil && c.Delivery != nil && c.Verdict != verdictNotDone {
+		if brief, _ := s.committedBriefOfTodo(t.ID); !t.hasStructuredDelivery(brief) {
+			s.writeTaskDelivery(ctx, t.ID, *c.Delivery, true)
+		}
 	}
 	if t.Supervision == nil {
 		if _, reporting := s.reporterOf(ctx, t.Origin); reporting {

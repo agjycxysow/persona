@@ -325,7 +325,7 @@ sending and state stay the runtime's. When two rows name one thread, the one tha
 Codex home its rollout is. A daemon can't do this: its threads are on another computer.
 
 While the runtime's session is `offline`, another program may take the thread up (the Codex App runs it, a shared app-server has it loaded). That program's row is then listed
-as well, with the thread's sub-Agents under it, so a message from the phone goes where the thread is open. Once the runtime's session runs again, the chat is that session alone.
+as well, with the thread's sub-Agents under it, so a message from the phone goes where the thread is open. Once the runtime's session runs again, the chat is that session alone. When more than one Persona-side route reaches the session (for example, a runtime row naming `codex_thread` alongside a connected app-server instance, or two runtimes listing the same session), a node announcing `session_routes_v1` reports all candidate routes in `routes` on the session row and lists the session in `personad node doctor` (`server/internal/node/session_routes.go`, #12604).
 
 ## Claiming a Codex app-server instance (optional)
 

@@ -279,8 +279,18 @@ func (s *Service) discoverChannel(ctx context.Context, c *storedChannel) error {
 	if err != nil {
 		return errModelDiscovery
 	}
-	// Discovery paths are absolute on the configured endpoint's origin, never appended to /v1 twice.
+	// The standard model path follows the configured API prefix, using the same normalization as a probe.
+	// Other explicitly configured paths are origin-relative. No credential ever goes to a different authority.
 	address := u.ResolveReference(path).String()
+	if path.Path == "/v1/models" {
+		target := (probeTarget{base: base, api: apiWord(d.Protocol)}).endpoint("models")
+		targetURL, parseErr := url.Parse(target)
+		if parseErr != nil {
+			return errModelDiscovery
+		}
+		targetURL.RawQuery = path.RawQuery
+		address = targetURL.String()
+	}
 	key, err := s.openKey(c.KeySealed)
 	if err != nil || looksLikeReference(key) {
 		return errModelDiscovery

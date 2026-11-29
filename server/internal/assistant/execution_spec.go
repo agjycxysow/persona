@@ -74,6 +74,12 @@ type execDecl struct {
 	machines map[string]proto.MachineReadiness
 	// aliases are sorted by name, one per name.
 	aliases []execAlias
+	// purpose narrows validation when set (for example "assistant").
+	purpose                 string
+	storedLaunchers         map[string]bool
+	assistantAllowed        map[string]map[string]bool
+	assistantRuntimes       map[string]map[string]bool
+	assistantGeneralAllowed map[string]bool
 }
 
 // alias is the launcher called name as an alias; false when there is none.
@@ -161,11 +167,18 @@ func (v execVerdict) rank() int {
 	return r
 }
 
+func (r execReason) messageKey() string {
+	if r.code == proto.ReasonNotAssistantCapable && r.args["machine"] == "" {
+		return "assistant-execution.reason_not_assistant_capable_general"
+	}
+	return "assistant-execution.reason_" + string(r.code)
+}
+
 // err is the first blocking reason as an error worded in the caller's language; nil when it runs.
 func (v execVerdict) err() error {
 	for _, r := range v.reasons {
 		if r.code.Blocks() {
-			return i18n.Err("assistant-execution.reason_"+string(r.code), r.args)
+			return i18n.Err(r.messageKey(), r.args)
 		}
 	}
 	return nil
@@ -181,7 +194,7 @@ func (v execVerdict) wire(lang i18n.Lang) proto.CombinationVerdict {
 	})
 	for _, r := range reasons {
 		out.Reasons = append(out.Reasons, proto.CombinationReason{Code: r.code, Dimension: r.dim,
-			Text: i18n.T(lang, "assistant-execution.reason_"+string(r.code), r.args)})
+			Text: i18n.T(lang, r.messageKey(), r.args)})
 	}
 	return out
 }
@@ -497,7 +510,43 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 	if machine != "" {
 		d.judgeMachine(&v, ch, label, machine)
 	}
+	if d.purpose == "assistant" && !v.blocked() {
+		d.judgeAssistant(&v, machine)
+	}
 	return v
+}
+
+// judgeAssistant blocks runtimes/launchers that cannot run Persona assistant chats on machine (or in general).
+func (d execDecl) judgeAssistant(v *execVerdict, machine string) {
+	if machine != "" {
+		mr, ok := d.machines[machine]
+		if ok && mr.Known {
+			allowed := d.assistantAllowed[machine]
+			runtimes := d.assistantRuntimes[machine]
+			fit := false
+			if v.launcher != "" {
+				fit = allowed[v.launcher]
+			} else {
+				fit = runtimes[v.spec.Runtime]
+			}
+			if !fit {
+				v.add(proto.ReasonNotAssistantCapable, "runtime", i18n.Args{
+					"runtime": v.spec.Runtime,
+					"machine": cmp.Or(mr.Name, machine),
+				})
+			}
+			return
+		}
+	}
+	if v.launcher != "" && d.storedLaunchers[v.launcher] {
+		if !d.assistantGeneralAllowed[v.launcher] {
+			v.add(proto.ReasonNotAssistantCapable, "runtime", i18n.Args{"runtime": v.spec.Runtime, "machine": ""})
+		}
+		return
+	}
+	if !slices.Contains([]string{"claude", "codex", "agy"}, v.spec.Runtime) {
+		v.add(proto.ReasonNotAssistantCapable, "runtime", i18n.Args{"runtime": v.spec.Runtime, "machine": ""})
+	}
 }
 
 // suffixWire is how a channel takes m's effort when it is a model id suffix: the model's own declaration, else the

@@ -570,12 +570,15 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	// Files for the user are named by path, never pasted into the reply (task_files.go, #10511). Always asked for,
 	// unlike the closeout form below, which depends on a switch.
 	rules = append(rules, prompts.RenderTaskFiles(answerLanguage(s.hello(ctx).Locale)))
-	// One structured closeout carries delivery too when both switches are on.
-	delivery := !t.Readonly && s.doneNeedsDelivery(ctx)
-	brief := s.closeoutBrief(ctx, m.ID, delivery)
-	if delivery { // what done means: live and checked (delivery.go)
-		rules = append(rules, prompts.RenderTaskDelivery(brief != ""))
+	contract, _ := s.briefOfTodo(t.TodoID)
+	if t.Brief != nil {
+		contract = *t.Brief
 	}
+	delivery := !t.Readonly && s.deliveryGateForMode(ctx, contract.CompletionModeNow) == deliveryGateLive
+	if delivery {
+		rules = append(rules, prompts.RenderTaskDelivery(string(s.lang(ctx))))
+	}
+	brief := s.closeoutBrief(ctx, m.ID, delivery)
 	if brief != "" {
 		rules = append(rules, brief)
 	}

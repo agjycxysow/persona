@@ -275,13 +275,9 @@ func checkTodoCreateRetry(ctx context.Context, st todoBlockerWriter, t Todo, req
 		}
 	}
 	if blockers.mirrorAfter {
-		condition := encodeTodoStageBlockerCondition(blockers.unlock.stage, blockers.unlock.contracts)
 		for _, dep := range requested.After {
 			if !slices.ContainsFunc(rows, func(row db.TodoBlockerRow) bool {
-				if row.TargetRef != dep || row.State == db.TodoBlockerStateCancelled || !isTodoAfterMirror(row) {
-					return false
-				}
-				return condition == "{}" || row.Kind == todoBlockerKindTodoStage && row.ConditionJSON == condition
+				return row.TargetRef == dep && row.State != db.TodoBlockerStateCancelled && isTodoAfterMirror(row)
 			}) {
 				return conflict
 			}

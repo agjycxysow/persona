@@ -37,6 +37,8 @@ const { getState } = await import("../lib/store");
 const { navigate, useRoute } = await import("../lib/router");
 const { afterBack, onOverlayEntry } = await import("../lib/back-close");
 const { TodosView } = await import("./Todos");
+const { HandoverDialog } = await import("../features/todos/dialogs/lazy-dialogs");
+await HandoverDialog.preload();
 const { t } = await import("../i18n");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -896,7 +896,10 @@ export function firstScreenOverBudget(bytes: [string, number][], budget = FIRST_
 // And +4 B of chunk-hash gzip drift (#18455): adding the connector `starting` state (lazy settings views and locale
 // catalogs only, zero idle-tier source changes) shifted shared chunk hashes to 46,175 B at idle vs 46,171 B; 31 B of
 // room on top of the measured 46,175 B.
-export const IDLE_TIER_BUDGET = 46_206;
+// And +124 B in the core-only build (#18508): zero idle-tier source changes (normal build sends 46,186 B <= 46,206 B),
+// while PERSONA_WEB_MODULES=none splits modules-standalone's shared imports across idle chunks, measuring 46,330 B;
+// 31 B of room on top of the measured 46,330 B.
+export const IDLE_TIER_BUDGET = 46_361;
 
 const gzip = promisify(gzipCompress);
 

@@ -28,6 +28,8 @@ vi.mock("../lib/api", async (orig) => ({
 
 const { getState } = await import("../lib/store");
 const { TodosView } = await import("./Todos");
+const { NewTodoDialog } = await import("../features/todos/dialogs/lazy-dialogs");
+await NewTodoDialog.preload();
 const { SharedBlockersStrip } = await import("../components/SharedBlockersStrip");
 const { DirectionDetail } = await import("../features/external-sources/DirectionDetail");
 const { Toasts } = await import("../ui/atoms");

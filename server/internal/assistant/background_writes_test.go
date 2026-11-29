@@ -3,7 +3,9 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -113,8 +115,10 @@ func (st *usageWriteFaultStore) AddModelCall(ctx context.Context, at time.Time, 
 	return st.add(ctx, at, call)
 }
 
+var usageCheckpointModelSequence atomic.Uint64
+
 func TestModelUsageWriteSurvivesCheckpoint(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	run := func(t *testing.T) {
 		st := &usageWriteFaultStore{usageStore: usageStore{downStore: &downStore{memStore: &memStore{}}}}
 		st.add = func(ctx context.Context, at time.Time, call db.ModelCall) error {
 			select {
@@ -125,7 +129,10 @@ func TestModelUsageWriteSurvivesCheckpoint(t *testing.T) {
 			}
 		}
 		s := New(Options{Hub: newFakeHub(), Devices: &runDevs{usage: ai.Usage{InputTokens: 11}}, Store: func() Store { return st }})
-		c := s.countedClient("test", "", "test", ai.Config{ViaMachine: "server", RunLauncher: "codex"})
+		// The process-wide CLI gate keeps a wake channel owned by this bubble.
+		// Give each invocation its own gate key, including repeated runs of the same test name.
+		model := fmt.Sprintf("usage-checkpoint-%d", usageCheckpointModelSequence.Add(1))
+		c := s.countedClient("test", "", "test", ai.Config{ViaMachine: "server", RunLauncher: "codex", Model: model})
 		start := time.Now()
 		if _, err := c.Complete(t.Context(), "", "example", 16); err != nil {
 			t.Fatal(err)
@@ -137,7 +144,11 @@ func TestModelUsageWriteSurvivesCheckpoint(t *testing.T) {
 		if len(st.calls) != 1 || st.calls[0].InputTokens != 11 {
 			t.Fatalf("counted calls: %+v", st.calls)
 		}
-	})
+	}
+
+	// A single test run should catch gate reuse across bubbles.
+	synctest.Test(t, run)
+	synctest.Test(t, run)
 }
 
 func TestWorkEventWriteSurvivesCheckpoint(t *testing.T) {

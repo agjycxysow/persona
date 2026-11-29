@@ -564,11 +564,12 @@ of its core's.
 
 What the rule does not read is a review's to check, and the adapter's signature still names the domain value it starts
 from: `io.Writer` and `http.ResponseWriter`, which an answer is written to (`sinks` in
-`server/internal/archguard/domainrules/outside.go`); a contract of another module (`sdk/go/wire`, outside the server's
-tree), whose types pass as data; and, inside a contract's, `db`'s or `prompts`' type, a field or element of type `any`
-or `interface{}`, or of a type from a package that is none of these, read as data (`time.Time`) unless `knownInterfaces`
-in `server/internal/archguard/domainrules/core.go` lists it (`io.Reader`), in which case it is refused. #15088 tracks
-reading them.
+`server/internal/archguard/domainrules/outside.go`); a contract of another module that `server/go.mod` does not replace
+locally (contracts in locally replaced modules such as `sdk/go/wire` are resolved through `server/go.mod`'s `replace`
+directives and read like in-tree contracts); and, inside a contract's, `db`'s or `prompts`' type, a field or element of
+type `any` or `interface{}`, or of a type from a package that is none of these, read as data (`time.Time`) unless
+`knownInterfaces` in `server/internal/archguard/domainrules/core.go` lists it (`io.Reader`), in which case it is
+refused. #15088 tracks reading the remaining ones.
 
 ```go
 // FromWire is the session a wire reference names.

@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func TestPRStatusPublishesAfterBlockerAndMergeTrainWrites(t *testing.T) {
+func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) {
 	st := todoTestDB(t)
 	s, _ := newQuietServiceOn(t, st)
 	ctx := t.Context()
@@ -32,27 +32,27 @@ func TestPRStatusPublishesAfterBlockerAndMergeTrainWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	todosTold(t, s)
-	type observed struct{ conflict, waiting int }
+	type observed struct {
+		conflict bool
+		waiting  int
+	}
 	var pushes []observed
 	var mu sync.Mutex
 	s.tpush.mu.Lock()
 	s.tpush.after = func(_ time.Duration, send func()) {
-		train, trainErr := st.ListTodoBlockersByTodo(ctx, upstream.ID)
+		current, ok := s.todoNow(upstream.ID)
+		facts := prFacts(current, pr)
 		wait, waitErr := st.ListTodoBlockersByTodo(ctx, waiter.ID)
 		mu.Lock()
 		var state observed
-		for _, row := range train {
-			if row.State == db.TodoBlockerStateActive {
-				state.conflict++
-			}
-		}
+		state.conflict = facts != nil && facts.Conflicts
 		for _, row := range wait {
 			if row.State == db.TodoBlockerStateActive {
 				state.waiting++
 			}
 		}
-		if trainErr != nil || waitErr != nil {
-			t.Errorf("read blockers when publishing: %v, %v", trainErr, waitErr)
+		if !ok || facts == nil || waitErr != nil {
+			t.Errorf("read PR facts and blockers when publishing: facts = %+v, wait error = %v", facts, waitErr)
 		}
 		pushes = append(pushes, state)
 		mu.Unlock()
@@ -70,7 +70,7 @@ func TestPRStatusPublishesAfterBlockerAndMergeTrainWrites(t *testing.T) {
 		status TodoPRStatus
 		want   observed
 	}{
-		{TodoPRStatus{URL: pr, State: "open", HeadOID: "current", Conflicts: true, CheckedAt: now}, observed{1, 1}},
+		{TodoPRStatus{URL: pr, State: "open", HeadOID: "current", Conflicts: true, CheckedAt: now}, observed{conflict: true, waiting: 1}},
 		{TodoPRStatus{URL: pr, State: "closed", CheckedAt: now.Add(time.Second)}, observed{}},
 	} {
 		if err := s.applyPRStatus(ctx, upstream, step.status); err != nil {

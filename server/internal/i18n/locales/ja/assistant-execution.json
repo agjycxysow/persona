@@ -29,6 +29,8 @@
   "err_no_alias": "このコンピュータには {runtime} を「{channel}」で動かすランチャーがまだないため、この組み合わせでは実行できません。",
   "err_channel_key_is_reference": "チャネル「{channel}」：キー欄にはキーそのものを入力してください。シークレット参照は参照欄に入れると、保存時に一度だけ読み取られます。",
   "reason_runtime_unmanaged": "「{runtime}」は管理ランチャーで動かせないため、チャネル「{channel}」を使えません。",
+  "reason_not_assistant_capable": "{machine} の「{runtime}」は Persona アシスタント会話では使えません。",
+  "reason_not_assistant_capable_general": "「{runtime}」は Persona アシスタント会話では使えません。",
   "err_channel_runs_nothing": "チャネル「{channel}」が提供するプロトコル（{offers}）で通信できるランタイムがなく、直接 API のエンドポイントもありません。",
   "err_rotate_manual": "チャネル「{channel}」のキーは手入力されたもので、シークレットプロバイダーから読み取ったものではないため、読み直す元がありません。新しいキーを入力して置き換えてください。",
   "err_pool_role": "実行プールの変更にはフルアクセスが必要です。",

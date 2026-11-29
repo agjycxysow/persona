@@ -48,7 +48,7 @@ const (
 	// sigTodoReady: an open, unstarted dependent to-do has all of its after prerequisites satisfied (todo_after_ready.go, #12606).
 	sigTodoReady         = "todo_ready"
 	sigBlockersUnblocked = "blockers_unblocked" // the last persistent blocker on an open to-do cleared
-	sigMergeTrainTurn    = "mergetrain_turn"    // a PR advanced to the head of its repository's merge train
+	sigMergeTrainTurn    = "mergetrain_turn"    // retired, decoded to discard previously queued promotions
 	sigWriteConflict     = "write_conflict"     // two dispatched tasks declared overlapping write scopes
 	// sigPRMerged: an unparked open supervised task's delivery PR merged with no other delivery PR open (pr_merge_wake.go, #13100).
 	sigPRMerged = "pr_merged"
@@ -88,6 +88,14 @@ var (
 	// superviseHoldMax bounds how long a supervision message can hold a conversation's pushes.
 	superviseHoldMax = 2 * time.Hour
 )
+
+// mergeTrainTurnWake retains the serialized identity of a retired promotion in saved digests.
+type mergeTrainTurnWake struct {
+	RepoKey       string    `json:"repo_key"`
+	PreviousPRURL string    `json:"previous_pr_url"`
+	PreviousState string    `json:"previous_state"`
+	QueuedAt      time.Time `json:"queued_at,omitzero"`
+}
 
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
 // the same signal with the same key is told once.

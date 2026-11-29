@@ -154,7 +154,7 @@ func (s *Service) reorganizeTodos(ctx context.Context, in todoReorganizeRequest)
 				return err
 			}
 			if edit.After != nil {
-				if err := writeAfterBlockers(ctx, blockers, cur, row.After, "", nil, w.at); err != nil {
+				if err := writeAfterBlockers(ctx, blockers, row.ID, row.After, w.at); err != nil {
 					return err
 				}
 			}

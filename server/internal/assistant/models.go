@@ -293,6 +293,8 @@ type modelsState struct {
 	declared map[string][]string          // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
 	aliases  map[string]map[string]string // machine \x00 launcher → alias id → its resolved id
 	defaults map[string]string            // machine \x00 launcher → its default model's resolved or own id
+	rowsAt   map[string]time.Time         // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	rows     map[string][]proto.AgentModel
 
 	customMu    sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
 	requestedMu sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)

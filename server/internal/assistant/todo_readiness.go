@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/stagegate"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -131,7 +130,7 @@ func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 	v2 := s.settings(ctx).todosV2On()
 	if dispatch && !v2 && task.RequestGate == "" &&
 		(task.Queue == nil || task.Queue.Workspace == nil && task.Queue.Key != blockerWaitQueueKey) &&
-		len(task.BlockedByPR) == 0 && task.UnlockStage == "" && len(task.UnlockContracts) == 0 &&
+		len(task.BlockedByPR) == 0 &&
 		!slices.ContainsFunc(rows, isTodoAfterMirror) {
 		// Plain legacy after edges remain advisory outside enforced requests and workspace waits.
 		todo.After, task.After = nil, nil
@@ -143,13 +142,16 @@ func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 // and persisted blockers. The caller must have successfully read the blocker rows.
 func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow, v2 bool) (todoReadiness, error) {
 	todo.After = cleanIDs(slices.Concat(todo.After, task.After))
-	result, err := s.evaluateTodoAfter(ctx, todo, task, rows, v2)
+	result, err := s.evaluateTodoAfter(ctx, todo, task, v2)
 	if err != nil {
 		return todoReadiness{}, err
 	}
 	knownPRs := make(map[string]bool, len(task.BlockedByPR))
 	var last db.TodoBlockerRow
 	for _, row := range rows {
+		if row.Kind == todoBlockerKindMergeTrain {
+			continue
+		}
 		mirror := isTodoAfterMirror(row)
 		enforced := v2 || explicitPRWait(row, task)
 		if !mirror && enforced && laterBlockerResolution(row, last) {
@@ -189,22 +191,18 @@ func isTodoAfterMirror(row db.TodoBlockerRow) bool {
 		row.ID == todoBlockerID(row.TodoID, row.Kind, row.TargetRef)
 }
 
-func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow, v2 bool) (todoReadiness, error) {
+func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTask, v2 bool) (todoReadiness, error) {
 	if len(todo.After) == 0 && task.RequestGate == "" {
 		return todoReadiness{}, nil
 	}
 	if task.RequestGate == "" && todo.PartOf != "" && s.hasRequestGate(todo.PartOf) {
 		task.RequestGate = todo.PartOf
 	}
-	if task.RequestGate == "" {
-		rule := stageRuleForAfter(todo, task, rows)
-		if v2 || rule != nil {
-			return s.evaluateTodoAfterStageGate(ctx, todo, rule)
-		}
+	if v2 && s.todoAfterCycleReachable(todo) {
+		return todoReadiness{after: todo.After}, nil
 	}
-	requireAccepted := task.RequestGate != ""
 	var result todoReadiness
-	if requireAccepted {
+	if task.RequestGate != "" {
 		task.TodoID = todo.ID
 		task.After = todo.After
 		result.after = s.requestBlockers(ctx, task)
@@ -212,9 +210,10 @@ func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTas
 			return result, nil
 		}
 	}
+	requireAccepted := task.RequestGate != "" || v2 && todo.RequireAcceptedAfter
 	for _, id := range todo.After {
 		if dep, ok := s.todoNow(id); ok {
-			p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted)
+			p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
 			if err != nil {
 				return todoReadiness{}, err
 			}
@@ -228,19 +227,29 @@ func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTas
 	return result, nil
 }
 
-func stageRuleForAfter(todo Todo, task PlanTask, rows []db.TodoBlockerRow) *todoStageUnlockRule {
-	stage, _ := stagegate.NormalizeStage(task.UnlockStage)
-	if stage != "" || len(task.UnlockContracts) > 0 {
-		rule := todoStageUnlockRule{Stage: stage, Contracts: stagegate.NormalizeContracts(task.UnlockContracts)}
-		return &rule
-	}
-	for _, row := range rows {
-		if row.Kind == todoBlockerKindTodoStage && row.State != db.TodoBlockerStateCancelled &&
-			isTodoAfterMirror(row) && slices.Contains(todo.After, row.TargetRef) {
-			if rule, ok := decodeTodoStageBlockerCondition(row.ConditionJSON); ok {
-				return &rule
-			}
+// The proposed or approved edges override the saved candidate's edges. Reject cycles anywhere reachable from it.
+func (s *Service) todoAfterCycleReachable(todo Todo) bool {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+
+	visiting := map[string]bool{todo.ID: true}
+	visited := make(map[string]bool)
+	var walk func(string) bool
+	walk = func(id string) bool {
+		if visiting[id] {
+			return true
 		}
+		node := s.todos.todos[id]
+		if visited[id] || node == nil {
+			return false
+		}
+		visiting[id] = true
+		if slices.ContainsFunc(node.After, walk) {
+			return true
+		}
+		delete(visiting, id)
+		visited[id] = true
+		return false
 	}
-	return nil
+	return slices.ContainsFunc(todo.After, walk)
 }

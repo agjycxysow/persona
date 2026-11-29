@@ -129,9 +129,10 @@ Audience: people configuring a connection in Settings › Models › Connections
 models and, for a passthrough channel, accepts any model ID. Fixed channels still accept only their configured list.
 The saved channel's Refresh models action performs one Hub request; it never runs while sending a conversation turn.
 
-`model_policy.discover` selects an absolute origin-relative `path` (normally `/v1/models`) and optional endpoint
+`model_policy.discover` selects a `path` (normally `/v1/models`) and optional endpoint
 `protocol`; `refresh: "save"` also fetches on an explicit channel save, while omitted or `"manual"` fetches only on
-request. Other refresh values are rejected. The Hub uses that endpoint's address, the channel's decrypted stored key,
+request. Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
+origin-relative. The Hub uses that endpoint's address, the channel's decrypted stored key,
 headers and proxy; it never resolves a secret-provider reference for discovery. Redirects are refused. A fetch has a
 15-second total timeout, 16-page limit, 4 MiB total response limit and 256 unique-model limit. Requests send `limit=100`
 and the preceding page's `last_id` as `after_id`; a missing, repeated or cycling cursor fails the whole refresh.

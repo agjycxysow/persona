@@ -190,8 +190,7 @@ type PlanTask struct {
 	PartOf      string   `json:"part_of,omitempty"`
 	After       []string `json:"after,omitempty"`
 	BlockedByPR []string `json:"blocked_by_pr,omitempty"`
-	// UnlockStage and UnlockContracts are the validated stage gate for After, kept with the plan so a saved plan
-	// retains it across a manager restart. Empty means the dependency is mirrored as todo_done.
+	// UnlockStage and UnlockContracts retain historical Agent context on saved plans.
 	UnlockStage     string   `json:"unlock_stage,omitempty"`
 	UnlockContracts []string `json:"unlock_contracts,omitempty"`
 	RequestGate     string   `json:"request_gate,omitempty"`

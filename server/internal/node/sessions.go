@@ -614,6 +614,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	if n.peer != nil {
 		n.noteCheckpointEnds(out)
 	}
+	n.attachSessionRoutes(out, agents)
 	sortNewestFirst(out)
 	return out
 }
