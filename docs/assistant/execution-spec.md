@@ -123,6 +123,11 @@ legacy launcher. The client never needs the alias catalog to submit the selectio
 for older nodes and carries the canonical identity in `exec`; the old SDK `runtime` hint does not reach the node.
 Unknown explicit channels or runtimes are refused rather than silently using a previous launcher.
 
+`POST /assistant/conversations` and the typed `assistant.start` bus request also accept `runtime` and `channel`.
+Persona and Space fresh drafts resolve their explicit route before applying defaults, refuse an unavailable route,
+and keep its canonical spec for later turns. An explicit route supersedes a cleared main conversation's carried pick;
+launcher-only starts retain their existing compatibility behavior.
+
 ### Model discovery
 
 Audience: people configuring a connection in Settings › Models › Connections. The model selector keeps recommended

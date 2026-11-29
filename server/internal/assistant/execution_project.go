@@ -360,3 +360,18 @@ func (s *Service) projectStartSpec(ctx context.Context, machine string, params m
 	}
 	return nil
 }
+
+// projectConversationStart resolves an explicit conversation route before launch defaults or recovery can replace it.
+func (s *Service) projectConversationStart(ctx context.Context, machine string, p StartParams) (StartParams, error) {
+	if strings.TrimSpace(p.Runtime) == "" && strings.TrimSpace(p.Channel) == "" {
+		return p, nil
+	}
+	pick, err := s.execDecl(ctx).projectSpec(p.Launcher, proto.ExecutionSpec{Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort}, machine)
+	if err != nil {
+		return p, err
+	}
+	p.Launcher, p.Runtime, p.Channel = pick.launcher, pick.spec.Runtime, pick.spec.Channel
+	p.Model, p.Effort = pick.spec.Model, pick.spec.Effort
+	p.RequireLauncher = true
+	return p, nil
+}
