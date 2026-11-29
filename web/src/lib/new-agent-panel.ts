@@ -21,6 +21,8 @@ import type { Launcher } from "./types";
 /** What the form holds for the model: `launcher` "" follows Model settings › New agent; `model` "" is the launcher's
  *  default (the model settings' model where the launcher is theirs); `effort` "" is the model's own. */
 export interface ModelChoice {
+  runtime?: string;
+  channel?: string;
   launcher: string;
   model: string;
   effort: string;

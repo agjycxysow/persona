@@ -12,6 +12,7 @@ import { effortTitle } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import { ExecutionCheck } from "./ExecutionCheck";
 import { SimpleModelSheet } from "./SimpleModelSheet";
+import { RouteFields } from "./RouteFields";
 import { VerdictNote } from "./VerdictNote";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,11 +30,6 @@ const catalog: ExecutionCatalog = {
     { name: "solo", kind: "managed", runtimes: ["claude"], models: [{ canonical: "m9" }] },
   ],
   machines: [{ machine: "mac", name: "Mac", online: true, known: true, runtimes: ["claude", "codex"], channels: ["native:claude", "gw", "solo"] }],
-  aliases: [
-    { launcher: "claude", spec: { runtime: "claude", channel: "native:claude" } },
-    { launcher: "gw-claude", spec: { runtime: "claude", channel: "gw" } },
-    { launcher: "gw-codex", spec: { runtime: "codex", channel: "gw" } },
-  ],
   verdicts: [
     allowed({ runtime: "claude", channel: "native:claude", model: "opus", effort: "high" }),
     allowed({ runtime: "claude", channel: "native:claude", model: "opus", effort: "low" }),
@@ -114,7 +110,7 @@ describe("a Persona chat's model panel", () => {
         catalog={catalog}
         picks={recommendedPicks(catalog)}
         machine="mac"
-        current={{ launcher: "claude", model: "opus", effort: "high" }}
+        current={{ runtime: "claude", channel: "native:claude", launcher: "claude", model: "opus", effort: "high" }}
         kept={props.kept}
         onApply={onApply}
         onRestored={props.onRestored}
@@ -140,7 +136,7 @@ describe("a Persona chat's model panel", () => {
     await choose("sheet-model", "m1");
     expect(options("sheet-effort")).toEqual([effortTitle("high")]);
     await click(testId("model-sheet-apply"));
-    expect(onApply).toHaveBeenCalledWith({ launcher: "gw-codex", model: "m1", effort: "high", runtime: "codex", channel: "gw" });
+    expect(onApply).toHaveBeenCalledWith({ launcher: "", model: "m1", effort: "high", runtime: "codex", channel: "gw" });
     expect(onClose).toHaveBeenCalled();
     // the recommended combination's verdict is the catalog's: nothing to ask the hub
     expect(calls.filter((c) => c.url.includes("/execution/validate"))).toEqual([]);
@@ -169,7 +165,7 @@ describe("a Persona chat's model panel", () => {
     expect(options("route-model")).toEqual([t("execution.automatic"), "Model One"]);
     expect(options("route-effort")).toEqual([t("execution.automatic"), effortTitle("low"), effortTitle("high"), effortTitle("xhigh")]);
     await settle();
-    expect(calls.filter((c) => c.url.includes("/execution/validate")).at(-1)?.body).toEqual({ spec: { runtime: "codex", channel: "gw", effort: "high" }, machine: "mac" });
+    expect(calls.filter((c) => c.url.includes("/execution/validate")).at(-1)?.body).toEqual({ spec: { runtime: "codex", channel: "gw" }, machine: "mac" });
   });
 
   it("disables Use on a blocked route and takes an alternative in one tap", async () => {
@@ -236,7 +232,7 @@ describe("a combination's three levels", () => {
     const onBlocked = vi.fn();
     const onPick = vi.fn();
     await act(async () => root.render(
-      <ExecutionCheck machine="mac" launcher="gw-codex" model="m9" effort="high" catalog={catalog} scope="form-a" part="cand-1" onBlocked={onBlocked} onPick={onPick} />,
+      <ExecutionCheck machine="mac" launcher="gw-codex" runtime="codex" channel="gw" model="m9" effort="high" catalog={catalog} scope="form-a" part="cand-1" onBlocked={onBlocked} onPick={onPick} />,
     ));
     await settle();
     expect(calls.filter((c) => c.url.includes("/execution/validate"))[0]?.body).toEqual({ spec: { runtime: "codex", channel: "gw", model: "m9", effort: "high" }, machine: "mac" });
@@ -244,7 +240,7 @@ describe("a combination's three levels", () => {
     expect(anyBlocked("form-a")).toBe(true);
     expect(host.textContent).toContain("The channel doesn't offer m9.");
     await click(testId("verdict-alternative-0"));
-    expect(onPick).toHaveBeenCalledWith({ launcher: "gw-claude", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
     // unmounted, the form is no longer held
     act(() => root.render(<></>));
     expect(anyBlocked("form-a")).toBe(false);
@@ -253,7 +249,7 @@ describe("a combination's three levels", () => {
   it("picks another route through the engine and channel fields", async () => {
     validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
     const onPick = vi.fn();
-    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" model="m1" effort="high" catalog={catalog} onPick={onPick} />));
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m1" effort="high" catalog={catalog} onPick={onPick} />));
     await settle();
     expect($('[data-verdict]')).toBeNull();
     await click(testId("execution-route-toggle"));
@@ -261,19 +257,19 @@ describe("a combination's three levels", () => {
     await choose("route-channel", "gw");
     await settle();
     await click(testId("execution-route-use"));
-    expect(onPick).toHaveBeenCalledWith({ launcher: "gw-claude", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "gw", model: "m1", effort: "high" });
   });
 
-  it("never falls back to the form's launcher for a route no alias runs", async () => {
+  it("takes explicit routes without any catalog launcher mapping", async () => {
     validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
     const onPick = vi.fn();
-    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" model="m9" catalog={catalog} onPick={onPick} />));
+    await act(async () => root.render(<ExecutionCheck machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m9" catalog={catalog} onPick={onPick} />));
     await settle();
     await click(testId("execution-route-toggle"));
     await choose("route-channel", "solo");
     await settle();
     await click(testId("execution-route-use"));
-    expect(onPick).not.toHaveBeenCalled();
+    expect(onPick).toHaveBeenCalledWith({ launcher: "", runtime: "claude", channel: "solo", model: "m9" });
   });
 
   it("checks nothing for a launcher the hub doesn't know as an alias", async () => {
@@ -282,4 +278,35 @@ describe("a combination's three levels", () => {
     expect(calls.filter((c) => c.url.includes("/execution/validate"))).toEqual([]);
     expect(testId("execution-route-toggle")).not.toBeNull();
   });
+});
+
+it("offers recommendations and an arbitrary ID only for passthrough channels", async () => {
+  const onChange = vi.fn();
+  const passthrough = { ...catalog, channels: catalog.channels.map((c) => ({ ...c, model_policy: { mode: "passthrough" as const } })) };
+  await act(async () => root.render(<RouteFields catalog={passthrough} spec={{ channel: "gw", model: "custom/id" }} onChange={onChange} />));
+  expect(testId<HTMLInputElement>("route-model-id")!.value).toBe("custom/id");
+  expect(options("route-model")).toContain("Model One");
+  await act(async () => {
+    const input = testId<HTMLInputElement>("route-model-id")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "vendor/new-model");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(onChange).toHaveBeenLastCalledWith({ channel: "gw", model: "vendor/new-model" });
+  await choose("route-model", "m1");
+  expect(onChange).toHaveBeenLastCalledWith({ channel: "gw", model: "m1" });
+  await act(async () => root.render(<RouteFields catalog={catalog} spec={{ channel: "gw" }} onChange={onChange} />));
+  expect(testId("route-model-id")).toBeNull();
+});
+
+it("renders an unlisted default as Automatic, and permits IDs on legacy empty channels", async () => {
+  const onChange = vi.fn();
+  const legacy = { ...catalog, channels: [{ name: "legacy", kind: "managed" as const }] };
+  await act(async () => root.render(<RouteFields catalog={legacy} spec={{ channel: "legacy", model: "default" }} onChange={onChange} />));
+  expect(testId<HTMLSelectElement>("route-model")!.value).toBe("");
+  expect(options("route-model")).toEqual([t("execution.automatic")]);
+  expect(testId<HTMLInputElement>("route-model-id")!.value).toBe("");
+  const listed = { ...catalog, channels: [{ name: "fixed", kind: "managed" as const, models: [{ canonical: "default" }] }] };
+  await act(async () => root.render(<RouteFields catalog={listed} spec={{ channel: "fixed", model: "default" }} onChange={onChange} />));
+  expect(testId<HTMLSelectElement>("route-model")!.value).toBe("default");
+  expect(testId("route-model-id")).toBeNull();
 });

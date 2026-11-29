@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import {
-  aliasSpec, choosePick, cleanSpec, conversationLastGood, modelLabel, pickEfforts, pickModels, pickOfSpec, restoreConversationLastGood,
+  choosePick, cleanSpec, conversationLastGood, modelLabel, pickEfforts, pickModels, pickOfSpec, restoreConversationLastGood,
   sameSpec, verdictBlocks, type ExecutionCatalog, type ExecutionSpec, type LastGoodSpec, type RecommendedPick, type SpecPick,
 } from "../../lib/execution";
 import { effortTitle } from "../../lib/session-actions";
@@ -23,7 +23,7 @@ export interface SimpleModelSheetProps {
   picks: RecommendedPick[];
   machine: string;
   /** What the chat runs on now: its launcher, model and effort. */
-  current: { launcher: string; model?: string; effort?: string };
+  current: SpecPick;
   /** The chat whose pick the hub keeps (last-good and restore are its); absent: a new conversation or an older hub. */
   kept?: Session;
   header?: ReactNode;
@@ -37,8 +37,7 @@ export interface SimpleModelSheetProps {
 }
 
 export function SimpleModelSheet({ catalog, picks, machine, current, kept, header, onApply, onRestored, onNotice, onMore, onClose }: SimpleModelSheetProps) {
-  const now = aliasSpec(catalog, current.launcher);
-  const startSpec: ExecutionSpec = cleanSpec({ ...now, model: current.model || now?.model, effort: current.effort || now?.effort });
+  const startSpec: ExecutionSpec = cleanSpec(current);
   const [model, setModel] = useState(startSpec.model ?? picks[0]?.model ?? "");
   const [effort, setEffort] = useState(startSpec.effort ?? "");
   const [advanced, setAdvanced] = useState(false);
@@ -85,7 +84,7 @@ export function SimpleModelSheet({ catalog, picks, machine, current, kept, heade
     }
   };
   // the spec is what runs: the hub fills its alias, never the launcher the chat ran before
-  const confirm = () => void run(pickOfSpec(catalog, verdict?.spec && advanced ? { ...verdict.spec, ...cleanSpec(route) } : verdict?.spec ?? spec));
+  const confirm = () => void run(pickOfSpec(verdict?.spec && advanced ? { ...verdict.spec, ...cleanSpec(route) } : verdict?.spec ?? spec));
   const replace = (alt: ExecutionSpec) => {
     setAdvanced(true);
     setRoute(cleanSpec(alt));

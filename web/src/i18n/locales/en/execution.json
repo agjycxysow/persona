@@ -90,8 +90,6 @@
   "model_policy": "Models it runs",
   "model_policy_passthrough": "Any model id (the list is a suggestion)",
   "model_policy_fixed": "Only the listed models",
-  "channel_aliases": "Launcher names",
-  "direct_api": "Direct API",
   "err_fixed_needs_models": "List at least one model, or let it run any model id.",
   "pools_title": "Execution pools",
   "pools_footer": "Bundle local CLI sign-ins and shared gateways behind one stable pool ID. Legacy model profile tiers and direct-API purposes appear automatically until you customize them.",
@@ -153,5 +151,9 @@
   "models_page_pools_hint": "What runs by default, and the pools to choose from.",
   "models_page_connections_hint": "Where models come from: the accounts, keys and gateways you connected.",
   "models_page_computers_hint": "What each computer can run, and how your computers are grouped.",
-  "models_page_uses_hint": "Give a single use its own model."
+  "models_page_uses_hint": "Give a single use its own model.",
+  "recommended_models": "Recommended models",
+  "model_id": "Model ID",
+  "refresh_models": "Refresh models",
+  "models_refreshed": "Models refreshed"
 }

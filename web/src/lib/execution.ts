@@ -113,16 +113,10 @@ export interface CombinationVerdict {
   alternatives?: ExecutionSpec[];
 }
 
-export interface LauncherAlias {
-  launcher: string;
-  spec: ExecutionSpec;
-}
-
 export interface ExecutionCatalog {
   runtimes: RuntimeCapability[];
   channels: ChannelSupply[];
   machines: MachineReadiness[];
-  aliases: LauncherAlias[];
   /** With ?machine=: every runtime × channel pair's verdict there, per listed model and effort. */
   verdicts?: CombinationVerdict[];
 }
@@ -146,8 +140,6 @@ export interface ChannelConfig {
   models?: ChannelModel[];
   model_policy?: ModelPolicy;
   quota?: ChannelQuota;
-  /** Read-only: the launcher names the hub gives the channel's runtimes and direct APIs. */
-  aliases?: LauncherAlias[];
   replace_launchers?: string[];
   rev?: string;
   updated?: string;
@@ -185,6 +177,9 @@ export const executionCatalog = (machine?: string) =>
 /** POST /execution/validate: one combination's verdict, its text in the request's language. */
 export const validateExecution = (spec: ExecutionSpec, machine?: string) =>
   api<CombinationVerdict>("/execution/validate", { method: "POST", json: { spec: cleanSpec(spec), ...(machine ? { machine } : {}) } });
+
+export const refreshExecutionChannelModels = (name: string, revision?: number) =>
+  api<unknown>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
 
 export const executionChannels = () => api<ChannelCatalogView>("/execution/channels");
 
@@ -244,9 +239,9 @@ export const sameSpec = (a: ExecutionSpec, b: ExecutionSpec) => JSON.stringify(c
 /** What a PUT writes: never the read-only fields (has_key, has_headers, rev, updated); empty secrets are left out so the
  *  hub keeps the stored ones. */
 export function writableChannel(c: ChannelConfig): ChannelConfig {
-  const { has_key: _k, has_headers: _h, rev: _r, updated: _u, aliases: _a, api_key, headers, ...rest } = c;
-  void _k; void _h; void _r; void _u; void _a;
-  return { ...rest, ...(api_key?.trim() ? { api_key: api_key.trim() } : {}), ...(headers?.trim() ? { headers: headers.trim() } : {}) };
+  const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, api_key, headers } = c;
+  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers }).filter(([, value]) => value !== undefined));
+  return { ...rest, ...(api_key?.trim() ? { api_key: api_key.trim() } : {}), ...(headers?.trim() ? { headers: headers.trim() } : {}) } as ChannelConfig;
 }
 
 /** One choice of the main chat's model picker: a model and an effort, and the combination behind it. */
@@ -296,6 +291,10 @@ export function channelOptions(catalog: ExecutionCatalog | null | undefined, mac
   return (catalog?.channels ?? []).filter((c) => (!runtime || (c.runtimes ?? []).includes(runtime)) && (!onMachine || onMachine.has(c.name)));
 }
 
+/** Match the hub's effective policy for channels written before model_policy existed. */
+export const channelAllowsModelID = (channel: ChannelSupply | undefined): boolean =>
+  !!channel && (channel.model_policy?.mode ?? (channel.models?.length ? "fixed" : "passthrough")) === "passthrough";
+
 /** The model choices: the channel's models (none listed: any, typed). */
 export function modelOptions(catalog: ExecutionCatalog | null | undefined, channel: string | undefined): ChannelModel[] {
   return channel ? (catalog?.channels.find((c) => c.name === channel)?.models ?? []) : [];
@@ -308,22 +307,17 @@ export function effortOptions(catalog: ExecutionCatalog | null | undefined, chan
   return catalog?.runtimes.find((r) => r.runtime === runtime)?.efforts ?? [];
 }
 
-/** A launcher name's four dimensions (catalog.aliases); undefined when it is no alias the hub knows. */
-export const aliasSpec = (catalog: ExecutionCatalog | null | undefined, launcher: string | undefined): ExecutionSpec | undefined =>
-  launcher ? catalog?.aliases.find((a) => a.launcher === launcher)?.spec : undefined;
-
-/** The launcher alias that runs `spec`'s runtime on its channel (catalog.aliases); undefined when none does. */
-export function aliasFor(catalog: ExecutionCatalog | null | undefined, spec: ExecutionSpec): string | undefined {
-  if (!spec.runtime || !spec.channel) return undefined;
-  return catalog?.aliases.find((a) => a.spec.runtime === spec.runtime && a.spec.channel === spec.channel)?.launcher;
-}
-
 /** A change in one dimension, the dependent ones cleared when they no longer fit (runtime → channel → model → effort). */
 export function narrowSpec(catalog: ExecutionCatalog | null | undefined, machine: string | undefined, spec: ExecutionSpec, patch: ExecutionSpec): ExecutionSpec {
   const next = { ...spec, ...patch };
   if (patch.runtime !== undefined && next.channel && !channelOptions(catalog, machine, next.runtime).some((c) => c.name === next.channel)) next.channel = "";
+  if (patch.runtime === "") { next.channel = ""; next.model = ""; next.effort = ""; }
+  if (patch.channel === "" || (patch.runtime !== undefined && !next.channel)) { next.model = ""; next.effort = ""; }
+  if (patch.model === "") next.effort = "";
+  const passthrough = channelAllowsModelID(catalog?.channels.find((c) => c.name === next.channel));
   const models = modelOptions(catalog, next.channel);
-  if ((patch.runtime !== undefined || patch.channel !== undefined) && next.model && models.length && !models.some((m) => m.canonical === next.model)) next.model = "";
+  if (next.model === "default" && !models.some((m) => m.canonical === "default")) { next.model = ""; next.effort = ""; }
+  if (!passthrough && (patch.runtime !== undefined || patch.channel !== undefined) && next.model && models.length && !models.some((m) => m.canonical === next.model)) { next.model = ""; next.effort = ""; }
   const efforts = effortOptions(catalog, next.channel, next.model, next.runtime);
   if (patch.effort === undefined && next.effort && efforts.length && !efforts.includes(next.effort)) next.effort = "";
   return next;
@@ -362,13 +356,11 @@ export const bridgedExperimental = (v: CombinationVerdict | null | undefined) =>
 /** What a verdict asks of the form: blocked ones can't be confirmed. */
 export const verdictBlocks = (v: CombinationVerdict | null | undefined) => v?.level === "blocked";
 
-/** The pick a spec makes: the four dimensions, which the hub runs (docs/assistant/execution-spec.md "Execution
- *  identity"), and the alias that runs them for display only; empty when the catalog names none, never the launcher
- *  the chat ran before (the hub fills it, or says why the spec can't run). */
-export function pickOfSpec(catalog: ExecutionCatalog | null | undefined, spec: ExecutionSpec): SpecPick {
+/** Carry explicit dimensions to the hub, which resolves legacy launchers at the API boundary. */
+export function pickOfSpec(spec: ExecutionSpec): SpecPick {
   const s = cleanSpec(spec);
   return {
-    launcher: aliasFor(catalog, s) ?? "",
+    launcher: "",
     ...(s.model ? { model: s.model } : {}),
     ...(s.effort ? { effort: s.effort } : {}),
     ...(s.runtime ? { runtime: s.runtime } : {}),

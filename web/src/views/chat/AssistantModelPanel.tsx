@@ -465,7 +465,7 @@ function AssistantModelPanelView({
         catalog={simple}
         picks={picks}
         machine={mid}
-        current={{ launcher: launcher?.name ?? setup.provider, model: state.current?.model ?? setup.model, effort: state.current?.effort ?? setup.effort }}
+        current={{ runtime: chat.session?.model_pick?.runtime, channel: chat.session?.model_pick?.channel, launcher: launcher?.name ?? setup.provider, model: state.current?.model ?? setup.model, effort: state.current?.effort ?? setup.effort }}
         kept={chat.kept && chat.session ? chat.session : undefined}
         header={<PickStrip chat={chat} setup={setup} named={named} onBack={() => { back(); onClose(); }} />}
         onApply={apply}

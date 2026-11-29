@@ -88,8 +88,6 @@
   "model_policy": "使えるモデル",
   "model_policy_passthrough": "任意のモデル ID（一覧はおすすめ）",
   "model_policy_fixed": "一覧のモデルのみ",
-  "channel_aliases": "ランチャー名",
-  "direct_api": "直接 API",
   "err_fixed_needs_models": "モデルを 1 つ以上挙げるか、任意のモデル ID を許可してください。",
   "pools_title": "実行プール",
   "pools_footer": "ローカル CLI サインインと共有ゲートウェイを 1 つのプール ID にまとめます。既存のモデルプロファイルと直接 API 設定は自動的に引き継がれます。",
@@ -151,5 +149,9 @@
   "models_page_pools_hint": "既定で何を使って動かすか、そして選べるプール。",
   "models_page_connections_hint": "モデルの接続元：追加したアカウント、キー、ゲートウェイ。",
   "models_page_computers_hint": "各コンピューターで動かせるものと、コンピューターのグループ分け。",
-  "models_page_uses_hint": "用途ごとに個別のモデルを指定します。"
+  "models_page_uses_hint": "用途ごとに個別のモデルを指定します。",
+  "recommended_models": "おすすめのモデル",
+  "model_id": "モデル ID",
+  "refresh_models": "モデルを更新",
+  "models_refreshed": "モデルを更新しました"
 }
