@@ -449,6 +449,34 @@ describe("ExecutionPoolsCard", () => {
     await save();
     expect(poolPuts()).toHaveLength(2);
     expect(poolPuts()[1].body).toMatchObject({ name: "Renamed here", max_concurrent_tasks: 1, revision: 7 });
+    expect(toast).toHaveBeenCalledWith(t("execution.pool_conflict_kept"));
+  });
+
+  it("says so when the other device changed what was typed here, and keeps what was typed", async () => {
+    await act(async () => { root.render(<ExecutionPoolsCard />); });
+    await flush();
+    await typeName("Mine");
+    poolSaves = [409];
+    view = { ...view, revision: 7, pools: view.pools.map((p, i) => (i === 0 ? { ...p, name: "Theirs" } : p)) };
+    await save();
+    expect(toast).toHaveBeenCalledWith(t("execution.pool_conflict_clash"));
+    await save();
+    expect(poolPuts()[1].body).toMatchObject({ name: "Mine", revision: 7 });
+  });
+
+  it("keeps a pool deleted elsewhere as a new one, and says saving creates it again", async () => {
+    await act(async () => { root.render(<ExecutionPoolsCard />); });
+    await flush();
+    await typeName("Still wanted");
+    poolSaves = [409];
+    view = { ...view, revision: 7, pools: view.pools.slice(1) };
+    await save();
+    expect(toast).toHaveBeenCalledWith(t("execution.pool_deleted_elsewhere"));
+    expect((host.querySelector('input[placeholder="Coding Pool"]') as HTMLInputElement).value).toBe("Still wanted");
+    await save();
+    expect(poolPuts()).toHaveLength(2);
+    expect(poolPuts()[1].url).toMatch(/\/execution\/pools\/claude-local$/);
+    expect(poolPuts()[1].body).toMatchObject({ name: "Still wanted", revision: 7 });
   });
 
   it("checks a save against the revision its draft started from, not one a default slot's change brought", async () => {

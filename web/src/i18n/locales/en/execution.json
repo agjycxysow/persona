@@ -154,5 +154,7 @@
   "models_page_connections_hint": "Where models come from: the accounts, keys and gateways you connected.",
   "models_page_computers_hint": "What each computer can run, and how your computers are grouped.",
   "models_page_uses_hint": "Give a single use its own model.",
-  "pool_conflict_kept": "Execution pools changed elsewhere. Your edits are kept: check them against the latest version and save again."
+  "pool_conflict_kept": "Execution pools changed elsewhere. Your edits are kept and the rest is now the latest version: save again.",
+  "pool_conflict_clash": "This pool was also changed elsewhere in what you edited. Your version is shown: saving replaces the other change there.",
+  "pool_deleted_elsewhere": "This pool was deleted elsewhere. Your edits are kept: saving creates it again."
 }

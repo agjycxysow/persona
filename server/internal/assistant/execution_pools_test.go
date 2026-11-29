@@ -710,3 +710,29 @@ func TestExecutionPoolAgentStartRequiresMachineOrPool(t *testing.T) {
 		t.Fatalf("missing destination: %v", err)
 	}
 }
+
+// agent_start from a pool tells the node to keep the pool's launcher too: one that is gone by the time the start
+// arrives is refused there, not replaced by another of the same kind (#18442).
+func TestExecutionPoolAgentStartKeepsTheLauncherOnTheNode(t *testing.T) {
+	s, f, _ := modelService(t)
+	mux := http.Handler(s)
+	f.sessions["m1"] = nil
+	f.devices = []Device{{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"}}
+	if err := s.store().PutSetting(t.Context(), launchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pool := `{"name":"Local","kind":"node","member_mode":"explicit","machines":["m1"],
+		"candidates":[{"spec":{"runtime":"claude","channel":"native:claude"}}]}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/local", pool); code != 200 {
+		t.Fatalf("save pool: %d %s", code, raw)
+	}
+	if _, err := s.runTool(t.Context(), "server", "conv", "agent_start", json.RawMessage(`{"pool":"local","cwd":"/home/u1/app","prompt":"Reply with pong"}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start", func() bool { return len(startsOf(f)) == 1 })
+	if st := startsOf(f)[0]; st["require_launcher"] != true || st["launcher"] != "claude" {
+		t.Fatalf("node start = %v", st)
+	}
+}

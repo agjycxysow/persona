@@ -1036,6 +1036,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Host != "" {
 			params["host"] = a.Host
 		}
+		if a.Pool != "" {
+			params["require_launcher"] = true // as fitted above: the node does not swap the pool's launcher either
+		}
 		prompt := a.Prompt
 		if a.Ultracode {
 			params["ultracode"] = true

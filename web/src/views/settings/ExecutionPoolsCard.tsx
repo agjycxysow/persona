@@ -132,13 +132,18 @@ function candidateFromRoute(r: RouteRow, kind: ExecutionPoolKind): ExecutionPool
 }
 
 /** After a conflict: the fields the person changed since `base` (the version they started from) stay theirs; every
- *  other field takes `latest`, so a save does not put back what another device changed meanwhile. */
-export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): PoolDraft {
+ *  other field takes `latest`, so a save does not put back what another device changed meanwhile. `clash` says a
+ *  field both changed, differently (the routes are one field): the person's version is kept there, and they are told. */
+export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): { draft: PoolDraft; clash: boolean } {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const next = { ...latest };
+  let clash = false;
   for (const key of Object.keys(mine) as (keyof PoolDraft)[]) {
-    if (JSON.stringify(mine[key]) !== JSON.stringify(base[key])) (next as Record<string, unknown>)[key] = mine[key];
+    if (same(mine[key], base[key])) continue;
+    (next as Record<string, unknown>)[key] = mine[key];
+    if (!same(latest[key], base[key]) && !same(latest[key], mine[key])) clash = true;
   }
-  return next;
+  return { draft: next, clash };
 }
 
 function draftFromPool(p: ExecutionPoolView): PoolDraft {
@@ -280,8 +285,17 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       const latest = draft && !draft.isNew ? view.pools.find((p) => p.id === draft.id) : undefined;
       if (draft && latest && shown.current) {
         const next = draftFromPool(latest);
-        setDraft(rebaseDraft(draft, shown.current, next));
+        const rebased = rebaseDraft(draft, shown.current, next);
+        setDraft(rebased.draft);
         shown.current = next;
+        toast(t(rebased.clash ? "execution.pool_conflict_clash" : "execution.pool_conflict_kept"));
+      } else if (draft && !draft.isNew) {
+        // deleted elsewhere: what was typed stays, and saving it is creating the pool again, as the card says
+        setDraft({ ...draft, isNew: true });
+        shown.current = null;
+        toast(t("execution.pool_deleted_elsewhere"));
+      } else {
+        toast(t("execution.pool_conflict_kept"));
       }
     }
     if (!view || dirty) return;
@@ -383,8 +397,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
       reload();
     } catch (e) {
       if (isRevisionConflict(e)) {
-        // what was typed stays; the save after the reload is checked against the revision it brings
-        toast(t("execution.pool_conflict_kept"));
+        // what was typed stays; the reload says what changed, and the next save is checked against its revision
         rebaseOnLoad.current = true;
         reload();
       } else {
