@@ -42,7 +42,7 @@ rows (preserving the empty-table invariant for `db.CopyTables`):
 2. Healthy or unknown quota headroom ahead of known exhausted (`H <= 0`) candidates.
 3. `sticky_machine` hit when online, allowed, non-blocked, and not quota-exhausted (for retries and continuations).
 4. Combination verdict quality (`allowed` before `notice`, native before bridged).
-5. Declared candidate order, then higher known headroom, then machine ID.
+5. Declared candidate order. Within a candidate, known headroom ranks ahead of unknown headroom, higher values rank first, and machine ID breaks ties.
 
 A candidate that names a `launcher` starts under that launcher and no other: the runtime and channel it leaves out
 are the launcher's, and one it names must be the launcher's own. A save refuses a candidate that disagrees with its

@@ -273,10 +273,11 @@ func (s *Service) fitLauncher(ctx context.Context, m Device, own startPick, para
 	if proto.IsExternalLauncher(name) {
 		return "", startAgent{}, i18n.Err("external-adapter.purpose_unsupported")
 	}
+	strict := own.explicitLauncher() || params["require_launcher"] == true
 	withoutList, scopeErr := s.launcherWithoutInventory(ctx, m.ID, name)
 	if scopeErr != nil {
 		placementOf(ctx).hit(m.ID, "launcher_missing", i18n.Args{"launcher": name})
-		if own.explicitLauncher() {
+		if strict {
 			return "", startAgent{}, scopeErr
 		}
 	}
@@ -311,7 +312,7 @@ func (s *Service) fitLauncher(ctx context.Context, m Device, own startPick, para
 	if known && !here {
 		placementOf(ctx).hit(m.ID, "launcher_missing", i18n.Args{"launcher": name})
 	}
-	if own.explicitLauncher() {
+	if strict {
 		return "", startAgent{}, i18n.Err("assistant-tasks.launcher_not_on_machine", i18n.Args{
 			"machine": firstNonEmpty(m.Name, m.ID), "launcher": name, "launchers": strings.Join(launcherNamesOn(m, list), ", "),
 		})

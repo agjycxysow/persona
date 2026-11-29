@@ -840,7 +840,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if a.Host = strings.TrimSpace(a.Host); checkStartHostName(a.Host) != nil {
 			return "", fmt.Errorf("%w; no agent was started", checkStartHostName(a.Host))
 		}
-		if a.Pool = strings.TrimSpace(a.Pool); a.Pool != "" {
+		a.Pool = strings.TrimSpace(a.Pool)
+		if a.Pool == "" && strings.TrimSpace(a.Machine) == "" {
+			return "", i18n.Err("assistant-execution.err_start_destination")
+		}
+		if a.Pool != "" {
 			tmp := PlanTask{
 				Pool:       a.Pool,
 				Machine:    strings.TrimSpace(a.Machine),

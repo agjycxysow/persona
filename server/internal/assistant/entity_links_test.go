@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestPeerEntityResourcesAndArbitraryLinks(t *testing.T) {
@@ -128,6 +130,9 @@ func TestAttachSessionStartLinksAutoIDsDoNotCollide(t *testing.T) {
 // The links a start asks for are kept together or not at all, and each is new: a start never replaces a link.
 func TestAttachSessionStartLinksAreAllOrNothing(t *testing.T) {
 	s := newTestService(t, newFakeHub())
+	if _, _, err := s.upsertEntityResource(t.Context(), proto.ResourceEntity{ID: "rfc-pools", Title: "Pools design"}); err != nil {
+		t.Fatal(err)
+	}
 	root, child := proto.SessionEntityRef("devbox", "root"), proto.SessionEntityRef("mac", "child")
 	if _, err := s.attachSessionStartLinks(t.Context(), child, []proto.EntityLinkInput{
 		{Peer: root, Direction: "from", Relation: proto.EntityLinkParent},
@@ -260,5 +265,51 @@ func TestEntityResourceStatusIsAClosedSet(t *testing.T) {
 	w := request(s, http.MethodGet, "/api/v1/entities/resources", "")
 	if strings.Contains(w.Body.String(), "shipped") {
 		t.Fatalf("a refused status was kept: %s", w.Body.String())
+	}
+}
+
+func TestAttachSessionStartLinksDirection(t *testing.T) {
+	s, _, _ := modelService(t)
+	const sess = "session:box/work"
+	links, err := s.attachSessionStartLinks(t.Context(), sess, []proto.EntityLinkInput{
+		{Peer: "ext:test/one"}, {Peer: "ext:test/two", Direction: " To "}, {Peer: "ext:test/three", Direction: " FROM "},
+	})
+	if err != nil || len(links) != 3 || links[0].From != sess || links[1].From != sess || links[2].To != sess {
+		t.Fatalf("normalized directions: %+v, %v", links, err)
+	}
+	_, err = s.attachSessionStartLinks(t.Context(), sess, []proto.EntityLinkInput{
+		{Peer: "ext:test/four"}, {Peer: "ext:test/five", Direction: "both"},
+	})
+	view, readErr := s.listEntityLinks(t.Context(), "", "", "", "")
+	if err == nil || readErr != nil || view.Revision != 1 || len(view.Links) != 3 {
+		t.Fatalf("invalid direction: err=%v, revision=%d, links=%d, read=%v", err, view.Revision, len(view.Links), readErr)
+	}
+}
+
+func TestEntityLinksRequireExistingResources(t *testing.T) {
+	s, _, _ := modelService(t)
+	for _, body := range []string{
+		`{"from":"resource:missing","to":"session:box/work"}`,
+		`{"from":"ext:board/card","to":"resource:missing"}`,
+	} {
+		if w := request(s, http.MethodPut, "/api/v1/entities/links/example", body); w.Code != http.StatusNotFound {
+			t.Errorf("PUT %s: %d %s", body, w.Code, w.Body)
+		}
+	}
+	created, err := s.attachSessionStartLinks(t.Context(), "session:box/work", []proto.EntityLinkInput{
+		{Peer: "ext:board/card", Relation: proto.EntityLinkRelates}, {Peer: "resource:missing", Direction: "from"},
+	})
+	if !errors.Is(err, errEntityNotFound) || len(created) != 0 {
+		t.Errorf("missing resource in batch: links=%v, err=%v", created, err)
+	}
+	bus := &BusHub{svc: s, helloed: make(chan struct{})}
+	close(bus.helloed)
+	_, err = bus.request(t.Context(), assistantwire.MethodEntitySessionLinks, json.RawMessage(`{"session":"session:box/work","links":[{"peer":"resource:missing"}]}`))
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != proto.CodeNotFound {
+		t.Errorf("missing resource over the bus: %v", err)
+	}
+	if v, err := s.listEntityLinks(t.Context(), "", "", "", ""); err != nil || v.Revision != 0 || len(v.Links) != 0 {
+		t.Errorf("refused writes changed graph: %+v, %v", v, err)
 	}
 }

@@ -5,7 +5,3 @@ const FeatureExecutionPools = "execution_pools"
 
 // FeatureEntityLinks announces peer ResourceEntity nodes and arbitrary EntityLinks across Sessions and Resources.
 const FeatureEntityLinks = "entity_links"
-
-func init() {
-	Features = append(Features, FeatureExecutionPools, FeatureEntityLinks)
-}

@@ -3,15 +3,21 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestStartSessionWithPoolParentAndLinks(t *testing.T) {
@@ -42,7 +48,7 @@ func TestStartSessionWithPoolParentAndLinks(t *testing.T) {
 	var gotNodeParams map[string]any
 	var gotLinks assistantwire.EntitySessionLinksParams
 
-	connectGuardManagerWith(t, srv.URL, assistantwire.AssistantID, token, func(method string, raw json.RawMessage) (any, error) {
+	manager := connectGuardManagerWith(t, srv.URL, assistantwire.AssistantID, token, func(method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case assistantwire.MethodExecutionPoolResolve:
 			var p assistantwire.ExecutionPoolResolveParams
@@ -107,6 +113,7 @@ func TestStartSessionWithPoolParentAndLinks(t *testing.T) {
 			return map[string]any{}, nil
 		}
 	})
+	poolManagerHello(t, manager, proto.FeatureExecutionPools, proto.FeatureEntityLinks)
 	h.devices.mu.Lock()
 	h.devices.upOpen = map[string]bool{devicesOwner: true}
 	h.devices.mu.Unlock()
@@ -187,7 +194,7 @@ func TestStartSessionWithPoolDualMachineRoutingAndConflict(t *testing.T) {
 	var startedMachine string
 	var startedParams map[string]any
 
-	connectGuardManagerWith(t, srv.URL, assistantwire.AssistantID, token, func(method string, raw json.RawMessage) (any, error) {
+	manager := connectGuardManagerWith(t, srv.URL, assistantwire.AssistantID, token, func(method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case assistantwire.MethodExecutionPoolResolve:
 			var p assistantwire.ExecutionPoolResolveParams
@@ -244,6 +251,7 @@ func TestStartSessionWithPoolDualMachineRoutingAndConflict(t *testing.T) {
 			return map[string]any{}, nil
 		}
 	})
+	poolManagerHello(t, manager, proto.FeatureExecutionPools, proto.FeatureEntityLinks)
 	h.devices.mu.Lock()
 	h.devices.upOpen = map[string]bool{devicesOwner: true}
 	h.devices.mu.Unlock()
@@ -375,8 +383,8 @@ func TestStartSessionResolvesThePoolOnTheRequestsManager(t *testing.T) {
 		}
 	}
 	const other = "m-0b0b0b"
-	connectGuardManager(t, h, srv.URL, assistantwire.AssistantID, answer(assistantwire.AssistantID))
-	connectGuardManager(t, h, srv.URL, other, answer(other))
+	poolManagerHello(t, connectGuardManager(t, h, srv.URL, assistantwire.AssistantID, answer(assistantwire.AssistantID)), proto.FeatureExecutionPools)
+	poolManagerHello(t, connectGuardManager(t, h, srv.URL, other, answer(other)), proto.FeatureExecutionPools)
 
 	start := func(manager string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","prompt":"go"}`))
@@ -402,5 +410,109 @@ func TestStartSessionResolvesThePoolOnTheRequestsManager(t *testing.T) {
 	}
 	if code := start("m-0c0c0c"); code != http.StatusNotFound || count(other) != 1 || count(assistantwire.AssistantID) != 1 {
 		t.Fatalf("a start naming a manager the hub does not know: %d, asked %v", code, asked)
+	}
+}
+
+func poolManagerHello(t *testing.T, manager *guardManager, capabilities ...string) {
+	t.Helper()
+	if err := manager.call(t, busHello, map[string]any{"id": manager.id, "capabilities": capabilities}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecutionPoolFeaturesFollowDefaultManager(t *testing.T) {
+	h := newTestHub(t)
+	const pools, links = proto.FeatureExecutionPools, proto.FeatureEntityLinks
+	both := []string{pools, links}
+	h.keepExtReport("extension", &extwire.Report{Features: both})
+	other := helloManager(t, h, "m-0b0b0b")
+	other.presence.Capabilities = both
+	wantFeatures(t, "only other manager and extension", h.features(), nil, both)
+	m := helloManager(t, h, assistantwire.AssistantID, both...)
+	for _, caps := range [][]string{nil, {pools}, {links}, both} {
+		m.presence.Capabilities = caps
+		got := h.features()
+		for _, feature := range both {
+			if slices.Contains(got, feature) != slices.Contains(caps, feature) {
+				t.Errorf("manager capabilities %v: feature %s listed=%v", caps, feature, slices.Contains(got, feature))
+			}
+		}
+	}
+	managerGone(h, assistantwire.AssistantID)
+	wantFeatures(t, "default disconnected", h.features(), nil, both)
+}
+
+func TestStartSessionPoolAdmission(t *testing.T) {
+	const pool = proto.FeatureExecutionPools
+	for _, tc := range []struct {
+		name, body             string
+		caps                   []string
+		saturated              bool
+		status                 int
+		code                   string
+		resolves, fits, starts int32
+	}{
+		{"missing pool launcher", `{"pool":"coding"}`, []string{pool}, false, 400, "", 1, 1, 0},
+		{"manager returned a replacement", `{"pool":"coding","machine_id":"machine"}`, []string{pool}, false, 409, proto.CodeLauncherMissing, 1, 1, 0},
+		{"ordinary start swaps", `{"machine_id":"machine","launcher":"codex"}`, nil, false, 200, "", 0, 1, 1},
+		{"caller launcher overrides pool", `{"pool":"coding","launcher":"codex"}`, []string{pool}, false, 200, "", 1, 1, 1},
+		{"saturated", `{"pool":"coding"}`, []string{pool}, true, 409, "pool_saturated", 1, 0, 0},
+		{"older pool manager", `{"pool":"coding"}`, []string{proto.FeatureEntityLinks}, false, 409, "manager_outdated", 0, 0, 0},
+		{"older links manager", `{"machine_id":"machine","links":[{"peer":"ext:board/card"}]}`, []string{pool}, false, 409, "manager_outdated", 0, 0, 0},
+		{"older parent manager", `{"machine_id":"machine","parent":"session:machine/root"}`, []string{pool}, false, 409, "manager_outdated", 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			var resolves, fits, starts atomic.Int32
+			startReceiptNode(t, h, func(_ context.Context, raw json.RawMessage) (any, error) {
+				starts.Add(1)
+				var in struct{ Launcher string }
+				if err := json.Unmarshal(raw, &in); err != nil || in.Launcher != "codex-cpa" {
+					t.Errorf("node launcher: %s, %v", raw, err)
+				}
+				return map[string]any{"session": proto.Session{SessionID: "created"}}, nil
+			})
+			left, right := net.Pipe()
+			t.Cleanup(func() { left.Close(); right.Close() })
+			hub, manager := rpc.New("h", left), rpc.New("m", right)
+			manager.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				switch method {
+				case assistantwire.MethodExecutionPoolResolve:
+					resolves.Add(1)
+					return proto.ExecutionPoolResolveResult{Machine: "machine", PoolName: "Coding", Launcher: "codex", Saturated: tc.saturated,
+						Kind: proto.ExecutionPoolNode, Verdict: proto.CombinationVerdict{Level: proto.CombinationAllowed}}, nil
+				case assistantwire.MethodAgentStartParams:
+					fits.Add(1)
+					var p assistantwire.AgentStartParams
+					if err := json.Unmarshal(raw, &p); err != nil {
+						return nil, err
+					}
+					if p.Params["require_launcher"] == true && tc.code != proto.CodeLauncherMissing {
+						return nil, &rpc.Error{Code: assistantwire.CodeBadRequest, Message: "Launcher codex is unavailable"}
+					}
+					p.Params["launcher"] = "codex-cpa"
+					return map[string]any{"params": p.Params}, nil
+				}
+				return nil, nil
+			}
+			go hub.Serve(t.Context(), left)
+			go manager.Serve(t.Context(), right)
+			h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: hub,
+				presence: busPresence{ID: assistantwire.AssistantID, Capabilities: tc.caps}}}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(tc.body))
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
+			w := httptest.NewRecorder()
+			h.startSession(inboxLocaleWriter{w, i18n.En}, r)
+			var body struct{ Code, Error string }
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.status || tc.code != "" && body.Code != tc.code || resolves.Load() != tc.resolves || fits.Load() != tc.fits || starts.Load() != tc.starts {
+				t.Errorf("HTTP %d %s; resolve/fit/start = %d/%d/%d", w.Code, w.Body, resolves.Load(), fits.Load(), starts.Load())
+			}
+			if tc.saturated && body.Error != "Coding is already running its maximum number of tasks. Try again when one finishes." {
+				t.Errorf("saturation message = %q", body.Error)
+			}
+		})
 	}
 }

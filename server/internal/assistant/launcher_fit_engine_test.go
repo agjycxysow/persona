@@ -218,3 +218,29 @@ func containsAll(text string, words ...string) bool {
 	}
 	return true
 }
+
+func TestFitRequiredPoolLauncher(t *testing.T) {
+	s, f, _ := modelService(t)
+	f.sessions["box"] = nil
+	f.devices = []Device{{ID: "box", Name: "Box", Online: true, Engine: proto.EnginePaseo}}
+	f.hostLaunchers = map[string][]proto.Launcher{"box": {{Name: "codex-cpa", Agent: "codex", Source: "paseo"}}}
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.codex"})
+	start := func(params map[string]any) (map[string]any, error) {
+		return s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "box", Params: params, Lang: "en"})
+	}
+	if p, err := start(map[string]any{"launcher": "codex", "require_launcher": true}); err == nil || !containsAll(err.Error(), "codex", "Box") {
+		t.Errorf("missing required launcher: params %v, err %v", p, err)
+	}
+	if p, err := start(map[string]any{"launcher": "codex"}); err != nil || p["launcher"] != "codex-cpa" {
+		t.Errorf("ordinary start: params %v, err %v", p, err)
+	}
+	if p, err := start(map[string]any{"launcher": "codex-cpa", "require_launcher": true}); err != nil || p["launcher"] != "codex-cpa" {
+		t.Errorf("available required launcher: params %v, err %v", p, err)
+	}
+	// A default that is missing from a terminal host must also respect the exact-launcher flag.
+	f.launcherList = []proto.Launcher{{Name: "other", Source: "zshrc"}}
+	params := map[string]any{"launcher": "missing", "require_launcher": true}
+	if _, _, err := s.fitLauncher(t.Context(), Device{ID: "box"}, startPick{}, params); err == nil || params["launcher"] != "missing" {
+		t.Errorf("required terminal launcher: params %v, err %v", params, err)
+	}
+}
