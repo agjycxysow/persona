@@ -57,7 +57,7 @@
   "mcp_tools.assistant#inbox_move": 735,
   "mcp_tools.assistant#inbox_post": 1266,
   "mcp_tools.assistant#inbox_suggest": 3105,
-  "mcp_tools.assistant#interaction_answer": 1479,
+  "mcp_tools.assistant#interaction_answer": 1475,
   "mcp_tools.assistant#kb_get": 1073,
   "mcp_tools.assistant#kb_history_plan": 2417,
   "mcp_tools.assistant#kb_history_resume": 720,

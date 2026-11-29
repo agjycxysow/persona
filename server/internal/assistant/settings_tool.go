@@ -67,6 +67,9 @@ type ownChange struct {
 	// reversible is present only on the audited, exactly restorable settings. Its raw before-image distinguishes an
 	// unset pointer from an explicitly saved default; applyAutomatic checks it again under the settings write lock.
 	reversible *reversibleSetting
+	// decisionClass optionally overrides proto.SettingDecisionClass when a setting's decision class depends on its
+	// payload (e.g. standing authorizations adding an outward message or spending grant).
+	decisionClass proto.DecisionClass
 }
 
 const autoApproveReversibleSettingsKey = "assistant.auto_approve_reversible_settings"
@@ -797,9 +800,13 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	if toolName == "" {
 		toolName = "persona_settings"
 	}
+	class := change.decisionClass
+	if !class.Valid() {
+		class = proto.SettingDecisionClass(o.Key, action, false)
+	}
 	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
 		Kind: proto.IxPermission, ToolName: toolName, Summary: proposal, ToolInput: shown, SessionTitle: "Persona",
-		CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
+		DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
 	op := approvalops.Operation{
 		Replacement: call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + o.Key,
 		Denied:      "The user declined the change: nothing changed.",

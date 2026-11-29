@@ -136,6 +136,14 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		t.Model = strings.TrimSpace(t.Model)
 		t.Speed = strings.TrimSpace(t.Speed)
 		t.Permission = strings.TrimSpace(t.Permission)
+		if t.Pool = strings.TrimSpace(t.Pool); t.Pool != "" {
+			if err := s.applyTaskPool(ctx, t); err != nil {
+				return "", fmt.Errorf("task %d: %w", i+1, err)
+			}
+			// The pool's mode counts as the one asked for: a continuation that switches provider does not
+			// replace it with its predecessor's (below).
+			asked = *t.CallerPermission
+		}
 		if err := s.normalizePlacementConstraints(ctx, t); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
@@ -169,12 +177,6 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		if err := t.checkRole(scope != nil); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
-		}
-		if t.Machine != "" {
-			if m, ok := s.machineByName(ctx, t.Machine); ok && t.Role == roleLeader && s.isWorkMachine(m.ID) {
-				return "", fmt.Errorf("task %d: role \"leader\" cannot run on %s: a work-trust computer gives its agents only the "+
-					"reporting tools, so it could not supervise workers. Put the task leader on a computer you own", i+1, m.Name)
-			}
 		}
 		if err := t.normalizeMachinePolicy(); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)

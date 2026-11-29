@@ -285,7 +285,8 @@ func TestSnapshotCloseout(t *testing.T) {
 }
 
 // In the live snapshot an agent's line ends with what its closeout claims of merging and deploying, and with the
-// hub's finding where that differs; a turn that is not finished is under "unread" with its line.
+// hub's finding where that differs. Finished-unread agents are a count there (#16606), so the two whose turn is not
+// finished stopped on the user's decision here, which keeps their rows under "unread".
 func TestGoldenAssistantSnapshotCloseout(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
@@ -303,9 +304,9 @@ func TestGoldenAssistantSnapshotCloseout(t *testing.T) {
 	for sid, w := range map[string]proto.WorkState{
 		"aaaaaaaa-1": {Phase: proto.WorkDone, Line: "登录不再丢会话", Closeout: &proto.Closeout{Status: proto.CloseoutDone,
 			Merged: proto.CloseoutYes, Deployed: proto.CloseoutNo, Checked: &proto.CloseoutChecked{Merged: proto.CloseoutYes, Deployed: proto.CloseoutNo}}},
-		"bbbbbbbb-2": {Line: "没做完：还差线上验证", Closeout: &proto.Closeout{Status: proto.CloseoutNotDone, Merged: proto.CloseoutNo,
+		"bbbbbbbb-2": {Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "没做完：还差线上验证", Closeout: &proto.Closeout{Status: proto.CloseoutNotDone, Merged: proto.CloseoutNo,
 			Missing: "还差线上验证"}},
-		"cccccccc-3": {Line: "说已部署，但线上不是这次的改动", Closeout: &proto.Closeout{Status: proto.CloseoutDone, Merged: proto.CloseoutYes,
+		"cccccccc-3": {Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "说已部署，但线上不是这次的改动", Closeout: &proto.Closeout{Status: proto.CloseoutDone, Merged: proto.CloseoutYes,
 			Deployed: proto.CloseoutYes, Checked: &proto.CloseoutChecked{Merged: proto.CloseoutYes, Deployed: proto.CloseoutNo}}},
 		"dddddddd-4": {Phase: proto.WorkDone, Line: "文档写好了", Closeout: &proto.Closeout{Status: proto.CloseoutDone}},
 	} {

@@ -66,7 +66,6 @@ export function SimpleModelSheet({ catalog, picks, machine, current, kept, heade
   const { verdict, checking } = useVerdict(advanced || !known ? spec : null, machine, known);
   const blocked = verdictBlocks(verdict);
   const unchanged = sameSpec(spec, startSpec) && (!advanced || sameSpec(route, startSpec));
-  const launcher = verdict?.launcher || (!advanced ? chosen?.launcher : undefined) || current.launcher;
 
   const pickModel = (m: string) => {
     setModel(m);
@@ -85,7 +84,8 @@ export function SimpleModelSheet({ catalog, picks, machine, current, kept, heade
       setBusy(false);
     }
   };
-  const confirm = () => void run(pickOfSpec(verdict?.spec && advanced ? { ...verdict.spec, ...cleanSpec(route) } : spec, launcher, current.launcher));
+  // the spec is what runs: the hub fills its alias, never the launcher the chat ran before
+  const confirm = () => void run(pickOfSpec(catalog, verdict?.spec && advanced ? { ...verdict.spec, ...cleanSpec(route) } : verdict?.spec ?? spec));
   const replace = (alt: ExecutionSpec) => {
     setAdvanced(true);
     setRoute(cleanSpec(alt));

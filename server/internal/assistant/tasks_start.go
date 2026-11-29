@@ -102,10 +102,6 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 		}
 		p.Tasks[i].Permission = strings.TrimSpace(p.Tasks[i].Permission)
 		if p.Tasks[i].Machine != "" {
-			if m, ok := s.machineByName(ctx, p.Tasks[i].Machine); ok && p.Tasks[i].Role == roleLeader && s.isWorkMachine(m.ID) {
-				return nil, planInvalid{fmt.Errorf("task %d: role \"leader\" cannot run on %s: a work-trust computer gives its agents only "+
-					"the reporting tools, so it could not supervise workers. Put the task leader on a computer you own", i+1, m.Name)}
-			}
 			if !s.placeTask(ctx, &p.Tasks[i]) {
 				return nil, i18n.Err("assistant-tasks.task_no_machine", i18n.Args{"task": p.Tasks[i].Title, "machine": strconv.Quote(p.Tasks[i].Machine)})
 			}
@@ -1853,9 +1849,6 @@ func (s *Service) retryTaskStart(ctx context.Context, todoID string, with retryW
 	m, ok := s.machineByName(ctx, t.Machine)
 	if !ok {
 		return nil, false, i18n.Err("assistant-tasks.no_machine", i18n.Args{"machine": strconv.Quote(t.Machine)})
-	}
-	if err := s.leaderOnWorkMachine(&t, m); err != nil { // a retry of a leader plan saved on a computer that is work-trust now
-		return nil, false, fmt.Errorf("%w; nothing was started", err)
 	}
 	if !m.Reachable {
 		return nil, false, machineOffline(m.Name)

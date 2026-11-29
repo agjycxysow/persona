@@ -2835,6 +2835,8 @@ def assistant_state(space="", archived=False):
            "minutes_days": 0 if cfg["minutes_days"] == 0 or cfg["recording_text_days"] == 0 else max(cfg["minutes_days"], cfg["recording_text_days"]),
            "conversations": [s for s in ASSISTANT if s["machine_id"] == cfg["machine_id"] and s.get("space", "") == space
                              and (archived or not s.get("archived"))]}
+    if machine_alerts.ON and not space:
+        out["machine_handoffs"] = True
     if not os.environ.get("MOCK_LEGACY_HUB"):
         out["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(MANAGERS["default"], INTEGRATIONS_V2_DEFAULT)
         out.update(work_guide=MANAGER_WORK_GUIDES.get(MANAGERS["default"], False), agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
@@ -3448,6 +3450,8 @@ if os.environ.get("MOCK_STAGE_DONE") == "1":
          "created_at": ago(hours=1), "updated_at": ago(minutes=5), "stage": "develop", "stage_kind": "general",
          "spaces": [], "agents": []},
     ])
+if machine_alerts.ON:
+    machine_alerts.install_todos(TODOS_INIT, SESSIONS, ASSISTANT_CONFIG["main"])
 TODOS = copy.deepcopy(TODOS_INIT)
 
 _DIRECTION_STATE_ORDER = {"needs_you": 0, "review": 1, "stuck": 2, "working": 3, "planned": 4}
@@ -12318,8 +12322,6 @@ def _agy_settings():  # Settings › Antigravity Settings: the node's whitelist 
          "options": ["default", "accept-edits", "auto", "plan"], "default": "default", "value": "default"},
         {"key": "toolPermission", "title": "工具权限", "detail": "调用工具或跑命令前要不要问你；选 always-proceed 会自动放行所有权限检查（全部放行）", "type": "enum",
          "options": ["ask", "always-proceed"], "default": "ask", "value": None},
-        {"key": "modelProvider", "title": "模型接入方式", "detail": "oauth 走 Google / Antigravity 登录；填了 GOOGLE_GEMINI_BASE_URL + GEMINI_API_KEY 时选 gemini", "type": "enum",
-         "options": ["oauth", "gemini"], "default": "oauth", "value": None},
         {"key": "showFeedbackSurvey", "title": "显示反馈问卷", "detail": "在终端里偶尔弹出反馈调查", "type": "bool", "default": True, "value": None},
     ]
 
@@ -28636,6 +28638,7 @@ class H(BaseHTTPRequestHandler):
         if providers_route(self, self.command, p, parse_qs(urlparse(self.path).query), self.last_body): return
         if chat_pins_route(self, p, parse_qs(urlparse(self.path).query)): return
         if doctor_route(self, p, "POST"): return
+        if machine_alerts.handoff_route(self, self.command, p, MACHINES, SESSIONS, ASSISTANT_CONFIG["main"], TASK_FEED, broadcast): return
         if self.command == "POST" and machine_alerts.route(self, "POST", MACHINES, SYSTEMS, metric_latest, broadcast): return
         if text_lookup_mock.route(self, self.command, p, {}, self.last_body, broadcast): return
         if history_route(self, p, parse_qs(urlparse(self.path).query)): return

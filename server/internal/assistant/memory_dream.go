@@ -53,7 +53,7 @@ func (s *Service) memoryDream(ctx context.Context) {
 	}
 	cfg := s.settings(ctx)
 	machine := s.confirmedMainMachine(ctx, cfg)
-	if !s.sameMachine(machine, cfg.MachineID) || s.isWorkMachine(machine) {
+	if !s.sameMachine(machine, cfg.MachineID) {
 		return
 	}
 	chat, ok := s.session(ctx, machine, cfg.Main)
@@ -136,7 +136,7 @@ func (s *Service) memoryDream(ctx context.Context) {
 		current := s.settings(ctx)
 		if current.Main != cfg.Main || !s.sameMachine(current.MachineID, machine) ||
 			!s.sameMachine(s.confirmedMainMachine(ctx, current), machine) ||
-			!s.hello(ctx).Assistant.MemoryDreaming || s.isWorkMachine(machine) || s.sessionBusy(ctx, machine, cfg.Main) {
+			!s.hello(ctx).Assistant.MemoryDreaming || s.sessionBusy(ctx, machine, cfg.Main) {
 			return
 		}
 		if err := s.call(ctx, machine, DeviceAssistantMemory, map[string]any{

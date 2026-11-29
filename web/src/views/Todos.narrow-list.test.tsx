@@ -67,7 +67,9 @@ const mount = async (at: string) => {
   await settle();
 };
 const row = (id: string) => host.querySelector<HTMLElement>(`[data-todo="${id}"]`)!;
-const current = () => [...host.querySelectorAll<HTMLElement>("[data-todo][aria-current]")].map((el) => el.dataset.todo);
+const current = () =>
+  [...host.querySelectorAll<HTMLElement>('[data-todo] [data-testid="todo-row-open"][aria-current="true"]')]
+    .map((el) => el.closest<HTMLElement>("[data-todo]")?.dataset.todo);
 // the to-dos whose page asked the hub for its repositories or decisions
 const loaded = () => [...new Set(api.mock.calls.map(([path]) => /^\/todos\/([^/?]+)\/(?:repositories|decisions)/.exec(path)?.[1]).filter(Boolean))];
 const detail = () => host.querySelector("[data-testid=todos-detail-column]")!;

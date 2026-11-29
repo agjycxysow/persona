@@ -126,10 +126,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		machine = in.MachineID
 	}
-	if s.isWorkMachine(machine) {
-		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-start.work_machine"))
-		return
-	}
 	if in.Launcher != "" {
 		if err := s.checkLauncher(ctx, machine, in.Launcher); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)

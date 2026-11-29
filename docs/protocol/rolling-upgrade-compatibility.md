@@ -57,6 +57,7 @@
 | --- | --- |
 | `integrations_v2`, `expected_integrations_v2` | A missing boolean in the selected assistant’s profile keeps legacy Settings and a read-only Labs row. A supporting manager returns `true` after reading an unset preference and preserves an explicit `false` across sparse updates. It rejects a different expectation with 409. An unreadable cold profile returns 503, and channel receipts are retried by the hub. |
 | `thread_mode`, `thread_idle_hours` | The web offers editing on installed extension channels reporting a supported mode. Older clients preserve both values on partial writes. With a mode unset, thread-capable channels keep their opaque group and thread routes. Complete topic coordinates can identify a topic while the feature is enabled. Switching off uses legacy message threads and 30 days of inactivity. Switching back on reuses saved preferences. In split modes older plugins can still supply the opaque `thread` key. |
+| Channel `revision`, `expected_revision` | Send `expected_revision` when the selected assistant returns a channel `revision`. Older assistants omit the field. Older clients can omit the expectation and the supporting assistant checks the revision from its request snapshot at commit time. HTTP 409 `settings_moved` asks the client to fetch the detail again. The version counter is stored with the existing channel preferences and defaults to zero for older data. |
 | Topic bindings in `channels` | The new manager stores one topic identity, alias index and generation in `thread_topics` and writes the legacy `threads` projection for an older manager. With legacy-only storage it imports live bindings. An older manager can read and update the projection. On roll-forward, a legacy write can omit the new identity, generation and unbound aliases. Newer-only writes preserve them across restart and across Labs changes. |
 | `target_override` | Optional detail metadata. Clients can display the reported `topics`, `groups_and_topics`, or `threads` precedence hint. An absent hint needs no placeholder. Older clients ignore it and can still edit the default target. |
 | `configuration.*.section` | A manifest property can group a field under `connection`, `channel`, `inbox`, or `advanced`. Omitted or empty keeps the existing form valid. Older clients ignore the returned form hint. Extensions declaring the hint need a matching minimum hub version in `engines.persona` for install-time validation. |
@@ -73,10 +74,14 @@ the current value. An older node continues to list all discovered sessions until
 Session state carries optional `external_resume` and `launch_transcript` provenance. When the filter is enabled,
 `state.load` also returns `older_persona_starts`, a list of session and transcript IDs outside the full session-state
 window. Enabling the option on a connected node includes that list in the partial `node.configure` update.
-`GET` and `PUT /api/v1/machines/persona-session-filter` return `{on, configured}`. `PUT` accepts `{on}` from a
-full-credential device and saves one override for all of the hub's computers. The hub sends the optional
-`persona_session_filter_mode` value (`on` or `off`) to each manager in the hello and `devices.config`. Omission
-and unknown modes keep the machines' file defaults. A client hides the control when the route is absent.
+`GET` and `PUT /api/v1/machines/persona-session-filter` return `{on, configured}`. They are a devices manager's
+routes (`devicewire.Routes`): the hub relays them to the manager the request names, else the default one, and
+answers 503 `assistant_offline` while it is away. `PUT` accepts `{on}` from a full-credential device and saves one
+override, in that manager's settings, for all of its computers; the manager then tells the apps
+`persona_session_filter`. Until the switch is first changed, the machines' file defaults hold. A client hides the
+control when the route is absent. Hubs built between #18350 and #18480 answered these routes themselves and sent
+the choice to the managers as `persona_session_filter_mode` in the hello and `devices.config`; no released hub did,
+and a current manager ignores that field.
 
 ### Agent tab naming (#15387)
 
@@ -363,6 +368,17 @@ reads each binding's alias as the name of its runtime or direct API, its Base UR
 and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
 seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
 
+### The spec as the execution identity
+
+A pick, a tier candidate, a switch request and a logical segment keep the spec (runtime, channel, canonical model,
+effort); the launcher is the alias that runs it. Older clients that send only `launcher` are read once as the spec it
+stands for. A send, a warm and a segment preparation carry `exec` (`proto.ExecTurn`) beside `launcher`, `model` and
+`effort`, which the hub sets to the alias and the upstream's values: an older computer ignores `exec` and runs exactly
+what it ran before. The catalog's `combinations` (one verdict per alias) became `verdicts` (one per runtime × channel
+pair), and `CombinationVerdict.launcher` and `LastGoodSpec.launcher` are gone; the Web that reads them ships with the
+hub, and the apps never read them. Segments written before carry an empty `runtime` and `channel` and are read through
+their launcher.
+
 ### New omp sessions in herdr and Orca (#11964)
 
 Both old and new nodes can return an empty model list for `omp`. New clients request the launcher models for the
@@ -486,6 +502,18 @@ going offline and a hub restart (D10 and D13 of `docs/plans/plan-derived-counts.
 | Older manager and new node | The older manager ignores `node.update.draining`, `node.info.update_draining`, and the extra fields on `node.restarting`, keeping its existing confirmation flow. Locally, the new node still protects its drain from premature watchdog rollback and arms a fresh post-`exec` deadline at handover. |
 | New node with older backup watchdog (disk drift) | Because the watchdog process is launched from the backup binary on disk, `BeginDrain` both marks `draining: true` in the marker and slides `deadline` forward while the draining resident is alive, so even an older backup binary that ignores `draining` never rolls back a live draining resident. Adopted external binaries (#15708) refresh only their adoption deadline and never create a backup or watchdog. |
 | Older client and new hub | `deploy_phase: "draining"` is an optional string alongside `deploying: true`; clients that do not know `"draining"` keep treating the machine as actively deploying until completion. |
+
+## Connector starting state (#18455)
+
+`ConnectorState` adds the additive `"starting"` value for connectors that are initializing or preparing their runtime environment before they are ready to handle requests. No protocol version floor changes.
+
+| Pair | Behavior |
+| --- | --- |
+| New hub and new client | Hub reports `status: "starting"` during startup preparation and polls every 3s (instead of 30s) until ready; clients show a calm neutral starting indicator and progress text without error alerts or fix steps, and poll until ready. |
+| New hub and older client | Older clients map unknown `status: "starting"` to a neutral unknown/gray state rather than red `"error"`, and render cleanly without crashing. |
+| Older hub and new client | Older hubs continue emitting `capabilities: []` (`undescribed`) or existing states during startup; new clients keep existing 1s `undescribed` polling and state handling unchanged. |
+| New extension returning `starting` and older hub | JSON decoding in `proc` succeeds without crashing; older `extmgr`/`subscriptionsui` map unrecognized status values to channel/integration/built-in error states (and older `conformance` rejects `"starting"`), matching pre-fix behavior. |
+| Older extension and new hub | An older extension still using `state: "error"` continues working unchanged; the new hub itself initializes unstarted `proc.Conn` instances and `host.StateStarting` / `host.StateStopped` linked hosts as `connector.StateStarting`. |
 
 ## Apple 端交接
 

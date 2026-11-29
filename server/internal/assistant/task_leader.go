@@ -204,7 +204,7 @@ func leaderToolList() []proto.Tool {
 
 // runtimeLeaderTools supplies plugin registration schemas and checks individual sessions at tool activation.
 func (s *Service) runtimeLeaderTools(ctx context.Context, machine, session string, guestHint bool) []proto.Tool {
-	if s.isWorkMachine(machine) || guestHint {
+	if guestHint {
 		return nil
 	}
 	if session != "" {

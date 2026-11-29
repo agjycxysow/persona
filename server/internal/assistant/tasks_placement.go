@@ -61,10 +61,6 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 		return false
 	}
 	alt, note, moved := s.healthDetour(ctx, m, s.startLauncher(ctx, t.Launcher), func(alt Device) bool {
-		if t.Role == roleLeader && s.isWorkMachine(alt.ID) { // a task leader never lands on a work-trust computer
-			placementOf(ctx).hit(alt.ID, "leader_work_machine", nil)
-			return false
-		}
 		if t.scratchWorkspace() {
 			if !alt.ScratchWorkspace {
 				placementOf(ctx).hit(alt.ID, "scratch_unsupported", nil)
@@ -92,16 +88,6 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 		}
 	}
 	return moved
-}
-
-// leaderOnWorkMachine refuses a task leader placed on a work-trust computer: its agents there get only the reporting
-// tools, so the role could not work, and the privacy boundary is not widened for it.
-func (s *Service) leaderOnWorkMachine(t *PlanTask, m Device) error {
-	if t.Role == roleLeader && s.isWorkMachine(m.ID) {
-		return fmt.Errorf("role \"leader\" cannot run on %s: a work-trust computer gives its agents only the reporting tools, so it could "+
-			"not supervise workers. Put the task leader on a computer you own", m.Name)
-	}
-	return nil
 }
 
 // noteWhy adds note to t's why (once), in brackets after the assistant's reason: the card shows it.
@@ -569,8 +555,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if len(t.DoneWhen) > 0 { // what the supervisor will check (supervise.go)
 		prompt += "\n\n" + prompts.RenderTaskDoneWhen(t.DoneWhen)
 	}
-	var entry prompts.TaskHandoff // none verified: a work machine, no to-do
-	if t.TodoID != "" && !s.isWorkMachine(m.ID) {
+	var entry prompts.TaskHandoff // none verified: no to-do
+	if t.TodoID != "" {
 		entry = s.taskEntry(ctx, m.ID, fit)
 		rules = append(rules, prompts.RenderTaskHandoff(entry))
 	}

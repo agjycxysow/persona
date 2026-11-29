@@ -527,6 +527,8 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       return item.ref && !isLater ? <MessageCard item={item} /> : null;
     case "inbox_suggestion":
       return item.ref ? <Suspense fallback={null}><LazyHandoffCard item={item} /></Suspense> : null;
+    case "machine_handoff":
+      return <Suspense fallback={null}><LazyMachineHandoffLine item={item} /></Suspense>;
     case "urgent_call":
       // an urgent call (docs/assistant/urgent-call.md): its row, loaded with the first one
       return <Suspense fallback={null}><LazyUrgentCallLine item={item} /></Suspense>;
@@ -713,6 +715,7 @@ function useSayToPersona(conversation: string) {
 const LazyMessageDraft = lazy(() => import("./MessageDraft"));
 // a hand-off conversation's write-back (#5932): loaded with the first such card
 const LazyHandoffCard = lazy(() => import("./HandoffCard").then((m) => ({ default: m.HandoffCard })));
+const LazyMachineHandoffLine = lazy(() => import("./MachineHandoffLine"));
 const LazyUrgentCallLine = lazy(() => import("./UrgentCallLine").then((m) => ({ default: m.UrgentCallLine })));
 export const draftTasks = { useTodo, useTaskNow, progressOf, TaskMark, openTask };
 

@@ -463,7 +463,7 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 		if len(r.st.SupervisePending) == 0 {
 			r.st.SupervisePending = nil
 		}
-		s.saveRelayLocked()
+		s.saveRelayBestEffortLocked()
 	}
 	persisted := make(map[string]superviseSignal, len(r.st.SupervisePending))
 	for id, g := range r.st.SupervisePending {
@@ -928,7 +928,7 @@ func (s *Service) forgetSupervisePending(keys ...string) {
 	if len(r.st.SupervisePending) == 0 {
 		r.st.SupervisePending = nil
 	}
-	s.saveRelayLocked()
+	s.saveRelayBestEffortLocked()
 }
 
 // forgetSupervisePendingPrefix removes any durable outbox entries whose signal id begins with prefix.
@@ -952,7 +952,7 @@ func (s *Service) forgetSupervisePendingPrefix(prefix string) {
 	if len(r.st.SupervisePending) == 0 {
 		r.st.SupervisePending = nil
 	}
-	s.saveRelayLocked()
+	s.saveRelayBestEffortLocked()
 }
 
 // superviseTimings are how supervision messages gather and space out (Service.superviseTimes; a zero field: the

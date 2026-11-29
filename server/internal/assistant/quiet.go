@@ -280,7 +280,7 @@ func (s *Service) replaceQueuedNotice(to string, msg relayMsg) bool {
 		// The first one may be going in right now (drainRelays takes it off once delivered): leave it.
 		if q[i].Tool == noticeTool && q[i].State != "" && q[i].From == msg.From && (i > 0 || !b.draining[to]) {
 			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
-			s.saveRelayLocked()
+			s.saveRelayBestEffortLocked()
 			return true
 		}
 	}
@@ -327,7 +327,7 @@ func (s *Service) dropQueuedNeeds(todoID string) bool {
 		}
 	}
 	if changed {
-		s.saveRelayLocked()
+		s.saveRelayBestEffortLocked()
 	}
 	return removed || changed
 }

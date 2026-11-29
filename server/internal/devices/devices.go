@@ -133,6 +133,7 @@ type Devices struct {
 	logf func(format string, args ...any)
 
 	transfers  transfers     // computer to computer file transfers running or just over (transfer.go)
+	net        netBridge     // tunnels between computers bridged in memory (net_bridge.go)
 	held       heldBook      // the owner's messages held for Agents whose computer is away (held.go)
 	heldStarts heldStartBook // the owner's new-Agent starts held while their computer is away (held_starts.go)
 
@@ -222,6 +223,7 @@ func New(o Options) *Devices {
 	d := &Devices{opts: o, logf: o.Logf, gotCh: make(chan struct{}), ready: make(chan struct{}), byID: map[string]*Machine{}, ownWait: ownListWait,
 		reportDue: make(chan struct{}, 1), usageWrites: make(chan usageWrite, 1024), usageWait: usageGather,
 		metricWrites: make(chan db.MachineSample, metricsQueue), metricsWait: metricsGather, reqPrefix: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	d.net.token = randomHex(6)
 	// The account-pool gateways' usage windows (usagegateways.go, #2595): manager.json's usage section as it is now.
 	var usage UsageConfig
 	if o.ConfigFile != "" {
@@ -255,6 +257,7 @@ func (d *Devices) Run(ctx context.Context) error {
 	d.mu.Lock()
 	d.ctx = mctx
 	d.mu.Unlock()
+	d.closeOpenNetTunnels(ctx)
 	d.loadWarm(ctx)
 	d.loadPathUIDs(ctx)
 	d.restoreRuntimeUsage(ctx, time.Now())
@@ -295,6 +298,7 @@ func (d *Devices) Run(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	d.stopping.Store(true)
+	d.netCutAll(nodeproto.NetCutManagerRestart)
 	sctx, cancel := context.WithTimeout(mctx, 5*time.Second)
 	d.saveWarm(sctx)
 	cancel()
@@ -342,6 +346,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 		}
 	}
 	d.fleetRegroup()
+	d.netRecheckConfig()
 	// Where the hub is, what it is called, whether the computer waits to be confirmed: Persona Link shows them.
 	if was := linkSays(old); was != linkSays(cfg) {
 		d.links.sendEndpoints(d.linkEndpoints)
@@ -350,11 +355,6 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	// (attentionFor: pending, machines[].trust, a member's records), an empty one otherwise. A computer that has
 	// the latest gets nothing.
 	d.spreadAttention()
-	if old.PersonaSessionFilter != cfg.PersonaSessionFilter && ctx != nil {
-		for _, m := range d.machinesNow() {
-			go m.applyPersonaSessionFilter(ctx)
-		}
-	}
 	if member := cfg.Mesh != nil && cfg.Mesh.Member; member != wasMember {
 		// The hub joined a group (its computers are the center's to connect now: let them go at once) or became its
 		// center (connect them again, its own and the members').
@@ -486,6 +486,7 @@ func (d *Devices) startMachines(ctx context.Context) {
 	}
 	d.entries = keep
 	d.mu.Unlock()
+	d.netCutBeforeStop(gone, replaced)
 	for _, m := range gone {
 		d.logf("[%s] no longer in the list: let go", m.cfg.ID)
 		m.stop()
@@ -717,6 +718,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if strings.HasPrefix(p.Method, "session.codex.takeover.") {
 		return nil, &rpc.Error{Code: "user_confirmation_required", Message: i18n.Err("codex-takeover.user_only").Error()}
 	}
+	if strings.HasPrefix(p.Method, "net.") {
+		return nil, errReservedNetMethod
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("no machine %q", p.MachineID)}
@@ -865,6 +869,10 @@ func (d *Devices) Notify(p devicewire.NodeEvent) {
 	if strings.HasPrefix(p.Event, "session.codex.takeover.") {
 		return
 	}
+	if hubEventBlocked(p.Event, p.Params) {
+		d.logf("[%s] dropped hub %s for reserved tunnel namespace", p.MachineID, p.Event)
+		return
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return
@@ -919,7 +927,6 @@ func (d *Devices) summaryOf(m *Machine) Summary {
 		HomeReal: m.info.HomeReal, DataDir: m.info.DataDir, Executable: m.info.Executable,
 		Online: m.online || m.warmLocked(time.Now())}
 	m.mu.Unlock()
-	s.Trust = d.machineTrust(m)
 	s.Reachable = m.reachable()
 	return s
 }
@@ -972,7 +979,6 @@ func (d *Devices) Views() []View {
 		v := View{Summary: Summary{ID: m.cfg.ID, Name: m.name(), Kind: m.cfg.Kind, SSHHost: m.cfg.SSHHost, Home: m.info.Home,
 			DataDir: m.info.DataDir, Online: m.online || m.warmLocked(time.Now())}, Info: m.info}
 		m.mu.Unlock()
-		v.Trust = d.machineTrust(m)
 		v.Reachable = m.reachable()
 		out = append(out, v)
 	}
@@ -1017,7 +1023,7 @@ func (d *Devices) Relist(ctx context.Context, id string) error {
 
 // Summary is one machine for the assistant (assistantwire.Device).
 type Summary struct {
-	ID, Name, Kind, SSHHost, Home, DataDir, Trust string
+	ID, Name, Kind, SSHHost, Home, DataDir string
 	// HomeReal is Home with its links followed, when the node says it is another path (proto.NodeInfo.HomeReal).
 	HomeReal string
 	// Executable is the file its node runs from (proto.NodeInfo.Executable), as the node.info its connection began with
@@ -1098,6 +1104,9 @@ func (d *Devices) NodeAnnounced(id, capability string) bool {
 func (d *Devices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
 	if reservedOwnerControl(method) {
 		return nil, errReservedOwnerControl
+	}
+	if strings.HasPrefix(method, "net.") {
+		return nil, errReservedNetMethod
 	}
 	m := d.machineByID(id)
 	if m == nil {

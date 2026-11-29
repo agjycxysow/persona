@@ -267,7 +267,7 @@ func (s *Service) recordQueuedDoubt(to string, msg *relayMsg) {
 			}
 			q[i].Looks, q[i].LookAfter, q[i].ConfirmFails = msg.Looks, msg.LookAfter, msg.ConfirmFails
 			b.st.Queue[to] = q
-			_ = s.saveRelayLocked()
+			s.saveRelayBestEffortLocked()
 			break
 		}
 	}

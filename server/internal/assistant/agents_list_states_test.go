@@ -50,3 +50,29 @@ func TestAgentsListDoneAndMutedUseTheSnapshotCategories(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot gives finished-unread agents as a count with agents_list state=unread (#16606): that filter lists them
+// with the work conclusion their snapshot row used to carry, and the default list stays as short as it was.
+func TestAgentsListUnreadTellsTheConclusion(t *testing.T) {
+	f := newFakeHub()
+	now := time.Now()
+	f.setSessions("box",
+		proto.Session{SessionID: "unread-half", Title: "差线上验证", State: proto.StateUnread, UpdatedAt: now.Add(-time.Hour),
+			Work: &proto.WorkState{Line: "没做完：还差线上验证"}, LastText: "先停在这里"},
+		proto.Session{SessionID: "unread-plain", Title: "没有结论", State: proto.StateUnread, UpdatedAt: now, LastText: "写好了"},
+		proto.Session{SessionID: "plain-idle", Title: "普通空闲", State: proto.StateIdle, UpdatedAt: now})
+	s := newStorelessService(t, f)
+
+	unread := s.describeAgents(context.Background(), "unread", "", "")
+	for _, want := range []string{"session_id=unread-half", "    结论：没做完：还差线上验证\n", "session_id=unread-plain", "    最后说：写好了\n"} {
+		if !strings.Contains(unread, want) {
+			t.Errorf("state=unread lacks %q:\n%s", want, unread)
+		}
+	}
+	if strings.Contains(unread, "plain-idle") {
+		t.Errorf("state=unread included an idle agent:\n%s", unread)
+	}
+	if active := s.describeAgents(context.Background(), "active", "", ""); !strings.Contains(active, "session_id=unread-half") || strings.Contains(active, "结论：") {
+		t.Errorf("the default list grew a conclusion line:\n%s", active)
+	}
+}

@@ -82,7 +82,7 @@ import {
   taskNow,
 } from "../lib/todos";
 import { todoLook, waitOf, type WaitReason } from "../lib/todo-wait-reason";
-import type { AgentState, Interaction, Launcher, Machine } from "../lib/types";
+import type { Interaction, Launcher, Machine, StatusMarkState } from "../lib/types";
 import { Button, cx, Dialog, IconButton, Loading, Menu, Spinner, toast, useMenu } from "../ui/atoms";
 import { contextMenuProps } from "../ui/context-menu";
 import { SHEET_QUERY } from "../ui/overlay";
@@ -114,6 +114,7 @@ import {
   listFilterCounts,
   matchesKindFilter,
   matchesListFilter,
+  sortTodosForList,
   sortTriageGroups,
   type TodoKindFilter,
   type TodoListFilter,
@@ -201,7 +202,8 @@ const SORT_KEY = "persona.todos.sort";
 
 /** A filter's and a sort's name, as the menu and the chip say them. */
 const filterLabel = (f: TodoListFilter) => t(`todos.filter_${f}`);
-const sortLabel = (s: TodoListSort) => t(`todos.sort_${s}`);
+const sortLabel = (s: TodoListSort, todosV2 = false) =>
+  todosV2 && s === "recent" ? t("todos.v2_sort_smart") : t(`todos.sort_${s}`);
 const kindFilterLabel = (k: TodoKindFilter) => t(`todos.kind_filter_${k}`);
 
 type TodoGrouping = "status" | "folder" | "direction" | "request";
@@ -349,6 +351,8 @@ function TodoListView({
   // A row's menu (#4429), where it opens and whether the row's checkbox showed the to-do open; the day picker it opens
   const [rowMenu, setRowMenu] = useState<{ id: string; at: MenuAt; open: boolean } | null>(null);
   const [dueFor, setDueFor] = useState<string>();
+  const [rowDirectionFor, setRowDirectionFor] = useState<string>();
+  const [rowParentFor, setRowParentFor] = useState<string>();
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [showDone, setShowDone] = useState(false);
@@ -505,12 +509,13 @@ function TodoListView({
   // Lightweight All / To-dos / Tasks filter gated behind todos_v2 (#14642); turning todos_v2 off reverts immediately.
   const [kindFilter, setKindFilter] = useTodoPreference<TodoKindFilter>("persona.todos.kindFilter", (value) => isTodoKindFilter(value) ? value : "all");
   const effectiveKindFilter: TodoKindFilter = todosV2 ? kindFilter : "all";
-  // Shared blockers summary strip gated behind todos_v2 (#14728, #17938).
+  // Shared blockers summary strip gated behind todos_v2 (#14728, #17938, #18345).
   const rawSharedBlockers = useStore((s) => s.sharedBlockers);
   const visibleTodoIds = useMemo(() => new Set(todos.map((td) => td.id)), [todos]);
+  const needsYouIdSet = useMemo(() => new Set(needs.keys()), [needs]);
   const sharedBlockers = useMemo(
-    () => (todosV2 ? parseSharedBlockers(rawSharedBlockers, visibleTodoIds, todosById) : []),
-    [todosV2, rawSharedBlockers, visibleTodoIds, todosById],
+    () => (todosV2 ? parseSharedBlockers(rawSharedBlockers, visibleTodoIds, todosById, needsYouIdSet) : []),
+    [todosV2, rawSharedBlockers, visibleTodoIds, todosById, needsYouIdSet],
   );
   const closedCursors = useStore((s) => s.closedCursors);
   const closedLoading = useStore((s) => s.closedLoading);
@@ -664,15 +669,77 @@ function TodoListView({
     matchesListFilter(td, listFilter, tick) &&
     matchesKindFilter(td, effectiveKindFilter) &&
     matchesSharedBlocker(td, activeBlocker);
-  // Filter by search query
-  const matchesSearch = (t: Todo) => {
+  // Filter by search query (including PR numbers, direction/project names, repo names/aliases, and blocker/wait targets)
+  const matchesSearch = (td: Todo) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    return (
-      t.title.toLowerCase().includes(q) ||
-      (t.notes ?? "").toLowerCase().includes(q) ||
-      (responsibleOf(t)?.name.toLowerCase().includes(q) ?? false)
-    );
+    if (
+      td.title.toLowerCase().includes(q) ||
+      (td.notes ?? "").toLowerCase().includes(q) ||
+      (responsibleOf(td)?.name.toLowerCase().includes(q) ?? false)
+    ) {
+      return true;
+    }
+    const qPrDigits = /^#?(\d+)$/.exec(q)?.[1];
+    const matchText = (value?: string | null) => {
+      if (!value) return false;
+      const lower = value.toLowerCase();
+      if (lower.includes(q)) return true;
+      if (qPrDigits) {
+        return new RegExp(`(?:#|!|\\/(?:pull|merge_requests)\\/)${qPrDigits}\\b`, "i").test(lower);
+      }
+      return false;
+    };
+    if (
+      matchText(td.pr_url) ||
+      matchText(td.pr_status?.url) ||
+      matchText(td.pr_status?.title) ||
+      matchText(td.repo_gate?.blocking_pr) ||
+      matchText(td.repo_gate?.blocking_repo) ||
+      matchText(td.effective_direction_name) ||
+      matchText(td.direction_id ? directionLabel(td.direction_id) : undefined) ||
+      matchText(resolveDirection?.(td)?.label) ||
+      matchText(td.project) ||
+      matchText(td.project ? projectName(td.project) : undefined) ||
+      matchText(td.wait?.waiting_on) ||
+      matchText(td.wait?.reason) ||
+      matchText(td.wait?.handoff_todo_id ? todosById.get(td.wait.handoff_todo_id)?.title : undefined)
+    ) {
+      return true;
+    }
+    if (td.other_prs?.some((pr) => matchText(pr.url) || matchText(pr.title))) return true;
+    if (
+      td.active_blockers?.some(
+        (b) =>
+          matchText(b.target_title) ||
+          matchText(b.target_ref) ||
+          matchText(todosById.get(b.target_ref)?.title),
+      )
+    ) {
+      return true;
+    }
+    if (td.prerequisite_blockers?.some((id) => matchText(id) || matchText(todosById.get(id)?.title))) {
+      return true;
+    }
+    if (td.spaces?.some((sp) => matchText(sp.space) || matchText(sp.machine_id))) return true;
+    const repos = (td as Todo & { repositories?: readonly { repo_id?: string; directory_alias?: string; name?: string; full_name?: string; source_snapshot?: { identity?: { full_name?: string; name?: string; owner?: string; canonical_url?: string } } }[] }).repositories;
+    if (
+      Array.isArray(repos) &&
+      repos.some(
+        (r) =>
+          matchText(r.repo_id) ||
+          matchText(r.directory_alias) ||
+          matchText(r.name) ||
+          matchText(r.full_name) ||
+          matchText(r.source_snapshot?.identity?.full_name) ||
+          matchText(r.source_snapshot?.identity?.name) ||
+          matchText(r.source_snapshot?.identity?.owner) ||
+          matchText(r.source_snapshot?.identity?.canonical_url),
+      )
+    ) {
+      return true;
+    }
+    return false;
   };
   // a search and the filter narrow the to-dos first; the sections (or the folders) place what is left
   const filterTodo = (t: Todo) => matchesSearch(t) && inFilter(t);
@@ -792,7 +859,11 @@ function TodoListView({
   const cancelledCount = boardStatus?.goalFold.triaged.cancelled ?? filteredCancelled.length;
   const projectGroups = useSteady(
     // a folder holding a to-do in Needs you says so, a failed start waiting on the owner too (audit item 13)
-    useMemo(() => groupTodosByProject(filteredUncompleted, lookup, Date.now(), projectName, (td) => sectionOf.get(td.id) === "waiting"), [filteredUncompleted, lookup, projectName, sectionOf]),
+    useMemo(() => {
+      const grouped = groupTodosByProject(filteredUncompleted, lookup, Date.now(), projectName, (td) => sectionOf.get(td.id) === "waiting");
+      if (!todosV2 || listSort === "recent") return grouped;
+      return grouped.map((g) => ({ ...g, todos: sortTodosForList(g.todos, listSort) }));
+    }, [filteredUncompleted, lookup, projectName, sectionOf, todosV2, listSort]),
     steadyGroups,
   );
   // each section gets only its own rows' views, so one row's change re-renders that row's section alone
@@ -889,28 +960,32 @@ function TodoListView({
   // reorganizing updates the direction grouping immediately without interrupting running Agents.
   const directionSections = useMemo(() => {
     if (grouping !== "direction" || !byDirection) return [];
+    let sections: ReturnType<typeof consumeBoardDirectionGroups>;
     if (serverBoard) {
-      return consumeBoardDirectionGroups({
+      sections = consumeBoardDirectionGroups({
         todos: windowTodos,
         board: serverBoard,
         matchesFilter: hasAnyFilter ? filterTodo : undefined,
         resolveFallbackName: directionLabel,
         ungroupedLabel: t("todos.direction_uncategorized"),
       });
+    } else {
+      if (!hasTreeDirections) return [];
+      const openTodos = filteredUncompleted.filter((td) => placed.open.has(td.id));
+      sections = resolveDirectionSections({
+        tree: directionTree,
+        openTodos,
+        todosV2,
+        resolveDirectionName: (d) =>
+          todosV2 && d.secretary
+            ? t("todos.direction_uncategorized")
+            : directionTitle(d, leaderTitles?.find((c) => c.session_id === d.id)?.title),
+        resolveFallbackName: directionLabel,
+      });
     }
-    if (!hasTreeDirections) return [];
-    const openTodos = filteredUncompleted.filter((td) => placed.open.has(td.id));
-    return resolveDirectionSections({
-      tree: directionTree,
-      openTodos,
-      todosV2,
-      resolveDirectionName: (d) =>
-        todosV2 && d.secretary
-          ? t("todos.direction_uncategorized")
-          : directionTitle(d, leaderTitles?.find((c) => c.session_id === d.id)?.title),
-      resolveFallbackName: directionLabel,
-    });
-  }, [grouping, byDirection, serverBoard, windowTodos, hasAnyFilter, search, listFilter, effectiveKindFilter, activeBlocker, tick, hasTreeDirections, directionTree, filteredUncompleted, placed, todosV2, leaderTitles, directionLabel]);
+    if (!todosV2 || listSort === "recent") return sections;
+    return sections.map((sec) => ({ ...sec, todos: sortTodosForList(sec.todos, listSort) }));
+  }, [grouping, byDirection, serverBoard, windowTodos, hasAnyFilter, search, listFilter, effectiveKindFilter, activeBlocker, tick, hasTreeDirections, directionTree, filteredUncompleted, placed, todosV2, leaderTitles, directionLabel, listSort]);
   // Group completed to-dos by effective direction under todos_v2 By-direction view (#17181).
   const completedDirectionBuckets = useMemo((): CompletedDirectionBucket[] => {
     if (!todosV2 || grouping !== "direction") return [];
@@ -920,11 +995,16 @@ function TodoListView({
     for (const group of hasAnyFilter ? [] : serverBoard?.direction_groups ?? []) {
       const id = group.direction_id || DONE_UNCATEGORIZED_ID;
       const uncategorized = id === DONE_UNCATEGORIZED_ID;
-      const count = group.counts.done;
-      serverCounts.set(id, count);
-      if (count === 0) continue;
-      const label = uncategorized ? t("todos.direction_uncategorized") : group.label?.trim() || directionLabel(id) || id;
-      buckets.set(id, { id, label, uncategorized, count, todos: [] });
+      const nextCount = (serverCounts.get(id) ?? 0) + group.counts.done;
+      serverCounts.set(id, nextCount);
+      if (nextCount === 0) continue;
+      const existing = buckets.get(id);
+      if (existing) {
+        existing.count = nextCount;
+      } else {
+        const label = uncategorized ? t("todos.direction_uncategorized") : group.label?.trim() || directionLabel(id) || id;
+        buckets.set(id, { id, label, uncategorized, count: nextCount, todos: [] });
+      }
     }
     for (const td of filteredCompleted) {
       const dir = resolveDirection?.(td);
@@ -942,7 +1022,7 @@ function TodoListView({
         buckets.set(id, bucket);
       }
       bucket.todos.push(td);
-      bucket.count = serverCounts.get(id) ?? bucket.todos.length;
+      bucket.count = Math.max(serverCounts.get(id) ?? 0, bucket.todos.length);
     }
     const activeOrder = new Map<string, number>();
     directionSections.forEach((sec, idx) => {
@@ -985,13 +1065,24 @@ function TodoListView({
   );
 
   const directionDoneFold = todosV2 && grouping === "direction";
-  const doneOpen = directionDoneFold ? doneDirectionOpen === "1" : showDone;
+  const selectedInCompleted = Boolean(selectedId && filteredCompleted.some((td) => td.id === selectedId));
+  const selectedInCancelled = Boolean(selectedId && filteredCancelled.some((td) => td.id === selectedId));
+  const storedDoneOpen = directionDoneFold ? doneDirectionOpen === "1" : showDone;
+  const doneOpen = storedDoneOpen || (hasSearch && filteredCompleted.length > 0) || selectedInCompleted;
+  const cancelledOpen = showCancelled || (hasSearch && filteredCancelled.length > 0) || selectedInCancelled;
   const reviewDirectionCompleted = useCallback((directionKey: string) => {
     setDoneDirectionFilter(directionKey);
     setDoneDirectionOpen("1");
     if (closedHistory.hasMore && !closedHistory.loading) closedHistory.onLoad();
     setDoneScrollSeq((n) => n + 1);
   }, [setDoneDirectionFilter, setDoneDirectionOpen, closedHistory]);
+  useEffect(() => {
+    if (!selectedInCompleted || activeDoneDirection === null || !selectedId) return;
+    const selectedBucket = completedDirectionBuckets.find((b) => b.id === activeDoneDirection);
+    if (selectedBucket && !selectedBucket.todos.some((td) => td.id === selectedId)) {
+      setDoneDirectionFilter(null);
+    }
+  }, [selectedInCompleted, activeDoneDirection, selectedId, completedDirectionBuckets, setDoneDirectionFilter]);
 
   useEffect(() => {
     if (doneScrollSeq === 0) return;
@@ -1009,7 +1100,11 @@ function TodoListView({
   // last day, accepted, deployed, inactive), which the tree never lists, in their status sections, as Android does
   // (`DirectionTree.todoRows`), so a to-do ticked here moves to Just finished rather than out of the list.
   const directionRest = useMemo(() => {
-    if (grouping !== "direction" || !byDirection || serverBoard) return [];
+    if (grouping !== "direction" || !byDirection) return [];
+    if (serverBoard) {
+      const shelved = sortTriageGroups(displayTriaged.sections.shelved, listSort);
+      return shelved.length > 0 ? [{ sec: "shelved" as const, groups: shelved }] : [];
+    }
     return TRIAGE_SECTIONS.filter((sec) => sec !== "done" && sec !== "cancelled")
       .map((sec) => ({
         sec,
@@ -1022,19 +1117,39 @@ function TodoListView({
         ),
       }))
       .filter((s) => s.groups.length > 0);
-  }, [grouping, byDirection, triaged, placed, listSort]);
-  // what waits on the user that the filter leaves out: the line over the sections says how many (#3740)
+  }, [grouping, byDirection, serverBoard, displayTriaged, triaged, placed, listSort]);
+  // what waits on the user that any active filter leaves out: the line over the list says how many (#3740, #18345)
   const hiddenWaitingCount = useMemo(
     () => {
-      if (listFilter === "all") return 0;
-      const searched = todos.filter((td) => matchesSearch(td) && matchesKindFilter(td, effectiveKindFilter));
-      const shown = (td: Todo) => matchesListFilter(td, listFilter, tick);
+      if (!hasNonSearchFilter) return 0;
+      const searched = todos.filter(matchesSearch);
+      const shown = (td: Todo) => inFilter(td);
       return projectedNeeds
-        ? searched.filter((td) => projectedNeeds.has(td.id) && matchesSharedBlocker(td, activeBlocker) && !shown(td)).length
+        ? searched.filter((td) => projectedNeeds.has(td.id) && !shown(td)).length
         : hiddenWaiting(searched, shown, lookup, Date.now(), restored, superseded);
     },
-    [todos, lookup, restored, search, listFilter, effectiveKindFilter, superseded, tick, projectedNeeds, activeBlocker],
+    [todos, lookup, restored, search, listFilter, effectiveKindFilter, superseded, tick, projectedNeeds, activeBlocker, hasNonSearchFilter],
   );
+  const activeFilterSummary = useMemo(
+    () =>
+      [
+        effectiveKindFilter !== "all" ? kindFilterLabel(effectiveKindFilter) : "",
+        listFilter !== "all" ? filterLabel(listFilter) : "",
+        activeBlocker?.label ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    [effectiveKindFilter, listFilter, activeBlocker],
+  );
+  const clearAllFilters = useCallback(() => {
+    chooseFilter("all");
+    if (effectiveKindFilter !== "all") setKindFilter("all");
+    if (selectedBlockerKey !== null) setSelectedBlockerKey(null);
+  }, [effectiveKindFilter, selectedBlockerKey, setKindFilter, setSelectedBlockerKey]);
+  const clearSearchAndFilters = useCallback(() => {
+    setSearch("");
+    clearAllFilters();
+  }, [clearAllFilters]);
   const filterCounts = useMemo(() => listFilterCounts(todos.filter((td) => matchesSearch(td) && matchesKindFilter(td, effectiveKindFilter)), tick), [todos, search, effectiveKindFilter, tick]);
   const onRestore = useCallback(
     (id: string) => {
@@ -1127,6 +1242,63 @@ function TodoListView({
 
   // The to-do open beside the calendar: the address's, while it is there.
   const selectedTodo = calendarOn && selectedId ? todos.find((td) => td.id === selectedId) : undefined;
+  const calendarTodos = useMemo(
+    () => (todosV2 ? todos.filter((td) => matchesKindFilter(td, effectiveKindFilter) && matchesSearch(td)) : todos),
+    [todosV2, todos, effectiveKindFilter, search, todosById, directionLabel, resolveDirection, projectName],
+  );
+  const calendarPaneRef = useRef<HTMLDivElement>(null);
+  const calendarDetailRef = useRef<HTMLDivElement>(null);
+  const pushedCalendarId = useRef<string | undefined>(undefined);
+  const calendarReturnId = useRef<string | undefined>(undefined);
+  const openFromCalendar = useCallback(
+    (id: string) => {
+      pushedCalendarId.current = id;
+      calendarReturnId.current = id;
+      navigate(calendarRoute(calendarMode, anchor, id, todosV2 ? selectedManager : undefined));
+    },
+    [calendarMode, anchor, todosV2, selectedManager],
+  );
+  const backToCalendar = useCallback(() => {
+    if (selectedId && pushedCalendarId.current === selectedId) {
+      pushedCalendarId.current = undefined;
+      history.back();
+    } else {
+      navigate(calendarRoute(calendarMode, anchor, undefined, todosV2 ? selectedManager : undefined), true);
+    }
+  }, [selectedId, calendarMode, anchor, todosV2, selectedManager]);
+  const backCalendarRef = useRef(backToCalendar);
+  backCalendarRef.current = backToCalendar;
+  useLayoutEffect(() => {
+    if (!calendarOn) return;
+    const pane = calendarPaneRef.current;
+    if (!pane) return;
+    if (selectedTodo) {
+      const hidden = !pane.getClientRects().length;
+      if (hidden) {
+        calendarReturnId.current = selectedTodo.id;
+        calendarDetailRef.current?.querySelector<HTMLElement>('[data-testid="todo-calendar-back"]')?.focus();
+      }
+      return;
+    }
+    const id = calendarReturnId.current;
+    calendarReturnId.current = undefined;
+    if (id) {
+      const entry = [...pane.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-entry"]')].find((el) => el.dataset.todoId === id);
+      entry?.focus();
+    }
+  }, [calendarOn, selectedTodo]);
+  useEffect(() => {
+    if (!calendarOn || !selectedTodo) return;
+    const onKey = (e: KeyboardEvent) => {
+      const pane = calendarPaneRef.current;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || !pane || pane.getClientRects().length) return;
+      if (hasOpenOverlayModal() || isEditableTarget(e.target)) return;
+      e.preventDefault();
+      backCalendarRef.current();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [calendarOn, selectedTodo]);
 
   // Active agents of current selected todo
   const activeAgents = useMemo(() => {
@@ -1162,6 +1334,49 @@ function TodoListView({
       navigate(boardOn ? boardRoute(id) : listRoute(id));
     },
     [selectedId, boardOn, listRoute],
+  );
+  const scrollRowIntoView = useCallback((id: string) => {
+    const run = () => {
+      const box = listBox.current;
+      if (!box) return;
+      const target = [...box.querySelectorAll<HTMLElement>("[data-todo]")].find((el) => el.dataset.todo === id);
+      target?.scrollIntoView?.({ behavior: scrollBehavior(), block: "nearest" });
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+    else run();
+  }, []);
+  // Ensure deep-linked todos (e.g. from Overview into a folded child or folded group) scroll into view once expanded.
+  useEffect(() => {
+    if (!selectedId || calendarOn || boardOn || requestMode) return;
+    if (pushedId.current === selectedId) return;
+    scrollRowIntoView(selectedId);
+  }, [selectedId, calendarOn, boardOn, requestMode, scrollRowIntoView]);
+  const openPrerequisiteTodo = useCallback(
+    (todoId: string) => {
+      if (activeBlocker && !activeBlocker.todo_ids.includes(todoId)) {
+        setSelectedBlockerKey(null);
+        toast(t("todos.v2_shared_blocker_filter_cleared"), "ok");
+      }
+      openFromList(todoId);
+      scrollRowIntoView(todoId);
+    },
+    [activeBlocker, setSelectedBlockerKey, openFromList, scrollRowIntoView],
+  );
+  const focusDetailPane = useCallback(
+    (id: string) => {
+      openFromList(id);
+      const focusTarget = () => {
+        const col = detailColumn.current;
+        if (!col) return;
+        const target =
+          col.querySelector<HTMLElement>('[data-testid="todo-detail-title"]') ??
+          col.querySelector<HTMLElement>('input[type="text"], textarea, button:not([disabled])');
+        target?.focus();
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusTarget);
+      else focusTarget();
+    },
+    [openFromList],
   );
   const backToList = () => {
     if (selectedId && pushedId.current === selectedId) {
@@ -1288,6 +1503,8 @@ function TodoListView({
   const handoverTodo = handoverId ? todos.find((x) => x.id === handoverId) : activeTodo;
   const deleteTodoShown = todos.find((x) => x.id === deleteId);
   const dueTodo = todos.find((x) => x.id === dueFor);
+  const rowDirectionTodo = todos.find((x) => x.id === rowDirectionFor);
+  const rowParentTodo = todos.find((x) => x.id === rowParentFor);
   // the to-do went (deleted elsewhere, another assistant): its menu and the dialogs opened for it go with it, and do
   // not come back with it
   useEffect(() => {
@@ -1295,7 +1512,9 @@ function TodoListView({
     if (handoverId && !handoverTodo) setHandoverOpen(false);
     if (deleteId && !deleteTodoShown) setDeleteConfirm(false);
     if (dueFor && !dueTodo) setDueFor(undefined);
-  }, [rowMenu, menuTodo, handoverId, handoverTodo, deleteId, deleteTodoShown, dueFor, dueTodo]);
+    if (rowDirectionFor && !rowDirectionTodo) setRowDirectionFor(undefined);
+    if (rowParentFor && !rowParentTodo) setRowParentFor(undefined);
+  }, [rowMenu, menuTodo, handoverId, handoverTodo, deleteId, deleteTodoShown, dueFor, dueTodo, rowDirectionFor, rowDirectionTodo, rowParentFor, rowParentTodo]);
 
   const retryTodos = async () => {
     if (retrying) return;
@@ -1338,11 +1557,11 @@ function TodoListView({
   return (
     <div className="flex h-full flex-col bg-surface">
       {/* Top Header: every page's height and side padding (#16462), so the title and its line stay put between pages */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface px-3 sm:px-4">
-        <div className="flex items-center gap-2">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2">
           {onToggleSidebar && <IconButton icon="sidebar" label={t("agents-agentsview.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
-          <div className={cx("flex gap-2", todosV2 ? "items-center" : "items-baseline")}>
-            <h1 className="text-[16px] font-semibold whitespace-nowrap text-ink">{t("todos.title")}</h1>
+          <div className={cx("flex min-w-0 gap-2", todosV2 ? "items-center" : "items-baseline")}>
+            <h1 className="truncate text-[16px] font-semibold whitespace-nowrap text-ink">{t("todos.title")}</h1>
             {/* the counts once the list has its to-dos (audit item 83): not while it loads, nor after an empty failed read */}
             {(!boardOn || serverBoard) && (todosLoaded || todos.length > 0) && !(todos.length === 0 && todosError) && (
               todosV2 ? (
@@ -1358,7 +1577,7 @@ function TodoListView({
                 ) : null
               ) : (
                 // a phone's header has the List | Calendar switch to fit (#2029): the counts stay on wider screens
-                <span className="text-[12px] whitespace-nowrap text-ink-3 max-sm:hidden" data-testid="todos-summary">
+                <span className="truncate text-[12px] whitespace-nowrap text-ink-3 max-sm:hidden" data-testid="todos-summary">
                   {/* one count in every grouping (audit item 12): open as countsAsOpen counts it, section counts as their
                       titles do, with Cancelled always separate from Done (#11085, #5732) */}
                   {t(listFilter === "all" && effectiveKindFilter === "all" && !activeBlocker ? "todos.summary_triage" : "todos.summary_filtered", {
@@ -1374,7 +1593,7 @@ function TodoListView({
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
           {hasTreeDirections && (todosV2 ? (
             <button
               type="button"
@@ -1385,13 +1604,13 @@ function TodoListView({
               title={t("external-sources.direction_details")}
               onClick={directionMenu.open}
               className={cx(
-                "touch-hit inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-inset px-2.5 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent",
+                "touch-hit inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-inset px-2 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent lg:px-2.5",
                 Boolean(directionMenu.anchor) && "bg-hover text-ink",
               )}
             >
               <Icon name="target" size={12} stroke={2} className="shrink-0 text-ink-3" />
-              <span className="max-sm:hidden">{t("todos.header_directions")}</span>
-              <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3 max-sm:hidden" />
+              <span className="hidden lg:inline">{t("todos.header_directions")}</span>
+              <Icon name="chevron" size={10} stroke={2.2} className="hidden shrink-0 text-ink-3 lg:inline-block" />
             </button>
           ) : (
             <IconButton icon="target" label={t("external-sources.direction_details")}
@@ -1401,7 +1620,7 @@ function TodoListView({
             items={directionTree.directions.filter((direction) => !direction.secretary).map((direction) => ({
               key: direction.id,
               label: direction.name || leaderTitles?.find((row) => row.session_id === direction.id)?.title || t("external-sources.untitled"),
-              onSelect: () => navigate({ name: "todos", direction: direction.id, manager: repositoryManager }),
+              onSelect: () => navigate({ name: "todos", direction: direction.id, manager: repositoryManager }, false, { fromTodos: true }),
             }))} />}
           {todosV2 && (
             <a
@@ -1412,7 +1631,7 @@ function TodoListView({
                 e.preventDefault();
                 navigate(settingsHref("labs", null, false));
               }}
-              className="touch-hit inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-inset px-2.5 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent max-sm:hidden"
+              className="touch-hit hidden h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-inset px-2.5 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent xl:inline-flex"
             >
               <Icon name="sparkles" size={12} className="shrink-0 text-accent-ink" />
               <span>{t("todos.v2_labs_badge")}</span>
@@ -1442,10 +1661,10 @@ function TodoListView({
           <OfflineState offline={offline} className="py-14" />
         </div>
       ) : calendarOn ? (
-        <div className="flex min-h-0 flex-1">
-          <div className={cx("flex min-h-0 min-w-0 flex-1 flex-col bg-page", selectedTodo && "max-md:hidden")}>
+        <div className="@container relative flex min-h-0 flex-1">
+          <div ref={calendarPaneRef} className={cx("flex min-h-0 min-w-0 flex-1 flex-col bg-page", selectedTodo && "@max-[60rem]:hidden")}>
             <TodoCalendar
-              todos={todos}
+              todos={calendarTodos}
               lookup={lookup}
               mode={calendarMode}
               anchor={anchor}
@@ -1465,7 +1684,7 @@ function TodoListView({
                 setPref(DONE_KEY, on ? "1" : "0");
                 setCalendarDone(on);
               }}
-              onOpen={(id) => navigate(calendarRoute(calendarMode, anchor, id))}
+              onOpen={openFromCalendar}
               onAdd={(slot) => {
                 setNewSlot(slot);
                 setNewOpen(true);
@@ -1475,12 +1694,12 @@ function TodoListView({
             />
           </div>
           {selectedTodo && (
-            <div data-testid="todo-calendar-detail" className="flex min-h-0 w-full flex-col overflow-y-auto border-line md:w-[440px] md:shrink-0 md:border-l">
+            <div ref={calendarDetailRef} data-testid="todo-calendar-detail" className="flex min-h-0 w-full flex-col overflow-y-auto border-line @min-[60rem]:w-[440px] @min-[60rem]:shrink-0 @min-[60rem]:border-l">
               <div className="flex shrink-0 items-center justify-between px-2 pt-2">
-                <Button tone="quiet" icon="chevronLeft" onClick={() => navigate(calendarRoute(calendarMode, anchor))} className="md:hidden">
+                <Button tone="quiet" icon="chevronLeft" testId="todo-calendar-back" onClick={backToCalendar} className="@min-[60rem]:hidden">
                   {t("todos.calendar_back")}
                 </Button>
-                <IconButton icon="x" label={t("todos.calendar_close")} onClick={() => navigate(calendarRoute(calendarMode, anchor))} className="ml-auto max-md:hidden" />
+                <IconButton icon="x" label={t("todos.calendar_close")} onClick={() => navigate(calendarRoute(calendarMode, anchor, undefined, todosV2 ? selectedManager : undefined))} className="ml-auto hidden @min-[60rem]:inline-flex" />
               </div>
               <TodoDetail
                 key={`${owner}/${selectedTodo.manager}/${selectedTodo.id}`}
@@ -1497,7 +1716,7 @@ function TodoListView({
                 onToggleDone={(open) => toggleDone(selectedTodo, open)}
                 onToggleSubtaskDone={(child, open) => toggleDone(child, open)}
                 onOpenHandover={() => openHandover()}
-                onOpenTodo={(id) => navigate(calendarRoute(calendarMode, anchor, id))}
+                onOpenTodo={openFromCalendar}
                 onDeleteClick={() => askDelete(selectedTodo.id)}
                 todosV2={todosV2}
                 allTodos={todosV2 ? todos : undefined}
@@ -1515,7 +1734,7 @@ function TodoListView({
         </div>
       ) : (
       // Main Split Layout: Left List & Right Detail
-      <div className="flex min-h-0 flex-1">
+      <div className={cx("flex min-h-0 flex-1", boardOn && "@container relative")}>
         {/* Left Column: Todo List */}
         <div
           ref={listColumn}
@@ -1524,11 +1743,25 @@ function TodoListView({
           // the edge parts the list from the detail beside it; on a phone the list is the whole page and has none
           className={cx(
             "flex w-full flex-col border-line",
-            (requestMode || boardOn) ? "min-w-0 md:flex-1" : todosV2 ? "shrink-0 md:w-[356px] lg:w-[368px]" : "shrink-0 md:w-[380px] lg:w-[400px]",
-            (!(requestMode || boardOn) || activeTodo) && "md:border-r",
-            detailOnNarrow && "max-md:hidden",
+            boardOn
+              ? cx("min-w-0 flex-1", activeTodo && "@max-[60rem]:hidden @min-[60rem]:border-r")
+              : requestMode
+                ? cx("min-w-0 md:flex-1", activeTodo && "md:border-r")
+                : todosV2
+                  ? "shrink-0 md:w-[clamp(280px,34%,368px)] md:border-r"
+                  : "shrink-0 md:w-[380px] lg:w-[400px] md:border-r",
+            !boardOn && detailOnNarrow && "max-md:hidden",
           )}
         >
+          {!boardOn && !requestMode && (
+            <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="todos-live-count">
+              {hasAnyFilter
+                ? t("todos.v2_live_filtered_count", {
+                    count: filteredUncompleted.length + filteredCompleted.length + filteredCancelled.length,
+                  })
+                : ""}
+            </div>
+          )}
           {/* Search Bar / Compact Toolbar (List only; Board has no hidden filter) */}
           {!boardOn && (todosV2 ? (
             <div className="flex flex-col gap-1.5 px-2.5 py-2" data-testid="todos-v2-toolbar">
@@ -1537,7 +1770,7 @@ function TodoListView({
                   <div className="min-w-0 flex-1">
                     <SearchField tone="inset" value={search} onChange={setSearch} placeholder={t("todos.search_placeholder")} />
                   </div>
-                  <TodoListControls filter={listFilter} sort={listSort} counts={filterCounts} onFilter={chooseFilter} onSort={chooseSort} />
+                  <TodoListControls filter={listFilter} sort={listSort} counts={filterCounts} todosV2={todosV2} onFilter={chooseFilter} onSort={chooseSort} />
                   <button
                     type="button"
                     aria-label={reorganizeMode ? t("todos.reorganize_done") : t("todos.reorganize_toggle")}
@@ -1556,7 +1789,7 @@ function TodoListView({
                   </button>
                 </div>
               )}
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {!requestMode && (
                   <div
                     role="radiogroup"
@@ -1564,17 +1797,35 @@ function TodoListView({
                     data-testid="todos-kind-filter"
                     className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-control bg-inset p-0.5 shadow-hairline"
                   >
-                    {(["all", "todos", "tasks"] as const).map((k) => {
+                    {(["all", "todos", "tasks"] as const).map((k, idx, arr) => {
                       const active = effectiveKindFilter === k;
                       return (
                         <button
                           key={k}
                           type="button"
                           role="radio"
+                          tabIndex={active ? 0 : -1}
                           aria-checked={active}
                           data-selected={active}
                           data-kind={k}
                           onClick={() => setKindFilter(k)}
+                          onKeyDown={(e) => {
+                            const key = e.key;
+                            const nextIdx =
+                              key === "ArrowRight" || key === "ArrowDown"
+                                ? (idx + 1) % arr.length
+                                : key === "ArrowLeft" || key === "ArrowUp"
+                                  ? (idx - 1 + arr.length) % arr.length
+                                  : key === "Home"
+                                    ? 0
+                                    : key === "End"
+                                      ? arr.length - 1
+                                      : -1;
+                            if (nextIdx < 0) return;
+                            e.preventDefault();
+                            setKindFilter(arr[nextIdx]);
+                            e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIdx]?.focus();
+                          }}
                           className={cx(
                             "touch-hit h-7 rounded-chip px-2 text-submeta whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent",
                             active ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
@@ -1607,7 +1858,7 @@ function TodoListView({
                   <div className="min-w-0 flex-1">
                     <SearchField tone="inset" value={search} onChange={setSearch} placeholder={t("todos.search_placeholder")} />
                   </div>
-                  <TodoListControls filter={listFilter} sort={listSort} counts={filterCounts} onFilter={chooseFilter} onSort={chooseSort} />
+                  <TodoListControls filter={listFilter} sort={listSort} counts={filterCounts} todosV2={todosV2} onFilter={chooseFilter} onSort={chooseSort} />
                 </>
               )}
               <Segmented
@@ -1650,7 +1901,7 @@ function TodoListView({
               blockers={sharedBlockers}
               selectedKey={activeBlocker?.key ?? null}
               onSelect={setSelectedBlockerKey}
-              onOpenTodo={openFromList}
+              onOpenTodo={openPrerequisiteTodo}
               openableTodoIds={visibleTodoIds}
             />
           )}
@@ -1694,6 +1945,7 @@ function TodoListView({
                   projectedNeeds={projectedNeeds}
                   projectName={projectName}
                   tick={tick}
+                  selectedId={activeTodo?.id}
                   onOpen={openFromList}
                   todosV2={todosV2}
                   allTodos={todosV2 ? todos : undefined}
@@ -1707,7 +1959,14 @@ function TodoListView({
             </Suspense>
           ) : (
           <ReorganizeVisibilityContext.Provider value={reorganizeRegistry}>
-          <TodoListScroller box={listBox}>
+          <TodoListScroller
+            box={listBox}
+            activeId={activeTodo?.id}
+            syncOnMove={split}
+            enableKeyboardTriage={!calendarOn && !boardOn && !requestMode}
+            onNavigate={openFromList}
+            onFocusDetail={focusDetailPane}
+          >
             {(!todosLoaded && todos.length === 0) || (grouping === "direction" && directionPending) ? (
               <div className="flex justify-center py-16" data-testid="todos-loading">
                 <Loading />
@@ -1728,18 +1987,29 @@ function TodoListView({
               offline && todos.length === 0 ? (
                 <OfflineState offline={offline} ring="ring-surface" className="py-14" />
               ) : search.trim() ? (
-                <Empty icon="search" title={t("todos.no_match_title")}>
-                  {t("todos.no_match_body")}
-                </Empty>
+                <>
+                  {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
+                  <Empty
+                    icon="search"
+                    title={t("todos.no_match_title")}
+                    action={
+                      <Button tone="secondary" testId="todos-clear-search-filters" onClick={clearSearchAndFilters}>
+                        {hasNonSearchFilter ? t("todos.v2_clear_search_and_filters") : t("todos.v2_clear_search")}
+                      </Button>
+                    }
+                  >
+                    {t("todos.no_match_body")}
+                  </Empty>
+                </>
               ) : listFilter !== "all" ? (
                 // the filter left nothing (#3740): which, and the way back to every to-do
                 <>
-                  {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filter={listFilter} onShowAll={() => chooseFilter("all")} />}
+                  {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
                   <Empty
                     icon="calendar"
                     title={t(`todos.filter_empty_${listFilter}`)}
                     action={
-                      <Button tone="secondary" onClick={() => chooseFilter("all")}>
+                      <Button tone="secondary" onClick={clearAllFilters}>
                         {t("todos.filter_show_all")}
                       </Button>
                     }
@@ -1748,29 +2018,35 @@ function TodoListView({
                   </Empty>
                 </>
               ) : activeBlocker ? (
-                <Empty
-                  icon="alertCircle"
-                  title={t("todos.shared_blockers_empty")}
-                  action={
-                    <Button tone="secondary" onClick={() => setSelectedBlockerKey(null)}>
-                      {t("todos.shared_blockers_clear")}
-                    </Button>
-                  }
-                >
-                  {t("todos.filter_empty_body")}
-                </Empty>
+                <>
+                  {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
+                  <Empty
+                    icon="alertCircle"
+                    title={t("todos.shared_blockers_empty")}
+                    action={
+                      <Button tone="secondary" onClick={() => setSelectedBlockerKey(null)}>
+                        {t("todos.shared_blockers_clear")}
+                      </Button>
+                    }
+                  >
+                    {t("todos.filter_empty_body")}
+                  </Empty>
+                </>
               ) : effectiveKindFilter !== "all" ? (
-                <Empty
-                  icon="todo"
-                  title={t(`todos.kind_empty_${effectiveKindFilter}`)}
-                  action={
-                    <Button tone="secondary" onClick={() => setKindFilter("all")}>
-                      {t("todos.filter_show_all")}
-                    </Button>
-                  }
-                >
-                  {t("todos.filter_empty_body")}
-                </Empty>
+                <>
+                  {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
+                  <Empty
+                    icon="todo"
+                    title={t(`todos.kind_empty_${effectiveKindFilter}`)}
+                    action={
+                      <Button tone="secondary" onClick={clearAllFilters}>
+                        {t("todos.filter_show_all")}
+                      </Button>
+                    }
+                  >
+                    {t("todos.filter_empty_body")}
+                  </Empty>
+                </>
               ) : (
                 <Empty
                   icon="todo"
@@ -1787,7 +2063,7 @@ function TodoListView({
             ) : (
               byStatus ? (
               <div className="flex flex-col gap-1" data-testid="todos-sections" data-todo-source={serverBoard ? "board" : fromView ? "view" : undefined}>
-                {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filter={listFilter} onShowAll={() => chooseFilter("all")} />}
+                {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
                 {statusSectionOrder.map((sec) =>
                   displayTriaged.sections[sec].length === 0 && !((sec === "done" || sec === "cancelled") && hasOlderClosed) ? null : (
                     <TodoTriageSection
@@ -1796,6 +2072,7 @@ function TodoListView({
                       // Under todos_v2 (#14830), low-noise sections (parked, shelved, done, cancelled) start compactly folded;
                       // legacy mode keeps fresh outcomes open.
                       folded={todosV2 ? sectionStartsFoldedV2(sec) : sectionStartsFolded(sec, displayTriaged.sections[sec], tick)}
+                      forceOpen={hasSearch}
                       groups={sortTriageGroups(displayTriaged.sections[sec], listSort)}
                       count={boardStatus ? boardStatus.sectionCounts[sec] : sectionSize(displayTriaged, sec)}
                       views={views}
@@ -1817,6 +2094,7 @@ function TodoListView({
               </div>
               ) : (
               <div className="flex flex-col gap-1">
+                {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
                 {grouping === "direction" ? (
                   <>
                     {directionSections.map((g) => {
@@ -1833,12 +2111,14 @@ function TodoListView({
                           reorganize={reorganizeProps}
                           slim={todosV2}
                           foldChildren={foldChildren}
+                          forceOpen={hasSearch}
                           mergeTrainByTodo={todosV2 ? mergeTrainByTodo : undefined}
                           completedCount={todosV2 ? (completedCountByDirection.get(dirKey) ?? 0) : 0}
                           onReviewCompleted={todosV2 ? reviewDirectionCompleted : undefined}
                           selectedId={activeTodo?.id}
                           onSelect={openFromList}
                           onToggleDone={toggleDone}
+                          onSeen={seenOn ? onSeen : undefined}
                           onMenu={openRowMenu}
                         />
                       );
@@ -1853,6 +2133,7 @@ function TodoListView({
                         key={sec}
                         section={sec}
                         folded={todosV2 ? sectionStartsFoldedV2(sec) : FOLDED_SECTIONS.has(sec)}
+                        forceOpen={hasSearch}
                         groups={groups}
                         count={groups.reduce((n, g) => n + g.members.length, 0)}
                         views={views}
@@ -1879,6 +2160,7 @@ function TodoListView({
                     reorganize={reorganizeProps}
                     slim={todosV2}
                     foldChildren={foldChildren}
+                    forceOpen={hasSearch}
                     mergeTrainByTodo={todosV2 ? mergeTrainByTodo : undefined}
                     selectedId={activeTodo?.id}
                     hideUnsortedHeader={todosV2}
@@ -2057,17 +2339,17 @@ function TodoListView({
                     <button
                       type="button"
                       data-testid="todos-cancelled-fold"
-                      aria-expanded={showCancelled}
+                      aria-expanded={cancelledOpen}
                       onClick={() => {
-                        if (!showCancelled && closedHistory.hasMore) closedHistory.onLoad();
+                        if (!cancelledOpen && closedHistory.hasMore) closedHistory.onLoad();
                         setShowCancelled((v) => !v);
                       }}
                       className="flex h-8 w-full items-center justify-between rounded-control px-2.5 text-xs whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink-2"
                     >
                       <span>{t("todos.cancelled_section", { count: cancelledCount })}</span>
-                      <Icon name="chevron" size={12} className={cx("transition-transform duration-200", showCancelled ? "rotate-180" : "")} />
+                      <Icon name="chevron" size={12} className={cx("transition-transform duration-200", cancelledOpen ? "rotate-180" : "")} />
                     </button>
-                    {showCancelled && (
+                    {cancelledOpen && (
                       <div className="flex flex-col gap-1 pt-1">
                         {filteredCancelled.map((todo) => (
                           <TodoListItem
@@ -2084,7 +2366,7 @@ function TodoListView({
                             onMenu={openRowMenu}
                           />
                         ))}
-                        <ClosedHistoryMore active={showCancelled} {...closedHistory} />
+                        <ClosedHistoryMore active={cancelledOpen} {...closedHistory} />
                       </div>
                     )}
                   </div>
@@ -2102,14 +2384,33 @@ function TodoListView({
           ref={detailColumn}
           data-testid="todos-detail-column"
           data-narrow-shown={detailOnNarrow || undefined}
-          className={cx("min-h-0 flex-1 flex-col overflow-y-auto", (requestMode || boardOn) && !activeTodo ? "md:hidden" : "md:flex", (requestMode || boardOn) && "md:w-[440px] md:flex-none lg:w-[520px]", detailOnNarrow ? "flex" : "hidden")}
+          className={cx(
+            "min-h-0 flex-1 flex-col overflow-y-auto",
+            boardOn
+              ? activeTodo
+                ? "flex w-full @min-[60rem]:w-[440px] @min-[60rem]:flex-none @min-[72rem]:w-[520px]"
+                : "hidden"
+              : requestMode
+                ? cx(activeTodo ? "md:flex" : "md:hidden", "md:w-[440px] md:flex-none lg:w-[520px]", detailOnNarrow ? "flex" : "hidden")
+                : cx("md:flex", detailOnNarrow ? "flex" : "hidden"),
+          )}
         >
-          {(requestMode || boardOn) && (
+          {boardOn && activeTodo && (
+            <div className="flex shrink-0 items-center justify-between px-2 pt-2">
+              <div className="@min-[60rem]:hidden" data-testid="todos-back">
+                <Button tone="quiet" icon="chevronLeft" onClick={backToList}>
+                  {t("todos.back_to_list")}
+                </Button>
+              </div>
+              <IconButton icon="x" label={t("todos.calendar_close")} onClick={closeDetail} className="ml-auto hidden @min-[60rem]:inline-flex" />
+            </div>
+          )}
+          {requestMode && (
             <div className="hidden shrink-0 justify-end px-2 pt-2 md:flex">
               <IconButton icon="x" label={t("todos.calendar_close")} onClick={closeDetail} />
             </div>
           )}
-          {detailOnNarrow && (
+          {!boardOn && detailOnNarrow && (
             <div className="flex shrink-0 items-center px-2 pt-2 md:hidden" data-testid="todos-back">
               <Button tone="quiet" icon="chevronLeft" onClick={backToList}>
                 {t("todos.back_to_list")}
@@ -2162,6 +2463,8 @@ function TodoListView({
         owner={owner}
         open={newOpen}
         slot={newSlot}
+        todosV2={todosV2}
+        directions={todosV2 ? reorganizeDirections : undefined}
         onClose={() => {
           setNewOpen(false);
           setNewSlot(undefined);
@@ -2179,9 +2482,54 @@ function TodoListView({
             save: (patch) => void savePlan(menuTodo.id, patch),
             pickDue: () => setDueFor(menuTodo.id),
             handOver: () => openHandover(menuTodo.id),
+            ...(todosV2 && seenOn && sectionOf.get(menuTodo.id) === "just_done" && seenCanFile(menuTodo) && !menuTodo.view?.seen
+              ? { markSeen: () => void onSeen(menuTodo.id) }
+              : {}),
+            ...(todosV2 && (reorganizeDirections.length > 0 || Boolean(menuTodo.direction_id))
+              ? { changeDirection: () => setRowDirectionFor(menuTodo.id) }
+              : {}),
+            ...(todosV2 && (eligibleParentTargets(todos, [menuTodo.id]).some((td) => !td.done_at && !td.part_of?.trim()) || Boolean(menuTodo.part_of))
+              ? { changeParent: () => setRowParentFor(menuTodo.id) }
+              : {}),
             remove: () => askDelete(menuTodo.id),
           })}
         />
+      )}
+
+      {todosV2 && rowDirectionTodo && (
+        <Dialog open onClose={() => setRowDirectionFor(undefined)} title={t("todos.detail_change_direction")}>
+          <TodoDirectionPicker
+            key={`row-dir:${rowDirectionTodo.id}`}
+            todoId={rowDirectionTodo.id}
+            currentDirectionId={resolveDirection?.(rowDirectionTodo)?.id ?? (rowDirectionTodo.direction_id?.trim() || undefined)}
+            currentDirectionLabel={resolveDirection?.(rowDirectionTodo)?.label}
+            currentDirectionInherited={Boolean(resolveDirection?.(rowDirectionTodo)?.inherited)}
+            childCount={todos.filter((td) => td.part_of === rowDirectionTodo.id).length}
+            directions={reorganizeDirections}
+            onApply={async (req) => {
+              await applyDetailReorganize(req);
+              setRowDirectionFor(undefined);
+            }}
+            onClose={() => setRowDirectionFor(undefined)}
+          />
+        </Dialog>
+      )}
+
+      {todosV2 && rowParentTodo && (
+        <Dialog open onClose={() => setRowParentFor(undefined)} title={t("todos.detail_change_parent")}>
+          <TodoParentPicker
+            key={`row-parent:${rowParentTodo.id}`}
+            todoId={rowParentTodo.id}
+            currentParentId={rowParentTodo.part_of}
+            currentParentTitle={(rowParentTodo.part_of ? todosById.get(rowParentTodo.part_of)?.title : undefined) || rowParentTodo.parent_title}
+            todos={todos}
+            onApply={async (req) => {
+              await applyDetailReorganize(req);
+              setRowParentFor(undefined);
+            }}
+            onClose={() => setRowParentFor(undefined)}
+          />
+        </Dialog>
       )}
 
       {dueTodo && <TodoDueDialog key={dueTodo.id} todo={dueTodo} onClose={() => setDueFor(undefined)} onSave={(patch) => savePlan(dueTodo.id, patch)} />}
@@ -2237,12 +2585,120 @@ function sectionSize(r: TriageResult, sec: TriageSection): number {
   return r.sections[sec].reduce((n, g) => n + g.members.length, 0);
 }
 
-/** The list's scroller: where it was scrolled comes back on a return to the page (Back from another page, audit item
- *  88), as on Overview (lib/scroll-memory.ts). */
-function TodoListScroller({ box, children }: { box: RefObject<HTMLDivElement | null>; children: ReactNode }) {
+function hasOpenOverlayModal(): boolean {
+  return [...document.querySelectorAll("[role=menu],[role=dialog],[role=alertdialog]")].some(
+    (el) => !el.closest("[data-closing],[inert]"),
+  );
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""]'));
+}
+
+/** The list's scroller: restores scroll position on return (audit item 88) and provides roving keyboard triage
+ *  (ArrowUp/ArrowDown/j/k + Enter) across visible todo rows (#18345). */
+function TodoListScroller({
+  box,
+  children,
+  activeId,
+  syncOnMove = false,
+  enableKeyboardTriage = false,
+  onNavigate,
+  onFocusDetail,
+}: {
+  box: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+  activeId?: string;
+  syncOnMove?: boolean;
+  enableKeyboardTriage?: boolean;
+  onNavigate?: (id: string) => void;
+  onFocusDetail?: (id: string) => void;
+}) {
   useScrollMemory(box, "/todos");
+
+  const handleTriageKey = useCallback(
+    (e: KeyboardEvent, allowGlobalBody: boolean) => {
+      if (!enableKeyboardTriage) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) return;
+      if (isEditableTarget(e.target) || hasOpenOverlayModal()) return;
+      const container = box.current;
+      if (!container) return;
+
+      const key = e.key;
+      const isNext = key === "ArrowDown" || key === "j" || key === "J";
+      const isPrev = key === "ArrowUp" || key === "k" || key === "K";
+      const isEnter = key === "Enter";
+      if (!isNext && !isPrev && !isEnter) return;
+
+      const targetEl = e.target instanceof HTMLElement ? e.target : null;
+      const insideList = Boolean(targetEl && container.contains(targetEl));
+      if (!insideList) {
+        if (!allowGlobalBody) return;
+        // Global j/k only when focus is not inside another interactive widget
+        if (!(key === "j" || key === "J" || key === "k" || key === "K")) return;
+        if (targetEl && targetEl !== document.body && targetEl !== document.documentElement) return;
+      }
+
+      if (isEnter) {
+        if (!insideList || !syncOnMove || !onFocusDetail) return;
+        const openBtn = targetEl?.closest<HTMLElement>('[data-testid="todo-row-open"]');
+        const rowId = openBtn?.closest<HTMLElement>("[data-todo]")?.dataset.todo;
+        if (!rowId) return;
+        e.preventDefault();
+        onFocusDetail(rowId);
+        return;
+      }
+
+      const rowButtons = [...container.querySelectorAll<HTMLButtonElement>('[data-todo] [data-testid="todo-row-open"]')];
+      if (rowButtons.length === 0) return;
+
+      const focusedIdx = targetEl
+        ? rowButtons.findIndex((btn) => btn === targetEl || btn.closest("[data-todo]") === targetEl.closest("[data-todo]"))
+        : -1;
+      const activeIdx =
+        focusedIdx >= 0
+          ? focusedIdx
+          : activeId
+            ? rowButtons.findIndex((btn) => btn.closest<HTMLElement>("[data-todo]")?.dataset.todo === activeId)
+            : -1;
+
+      const nextIdx = isNext
+        ? activeIdx < 0
+          ? 0
+          : Math.min(rowButtons.length - 1, activeIdx + 1)
+        : activeIdx < 0
+          ? rowButtons.length - 1
+          : Math.max(0, activeIdx - 1);
+
+      const nextBtn = rowButtons[nextIdx];
+      const nextId = nextBtn?.closest<HTMLElement>("[data-todo]")?.dataset.todo;
+      if (!nextBtn || !nextId) return;
+
+      e.preventDefault();
+      nextBtn.focus();
+      nextBtn.closest<HTMLElement>("[data-todo]")?.scrollIntoView?.({ behavior: scrollBehavior(), block: "nearest" });
+      if (syncOnMove && onNavigate && nextId !== activeId) {
+        onNavigate(nextId);
+      }
+    },
+    [enableKeyboardTriage, box, activeId, syncOnMove, onNavigate, onFocusDetail],
+  );
+
+  useEffect(() => {
+    if (!enableKeyboardTriage) return;
+    const onWindowKey = (e: KeyboardEvent) => handleTriageKey(e, true);
+    window.addEventListener("keydown", onWindowKey);
+    return () => window.removeEventListener("keydown", onWindowKey);
+  }, [enableKeyboardTriage, handleTriageKey]);
+
   return (
-    <div ref={box} data-testid="todos-list-scroller" className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+    <div
+      ref={box}
+      data-testid="todos-list-scroller"
+      onKeyDown={(e) => handleTriageKey(e.nativeEvent, false)}
+      className="min-h-0 flex-1 overflow-y-auto px-2 pb-4"
+    >
       {children}
     </div>
   );
@@ -2423,6 +2879,7 @@ const TodoProjectSection = memo(function TodoProjectSection({
   reorganize,
   slim,
   foldChildren,
+  forceOpen,
   mergeTrainByTodo,
   selectedId,
   hideUnsortedHeader,
@@ -2439,6 +2896,7 @@ const TodoProjectSection = memo(function TodoProjectSection({
   reorganize?: TodoReorganizeSelection;
   slim?: boolean;
   foldChildren?: boolean;
+  forceOpen?: boolean;
   mergeTrainByTodo?: Readonly<Record<string, MergeTrainTodoBadge>>;
   selectedId: string | undefined;
   /** Under todos_v2 (#14642), omit the noisy "Unsorted / 未归类" placeholder header for uncategorized rows. */
@@ -2450,7 +2908,8 @@ const TodoProjectSection = memo(function TodoProjectSection({
   onMenu: TodoRowMenuOpener;
 }) {
   const holds = group.todos.some((td) => td.id === selectedId);
-  const [folded, toggle] = useFolded(group.key, group.folded, { follow: true, holds });
+  const [storedFolded, toggle] = useFolded(group.key, group.folded, { follow: true, holds });
+  const folded = forceOpen ? false : storedFolded;
   const viewById = useMemo(
     () => (foldChildren ? new Map(group.todos.map((td, i) => [td.id, views[i]])) : undefined),
     [foldChildren, group.todos, views],
@@ -2593,12 +3052,14 @@ function TodoListControls({
   filter,
   sort,
   counts,
+  todosV2,
   onFilter,
   onSort,
 }: {
   filter: TodoListFilter;
   sort: TodoListSort;
   counts: Record<TodoListFilter, number>;
+  todosV2?: boolean;
   onFilter: (f: TodoListFilter) => void;
   onSort: (s: TodoListSort) => void;
 }) {
@@ -2607,7 +3068,7 @@ function TodoListControls({
     { key: "show", label: t("todos.filter_show"), heading: true, onSelect: () => {} },
     ...TODO_LIST_FILTERS.map((f): MenuItem => ({ key: `filter-${f}`, label: filterLabel(f), hint: String(counts[f]), checked: f === filter, radio: true, onSelect: () => onFilter(f) })),
     { key: "sort", label: t("todos.sort_by"), heading: true, divider: true, onSelect: () => {} },
-    ...TODO_LIST_SORTS.map((s): MenuItem => ({ key: `sort-${s}`, label: sortLabel(s), checked: s === sort, radio: true, onSelect: () => onSort(s) })),
+    ...TODO_LIST_SORTS.map((s): MenuItem => ({ key: `sort-${s}`, label: sortLabel(s, todosV2), checked: s === sort, radio: true, onSelect: () => onSort(s) })),
   ];
   return (
     <>
@@ -2635,12 +3096,12 @@ function TodoListControls({
   );
 }
 
-/** What waits on the user outside the filter, over the sections: Needs you is filtered too, never silently. */
-function HiddenWaitingLine({ count, filter, onShowAll }: { count: number; filter: TodoListFilter; onShowAll: () => void }) {
+/** What waits on the user outside the active filters, over the sections: Needs you is filtered too, never silently. */
+function HiddenWaitingLine({ count, filterLabelText, onShowAll }: { count: number; filterLabelText: string; onShowAll: () => void }) {
   return (
     <div data-testid="todos-hidden-waiting" className="mx-1 mb-1 flex items-center gap-2 rounded-control bg-attention/10 px-2.5 py-2 text-[12px] text-ink-2">
       <span className="size-1.5 shrink-0 rounded-full bg-attention" aria-hidden />
-      <span className="min-w-0 flex-1">{t("todos.filter_hidden_waiting", { count, filter: filterLabel(filter) })}</span>
+      <span className="min-w-0 flex-1">{t("todos.filter_hidden_waiting", { count, filter: filterLabelText })}</span>
       <button type="button" onClick={onShowAll} className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline">
         {t("todos.filter_show_all")}
       </button>
@@ -2660,12 +3121,14 @@ const TodoDirectionSection = memo(function TodoDirectionSection({
   reorganize,
   slim,
   foldChildren,
+  forceOpen,
   mergeTrainByTodo,
   completedCount = 0,
   onReviewCompleted,
   selectedId,
   onSelect,
   onToggleDone,
+  onSeen,
   onMenu,
 }: {
   direction: Direction;
@@ -2677,16 +3140,19 @@ const TodoDirectionSection = memo(function TodoDirectionSection({
   reorganize?: TodoReorganizeSelection;
   slim?: boolean;
   foldChildren?: boolean;
+  forceOpen?: boolean;
   mergeTrainByTodo?: Readonly<Record<string, MergeTrainTodoBadge>>;
   completedCount?: number;
   onReviewCompleted?: (directionKey: string) => void;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
   onToggleDone: (todo: Todo, open?: boolean) => void;
+  onSeen?: (id: string) => void;
   onMenu: TodoRowMenuOpener;
 }) {
   const holds = todos.some((td) => td.id === selectedId);
-  const [folded, toggle] = useFolded(`todos-direction:${direction.id}`, false, { holds });
+  const [storedFolded, toggle] = useFolded(`todos-direction:${direction.id}`, false, { holds });
+  const folded = forceOpen ? false : storedFolded;
   const hierarchy = useMemo(
     () => (foldChildren ? nestSectionHierarchy(todos, allTodosById, sectionOf) : undefined),
     [foldChildren, todos, allTodosById, sectionOf],
@@ -2701,15 +3167,17 @@ const TodoDirectionSection = memo(function TodoDirectionSection({
         running: folded && todos.some((td) => views.get(td.id)?.dotState === "working"),
       }
     : direction;
+  const showsDirectionNeeds = headerDirection.counts.needs_you > 0;
   return (
     <div className="mt-1 first:mt-0" data-testid="todo-group" data-group={`direction:${direction.secretary ? "secretary" : direction.id}`}>
-      <div className="flex min-w-0 items-center gap-1 overflow-hidden">
-        <button type="button" aria-expanded={!folded} onClick={toggle} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-control px-2 text-left text-[12px] text-ink-2 hover:bg-hover [@media(pointer:coarse)]:min-h-11">
+      <div className="flex min-w-0 items-center gap-1">
+        <button type="button" aria-expanded={!folded} onClick={toggle} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-left text-[12px] text-ink-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent [@media(pointer:coarse)]:min-h-11">
           <Icon name="chevron" size={10} stroke={2.4} className="shrink-0 opacity-60 transition-transform" style={{ transform: folded ? "rotate(-90deg)" : "none" }} />
           <Icon name={direction.secretary ? (slim ? "inbox" : "person") : "target"} size={12} stroke={2} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate font-semibold">{title}</span>
-          {folded && <OwnerMarkCount count={ownerCount(todos, views)} />}
+          <span className="min-w-0 flex-1 truncate font-semibold" title={title}>{title}</span>
+          {folded && !(slim && showsDirectionNeeds) && <OwnerMarkCount count={ownerCount(todos, views)} />}
           <DirectionCountsText direction={headerDirection} className="px-0.5" />
+          <span data-testid="todo-direction-open-count" className="shrink-0 text-submeta text-ink-3 tabular-nums">{todos.length}</span>
         </button>
         {slim && completedCount > 0 && onReviewCompleted && (
           <button
@@ -2745,6 +3213,7 @@ const TodoDirectionSection = memo(function TodoDirectionSection({
                   selectedId={selectedId}
                   onSelect={onSelect}
                   onToggleDone={onToggleDone}
+                  onSeen={onSeen}
                   onMenu={onMenu}
                 />
               ))
@@ -2763,6 +3232,7 @@ const TodoDirectionSection = memo(function TodoDirectionSection({
                   mergeTrainBadge={mergeTrainByTodo?.[todo.id]}
                   onSelect={onSelect}
                   onToggleDone={onToggleDone}
+                  onSeen={onSeen}
                   onMenu={onMenu}
                 />
               ))}
@@ -2838,6 +3308,7 @@ function ClosedHistoryMore({ active, hasMore, loading, error, onLoad }: ClosedHi
 const TodoTriageSection = memo(function TodoTriageSection({
   section,
   folded: foldedFirst,
+  forceOpen,
   groups,
   count,
   views,
@@ -2857,6 +3328,8 @@ const TodoTriageSection = memo(function TodoTriageSection({
   section: TriageSection;
   /** Whether it starts folded: Shelved and Done (plus Parked under todos_v2). */
   folded: boolean;
+  /** Temporary non-persistent override (e.g. while search is active) so matching rows in folded sections stay visible. */
+  forceOpen?: boolean;
   groups: TriageGroup[];
   /** To-dos its rows list (a merged row holds several): the number its title shows (#3712, the same on iOS). */
   count: number;
@@ -2884,7 +3357,8 @@ const TodoTriageSection = memo(function TodoTriageSection({
       g.members.some((m) => m.id === selectedId) ||
       Boolean(goalFold?.goals.get(g.lead.id)?.children.some((c) => c.todo.id === selectedId)),
   );
-  const [folded, toggle] = useFolded(`todos-section:${section}`, foldedFirst, { follow: true, holds });
+  const [storedFolded, toggle] = useFolded(`todos-section:${section}`, foldedFirst, { follow: true, holds });
+  const folded = forceOpen ? false : storedFolded;
   const title = sectionTitle(section, groups.flatMap((g) => [...g.triage.values()].map((t) => t.rule)));
   return (
     <section className="mt-1 first:mt-0" data-testid="todo-section" data-section={section} data-count={groups.length} data-todos={count}>
@@ -2915,6 +3389,7 @@ const TodoTriageSection = memo(function TodoTriageSection({
               todosById={todosById}
               reorganize={reorganize}
               slim={slim}
+              forceOpen={forceOpen}
               mergeTrainByTodo={mergeTrainByTodo}
               selectedId={selectedId}
               onSelect={onSelect}
@@ -2949,6 +3424,7 @@ function TodoTriageRow({
   todosById,
   reorganize,
   slim,
+  forceOpen,
   mergeTrainByTodo,
   selectedId,
   onSelect,
@@ -2964,6 +3440,7 @@ function TodoTriageRow({
   todosById?: ReadonlyMap<string, Todo>;
   reorganize?: TodoReorganizeSelection;
   slim?: boolean;
+  forceOpen?: boolean;
   mergeTrainByTodo?: Readonly<Record<string, MergeTrainTodoBadge>>;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
@@ -2990,12 +3467,13 @@ function TodoTriageRow({
 
   // Under todos_v2 (#14661), expand folded goal children on demand or when deep-linked directly to a folded child.
   const selectedFoldedChildId = goalInfo?.children.some((c) => c.todo.id === selectedId && !c.blocker) ? selectedId : undefined;
-  const [goalExpanded, setGoalExpanded] = useState(selectedFoldedChildId !== undefined);
+  const [goalExpandedState, setGoalExpanded] = useState(selectedFoldedChildId !== undefined);
   const [seenFoldedChildId, setSeenFoldedChildId] = useState(selectedFoldedChildId);
   if (selectedFoldedChildId !== seenFoldedChildId) {
     setSeenFoldedChildId(selectedFoldedChildId);
-    if (selectedFoldedChildId !== undefined && !goalExpanded) setGoalExpanded(true);
+    if (selectedFoldedChildId !== undefined && !goalExpandedState) setGoalExpanded(true);
   }
+  const goalExpanded = goalExpandedState || Boolean(forceOpen && goalInfo && goalInfo.children.length > 0);
   const toggleGoalExpanded = useCallback(() => setGoalExpanded((v) => !v), []);
 
   if (opened && pinnedOrder) {
@@ -3150,7 +3628,7 @@ function ownerCount(todos: readonly Todo[], views: ReadonlyMap<string, TodoRowVi
  *  equal view and the row skips its render. */
 export type TodoRowView = {
   status: TodoStatus;
-  dotState: AgentState;
+  dotState: StatusMarkState;
   /** How long since it changed ("3 minutes ago"): here so a push that moves the text still redraws it, as before. */
   age: string;
   /** Its agents not released. */
@@ -3178,7 +3656,7 @@ export type TodoRowView = {
   directionLabel?: string;
 };
 
-const DOT_STATE: Record<TodoStatus, AgentState> = {
+const DOT_STATE: Record<TodoStatus, StatusMarkState> = {
   needs_you: "needs_you",
   interrupted: "needs_you",
   usage_limit: "idle",
@@ -3188,7 +3666,7 @@ const DOT_STATE: Record<TodoStatus, AgentState> = {
   follow_up: "idle",
   done: "offline",
   not_started: "offline",
-  failed: "offline",
+  failed: "error",
 };
 
 /** The view of one todo's row (TodoRowView). Every open row says its latest progress: what its agent asks or does,
@@ -3425,7 +3903,6 @@ const TodoListItem = memo(function TodoListItem({
         <div
           data-todo={todo.id}
           data-todo-row-layout="personal-slim"
-          aria-current={selected || undefined}
           onClick={(e) => {
             if ((e.target as HTMLElement).closest("button, a, input, select, textarea, summary")) return;
             onSelect(todo.id);
@@ -3474,11 +3951,13 @@ const TodoListItem = memo(function TodoListItem({
             type="button"
             data-testid="todo-row-open"
             aria-label={todo.title}
+            aria-current={selected ? "true" : undefined}
             onClick={() => onSelect(todo.id)}
             className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-accent"
           />
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <span
+              title={todo.title}
               className={cx(
                 "truncate text-meta font-medium text-ink",
                 !open && "font-normal text-ink-3",
@@ -3499,7 +3978,8 @@ const TodoListItem = memo(function TodoListItem({
             {view.projectLabel && (
               <span
                 data-testid="todo-project-tag"
-                className="shrink-0 truncate rounded-chip bg-field px-1.5 py-0.5 text-submeta text-ink-3"
+                title={view.projectLabel}
+                className="max-w-24 shrink-0 truncate rounded-chip bg-field px-1.5 py-0.5 text-submeta text-ink-3"
               >
                 {view.projectLabel}
               </span>
@@ -3536,6 +4016,22 @@ const TodoListItem = memo(function TodoListItem({
                 <SeenButton onClick={() => onSeen(todo.id)} />
               </span>
             )}
+            {onMenu && (
+              <button
+                type="button"
+                data-testid="todo-row-menu-btn"
+                aria-label={t("todos.more_options")}
+                aria-haspopup="menu"
+                title={t("todos.more_options")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMenu(todo, { anchor: e.currentTarget }, open);
+                }}
+                className="touch-hit relative z-10 flex h-6 w-0 max-w-0 shrink-0 pointer-events-none items-center justify-center rounded-chip text-ink-3 opacity-0 transition-all hover:bg-hover hover:text-ink focus-visible:w-6 focus-visible:max-w-6 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/item:w-6 group-hover/item:max-w-6 group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-focus-within/item:w-6 group-focus-within/item:max-w-6 group-focus-within/item:pointer-events-auto group-focus-within/item:opacity-100 [@media(hover:none)]:w-6 [@media(hover:none)]:max-w-6 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
+              >
+                <Icon name="more" size={13} stroke={2} />
+              </button>
+            )}
           </span>
         </div>
       );
@@ -3545,6 +4041,17 @@ const TodoListItem = memo(function TodoListItem({
     const hasLine1PR = Boolean(!goalSummary && !childSummary && pr);
     const activeAsk = openAsk(todo);
     const repoCount = repoCountOf(todo);
+    const showLine1Overdue = Boolean(due && overdue && open);
+    const cue = slimSecondaryCue(todo, view, {
+      effectiveSection,
+      failedOpen,
+      held,
+      due,
+      overdue,
+      hideOverdueDue: showLine1Overdue,
+      line1PrText: hasLine1PR ? pr?.text : undefined,
+      todosById,
+    });
     const rowRepoGate = shouldShowRowRepoGate(todo.repo_gate, {
       effectiveSection,
       hasOpenAsk: Boolean(activeAsk),
@@ -3553,6 +4060,7 @@ const TodoListItem = memo(function TodoListItem({
       hasLine1PR,
       hasActiveDeliveryPR: Boolean(pr || todo.repo_gate?.blocking_pr?.trim()),
       hasExecutionFailure: failedOpen,
+      cueText: cue?.text,
     })
       ? todo.repo_gate
       : undefined;
@@ -3564,15 +4072,6 @@ const TodoListItem = memo(function TodoListItem({
       orange: "text-orange font-medium",
       muted: "text-ink-3",
     };
-    const cue = slimSecondaryCue(todo, view, {
-      effectiveSection,
-      failedOpen,
-      held,
-      due,
-      overdue,
-      line1PrText: hasLine1PR ? pr?.text : undefined,
-      todosById,
-    });
     const showSeenAction = effectiveSection === "just_done" && seenCanFile(todo) && !todo.view?.seen && Boolean(onSeen);
     const showRestoreAction = section === "shelved" && Boolean(onRestore);
     const line2Budget = selectSlimLine2Badges(
@@ -3679,7 +4178,6 @@ const TodoListItem = memo(function TodoListItem({
       <div
         data-todo={todo.id}
         data-todo-row-layout="task-slim"
-        aria-current={selected || undefined}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button, a, input, select, textarea, summary")) return;
           onSelect(todo.id);
@@ -3728,6 +4226,7 @@ const TodoListItem = memo(function TodoListItem({
           type="button"
           data-testid="todo-row-open"
           aria-label={todo.title}
+          aria-current={selected ? "true" : undefined}
           onClick={() => onSelect(todo.id)}
           className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-accent"
         />
@@ -3737,6 +4236,7 @@ const TodoListItem = memo(function TodoListItem({
           <div className="flex min-w-0 items-center gap-1.5" data-testid="todo-slim-line1">
             {open && <StatusMark state={dotState} size="sm" />}
             <span
+              title={todo.title}
               className={cx(
                 "min-w-0 flex-1 truncate text-meta font-semibold text-ink",
                 !view.ultracode && !open && "font-normal text-ink-3",
@@ -3757,6 +4257,11 @@ const TodoListItem = memo(function TodoListItem({
                   className="inline-flex shrink-0 items-center text-ink-3"
                 >
                   <Icon name="flag" size={10} stroke={2} />
+                </span>
+              )}
+              {showLine1Overdue && (
+                <span data-testid="todo-due-compact" className="whitespace-nowrap font-medium text-red" title={t("todos.was_due", { when: due! })}>
+                  {due}
                 </span>
               )}
               {goalSummary ? (
@@ -3800,13 +4305,29 @@ const TodoListItem = memo(function TodoListItem({
                   {view.age}
                 </span>
               )}
+              {onMenu && (
+                <button
+                  type="button"
+                  data-testid="todo-row-menu-btn"
+                  aria-label={t("todos.more_options")}
+                  aria-haspopup="menu"
+                  title={t("todos.more_options")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMenu(todo, { anchor: e.currentTarget }, open);
+                  }}
+                  className="touch-hit relative z-10 flex h-6 w-0 max-w-0 shrink-0 pointer-events-none items-center justify-center rounded-chip text-ink-3 opacity-0 transition-all hover:bg-hover hover:text-ink focus-visible:w-6 focus-visible:max-w-6 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/item:w-6 group-hover/item:max-w-6 group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-focus-within/item:w-6 group-focus-within/item:max-w-6 group-focus-within/item:pointer-events-auto group-focus-within/item:opacity-100 [@media(hover:none)]:w-6 [@media(hover:none)]:max-w-6 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
+                >
+                  <Icon name="more" size={13} stroke={2} />
+                </button>
+              )}
             </span>
           </div>
 
           {/* Line 2: budgeted metadata badges + guaranteed readable wait/decision cue (#17696) */}
           {hasLine2 && (
             <div
-              className="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden text-submeta text-ink-3"
+              className="mt-1 flex min-w-0 items-center gap-1.5 text-submeta text-ink-3"
               data-testid="todo-slim-line2"
               data-badge-count={line2Budget.shown.length}
               data-omitted-badges={line2Budget.omittedCount || undefined}
@@ -3849,7 +4370,6 @@ const TodoListItem = memo(function TodoListItem({
   return (
     <div
       data-todo={todo.id}
-      aria-current={selected || undefined}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("button, a, input, select, textarea, summary")) return;
         onSelect(todo.id);
@@ -3902,6 +4422,7 @@ const TodoListItem = memo(function TodoListItem({
         type="button"
         data-testid="todo-row-open"
         aria-label={todo.title}
+        aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(todo.id)}
         className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-accent"
       />
@@ -3911,14 +4432,14 @@ const TodoListItem = memo(function TodoListItem({
         <div className="flex items-baseline justify-between gap-2">
           {view.ultracode || todo.kind === "concern" || view.owner || view.projectLabel ? (
             <span className="flex min-w-0 items-center gap-1">
-              <span className={cx("truncate text-[13.5px] font-semibold text-ink", !view.ultracode && !open && "text-ink-3 font-normal", !view.ultracode && strikesThrough(todo, open) && "line-through")} data-testid="todo-title">{todo.title}</span>
+              <span title={todo.title} className={cx("truncate text-[13.5px] font-semibold text-ink", !view.ultracode && !open && "text-ink-3 font-normal", !view.ultracode && strikesThrough(todo, open) && "line-through")} data-testid="todo-title">{todo.title}</span>
               {view.ultracode && <UltraMark size={11} />}
               {todo.kind === "concern" && <Tag><span data-testid="todo-concern">{t("todos.concern")}</span></Tag>}
               {view.projectLabel && <Tag><span data-testid="todo-project-tag">{view.projectLabel}</span></Tag>}
               {view.owner && <OwnerMark need={view.owner} />}
             </span>
           ) : (
-            <span className={cx("truncate text-[13.5px] font-semibold text-ink", !open && "text-ink-3 font-normal", strikesThrough(todo, open) && "line-through")} data-testid="todo-title">
+            <span title={todo.title} className={cx("truncate text-[13.5px] font-semibold text-ink", !open && "text-ink-3 font-normal", strikesThrough(todo, open) && "line-through")} data-testid="todo-title">
               {todo.title}
             </span>
           )}
@@ -6054,17 +6575,12 @@ function TodoDetail({
   ]);
   const notesBlock = (
     <div className={todosV2 === true ? "mt-3" : "mt-4"} data-testid={todosV2 === true ? "todo-detail-notes" : undefined}>
-      <div
-        className={cx(
-          "relative rounded-control bg-inset p-3.5 shadow-hairline",
-          todosV2 === true && "transition-shadow focus-within:ring-2 focus-within:ring-accent/40",
-        )}
-      >
+      <div className="relative rounded-control bg-inset p-3.5 shadow-hairline transition-shadow focus-within:ring-2 focus-within:ring-accent/40">
         <textarea
           ref={todosV2 === true ? notesRef : undefined}
           rows={3}
           value={notes.value}
-          aria-label={todosV2 === true ? t("todos.notes_label") : undefined}
+          aria-label={t("todos.notes_label")}
           aria-busy={notes.saving}
           data-testid={todosV2 === true ? "todo-detail-notes-input" : undefined}
           onChange={(e) => notes.edit(e.target.value)}
@@ -6156,6 +6672,7 @@ function TodoDetail({
           <input
             type="text"
             value={title.value}
+            aria-label={t("todos.title_label")}
             aria-busy={title.saving}
             onChange={(e) => title.edit(e.target.value)}
             onBlur={title.save}
@@ -6201,17 +6718,35 @@ function TodoDetail({
             data-testid="todo-detail-item-type"
             className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-control bg-inset p-0.5 shadow-hairline"
           >
-            {(["personal", "task"] as const).map((nextType) => {
+            {(["personal", "task"] as const).map((nextType, idx, arr) => {
               const active = currentItemType === nextType;
               return (
                 <button
                   key={nextType}
                   type="button"
                   role="radio"
+                  tabIndex={active ? 0 : -1}
                   aria-checked={active}
                   data-item-type={nextType}
                   disabled={itemTypeBusy}
                   onClick={() => void switchItemType(nextType)}
+                  onKeyDown={(e) => {
+                    const key = e.key;
+                    const nextIdx =
+                      key === "ArrowRight" || key === "ArrowDown"
+                        ? (idx + 1) % arr.length
+                        : key === "ArrowLeft" || key === "ArrowUp"
+                          ? (idx - 1 + arr.length) % arr.length
+                          : key === "Home"
+                            ? 0
+                            : key === "End"
+                              ? arr.length - 1
+                              : -1;
+                    if (nextIdx < 0) return;
+                    e.preventDefault();
+                    void switchItemType(arr[nextIdx]);
+                    e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIdx]?.focus();
+                  }}
                   className={cx(
                     "touch-hit h-5 rounded-chip px-2 text-submeta whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50",
                     active ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
@@ -6389,14 +6924,16 @@ function TodoDetail({
           const childStatus = todoStatus(child, lookup);
           const childShown = shownStatus(child, childStatus);
           const childLook = todoLook(child, childStatus, waitOf(child, childStatus, lookup), undefined, undefined, repoGatePRLook);
-          const childDot =
-            childShown === "needs_you" || childShown === "interrupted"
-              ? "needs_you"
-              : childShown === "unread"
-                ? "unread"
-                : childShown === "working" || childShown === "waiting"
-                  ? "working"
-                  : "offline";
+          const childDot: StatusMarkState =
+            childShown === "failed"
+              ? "error"
+              : childShown === "needs_you" || childShown === "interrupted"
+                ? "needs_you"
+                : childShown === "unread"
+                  ? "unread"
+                  : childShown === "working" || childShown === "waiting"
+                    ? "working"
+                    : "offline";
           const childDirection = resolveChildDirection?.(child);
           const showDirectionMismatch = Boolean(
             childDirection && childDirection.id !== effectiveDirectionId,
@@ -6994,7 +7531,7 @@ function TodoDetail({
 
       {/* Secondary audit & traceback sections: unified DetailAuditDisclosure group under todos_v2 (#17696, #18345) */}
       {hasAuditGroupV2 && (
-        <div
+        <section
           data-testid="todo-detail-audit-group"
           aria-label={t("todos.detail_audit_group")}
           className="mt-6 flex flex-col gap-2"
@@ -7057,7 +7594,7 @@ function TodoDetail({
               </PageBoundary>
             </div>
           )}
-        </div>
+        </section>
       )}
 
       {/* Legacy Bottom Action Bar (removed under todos_v2 where actions live in the sticky top bar) */}
@@ -7104,17 +7641,17 @@ function TodoDetail({
   if (todosV2 === true) {
     return (
       <div
-        className="mx-auto flex min-h-full w-full max-w-[880px] flex-col"
+        className="@container mx-auto flex min-h-full w-full max-w-[880px] flex-col"
         data-testid="todo-detail"
         data-detail-template={template}
       >
         {/* Sticky Top Action Bar: breadcrumbs on left, single primary CTA + secondary actions + enriched ⋯ menu on right (#18345) */}
         <header
           data-testid="todo-detail-sticky-bar"
-          className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-5 py-2.5 backdrop-blur-xs sm:px-7"
+          className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-5 py-2.5 backdrop-blur-xs @min-[36rem]:px-7"
         >
           {overviewItems.length > 0 && (
-            <div
+            <section
               data-testid="todo-detail-ownership"
               aria-label={t("todos.detail_ownership_region")}
               className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-label text-ink-2"
@@ -7122,7 +7659,7 @@ function TodoDetail({
               {overviewItems.flatMap((node, index) =>
                 index === 0 ? [node] : [<span key={`sep-${index}`} className="text-ink-3" aria-hidden>·</span>, node],
               )}
-            </div>
+            </section>
           )}
           <div data-testid="todo-detail-sticky-actions" className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
             {instead && (
@@ -7257,7 +7794,7 @@ function TodoDetail({
             )}
           </div>
         </header>
-        <div className="flex flex-1 flex-col px-5 pt-4 pb-6 sm:px-7">
+        <div className="flex flex-1 flex-col px-5 pt-4 pb-6 @min-[36rem]:px-7">
           {detailBody}
         </div>
       </div>
@@ -7946,6 +8483,8 @@ function NewTodoDialog({
   manager,
   owner,
   slot,
+  todosV2,
+  directions = [],
   onClose,
   onCreated,
 }: {
@@ -7954,6 +8493,8 @@ function NewTodoDialog({
   owner: string;
   /** Made on the calendar (#2029): due there, a moment or a whole day; the calendar stays in front once it is saved. */
   slot?: CalendarSlot;
+  todosV2?: boolean;
+  directions?: readonly ReorganizeDirectionOption[];
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
@@ -7963,6 +8504,9 @@ function NewTodoDialog({
   const creating = useRef(false);
   const [title, setTitle] = useState("");
   const [notes, setNotes] = useState("");
+  const [v2ItemType, setV2ItemType] = useState<"" | "personal" | "task">("");
+  const [v2DirectionId, setV2DirectionId] = useState("");
+  const [v2Priority, setV2Priority] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
@@ -8004,10 +8548,17 @@ function NewTodoDialog({
     if (open) {
       setTitle("");
       setNotes("");
+      setV2ItemType("");
+      setV2DirectionId("");
+      setV2Priority("");
       if (slot) {
         setDueDay(dayKey(slot.at ?? slot.day));
         setDueTime(slot.at !== undefined ? localParts(slot.at).time : "09:00");
         setAllDay(slot.at === undefined);
+      } else {
+        setDueDay("");
+        setDueTime("");
+        setAllDay(true);
       }
     }
   }, [open, slot]);
@@ -8086,14 +8637,24 @@ function NewTodoDialog({
     setFailure("");
   };
 
-  /** What the slot's row now says: due on the day, or at the day's time. */
+  /** What the due input says: due on the day, or at the calendar slot's time. */
   const due = (): { due_at?: string; due_date?: string } | undefined => {
-    if (!slot || !parseDayKey(dueDay)) return undefined;
+    if (!parseDayKey(dueDay)) return undefined;
+    if (!slot) return todosV2 ? { due_date: dueDay } : undefined;
     if (allDay || !/^\d{2}:\d{2}$/.test(dueTime)) return { due_date: dueDay };
     const [h, m] = dueTime.split(":").map(Number);
     const at = new Date(parseDayKey(dueDay)!);
     at.setHours(h, m, 0, 0);
     return { due_at: at.toISOString() };
+  };
+
+  const v2Plan = () => {
+    if (!todosV2) return undefined;
+    const plan: { item_type?: "personal" | "task"; direction_id?: string; priority?: string } = {};
+    if (v2ItemType) plan.item_type = v2ItemType;
+    if (v2DirectionId) plan.direction_id = v2DirectionId;
+    if (v2Priority) plan.priority = v2Priority;
+    return Object.keys(plan).length > 0 ? plan : undefined;
   };
 
   const submit = async (e?: React.FormEvent) => {
@@ -8103,8 +8664,9 @@ function NewTodoDialog({
       setFailure(t("lib-todos.images_unsupported"));
       return;
     }
+    const plan = v2Plan();
     const nextOperationKey = JSON.stringify({
-      title: title.trim(), notes: notes.trim(), due: due(), repositoryBindings,
+      title: title.trim(), notes: notes.trim(), due: due(), plan, repositoryBindings,
       images: keptAttachments.current.map((image) => image.id),
     });
     if (nextOperationKey !== operationKey.current) {
@@ -8115,17 +8677,24 @@ function NewTodoDialog({
     setBusy(true);
     setFailure("");
     try {
-      const creation = keptAttachments.current.length ? {
-        operationId: operationId.current,
-        images: await Promise.all(keptAttachments.current.map(async (image) => ({
-          id: image.id,
-          name: image.name,
-          ...await imagePayload(image.file),
-        }))),
-      } : undefined;
+      const imagesPayload = keptAttachments.current.length
+        ? await Promise.all(keptAttachments.current.map(async (image) => ({
+            id: image.id,
+            name: image.name,
+            ...await imagePayload(image.file),
+          })))
+        : undefined;
+      const creation = imagesPayload || plan
+        ? {
+            ...(imagesPayload ? { operationId: operationId.current, images: imagesPayload } : {}),
+            ...(plan ? { plan } : {}),
+          }
+        : undefined;
+      const duePayload = due();
+      const repoDue = plan ? ({ ...(duePayload ?? {}), ...plan } as { due_at?: string; due_date?: string }) : duePayload;
       const todo = repositoryBindings
-        ? await createTodoWithRepositories(repositoryContext, title, notes, due(), repositoryBindings, repositoryIdentities, creation)
-        : await createTodo(title, notes, due(), creation);
+        ? await createTodoWithRepositories(repositoryContext, title, notes, repoDue, repositoryBindings, repositoryIdentities, creation)
+        : await createTodo(title, notes, duePayload, creation);
       if (!repositoryContext.isCurrent()) return;
       putTodo({ ...todo, manager: todo.manager || repositoryContext.manager }, true);
       void refreshTodos().catch(() => {});
@@ -8162,6 +8731,60 @@ function NewTodoDialog({
             className="w-full rounded-control border border-line bg-canvas px-3 py-1.5 text-[13.5px] text-ink outline-none focus:border-accent"
           />
         </div>
+
+        {todosV2 && (
+          <div
+            data-testid="todo-new-v2-strip"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <select
+              aria-label={t("todos.detail_item_type_label")}
+              data-testid="todo-new-item-type"
+              value={v2ItemType}
+              onChange={(e) => setV2ItemType(e.target.value as "" | "personal" | "task")}
+              className="h-7.5 rounded-control border border-line bg-inset px-2 text-submeta text-ink outline-none focus:border-accent"
+            >
+              <option value="">{t("todos.v2_new_type_auto")}</option>
+              <option value="personal">{t("todos.item_type_personal")}</option>
+              <option value="task">{t("todos.item_type_task")}</option>
+            </select>
+            {directions.length > 0 && (
+              <select
+                aria-label={t("todos.detail_change_direction")}
+                data-testid="todo-new-direction"
+                value={v2DirectionId}
+                onChange={(e) => setV2DirectionId(e.target.value)}
+                className="h-7.5 max-w-44 rounded-control border border-line bg-inset px-2 text-submeta text-ink outline-none focus:border-accent"
+              >
+                <option value="">{t("todos.v2_new_direction_none")}</option>
+                {directions.map((d) => (
+                  <option key={d.id} value={d.id}>{d.label}</option>
+                ))}
+              </select>
+            )}
+            {!slot && (
+              <input
+                type="date"
+                aria-label={t("todos.due_label")}
+                data-testid="todo-new-due-day"
+                value={dueDay}
+                onChange={(e) => setDueDay(e.target.value)}
+                className="h-7.5 rounded-control border border-line bg-inset px-2 text-submeta text-ink outline-none focus:border-accent"
+              />
+            )}
+            <select
+              aria-label={t("todos.priority_label")}
+              data-testid="todo-new-priority"
+              value={v2Priority}
+              onChange={(e) => setV2Priority(e.target.value)}
+              className="h-7.5 rounded-control border border-line bg-inset px-2 text-submeta text-ink outline-none focus:border-accent"
+            >
+              <option value="">{t("todos.priority_normal")}</option>
+              <option value="high">{t("todos.priority_option_high")}</option>
+              <option value="low">{t("todos.priority_low")}</option>
+            </select>
+          </div>
+        )}
 
         {slot && (
           <div data-testid="todo-new-due">

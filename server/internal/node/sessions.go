@@ -655,12 +655,17 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if s.PaneID != "" && s.Host == "" {
 		s.Host = host.ParsePane(s.PaneID).Kind // the host it runs in (#2576)
 	}
-	if st, ok := n.decorateState(s, true); ok {
+	st, hasState := n.decorateState(s, true)
+	if hasState {
 		s.Compaction = st.Compaction
 		s.PendingSwitch = st.PendingSwitch   // launcher_switch.go
 		s.SetEngineHistory(st.EngineHistory) // engine_switch.go
 	}
 	n.decorateModelRecovery(s) // node-owned recovery marker, and the shipped fallback-card projection (#7824)
+	n.decorateAssistantExitError(s)
+	if hasState && st.TaskExecution {
+		classifyTaskTurnFailure(s)
+	}
 	if s.PendingSwitch == nil {
 		s.PendingSwitch = n.unrecordedSwitch(s.SessionID)
 	}

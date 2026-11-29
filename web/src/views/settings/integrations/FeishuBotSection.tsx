@@ -9,7 +9,7 @@
 //   - L4 App credentials & danger zone: folded custom Feishu credentials & lark-cli profile switcher + unified DangerZone with Dialog confirmations.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConnectedWorkGroup, useExternalBindingSummary } from "../../../features/external-sources/ConnectedWorkGroup";
-import { PolicySummaryRow } from "../../../features/external-sources/PolicySummaryRow";
+import { PolicySummaryGroup } from "../../../features/external-sources/PolicySummaryRow";
 import { isExternalSourcesUnsupported } from "../../../features/external-sources/api";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
@@ -206,7 +206,9 @@ export function useFeishuBotController(
       if (done) toast(done, "ok");
       return true;
     } catch (e) {
-      setError(t("settings-feishubot.error_with", { what, error: errorText(e) }));
+      const msg = t("settings-feishubot.error_with", { what, error: errorText(e) });
+      setError(msg);
+      toast(msg, "error");
       return false;
     } finally {
       setSaving(false);
@@ -220,7 +222,9 @@ export function useFeishuBotController(
       toast(t("settings-feishubot.test_sent"), "ok");
       setError("");
     } catch (e) {
-      setError(t("settings-feishubot.test_failed", { error: errorText(e) }));
+      const msg = t("settings-feishubot.test_failed", { error: errorText(e) });
+      setError(msg);
+      toast(msg, "error");
     } finally {
       setSaving(false);
     }
@@ -479,6 +483,7 @@ export function FeishuBotDetail({
   const [scanStarted, setScanStarted] = useState(false);
   const [hasLarkSync, setHasLarkSync] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [credError, setCredError] = useState("");
   const [confirmAction, setConfirmAction] = useState<"" | "unpair" | "deleteData" | "deleteArchive">("");
   const [deletedNotice, setDeletedNotice] = useState("");
 
@@ -825,9 +830,10 @@ export function FeishuBotDetail({
     </>
   ) : undefined;
 
-  // L2-B: Message reading & daily sync (Card 4 lark-cli + Card 5 LarkSync + Card 6 PolicySummaryRow & Subscriptions).
+  // L2-B: Message reading & daily sync (Card 4 lark-cli + Card 5 LarkSync + Card 6 PolicySummaryGroup & Subscriptions).
   const showInboxSlot = !projection || projectedSections(projection, "inbox_and_sync").length > 0 || showExternalSources;
-  const showPolicySubsCard = Boolean(showExternalSources || (subscriptions && larkcli) || !hasLarkSync);
+  const hasPolicySubsOtherRows = Boolean((subscriptions && larkcli) || !hasLarkSync);
+  const showPolicySubsCard = Boolean(showExternalSources || hasPolicySubsOtherRows);
 
   const inboxSlot = showInboxSlot ? (
     <>
@@ -854,25 +860,30 @@ export function FeishuBotDetail({
       )}
 
       {showPolicySubsCard && (
-        <Group anchor="feishu-policy-subs" title={t("settings-integrations.feishu_card_policy_subs")}>
-          {showExternalSources && (
-            <PolicySummaryRow
-              manager={manager}
-              externalRef={{ provider: "lark" }}
-              fixedProvider="lark"
-              label={t("external-sources.channel_defaults")}
-              icon="sliders"
-            />
+        <PolicySummaryGroup
+          manager={manager}
+          anchor="feishu-policy-subs"
+          title={t("settings-integrations.feishu_card_policy_subs")}
+          hasOtherRows={hasPolicySubsOtherRows}
+          items={showExternalSources ? [{
+            externalRef: { provider: "lark" },
+            fixedProvider: "lark",
+            label: t("external-sources.channel_defaults"),
+            icon: "sliders",
+          }] : []}
+          extraRows={(
+            <>
+              {subscriptions && larkcli && (
+                <IntegrationSubscriptionsRow
+                  counts={subscriptions}
+                  scope={{ c: larkcli.id }}
+                  onOpen={onOpenSources ? (st) => onOpenSources(st, manager) : undefined}
+                />
+              )}
+              {!hasLarkSync && <KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
+            </>
           )}
-          {subscriptions && larkcli && (
-            <IntegrationSubscriptionsRow
-              counts={subscriptions}
-              scope={{ c: larkcli.id }}
-              onOpen={onOpenSources ? (st) => onOpenSources(st, manager) : undefined}
-            />
-          )}
-          {!hasLarkSync && <KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
-        </Group>
+        />
       )}
     </>
   ) : undefined;
@@ -996,12 +1007,28 @@ export function FeishuBotDetail({
             {form.domain !== "feishu" && form.domain !== "lark" && <option value={form.domain}>{form.domain}</option>}
           </select>
         </Row>
+        {credError && <SettingsHint alert>{credError}</SettingsHint>}
         <div className="flex justify-end px-4 py-2.5">
           <Button
             tone="accent"
             busy={saving && changed}
             disabled={credentialsReadOnly || !changed || !form.appID.trim() || saving}
-            onClick={() => void run(t("settings-feishubot.save_failed"), () => updateBot(credentialsUpdate(form), client), t("settings-feishubot.credentials_saved"), true)}
+            onClick={() => {
+              setCredError("");
+              void run(
+                t("settings-feishubot.save_failed"),
+                async () => {
+                  try {
+                    return await updateBot(credentialsUpdate(form), client);
+                  } catch (e) {
+                    setCredError(t("settings-feishubot.error_with", { what: t("settings-feishubot.save_failed"), error: errorText(e) }));
+                    throw e;
+                  }
+                },
+                t("settings-feishubot.credentials_saved"),
+                true,
+              );
+            }}
           >
             {t("settings-feishubot.verify_save")}
           </Button>

@@ -856,21 +856,10 @@ struct AssistantView: View {
         return newConversation
     }
 
-    /// A domain space from the sidebar (#13500), as Health: back in its latest conversation, else its home.
+    /// The sidebar's space home and new-conversation entry always open that space's own page.
     private func enterSpace(_ slug: String) {
-        Task {
-            switch await SpaceHomeModel.entry(slug: slug, deps: .live, live: model.spaceConversations) {
-            case .open(let key):
-                #if os(iOS)
-                if embedded, let unified { unified.select(.conversation, path: navPath, contentChanged: true) }
-                #endif
-                backToRoot()
-                model.openAssistantConversation(key)
-            case .new:
-                backToRoot()
-                present(.space(slug))
-            }
-        }
+        backToRoot()
+        present(.space(slug))
     }
 
     /// The chips of the open space conversation's categories, under the top bar, measured for the room they take.
@@ -891,6 +880,7 @@ struct AssistantView: View {
                           mode: $starterMode, effort: $starterEffort,
                           send: { text, images in Task { await start(text, images, space: slug) } },
                           leave: { leavePlace() })
+                .id(slug)
         case .new:
             NewSpaceView { track in
                 backToRoot()

@@ -271,9 +271,6 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	if err := s.leadTakeAllowed(ctx, self, am, c); err != nil {
 		return "", fmt.Errorf("%w. Nothing changed", err)
 	}
-	if err := s.leaderOnWorkMachine(&PlanTask{Role: a.Role}, am); err != nil {
-		return "", err
-	}
 	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes",
 		i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes,
 		adoptionOptions{update: true, role: a.Role, contract: &contract})

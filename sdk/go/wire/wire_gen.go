@@ -54,6 +54,7 @@ type Manifest struct {
 	// clients draw declared entry lists after opting in; other clients receive compatibility projections.
 	Configuration json.RawMessage `json:"configuration,omitempty"`
 	Secrets       []SecretSpec    `json:"secrets,omitempty"`
+	SetupGuide    *SetupGuideSpec `json:"setup_guide,omitempty"`
 	// The program checks a change of its settings or secrets before the hub saves it (settings.check).
 	SettingsCheck bool         `json:"settings_check,omitempty"`
 	Permissions   *Permissions `json:"permissions,omitempty"`
@@ -259,9 +260,27 @@ type SecretSpec struct {
 	Name        string `json:"name"`
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
-	Required    bool   `json:"required,omitempty"`
+	// Optional settings section, using the same vocabulary as configuration fields. An empty string is equivalent to
+	// omission.
+	Section  string `json:"section,omitempty"`
+	Required bool   `json:"required,omitempty"`
 	// last4: once set, the settings show its last four characters.
 	Hint json.RawMessage `json:"hint,omitempty"`
+}
+
+// SetupGuideSpec: plain-text instructions for setting up the extension, in the order its author declares.
+type SetupGuideSpec struct {
+	Title   string           `json:"title"`
+	Summary string           `json:"summary,omitempty"`
+	Steps   []SetupGuideStep `json:"steps"`
+}
+
+type SetupGuideStep struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	// An absolute HTTPS link with a host and no credentials, whitespace, or backslashes.
+	URL       string `json:"url,omitempty"`
+	LinkLabel string `json:"link_label,omitempty"`
 }
 
 // Permissions: A closed vocabulary: a permission the hub does not know fails the install.
@@ -3976,10 +3995,12 @@ const (
 // ConnectorCapabilities are the values of ConnectorCapability, in order.
 var ConnectorCapabilities = []string{"status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility"}
 
-// ConnectorState: connectorStatus.state. disabled is the hub's own (the user switched it off); a program never
-// answers it.
+// ConnectorState: connectorStatus.state. starting means the connector is starting up or preparing its runtime
+// environment (not ready yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's
+// own (the user switched it off); a program never answers it.
 const (
 	ConnectorStateOk            = "ok"
+	ConnectorStateStarting      = "starting"
 	ConnectorStateNotConfigured = "not_configured"
 	ConnectorStateNotSignedIn   = "not_signed_in"
 	ConnectorStateNoPermission  = "no_permission"
@@ -3989,7 +4010,7 @@ const (
 )
 
 // ConnectorStates are the values of ConnectorState, in order.
-var ConnectorStates = []string{"ok", "not_configured", "not_signed_in", "no_permission", "rate_limited", "error", "disabled"}
+var ConnectorStates = []string{"ok", "starting", "not_configured", "not_signed_in", "no_permission", "rate_limited", "error", "disabled"}
 
 // ConnectorScope: what changed (ConnectorChangedEvent.scope): the knowledge base's chats or items, or the inbox.
 // Another scope is dropped and logged.
@@ -4131,7 +4152,8 @@ type ConnectorStatus struct {
 	Account string `json:"account,omitempty"`
 	// Where the sign-in comes from.
 	Via string `json:"via,omitempty"`
-	// One sentence for people when state is not ok; never a secret.
+	// One sentence for people when state is not ok (a neutral progress or wait sentence for starting or rate_limited,
+	// rather than an error); never a secret.
 	Error string `json:"error,omitempty"`
 	// How to fix it, a step a sentence.
 	Guide []string `json:"guide,omitempty"`
@@ -9084,6 +9106,8 @@ var newDef = map[string]func() any{
 	"NodeRuntime":                   func() any { return new(NodeRuntime) },
 	"NodePermissions":               func() any { return new(NodePermissions) },
 	"SecretSpec":                    func() any { return new(SecretSpec) },
+	"SetupGuideSpec":                func() any { return new(SetupGuideSpec) },
+	"SetupGuideStep":                func() any { return new(SetupGuideStep) },
 	"Permissions":                   func() any { return new(Permissions) },
 	"BrowserPermission":             func() any { return new(BrowserPermission) },
 	"StoragePermission":             func() any { return new(StoragePermission) },

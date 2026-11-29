@@ -51,6 +51,7 @@ export interface Manifest {
    */
   configuration?: unknown;
   secrets?: SecretSpec[];
+  setup_guide?: SetupGuideSpec;
   /** The program checks a change of its settings or secrets before the hub saves it (settings.check). */
   settings_check?: boolean;
   permissions?: Permissions;
@@ -297,9 +298,31 @@ export interface SecretSpec {
   name: string;
   title: string;
   description?: string;
+  /**
+   * Optional settings section, using the same vocabulary as configuration fields. An empty string is equivalent to
+   * omission.
+   */
+  section?: string;
   required?: boolean;
   /** last4: once set, the settings show its last four characters. */
   hint?: unknown;
+}
+
+/**
+ * Plain-text instructions for setting up the extension, in the order its author declares.
+ */
+export interface SetupGuideSpec {
+  title: string;
+  summary?: string;
+  steps: SetupGuideStep[];
+}
+
+export interface SetupGuideStep {
+  title: string;
+  description?: string;
+  /** An absolute HTTPS link with a host and no credentials, whitespace, or backslashes. */
+  url?: string;
+  link_label?: string;
 }
 
 /**
@@ -4274,10 +4297,12 @@ export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "i
 export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility"] as const;
 
 /**
- * ConnectorStatus.state. disabled is the hub's own (the user switched it off); a program never answers it.
+ * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
+ * yet, not broken; error may carry a short neutral progress sentence). disabled is the hub's own (the user switched
+ * it off); a program never answers it.
  */
-export type ConnectorState = "ok" | "not_configured" | "not_signed_in" | "no_permission" | "rate_limited" | "error" | "disabled" | (string & {});
-export const CONNECTOR_STATES = ["ok", "not_configured", "not_signed_in", "no_permission", "rate_limited", "error", "disabled"] as const;
+export type ConnectorState = "ok" | "starting" | "not_configured" | "not_signed_in" | "no_permission" | "rate_limited" | "error" | "disabled" | (string & {});
+export const CONNECTOR_STATES = ["ok", "starting", "not_configured", "not_signed_in", "no_permission", "rate_limited", "error", "disabled"] as const;
 
 /**
  * What changed (ConnectorChangedEvent.scope): the knowledge base's chats or items, or the inbox. Another scope is
@@ -4400,7 +4425,10 @@ export interface ConnectorStatus {
   account?: string;
   /** Where the sign-in comes from. */
   via?: string;
-  /** One sentence for people when state is not ok; never a secret. */
+  /**
+   * One sentence for people when state is not ok (a neutral progress or wait sentence for starting or rate_limited,
+   * rather than an error); never a secret.
+   */
   error?: string;
   /** How to fix it, a step a sentence. */
   guide?: string[];

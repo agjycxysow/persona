@@ -1237,3 +1237,19 @@ that starts an Agent readies its start with the same steps as the others (`agent
 `server/internal/assistant/start_host.go`), refuses what it can before anything is recorded, and keeps a definite
 refusal's reason; only an outcome that is really unknown says it is unknown.
 
+## A CLI that ends normally may have answered with its own error (#18444)
+
+Reply translation on an Antigravity launcher failed with a generic 502 while the connection test said the launcher
+worked. agy with no quota left ends the run normally and streams its error as the whole answer, one line
+(`⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in …`). `model.run` returned the line, the call was
+counted as answered (`model_usage result=ok`), the JSON reader failed two steps later with "no JSON object in reply",
+and `launchers.check` passed because "an answer came back". Judge an answer where it arrives, not by the process's exit:
+`proto.CLIErrorKind` reads the line (only as the whole text), the manager fails the run and the check with it, and the
+manager repeats the node's check so an un-updated node is covered.
+
+The other half was a model that declined the text (`stop_reason: "refusal"`): also 502 `internal`, which the apps word
+as "try again later" although the same text is declined again. A failure the reader can act on gets its own code and
+sentence (`model_refused`, `model_quota`); the rest stay 502. Neither failure left a reason in any log: the hub relays
+the manager's body as bytes, so its request line has no `detail`, and `model_usage` said only `result=error`. Whoever
+turns an error into a status logs it, and a counted failure carries its reason
+(`server/internal/assistant/translate_failure_test.go`).

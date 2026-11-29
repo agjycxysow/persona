@@ -44,8 +44,7 @@ func (s *Service) todosSessionsChanged(ctx context.Context, d DeviceSessions) {
 		s.todosChanged(ctx)
 	}
 	s.updateTodoAgentSnapshots(ctx, d.MachineID, d.Sessions)
-	s.nodeConnected(d.MachineID, d.Connected)
-	s.syncTodoTokens(d.MachineID, d.Sessions)
+	s.syncTodoTokens(d.MachineID, d.Connected, tokenRows(d.Sessions))
 }
 
 // pendingAutoLink is a link queued for the database.
@@ -474,27 +473,16 @@ func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, 
 
 // ---- the herdr marks ----
 
-// nodeConnected forgets what machine's node was told when its connection to the hub is a new one: a node that
-// restarted has no marks (it only reconciles once told), so the next list sends them all again.
-func (s *Service) nodeConnected(machine string, at time.Time) {
-	ts := s.tokenSyncOf(machine)
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	if !at.Equal(ts.connected) {
-		ts.connected, ts.told = at, false
-	}
-}
-
 // tokenSync is one machine's marks: its latest session list, what its node was last told, one send at a time.
 type tokenSync struct {
-	mu       sync.Mutex
-	sessions []tokenRow // nil: no list from its node since the assistant started
-	dirty    bool
-	sending  bool
-	last     map[string]map[string]string
-	told     bool // the node has last (it was sent since its connection began)
-	// connected: when the node's connection began, as its last list said (nodeConnected).
-	connected time.Time
+	mu           sync.Mutex
+	sessions     []tokenRow // nil: no list from the current connection
+	dirty        bool
+	sending      bool
+	last         map[string]map[string]string
+	told         bool      // last was acknowledged on this connection
+	mayHaveMarks bool      // a nonempty write can apply even if its reply is lost
+	connected    time.Time // when the node's current connection began
 }
 
 func (s *Service) tokenSyncOf(machine string) *tokenSync {
@@ -512,13 +500,22 @@ func (s *Service) tokenSyncOf(machine string) *tokenSync {
 	return ts
 }
 
-// syncTodoTokens tells machine's node the marks its panes should carry, from its session list (nil: the last one its
-// node sent, or the hub's), when they changed; one send at a time per machine.
-func (s *Service) syncTodoTokens(machine string, sessions []proto.Session) {
+// syncTodoTokens reconciles the latest desired marks, one write at a time per machine. A new connection forgets
+// its predecessor's list and acknowledgement. A nil list asks to reuse or read the current list.
+func (s *Service) syncTodoTokens(machine string, at time.Time, sessions []tokenRow) {
 	ts := s.tokenSyncOf(machine)
 	ts.mu.Lock()
+	if !at.IsZero() {
+		if at.Before(ts.connected) {
+			ts.mu.Unlock()
+			return
+		}
+		if !at.Equal(ts.connected) {
+			ts.connected, ts.sessions, ts.told = at, nil, false
+		}
+	}
 	if sessions != nil {
-		ts.sessions = tokenRows(sessions)
+		ts.sessions = sessions
 	}
 	ts.dirty = true
 	if ts.sending {
@@ -537,13 +534,14 @@ func (s *Service) syncTodoTokens(machine string, sessions []proto.Session) {
 				return
 			}
 			ts.dirty = false
-			list := ts.sessions
+			list, connected := ts.sessions, ts.connected
 			ts.mu.Unlock()
-			if list == nil { // no list from its node since the assistant started: the hub's
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				got, err := s.sessions(ctx, machine)
+			if list == nil {
+				ctx, cancel := context.WithTimeout(s.runCtx(), 10*time.Second)
+				got, err := s.todoTokenSessions(ctx, machine, connected)
 				cancel()
 				if err != nil {
+					s.logf("todos: list sessions on %s for token sync: %v", machine, err)
 					continue
 				}
 				list = tokenRows(got)
@@ -552,27 +550,51 @@ func (s *Service) syncTodoTokens(machine string, sessions []proto.Session) {
 			expected := s.expectedTodoTokens(machine, list)
 
 			ts.mu.Lock()
-			// Nothing to mark and nothing told yet: nothing to say (a machine without herdr would refuse every list).
-			same := sameTokens(ts.last, expected) && (ts.told || len(expected) == 0)
-			ts.mu.Unlock()
-			if same {
+			if !connected.Equal(ts.connected) {
+				ts.mu.Unlock()
+				continue // a newer connection already queued its own snapshot
+			}
+			if ts.sessions == nil && !connected.IsZero() {
+				ts.sessions = list
+			}
+			same := ts.told && sameTokens(ts.last, expected)
+			if same || (len(expected) == 0 && !ts.mayHaveMarks) {
+				ts.mu.Unlock()
 				continue
 			}
+			ts.mayHaveMarks = ts.mayHaveMarks || len(expected) > 0
+			ts.mu.Unlock()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(s.runCtx(), 10*time.Second)
 			err := s.call(ctx, machine, deviceTodoTokens, map[string]any{"tokens": expected}, nil)
 			cancel()
-
-			ts.mu.Lock()
 			if err != nil {
 				s.logf("todos: sync tokens to %s failed: %v", machine, err)
-				ts.told = false
+			}
+			ts.mu.Lock()
+			if err == nil && connected.Equal(ts.connected) {
+				ts.last, ts.told, ts.mayHaveMarks = expected, true, len(expected) > 0
 			} else {
-				ts.last, ts.told = cloneTokens(expected), true
+				ts.told = false
 			}
 			ts.mu.Unlock()
 		}
 	}()
+}
+
+// todoTokenSessions reads a live list when reconnect did not supply one. Display rows may still be from the
+// previous connection and cannot establish that the returning node has no panes to mark.
+func (s *Service) todoTokenSessions(ctx context.Context, machine string, connected time.Time) ([]proto.Session, error) {
+	if connected.IsZero() {
+		return s.sessions(ctx, machine)
+	}
+	var got struct {
+		Sessions []proto.Session `json:"sessions"`
+	}
+	if err := s.nodeCall(ctx, machine, DeviceSessionsList, map[string]any{}, &got); err != nil {
+		return nil, err
+	}
+	return s.deletionRows(ctx, machine, got.Sessions, false), nil
 }
 
 // syncLinkedTodoTokens: the links changed: the machines whose agents' links look different from the last time get
@@ -602,7 +624,7 @@ func (s *Service) syncLinkedTodoTokens() {
 	b.linked = now
 	b.tokensMu.Unlock()
 	for id := range machines {
-		s.syncTodoTokens(id, nil)
+		s.syncTodoTokens(id, time.Time{}, nil)
 	}
 }
 
@@ -672,21 +694,6 @@ func sameTokens(a, b map[string]map[string]string) bool {
 		}
 	}
 	return true
-}
-
-func cloneTokens(m map[string]map[string]string) map[string]map[string]string {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string]map[string]string, len(m))
-	for id, tokens := range m {
-		inner := make(map[string]string, len(tokens))
-		for k, v := range tokens {
-			inner[k] = v
-		}
-		out[id] = inner
-	}
-	return out
 }
 
 // ---- what the hub shows ----

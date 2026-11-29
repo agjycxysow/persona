@@ -152,11 +152,7 @@ func (s *Service) executionRoutes() {
 		d := s.execDecl(r.Context())
 		out := d.catalog()
 		if machine := strings.TrimSpace(r.URL.Query().Get("machine")); machine != "" {
-			lang := s.requestLang(r)
-			out.Combinations = []proto.CombinationVerdict{}
-			for _, a := range d.aliases {
-				out.Combinations = append(out.Combinations, d.judge(a.spec, machine).wire(lang))
-			}
+			out.Verdicts = d.verdicts(machine, s.requestLang(r))
 		}
 		apierr.WriteJSON(w, out)
 	})
@@ -166,8 +162,17 @@ func (s *Service) executionRoutes() {
 			writeBodyErr(w, err, err)
 			return
 		}
-		v := s.execDecl(r.Context()).resolve(in.Spec, strings.TrimSpace(in.Machine))
-		apierr.WriteJSON(w, v.wire(s.requestLang(r)))
+		d := s.execDecl(r.Context())
+		machine := strings.TrimSpace(in.Machine)
+		v := d.resolve(in.Spec, machine)
+		out := v.wire(s.requestLang(r))
+		if in.From != nil && !v.blocked() {
+			from, to := *in.From, v.spec
+			out.SwitchLevel = d.classifySwitch(
+				conversationExecution{Machine: machine, Runtime: from.Runtime, Channel: from.Channel, Model: from.Model, Effort: from.Effort},
+				conversationExecution{Machine: machine, Runtime: to.Runtime, Channel: to.Channel, Model: to.Model, Effort: to.Effort})
+		}
+		apierr.WriteJSON(w, out)
 	})
 }
 

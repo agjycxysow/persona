@@ -211,7 +211,7 @@ func TestSharedChannelAliases(t *testing.T) {
 		t.Fatalf("catalog = %d %s", code, body)
 	}
 	code, body = launcherCall(t, mux, "POST", "/api/v1/execution/validate", `{"spec":{"runtime":"codex","channel":"gw","model":"m1"}}`)
-	if code != 200 || !strings.Contains(body, `"launcher":"gw-codex"`) || !strings.Contains(body, `"level":"allowed"`) {
+	if code != 200 || strings.Contains(body, `"launcher"`) || !strings.Contains(body, `"level":"allowed"`) {
 		t.Fatalf("validate = %d %s", code, body)
 	}
 }
@@ -311,7 +311,7 @@ func TestFourDimensionsProjectOntoLaunchers(t *testing.T) {
 	if err := s.projectTiers(ctx, tiers); err != nil {
 		t.Fatal(err)
 	}
-	if tiers["dev"].Launcher != "gw-codex" || tiers["old"].Runtime != "" {
+	if tiers["dev"].Launcher != "gw-codex" || tiers["old"].Runtime != "" || tiers["old"].Launcher != "gw-claude" {
 		t.Fatalf("projected = %+v", tiers)
 	}
 	if err := s.projectTiers(ctx, map[string]ModelTier{"x": {Runtime: "agy", Channel: "gw"}}); err == nil {
@@ -325,9 +325,52 @@ func TestFourDimensionsProjectOntoLaunchers(t *testing.T) {
 	if w := p.wire(); w.Runtime != "codex" || w.Channel != "gw" || w.Launcher != "gw-codex" {
 		t.Fatalf("pick wire = %+v", w)
 	}
-	in, err := s.projectPick(ctx, "sid", "", proto.ModelPick{Launcher: "gw-claude", Channel: "other"})
-	if err != nil || in.Runtime != "claude" || in.Channel != "gw" {
-		t.Fatalf("a launcher wins over the dimensions given: %+v %v", in, err)
+	// The spec is the identity: given with a launcher, the dimensions win and the launcher is their alias.
+	in, err := s.projectPick(ctx, "sid", "", proto.ModelPick{Launcher: "gw-claude", Runtime: "codex", Channel: "gw"})
+	if err != nil || in.Runtime != "codex" || in.Channel != "gw" || in.Launcher != "gw-codex" {
+		t.Fatalf("the dimensions win over a launcher given: %+v %v", in, err)
+	}
+	// A launcher alone (an older client) is read as the spec it stands for.
+	if in, err = s.projectPick(ctx, "sid", "", proto.ModelPick{Launcher: "gw-claude", Model: "m1"}); err != nil ||
+		in.Runtime != "claude" || in.Channel != "gw" || in.Model != "m1" {
+		t.Fatalf("a launcher alone = %+v %v", in, err)
+	}
+	if _, err = s.projectPick(ctx, "sid", "", proto.ModelPick{Launcher: "gw-claude", Channel: "other"}); err == nil {
+		t.Fatal("an unknown channel was picked through a launcher")
+	}
+}
+
+// A spec keeps its canonical model in every record; the upstream's id (an effort carried as its suffix) and the alias
+// are made only where a turn goes out to a computer, beside the spec as "exec".
+func TestSpecGoesOutAsExecTurn(t *testing.T) {
+	d := execDecl{runtimes: mergeRuntimeCaps(builtinRuntimeCaps(), nil), channels: map[string]proto.ChannelSupply{},
+		machines: map[string]proto.MachineReadiness{}}
+	d.channels["ag"] = proto.ChannelSupply{Name: "ag", Kind: proto.ChannelManaged,
+		Endpoints:   []proto.WireProtocol{proto.ProtocolAnthropicMessages},
+		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough},
+		Models: []proto.ChannelModel{{Canonical: "gemini-4-neon", Efforts: []string{"high", "xhigh"},
+			EffortWire: &proto.EffortWire{Via: proto.EffortModelSuffix}}}}
+	d.channels = runnableRuntimes(d.channels, d.runtimes)
+	d.aliases = []execAlias{{name: "ag", spec: proto.ExecutionSpec{Runtime: "claude", Channel: "ag"}}}
+	p, err := d.projectSpec("", proto.ExecutionSpec{Runtime: "claude", Channel: "ag", Model: "gemini-4-neon-xhigh"}, "")
+	if err != nil || p.spec.Model != "gemini-4-neon" || p.spec.Effort != "xhigh" || p.launcher != "ag" {
+		t.Fatalf("projected = %+v %v", p, err)
+	}
+	out, ok := d.execTurnOf(p.spec)
+	if !ok || out.launcher != "ag" || !out.folded || out.turn.WireModel != "gemini-4-neon-xhigh" || out.turn.WireEffort != "" ||
+		out.turn.Spec != (proto.ExecutionSpec{Runtime: "claude", Channel: "ag", Model: "gemini-4-neon", Effort: "xhigh"}) {
+		t.Fatalf("exec turn = %+v %v", out, ok)
+	}
+	if _, err := d.projectSpec("", proto.ExecutionSpec{Runtime: "codex", Channel: "ag"}, ""); err == nil {
+		t.Fatal("codex has no protocol on ag, yet projected")
+	}
+	if _, ok := d.execTurnOf(proto.ExecutionSpec{Model: "m"}); ok {
+		t.Fatal("a pick without a spec went out as one")
+	}
+	// No alias runs the pair: nothing to start it with on a computer.
+	d.aliases = nil
+	if _, err := d.projectSpec("", proto.ExecutionSpec{Runtime: "claude", Channel: "ag"}, ""); err == nil {
+		t.Fatal("a pair no alias runs was projected")
 	}
 }
 
@@ -341,10 +384,10 @@ func TestLastGoodKeptAndRestorable(t *testing.T) {
 		t.Fatalf("restore with none = %d %s", code, body)
 	}
 	at := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
-	g := proto.LastGoodSpec{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "m1"}, Launcher: "gw-claude", Machine: "server", At: at}
+	g := proto.LastGoodSpec{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "m1"}, Machine: "server", At: at}
 	s.keepLastGood(ctx, "sid-1", g)
 	var stored map[string]proto.LastGoodSpec
-	if _, err := s.store().Setting(ctx, lastGoodKey, &stored); err != nil || stored["sid-1"].Launcher != "gw-claude" {
+	if _, err := s.store().Setting(ctx, lastGoodKey, &stored); err != nil || stored["sid-1"].Spec.Channel != "gw" {
 		t.Fatalf("stored = %+v %v", stored, err)
 	}
 	// The same execution a minute later is not written again.
@@ -355,7 +398,7 @@ func TestLastGoodKeptAndRestorable(t *testing.T) {
 		t.Fatalf("rewritten for the same execution: %+v", got)
 	}
 	code, body := launcherCall(t, mux, "GET", "/api/v1/assistant/conversations/sid-1/model/last-good", "")
-	if code != 200 || !strings.Contains(body, `"launcher":"gw-claude"`) {
+	if code != 200 || !strings.Contains(body, `"channel":"gw"`) || strings.Contains(body, `"launcher"`) {
 		t.Fatalf("kept = %d %s", code, body)
 	}
 	// Restoring goes through every check of a pick: sid-1 is no assistant conversation here, so nothing is picked.

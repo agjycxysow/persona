@@ -125,10 +125,41 @@ func (s *Service) launcherViewsOf(ctx context.Context, zshrc []zshrcLaunchers) [
 
 func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers, stored []storedLauncher) []LauncherView {
 	var out []LauncherView
+	checkedMachines := []string{}
+	agyAssistantMachines := []string{}
+	for _, m := range zshrc {
+		hasOwnCatalog := false
+		hasAgyAssistant := false
+		for _, l := range m.Launchers {
+			src := cmp.Or(compat.Source(l.Source), "zshrc")
+			if src != "persona" && src != "builtin" {
+				hasOwnCatalog = true
+			}
+			if l.Agent == "agy" && l.Assistant {
+				hasAgyAssistant = true
+			}
+		}
+		if hasOwnCatalog && !slices.Contains(checkedMachines, m.MachineID) {
+			checkedMachines = append(checkedMachines, m.MachineID)
+		}
+		if hasAgyAssistant && !slices.Contains(agyAssistantMachines, m.MachineID) {
+			agyAssistantMachines = append(agyAssistantMachines, m.MachineID)
+		}
+	}
 	managed := map[string]bool{}
 	for _, l := range stored {
 		managed[l.Name] = true
-		out = append(out, s.launcherView(l))
+		v := s.launcherView(l)
+		if l.Kind != "api" {
+			switch l.Agent {
+			case "omp":
+				v.assistantMachines = []string{}
+			case "agy":
+				v.assistantCheckedMachines = slices.Clone(checkedMachines)
+				v.assistantMachines = slices.Clone(agyAssistantMachines)
+			}
+		}
+		out = append(out, v)
 	}
 	hidden := s.hiddenLaunchers(ctx)
 	byName := map[string]*LauncherView{}
@@ -145,7 +176,7 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 				if l.Source != "" {
 					src = l.Source
 				}
-				v = &LauncherView{Name: l.Name, DisplayName: l.DisplayName, Source: src, Agent: l.Agent, BaseURL: l.BaseURL, Model: l.Model, Hidden: slices.Contains(hidden, l.Name), PermissionModes: l.PermissionModes, builtinCompanion: l.BuiltinCompanion, modelRunMachines: []string{}}
+				v = &LauncherView{Name: l.Name, DisplayName: l.DisplayName, Source: src, Agent: l.Agent, BaseURL: l.BaseURL, Model: l.Model, Hidden: slices.Contains(hidden, l.Name), PermissionModes: l.PermissionModes, builtinCompanion: l.BuiltinCompanion, modelRunMachines: []string{}, assistantMachines: []string{}}
 				byName[l.Name] = v
 				names = append(names, l.Name)
 				if l.PermissionModes == 0 {
@@ -168,6 +199,9 @@ func (s *Service) launcherViewsFrom(ctx context.Context, zshrc []zshrcLaunchers,
 			}
 			if modelRunSourceSupported(l.Source, viewAgent(LauncherView{Name: l.Name, Agent: l.Agent}), l.BuiltinCompanion) && !slices.Contains(v.modelRunMachines, m.MachineID) {
 				v.modelRunMachines = append(v.modelRunMachines, m.MachineID)
+			}
+			if l.Assistant && !slices.Contains(v.assistantMachines, m.MachineID) {
+				v.assistantMachines = append(v.assistantMachines, m.MachineID)
 			}
 			if rc := cmp.Or(m.Sync.RCFile, defaultRCFile); v.Source == "zshrc" && !slices.Contains(v.RCFiles, rc) {
 				v.RCFiles = append(v.RCFiles, rc)

@@ -108,7 +108,6 @@ export interface CombinationVerdict {
   protocol?: string;
   wire_model?: string;
   wire_effort?: string;
-  launcher?: string;
   recommended: boolean;
   reasons?: CombinationReason[];
   alternatives?: ExecutionSpec[];
@@ -124,7 +123,8 @@ export interface ExecutionCatalog {
   channels: ChannelSupply[];
   machines: MachineReadiness[];
   aliases: LauncherAlias[];
-  combinations?: CombinationVerdict[];
+  /** With ?machine=: every runtime × channel pair's verdict there, per listed model and effort. */
+  verdicts?: CombinationVerdict[];
 }
 
 /** ChannelConfig as Settings reads it: the key and headers are write-only, a view says only has_key / has_headers. */
@@ -169,7 +169,6 @@ export interface ChannelCatalogView {
 
 export interface LastGoodSpec {
   spec: ExecutionSpec;
-  launcher: string;
   machine: string;
   at: string;
 }
@@ -179,7 +178,7 @@ export type SpecPick = ModelPick & { runtime?: string; channel?: string };
 
 // ── requests ─────────────────────────────────────────────────────────────────
 
-/** GET /execution/catalog (?machine= adds every alias's verdict on that computer). */
+/** GET /execution/catalog (?machine= adds every pair's verdict on that computer). */
 export const executionCatalog = (machine?: string) =>
   api<ExecutionCatalog>("/execution/catalog", machine ? { query: { machine } } : {});
 
@@ -255,23 +254,22 @@ export interface RecommendedPick {
   model: string;
   effort: string;
   spec: ExecutionSpec;
-  launcher?: string;
   verdict: CombinationVerdict;
 }
 
-/** The main chat's default choices: the catalog's combinations (?machine=) that are not blocked and recommended, one per
+/** The main chat's default choices: the catalog's verdicts (?machine=) that are not blocked and recommended, one per
  *  model + effort, in the hub's order. An experimental bridge is never recommended, so it never shows here. */
 export function recommendedPicks(catalog: ExecutionCatalog | null | undefined): RecommendedPick[] {
   const out: RecommendedPick[] = [];
   const seen = new Set<string>();
-  for (const v of catalog?.combinations ?? []) {
+  for (const v of catalog?.verdicts ?? []) {
     if (v.level === "blocked" || !v.recommended || v.tier === "bridged_experimental") continue;
     const model = v.spec.model ?? "";
     const effort = v.spec.effort ?? "";
     const key = `${model}\u0000${effort}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ model, effort, spec: cleanSpec(v.spec), launcher: v.launcher, verdict: v });
+    out.push({ model, effort, spec: cleanSpec(v.spec), verdict: v });
   }
   return out;
 }
@@ -364,11 +362,13 @@ export const bridgedExperimental = (v: CombinationVerdict | null | undefined) =>
 /** What a verdict asks of the form: blocked ones can't be confirmed. */
 export const verdictBlocks = (v: CombinationVerdict | null | undefined) => v?.level === "blocked";
 
-/** The pick a verdict (or an alternative of it) makes: its launcher alias when the hub named one, the four dimensions. */
-export function pickOfSpec(spec: ExecutionSpec, launcher: string | undefined, fallbackLauncher: string): SpecPick {
+/** The pick a spec makes: the four dimensions, which the hub runs (docs/assistant/execution-spec.md "Execution
+ *  identity"), and the alias that runs them for display only; empty when the catalog names none, never the launcher
+ *  the chat ran before (the hub fills it, or says why the spec can't run). */
+export function pickOfSpec(catalog: ExecutionCatalog | null | undefined, spec: ExecutionSpec): SpecPick {
   const s = cleanSpec(spec);
   return {
-    launcher: launcher || fallbackLauncher,
+    launcher: aliasFor(catalog, s) ?? "",
     ...(s.model ? { model: s.model } : {}),
     ...(s.effort ? { effort: s.effort } : {}),
     ...(s.runtime ? { runtime: s.runtime } : {}),

@@ -176,6 +176,9 @@ type SnapshotAgent struct {
 	Link                    string             // its page in the hub's web app ("" when the hub has no public_url)
 	Ultracode               string             // "on" / "off"; empty when the node does not know
 	Plan                    *SnapshotAgentPlan // its own task list (Session.Plan), nil when it keeps none
+	// AsksUser: an unread one stopped on a decision only the user can give, with no card up for it (cards off, muted,
+	// "Not now"): the only unread agents whose rows the snapshot keeps (Snapshot.UnreadAsking, #16606).
+	AsksUser bool
 	// Closeout: what its closeout says of merging and deploying, nil when it wrote none or says neither.
 	Closeout *SnapshotAgentCloseout
 }
@@ -341,10 +344,14 @@ type SnapshotWorkflow struct {
 // SnapshotProfile is the model profile in use (docs/assistant/model-profiles.md) with its tiers, the Agent presets
 // agent_start and task_plan take; Unreadable when the profiles could not be read, Gone when the one in use was deleted
 // (a rollback to it).
+// Lookup is the tool the conversation reading the snapshot has for a profile's tiers in full ("" when its tool list
+// has none): with one the line names the tiers only and points to it, without one it says what each tier runs on and
+// is for, since the conversation picks a tier by that and has nowhere else to read it (#16606).
 type SnapshotProfile struct {
 	ID, Name         string
 	Tiers            []SnapshotTier // by name
 	Unreadable, Gone bool
+	Lookup           string
 }
 
 // SnapshotTier is one tier of the profile in use: what an Agent started on it runs on first ("" model or effort: the
@@ -365,6 +372,8 @@ type Snapshot struct {
 	Needs, Unread []SnapshotAgent
 	// Waiting: stopped on something the hub waits out for them (a retry, a deploy, another agent); Done: finished
 	// within a day. Their details stay out of the snapshot; Done renders only a count and agents_list state=done.
+	// Unread (finished, the result not looked at) renders its count and agents_list state=unread too, with rows only
+	// for the ones that stopped on the user's decision (UnreadAsking, #16606).
 	Waiting, Done []SnapshotAgent
 	// Awaiting: stopped on a question to the user, who looked at it and has not answered (docs/protocol/agent-states.md
 	// "Awaiting your reply", #5096).
@@ -420,7 +429,7 @@ type Snapshot struct {
 // and count with where to see the rows (a tool, or the App for Inbox follow-ups), never as empty: the node sends only
 // what changed, so a section that went missing would read as gone, and one rendered without its items as "none".
 type SnapshotOmit struct {
-	Waiting, Unread, Routines, Following, Followups, Asked, KB, OtherChats, Unaccepted, OpenTodos, Tasks, Approvals bool
+	Waiting, Routines, Following, Followups, Asked, KB, Unaccepted, OpenTodos, Tasks, Approvals bool
 }
 
 // SnapshotCut is the line a snapshot cut short ends with (assistant/snapshot_cut).

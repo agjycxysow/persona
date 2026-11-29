@@ -266,6 +266,83 @@ func TestContextDeltaAgentRowsByLabel(t *testing.T) {
 	}
 }
 
+// Finished agents and the ordinary unread chats are a count with where to look (#16606), rendered here by the real
+// template: their rows are told by label as the rows they replaced were. A block of changes carries the row whose
+// count changed and none of the rows that stand (the agents that need the user, the chats that @ the user, the
+// profile line), a row that left is named, and the blocks read one after another still add up to each snapshot.
+func TestContextDeltaTellsTheCountRows(t *testing.T) {
+	asks := strings.Repeat("等你定先合并还是先补测试", 8)
+	finished := func(n int) []prompts.SnapshotAgent {
+		out := make([]prompts.SnapshotAgent, n)
+		for i := range out {
+			out[i] = prompts.SnapshotAgent{Label: fmt.Sprintf("做完的任务 %d", i), Machine: "server", Session: fmt.Sprintf("f%07d", i), Line: "测试通过"}
+		}
+		return out
+	}
+	chats := func(other int) *prompts.SnapshotChats {
+		c := &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "发布群", Unread: 3, Preview: strings.Repeat("@你：今天能发吗", 8)}}}
+		for i := range other {
+			c.Other = append(c.Other, prompts.SnapshotChat{Name: fmt.Sprintf("闲聊群 %d", i), Unread: 2})
+		}
+		return c
+	}
+	snap := func(minute int, unread []prompts.SnapshotAgent, other int) string {
+		return prompts.RenderSnapshot(prompts.Snapshot{Now: time.Date(2026, 11, 1, 15, minute, 0, 0, time.UTC), Zone: "UTC",
+			ModelProfile: &prompts.SnapshotProfile{ID: "p", Name: "Default", Lookup: "model_profiles_list", Tiers: []prompts.SnapshotTier{{Name: "dev"}, {Name: "review"}}},
+			Needs: []prompts.SnapshotAgent{
+				{Label: "修登录", Machine: "server", Session: "aaaaaaaa", Line: asks},
+				{Label: "查日志", Machine: "server", Session: "bbbbbbbb", Line: asks}},
+			Unread: unread, Chats: chats(other)})
+	}
+	var seen, view map[string]string
+	read := func(snapshot string) string {
+		t.Helper()
+		var block string
+		block, seen = contextDelta(seen, snapshot)
+		view = readBlock(t, view, block)
+		sameAsSnapshot(t, view, snapshot, block)
+		return block
+	}
+	standing := []string{"修登录", "查日志", asks, "@我：", "模型档位", "做完的任务", "闲聊群"}
+	check := func(what, block string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(block, w) {
+				t.Errorf("%s: missing %q:\n%s", what, w, block)
+			}
+		}
+		for _, w := range standing {
+			if strings.Contains(block, w) {
+				t.Errorf("%s: %q stands, or is left to a tool, and was sent again:\n%s", what, w, block)
+			}
+		}
+	}
+
+	first := read(snap(0, finished(2), 3))
+	for _, w := range []string{"  - 完成未看：2 个，agents_list state=unread 查\n", "  - 其他：3 个会话，lark_chats 查\n", "  - 需要你：修登录", "  - @我：发布群",
+		"：dev、review（各预设的用途和配置没列在这里，挑预设前先用 model_profiles_list 查）"} {
+		if !strings.Contains(first, w) {
+			t.Fatalf("the whole snapshot: missing %q:\n%s", w, first)
+		}
+	}
+
+	check("one more finished agent", read(snap(1, finished(3), 3)),
+		"- Agents：需要你 2 个，完成未看 3 个，工作中 0 个（详情用 agents_list）\n  - "+rowsMark+"\n  - 完成未看：3 个，agents_list state=unread 查\n")
+
+	check("two more unread chats", read(snap(2, finished(3), 5)),
+		"- 飞书未读会话 6 个（免打扰的不算；用 lark_chats / lark_messages 看）\n  - "+rowsMark+"\n  - 其他：5 个会话，lark_chats 查\n")
+
+	// One of the finished ones turns out to wait for the user's decision: its row comes with the count.
+	stopped := finished(3)
+	stopped[1] = prompts.SnapshotAgent{Label: "停在选型上的重构", Machine: "server", Session: "cccccccc", Line: "等你定：先拆表还是先迁数据", AsksUser: true}
+	check("an unread agent that waits for the user", read(snap(3, stopped, 5)),
+		"  - 完成未看：3 个，agents_list state=unread 查；其中停在等用户决定的：停在选型上的重构（server，session_id=cccccccc）：等你定：先拆表还是先迁数据\n")
+
+	// Everything finished was looked at and the ordinary chats were read: both rows are named gone.
+	check("the count rows gone", read(snap(4, nil, 0)),
+		"完成未看 0 个", rowsRemoved+"完成未看）", "- 飞书未读会话 1 个", rowsRemoved+"其他）")
+}
+
 // Working agents render only the heading count (#11261): when only that count changes, the new heading still reaches
 // the conversation and reconstructs the snapshot cleanly, whether Agents has rows under it or not.
 func TestContextDeltaWorkingCountChangesWithoutRows(t *testing.T) {

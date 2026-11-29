@@ -1651,9 +1651,10 @@ func TestSnapshotShowsTheAgentsPlan(t *testing.T) {
 	}
 	idle := snapshotPlan(proto.Session{Plan: &proto.PlanInfo{Done: 2, Total: 2, At: planAt}})
 	golden(t, "assistant_snapshot.plan", prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "UTC",
-		Unread:  []prompts.SnapshotAgent{{Label: "整理文档", Machine: "mac-a", Session: "a9b8c7d6", Plan: idle}},
-		Working: []prompts.SnapshotAgent{{Label: "修横屏崩溃", Plan: planned.Plan}, {Label: "没有计划"}},
-		Tasks:   []prompts.SnapshotTask{planned, older, newer, none}}))
+		// An agent's row carries its plan; finished-unread agents have no rows (#16606), so this one awaits a reply.
+		Awaiting: []prompts.SnapshotAgent{{Label: "整理文档", Machine: "mac-a", Session: "a9b8c7d6", Plan: idle}},
+		Working:  []prompts.SnapshotAgent{{Label: "修横屏崩溃", Plan: planned.Plan}, {Label: "没有计划"}},
+		Tasks:    []prompts.SnapshotTask{planned, older, newer, none}}))
 }
 
 // Don't Start on a card that is no longer open (withdrawn by its conversation, or started meanwhile) answers 200 with

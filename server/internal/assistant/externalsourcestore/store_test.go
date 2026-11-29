@@ -414,8 +414,29 @@ func TestExternalSourceSummaryFiltersAndOrdersToDos(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := d.ExternalSourceSummary(t.Context(), tc.provider, nil, tc.filter)
-			if err != nil || !reflect.DeepEqual(got.Bindings, tc.want) || got.TotalCount != len(tc.want) || got.OmittedDoneCount != tc.omitted {
+			if err != nil || !reflect.DeepEqual(got.Bindings, tc.want) || got.TotalCount != len(tc.want) ||
+				got.OmittedDoneCount != tc.omitted || got.Page != nil {
 				t.Fatalf("summary: %+v, %v\nwant bindings %+v, total %d, omitted %d", got, err, tc.want, len(tc.want), tc.omitted)
+			}
+
+			total := len(tc.want)
+			for _, window := range []assistantwire.ExternalSummaryWindow{
+				{Limit: 2},
+				{Limit: 2, Offset: 1},
+				{Limit: 2, Offset: max(0, total-1)},
+				{Limit: 2, Offset: total},
+				{Limit: 2, Offset: total + 1},
+			} {
+				got, err := d.ExternalSourceSummaryPage(t.Context(), tc.provider, nil, tc.filter, window)
+				start := min(window.Offset, total)
+				end := min(start+window.Limit, total)
+				want := tc.want[start:end]
+				page := assistantwire.ExternalSummaryPage{Limit: window.Limit, Offset: window.Offset, Total: total, HasMore: end < total}
+				if err != nil || !reflect.DeepEqual(got.Bindings, want) || !got.DoneOnlySupported ||
+					got.TotalCount != len(want) || got.OmittedDoneCount != tc.omitted || got.Page == nil || *got.Page != page {
+					t.Fatalf("window %+v: got summary %+v and page %v (%v), want bindings %+v, page %+v and omitted %d",
+						window, got, got.Page, err, want, page, tc.omitted)
+				}
 			}
 		})
 	}

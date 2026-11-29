@@ -19,10 +19,17 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// interactionPayloadIn is the alert for a new interaction, written in l. `category` must match a
-// UNNotificationCategory the app registers (apple/Persona/App/NotificationActions.swift): that is what puts Allow /
-// Deny / Approve on the notification, and the buttons answer `interaction_id` through the resolve API.
+// interactionPayloadIn is the alert for a new interaction, written in l, at the card's own push level
+// (proto.Interaction.PushLevel). `category` must match a UNNotificationCategory the app registers
+// (apple/Persona/App/NotificationActions.swift): that is what puts Allow / Deny / Approve on the notification, and the
+// buttons answer `interaction_id` through the resolve API.
 func interactionPayloadIn(l i18n.Lang, ix proto.Interaction, machine string) map[string]any {
+	return interactionPayloadAt(l, ix, machine, ix.PushLevel)
+}
+
+// interactionPayloadAt is interactionPayloadIn at the push level the manager asked for: its interruption level
+// follows the card's urgency (cardInterruption, #18008), so only blocking approvals break through Focus.
+func interactionPayloadAt(l i18n.Lang, ix proto.Interaction, machine, level string) map[string]any {
 	title := ""
 	if key, ok := map[string]string{
 		proto.IxElicitation: "push.elicitation_title",
@@ -93,7 +100,7 @@ func interactionPayloadIn(l i18n.Lang, ix proto.Interaction, machine string) map
 			"sound":              "default",
 			"thread-id":          ix.SessionID,
 			"category":           category,
-			"interruption-level": "time-sensitive",
+			"interruption-level": cardInterruption(level, ix),
 		},
 		"interaction_id": ix.ID, "machine_id": ix.MachineID, "session_id": ix.SessionID,
 	}
@@ -275,7 +282,7 @@ func decidePayloadIn(owner, machineID, machine, sessionID, title, text string, t
 		"sound":              "default",
 		"thread-id":          sessionID,
 		"category":           decideCategory,
-		"interruption-level": "time-sensitive",
+		"interruption-level": interruptionDecide,
 	}
 	if todo.Lockscreen != "" {
 		if todo.Ask != "" {

@@ -137,6 +137,10 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	if json.Unmarshal(line, &req) != nil {
 		return
 	}
+	if strings.HasPrefix(req.Kind, "net.") {
+		n.serveNetSock(ctx, c, r, line)
+		return
+	}
 	if req.Kind == "hook.display" {
 		// A reply's lines as Claude shows them (livereply.go): Claude shows them only once the hook is done, so it is
 		// answered before anything else is done with them.

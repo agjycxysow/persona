@@ -123,7 +123,7 @@ func TestSpeedInPresetRoutes11141(t *testing.T) {
 
 func TestSpeedInSnapshotPresetLine11141(t *testing.T) {
 	s := newSpeedPresetService11141(t, "fast")
-	snapshot := s.contextSnapshot(context.Background(), "", false)
+	snapshot := s.contextSnapshot(context.Background(), "", false, nil)
 	if !strings.Contains(snapshot, "deep") || !strings.Contains(snapshot, "fast") {
 		t.Fatalf("snapshot preset line omitted speed:\n%s", snapshot)
 	}

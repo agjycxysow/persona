@@ -374,8 +374,8 @@ describe("TodosView goal folding and blocker surfacing under todos_v2 (#14661)",
     await act(async () => toggle.click());
     await flush();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(host.querySelector('[data-todo="solo_todo"]')?.getAttribute("aria-current")).toBe("true");
-    expect(parentRow.getAttribute("aria-current")).toBeNull();
+    expect(host.querySelector('[data-todo="solo_todo"] [data-testid="todo-row-open"]')?.getAttribute("aria-current")).toBe("true");
+    expect(parentRow.querySelector('[data-testid="todo-row-open"]')?.getAttribute("aria-current")).toBeNull();
 
     const childrenBox = host.querySelector<HTMLElement>('[data-testid="todo-goal-children"][data-parent="goal_ship"]')!;
     expect(childrenBox).toBeTruthy();
@@ -643,7 +643,7 @@ describe("TodosView batch reorganize mode under todos_v2 (#14758)", () => {
     await act(async () => checkboxFor("personal_plain")!.click());
     await act(async () => checkboxFor("task_agent")!.click());
     await flush();
-    expect(host.querySelector('[data-todo="task_supervised"]')?.getAttribute("aria-current")).toBe("true");
+    expect(host.querySelector('[data-todo="task_supervised"] [data-testid="todo-row-open"]')?.getAttribute("aria-current")).toBe("true");
     expect(host.querySelector("[data-testid=reorganize-selected-count]")?.textContent).toBe(
       t("todos.reorganize_selected_count", { count: 2 }),
     );
@@ -1377,10 +1377,9 @@ describe("TodosView slim header & left pane under todos_v2 (#14830)", () => {
     expect(labsLink.getAttribute("href")).toBe("/settings?tab=labs");
     expect(labsLink.textContent).toContain(t("todos.v2_labs_badge"));
 
-    // 2. Narrowed left column & single-row compact toolbar
+    // 2. Fluid narrowed left column & compact toolbar
     const listCol = host.querySelector<HTMLElement>("[data-testid=todos-list-column]")!;
-    expect(listCol.className).toContain("md:w-[356px]");
-    expect(listCol.className).toContain("lg:w-[368px]");
+    expect(listCol.className).toContain("md:w-[clamp(280px,34%,368px)]");
     const toolbar = host.querySelector("[data-testid=todos-v2-toolbar]")!;
     expect(toolbar).toBeTruthy();
     expect(toolbar.querySelector("[data-testid=todos-kind-filter]")).toBeTruthy();
@@ -2735,10 +2734,10 @@ describe("TodosView left-list density, direction header & readable shared blocke
     expect(nestedBox).toBeTruthy();
     expect(nestedBox.querySelectorAll("[data-testid=todo-parent-goal]")).toHaveLength(0);
 
-    // 4. Expanded direction header omits stray running arc next to "✓ Done 1" and protects overflow cleanly
+    // 4. Expanded direction header omits stray running arc next to "✓ Done 1" and avoids overflow-hidden clipping
     const headerRow = dirGroup.firstElementChild as HTMLElement;
-    expect(headerRow.className).toContain("overflow-hidden");
-    expect(headerRow.querySelector("button[aria-expanded]")?.className).toContain("overflow-hidden");
+    expect(headerRow.className).not.toContain("overflow-hidden");
+    expect(headerRow.querySelector("button[aria-expanded]")?.className).not.toContain("overflow-hidden");
     expect(dirGroup.querySelector("[data-direction-counts] [data-shape='arc']")).toBeNull();
     expect(dirGroup.querySelector("[data-testid=todo-direction-review-done]")).toBeTruthy();
 

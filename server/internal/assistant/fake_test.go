@@ -311,6 +311,20 @@ func listHooked(ctx context.Context) context.Context {
 }
 
 func (f *fakeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	if p.Method == assistantwire.DeviceChannelStart {
+		var request assistantwire.ChannelStartRequest
+		if err := json.Unmarshal(p.Params, &request); err != nil {
+			return nil, err
+		}
+		if request.ID == "" {
+			return json.RawMessage(`{"epoch":"test-node"}`), nil
+		}
+		raw, err := json.Marshal(request.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.Method, p.Params = DeviceAssistantSend, raw
+	}
 	if p.Method == DeviceSessionsList {
 		f.mu.Lock()
 		check := f.sessionsContextCheck
@@ -1162,10 +1176,11 @@ func (f *fakeHub) eventTypes() string {
 // in memory, as Service does with no store).
 type memStore struct {
 	noPlans
-	mu      sync.Mutex
-	vals    map[string][]byte
-	outside map[string]db.OutsideDirection
-	puts    int
+	mu                sync.Mutex
+	vals              map[string][]byte
+	outside           map[string]db.OutsideDirection
+	puts              int
+	channelAdmissions map[int64]db.ChannelAdmission
 	// failSetting: what reading a setting fails with (nil: it reads; set through setFailSetting).
 	failSetting error
 	// failPut: what writing settings fails with (nil: it writes; set through setFailPut); nothing is written then.
