@@ -128,6 +128,8 @@ Unknown explicit channels or runtimes are refused rather than silently using a p
 Audience: people configuring a connection in Settings › Models › Connections. The model selector keeps recommended
 models and, for a passthrough channel, accepts any model ID. Fixed channels still accept only their configured list.
 The saved channel's Refresh models action performs one Hub request; it never runs while sending a conversation turn.
+An unlisted UI `default` placeholder inherits the target route's model. Codex terminal arguments and shared-daemon
+`thread/start` parameters also discard this placeholder, while preserving a concrete launcher model.
 
 `model_policy.discover` selects a `path` (normally `/v1/models`) and optional endpoint
 `protocol`; `refresh: "save"` also fetches on an explicit channel save, while omitted or `"manual"` fetches only on
