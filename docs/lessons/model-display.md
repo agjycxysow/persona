@@ -27,3 +27,12 @@ Session metadata has two encoders: adding a field to `proto.Session` also requir
 ## A launcher label must survive the narrow composer (#10248)
 
 Two launchers can run the same model. Reuse the panel's launcher name in an Agent's pill and keep it alongside the shortened model at phone width; an engine mark alone cannot distinguish accounts. Keep the full current and queued setups accessible, and preserve the model-only fallback when the session has no explicit launcher. A label correction must not change the launcher or model sent to the hub.
+
+## Discovery must not turn recommendations into an allowlist
+
+A channel with no models and no explicit policy is implicitly passthrough. Capture its effective policy before
+merging discovery: inferring policy after adding recommendations changes it to fixed and silently blocks custom IDs.
+Keep the existing single channel model list, persist the effective mode, and test an unlisted custom ID after refresh.
+Manual fields also need persistent ownership: equality with the first upstream snapshot does not make a manually
+configured value discovered. Store ownership separately from the previous snapshot so the next refresh cannot rename
+that value. A display placeholder such as `default` follows the selected launcher/runtime default, never a model route.
