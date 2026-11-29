@@ -108,6 +108,7 @@ const settle = async () => {
 };
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const testId = <T extends Element = HTMLElement>(id: string) => $<T>(`[data-testid="${id}"]`);
+const options = (id: string) => Array.from(testId<HTMLSelectElement>(id)!.options, (option) => option.textContent);
 async function choose(id: string, value: string) {
   await act(async () => {
     const el = testId<HTMLSelectElement>(id)!;
