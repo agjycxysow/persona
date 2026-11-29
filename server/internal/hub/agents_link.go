@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -88,6 +90,19 @@ func (h *Hub) managerConnected() {
 	if c := h.busConnOf(assistantwire.AssistantID); c != nil && nodeMismatch(h.version, c.presence.Version) {
 		h.logf("assistant: its build %q is not the hub's %q: the Agents triage may run in both or in neither", c.presence.Version, h.version)
 	}
+}
+
+// requireStartCapability keeps the ordinary startup wait and distinguishes an offline manager from an older one.
+func (h *Hub) requireStartCapability(w http.ResponseWriter, ctx context.Context, owner, capability string) bool {
+	if !h.waitManagerOf(ctx, owner) {
+		callErr(w, errManagerOffline)
+		return false
+	}
+	if !h.managerCan(owner, capability) {
+		writeErrCode(w, http.StatusConflict, "manager_outdated", i18n.Err("assistant-execution.err_start_manager_outdated"))
+		return false
+	}
+	return true
 }
 
 // resolveExecutionPool asks the manager to resolve an Execution Pool request for POST /api/v1/sessions {pool}.

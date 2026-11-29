@@ -144,14 +144,26 @@ type EntityLink struct {
 	Updated  time.Time          `json:"updated,omitempty"`
 }
 
+// EntityLinkDirection is relative to the session being started. An omitted direction points to the peer.
+type EntityLinkDirection string
+
+const (
+	EntityLinkTo   EntityLinkDirection = "to"
+	EntityLinkFrom EntityLinkDirection = "from"
+)
+
+func (d EntityLinkDirection) Valid() bool {
+	return d == "" || d == EntityLinkTo || d == EntityLinkFrom
+}
+
 // EntityLinkInput attaches an initial link when starting a Session (POST /api/v1/sessions).
 // Direction "to" (default) creates session -> Peer; Direction "from" creates Peer -> session.
 // It names no id: a start only adds links, each under an id the manager mints, and never replaces one that exists.
 type EntityLinkInput struct {
-	Peer      EntityRef          `json:"peer"`
-	Direction string             `json:"direction,omitempty"`
-	Relation  EntityLinkRelation `json:"relation,omitempty"`
-	Note      string             `json:"note,omitempty"`
+	Peer      EntityRef           `json:"peer"`
+	Direction EntityLinkDirection `json:"direction,omitempty"`
+	Relation  EntityLinkRelation  `json:"relation,omitempty"`
+	Note      string              `json:"note,omitempty"`
 }
 
 // EntityResourcesView is GET /api/v1/entities/resources.

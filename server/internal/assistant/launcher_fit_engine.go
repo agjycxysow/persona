@@ -70,6 +70,11 @@ func (s *Service) fitEngineLauncher(ctx context.Context, m Device, host string, 
 	if slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == name }) {
 		return "", agentOf(name), nil, true
 	}
+	if params["require_launcher"] == true {
+		return "", startAgent{}, i18n.Err("apierr-apierr.launcher_missing", i18n.Args{
+			"machine": firstNonEmpty(m.Name, m.ID), "launcher": name,
+		}), true
+	}
 	engine := proto.EngineNames[host]
 	kind := s.launcherKindOn(ctx, m.ID, name)
 	to := sameKindLauncher(list, host, kind)

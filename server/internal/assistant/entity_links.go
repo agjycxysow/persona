@@ -341,6 +341,21 @@ func checkEntityLink(in proto.EntityLink) (proto.EntityLink, error) {
 	return in, nil
 }
 
+// checkLink checks a canonical link against the graph that will receive it.
+func (doc entityGraphDoc) checkLink(link proto.EntityLink) error {
+	for _, ref := range []proto.EntityRef{link.From, link.To} {
+		if id, ok := strings.CutPrefix(string(ref), "resource:"); ok && !slices.ContainsFunc(doc.Resources, func(r proto.ResourceEntity) bool {
+			return r.ID == proto.ResourceEntityID(id)
+		}) {
+			return errEntityNotFound
+		}
+	}
+	if parentLinkCreatesCycle(doc.Links, link) {
+		return errEntityCycle
+	}
+	return nil
+}
+
 func (s *Service) upsertEntityLink(ctx context.Context, in proto.EntityLink) (proto.EntityLink, int64, error) {
 	s.models.mu.Lock()
 	defer s.models.mu.Unlock()
@@ -355,8 +370,8 @@ func (s *Service) upsertEntityLink(ctx context.Context, in proto.EntityLink) (pr
 	if err != nil {
 		return proto.EntityLink{}, 0, err
 	}
-	if parentLinkCreatesCycle(doc.Links, in) {
-		return proto.EntityLink{}, 0, errEntityCycle
+	if err := doc.checkLink(in); err != nil {
+		return proto.EntityLink{}, 0, err
 	}
 	replaced := false
 	for i := range doc.Links {
@@ -436,7 +451,11 @@ func (s *Service) attachSessionStartLinks(ctx context.Context, sessRef proto.Ent
 	links := make([]proto.EntityLink, 0, len(inputs))
 	for _, inp := range inputs {
 		from, to := sessRef, inp.Peer
-		if strings.EqualFold(strings.TrimSpace(inp.Direction), "from") {
+		direction := proto.EntityLinkDirection(strings.ToLower(strings.TrimSpace(string(inp.Direction))))
+		if !direction.Valid() {
+			return nil, i18n.Err("assistant-execution.err_link_direction", i18n.Args{"direction": string(inp.Direction)})
+		}
+		if direction == proto.EntityLinkFrom {
 			from, to = inp.Peer, sessRef
 		}
 		link, err := checkEntityLink(proto.EntityLink{ID: newAutoEntityLinkID(), From: from, To: to, Relation: inp.Relation, Note: inp.Note})
@@ -454,8 +473,8 @@ func (s *Service) attachSessionStartLinks(ctx context.Context, sessRef proto.Ent
 	}
 	now := time.Now().UTC()
 	for i := range links {
-		if parentLinkCreatesCycle(doc.Links, links[i]) {
-			return nil, errEntityCycle
+		if err := doc.checkLink(links[i]); err != nil {
+			return nil, err
 		}
 		links[i].Created, links[i].Updated = now, now
 		doc.Links = append(doc.Links, links[i])

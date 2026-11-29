@@ -641,3 +641,72 @@ func TestExecutionTopologyProjectPlacementAndModelRuntimeEdges(t *testing.T) {
 		t.Fatalf("gpt-5.4 on claude-only mac-studio must be blocked, got %+v", res)
 	}
 }
+
+func TestExecutionPoolLegacyRefIsServerOwned(t *testing.T) {
+	s, _, _ := modelService(t)
+	ctx := t.Context()
+	p := ModelProfile{ID: "active", Name: "Active", Tiers: map[string]ModelTier{
+		"dev": {Launcher: "codex"}, "review": {Launcher: "claude"},
+	}}
+	if err := s.store().PutSetting(ctx, modelProfilesKey, modelProfiles{Profiles: []ModelProfile{p}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store().PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, want string }{{"custom", ""}, {"dev", "tier:dev"}, {"dev", "tier:dev"}} {
+		saved, err := s.saveExecutionPool(ctx, proto.ExecutionPoolConfig{ID: proto.ExecutionPoolID(tc.id),
+			Launcher: "codex", LegacyRef: "tier:review", Source: proto.PoolSourceLegacyTier}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.LegacyRef != tc.want || saved.Source != proto.PoolSourceExplicit {
+			t.Errorf("saved %s: legacy_ref=%q, source=%q", tc.id, saved.LegacyRef, saved.Source)
+		}
+		if tier, ok := s.lookupEffectivePool(ctx, "review"); !ok || tier.config.Source != proto.PoolSourceLegacyTier {
+			t.Errorf("saving %s hid the synthesized review tier", tc.id)
+		}
+	}
+}
+
+func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
+	s, f, _ := modelService(t)
+	d := newFleetDevs()
+	s.devs = d
+	now := time.Now()
+	seen := map[string][]proto.Launcher{}
+	for i, machine := range []string{"a", "b", "c"} {
+		f.devices = append(f.devices, Device{ID: machine, Online: true})
+		f.sessions[machine] = nil
+		seen[machine] = []proto.Launcher{{Name: "codex", Agent: "codex"}}
+		channel := proto.ChannelConfig{Name: machine, BaseURL: "https://gateway.example.com", Share: "selected", ScopeMachines: []string{machine},
+			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}, Models: []proto.ChannelModel{{Canonical: "m1"}},
+			Quota: &proto.ChannelQuota{Source: machine, Provider: "codex"}}
+		if err := s.saveChannel(t.Context(), channel, nil); err != nil {
+			t.Fatal(err)
+		}
+		if machine != "b" {
+			d.accounts = append(d.accounts, proto.UsageAccount{ID: machine, Ref: machine + ":one", Provider: "codex", SampledAt: now,
+				Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, float64(10-i*5), "")}})
+		}
+	}
+	putRcLaunchers(t, s, seen)
+	for _, machines := range [][]string{{"a", "b", "c"}, {"b", "c", "a"}, {"c", "a", "b"}, {"c", "b", "a"}, {"a", "c", "b"}, {"b", "a", "c"}} {
+		if _, err := s.saveExecutionPool(t.Context(), proto.ExecutionPoolConfig{ID: "coding", Machines: machines, MemberMode: proto.PoolMembersExplicit,
+			Spec: proto.ExecutionSpec{Runtime: "codex", Model: "m1"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		res := resolvePool(t, s, `{"pool":"coding"}`)
+		if res.Machine != "c" {
+			t.Errorf("order %v: winner %q, checks %+v", machines, res.Machine, res.Checks)
+		}
+	}
+}
+
+func TestExecutionPoolAgentStartRequiresMachineOrPool(t *testing.T) {
+	s, _, _ := modelService(t)
+	_, err := s.runTool(t.Context(), "server", "conv", "agent_start", json.RawMessage(`{"cwd":"/project","prompt":"test","machine":" ","pool":" "}`))
+	if err == nil || !containsAll(i18n.Localize(err, i18n.En), "machine", "pool") {
+		t.Fatalf("missing destination: %v", err)
+	}
+}

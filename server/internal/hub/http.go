@@ -1073,12 +1073,15 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	// A start that attaches links changes the entity graph, which takes the role its own routes take (the manager's
 	// todoWriter): a full device or an extension, never a scoped token that may only start agents.
-	if p.Parent != "" || len(p.Links) > 0 {
+	hasLinks := p.Parent != "" || len(p.Links) > 0
+	if hasLinks {
 		if role := principalOf(r.Context()).Role; role != roleFull && role != roleExtension {
 			writeErr(w, http.StatusForbidden, errors.New("this role cannot attach entity links"))
 			return
 		}
 	}
+	requirePoolLauncher := false
+	var poolOwner string
 	// Resolve an optional Execution Pool before machine lookup so callers can omit machine_id and let Core route.
 	if poolName := strings.TrimSpace(p.Pool); poolName != "" && p.ResumeSessionID == "" {
 		explicitMachine := strings.TrimSpace(p.MachineID)
@@ -1097,8 +1100,12 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 		// The pool is the request's manager's, the one whose pools the caller listed: the same name on another manager
 		// is another pool, on other computers.
-		poolOwner, ok := h.owner(w, r, h.byRequest)
+		var ok bool
+		poolOwner, ok = h.owner(w, r, h.byRequest)
 		if !ok {
+			return
+		}
+		if !h.requireStartCapability(w, r.Context(), poolOwner, assistantwire.CapabilityExecutionPools) {
 			return
 		}
 		resolved, rerr := h.resolveExecutionPool(r.Context(), poolOwner, proto.ExecutionPoolResolveRequest{
@@ -1120,6 +1127,10 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			callErr(w, rerr)
 			return
 		}
+		if resolved.Saturated {
+			writeErrCode(w, http.StatusConflict, "pool_saturated", i18n.Err("assistant-execution.err_pool_saturated", i18n.Args{"pool": cmp.Or(resolved.PoolName, poolName)}))
+			return
+		}
 		if resolved.Kind == proto.ExecutionPoolAPI {
 			writeErr(w, http.StatusBadRequest, errors.New("direct API pool cannot start a machine session"))
 			return
@@ -1138,6 +1149,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 		p.MachineID = resolved.Machine
 		p.Cwd = cmp.Or(strings.TrimSpace(p.Cwd), resolved.ResolvedCwd)
+		requirePoolLauncher = strings.TrimSpace(p.Launcher) == "" && resolved.Launcher != ""
 		p.Launcher = cmp.Or(strings.TrimSpace(p.Launcher), resolved.Launcher)
 		p.Model = cmp.Or(strings.TrimSpace(p.Model), resolved.Spec.Model)
 		p.Effort = cmp.Or(strings.TrimSpace(p.Effort), resolved.Spec.Effort)
@@ -1193,6 +1205,13 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	if len(p.ModelAliases) != 0 && !m.announces(nodeproto.SessionStartModelAliases) {
 		writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("hub-machine.node_no_model_aliases"))
+		return
+	}
+	owner := h.machineOwner(m.cfg.ID)
+	if poolOwner != "" && owner != poolOwner && !h.requireStartCapability(w, r.Context(), owner, assistantwire.CapabilityExecutionPools) {
+		return
+	}
+	if hasLinks && !h.requireStartCapability(w, r.Context(), owner, assistantwire.CapabilityEntityLinks) {
 		return
 	}
 	opID := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Persona-Op-Id")))
@@ -1259,6 +1278,9 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	// The manager says what it runs on (Models › Agents, a model picked for this start) and names its tab
 	// (agents_link.go).
+	if requirePoolLauncher {
+		params["require_launcher"] = true
+	}
 	note, err := h.agentStartParams(ctx, m, params, name)
 	cancel()
 	if err != nil {
@@ -1273,6 +1295,10 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	// Defaults and fallback launchers are resolved by the manager. Use what will actually run for both the node's
 	// acknowledgement mode and the total start budget, without retaining the shorter resolution deadline.
 	resolvedLauncher, _ := params["launcher"].(string)
+	if requirePoolLauncher && resolvedLauncher != p.Launcher {
+		writeErrCode(w, http.StatusConflict, proto.CodeLauncherMissing, i18n.Err("apierr-apierr.launcher_missing", i18n.Args{"machine": m.name(), "launcher": p.Launcher}))
+		return
+	}
 	resolvedAgent, _ := params["agent_type"].(string)
 	if inferredAgentType && resolvedLauncher != p.Launcher && resolvedAgent == p.AgentType {
 		resolvedAgent = "" // a fallback must not inherit the originally requested launcher's inferred type
@@ -1407,17 +1433,17 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
-	if (p.Parent != "" || len(p.Links) > 0) && res.Session.SessionID != "" {
+	if hasLinks && res.Session.SessionID != "" {
 		allLinks := make([]proto.EntityLinkInput, 0, len(p.Links)+1)
 		if strings.TrimSpace(string(p.Parent)) != "" {
 			allLinks = append(allLinks, proto.EntityLinkInput{
 				Peer:      p.Parent,
-				Direction: "from",
+				Direction: proto.EntityLinkFrom,
 				Relation:  proto.EntityLinkParent,
 			})
 		}
 		allLinks = append(allLinks, p.Links...)
-		if err := h.attachSessionLinks(parent, h.machineOwner(m.cfg.ID), m.cfg.ID, res.Session.SessionID, allLinks); err != nil {
+		if err := h.attachSessionLinks(parent, owner, m.cfg.ID, res.Session.SessionID, allLinks); err != nil {
 			res.LinksError = err.Error()
 		}
 	}

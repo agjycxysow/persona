@@ -7,6 +7,9 @@ import "github.com/nwverse/persona/server/internal/proto"
 // entities to link freely while staying decoupled from higher-level project/kanban semantics.
 
 const (
+	CapabilityExecutionPools = proto.FeatureExecutionPools
+	CapabilityEntityLinks    = proto.FeatureEntityLinks
+
 	// MethodExecutionPoolResolve resolves a pool request on behalf of POST /api/v1/sessions {pool}.
 	MethodExecutionPoolResolve = "execution.pool_resolve"
 	// MethodEntitySessionLinks attaches initial links requested by POST /api/v1/sessions {links}.
