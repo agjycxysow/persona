@@ -630,8 +630,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const models = useModelList(open ? mid : "", listLauncher, catalogHost);
   // an older hub has no list (null): no model is picked
   useEffect(() => {
-    if (!tier && models.list === null) setModel("");
-  }, [models.list, tier]);
+    if (!explicitRoute && !tier && models.list === null) setModel("");
+  }, [models.list, tier, explicitRoute]);
   // A choice made by hand (a model or the follow row picked in the panel, a preset, Try anyway): the launcher, model and
   // effort it runs on. A preset is marked until something else is picked (picking its own setup again keeps it).
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
@@ -1517,7 +1517,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                     launchers={launchers}
                     ready={settled}
                     onRetry={launchersFailed ? retryLaunchers : undefined}
-                    choice={{ launcher, model, effort }}
+                    choice={{ launcher, model, effort, ...(explicitRoute ? executionRoute : {}) }}
                     runs={runs}
                     configured={unified ? configured : null}
                     tiers={tiers}

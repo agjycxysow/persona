@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError, enc } from "./api";
 import { modelName } from "./launcher-models";
+import type { PanelProvider } from "./model-panel";
 import type { ModelPick, Session } from "./types";
 
 // ── wire types (server/internal/proto/execspec.go) ───────────────────────────
@@ -366,6 +367,22 @@ export function channelOptions(catalog: ExecutionCatalog | null | undefined, mac
 /** Match the hub's effective policy for channels written before model_policy existed. */
 export const channelAllowsModelID = (channel: ChannelSupply | undefined): boolean =>
   !!channel && (channel.model_policy?.mode ?? (channel.models?.length ? "fixed" : "passthrough")) === "passthrough";
+
+/** Passthrough routes stay directly selectable even after discovery returns recommendations.
+ * IDs identify picker rows only; submissions carry explicit dimensions, never these IDs as launchers. */
+export function passthroughModelProviders(catalog: ExecutionCatalog | null | undefined, machine?: string): PanelProvider[] {
+  return channelOptions(catalog, machine, undefined).filter((c) => c.kind === "managed" && channelAllowsModelID(c)).flatMap((c) =>
+    (c.runtimes ?? []).map((runtime): PanelProvider => ({
+      id: `execution:${encodeURIComponent(c.name)}:${encodeURIComponent(runtime)}`,
+      name: `${channelLabel(catalog, c.name)} · ${runtimeLabel(runtime)}`,
+      engine: runtime,
+      runtime,
+      channel: c.name,
+      typable: true,
+      models: (c.models ?? []).map((m) => ({ id: m.canonical, name: modelLabel(catalog, m.canonical), efforts: m.efforts ?? [], ...(m.default_effort ? { defaultEffort: m.default_effort } : {}) })),
+    })),
+  );
+}
 
 /** The model choices: the channel's models (none listed: any, typed). */
 export function modelOptions(catalog: ExecutionCatalog | null | undefined, channel: string | undefined): ChannelModel[] {

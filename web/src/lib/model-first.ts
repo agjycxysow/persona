@@ -59,7 +59,7 @@ function matchesRecommended(pick: ModelFirstRecommendation, row: PanelRow): bool
   const launcherMatches = pick.launcher
     ? pick.launcher === row.provider.id
     : Boolean(pick.spec.runtime && pick.spec.runtime === row.provider.engine);
-  if (!launcherMatches || !pick.model) return false;
+  if (!launcherMatches || !pick.model || (row.provider.channel && pick.spec.channel !== row.provider.channel)) return false;
   const target = pick.model.toLowerCase();
   const candidates = [row.model.id, row.model.resolved, row.model.variants?.base, ...(row.model.aliases ?? [])];
   return candidates.some((c) => c?.toLowerCase() === target);
@@ -181,7 +181,7 @@ export function modelFirstView({
           kind: "typed",
           provider: targetProvider,
           model,
-          setup: { provider: targetProvider.id, model: typed },
+          setup: { provider: targetProvider.id, runtime: targetProvider.runtime, channel: targetProvider.channel, model: typed },
           current: false,
           customized: false,
         });

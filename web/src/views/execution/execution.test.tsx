@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
+import { dropPick, NEW_CONVERSATION, pickedExecutionRoute, pickedModel } from "../../lib/assistant-chat";
 import { anyBlocked, clearExecutionCatalogCache, modelLabel, type CombinationVerdict, type ExecutionCatalog } from "../../lib/execution";
 import type { AssistantChat, AssistantSetup } from "../../lib/assistant-models";
 import type { AssistantLaunchers, ModelList } from "../../lib/session-models";
@@ -67,6 +68,7 @@ beforeEach(async () => {
   localStorage.clear();
   clearExecutionCatalogCache();
   await initI18n("en");
+  dropPick(NEW_CONVERSATION);
   calls = [];
   validate = (body) => ({ spec: body.spec as CombinationVerdict["spec"], level: "allowed", recommended: true });
   lastGood = null;
@@ -155,11 +157,11 @@ describe("a Persona chat's model panel", () => {
     },
   };
 
-  async function openPanel(props: { kept?: Session; setup?: AssistantSetup; onKeepPick?: (s: Session, p: ModelPick) => Promise<boolean>; onNotice?: () => void } = {}) {
+  async function openPanel(props: { kept?: Session; setup?: AssistantSetup; onKeepPick?: (s: Session, p: ModelPick) => Promise<boolean>; onNotice?: () => void; catalog?: ExecutionCatalog; fresh?: boolean } = {}) {
     const onKeepPick = props.onKeepPick ?? vi.fn(async () => true);
     const onClose = vi.fn();
     const s = props.kept ?? session;
-    const chat: AssistantChat = { session: s, isMain: true, followsDefault: true, kept: true };
+    const chat: AssistantChat = props.fresh ? { isMain: true, followsDefault: true, kept: false } : { session: s, isMain: true, followsDefault: true, kept: true };
     const setup: AssistantSetup = props.setup ?? { provider: "claude", model: "opus", effort: "high", source: "default" };
     await act(async () => root.render(
       <AssistantModelPanel
@@ -179,12 +181,31 @@ describe("a Persona chat's model panel", () => {
         onKeepPick={onKeepPick}
         onDropPick={vi.fn()}
         onNotice={props.onNotice ?? vi.fn()}
-        execution={catalog}
+        execution={props.catalog ?? catalog}
       />,
     ));
     await flush();
     return { onKeepPick, onClose };
   }
+
+  it.each([false, true])("submits a custom ID through a discovered passthrough route in the live picker (fresh=%s)", async (fresh) => {
+    const gateway: ExecutionCatalog = { ...catalog, channels: catalog.channels.map((c) => c.name === "gw" ? { ...c, model_policy: { mode: "passthrough" } } : c) };
+    const { onKeepPick } = await openPanel({ catalog: gateway, fresh });
+    await click($<HTMLElement>("[data-panel-view-toggle]"));
+    const search = $<HTMLInputElement>("[data-model-panel] input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "vendor/unlisted-model");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const row = [...document.querySelectorAll<HTMLElement>("[data-panel-row]")].find((el) => el.dataset.panelRow === "typed:execution:gw:claude\nvendor/unlisted-model");
+    expect(row).toBeTruthy();
+    await click(row!);
+    if (fresh) {
+      expect(pickedExecutionRoute(NEW_CONVERSATION)).toEqual({ runtime: "claude", channel: "gw" });
+      expect(pickedModel(NEW_CONVERSATION)).toBe("vendor/unlisted-model");
+    } else expect(onKeepPick).toHaveBeenCalledWith(session, { launcher: "", runtime: "claude", channel: "gw", model: "vendor/unlisted-model" });
+  });
 
   it("opens directly in an anchored model-first popover (never a modal) with human model labels and one-click switching", async () => {
     expect(modelLabel(catalog, "gpt-6.2-sol")).toBe("GPT-6.2 Sol");

@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { api, ApiError, errorText, sessionPath } from "../../lib/api";
 import { assistantModelHost, assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantLauncher, type AssistantChat, type AssistantSetup } from "../../lib/assistant-models";
 import { assistantPanel, assistantPickOf } from "../../lib/assistant-panel";
-import { pickEffort, pickLauncher, pickModel, pickServiceTier } from "../../lib/assistant-chat";
+import { pickExecutionRoute, pickEffort, pickLauncher, pickModel, pickServiceTier } from "../../lib/assistant-chat";
 import { conversationModelBody, conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
 import { useChosenManager } from "../../lib/manager-choice";
 import type { PanelConfig, PanelOverride } from "../../lib/model-panel";
@@ -26,6 +26,8 @@ import { ASSISTANT_SEGMENTS_FEATURE, assistantSwitchNeeded, conversationSwitchSt
 import { setServiceTier } from "./SessionDialogs";
 import {
   pickOfSpec,
+  passthroughModelProviders,
+  refreshExecutionChannelModels,
   cleanSpec,
   conversationLastGood,
   recommendedPicks,
@@ -296,9 +298,19 @@ function AssistantModelPanelView({
   const switchingMode = Boolean(canSwitch && chat.kept && chat.session);
   const startingMode = !chat.session && startServiceTier;
   const { providers, state } = useMemo(
-    () => assistantPanel(setup, info, listOf, { typed, engine, running, switching: switchingMode, supervision: supervisionRequired, starting: startingMode, speeds: speedOptions({ service_tiers: tiers }) }),
+    () => {
+      const projection = assistantPanel(setup, info, listOf, { typed, engine, running, switching: switchingMode, supervision: supervisionRequired, starting: startingMode, speeds: speedOptions({ service_tiers: tiers }) });
+      const routeProviders = passthroughModelProviders(exec.catalog, mid);
+      projection.providers = projection.providers.filter((p) => !routeProviders.some((route) => route.id === p.id));
+      projection.providers.push(...routeProviders.map((p) => ({
+        ...p,
+        ...(supervisionRequired ? { unavailable: t("chat-modelpanel.supervision_unavailable") }
+          : running && !switchingMode && p.engine !== engine ? { unavailable: t("chat-modelpanel.other_engine", { from: engine, to: p.engine }) } : {}),
+      })));
+      return projection;
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `catalogVersion` stands for what was read from the default cache
-    [setup.provider, setup.model, setup.effort, setup.speed, info, listOf, typed, engine, running, tiers, switchingMode, startingMode, supervisionRequired, catalogVersion],
+    [setup.provider, setup.model, setup.effort, setup.speed, info, listOf, typed, engine, running, tiers, switchingMode, startingMode, supervisionRequired, catalogVersion, exec.catalog, mid],
   );
   const latest = () => (getLatestSession ? getLatestSession() : chat.session ? (getSession(chat.session.machine_id, chat.session.session_id) ?? chat.session) : undefined);
   const key = assistantPickKey(chat);
@@ -314,6 +326,7 @@ function AssistantModelPanelView({
       return;
     }
     pickLauncher(key, pick.launcher);
+    pickExecutionRoute(key, pick);
     pickModel(key, pick.model);
     if (!chat.session) pickEffort(key, pick.effort);
   };
@@ -403,7 +416,7 @@ function AssistantModelPanelView({
       setDraftServiceTier(undefined);
     }
   };
-  const onReload = controlledReload ?? ((provider: string) => {
+  const reloadLegacy = controlledReload ?? ((provider: string) => {
     const host = assistantModelHost(chat.session, provider);
     void readModels(mid, provider, {
       purpose: "assistant",
@@ -412,6 +425,11 @@ function AssistantModelPanelView({
       ...(host ? { host } : {}),
     });
   });
+  const onReload = (provider: string) => {
+    const route = providers.find((p) => p.id === provider);
+    if (route?.channel) void refreshExecutionChannelModels(route.channel).then(exec.reload).catch((e) => notify(errorText(e), "error"));
+    else reloadLegacy(provider);
+  };
   const onForget = controlledForget ?? ((provider: string, model: string) => {
     const host = assistantModelHost(chat.session, provider);
     void (host ? forgetModel(mid, provider, model, "assistant", host) : forgetModel(mid, provider, model, "assistant"))

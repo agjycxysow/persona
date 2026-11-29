@@ -75,6 +75,9 @@ export interface EffortVariants {
 
 /** One provider: a launcher (rc-file alias, PATH wrapper, built-in claude, Persona-managed) or a hosted provider. */
 export interface PanelProvider {
+  /** Hub-declared execution route; the picker id is never submitted as a launcher. */
+  runtime?: string;
+  channel?: string;
   /** Launcher name: what a pick sends as the provider. */
   id: string;
   /** What the rail tooltip, group header and second lines call it. */
@@ -239,14 +242,14 @@ const takes = (model: Pick<PanelModel, "efforts">, effort: string | undefined) =
  * running now no longer carries over to another model, so a model always opens at what it was left at). New agy starts
  * use their native effort unless the user picks one. Speed comes from the override when offered.
  */
-export function rowSetup(provider: Pick<PanelProvider, "id" | "models"> & { engine?: string }, model: PanelModel, state: Pick<PanelState, "current" | "currentEffortDisplayOnly" | "starting">, override?: PanelOverride): PanelConfig {
+export function rowSetup(provider: Pick<PanelProvider, "id" | "models" | "runtime" | "channel"> & { engine?: string }, model: PanelModel, state: Pick<PanelState, "current" | "currentEffortDisplayOnly" | "starting">, override?: PanelOverride): PanelConfig {
   const current = state.current;
   const now = runsNow(provider, model, current);
   const displayOnly = state.currentEffortDisplayOnly === "all" || (state.currentEffortDisplayOnly === "agy" && provider.engine === "agy");
   const currentEffort = displayOnly ? undefined : current?.effort;
   const effort = now ? (state.starting ? takes(model, currentEffort) : currentEffort) : takes(model, override?.effort);
   const speed = now && !state.starting ? current?.speed : takesSpeed(model, now ? current?.speed : override?.speed);
-  return cleanSetup({ provider: provider.id, model: model.id, effort, speed });
+  return cleanSetup({ provider: provider.id, runtime: provider.runtime, channel: provider.channel, model: model.id, effort, speed });
 }
 
 const takesSpeed = (model: PanelModel, speed: string | undefined) => model.speeds?.some((choice) => choice.id === speed) ? speed : undefined;
@@ -544,7 +547,7 @@ export function panelSections({ providers, state, view: chosen, query, favorites
     // names a listed model is a search, not an ID
     if (typed && p.typable && !p.unavailable && !p.locked && validModelId(typed) && !p.models.some((m) => matchesQuery({ name: "" }, m, q))) {
       const model: PanelModel = { id: typed, name: typed, efforts: [], custom: true };
-      rows.push({ key: `typed:${p.id}\n${typed}`, kind: "typed", provider: p, model, setup: { provider: p.id, model: typed }, current: false, customized: false });
+      rows.push({ key: `typed:${p.id}\n${typed}`, kind: "typed", provider: p, model, setup: { provider: p.id, runtime: p.runtime, channel: p.channel, model: typed }, current: false, customized: false });
     }
     // a list on its way under rows already shown (the running model's while its list is read): the spinner too
     if (!rows.length) continue;
