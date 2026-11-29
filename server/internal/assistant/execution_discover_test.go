@@ -338,3 +338,26 @@ func TestDiscoveryDoesNotHoldMutationLockAndRejectsConcurrentSave(t *testing.T) 
 		})
 	}
 }
+
+func TestDiscoveryTimestampIsReadOnly(t *testing.T) {
+	s, _ := launcherTestService(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[]}`) }))
+	defer gateway.Close()
+	cfg := proto.ChannelConfig{Name: "gw", BaseURL: gateway.URL, Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}, ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough, DiscoveredAt: time.Unix(1, 0)}}
+	if err := s.saveChannel(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !storedChannelNamed(t, s, "gw").ModelPolicy.DiscoveredAt.IsZero() {
+		t.Fatal("client forged a discovery timestamp")
+	}
+	if err := s.refreshChannelModels(t.Context(), "gw", nil); err != nil {
+		t.Fatal(err)
+	}
+	discoveredAt := storedChannelNamed(t, s, "gw").ModelPolicy.DiscoveredAt
+	if err := s.saveChannel(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !storedChannelNamed(t, s, "gw").ModelPolicy.DiscoveredAt.Equal(discoveredAt) {
+		t.Fatal("client overwrote the successful timestamp")
+	}
+}
