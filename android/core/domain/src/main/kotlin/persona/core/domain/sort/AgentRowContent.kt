@@ -1,5 +1,18 @@
 package persona.core.domain.sort
 
+import persona.core.contracts.generated.AgentPhase
+import persona.core.contracts.generated.ReasonAsks
+import persona.core.contracts.generated.ReasonBackground
+import persona.core.contracts.generated.ReasonCards
+import persona.core.contracts.generated.ReasonHostUnknown
+import persona.core.contracts.generated.ReasonJustFinished
+import persona.core.contracts.generated.ReasonModel
+import persona.core.contracts.generated.ReasonNotRunning
+import persona.core.contracts.generated.ReasonRestartInterrupted
+import persona.core.contracts.generated.ReasonStartRefused
+import persona.core.contracts.generated.ReasonTerminalDialog
+import persona.core.contracts.generated.ReasonUnseen
+import persona.core.contracts.generated.ReasonUsageLimit
 import persona.core.contracts.AgentState
 import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
@@ -104,7 +117,7 @@ fun AgentSession.rowContent(
     return AgentRowContent(
         stateWord = when {
             seenPlace != null -> CoreText.of(Key.StateIdle)
-            context.stateSection -> null
+            context.stateSection -> sectionReasonWord
             display.rowParts.stateAtFoot -> cardStateWord(muted)
             else -> rowStateWord(muted)
         },
@@ -123,12 +136,40 @@ fun AgentSession.rowContent(
  */
 fun AgentSession.rowStateWord(muted: Boolean): CoreText? = when {
     muted -> null
-    state == AgentState.NeedsYou -> CoreText.of(Key.StateNeedsYou)
+    phase == AgentPhase.Error -> reasonWord
+    phase == AgentPhase.NeedsYou -> if ((view.reason as? ReasonCards)?.held == true) reasonWord else CoreText.of(Key.StateNeedsYou)
     asksYou -> CoreText.of(Key.StateAwaitingReply)
     showsJustFinished -> CoreText.of(Key.StateJustFinished)
     waitsInBackground -> CoreText.of(Key.StateBackgroundWaiting)
     else -> null
 }
+
+/**
+ * The reason of the manager's view in words (docs/protocol/agent-states.md "Five phases"), as the web's row line: why it
+ * waits, what stopped it, how it works or finished. Null for a plain turn, a seen row and a card the row lists itself.
+ */
+val AgentSession.reasonWord: CoreText? get() = when (val reason = view.reason) {
+    is ReasonCards -> if (reason.held == true) CoreText.of(Key.ReasonCardsHeld) else null
+    is ReasonTerminalDialog -> CoreText.of(Key.ReasonTerminalDialog)
+    is ReasonBackground -> CoreText.of(if (reason.waiting == true) Key.StateBackgroundWaiting else Key.StateWorkingBackground)
+    is ReasonUnseen -> CoreText.of(Key.StateUnread)
+    is ReasonAsks -> CoreText.of(Key.StateAwaitingReply)
+    is ReasonJustFinished -> if (showsJustFinished) CoreText.of(Key.StateJustFinished) else null
+    is ReasonUsageLimit -> CoreText.of(Key.ReasonUsageLimit)
+    is ReasonModel -> CoreText.of(Key.ReasonModelError)
+    is ReasonStartRefused -> CoreText.of(Key.TaskFailed)
+    is ReasonRestartInterrupted -> CoreText.of(if (reason.resumable == true) Key.ReasonRestartedResumable else Key.ReasonRestarted)
+    is ReasonNotRunning -> CoreText.of(Key.StateNotRunning)
+    is ReasonHostUnknown -> CoreText.of(Key.StateUnknown)
+    else -> null
+}
+
+/**
+ * Under a By Status section, which names the phase: the reason only where it says more than the section's title, and
+ * never Needs you's own word under Needs you.
+ */
+private val AgentSession.sectionReasonWord: CoreText? get() =
+    if (phase == AgentPhase.NeedsYou && view.reason !is ReasonCards) null else reasonWord
 
 /**
  * The model a row names: the session's model, else its launcher's (as iOS's `Session.modelShortName`), by its short name

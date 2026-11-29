@@ -204,10 +204,9 @@ type liveActivities struct {
 	sent       map[string][]byte    // device -> the content-state it last got
 	sentAt     map[string]time.Time // device -> when
 	stats      []byte               // last numbers broadcast to the open apps
-	// deferred: device -> the due time of the deferred start it last logged (claimStart), so a start held for hours is
-	// one line, not one a round. Only that: when a start may be claimed is the store's to say, every round, since the
-	// other slot of a blue-green switch moves it too (TestFleetHoldLiftedOnTheOtherSlot).
-	deferred map[string]time.Time
+
+	deferred      map[string]time.Time        // device -> last logged start deadline from the store
+	startAttempts map[string]liveStartAttempt // device -> rolling cooldown and last confirmed outcome of local starts
 	// The last fleet broadcast to the open apps, and when: what an app that closed its connection cleanly (gone to
 	// the background) left its activity showing (phoneLeft).
 	shownState    FleetState
@@ -248,6 +247,11 @@ type liveSaveWaiter struct {
 	err     error
 }
 
+type liveStartAttempt struct {
+	claimedAt, cooldownUntil time.Time
+	refused                  bool
+}
+
 type deferredLiveHold struct {
 	device string
 	asOf   time.Time
@@ -262,7 +266,8 @@ type phoneAnswer struct {
 
 func newLiveActivities(h *Hub) *liveActivities {
 	return &liveActivities{h: h, signal: make(chan struct{}, 1), widgetChanges: make(chan struct{}, 1), rows: map[string]db.LiveActivity{}, started: map[string]int{},
-		deferred: map[string]time.Time{}, sent: map[string][]byte{}, sentAt: map[string]time.Time{}, now: time.Now, minGap: fleetMinGap, storeTimeout: deviceStoreTimeout}
+		deferred: map[string]time.Time{}, startAttempts: map[string]liveStartAttempt{}, sent: map[string][]byte{}, sentAt: map[string]time.Time{},
+		now: time.Now, minGap: fleetMinGap, storeTimeout: deviceStoreTimeout}
 }
 
 func (la *liveActivities) load(ctx context.Context) {
@@ -406,7 +411,7 @@ func (la *liveActivities) broadcast(st FleetState) {
 	la.mu.Unlock()
 	st.Stats = &stats
 	la.stats, _ = json.Marshal(stats)
-	la.h.broadcast(map[string]any{"type": "fleet", "fleet": st})
+	la.h.broadcast(newFleetEvent(st))
 }
 
 // tick: end an activity that has been over for a while, refresh one about to go stale, update the numbers.
@@ -571,11 +576,9 @@ func (la *liveActivities) markSent(device string, dst FleetState, now time.Time,
 // flush pushes st to every device that wants the activity: update a running one, or start one (once per episode,
 // and at most once per fleetRefresh rolling window, atomically persisted across hub restarts and overlapping slots).
 // A start the phone has not answered holds the next one for fleetMaxAge (holdStart): the hub has no token to update
-// or end that activity with, so another start would only put a second card beside it (#7641). A start APNs or the
-// relay refused holds nothing (startRefused); one with no answer holds like an accepted one. A hold and what lifts
-// it are about one start, named by the time it was claimed at: they leave a start claimed later alone (holdStart).
-// Whether a start is held is asked of the store each round: this hub keeps no deadline of its own, since the phone
-// may answer the other slot of a blue-green switch, or a start that slot sent may be refused.
+// or end that activity with, so another start would only put a second card beside it (#7641). A confirmed refusal
+// returns to the rolling cooldown (startResult). A hold and its lift name one start by its claim time (holdStart).
+// Beyond the rolling cooldown of a local claim, the store decides eligibility. Either blue-green slot may lift a hold.
 // A device whose own version did not change (the change was something it does not show) is skipped unless forced; one
 // whose app is open is not pushed (it draws the activity itself); one pushed less than fleetMinGap ago gets an ordinary
 // change later: next is when the first of those is due (zero: none). A settings refresh
@@ -668,7 +671,7 @@ func (la *liveActivities) flush(st FleetState, urgent, force bool, settingsDevic
 			la.mu.Lock()
 			already := la.started[r.DeviceID] == episode
 			la.mu.Unlock()
-			if already {
+			if already || la.h.push.privateOnly || !la.h.push.reachable(d) {
 				continue
 			}
 			observed, _ := json.Marshal(la.snapshot())
@@ -702,8 +705,7 @@ func (la *liveActivities) flush(st FleetState, urgent, force bool, settingsDevic
 				continue
 			}
 			// Held before it is sent, so the phone's answer, which may follow at once, is what lifts it. So does a
-			// start APNs or the relay refused, or that never left the hub (startRefused); one nobody answered at all
-			// may be on the phone, and stays held.
+			// confirmed refusal (startResult). One nobody answered at all may be on the phone and stays held.
 			la.holdStart(context.Background(), r.DeviceID, now, fleetMaxAge)
 			// The hold write can take up to storeTimeout: the app may have come to the foreground or reported an
 			// update token meanwhile, and its answer's lift may have reached the store before this hold and been
@@ -732,6 +734,13 @@ func (la *liveActivities) flush(st FleetState, urgent, force bool, settingsDevic
 // Persist before sending; without storage (or on any error) fail closed and retry
 // with the latest snapshot. A timer carries no payload or token across episodes.
 func (la *liveActivities) claimStart(r db.LiveActivity, now time.Time) (time.Time, bool) {
+	la.mu.Lock()
+	cooldown := la.startAttempts[r.DeviceID].cooldownUntil
+	la.mu.Unlock()
+	if now.Before(cooldown) {
+		return cooldown, false
+	}
+
 	retry := now.Add(fleetMinGap)
 	if la.h.store == nil {
 		la.h.logf("live activity start deferred: reason=store_unavailable device=%s due=%s", trafficIdentity(r.DeviceID), retry.UTC().Format(time.RFC3339))
@@ -767,6 +776,11 @@ func (la *liveActivities) claimStart(r db.LiveActivity, now time.Time) (time.Tim
 	repeat = repeat && !claimed && logged.Equal(due)
 	if claimed {
 		delete(la.deferred, r.DeviceID)
+		if la.rows[r.DeviceID] == r {
+			attempt := la.startAttempts[r.DeviceID]
+			attempt.claimedAt, attempt.cooldownUntil = now, due
+			la.startAttempts[r.DeviceID] = attempt
+		}
 	} else {
 		la.deferred[r.DeviceID] = due
 	}
@@ -794,9 +808,8 @@ func (la *liveActivities) claimStart(r db.LiveActivity, now time.Time) (time.Tim
 // phone answered. The store leaves a start claimed after asOf alone, so a write that comes late (a refusal after the
 // send's retries, a slow store, the slot that is leaving) cannot hold or lift a newer start.
 //
-// The deadline lives in the store alone. A hub that remembered it would hold on after the other slot of a blue-green
-// switch lifted it (the phone's app connected there, a start sent from there was refused), for up to fleetMaxAge:
-// flush asks the store each round instead (claimStart).
+// Either blue-green slot can lift the unanswered hold down to the rolling cooldown. A local claim gives us that
+// earliest possible retry time. After it, the store determines eligibility (claimStart).
 func (la *liveActivities) holdStart(ctx context.Context, device string, asOf time.Time, hold time.Duration) {
 	if la.h.store == nil {
 		return
@@ -988,14 +1001,36 @@ func (la *liveActivities) phoneConnected(ctx context.Context, pushID, credential
 	}
 }
 
-// startRefused: the start claimed at claimed did not reach the phone for certain (pushRefused: never sent, or APNs or
-// the relay answered with a status other than 200), so there is no card to hold for: the next start waits only for the
-// rolling cooldown, as before #7641. A start with no answer at all (pushUnknown) is not lifted: APNs may have taken it,
-// and another start would put a second card beside it, so it waits for the phone or fleetMaxAge like an accepted one.
-// The refusal lifts its own start's hold only: if another start was claimed before it came, that one's hold stays.
-func (la *liveActivities) startRefused(device string, claimed time.Time) {
-	la.h.logf("live activity start refused: device=%s, next start after the rolling cooldown", trafficIdentity(device))
+// startResult logs the first confirmed refusal until a start succeeds. An unanswered push keeps its hold because
+// APNs may have accepted it. The store applies any refusal's lift against that start's claim time.
+func (la *liveActivities) startResult(device string, claimed time.Time, outcome pushResult) {
+	if outcome == pushUnknown {
+		return
+	}
+	refused := outcome == pushRefused
+	la.mu.Lock()
+	attempt, ok := la.startAttempts[device]
+	current := ok && attempt.claimedAt.Equal(claimed)
+	logRefusal := current && refused && !attempt.refused
+	if current {
+		attempt.refused = refused
+		la.startAttempts[device] = attempt
+	}
+	la.mu.Unlock()
+	if !refused {
+		return
+	}
+	if logRefusal {
+		la.h.logf("live activity start refused: device=%s, next start after the rolling cooldown", trafficIdentity(device))
+	}
 	la.liftHold(context.Background(), device, claimed)
+	if current {
+		// A later episode may already be waiting on the longer unanswered hold.
+		la.mu.Lock()
+		la.repair = true
+		la.mu.Unlock()
+		la.changed()
+	}
 }
 
 // liftHold puts the device's next start back on the rolling cooldown, unless its last start was claimed after asOf
@@ -1024,6 +1059,7 @@ func (la *liveActivities) endCredential(credential string) {
 		delete(la.sentAt, d.DeviceID)
 		delete(la.started, d.DeviceID)
 		delete(la.deferred, d.DeviceID)
+		delete(la.startAttempts, d.DeviceID)
 		delete(la.resend, d.DeviceID)
 		delete(la.deferredSaves, d.DeviceID)
 		if la.rowGen != nil {
@@ -1186,7 +1222,7 @@ func (la *liveActivities) send(d Device, r db.LiveActivity, payload map[string]a
 	})
 }
 
-// sendStart sends the start claimed at claimed; a refusal lifts that start's hold (startRefused).
+// sendStart sends the start claimed at claimed and handles its outcome.
 func (la *liveActivities) sendStart(d Device, r db.LiveActivity, claimed time.Time, payload map[string]any) {
 	la.h.logf("live activity: push-start on %s", d.Name)
 	la.h.push.sendLiveActivityThen(d, r.PushToStartToken, compatibleStartPayload(d, payload), "10", func() {
@@ -1196,9 +1232,7 @@ func (la *liveActivities) sendStart(d Device, r db.LiveActivity, claimed time.Ti
 			}
 		})
 	}, func(o pushResult) {
-		if o == pushRefused {
-			la.startRefused(r.DeviceID, claimed)
-		}
+		la.startResult(r.DeviceID, claimed, o)
 	})
 }
 

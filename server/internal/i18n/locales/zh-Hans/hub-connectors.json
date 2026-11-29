@@ -1,4 +1,6 @@
 {
+  "cleanup_in_progress": "正在删除已保存的数据，请在删除完成后重试。",
+  "settings_unavailable": "暂时无法使用连接器设置，请重试。",
   "not_installed": "hub 机器没有安装 lark-cli",
   "install_guide": "请在 hub 机器安装 lark-cli，或把 lark.cli.bin 设置为它的可执行文件",
   "old_version": "lark-cli {got} 太旧，Persona 需要 {want} 或更新版本",

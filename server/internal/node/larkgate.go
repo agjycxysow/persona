@@ -27,8 +27,8 @@ import (
 //   - only gated calls (and a few output filters): each call goes by its gate's rules (the first match: allow, confirm
 //     on the phone first with method, path and body on the card, or deny; none matching is confirmed); lark-cli's
 //     by its own risk level (larkcligate.go). Assistant bypass skips cards only for classified reads, ordinary
-//     writes, and calls allowed by configured or per-chat rules; unconfigured Lark sends as the user, deletion and
-//     calls it cannot classify still ask. Non-Lark commands such as
+//     writes, and calls allowed by configured or per-chat rules; explicit extension write confirmations,
+//     unconfigured Lark sends as the user, deletion and calls it cannot classify still ask. Non-Lark commands such as
 //     rm, git and tee remain outside this gate. Local redirect targets do not change a call's classification.
 //     Opaque execution requires confirmation when the
 //     command text names the CLI (including paths or interpreter code), or an expansion supplies
@@ -129,6 +129,19 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	analysisCommand := normalizeLarkCommandRelaxed(command, cwd, cfg.Gates, nil, bypass)
 	v := classifyLarkRelaxed(command, cfg.Gates, cwd, n.larkCLIRisk(cfg), n.larkLoginPATH, bypass)
 	origin, launchCwd := n.assistantOriginCwd(session)
+	if !remote && v.deny == "" && !v.unparsed && !v.unsure && len(v.calls) == 0 && len(v.unread) == 1 {
+		g := cfg.Gates[v.unread[0]]
+		if gateUsagePipeline(command, cfg.Gates, g.Command) {
+			if launchCwd == "" && bypass && n.state != nil {
+				// A local runtime records its assistant directory in session state.
+				st, _ := n.state.get(session)
+				launchCwd = st.Cwd
+			}
+			if n.hasGateUsageWrapper(launchCwd, g) {
+				return larkCheckOutcome{decision: "allow", reason: "读操作"}, nil
+			}
+		}
+	}
 	if origin == originInbox && inboxLarkOutbound(cfg, v, analysisCommand) {
 		return larkCheckOutcome{decision: "deny", reason: inboxLarkRefusal}, nil
 	}
@@ -137,6 +150,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	}
 	// classified: every call read off the command and nothing else in it that the gate cannot follow.
 	classified := !v.unparsed && !v.unknown && !v.unsure
+	canBypass := func(c larkCall) bool { return larkCallCanBypass(cfg.Gates, c) }
 	for _, c := range v.calls {
 		decision := larkDecision(cfg, c)
 		if decision == "deny" {
@@ -158,10 +172,10 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if c.queryUnknown && needsConfirmation {
 			return larkCheckOutcome{decision: "deny", reason: "查询要在执行时才能确定，无法绑定这次确认；请把查询直接写在路径或 --url-query 参数里。"}, nil
 		}
-		classified = classified && larkBypassSafe(c)
+		classified = classified && canBypass(c)
 	}
 	safe := len(v.calls) > 0 && classified
-	boundary := slices.ContainsFunc(v.calls, func(c larkCall) bool { return !larkBypassSafe(c) })
+	boundary := slices.ContainsFunc(v.calls, func(c larkCall) bool { return !canBypass(c) })
 	// This exception is deliberately default-only. Check it before both the mixed-command and ordinary read paths:
 	// plan and bypass retain their normal permission flow even when every filter is already known to classifyLark.
 	if origin == originInbox && safe && len(v.calls) == 1 && launchCwd != "" &&
@@ -226,11 +240,11 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	for _, c := range v.calls {
 		decision := larkDecision(cfg, c)
 		if bypass && decision != "allow" {
-			if larkBypassSafe(c) {
+			if canBypass(c) {
 				bypassed = append(bypassed, c)
 				continue
 			}
-			decision = "confirm" // unconfigured outbound/deletion still requires confirmation
+			decision = "confirm" // hard boundaries and explicit extension write confirmations still ask
 		}
 		if decision == "allow" && confirmWrites && !larkCallRead(cfg.Gates, c) {
 			decision = "confirm"

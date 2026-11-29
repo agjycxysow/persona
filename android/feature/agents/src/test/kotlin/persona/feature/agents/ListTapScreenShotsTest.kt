@@ -64,7 +64,7 @@ class ListTapScreenShotsTest {
         """"session_id":"seen2","title":"Old refactor","state":"idle"""",
     ).map { JsonCodec.decodeFromString(Session.serializer(), """{"machine_id":"box",$it,"updated_at":"2026-01-01T00:00:00Z"}""") }
 
-    @Test fun fold() = shoot("fold", "Seen") {
+    @Test fun fold() = shoot("fold", "Idle") {
         val group = model.page.value.list.groups.first { it.id == "state/working" }
         model.fold(group)
     }

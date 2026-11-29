@@ -225,7 +225,9 @@ extension SSHTunnelTimings {
         var t = SSHTunnelTimings()
         t.connect = 3
         t.handshake = 5
-        t.open = 3
+        // A real sshd can take just over three seconds to open a forwarded channel on a loaded CI host. Keep the
+        // production deadline here: the assertion requires one session, not a shorter test-only timeout.
+        t.open = 10
         t.backoffBase = 0.2
         t.backoffCap = 1
         return t

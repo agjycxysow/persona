@@ -430,6 +430,16 @@ later without sending.
   run and asks the Agent to check what completed before redoing anything), marked `auto-continue` like every hub continuation.
   A second desync with no input in between stops with the error shown (`runtime_step_desync_stopped`); earlier transient errors of
   another kind do not use up the one continue.
+- Two agy processes running one conversation give two more variants: `expected pending tool step at index N, got status
+  CORTEX_STEP_STATUS_DONE` (the other executor already ran the step) and `expected tool step at index N, got
+  CORTEX_STEP_TYPE_PLANNER_RESPONSE` (a planner response took its place). The companion and `desyncError` match every
+  `expected (pending )?tool step at index N, got status CORTEX_STEP_STATUS_* | got CORTEX_STEP_TYPE_*` under the same conditions,
+  but only the cancelled variant names tools as not run: a step marked cancelled by one executor may have run in the other. For
+  the other variants the continuation says some steps may have run twice or out of order and asks the Agent to check the actual
+  state before it repeats anything, especially calls with side effects.
+- Starting a fresh `agy acp` is what revives a running conversation (agy 1.5.19 resumes conversations it reads as interrupted by a
+  server restart). Besides deferring `agy models` refreshes while a turn runs, the companion never cold-starts a worker just to
+  read quota while any conversation is natively running or a turn is busy; it reads quota from a live worker or waits.
 
 ### Usage limits: continue at the reset
 

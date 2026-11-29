@@ -89,8 +89,9 @@ class AgentsListTest {
         assertEquals(AgentState.Unread, limitRow.state)
         assertEquals(listed(plain).state, limitRow.state)
         assertEquals(listed(cut).state, limitRow.state)
-        assertEquals(listed(plain).rowContent(), limitRow.rowContent())
-        assertEquals(listed(cut).rowContent(), limitRow.rowContent())
+        // The manager's view puts a usage limit in Error (#15397): the row says so, where a plain unread one says nothing.
+        assertEquals(persona.core.contracts.CoreText.Key.ReasonUsageLimit, limitRow.rowContent().stateWord?.key)
+        assertNull(listed(plain).rowContent().stateWord)
     }
 
     @Test fun idleRowsStayCollapsedUntilExpandedAndRemainHiddenInFoldedGroup() {
@@ -114,7 +115,7 @@ class AgentsListTest {
         val next = buildAgentList(listOf(AgentSession(first.copy(state = "idle")), AgentSession(second)),
             settings = settings.copy(kept = setOf(first.key.path)))
         val retained = retainOpenedRows(next, original, setOf(first.key.path))
-        assertEquals(listOf("state/unread"), retained.groups.map { it.id })
+        assertEquals(listOf("state/done"), retained.groups.map { it.id })
         assertEquals(listOf(first.key.path, second.key.path), retained.groups.single().visibleRows.map { it.id })
         assertEquals(AgentState.Idle, retained.groups.single().visibleRows.first().state)
         assertEquals(1, retained.counts[AgentQuickFilter.Unread])

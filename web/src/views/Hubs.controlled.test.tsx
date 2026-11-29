@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   addHub: vi.fn(),
   renameHub: vi.fn(),
   removeHub: vi.fn(),
+  restoreHub: vi.fn(),
   switchURL: vi.fn(),
   toast: vi.fn(),
 }));
@@ -43,13 +44,14 @@ vi.mock("../lib/hubs", async (original) => {
     addHub: (url: string, label?: string) => mocks.addHub(url, label),
     renameHub: (url: string, label: string) => mocks.renameHub(url, label),
     removeHub: (url: string) => mocks.removeHub(url),
+    restoreHub: (hub: SavedHub, index: number) => mocks.restoreHub(hub, index),
     switchURL: (target: string, list: SavedHub[]) => mocks.switchURL(target, list),
   };
 });
 
 vi.mock("../ui/atoms", async (original) => ({
   ...(await original<typeof import("../ui/atoms")>()),
-  toast: (message: string, tone?: string) => mocks.toast(message, tone),
+  toast: (message: string, tone?: string, action?: { label: string; run: () => void }) => (action ? mocks.toast(message, tone, action) : mocks.toast(message, tone)),
 }));
 
 const {
@@ -680,7 +682,11 @@ describe("Cross-scope, cross-hub, ABA, hub-removal, render-purity, and try/final
     // Default remove flow calls removeHub + toast.
     await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("hubs.remove_label", { name: "Office" })}"]`)!.click());
     expect(mocks.removeHub).toHaveBeenCalledWith(HUB_B.url);
-    expect(mocks.toast).toHaveBeenCalledWith(t("hubs.removed", { name: "Office" }), undefined);
+    expect(mocks.toast).toHaveBeenCalledWith(t("hubs.removed", { name: "Office" }), undefined, expect.objectContaining({ label: t("hubs.undo") }));
+    // its Undo (#18014) puts the hub back where it was
+    const undo = mocks.toast.mock.calls.at(-1)![2] as { run: () => void };
+    act(() => undo.run());
+    expect(mocks.restoreHub).toHaveBeenCalledWith(expect.objectContaining({ url: HUB_B.url, label: "Office" }), 1);
 
     // Default OtherHubs filters out current hub.
     await act(async () => root.render(<OtherHubs />));

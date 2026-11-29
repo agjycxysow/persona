@@ -124,6 +124,36 @@ pub struct Session {
     pub pane_index: Option<i64>,
     #[serde(default)]
     pub space_kind: Option<String>,
+    /// The manager's five-phase view (`Session.view`); read only with `Settings::agent_view`.
+    #[serde(default)]
+    pub view: Option<crate::agent_view_wire::AgentView>,
+    /// The fields only the old-hub AgentView fallback reads (`state::LegacySession`).
+    #[serde(default)]
+    pub pending_interactions: Option<i64>,
+    #[serde(default)]
+    pub background_working: bool,
+    #[serde(default)]
+    pub capabilities: Option<crate::state::Capabilities>,
+    #[serde(default)]
+    pub start_error_code: Option<String>,
+    #[serde(default)]
+    pub start_error_args: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default)]
+    pub turn_error_kind: Option<String>,
+    #[serde(default)]
+    pub turn_error_code: Option<String>,
+    #[serde(default)]
+    pub turn_error_resets_at: Option<String>,
+    #[serde(default)]
+    pub turn_error_resumes: bool,
+    #[serde(default)]
+    pub hidden_by_directory: bool,
+    #[serde(default)]
+    pub folded_under: Option<String>,
+    #[serde(default)]
+    pub folded_under_machine_id: Option<String>,
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -153,6 +183,40 @@ pub struct Children {
 }
 
 impl Session {
+    /// The session as the old-hub AgentView fallback reads it.
+    pub fn legacy(&self) -> crate::state::LegacySession {
+        crate::state::LegacySession {
+            machine_id: self.machine_id.clone(),
+            session_id: self.session_id.clone(),
+            view: self.view.clone(),
+            state: self.state.clone(),
+            status: self.status.clone(),
+            pending_interactions: self.pending_interactions,
+            background_working: self.background_working,
+            background_waiting: self.background_waiting,
+            capabilities: self.capabilities.clone(),
+            start_error: self.start_error.clone(),
+            start_error_code: self.start_error_code.clone(),
+            start_error_args: self.start_error_args.clone(),
+            turn_error: self.turn_error.clone(),
+            turn_error_kind: self.turn_error_kind.clone(),
+            turn_error_code: self.turn_error_code.clone(),
+            turn_error_resets_at: self.turn_error_resets_at.clone(),
+            turn_error_resumes: self.turn_error_resumes,
+            awaits_reply: self.awaits_reply,
+            asks: self.asks.clone(),
+            work: self.work.as_ref().map(|work| crate::state::LegacyWork {
+                just_finished: work.just_finished,
+            }),
+            assistant: self.assistant,
+            hidden_by_directory: self.hidden_by_directory,
+            folded_under: self.folded_under.clone(),
+            folded_under_machine_id: self.folded_under_machine_id.clone(),
+            space_name: Some(self.space_name.clone().unwrap_or_else(|| super::folder_name(&self.cwd))),
+            quiet: self.quiet,
+        }
+    }
+
     /// A hub-local `machine/session`, or iOS's `group|machine/session`. An unqualified id belongs only to its own hub.
     pub fn matches_preference(&self, id: &str) -> bool {
         if let Some((owner, rest)) = id.split_once('|') {

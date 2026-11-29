@@ -123,7 +123,7 @@ func TestTodosV2AfterBlockerMirrorTodoCreateAndFlagBypass(t *testing.T) {
 	})
 }
 
-func TestTodosV2AfterBlockerMirrorStageGateStructuredAndLegacyNotes(t *testing.T) {
+func TestTodosV2AfterBlockerMirrorUsesStructuredStageOnly(t *testing.T) {
 	ctx := context.Background()
 	st := newMemBlockerQueueStore()
 	f := newFakeHub().withMachine()
@@ -183,7 +183,7 @@ func TestTodosV2AfterBlockerMirrorStageGateStructuredAndLegacyNotes(t *testing.T
 		t.Fatalf("expected no resolution before ready, got %+v", sumBefore)
 	}
 
-	// 2. Legacy notes syntax remains compatible and also mirrors into todo_stage.
+	// A legacy text declaration is retained in Notes and the structured after edge mirrors as todo_done.
 	legacyArgs, _ := json.Marshal(map[string]any{
 		"title":   "Legacy notes consumer",
 		"part_of": root.ID,
@@ -198,11 +198,19 @@ func TestTodosV2AfterBlockerMirrorStageGateStructuredAndLegacyNotes(t *testing.T
 	if err != nil {
 		t.Fatalf("ListTodoBlockersByTodo legacy: %v", err)
 	}
-	if len(legacyRows) != 1 || legacyRows[0].Kind != todoBlockerKindTodoStage {
-		t.Fatalf("expected legacy notes todo to mirror todo_stage blocker, got %+v", legacyRows)
+	if len(legacyRows) != 1 || legacyRows[0].Kind != todoBlockerKindTodoDone || legacyChild.Notes == "" {
+		t.Fatalf("legacy notes changed the after mirror: notes=%q, rows=%+v", legacyChild.Notes, legacyRows)
 	}
+	stageArgs, _ := json.Marshal(map[string]any{
+		"title": "Explicit PR stage consumer", "part_of": root.ID, "after": []string{dep.ID},
+		"unlock_stage": "pr_open",
+	})
+	if _, err := s.toolTodoCreate(ctx, "m1", "conv1", stageArgs); err != nil {
+		t.Fatal(err)
+	}
+	stageChild := findTodoByTitleForTest(s, "Explicit PR stage consumer")
 
-	// Advance dep to open PR + required contracts.
+	// An open PR satisfies the explicit pr_open stage. Notes cannot supply the required contracts.
 	prURL := "https://github.com/example/repo/pull/404"
 	notes := "[contracts: api_v1, schema_v1]"
 	if _, err := s.editTodo(ctx, dep.ID, db.TodoEdit{Notes: &notes}); err != nil {
@@ -215,28 +223,31 @@ func TestTodosV2AfterBlockerMirrorStageGateStructuredAndLegacyNotes(t *testing.T
 	}
 	s.todos.mu.Unlock()
 
-	// Structured stage gate must now satisfy todoAfterReadyState even without notes on child.
-	if _, ready := s.todoAfterReadyState(ctx, child); !ready {
-		t.Fatal("expected structured stage gate child to be ready once dep reaches pr_open + contracts")
+	if _, ready := s.todoAfterReadyState(ctx, child); ready {
+		t.Fatal("notes satisfied an explicit contract")
+	}
+	if _, ready := s.todoAfterReadyState(ctx, stageChild); !ready {
+		t.Fatal("the observed PR did not satisfy the explicit pr_open stage")
 	}
 
-	// Reconciling blockers resolves both stage gates and emits an unblock with the upstream PR URL.
+	// Reconciliation and launch agree on which dependency cleared.
 	sumAfter, err := s.ReconcileTodoBlockers(ctx, dep.ID)
 	if err != nil {
 		t.Fatalf("ReconcileTodoBlockers after ready: %v", err)
 	}
-	if len(sumAfter.UnblockedTodoIDs) != 2 {
-		t.Fatalf("expected 2 unblocked todos, got %+v", sumAfter)
+	if !slices.Equal(sumAfter.UnblockedTodoIDs, []string{stageChild.ID}) {
+		t.Fatalf("wanted only the PR stage to clear, got %+v", sumAfter)
 	}
 
 	s.supervise.mu.Lock()
-	sig, ok := s.supervise.pending[child.ID+"|"+sigBlockersUnblocked]
+	sig, ready := s.supervise.pending[stageChild.ID+"|"+sigTodoReady]
+	_, duplicate := s.supervise.pending[stageChild.ID+"|"+sigBlockersUnblocked]
 	s.supervise.mu.Unlock()
-	if !ok {
-		t.Fatalf("expected blockers_unblocked pending for %s", child.ID)
+	if !ready || duplicate {
+		t.Fatalf("expected one todo_ready wake for %s, ready=%t, blockers_unblocked=%t", stageChild.ID, ready, duplicate)
 	}
-	if !slices.Contains(sig.BlockerPRs, prURL) {
-		t.Fatalf("expected blockers_unblocked to carry upstream PR URL %q, got %q", prURL, sig.BlockerPRs)
+	if !strings.Contains(sig.Detail, prURL) {
+		t.Fatalf("expected todo_ready to carry upstream PR URL %q, got %q", prURL, sig.Detail)
 	}
 }
 
@@ -332,7 +343,7 @@ func TestTodosV2AfterBlockerMirrorTaskPlanUnlockStage(t *testing.T) {
 	})
 
 	t.Run("saved_plan_keeps_its_unlock_rule_after_service_recreation", func(t *testing.T) {
-		st := newMemBlockerQueueStore()
+		st := todoTestDB(t)
 		f := newFakeHub().withMachine()
 		first := newServiceOn(t, f, st)
 		first.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
@@ -362,15 +373,11 @@ func TestTodosV2AfterBlockerMirrorTaskPlanUnlockStage(t *testing.T) {
 		if _, err := first.toolTaskPlanFrom(ctx, "server", "conv1", planArgs); err != nil {
 			t.Fatalf("toolTaskPlanFrom: %v", err)
 		}
-		var planID string
-		st.planMu.Lock()
-		for id := range st.plans {
-			planID = id
+		plans, err := first.conversationPlans(ctx, "conv1")
+		if err != nil || len(plans) != 1 {
+			t.Fatalf("expected one saved plan, got %v, err=%v", plans, err)
 		}
-		st.planMu.Unlock()
-		if planID == "" {
-			t.Fatal("expected saved plan")
-		}
+		planID := plans[0].ID
 
 		// A fresh Service has none of first's in-memory plan unlock hooks.
 		second := newServiceOn(t, f, st)

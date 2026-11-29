@@ -404,25 +404,26 @@ func (s *Service) planPieces(t *PlanTask) error {
 	return nil
 }
 
-// startPieces writes task t's links on its to-do as it starts. Checked again (and once more by editTodo as it writes):
-// the request may have changed since the plan was made; a link that no longer holds is left out (and logged) rather
-// than failing a start the owner approved.
+// startPieces checks the current request graph and commits the task's links with its blockers.
+// An invalid link blocks an explicit wait from being approved with a different contract.
 func (s *Service) startPieces(ctx context.Context, t PlanTask, todo Todo) (Todo, error) {
 	p := t.pieceEdit()
-	if p.empty() {
+	blockers := s.approvedTaskBlockerBindings(ctx, t)
+	explicitWait := blockers.needed(slices.Concat(t.After, todo.After))
+	if p.empty() && !explicitWait {
 		return todo, nil
 	}
 	links, err := s.checkPieces(todo.ID, p)
 	if err != nil {
-		if t.RequestGate != "" {
+		if t.RequestGate != "" || explicitWait {
 			return todo, err
 		}
 		s.logf("task %s: part_of/after left out: %v", todo.ID, err)
 		return todo, nil
 	}
-	out, err := s.editTodo(ctx, todo.ID, links)
+	out, err := s.editTodoWithBlockers(ctx, todo.ID, links, false, blockers)
 	if err != nil {
-		if t.RequestGate != "" {
+		if t.RequestGate != "" || explicitWait {
 			return todo, err
 		}
 		s.logf("task %s: part_of/after: %v", todo.ID, err) // a *pieceError when a write since changed the request

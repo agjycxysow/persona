@@ -103,10 +103,11 @@ function useFitting(count: number, round: string) {
   return { row, fit: Math.min(fit, count) };
 }
 
-export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocked = false, footer, hideTitle = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean }) {
+export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnswered, blocked = false, footer, hideTitle = false, hideBriefingMark = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; onAnswered?: () => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean; hideBriefingMark?: boolean }) {
   const options = askOptions(ask);
   const responses = askResponses(ask);
   const [answering, setAnswering] = useState<Answering>({ state: "idle" });
+  const [replyDone, setReplyDone] = useState(false);
   const [blocker, setBlocker] = useState<Blocker>();
   const [replyOpen, setReplyOpen] = useState(false);
   const replyId = useId();
@@ -134,6 +135,7 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
     acceptBrief(todo.id, ask.asked_at, body).then(
       (res) => {
         setAnswering({ state: "done", text: res === "handled" ? t("assistant-brief.handled") : res === "recorded" ? t("assistant-brief.recorded_not_delivered") : done });
+        onAnswered?.();
         if (res === "handled") void refreshTodos(); // acceptBrief reads them again only when the hub took it
       },
       (e) => {
@@ -193,15 +195,17 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
           {ask.background}
         </p>
       )}
-      <ul className="flex min-w-0 flex-col gap-0.5 text-[12px] text-ink-2">
-        {options.map((o, i) => (
-          <li key={i} data-decision-leads className="line-clamp-2 [overflow-wrap:anywhere]" title={o.leads_to ? t("assistant-decisionrow.leads", { option: o.label, leads: o.leads_to }) : o.label}>
-            <span className="font-medium text-ink">{o.label}</span>
-            {i === 0 && <RecommendedTag />}
-            {o.leads_to ? t("assistant-decisionrow.leads_to", { leads: o.leads_to }) : ""}
-          </li>
-        ))}
-      </ul>
+      {options.length > 0 && (
+        <ul className="flex min-w-0 flex-col gap-0.5 text-[12px] text-ink-2">
+          {options.map((o, i) => (
+            <li key={i} data-decision-leads className="line-clamp-2 [overflow-wrap:anywhere]" title={o.leads_to ? t("assistant-decisionrow.leads", { option: o.label, leads: o.leads_to }) : o.label}>
+              <span className="font-medium text-ink">{o.label}</span>
+              {i === 0 && <RecommendedTag />}
+              {o.leads_to ? t("assistant-decisionrow.leads_to", { leads: o.leads_to }) : ""}
+            </li>
+          ))}
+        </ul>
+      )}
       {(fallback || ask.cost_of_waiting) && (
         <p className="text-[12px] text-ink-2 [overflow-wrap:anywhere]">
           {fallback && <span data-decision-default={ask.default}>{fallback}</span>}
@@ -210,8 +214,8 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
         </p>
       )}
       {/* held for the briefing (#5803): nothing was pushed for it, which is why it did not ring */}
-      {ask.for_briefing && answering.state !== "done" && <BriefingMark />}
-      {ask.response && answering.state !== "done" && (
+      {!hideBriefingMark && ask.for_briefing && answering.state !== "done" && !replyDone && <BriefingMark />}
+      {ask.response && answering.state !== "done" && !replyDone && (
         <p data-decision-response={ask.response} className="truncate text-[12px] text-ink-2">
           {t("assistant-decisionrow.responded")}
         </p>
@@ -268,7 +272,19 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
         </div>
       )}
       {replyOpen && replyTarget && (
-        <DecisionReply id={replyId} todo={todo} ask={ask} target={replyTarget} admission={admitted} onBusyChange={onBusyChange} onCancel={closeReply} />
+        <DecisionReply
+          id={replyId}
+          todo={todo}
+          ask={ask}
+          target={replyTarget}
+          admission={admitted}
+          onBusyChange={onBusyChange}
+          onAnswered={() => {
+            setReplyDone(true);
+            onAnswered?.();
+          }}
+          onCancel={closeReply}
+        />
       )}
       {footer}
       </div>

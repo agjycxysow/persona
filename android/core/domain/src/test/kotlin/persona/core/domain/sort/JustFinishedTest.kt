@@ -13,8 +13,8 @@ import java.time.Instant
 
 /**
  * Just finished (#9751, #9786; docs/protocol/agent-states.md "Just finished"): a seen agent whose turn the hub's triage found
- * done before anybody looked (`work.just_finished`). It ranks after Working and Waiting in the background and before
- * Waiting, Muted and Seen, as the web's `justFinished` (`lib/agent-groups.ts`) does; a muted one is plain Seen.
+ * done before anybody looked (`work.just_finished`). In the manager's view it is Done, reason `just_finished`, rank 32:
+ * after Unread and Awaiting reply, before the Idle ones (#15397), as the web reads it.
  */
 class JustFinishedTest {
     private val machines = listOf(Machine("m", online = true))
@@ -51,43 +51,39 @@ class JustFinishedTest {
         assertFalse(row("a", "idle").unseen)
     }
 
-    @Test fun byStatusHasItsOwnSectionAfterTheWorkStillGoingAndBeforeWaiting() {
+    @Test fun byStatusPutsItInDoneAfterUnreadAndAwaitingReply() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.State))
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "background", "just_finished", "waiting", "muted", "idle").map { "state/$it" },
-            list.groups.map { it.id })
-        val finished = list.groups.single { it.id == "state/just_finished" }
-        assertEquals(CoreText.Key.StateJustFinished, finished.title.key)
-        assertEquals("刚做完待看", finished.title.zh())
-        assertEquals("完了したばかり", finished.title.ja())
-        assertEquals("Just finished", finished.title.english())
-        assertEquals(listOf("m/finished"), finished.visibleRows.map { it.id })
-        assertFalse(finished.folded)
-        // A muted one is Seen, folded with the seen ones.
-        assertEquals(listOf("m/idle", "m/muted-finished"), list.groups.single { it.id == "state/idle" }.rows.map { it.id })
-        assertEquals(AgentStateSections.map { "state/${it.first}" }.indexOf("state/just_finished"), agentRank(all[1], mutes))
+        assertEquals(listOf("needs", "working", "done", "idle").map { "state/$it" }, list.groups.map { it.id })
+        val done = list.groups.single { it.id == "state/done" }
+        assertEquals(CoreText.Key.StateDone, done.title.key)
+        assertEquals("已完成", done.title.zh())
+        assertEquals("完了", done.title.ja())
+        assertEquals("Done", done.title.english())
+        assertEquals(listOf("unread", "awaiting", "finished", "muted-finished").map { "m/$it" }, done.visibleRows.map { it.id })
+        assertFalse(done.folded)
+        assertEquals(32, all[1].view.rank)
+        assertEquals(CoreText.Key.StateJustFinished, all[1].reasonWord?.key)
+        // Idle holds the seen ones and the one waiting on its own loop, folded.
+        assertEquals(listOf("m/idle", "m/waiting"), list.groups.single { it.id == "state/idle" }.rows.map { it.id })
     }
 
-    @Test fun statusFirstRanksItAfterWorkingAndBeforeWaitingMutedAndSeen() {
-        val ranks = listOf("needs", "unread", "awaiting", "working", "background", "finished", "waiting", "muted-working", "idle")
-        val byId = all.associateBy { it.session.sessionId }
-        assertEquals((0..8).toList(), ranks.map { agentRank(byId.getValue(it), mutes) })
-        assertEquals(8, agentRank(byId.getValue("muted-finished"), mutes))
+    @Test fun statusFirstRanksByTheViewThenTime() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.MachineSpace))
         val space = list.groups.single()
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "background", "finished", "waiting", "muted-working", "idle",
-            "muted-finished").map { "m/$it" }, space.rows.map { it.id })
-        // It stays out of "N more idle" with the busy ones; the muted one folds with the seen ones.
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "background", "finished", "waiting", "muted-working").map { "m/$it" },
+        assertEquals(listOf("needs", "background", "muted-working", "working", "unread", "awaiting", "finished", "muted-finished",
+            "idle", "waiting").map { "m/$it" }, space.rows.map { it.id })
+        // It stays out of "N more idle" with the busy ones; an older manager's muted one folds with the seen ones.
+        assertEquals(listOf("needs", "background", "muted-working", "working", "unread", "awaiting", "finished", "waiting").map { "m/$it" },
             space.visibleRows.map { it.id })
     }
 
-    @Test fun waitingWinsForARowThatIsBoth() {
+    @Test fun awaitingReplyWinsOverJustFinishedAndALoopDoesNotMoveIt() {
         val both = row("both", "idle", finished = true, loop = true)
         assertTrue(both.isWaiting)
-        assertEquals(listOf("state/waiting"),
+        assertEquals(listOf("state/done"),
             buildAgentList(listOf(both), machines, settings = AgentListSettings(grouping = AgentGrouping.State)).groups.map { it.id })
-        // Awaiting reply wins too, if a hub ever sent both.
-        assertEquals(2, agentRank(row("asks", "idle", finished = true, awaits = true)))
+        // Awaiting reply wins, if a hub ever sent both.
+        assertEquals(31, row("asks", "idle", finished = true, awaits = true).view.rank)
     }
 
     @Test fun itAndItsSpaceStayOutOfTheIdleFolds() {
@@ -122,17 +118,17 @@ class JustFinishedTest {
         assertFalse(held.showsJustFinished)
         assertTrue(held.justFinished(AgentPreferences()))
         assertFalse(held.unseen)
-        assertEquals(AgentStateSections.map { it.first }.indexOf("just_finished"), agentRank(held))
+        assertEquals(32, held.view.rank)
         assertTrue(held.stays(AgentPreferences()))
         assertFalse(agentSpaces(listOf(held)).single().quiet(AgentPreferences()))
         val list = buildAgentList(listOf(held, row("seen", "idle")), machines, settings = AgentListSettings(grouping = AgentGrouping.State))
-        assertEquals(listOf("state/just_finished", "state/idle"), list.groups.map { it.id })
+        assertEquals(listOf("state/done", "state/idle"), list.groups.map { it.id })
         // Drawn seen: no Just finished word, Seen's word.
         assertNull(held.rowStateWord(muted = false))
         assertEquals("Seen", held.stateWord(muted = false).english())
         assertNull(held.cardStateWord(muted = false))
-        // Unlike an Unread hold, it does not go to Unread's place.
-        assertEquals(1, agentRank(row("unread-held", "idle").copy(heldInList = true)))
+        // An Unread hold keeps Done's place too.
+        assertEquals(3, row("unread-held", "idle").copy(heldInList = true).statusSection)
     }
 
     @Test fun aTabSpeaksForItAfterAwaitingReplyAndBeforeTheSeenOnes() {
@@ -154,8 +150,8 @@ class JustFinishedTest {
         assertEquals("Just finished", finished.stateWord(muted = false).english())
         assertEquals("Just finished", finished.cardStateWord(muted = false)?.english())
         assertEquals("Just finished", finished.rowContent().stateWord?.english())
-        // Under its own section the row does not repeat it.
-        assertNull(finished.rowContent(AgentRowContext(stateSection = true)).stateWord)
+        // Under Done it says which Done it is.
+        assertEquals("Just finished", finished.rowContent(AgentRowContext(stateSection = true)).stateWord?.english())
         // Muted: plain Seen.
         assertNull(finished.rowStateWord(muted = true))
         assertEquals("Seen", finished.stateWord(muted = true).english())

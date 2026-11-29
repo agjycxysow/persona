@@ -414,9 +414,8 @@ type tasksState struct {
 	// planEdits: a plan's lock, by its id, while one of its started tasks changes (patchPlanTask; kept only while held or
 	// waited on, as a card's). The tasks are one blob that movePlan writes whole, so two tasks changing at once (their
 	// starts failing together) would each write back the other's old fields.
-	planEdits   cardLocks
-	reviews     cardLocks
-	writeScopes map[string]plannedWriteAssignment // by open task ID, guarded by mu
+	planEdits cardLocks
+	reviews   cardLocks
 	// trustMu serializes the read-modify-writes of tasks.trust (trustKinds, forgetTrust), so that two plans
 	// remembered at once, or a forget racing a remember, do not drop each other's kinds.
 	trustMu sync.Mutex

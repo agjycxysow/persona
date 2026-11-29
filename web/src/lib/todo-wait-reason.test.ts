@@ -135,7 +135,7 @@ describe("its words and color", () => {
   it("only Waiting changes: other statuses keep their words and tones", () => {
     const td = todo("run", "run");
     expect(todoLook(td, "working")).toEqual({ label: stateName("working"), tone: "amber" });
-    expect(todoLook(td, "needs_you")).toEqual({ label: stateName("needs_you"), tone: "amber" });
+    expect(todoLook(td, "needs_you")).toEqual({ label: stateName("needs_you"), tone: "attention" });
     expect(todoLook(td, "follow_up")).toEqual({ label: stateName("follow_up"), tone: "idle" });
     expect(waitOf(td, "working", lookup)).toBeUndefined();
     expect(statusWord("working")).toBe(stateName("working"));

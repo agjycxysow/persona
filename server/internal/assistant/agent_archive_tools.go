@@ -147,6 +147,9 @@ func nativeArchiveWords(n *proto.NativeArchive) string {
 	case nativeArchiveDone:
 		return fmt.Sprintf(" Its own tool has the %s too (native: done).", what)
 	case nativeArchiveUnsupported:
+		if e := strings.TrimSpace(n.Error); e != "" {
+			return fmt.Sprintf(" Its own tool could not follow the %s (native: unsupported, %s).", what, clip(oneLine(e), 200))
+		}
 		return " Its own tool has no archive Persona can drive, so the archive is Persona's alone (native: unsupported)."
 	}
 	out := fmt.Sprintf(" Its own tool has not followed the %s yet; Persona tries again by itself (native: pending", what)

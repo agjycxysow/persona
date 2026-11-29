@@ -131,6 +131,10 @@ type Node struct {
 	exe          string // this program's file, links followed: what an update replaces ("" in tests: bin)
 	bin          string // the spelling of this program handed to the processes it starts (selfprogram.go)
 	uid          string // the computer's own id (machineuid.go); empty when it could not be read or made
+
+	personaStartedSessionsOnly atomic.Bool
+	sessionListingPending      atomic.Bool
+	sessionConfigReady         chan struct{} // closed once this connection receives its initial session policy
 	// Program is what bin is (nodeproto.ProgramPersonad / ProgramPersonaNode), for node.info; "" says nothing.
 	Program string
 	// Edition is the edition bin was built as (nodeproto.EditionFull when nothing says), for node.info.
@@ -245,6 +249,7 @@ type Node struct {
 	cdirs               *claudeDirs                       // Claude Code config directories in use (claudedirs.go)
 	cfiles              claudeFiles                       // every claude's sessions/<pid>.json as last parsed (claudefiles.go)
 	agyParses           *lru[string, *agyParsed]          // agy transcripts as far as agyRead parsed them (agyParse, agypane.go)
+	agyReadLocks        [32]sync.Mutex                    // per-conversation striped lock for agyRead (agypane.go), decoupled from pushLock
 	ttft                turnTTFTTracker
 	toolViews           toolViewTracker
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
@@ -590,6 +595,8 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		n.logger.Printf("write claude config: %v", err)
 	}
 	n.ensureAgyHooks() // agyhooks.go
+	n.sessionConfigReady = make(chan struct{})
+	n.sessionListingPending.Store(true)
 	n.peer = rpc.New("n", w)
 	n.peer.ReadLimit = nodeproto.RPCReadLimit
 	// What the node sends hides the values handed to Agent starts (secretenv.go): every line, as it goes out.
@@ -819,13 +826,16 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, stateLoadTimeout)
 	defer cancel()
 	var res struct {
-		Sessions map[string]sessionState `json:"sessions"`
+		Sessions    map[string]sessionState `json:"sessions"`
+		OlderStarts []string                `json:"older_persona_starts"`
 	}
 	if err := n.peer.Call(ctx, "state.load", map[string]any{}, &res); err != nil {
 		n.logger.Printf("load state from hub: %v", err)
 		return false
 	}
 	n.state.merge(res.Sessions)
+	n.state.rememberOlderStarts(res.OlderStarts)
+	forgetOfflineScan()
 	n.flushSegmentInputs()
 	// What a launcher switch that outlived the last connection wrote since, over what the hub had (switch_share.go).
 	n.switches().receive(n)
@@ -1518,6 +1528,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// Botmux: list botmux's sessions (hub.json machines[].botmux); nil (a call that says nothing of it, an
 			// older hub) leaves it as it is (useBotmux).
 			Botmux *bool `json:"botmux"`
+			// PersonaStartedSessionsOnly is optional in a partial update; a full handoff without it resets to off.
+			PersonaStartedSessionsOnly *bool `json:"persona_started_sessions_only"`
+			// A live enable carries the provenance that state.load omitted while the filter was off.
+			OlderPersonaStarts []string `json:"older_persona_starts"`
 			// ClaudeStartDir: the CLAUDE_CONFIG_DIR plain `claude` starts with (hub.json machines[].claude_start_dir);
 			// nil (an older hub) leaves it as it is, "" clears it.
 			ClaudeStartDir *string `json:"claude_start_dir"`
@@ -1632,6 +1646,19 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if c.PendingInteractionSessions != nil {
 			n.setPendingInteractionSessions(*c.PendingInteractionSessions)
+		}
+		if c.PersonaStartedSessionsOnly != nil || c.MachineID != "" {
+			on := c.PersonaStartedSessionsOnly != nil && *c.PersonaStartedSessionsOnly
+			if len(c.OlderPersonaStarts) > 0 {
+				n.state.rememberOlderStarts(c.OlderPersonaStarts)
+				forgetOfflineScan()
+			}
+			if before := n.personaStartedSessionsOnly.Swap(on); c.MachineID == "" && before != on {
+				n.notifySessionsSoon()
+			}
+		}
+		if c.MachineID != "" {
+			n.sessionConfigReceived()
 		}
 		return map[string]any{"claude_dirs": n.claudeConfigDirs()}, nil
 	case "usage.windows": // subscription rate-limit windows collected on this computer (usagewindows.go, #2432)
@@ -1780,12 +1807,19 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if handoff.UpdateHandoff != nil {
 			n.reload.SetHeadlessPaused(*handoff.UpdateHandoff)
 		}
-		n.configured()          // a hub that lists without engine.use keeps herdr (engine.go)
-		n.useBotmux(true, true) // and one that lists without saying botmux keeps it, as before (hostbotmux.go)
-		n.sent.answering(ctx)   // the manager may take this list as its own: the next push goes whatever it is
+		n.sessionConfigReceived() // an older manager can list without sending node.configure
+		n.configured()            // a hub that lists without engine.use keeps herdr (engine.go)
+		n.useBotmux(true, true)   // and one that lists without saying botmux keeps it, as before (hostbotmux.go)
+		n.sent.answering(ctx)     // the manager may take this list as its own: the next push goes whatever it is
+		if n.personaStartedSessionsOnly.Load() {
+			if err := n.state.loaded(ctx); err != nil {
+				return nil, err
+			}
+		}
 		list := n.sessionList(ctx, true)
 		// update_busy: node.update.commit would refuse now; the manager waits on it before sending a build (node_update_idle).
-		return map[string]any{"sessions": list, "update_busy": updateWouldCut(AssistantsBusy(), list, n.starts.listed(nil))}, nil
+		busy := updateWouldCut(AssistantsBusy(), list, n.starts.listed(nil))
+		return map[string]any{"sessions": n.visibleSessions(list), "update_busy": busy}, nil
 	case "session.start.options":
 		return n.workSessionOptions(ctx, p.Name, p.ConfiguredAgent, p.Host, p.Configured, true)
 	case "session.start", devicewire.MethodStartWorkSession:

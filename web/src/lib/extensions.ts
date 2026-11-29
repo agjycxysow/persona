@@ -382,7 +382,7 @@ export function extensionConfigConflictCurrent(error: unknown): { config: JsonOb
 /** A 400 invalid_config: the field the hub refused (its dotted path, "" when it names none) and why. */
 export function configError(e: unknown): { field: string; message: string } | null {
   if (!(e instanceof ApiError) || e.code !== "invalid_config") return null;
-  const field = typeof e.body.field === "string" ? e.body.field : "";
+  const field = typeof e.body.field === "string" ? fieldErrorPath(e.body.field) : "";
   const message = typeof e.body.message === "string" && e.body.message ? e.body.message : e.message;
   return { field, message };
 }
@@ -783,6 +783,11 @@ export function listItems(draft: JsonObject, path: string[], f: ExtensionField):
 /** Dotted field path with entry indexes in the hub's validation-error form: accounts[0].address. */
 export function fieldPath(path: string[]): string {
   return path.reduce((out, part) => (/^(0|[1-9]\d*)$/.test(part) ? `${out}[${part}]` : out ? `${out}.${part}` : part), "");
+}
+
+/** Some peers spell entry indexes as dotted path segments. Share the hub's bracket form in the editor. */
+export function fieldErrorPath(path: string): string {
+  return path.replace(/\.(0|[1-9]\d*)(?=\.|\[|$)/g, "[$1]");
 }
 
 export function isEntryList(f: ExtensionField): boolean {

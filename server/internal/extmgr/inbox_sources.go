@@ -292,17 +292,15 @@ func (b builtinSources) SetRules(ctx context.Context, id, rules string, _ subscr
 	if id != "larkcli" {
 		return errors.New("this source has no triage rules of its own")
 	}
-	var o map[string]json.RawMessage
-	if err := json.Unmarshal(h.optionsOf(id), &o); err != nil || o == nil {
-		o = map[string]json.RawMessage{}
+	edit := func(before json.RawMessage) (json.RawMessage, error) {
+		var o map[string]json.RawMessage
+		if err := json.Unmarshal(before, &o); err != nil || o == nil {
+			o = map[string]json.RawMessage{}
+		}
+		o["triage_rules"], _ = json.Marshal(rules)
+		return json.Marshal(o)
 	}
-	o["triage_rules"], _ = json.Marshal(rules)
-	raw, _ := json.Marshal(o)
-	if err := h.setConnectorOptions(ctx, id, raw); err != nil {
-		return err
-	}
-	h.auditConnector(ctx, id, auditConnectorOptions, nil)
-	return nil
+	return h.changeConnectorSettings(ctx, id, connectorPatch{editOptions: edit})
 }
 
 // errInboxAway: the assistant could not say what is muted (away, or its stored mutes unreadable).

@@ -56,8 +56,8 @@ const render = async (el: React.ReactNode) => {
   await act(async () => root.render(el));
   await flush();
 };
-const byText = (label: string, sel = "button, [role=menuitem]") =>
-  [...document.querySelectorAll<HTMLElement>(sel)].find((b) => b.textContent?.trim() === label);
+const byText = (label: string, scope: ParentNode | null = document) =>
+  [...(scope?.querySelectorAll<HTMLElement>("button, [role=menuitem]") ?? [])].find((b) => b.textContent?.trim() === label);
 const click = async (el: Element | undefined | null) => {
   expect(el, "element").toBeTruthy();
   await act(async () => (el as HTMLElement).click());
@@ -191,12 +191,13 @@ describe("the plan card's 编辑", () => {
 
   it("asks before throwing changes away", async () => {
     seed({ machines: [{ id: "m1", name: "工作机" }] });
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const editor = () => document.querySelector('[data-testid="plan-edit"]')?.closest('[role="dialog"]') ?? null;
+    const confirmation = () => document.querySelector("[data-confirm-message]")?.closest('[role="dialog"][aria-modal="true"]') ?? null;
     await render(<PlanCard plan={plan} />);
     await click(byText("编辑"));
-    await click(byText("取消")); // nothing changed: closes without asking
-    expect(ask).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-testid="plan-edit"]')).toBeNull();
+    await click(byText("取消", editor()));
+    expect(editor()).toBeNull();
+    expect(confirmation()).toBeNull();
     await click(byText("编辑"));
     const prompt = document.querySelector<HTMLTextAreaElement>("#plan-p1-0-prompt")!;
     const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
@@ -204,9 +205,16 @@ describe("the plan card's 编辑", () => {
       set.call(prompt, "补完再跑一遍");
       prompt.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await click(byText("取消"));
-    expect(ask).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('[data-testid="plan-edit"]')).toBeTruthy();
+    await click(byText("取消", editor()));
+    expect(confirmation()?.textContent).toContain("放弃这些更改？");
+    await click(byText("取消", confirmation()));
+    expect(confirmation()).toBeNull();
+    expect(editor()?.contains(prompt)).toBe(true);
+    expect(prompt.value).toBe("补完再跑一遍");
+    await click(byText("取消", editor()));
+    await click(byText("放弃修改", confirmation()));
+    expect(confirmation()).toBeNull();
+    expect(editor()).toBeNull();
     expect(startPlan).not.toHaveBeenCalled();
   });
 });

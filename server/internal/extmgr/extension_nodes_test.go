@@ -811,7 +811,7 @@ func TestNodePackageBuildLocksReleasedAfterDrop(t *testing.T) {
 			}
 		})
 	}
-	pn.drop(ps.root, ext.Record.ID, "")
+	ps.dropNodePackages(ext.Record.ID)
 	pn.mu.Lock()
 	retained := entry != nil && pn.pkgLocks[key] == entry
 	pn.mu.Unlock()

@@ -46,7 +46,7 @@ test('every quick filter keeps its complete localized accessible label and appli
  const labelSource=source.match(/const QUICK_LABELS: Record<string,string> = (\{[^;]+\});/)[1];
  const labels=vm.runInNewContext('('+labelSource+')');
  assert.deepEqual(Array.from(vm.runInNewContext(keys)),['all','needsYou','unread','working','backgroundWaiting','feishu','terminal']);
- assert.deepEqual({...labels},{all:'all',needsYou:'needs_you',unread:'agent_group_unread',working:'working',backgroundWaiting:'agent_group_background',feishu:'agent_source_lark_group',terminal:'terminal'});
+ assert.deepEqual({...labels},{all:'all',needsYou:'needs_you',unread:'agent_group_done',working:'working',backgroundWaiting:'agent_group_background',feishu:'agent_source_lark_group',terminal:'terminal'});
  assert.match(source,/!known \|\| key === 'all' \|\| key === this\.workspace\.quickFilter \|\| Wire.number\(counts,key\)>0/);
  assert.match(filters,/ForEach\(this.shownQuickFilters,[\s\S]*Button\(\{ type: ButtonType.Capsule \}\)[\s\S]*Text\(tr\(QUICK_LABELS\[key\]\)/);
  assert.match(filters,/accessibilityText\(tr\(QUICK_LABELS\[key\]\)\)/);

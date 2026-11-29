@@ -56,10 +56,12 @@ type todoBoardStatusGroup struct {
 }
 
 type todoBoardEntry struct {
-	TodoID           string   `json:"todo_id"`
-	FoldedChildIDs   []string `json:"folded_child_ids,omitempty"`
-	SurfacedChildIDs []string `json:"surfaced_child_ids,omitempty"`
-	FoldedCount      int      `json:"folded_count,omitempty"`
+	TodoID           string            `json:"todo_id"`
+	FoldedChildIDs   []string          `json:"folded_child_ids,omitempty"`
+	SurfacedChildIDs []string          `json:"surfaced_child_ids,omitempty"`
+	FoldedCount      int               `json:"folded_count,omitempty"`
+	ChildSummary     *todoChildSummary `json:"child_summary,omitempty"`
+	ParentTitle      string            `json:"parent_title,omitempty"`
 }
 
 type todoBoardDirectionGroup struct {
@@ -79,15 +81,17 @@ type todoBoardDirectionCounts struct {
 }
 
 type todoBoardSidebarNode struct {
-	TodoID           string   `json:"todo_id"`
-	Section          string   `json:"section"`
-	ItemType         string   `json:"item_type"`
-	DirectionID      string   `json:"direction_id,omitempty"`
-	ChildIDs         []string `json:"child_ids,omitempty"`
-	SurfacedChildIDs []string `json:"surfaced_child_ids,omitempty"`
-	FoldedCount      int      `json:"folded_count"`
-	NeedsYouCount    int      `json:"needs_you_count"`
-	ActiveCount      int      `json:"active_count"`
+	TodoID           string            `json:"todo_id"`
+	Section          string            `json:"section"`
+	ItemType         string            `json:"item_type"`
+	DirectionID      string            `json:"direction_id,omitempty"`
+	ChildIDs         []string          `json:"child_ids,omitempty"`
+	SurfacedChildIDs []string          `json:"surfaced_child_ids,omitempty"`
+	FoldedCount      int               `json:"folded_count"`
+	NeedsYouCount    int               `json:"needs_you_count"`
+	ActiveCount      int               `json:"active_count"`
+	ChildSummary     *todoChildSummary `json:"child_summary,omitempty"`
+	ParentTitle      string            `json:"parent_title,omitempty"`
 }
 
 type todoBoardCounts struct {
@@ -208,7 +212,9 @@ func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[stri
 			continue
 		}
 		entry := todoBoardEntry{
-			TodoID: id,
+			TodoID:       id,
+			ChildSummary: m.item.ChildSummary,
+			ParentTitle:  m.item.ParentTitle,
 		}
 		if fc := foldedChildren[id]; len(fc) > 0 {
 			entry.FoldedChildIDs = fc
@@ -333,6 +339,8 @@ func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[stri
 			FoldedCount:   len(fc),
 			NeedsYouCount: needsYouCount,
 			ActiveCount:   activeCount,
+			ChildSummary:  m.item.ChildSummary,
+			ParentTitle:   m.item.ParentTitle,
 		}
 		if len(fc) > 0 {
 			node.ChildIDs = fc

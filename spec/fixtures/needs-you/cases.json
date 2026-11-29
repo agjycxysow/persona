@@ -586,17 +586,6 @@
           "replace": {
             "header": 5
           }
-        },
-        "android": {
-          "decision": "D6",
-          "why": "Android's Needs you header and filter count every row of the section, muted agents and a quiet task's agent included: 5, not 2.",
-          "source": [
-            "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt agentNeedsYouRows",
-            "docs/plans/plan-derived-counts.md 6.1, D6"
-          ],
-          "replace": {
-            "header": 5
-          }
         }
       },
       "source": [
@@ -944,17 +933,6 @@
           "replace": {
             "header": 2
           }
-        },
-        "android": {
-          "decision": "D6",
-          "why": "Android's Needs you header and filter count the quiet task's agent's row too: 2, not 1.",
-          "source": [
-            "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt agentNeedsYouRows",
-            "docs/plans/plan-derived-counts.md 6.1, D6"
-          ],
-          "replace": {
-            "header": 2
-          }
         }
       },
       "source": [
@@ -1137,28 +1115,6 @@
             "badge": 1,
             "header": 1
           }
-        },
-        "android": {
-          "decision": "D11",
-          "why": "Android counts every pending card's session, a held card's too: the badge, the header and the filter count the session whose only card is held.",
-          "source": [
-            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouBadgeRows",
-            "android/app/src/main/java/persona/android/ui/ShellCounts.kt agentRows",
-            "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt agentNeedsYouRows",
-            "docs/plans/plan-derived-counts.md 6.1, D11"
-          ],
-          "replace": {
-            "badge_rows": [
-              {
-                "id": "agent:studio/d",
-                "cards": [
-                  "ix-delegating"
-                ]
-              }
-            ],
-            "badge": 1,
-            "header": 1
-          }
         }
       },
       "source": [
@@ -1314,7 +1270,7 @@
       "known_differences": {
         "android": {
           "decision": "D11",
-          "why": "Android reads no delegating: a card its task's supervisor holds is listed under its session and the session counts, so the badge, the header and the filter count it.",
+          "why": "Android lists the card its task's supervisor holds under its session; the manager's view leaves the session uncounted, so the badge, the header and the filter do not count it.",
           "source": [
             "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouRows",
             "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouBadgeRows",
@@ -1330,17 +1286,7 @@
                   "ix-terminal"
                 ]
               }
-            ],
-            "badge_rows": [
-              {
-                "id": "agent:studio/t",
-                "cards": [
-                  "ix-terminal"
-                ]
-              }
-            ],
-            "badge": 1,
-            "header": 1
+            ]
           }
         }
       },

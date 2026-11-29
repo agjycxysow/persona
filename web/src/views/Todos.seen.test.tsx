@@ -92,10 +92,21 @@ describe("seen to-dos (#5707)", () => {
     await render(["todo_seen"]);
     const gotIt = section("just_done")!.querySelector<HTMLButtonElement>("[data-testid=todo-seen]")!;
     expect(gotIt.textContent).toBe(t("todos.seen"));
+    const finish = api.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((done) => { release = done; });
+    api.mockImplementation(async (path, init) => {
+      if (path.endsWith("/seen")) await held;
+      return finish(path, init);
+    });
+    const said = () => (document.body.textContent ?? "").split(t("todos.seen_moved")).length;
+    const beforeClick = said();
     await act(async () => gotIt.click());
+    expect(said()).toBe(beforeClick);
     // moved before the hub's answer is in
     expect(section("just_done")).toBeNull();
     expect(section("done")?.getAttribute("data-todos")).toBe("1");
+    await act(async () => release());
     await flush();
     expect(seenCalls("PUT")).toHaveLength(1);
     expect(getState().todos.find((x) => x.id === "notes")?.seen_at).toBeTruthy();
@@ -143,10 +154,13 @@ describe("seen to-dos (#5707)", () => {
       return {};
     });
     await render(["todo_seen"]);
+    const confirmations = () => (document.body.textContent ?? "").split(t("todos.seen_moved")).length;
+    const beforeClick = confirmations();
     await act(async () => section("just_done")!.querySelector<HTMLButtonElement>("[data-testid=todo-seen]")!.click());
     await flush();
     expect(section("just_done")?.querySelector("[data-id=notes]")).not.toBeNull();
     expect(document.body.textContent).toContain("hub unavailable");
+    expect(confirmations()).toBe(beforeClick);
   });
 
   it("opening a Just finished to-do and leaving it marks it seen, quietly", async () => {

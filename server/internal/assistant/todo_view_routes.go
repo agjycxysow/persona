@@ -50,6 +50,10 @@ func (s *Service) listedTodos(ctx context.Context, briefs bool) ([]listedTodo, e
 
 // listedTodosOf is listedTodos of the to-dos whose ids are in ids alone; nil is every to-do.
 func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string]bool) ([]listedTodo, error) {
+	return s.collectTodoRows(ctx, briefs, ids, s.location(ctx))
+}
+
+func (s *Service) collectTodoRows(ctx context.Context, briefs bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
@@ -68,7 +72,7 @@ func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string
 	if err := s.listDecisionReviews(ctx, list); err != nil {
 		return nil, err
 	}
-	asks := s.todoAsks(ctx) // once the todos are let go: it reads them itself
+	asks := s.todoAsksInZone(ctx, loc) // once the todos are let go: it reads them itself
 	var links briefLinks
 	if briefs {
 		links = s.briefLinksNow() // every lineage below is read from these, not from all the links each time
@@ -122,7 +126,12 @@ func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string
 
 // viewed gives every row of list its view at now and answers the list's projection.
 func (s *Service) viewed(ctx context.Context, list []listedTodo, now time.Time) todoProjection {
-	p := s.todoProjectionOf(ctx, list, now)
+	cfg, _ := s.settingsLastGood(ctx)
+	return s.viewedWithSettings(ctx, list, now, cfg)
+}
+
+func (s *Service) viewedWithSettings(ctx context.Context, list []listedTodo, now time.Time, cfg Settings) todoProjection {
+	p := s.projectTodoRows(ctx, list, now, nil, cfg)
 	for i := range list {
 		list[i].View = &p.views[i]
 		list[i].Wait = p.waits[i]
@@ -130,21 +139,32 @@ func (s *Service) viewed(ctx context.Context, list []listedTodo, now time.Time) 
 	return p
 }
 
-// todosViewed is every to-do as GET /api/v1/todos lists it, each with its view now (the views' clock,
-// todo_view_push.go), and the list's projection. What each row is filed under is held against what the apps were
-// told, and any that reads differently tells them again (todoViewsSeen, todoViewDiffers).
 func (s *Service) todosViewed(ctx context.Context, briefs bool) ([]listedTodo, todoProjection, error) {
+	snapshot, err := s.readTodoList(ctx, briefs)
+	return snapshot.rows, snapshot.projection, err
+}
+
+type todoListSnapshot struct {
+	rows       []listedTodo
+	projection todoProjection
+	settings   Settings
+}
+
+// readTodoList collects and projects every to-do with one settings snapshot. Keep those settings with the rows for
+// the board and revision. What each row is filed under is held against what the apps were told (todoViewsSeen).
+func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapshot, error) {
 	gen := s.todoViewGen() // before the to-dos are read: a push from then on makes these views old
-	list, err := s.listedTodos(ctx, briefs)
+	cfg, _ := s.settingsLastGood(ctx)
+	list, err := s.collectTodoRows(ctx, briefs, nil, zoneOf(cfg.Timezone))
 	if err != nil {
-		return nil, todoProjection{}, err
+		return todoListSnapshot{}, err
 	}
-	p := s.viewed(ctx, list, s.todoViewNow())
+	p := s.viewedWithSettings(ctx, list, s.todoViewNow(), cfg)
 	if s.todoViewsSeen(gen, p, nil) {
 		s.todoViewDiffers()
 	}
 	s.todosCounted(gen, p) // the counts view's to-dos (counts_view.go)
-	return list, p, nil
+	return todoListSnapshot{rows: list, projection: p, settings: cfg}, nil
 }
 
 // todoItem is GET /api/v1/todos/{id}'s answer: the to-do's row, and beside it the paper's rounds, results and recap
@@ -165,16 +185,17 @@ func (s *Service) viewedTodo(ctx context.Context, id string) (listedTodo, bool, 
 // viewedTodoRuns is viewedTodo with the sessions of the to-do's active runs as its view read them (todoFactsOf),
 // which its timeline reads rather than ask the computers again (todo_timeline.go).
 func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension bool) (listedTodo, []proto.Session, bool, error) {
-	list, p, err := s.todosViewed(ctx, false)
+	snapshot, err := s.readTodoList(ctx, false)
 	if err != nil {
 		return listedTodo{}, nil, false, err
 	}
+	list, p, cfg := snapshot.rows, snapshot.projection, snapshot.settings
 	i := slices.IndexFunc(list, func(t listedTodo) bool { return t.ID == id })
 	if i == -1 {
 		return listedTodo{}, nil, false, nil
 	}
 	sessions := p.facts[i].Sessions
-	if cfg := s.settings(ctx); cfg.todosV2On() {
+	if cfg.todosV2On() {
 		if extension {
 			// The requested row passed todoScoped. Its direction can also come from another row, so
 			// apply the extension's list visibility rules to the graph before resolving that field.
@@ -187,6 +208,7 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension bool)
 				list, i = visible, vi
 			}
 		} else {
+			populateTodoParentTitles(list)
 			s.populateTodoEffectiveDirections(list, s.todoDirectionLabels(ctx, cfg))
 		}
 	}

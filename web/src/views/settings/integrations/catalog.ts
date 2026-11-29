@@ -26,6 +26,7 @@ import type { IntegrationTarget } from "./model";
 
 export type IntegrationCapability = "channels" | "data" | "tools";
 export type IntegrationListFilter = IntegrationFilter | "attention";
+export type IntegrationListLayout = "flat" | "grouped";
 export type IntegrationAttentionGroup = "attention" | "in_use" | "off_and_builtin";
 export type IntegrationTone = "green" | "orange" | "red" | "idle";
 
@@ -33,6 +34,21 @@ export interface IntegrationAttentionGroups {
   attention: IntegrationItem[];
   inUse: IntegrationItem[];
   offAndBuiltin: IntegrationItem[];
+}
+
+export interface IntegrationFlatList {
+  attention: IntegrationItem[];
+  items: IntegrationItem[];
+}
+
+export interface IntegrationCapabilityGroup {
+  capability: IntegrationCapability;
+  items: IntegrationItem[];
+}
+
+export interface IntegrationCapabilityGroups {
+  attention: IntegrationItem[];
+  groups: IntegrationCapabilityGroup[];
 }
 
 /** What an item's badge and subtitle say about its subscriptions' alerts, worked out here from the hub's subscriptions.
@@ -268,7 +284,8 @@ export function buildIntegrationCatalog(input: IntegrationCatalogInput): Integra
     const connectorId = primaryConnector?.id ?? contribConnectors[0] ?? undefined;
 
     const capabilities = classifyExtensionCapabilities(ext, primaryChannel, matchedConnectors);
-    const extTone = extensionTone(ext);
+    const rawExtTone = extensionTone(ext);
+    const extTone: IntegrationTone = ext.status === "needs_setup" ? "idle" : rawExtTone;
     const tone = worstTone(
       extTone,
       ...(primaryChannel ? [channelTone(primaryChannel)] : []),
@@ -285,12 +302,12 @@ export function buildIntegrationCatalog(input: IntegrationCatalogInput): Integra
       : "";
     const statusText = `${extensionState(ext)}${listAuthNote(ext.auth)}${ext.upgrade?.state === "needs_permission" ? t("settings-extensions.upgrade_pending") : ""}`;
     const errorNote = ext.error || (primaryChannel?.state === "error" ? primaryChannel.error : undefined) || (primaryConnector?.status === "error" ? primaryConnector.error : undefined);
-    const subtitle = errorNote || needs || sandboxNote || primaryChannel?.account?.name || primaryConnector?.account || ext.description;
+    const subtitle = errorNote || sandboxNote || needs || primaryChannel?.account?.name || primaryConnector?.account || ext.description;
     const authNeedsAttention = ext.auth?.state === "expired" ||
-      (ext.status !== "disabled" && ext.enabled !== false && ext.auth?.state === "signed_out");
-    const alertTone: "red" | "orange" | undefined = errorNote
+      (ext.status !== "disabled" && ext.status !== "needs_setup" && ext.enabled !== false && ext.auth?.state === "signed_out");
+    const alertTone: "red" | "orange" | undefined = errorNote || tone === "red"
       ? "red"
-      : (needs || sandboxBlockedCount > 0 || ext.upgrade?.state === "needs_permission" || authNeedsAttention || tone === "orange")
+      : (sandboxBlockedCount > 0 || ext.upgrade?.state === "needs_permission" || authNeedsAttention || tone === "orange")
         ? "orange"
         : undefined;
 
@@ -606,7 +623,8 @@ export function isSystemReadOnlyBuiltin(item: IntegrationItem): boolean {
   return false;
 }
 
-/** Highest operational alert severity across the item's own state, sandbox denials, auth expiry, and subscription alerts. */
+/** Highest operational alert severity across the item's own state, sandbox denials, auth expiry, and subscription alerts.
+ * Unconfigured optional integrations (`needs_setup`) are neutral and never classified as needing attention. */
 export function effectiveAlertTone(item: IntegrationItem): "red" | "orange" | undefined {
   if (item.alertTone === "red" || item.tone === "red" || item.subscriptionAlert?.tone === "red") return "red";
   if (
@@ -617,26 +635,47 @@ export function effectiveAlertTone(item: IntegrationItem): "red" | "orange" | un
     hasSandboxAlert(item) ||
     item.extension?.upgrade?.state === "needs_permission" ||
     item.extension?.auth?.state === "expired" ||
-    (item.extension?.status !== "disabled" && item.extension?.enabled !== false && item.extension?.auth?.state === "signed_out")
+    (item.extension?.status !== "disabled" &&
+      item.extension?.status !== "needs_setup" &&
+      item.extension?.enabled !== false &&
+      item.extension?.auth?.state === "signed_out")
   ) {
     return "orange";
   }
   return undefined;
 }
 
+/** True for optional integrations that are not yet set up or turned off (and have no active alert). */
+export function isIntegrationUnconfigured(item: IntegrationItem): boolean {
+  if (effectiveAlertTone(item) !== undefined) return false;
+  if (isSystemReadOnlyBuiltin(item)) return false;
+  if (item.availabilityState === "needs_setup" || item.availabilityState === "disabled") return true;
+  if (item.extension?.enabled === false || item.extension?.status === "disabled" || item.extension?.status === "needs_setup") return true;
+  if (item.extension?.status === "starting") return false;
+  return item.tone === "idle";
+}
+
 /** Classifies an integration into operational attention groups: Needs attention -> In use -> Off & built-in. */
 export function classifyIntegrationAttention(item: IntegrationItem): IntegrationAttentionGroup {
   if (effectiveAlertTone(item) !== undefined) return "attention";
   if (isSystemReadOnlyBuiltin(item)) return "off_and_builtin";
-  if (item.extension?.enabled === false || item.availabilityState === "disabled") return "off_and_builtin";
+  if (isIntegrationUnconfigured(item)) return "off_and_builtin";
   if (item.tone === "green") return "in_use";
   return "off_and_builtin";
 }
+
+const CAPABILITY_ORDER: readonly IntegrationCapability[] = ["channels", "data", "tools"];
 
 function capabilityPriority(item: IntegrationItem): number {
   if (item.capabilities.includes("channels")) return 0;
   if (item.capabilities.includes("data")) return 1;
   return 2;
+}
+
+function primaryCapability(item: IntegrationItem): IntegrationCapability {
+  if (item.capabilities.includes("channels")) return "channels";
+  if (item.capabilities.includes("data")) return "data";
+  return "tools";
 }
 
 function originPriority(item: IntegrationItem): number {
@@ -646,30 +685,117 @@ function originPriority(item: IntegrationItem): number {
   return 3;
 }
 
+/** Readiness tier for non-alert rows: configured/active -> system default-available -> unconfigured/off. */
+function readinessPriority(item: IntegrationItem): number {
+  if (isIntegrationUnconfigured(item)) return 2;
+  if (isSystemReadOnlyBuiltin(item)) return 1;
+  return 0;
+}
+
+function compareAttentionEntries(
+  a: { item: IntegrationItem; index: number },
+  b: { item: IntegrationItem; index: number },
+): number {
+  const aRed = effectiveAlertTone(a.item) === "red" ? 0 : 1;
+  const bRed = effectiveAlertTone(b.item) === "red" ? 0 : 1;
+  if (aRed !== bRed) return aRed - bRed;
+
+  const aSubRank = a.item.subscriptionAlert ? ALERT_RANK[a.item.subscriptionAlert.state] : -1;
+  const bSubRank = b.item.subscriptionAlert ? ALERT_RANK[b.item.subscriptionAlert.state] : -1;
+  if (aSubRank !== bSubRank) return bSubRank - aSubRank;
+
+  const aSubCount = a.item.subscriptionAlert?.count ?? 0;
+  const bSubCount = b.item.subscriptionAlert?.count ?? 0;
+  if (aSubCount !== bSubCount) return bSubCount - aSubCount;
+
+  const capDiff = capabilityPriority(a.item) - capabilityPriority(b.item);
+  if (capDiff !== 0) return capDiff;
+
+  return a.index - b.index;
+}
+
+function compareNormalEntries(
+  a: { item: IntegrationItem; index: number },
+  b: { item: IntegrationItem; index: number },
+  sortByCapability: boolean,
+): number {
+  const readyDiff = readinessPriority(a.item) - readinessPriority(b.item);
+  if (readyDiff !== 0) return readyDiff;
+
+  if (sortByCapability) {
+    const capDiff = capabilityPriority(a.item) - capabilityPriority(b.item);
+    if (capDiff !== 0) return capDiff;
+  }
+
+  const originDiff = originPriority(a.item) - originPriority(b.item);
+  if (originDiff !== 0) return originDiff;
+
+  return a.index - b.index;
+}
+
+/** Computes capability counts for a visible list of integrations. */
+export function countIntegrationItems(items: readonly IntegrationItem[]): Record<IntegrationFilter, number> {
+  return {
+    all: items.length,
+    channels: items.filter((it) => it.capabilities.includes("channels")).length,
+    data: items.filter((it) => it.capabilities.includes("data")).length,
+    tools: items.filter((it) => it.capabilities.includes("tools")).length,
+  };
+}
+
+/** Orders items for the default Flat layout: active faults pinned above a single flat list (configured first, unconfigured after). */
+export function orderFlatIntegrationItems(items: readonly IntegrationItem[]): IntegrationFlatList {
+  const indexed = items.map((item, index) => ({ item, index, isAlert: effectiveAlertTone(item) !== undefined }));
+  const attention = indexed
+    .filter((entry) => entry.isAlert)
+    .sort(compareAttentionEntries)
+    .map((entry) => entry.item);
+  const normal = indexed
+    .filter((entry) => !entry.isAlert)
+    .sort((a, b) => compareNormalEntries(a, b, true))
+    .map((entry) => entry.item);
+  return { attention, items: normal };
+}
+
+/** Groups items by capability (Chat channels / Data sources / Tools & appearance) with active faults pinned on top. */
+export function groupIntegrationItemsByCapability(
+  items: readonly IntegrationItem[],
+  activeFilter: IntegrationListFilter = "all",
+): IntegrationCapabilityGroups {
+  const indexed = items.map((item, index) => ({ item, index, isAlert: effectiveAlertTone(item) !== undefined }));
+  const attention = indexed
+    .filter((entry) => entry.isAlert)
+    .sort(compareAttentionEntries)
+    .map((entry) => entry.item);
+  const normal = indexed.filter((entry) => !entry.isAlert);
+
+  const buckets = new Map<IntegrationCapability, { item: IntegrationItem; index: number }[]>();
+  for (const cap of CAPABILITY_ORDER) buckets.set(cap, []);
+  for (const entry of normal) {
+    const cap: IntegrationCapability =
+      activeFilter === "channels" || activeFilter === "data" || activeFilter === "tools"
+        ? activeFilter
+        : primaryCapability(entry.item);
+    buckets.get(cap)!.push(entry);
+  }
+
+  const groups: IntegrationCapabilityGroup[] = [];
+  for (const capability of CAPABILITY_ORDER) {
+    const entries = buckets.get(capability)!;
+    if (entries.length === 0) continue;
+    entries.sort((a, b) => compareNormalEntries(a, b, false));
+    groups.push({ capability, items: entries.map((entry) => entry.item) });
+  }
+  return { attention, groups };
+}
+
 /** Groups and prioritizes items by operational attention (Needs attention -> In use -> Off & built-in). */
 export function groupIntegrationItems(items: readonly IntegrationItem[]): IntegrationAttentionGroups {
   const indexed = items.map((item, index) => ({ item, index, group: classifyIntegrationAttention(item) }));
 
   const attention = indexed
     .filter((entry) => entry.group === "attention")
-    .sort((a, b) => {
-      const aRed = effectiveAlertTone(a.item) === "red" ? 0 : 1;
-      const bRed = effectiveAlertTone(b.item) === "red" ? 0 : 1;
-      if (aRed !== bRed) return aRed - bRed;
-
-      const aSubRank = a.item.subscriptionAlert ? ALERT_RANK[a.item.subscriptionAlert.state] : -1;
-      const bSubRank = b.item.subscriptionAlert ? ALERT_RANK[b.item.subscriptionAlert.state] : -1;
-      if (aSubRank !== bSubRank) return bSubRank - aSubRank;
-
-      const aSubCount = a.item.subscriptionAlert?.count ?? 0;
-      const bSubCount = b.item.subscriptionAlert?.count ?? 0;
-      if (aSubCount !== bSubCount) return bSubCount - aSubCount;
-
-      const capDiff = capabilityPriority(a.item) - capabilityPriority(b.item);
-      if (capDiff !== 0) return capDiff;
-
-      return a.index - b.index;
-    })
+    .sort(compareAttentionEntries)
     .map((entry) => entry.item);
 
   const inUse = indexed

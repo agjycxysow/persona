@@ -240,8 +240,8 @@ describe("TodosView Decision Queue & repo_gate under todos_v2 (#15757)", () => {
         method: "POST",
         json: {
           items: [
-            { todo_id: "todo_blocked", option: "Together" },
-            { todo_id: "todo_ready", option: "Publish now" },
+            { todo_id: "todo_blocked", option: "Together", expected_asked_at: iso(HOUR) },
+            { todo_id: "todo_ready", option: "Publish now", expected_asked_at: iso(HOUR) },
           ],
         },
       }),
@@ -284,5 +284,31 @@ describe("TodosView Decision Queue & repo_gate under todos_v2 (#15757)", () => {
     const prLink = detailGate.querySelector<HTMLAnchorElement>('[data-testid="todo-detail-repo-gate-pr"]')!;
     expect(prLink.href).toBe("https://github.com/acme/api/pull/88");
     expect(prLink.textContent).toContain("PR #88");
+  });
+
+  it("drills down from DecisionQueuePanel title into TodoDetail showing unified DecisionRow (#18345)", async () => {
+    await seedAndRender({
+      todos: [blockedTodo, readyDecisionTodo, refOnlyTodo],
+      todosV2: true,
+    });
+
+    const entryBtn = host.querySelector<HTMLButtonElement>('[data-testid="todos-decision-queue-open"]')!;
+    await act(async () => entryBtn.click());
+    await flush();
+
+    const drillBtn = document.querySelector<HTMLButtonElement>('[data-testid="decision-queue-open-todo"][data-todo-id="todo_ready"]')!;
+    expect(drillBtn).toBeTruthy();
+    await act(async () => drillBtn.click());
+    await flush();
+
+    // Queue dialog closes and detail workspace opens todo_ready with DecisionRow
+    expect(document.querySelector('[data-testid="decision-queue-panel"]')).toBeNull();
+    const askPanel = host.querySelector<HTMLElement>('[data-testid="todo-ask-panel"]')!;
+    expect(askPanel).toBeTruthy();
+    await vi.waitFor(() => {
+      expect(askPanel.querySelector('[data-decision-row]')).toBeTruthy();
+    });
+    const row = askPanel.querySelector<HTMLElement>('[data-decision-row]')!;
+    expect(row.querySelector('[data-decision-question]')?.textContent).toBe("Publish now or wait?");
   });
 });

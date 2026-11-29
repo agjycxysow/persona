@@ -54,6 +54,10 @@ func (h *Manager) imessageAI(ctx context.Context) (bool, error) {
 	if h.inboxVisibilityBlocksSource(imessagewire.ID) {
 		return false, nil
 	}
+	return h.savedIMessageAI(ctx)
+}
+
+func (h *Manager) savedIMessageAI(ctx context.Context) (bool, error) {
 	if h.store == nil {
 		return true, nil
 	}
@@ -225,23 +229,7 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 	// DELETE /api/v1/imessage/data: what the hub kept of iMessage (the knowledge base's chats and people, inbox items),
 	// once "Hand to Persona" is off — on, the next sync would bring it back.
 	api.HandleFunc("DELETE /api/v1/imessage/data", func(w http.ResponseWriter, r *http.Request) {
-		c := h.imessage()
-		if c == nil {
-			writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
-			return
-		}
-		if c.AI() {
-			writeCode(w, http.StatusConflict, "ai_on", i18n.T(h.requestLang(r), "hub-imessage.ai_on"), nil)
-			return
-		}
-		res, err := h.forgetIMessage(r.Context())
-		if err != nil {
-			h.logf("imessage: delete: %v", err)
-			writeForgetErr(w, err)
-			return
-		}
-		h.logf("imessage: deleted %d chat(s), %d person(s), %d inbox item(s)", res.Chats, res.People, res.Inbox)
-		writeJSON(w, res)
+		h.deleteIMessage(w, r, false)
 	})
 	api.HandleFunc("GET /api/v1/imessage/chats", func(w http.ResponseWriter, r *http.Request) {
 		c := h.imessage()
@@ -273,9 +261,49 @@ func (h *Manager) imessageRoutes(api *http.ServeMux) {
 	})
 }
 
-// forgetIMessage removes what the hub kept of iMessage (forgetSource).
-func (h *Manager) forgetIMessage(ctx context.Context) (sourceForgotten, error) {
-	return h.forgetSource(ctx, imessagewire.ID)
+// deleteIMessage serves both deletion routes. Hold the AI transition until
+// cleanup returns so another device cannot enable it during deletion.
+func (h *Manager) deleteIMessage(w http.ResponseWriter, r *http.Request, archiveOnly bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := h.imessageSettingsMu.lock(ctx); err != nil {
+		writeErr(w, http.StatusRequestTimeout, errors.New(http.StatusText(http.StatusRequestTimeout)))
+		return
+	}
+	defer h.imessageSettingsMu.unlock()
+	c := h.imessage()
+	if c == nil {
+		writeCode(w, http.StatusNotFound, "not_configured", i18n.T(h.requestLang(r), "hub-imessage.not_configured"), nil)
+		return
+	}
+	on, err := h.savedIMessageAI(ctx)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	if on {
+		writeCode(w, http.StatusConflict, "ai_on", i18n.T(h.requestLang(r), "hub-imessage.ai_on"), nil)
+		return
+	}
+	c.SetAI(false)
+	if err := h.imessageArchive.disable(ctx); err != nil {
+		h.logf("imessage: archive disable did not finish: %v", err)
+		writeErrCode(w, http.StatusServiceUnavailable, "imessage_archive_pending", i18n.Err("hub-imessage.archive_pending"))
+		return
+	}
+	h.imessageAIPending.Store(false)
+	if archiveOnly {
+		h.deleteConnectorArchive(w, r.Context(), imessagewire.ID)
+		return
+	}
+	res, err := h.forgetSource(r.Context(), imessagewire.ID)
+	if err != nil {
+		h.logf("imessage: delete: %v", err)
+		writeForgetErr(w, err)
+		return
+	}
+	h.logf("imessage: deleted %d chat(s), %d person(s), %d inbox item(s)", res.Chats, res.People, res.Inbox)
+	writeJSON(w, res)
 }
 
 // imessageFailed answers a read that failed, with a code the app acts on; only the kind of failure is logged.

@@ -14,5 +14,8 @@
   "retry": "重试",
   "view_session": "查看会话",
   "view_list": "查看列表",
-  "background": "已在此打开，后续步骤将在后台完成。等待期间你可以先查看其他会话。"
+  "background": "已在此打开，后续步骤将在后台完成。等待期间你可以先查看其他会话。",
+  "uncertain_title": "要重试吗？",
+  "resend_action": "重新发送",
+  "restart_action": "重新启动"
 }

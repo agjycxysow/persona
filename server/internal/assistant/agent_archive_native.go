@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"sync"
@@ -20,7 +21,8 @@ import (
 //   - done: the tool has it as Persona does.
 //   - pending: not yet (the machine offline, the agent working, Codex still open in a terminal, an error). Tried again
 //     when the machine's session list comes in, backing off from nativeArchiveRetry to nativeArchiveRetryMost.
-//   - unsupported: the tool has no archive Persona can drive (Claude Code, an older node): Persona's alone.
+//   - unsupported: Persona's archive alone (no native capability or a refusal that time won't clear). A refusal
+//     about a session's identity or absence can be tried again when the node lists evidence of a changed target.
 //
 // A Codex thread archived in Codex leaves the node's list; the manager's snapshot keeps showing it as archived (and
 // restorable). Persona restoring it on its own, after new activity in it, is followed here too: the next list asks
@@ -35,9 +37,10 @@ const (
 )
 
 const (
-	nativeArchiveDone        = "done"
-	nativeArchivePending     = "pending"
-	nativeArchiveUnsupported = "unsupported"
+	nativeArchiveDone             = "done"
+	nativeArchivePending          = "pending"
+	nativeArchiveUnsupported      = "unsupported"
+	nativeArchiveIdentityConflict = "identity_conflict"
 )
 
 var (
@@ -51,16 +54,37 @@ var (
 )
 
 type agentNativeArchive struct {
-	MachineID string    `json:"machine_id"`
-	SessionID string    `json:"session_id"`
-	Archived  bool      `json:"archived"` // asked of the tool: archived, or restored
-	State     string    `json:"state"`
-	Error     string    `json:"error,omitempty"`
-	Via       string    `json:"via,omitempty"`
-	At        time.Time `json:"at,omitzero"` // the last try
-	Tries     int       `json:"tries,omitempty"`
+	MachineID string                `json:"machine_id"`
+	SessionID string                `json:"session_id"`
+	Archived  bool                  `json:"archived"` // asked of the tool: archived, or restored
+	State     string                `json:"state"`
+	Error     string                `json:"error,omitempty"`
+	Via       string                `json:"via,omitempty"`
+	At        time.Time             `json:"at,omitzero"` // the last try
+	Tries     int                   `json:"tries,omitempty"`
+	Refusal   *nativeArchiveRefusal `json:"refusal,omitempty"`
 	// wish numbers the asks in this process: one made while a call was out is made after it, even the same way.
 	wish uint64
+}
+
+// nativeArchiveRefusal keeps the node's last listed evidence at the time of the call. The public state is
+// unsupported while the target cannot be addressed. A new wish starts with no recorded refusal.
+type nativeArchiveRefusal struct {
+	IdentityConflict bool      `json:"identity_conflict,omitempty"`
+	Listed           bool      `json:"listed,omitempty"`
+	SourceKind       string    `json:"source_kind,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at,omitzero"`
+}
+
+func (r *nativeArchiveRefusal) clearedBy(row proto.Session, listed bool) bool {
+	if !listed || row.Assistant || row.IsDeleted() || row.SourceKind == nativeArchiveIdentityConflict {
+		return false
+	}
+	if r.IdentityConflict {
+		// The node persists blocked IDs across connections. A different explicit source is evidence to ask again.
+		return row.SourceKind != "" && row.SourceKind != r.SourceKind
+	}
+	return !r.Listed || row.SourceKind != r.SourceKind || row.UpdatedAt.After(r.UpdatedAt)
 }
 
 type agentNativeBook struct {
@@ -148,7 +172,7 @@ func (svc *Service) nativeArchiveKick(key string) {
 	go svc.nativeArchiveRun(key, done)
 }
 
-// nativeArchiveRun brings the tool to the latest wish for key: again while the wish changes under a call.
+// nativeArchiveRun brings the tool to the latest wish for key.
 func (svc *Service) nativeArchiveRun(key string, done chan struct{}) {
 	b := &svc.agentNative
 	for {
@@ -160,11 +184,10 @@ func (svc *Service) nativeArchiveRun(key string, done chan struct{}) {
 				break
 			}
 		}
-		// A wish that came in as this worker was ending is made by this worker, decided under the same lock that
-		// ends it: ended first and started again after, a request in between found a fresh wish with no worker to
-		// wait for (nativeArchiveAwaited) and answered "pending" at once.
+		// Check for a fresh wish or newly listed source under the lock that ends the worker. A list update
+		// can arrive during the RPC and find this worker already running.
 		b.mu.Lock()
-		if rec := b.records[key]; rec.State == nativeArchivePending && rec.At.IsZero() {
+		if rec := b.records[key]; rec.State == nativeArchivePending && rec.At.IsZero() || svc.nativeArchiveRefusalCleared(rec) {
 			b.mu.Unlock()
 			continue
 		}
@@ -175,7 +198,7 @@ func (svc *Service) nativeArchiveRun(key string, done chan struct{}) {
 	}
 }
 
-// nativeArchiveOnce makes one call for key's pending wish; true when another wish came in meanwhile.
+// nativeArchiveOnce makes one call for key's wish; true when another wish came in meanwhile.
 func (svc *Service) nativeArchiveOnce(ctx context.Context, key string) bool {
 	if err := svc.loadNativeArchives(ctx); err != nil {
 		svc.logf("native archive: %v", err)
@@ -185,7 +208,11 @@ func (svc *Service) nativeArchiveOnce(ctx context.Context, key string) bool {
 	b.mu.Lock()
 	rec, ok := b.records[key]
 	b.mu.Unlock()
-	if !ok || rec.State != nativeArchivePending {
+	if !ok || !rec.retryDue(time.Now()) && rec.Refusal == nil {
+		return false
+	}
+	row, listed := svc.nativeArchiveSession(rec)
+	if rec.Refusal != nil && !rec.Refusal.clearedBy(row, listed) {
 		return false
 	}
 	method := deviceSessionUnarchive
@@ -199,15 +226,27 @@ func (svc *Service) nativeArchiveOnce(ctx context.Context, key string) bool {
 	}
 	err := svc.nodeCall(ctx, rec.MachineID, method, map[string]any{"session_id": rec.SessionID}, &res)
 	next := rec
-	next.At, next.Error = time.Now().UTC(), ""
+	next.At, next.Error, next.Refusal = time.Now().UTC(), "", nil
 	var re *rpc.Error
+	errors.As(err, &re)
 	switch {
 	case err == nil && res.Native == nativeArchiveDone:
 		next.State, next.Via, next.Tries = nativeArchiveDone, res.Via, 0
 	case err == nil:
 		next.State, next.Error, next.Tries = nativeArchiveUnsupported, res.Reason, 0
-	case errors.As(err, &re) && strings.HasPrefix(re.Message, "unknown method"): // a node older than native archive
+	case re != nil && strings.HasPrefix(re.Message, "unknown method"): // a node older than native archive
 		next.State, next.Error, next.Tries = nativeArchiveUnsupported, "", 0
+	case re != nil && (re.Code == nativeArchiveIdentityConflict || re.Code == codeSessionNotFound || re.Code == proto.CodeResumeUnknown):
+		next.State, next.Error, next.Tries = nativeArchiveUnsupported, err.Error(), 0
+		next.Refusal = &nativeArchiveRefusal{
+			IdentityConflict: re.Code == nativeArchiveIdentityConflict,
+			Listed:           listed,
+			SourceKind:       row.SourceKind,
+			UpdatedAt:        row.UpdatedAt,
+		}
+	case re != nil && (re.Code == "unsupported" || re.Code == "bad_request" ||
+		re.Code == "" && re.Message == fmt.Sprintf("invalid session id %q", rec.SessionID)):
+		next.State, next.Error, next.Tries = nativeArchiveUnsupported, err.Error(), 0
 	default:
 		next.State, next.Error = nativeArchivePending, err.Error()
 		next.Tries++
@@ -227,8 +266,26 @@ func (svc *Service) nativeArchiveOnce(ctx context.Context, key string) bool {
 	}
 	if next.State == nativeArchivePending {
 		svc.logf("native archive %s/%s (%s): %s; tried again later", rec.MachineID, rec.SessionID, method, next.Error)
+	} else if err != nil && next.Error != "" {
+		svc.logf("native archive %s/%s (%s): refused: %s", rec.MachineID, rec.SessionID, method, next.Error)
 	}
 	return false
+}
+
+// nativeArchiveSession reads the physical node's cached list, without the manager's archive or logical overlays.
+func (svc *Service) nativeArchiveSession(rec agentNativeArchive) (proto.Session, bool) {
+	if d := svc.physicalDevices(); d != nil {
+		return d.Session(rec.MachineID, rec.SessionID)
+	}
+	return proto.Session{}, false
+}
+
+func (svc *Service) nativeArchiveRefusalCleared(rec agentNativeArchive) bool {
+	if rec.Refusal == nil {
+		return false
+	}
+	row, listed := svc.nativeArchiveSession(rec)
+	return rec.Refusal.clearedBy(row, listed)
 }
 
 func (svc *Service) loadNativeArchives(ctx context.Context) error {
@@ -273,8 +330,8 @@ func (svc *Service) saveNativeArchives(ctx context.Context) error {
 	return store.PutSetting(ctx, agentNativeArchivesKey, records)
 }
 
-// nativeArchivesListed follows machine's new session list: Persona's archive changed on its own (new activity
-// restored a session) or a pending one is due again. Background; nothing when there is nothing to do.
+// nativeArchivesListed follows machine's new session list: Persona restored a session on new activity, a pending
+// try is due, or the node has new evidence about a refused session.
 func (svc *Service) nativeArchivesListed(machine string) {
 	b := &svc.agentNative
 	b.mu.Lock()
@@ -304,10 +361,14 @@ func (svc *Service) nativeArchivesListed(machine string) {
 				continue
 			}
 		}
-		if rec.State == nativeArchivePending && now.Sub(rec.At) >= nativeArchiveBackoff(rec.Tries) {
+		if rec.retryDue(now) || svc.nativeArchiveRefusalCleared(rec) {
 			svc.nativeArchiveKick(key)
 		}
 	}
+}
+
+func (rec agentNativeArchive) retryDue(now time.Time) bool {
+	return rec.State == nativeArchivePending && (rec.At.IsZero() || now.Sub(rec.At) >= nativeArchiveBackoff(rec.Tries))
 }
 
 func nativeArchiveBackoff(tries int) time.Duration {

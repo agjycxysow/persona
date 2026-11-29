@@ -19,5 +19,6 @@
   "rename": "重命名",
   "name": "名称",
   "rename_hint": "仅修改此浏览器中的显示名称，清空后将恢复使用 hub 自身的名称。",
-  "other_hubs": "其他 hub"
+  "other_hubs": "其他 hub",
+  "undo": "撤销"
 }

@@ -18,6 +18,7 @@ import { AgentTaskGrouping, agentTaskSectionsFor } from '../models/AgentTaskGrou
 import { AgentTaskSection } from '../models/AgentTaskSections';
 import { AgentTaskGroupRows } from './AgentTaskGroupRows';
 import { ResourceRow, Wire } from '../models/Wire';
+import { displayView, viewPhase, viewStatusKey } from '../models/AgentViews';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { Tokens } from '../design/Tokens';
 import { PhoneStyle } from '../design/PhoneStyle';
@@ -38,11 +39,10 @@ import { computePersonalAgentEntry, parsePersonalAgentSessionsPage, parsePersona
 import { PersonalAgentsSheet } from './PersonalAgentsSheet';
 
 const QUICK_FILTERS: string[] = ['all', 'needsYou', 'unread', 'working', 'backgroundWaiting', 'feishu', 'terminal'];
-const QUICK_LABELS: Record<string,string> = { 'all':'all', 'needsYou':'needs_you', 'unread':'agent_group_unread', 'working':'working', 'backgroundWaiting':'agent_group_background', 'feishu':'agent_source_lark_group', 'terminal':'terminal' };
+const QUICK_LABELS: Record<string,string> = { 'all':'all', 'needsYou':'needs_you', 'unread':'agent_group_done', 'working':'working', 'backgroundWaiting':'agent_group_background', 'feishu':'agent_source_lark_group', 'terminal':'terminal' };
+// The five-phase By Status sections (docs/protocol/agent-states.md "Five phases").
 const STATE_LABELS: Record<string, string> = {'pinned': 'agent_group_pinned', 'state/needs': 'needs_you',
-  'state/unread': 'agent_group_unread', 'state/awaiting': 'agent_group_awaiting', 'state/working': 'working',
-  'state/background': 'agent_group_background', 'state/just_finished': 'agent_group_just_finished',
-  'state/waiting': 'agent_group_waiting', 'state/muted': 'agent_group_muted',
+  'state/error': 'agent_group_error', 'state/working': 'working', 'state/done': 'agent_group_done',
   'state/idle': 'agent_group_idle'};
 
 @ObservedV2
@@ -62,6 +62,8 @@ class AgentRowPresentation {
   @Trace provider: string = '';
   @Trace brand: string = '';
   @Trace status: string = '';
+  /** The phase of the row view, for its color. */
+  @Trace tone: string = '';
   @Trace metadata: string[] = [];
   @Trace selectionKey: string = '';
   @Trace activity: ProjectAgent | undefined = undefined;
@@ -365,7 +367,8 @@ export struct AgentListPage {
       presentation.herdrTabName = herdrTabName(data);
     }
     if (this.compactRoot && !this.rail || this.workspace?.groupingMode === 'app' || this.workspace?.groupingMode === 'recent') presentation.prepareActivity(row);
-    const state = row.state || presentation.rawStatus;
+    const view = displayView(row);
+    const state = viewStatusKey(view);
     const content = presentation.lastText || row.detail;
     const machineId = row.machine || presentation.machineId;
     const sessionId = row.session || presentation.sessionId || row.id;
@@ -375,6 +378,7 @@ export struct AgentListPage {
     const identity = [this.model.groupName(row), row.manager].filter((value: string) => !!value).join(' · ');
     const shortPath = path ? this.model.shortPath(path) : '';
     presentation.status = state;
+    presentation.tone = viewPhase(view);
     presentation.recentContent = content;
     presentation.metadata = [identity, machine, shortPath, state, content];
     presentation.selectionKey = JSON.stringify(row.group ? [row.group, row.kind, row.manager, machineId, sessionId] : [row.kind, row.manager, machineId, sessionId]);
@@ -622,14 +626,15 @@ export struct AgentListPage {
     return presentation.status ? tr(presentation.status) : '';
   }
   private needsStatusLabel(groupId: string): boolean {
-    return groupId !== 'pinned' && (!groupId.startsWith('state/') || groupId === 'state/muted');
+    return groupId !== 'pinned' && !groupId.startsWith('state/');
   }
 
   private rowStatusColor(presentation: AgentRowPresentation): ResourceColor {
-    const state = presentation.status;
+    const state = presentation.tone;
     if (state === 'needs_you') return Colors.needs;
+    if (state === 'error') return Colors.danger;
     if (state === 'working') return Colors.working;
-    if (state === 'unread') return Colors.unread;
+    if (state === 'done') return Colors.unread;
     return Colors.secondary;
   }
 
@@ -895,11 +900,11 @@ export struct AgentListPage {
                 Text(binding.presentation.provider.slice(0, 1).toUpperCase()).fontSize('16vp').fontWeight(FontWeight.Medium).fontColor(Colors.ink)
               } else SymbolGlyph(Symbols.agent).fontSize('17vp').fontColor([this.rowStatusColor(binding.presentation)])
             }.width(36).height(36).backgroundColor(Colors.subtle).borderRadius(Tokens.radiusCapsule)
-            if (binding.presentation.status === 'needs_you') {
+            if (binding.presentation.tone === 'needs_you') {
               NeedsYouPulseDot({ dotSize: 10, tint: Colors.needs, surface: Colors.surface, bordered: true }).offset({ x: 3, y: 3 })
-            } else if (binding.presentation.status === 'working') {
+            } else if (binding.presentation.tone === 'working') {
               WorkingArcSpinner({ diameter: 16, tint: Colors.working, surface: Colors.surface, showCoreDot: true }).offset({ x: 4, y: 4 })
-            } else if (binding.presentation.status === 'unread' || binding.presentation.status === 'done') {
+            } else if (binding.presentation.tone === 'done') {
               Circle().width(11).height(11).fill(Colors.unread)
                 .stroke(Colors.surface).strokeWidth(2)
             }
@@ -907,7 +912,7 @@ export struct AgentListPage {
           Column({ space: 3 }) {
             Row({ space: 6 }) {
               Text(this.rowTitle(binding)).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale)
-                .fontWeight(binding.presentation.status === 'unread' ? FontWeight.Bold : 600)
+                .fontWeight(binding.presentation.status === 'agent_group_unread' ? FontWeight.Bold : 600)
                 .fontColor(Colors.ink).layoutWeight(1).maxLines(this.narrowRow() ? 4 : 1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               if (!this.narrowRow() && this.rowTime(binding.presentation)) {
@@ -918,12 +923,12 @@ export struct AgentListPage {
               Row({ space: 6 }) {
                 Text(binding.presentation.recentContent).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary).layoutWeight(1)
                   .maxLines(this.narrowRow() ? 4 : this.look.density === 'compact' ? 1 : 2).textOverflow({ overflow: TextOverflow.Ellipsis })
-                if (!this.narrowRow() && binding.presentation.status === 'needs_you') {
+                if (!this.narrowRow() && binding.presentation.tone === 'needs_you') {
                   Text(tr('needs_you')).fontSize(11).maxFontScale(Tokens.interfaceScaleFor(11)).fontWeight(FontWeight.Medium).fontColor(Colors.needs)
                     .padding({ left: 6, right: 6, top: 2, bottom: 2 }).backgroundColor(Colors.selection).borderRadius(Tokens.radiusBadge).maxLines(1)
                 }
               }.width('100%').alignItems(VerticalAlign.Top)
-            } else if (!this.narrowRow() && binding.presentation.status === 'needs_you') {
+            } else if (!this.narrowRow() && binding.presentation.tone === 'needs_you') {
               Text(tr('needs_you')).fontSize(11).maxFontScale(Tokens.interfaceScaleFor(11)).fontWeight(FontWeight.Medium).fontColor(Colors.needs)
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 }).backgroundColor(Colors.selection).borderRadius(Tokens.radiusBadge).maxLines(1)
             }
@@ -1408,11 +1413,11 @@ export struct AgentListPage {
             radius: Tokens.radiusCapsule
           })
           .shadow(PhoneStyle.cardElevation(this.environment.dark))
-          if (binding.presentation.status === 'needs_you') {
+          if (binding.presentation.tone === 'needs_you') {
             NeedsYouPulseDot({ dotSize: 9, tint: Colors.needs, surface: Colors.grouped, bordered: true }).offset({ x: 3, y: 3 })
-          } else if (binding.presentation.status === 'working') {
+          } else if (binding.presentation.tone === 'working') {
             WorkingArcSpinner({ diameter: 14, tint: Colors.working, surface: Colors.grouped, showCoreDot: true }).offset({ x: 3, y: 3 })
-          } else if (binding.presentation.status === 'unread' || binding.presentation.status === 'done') {
+          } else if (binding.presentation.tone === 'done') {
             Circle().width(10).height(10).fill(Colors.unread)
               .stroke(Colors.grouped).strokeWidth(1.8)
           }

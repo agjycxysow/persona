@@ -59,7 +59,7 @@ func TestAgyPaneReadsFullExportWithoutCompact(t *testing.T) {
 	agyTestWrite(t, full, history)
 	waitFor(t, "the full export truncation", func() bool { return len(hub.spans()) >= 2 })
 	items, truncated := agyTestItems(t, n, agyTestRow, map[string]any{"turns": 1})
-	if batch := hub.spans()[1]; batch.fromSeq != 0 || batch.toSeq != 5 || len(items) != 3 || truncated["to_seq"] != 5 {
+	if batch := hub.spans()[1]; batch.n != 0 || batch.fromSeq != 5 || batch.toSeq != 5 || len(items) != 3 || truncated["to_seq"] != 5 {
 		t.Fatalf("full export truncation: %+v, %+v", batch, truncated)
 	}
 	if _, err := request(t, n, "session.item", map[string]any{"session_id": agyTestRow, "item_id": item.ID}); err == nil {
@@ -70,7 +70,7 @@ func TestAgyPaneReadsFullExportWithoutCompact(t *testing.T) {
 	waitFor(t, "the compact export to take over", func() bool { return len(hub.spans()) >= 3 })
 	items, current := agyTestItems(t, n, agyTestRow, map[string]any{"turns": 1})
 	if batch := hub.spans()[2]; current["history"] == truncated["history"] || batch.history != current["history"] ||
-		batch.fromSeq != 0 || batch.toSeq != 6 || len(items) != 4 || items[3].Text != "Current reply" {
+		batch.n != 0 || batch.fromSeq != 6 || batch.toSeq != 6 || len(items) != 4 || items[3].Text != "Current reply" {
 		t.Fatalf("compact export did not replace full source: %+v, %+v", batch, current)
 	}
 }

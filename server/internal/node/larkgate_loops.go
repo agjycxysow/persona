@@ -26,6 +26,7 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 	var commands []string
 	resolved := false
 	loops, steps, size := 0, 0, 0
+	hasControl, onlyReadsAndFilters := false, true
 	var visit func(*syntax.Stmt, bool) bool
 	visit = func(stmt *syntax.Stmt, top bool) bool {
 		steps++
@@ -90,6 +91,7 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			return true
 		case *syntax.CallExpr:
 			if len(n.Args) == 0 {
+				onlyReadsAndFilters = false
 				if !top || len(stmt.Redirs) != 0 || !bindLiteralLoopAssignments(n.Assigns, vars, cmd) {
 					return false
 				}
@@ -120,7 +122,8 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			index := len(original) - len(rest)
 			name := words[index]
 			base := filepath.Base(name)
-			gated := gateOf(gates, name) >= 0 || isLarkCLI(name)
+			gate := gateOf(gates, name)
+			gated := gate >= 0 || isLarkCLI(name)
 			if bound[index] {
 				_, wrapper := commandWrappers[base]
 				if !safeLiteralCommand(strings.TrimPrefix(name, "~/")) || gated || gateOf(gates, base) >= 0 || wrapper ||
@@ -132,7 +135,7 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			if gated && index+1 < len(bound) && bound[index+1] {
 				return false
 			}
-			if gateOf(gates, name) >= 0 && (index+1 >= len(words) || !strings.EqualFold(words[index+1], "GET") && !strings.EqualFold(words[index+1], "HEAD")) {
+			if gate >= 0 && (index+1 >= len(words) || !strings.EqualFold(words[index+1], "GET") && !strings.EqualFold(words[index+1], "HEAD")) {
 				return false // preserve the existing approval/denial path for explicit writes
 			}
 			resolved = resolved || bound[index]
@@ -143,11 +146,19 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			}
 			// These commands cannot mutate a binding in the parent shell. Unknown
 			// builtins/functions and all assignment/declaration forms fall back.
+			filter := isLarkFilter(words[index:]) && name != "printf" && name != "cd"
 			ordinary := map[string]bool{"[": true, ":": true, "false": true, "cd": true, "ls": true, "git": true, "go": true, "pwd": true, "sleep": true, "cat": true, "tee": true, "python": true, "python3": true, "sha256sum": true}[name] ||
-				isLarkFilter(words[index:]) && name != "printf" && name != "cd"
+				filter
 			external := (filepath.IsAbs(name) || strings.HasPrefix(name, "~/")) && !commandShells[base] && !indirectLarkCommand(base) && isSafeFilterInvocation(base, words[index+1:])
-			if !gated && !ordinary && !external {
+			control := index == 0 && len(n.Assigns) == 0 && len(stmt.Redirs) == 0 && literalLoopControl(n.Args)
+			if !gated && !ordinary && !external && !control {
 				return false
+			}
+			hasControl = hasControl || control
+			if onlyReadsAndFilters && !control {
+				plain := index == 0 || index == 2 && original[0] == "timeout" && larkDuration.MatchString(original[1])
+				onlyReadsAndFilters = plain && !bound[index] && len(n.Assigns) == 0 && len(stmt.Redirs) == 0 &&
+					(gate >= 0 || filter && !slices.ContainsFunc(n.Args[index+1:], wordExpandsToMany))
 			}
 			type replacement struct {
 				start, end int
@@ -211,7 +222,29 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			return nil, false
 		}
 	}
+	// Expansion loses the context of pipelines and branches. Only admit the
+	// new control-bearing shapes when every other command is a read or a filter.
+	if hasControl && !onlyReadsAndFilters {
+		return nil, false
+	}
 	return commands, loops > 0 && resolved
+}
+
+// These shell controls can change which statements run without changing any loop binding.
+func literalLoopControl(args []*syntax.Word) bool {
+	switch args[0].Lit() {
+	case "set":
+		return len(args) == 3 && args[1].Lit() == "-o" && args[2].Lit() == "pipefail"
+	case "exit":
+		if len(args) == 1 {
+			return true
+		}
+		if len(args) == 2 && len(args[1].Parts) == 1 {
+			status, ok := args[1].Parts[0].(*syntax.ParamExp)
+			return ok && scalarParameter(status) && status.Param.Value == "?"
+		}
+	}
+	return false
 }
 
 // bindLiteralLoopAssignments records only top-level scalar assignments whose value is one literal executable word.

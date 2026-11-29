@@ -458,7 +458,7 @@ func TestTodoAfterReadyRestartAndResweepIdempotency(t *testing.T) {
 	}
 	waitFor(t, "first wake", func() bool { return len(sendsToConversation(f1, "conv1")) == 1 })
 
-	waitForTodoReadyReceipt(t, st, dep)
+	waitForTodoReadyReceipt(t, s1, st, dep)
 
 	// Repeated sweeps on the same Service must NOT re-emit.
 	s1.sweepTodoAfterReady(ctx)
@@ -887,7 +887,7 @@ func TestTodoAfterReadyReopenDependentClearsWakeStateAndAllowsNextWake(t *testin
 		}
 		waitFor(t, "initial todo_ready wake", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
 
-		waitForTodoReadyReceipt(t, st, dep)
+		waitForTodoReadyReceipt(t, s, st, dep)
 		// Confirm the initial wake's dedup fingerprint was persisted.
 		initialKey := todoReadyKey(dep)
 		dedupKey, _ := digestFingerprint(prompts.SuperviseEntry{}, superviseSignal{Todo: dep.ID, Kind: sigTodoReady})
@@ -957,7 +957,7 @@ func TestTodoAfterReadyReopenDependentClearsWakeStateAndAllowsNextWake(t *testin
 			t.Fatalf("unexpected second wake:\n%s", msg)
 		}
 
-		waitForTodoReadyReceipt(t, st, reopenedDep)
+		waitForTodoReadyReceipt(t, s, st, reopenedDep)
 
 		// Repeated sweeps and a simulated restart (with Postgres microsecond ReopenedAt truncation) must not duplicate.
 		s.sweepTodoAfterReady(ctx)
@@ -1002,7 +1002,7 @@ func TestTodoAfterReadyReopenDependentClearsWakeStateAndAllowsNextWake(t *testin
 			t.Fatal(err)
 		}
 		waitFor(t, "initial wake", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
-		waitForTodoReadyReceipt(t, st, dep)
+		waitForTodoReadyReceipt(t, s, st, dep)
 
 		if _, err := s.editTodo(ctx, dep.ID, db.TodoEdit{Done: &done}); err != nil {
 			t.Fatal(err)
@@ -1034,7 +1034,7 @@ func TestTodoAfterReadyReopenDependentClearsWakeStateAndAllowsNextWake(t *testin
 			t.Fatal(err)
 		}
 		waitFor(t, "initial wake", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
-		waitForTodoReadyReceipt(t, st, dep)
+		waitForTodoReadyReceipt(t, s, st, dep)
 
 		if _, err := s.editTodo(ctx, dep.ID, db.TodoEdit{Done: &open}); err != nil {
 			t.Fatal(err)
@@ -1048,9 +1048,12 @@ func TestTodoAfterReadyReopenDependentClearsWakeStateAndAllowsNextWake(t *testin
 }
 
 // Delivery records the send before the digest persists its wake marker.
-func waitForTodoReadyReceipt(t *testing.T, st *memStore, dep Todo) {
+func waitForTodoReadyReceipt(t *testing.T, s *Service, st *memStore, dep Todo) {
 	t.Helper()
-	key := todoReadyKey(dep)
+	_, key, err := s.checkTodoAfterReadyRound(t.Context(), dep)
+	if err != nil || key == "" {
+		t.Fatalf("expected a readiness round for %s, err=%v", dep.ID, err)
+	}
 	waitFor(t, "persisted wake marker "+key, func() bool {
 		var markers map[string]todoReadyWakeMarker
 		found, err := st.Setting(t.Context(), todoReadyWakesKey, &markers)

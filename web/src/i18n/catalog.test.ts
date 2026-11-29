@@ -6,7 +6,8 @@
 // and lowering the record is tidying anyone can do (docs/operations/testing.md, "Count ratchets"). Comments and tests
 // don't count; a line that has to keep CJK text (it matches what someone else writes, like a hub's output) says
 // `i18n-ignore` in a comment.
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import ts from "typescript";
 import { catalogFiles } from "../../i18n-catalogs";
@@ -127,12 +128,21 @@ function varNames(arg: ts.Expression | undefined): string[] | undefined {
   return names;
 }
 
-/** The strings an expression can be when it is written out: a literal, or either side of `cond ? "a" : "b"`. */
+/**
+ * The strings an expression can be when it is written out: a literal, either side of `cond ? "a" : "b"`, either side
+ * of `a || "b"` / `a ?? "b"` / `a && "b"`, through parentheses, `as` / `satisfies` / `!` and the comma operator's last
+ * value. Whatever is computed at run time contributes nothing.
+ */
 function literalsOf(e: ts.Expression | undefined): string[] {
   if (!e) return [];
   if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return [e.text];
-  if (ts.isParenthesizedExpression(e)) return literalsOf(e.expression);
+  if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) || ts.isTypeAssertionExpression(e)) return literalsOf(e.expression);
   if (ts.isConditionalExpression(e)) return [...literalsOf(e.whenTrue), ...literalsOf(e.whenFalse)];
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) return [...literalsOf(e.left), ...literalsOf(e.right)];
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.CommaToken) return literalsOf(e.right);
+  }
   return [];
 }
 
@@ -194,7 +204,8 @@ function scan(file: string): Scan {
     }
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && ours.has(n.expression.text)) {
       const a = n.arguments[0];
-      if (a && (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a))) out.keys.push({ line: lineOf(n) + 1, key: a.text, vars: varNames(n.arguments[1]) });
+      // Every key the first argument can be when it is written out, `t(cond ? "a" : "b")` and `t(x ?? "a")` included.
+      for (const key of literalsOf(a)) out.keys.push({ line: lineOf(n) + 1, key, vars: varNames(n.arguments[1]) });
     }
     ts.forEachChild(n, visit);
   };
@@ -325,6 +336,32 @@ describe("code", () => {
       .filter(([f]) => !f.startsWith("admin/"))
       .flatMap(([f, s]) => s.keys.filter((k) => /^admin-/.test(k.key)).map((k) => `${f}:${k.line} ${k.key}`));
     expect(outside).toEqual([]);
+  });
+
+  // A key written inside an expression is as real as a bare one: t(uncertain ? "common.close" : "common.cancel") once
+  // reached the page as the raw text `common.close` because only bare literals were collected.
+  it("collects the keys an expression spells out, not only bare literals", () => {
+    const dir = mkdtempSync(join(tmpdir(), "catalog-scan-"));
+    const file = join(dir, "probe.tsx");
+    writeFileSync(file, [
+      'import { t } from "../i18n";',
+      'export const a = (x: boolean, y?: string) => [',
+      '  t(x ? "common.no_such_key_a" : "common.cancel"),',
+      '  t((x) ? ("common.no_such_key_b") : "common.cancel"),',
+      '  t(y || "common.no_such_key_c"), t(y ?? "common.no_such_key_d"), t("common.no_such_key_e" as string),',
+      '  t(`common.${y}`), t(y!),',
+      '];',
+    ].join("\n"));
+    try {
+      const found = scan(file).keys.map((k) => k.key);
+      expect(found).toEqual(["common.no_such_key_a", "common.cancel", "common.no_such_key_b", "common.cancel",
+        "common.no_such_key_c", "common.no_such_key_d", "common.no_such_key_e"]);
+      // and the gate below reports each written-out key that has no text
+      expect(scan(file).keys.filter((call) => !texts(call).length).map((k) => k.key)).toEqual(
+        ["common.no_such_key_a", "common.no_such_key_b", "common.no_such_key_c", "common.no_such_key_d", "common.no_such_key_e"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("only uses keys that exist", () => {

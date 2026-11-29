@@ -301,9 +301,14 @@ def run(argv, cwd=None, env=None, output=False, timeout=1800, on_tick=None):
             # A cancellation during Popen must reach the cleanup below once the
             # child group exists and its leader is available to signal and reap.
             with defer_cancellation() as pending:
-                process = stack.enter_context(subprocess.Popen(
-                    argv, cwd=cwd, env=env, start_new_session=True,
-                    stdout=subprocess.PIPE if output else None, text=output))
+                try:
+                    process = stack.enter_context(subprocess.Popen(
+                        argv, cwd=cwd, env=env, start_new_session=True,
+                        stdout=subprocess.PIPE if output else None, text=output))
+                except FileNotFoundError as exc:
+                    if cwd is not None and not Path(cwd).is_dir():
+                        raise
+                    raise MissingProgram(argv[0]) from exc
             if pending:
                 signal.raise_signal(pending[0])
             deadline = time.monotonic() + timeout
@@ -384,9 +389,16 @@ def lock_backup(lock):
         raise BackupValidationError("busy", "another backup or prepare is in progress") from exc
 
 
+class MissingProgram(FileNotFoundError):
+    # Only the program's own name: a configured path or its arguments can be private.
+    def __init__(self, program):
+        self.program = PurePosixPath(str(program)).name or "program"
+        super().__init__(f"{self.program} is not installed or not on the Hub's PATH")
+
+
 def failure_detail(exc):
     # Do not stringify subprocess errors: their argv can contain credentials.
-    if isinstance(exc, ValueError):
+    if isinstance(exc, (ValueError, MissingProgram)):
         return str(exc)
     if isinstance(exc, subprocess.CalledProcessError):
         return f"CalledProcessError (exit {exc.returncode})"

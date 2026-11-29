@@ -712,7 +712,7 @@ func TestRuntimeNativeForkListsAgentAndAssistantBranches(t *testing.T) {
 		}
 		waitFor(t, "branch published", func() bool {
 			return slices.ContainsFunc(hub.lastList(), func(row proto.Session) bool {
-				return row.SessionID == want && row.Cwd == rows[id].Cwd && row.CanFork && row.Title == "Example branch"
+				return row.SessionID == want && row.Cwd == rows[id].Cwd && row.CanFork && row.Title == "Example branch" && row.StartedByPersona
 			})
 		})
 	}

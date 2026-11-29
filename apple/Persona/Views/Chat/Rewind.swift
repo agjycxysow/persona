@@ -188,8 +188,8 @@ private struct RewindDialogs: ViewModifier {
                     : offer.declared ? String(localized: "Go back to before this message: everything after it is removed from the conversation.")
                     : String(localized: "Go back to before this message: everything after it is removed from Claude, and this message goes back into the input box."))
             }
-            .alert("Rewind Code?", isPresented: Binding(get: { confirmCode != nil }, set: { if !$0 { confirmCode = nil } }),
-                   presenting: confirmCode) { ask in
+            .accessibleConfirmationDialog("Rewind Code?", isPresented: Binding(get: { confirmCode != nil }, set: { if !$0 { confirmCode = nil } }),
+                                          titleVisibility: .visible, hasCancel: true, presenting: confirmCode) { ask in
                 Button("Rewind Code and Chat", role: .destructive) { menu.rewind?(ask.id, ask.text, .codeAndConversation) }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in

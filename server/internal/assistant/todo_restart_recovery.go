@@ -14,9 +14,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// maxRestartRecoveryAttempts caps automatic restart self-healing retries per supervised task
+// maxRestartRecoveryAttempts caps automatic restart self-healing retries per supervised session
 // before escalating to supervision (#15733).
 const maxRestartRecoveryAttempts = 2
 
@@ -253,7 +254,7 @@ type todoRecoveryStore interface {
 	RecordTodoActiveCheckpoint(ctx context.Context, row db.TodoRecoveryState) error
 	GetTodoRecoveryState(ctx context.Context, todoID string) (db.TodoRecoveryState, bool, error)
 	ListTodoRecoveryStates(ctx context.Context) ([]db.TodoRecoveryState, error)
-	IncrementTodoRecoveryAttempts(ctx context.Context, todoID, newBootEpoch string, recoveredAt time.Time) (db.TodoRecoveryState, error)
+	UpdateTodoRecoveryState(ctx context.Context, before, after db.TodoRecoveryState) (bool, error)
 	ResetTodoRecoveryState(ctx context.Context, todoID string, at time.Time) error
 	DeleteTodoRecoveryState(ctx context.Context, todoID string) error
 }
@@ -262,11 +263,15 @@ type todoRecoveryStore interface {
 // an in-memory test Store instead of Postgres *db.DB.
 type memTodoRecoveryStore struct {
 	mu   sync.Mutex
-	rows map[string]db.TodoRecoveryState
+	rows map[[3]string]db.TodoRecoveryState
 }
 
 func newMemTodoRecoveryStore() *memTodoRecoveryStore {
-	return &memTodoRecoveryStore{rows: make(map[string]db.TodoRecoveryState)}
+	return &memTodoRecoveryStore{rows: make(map[[3]string]db.TodoRecoveryState)}
+}
+
+func recoveryCheckpointKey(row db.TodoRecoveryState) [3]string {
+	return [3]string{row.TodoID, row.MachineID, row.SessionID}
 }
 
 func (m *memTodoRecoveryStore) RecordTodoActiveCheckpoint(_ context.Context, row db.TodoRecoveryState) error {
@@ -282,27 +287,32 @@ func (m *memTodoRecoveryStore) RecordTodoActiveCheckpoint(_ context.Context, row
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if cur, ok := m.rows[row.TodoID]; ok {
-		cur.MachineID = row.MachineID
-		cur.SessionID = row.SessionID
+	key := recoveryCheckpointKey(row)
+	if cur, ok := m.rows[key]; ok {
 		cur.LastActiveBootEpoch = row.LastActiveBootEpoch
 		cur.UpdatedAt = row.UpdatedAt.UTC()
-		m.rows[row.TodoID] = cur
+		m.rows[key] = cur
 		return nil
 	}
 	if row.RecoveryAttempts < 0 {
 		row.RecoveryAttempts = 0
 	}
 	row.UpdatedAt = row.UpdatedAt.UTC()
-	m.rows[row.TodoID] = row
+	m.rows[key] = row
 	return nil
 }
 
 func (m *memTodoRecoveryStore) GetTodoRecoveryState(_ context.Context, todoID string) (db.TodoRecoveryState, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	row, ok := m.rows[strings.TrimSpace(todoID)]
-	return row, ok, nil
+	todoID = strings.TrimSpace(todoID)
+	var latest db.TodoRecoveryState
+	for _, row := range m.rows {
+		if row.TodoID == todoID && (latest.TodoID == "" || compareRecoveryCheckpoints(row, latest) > 0) {
+			latest = row
+		}
+	}
+	return latest, latest.TodoID != "", nil
 }
 
 func (m *memTodoRecoveryStore) ListTodoRecoveryStates(_ context.Context) ([]db.TodoRecoveryState, error) {
@@ -312,37 +322,32 @@ func (m *memTodoRecoveryStore) ListTodoRecoveryStates(_ context.Context) ([]db.T
 	for _, r := range m.rows {
 		out = append(out, r)
 	}
-	slices.SortFunc(out, func(a, b db.TodoRecoveryState) int {
-		if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.TodoID, b.TodoID)
-	})
+	slices.SortFunc(out, compareRecoveryCheckpoints)
 	return out, nil
 }
 
-func (m *memTodoRecoveryStore) IncrementTodoRecoveryAttempts(_ context.Context, todoID, newBootEpoch string, recoveredAt time.Time) (db.TodoRecoveryState, error) {
-	todoID = strings.TrimSpace(todoID)
-	newBootEpoch = strings.TrimSpace(newBootEpoch)
-	if todoID == "" || newBootEpoch == "" {
-		return db.TodoRecoveryState{}, errors.New("increment todo recovery attempts requires todo_id and new_boot_epoch")
-	}
-	if recoveredAt.IsZero() {
-		recoveredAt = time.Now().UTC()
-	}
-	at := recoveredAt.UTC()
+func compareRecoveryCheckpoints(a, b db.TodoRecoveryState) int {
+	return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.TodoID, b.TodoID),
+		cmp.Compare(a.MachineID, b.MachineID), cmp.Compare(a.SessionID, b.SessionID))
+}
+
+func (m *memTodoRecoveryStore) UpdateTodoRecoveryState(_ context.Context, before, after db.TodoRecoveryState) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cur, ok := m.rows[todoID]
-	if !ok {
-		return db.TodoRecoveryState{}, db.ErrTodoNotFound
+	key := recoveryCheckpointKey(before)
+	cur, ok := m.rows[key]
+	if !ok || cur.LastActiveBootEpoch != before.LastActiveBootEpoch ||
+		cur.RecoveryAttempts != before.RecoveryAttempts || !sameTime(cur.LastRecoveredAt, before.LastRecoveredAt) {
+		return false, nil
 	}
-	cur.RecoveryAttempts++
-	cur.LastActiveBootEpoch = newBootEpoch
-	cur.LastRecoveredAt = &at
-	cur.UpdatedAt = at
-	m.rows[todoID] = cur
-	return cur, nil
+	cur.LastActiveBootEpoch = after.LastActiveBootEpoch
+	cur.RecoveryAttempts = after.RecoveryAttempts
+	cur.LastRecoveredAt = after.LastRecoveredAt
+	if after.UpdatedAt.After(cur.UpdatedAt) {
+		cur.UpdatedAt = after.UpdatedAt.UTC()
+	}
+	m.rows[key] = cur
+	return true, nil
 }
 
 func (m *memTodoRecoveryStore) ResetTodoRecoveryState(_ context.Context, todoID string, at time.Time) error {
@@ -351,11 +356,14 @@ func (m *memTodoRecoveryStore) ResetTodoRecoveryState(_ context.Context, todoID 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if cur, ok := m.rows[strings.TrimSpace(todoID)]; ok {
-		cur.RecoveryAttempts = 0
-		cur.LastRecoveredAt = nil
-		cur.UpdatedAt = at.UTC()
-		m.rows[cur.TodoID] = cur
+	todoID = strings.TrimSpace(todoID)
+	for key, row := range m.rows {
+		if row.TodoID == todoID {
+			row.RecoveryAttempts = 0
+			row.LastRecoveredAt = nil
+			row.UpdatedAt = at.UTC()
+			m.rows[key] = row
+		}
 	}
 	return nil
 }
@@ -363,8 +371,43 @@ func (m *memTodoRecoveryStore) ResetTodoRecoveryState(_ context.Context, todoID 
 func (m *memTodoRecoveryStore) DeleteTodoRecoveryState(_ context.Context, todoID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.rows, strings.TrimSpace(todoID))
+	todoID = strings.TrimSpace(todoID)
+	for key := range m.rows {
+		if key[0] == todoID {
+			delete(m.rows, key)
+		}
+	}
 	return nil
+}
+
+// dispatchRestartRecovery reserves an attempt before writing to the node. A definite refusal refunds
+// the reservation. A confirmed or uncertain write keeps it so a retry cannot replay the same recovery.
+func dispatchRestartRecovery(ctx context.Context, st todoRecoveryStore, rec db.TodoRecoveryState, boot string, now time.Time, send func(int) error) (int, error) {
+	reserved := rec
+	reserved.LastActiveBootEpoch = boot
+	reserved.RecoveryAttempts++
+	reserved.LastRecoveredAt = &now
+	reserved.UpdatedAt = now
+	ok, err := st.UpdateTodoRecoveryState(ctx, rec, reserved)
+	if err != nil || !ok {
+		return 0, err
+	}
+	err = send(reserved.RecoveryAttempts)
+	if err != nil && (errors.Is(err, rpc.ErrNotSent) || !sendUnknown(err)) {
+		refundCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, refundErr := st.UpdateTodoRecoveryState(refundCtx, reserved, rec); refundErr != nil {
+			err = errors.Join(err, fmt.Errorf("refund restart recovery attempt: %w", refundErr))
+		}
+	}
+	return reserved.RecoveryAttempts, err
+}
+
+func markRestartRecoverySwept(ctx context.Context, st todoRecoveryStore, rec db.TodoRecoveryState, boot string, now time.Time) (bool, error) {
+	next := rec
+	next.LastActiveBootEpoch = boot
+	next.UpdatedAt = now
+	return st.UpdateTodoRecoveryState(ctx, rec, next)
 }
 
 // restartRecoveryFallbackRegistry attaches a per-Service in-memory recovery store without
@@ -512,6 +555,7 @@ func (s *Service) runRestartRecoverySweepForMachines(
 	now := time.Now().UTC()
 
 	var result restartRecoveryResult
+	var dispatchErr error
 	for _, rec := range states {
 		if readyMachines != nil {
 			if _, ok := readyMachines[rec.MachineID]; !ok {
@@ -554,16 +598,12 @@ func (s *Service) runRestartRecoverySweepForMachines(
 				result.SkippedTodoIDs = append(result.SkippedTodoIDs, rec.TodoID)
 				continue
 			}
-			if err := st.RecordTodoActiveCheckpoint(ctx, db.TodoRecoveryState{
-				TodoID:              rec.TodoID,
-				MachineID:           rec.MachineID,
-				SessionID:           rec.SessionID,
-				LastActiveBootEpoch: currentBootEpoch,
-				RecoveryAttempts:    rec.RecoveryAttempts,
-				LastRecoveredAt:     rec.LastRecoveredAt,
-				UpdatedAt:           now,
-			}); err != nil {
+			marked, err := markRestartRecoverySwept(ctx, st, rec, currentBootEpoch, now)
+			if err != nil {
 				return result, err
+			}
+			if !marked {
+				continue
 			}
 			s.signal(superviseSignal{
 				Todo:    t.ID,
@@ -587,16 +627,12 @@ func (s *Service) runRestartRecoverySweepForMachines(
 
 		// Guard 6: cap reached -> escalate cleanly to supervision, never loop infinitely.
 		if rec.RecoveryAttempts >= maxRestartRecoveryAttempts {
-			if err := st.RecordTodoActiveCheckpoint(ctx, db.TodoRecoveryState{
-				TodoID:              rec.TodoID,
-				MachineID:           rec.MachineID,
-				SessionID:           rec.SessionID,
-				LastActiveBootEpoch: currentBootEpoch,
-				RecoveryAttempts:    rec.RecoveryAttempts,
-				LastRecoveredAt:     rec.LastRecoveredAt,
-				UpdatedAt:           now,
-			}); err != nil {
+			marked, err := markRestartRecoverySwept(ctx, st, rec, currentBootEpoch, now)
+			if err != nil {
 				return result, err
+			}
+			if !marked {
+				continue
 			}
 			s.signal(superviseSignal{
 				Todo:    t.ID,
@@ -614,18 +650,20 @@ func (s *Service) runRestartRecoverySweepForMachines(
 			continue
 		}
 
-		// Guard 5: under cap -> send bounded resume instruction and persist attempt increment.
-		prompt := formatRestartRecoveryPrompt(rec.RecoveryAttempts+1, maxRestartRecoveryAttempts)
-		if _, err := s.sendToTask(ctx, t, prompt); err != nil {
+		attempt, err := dispatchRestartRecovery(ctx, st, rec, currentBootEpoch, now, func(attempt int) error {
+			return s.sendRestartRecovery(ctx, t, sess, formatRestartRecoveryPrompt(attempt, maxRestartRecoveryAttempts))
+		})
+		if err != nil {
+			// Leave unsuccessful dispatches eligible for the next startup sweep without holding up sibling sessions.
+			dispatchErr = errors.Join(dispatchErr, fmt.Errorf("todo %s session %s/%s: %w", rec.TodoID, rec.MachineID, rec.SessionID, err))
+		}
+		if err != nil || attempt == 0 {
 			result.SkippedTodoIDs = append(result.SkippedTodoIDs, rec.TodoID)
 			continue
 		}
-		if _, err := st.IncrementTodoRecoveryAttempts(ctx, rec.TodoID, currentBootEpoch, now); err != nil {
-			return result, err
-		}
 		result.RecoveredTodoIDs = append(result.RecoveredTodoIDs, rec.TodoID)
 	}
-	return result, nil
+	return result, dispatchErr
 }
 
 func isSupervisedRecoverableTodo(t Todo) bool {

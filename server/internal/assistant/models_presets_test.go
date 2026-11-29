@@ -409,6 +409,119 @@ func TestManagedCodexPresetModels(t *testing.T) {
 	}
 }
 
+func TestConversationPickerListsSavedMessagesModels(t *testing.T) {
+	for _, tc := range []struct {
+		name, api, launcher string
+		wantSaved           bool
+	}{
+		{name: "Messages", api: "messages", launcher: "relay", wantSaved: true},
+		{name: "legacy Messages", launcher: "relay", wantSaved: true},
+		{name: "Responses", api: "responses", launcher: "relay"},
+		{name: "Chat Completions", api: "chat", launcher: "relay"},
+		{name: "another runtime", api: "messages", launcher: "codex-relay"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := modelService(t)
+			const gateway = "https://gateway.example.com"
+			f.presets = []LauncherPreset{{ID: "team/gateway", Extension: "team", Kind: "launcher", BaseURL: gateway,
+				Models: []extension.ProviderModel{{ID: "preset-only"}}}}
+			putLaunchers(t, s, storedLauncher{DisplayName: "Relay", ManagedLauncher: proto.ManagedLauncher{
+				Name: tc.launcher, Kind: "api", API: tc.api, BaseURL: gateway, Model: "relay-default",
+				Models: []proto.ProviderModel{
+					{ID: "relay-default", Name: "Relay Default", Efforts: []string{"low", "medium"}, DefaultEffort: "medium"},
+					{ID: "relay-large", Efforts: []string{"low", "high"}, DefaultEffort: "high"},
+					{ID: "relay-small", Name: "Relay Small", Efforts: []string{"low"}, DefaultEffort: "low"},
+				},
+			}})
+			f.agentModels = map[string][]proto.AgentModel{tc.launcher: {
+				{ID: "default", Name: "Default", Default: true, Resolved: "relay-default"},
+				{ID: "opus", Name: "Opus", Resolved: "relay-large"},
+			}}
+			r := request(s, http.MethodGet, "/api/v1/machines/server/launchers/"+tc.launcher+"/models?purpose=assistant", "")
+			var got proto.LauncherModels
+			if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil || r.Code != http.StatusOK {
+				t.Fatalf("model list: %d %s", r.Code, r.Body.String())
+			}
+			wantIDs := []string{"default", "opus"}
+			if tc.wantSaved {
+				wantIDs = append(wantIDs, "relay-default", "relay-small")
+			}
+			var ids []string
+			for _, row := range got.Models {
+				ids = append(ids, row.ID)
+			}
+			if !slices.Equal(ids, wantIDs) {
+				t.Fatalf("model IDs = %v, want %v", ids, wantIDs)
+			}
+			if row := got.Models[0]; !row.Default || row.Resolved != "relay-default" || len(row.Efforts) != 0 || row.DefaultEffort != "" {
+				t.Errorf("Default row changed: %+v", row)
+			}
+			alias := got.Models[1]
+			if !tc.wantSaved {
+				if len(alias.Efforts) != 0 || alias.DefaultEffort != "" {
+					t.Errorf("model metadata was merged for %s: %+v", tc.name, alias)
+				}
+				return
+			}
+			if alias.Name != "Opus" || alias.Resolved != "relay-large" || !slices.Equal(alias.Efforts, []string{"low", "high"}) || alias.DefaultEffort != "high" {
+				t.Errorf("alias metadata: %+v", alias)
+			}
+			if row := got.Models[2]; row.Default || row.DefaultEffort != "medium" || !slices.Equal(row.Efforts, []string{"low", "medium"}) {
+				t.Errorf("explicit model behind Default: %+v", row)
+			}
+			if row := got.Models[3]; row.Name != "Relay Small" || row.Description != "Relay" || row.DefaultEffort != "low" || !slices.Equal(row.Efforts, []string{"low"}) {
+				t.Errorf("appended saved model: %+v", row)
+			}
+			if id, ok := s.resolveLauncherModel(t.Context(), "server", tc.launcher, "relay-small"); !ok || id != "relay-small" {
+				t.Errorf("resolveLauncherModel for the saved pick = %q, %v", id, ok)
+			}
+		})
+	}
+}
+
+func TestProviderModelEffortBackfill(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		row        proto.AgentModel
+		models     []proto.ProviderModel
+		wantLevels []string
+		wantEffort string
+	}{
+		{name: "exact ID", row: proto.AgentModel{ID: "model"},
+			wantLevels: []string{"low", "high"}, wantEffort: "high"},
+		{name: "marked ID", row: proto.AgentModel{ID: "model[1m]"},
+			wantLevels: []string{"low", "high"}, wantEffort: "high"},
+		{name: "marked resolved ID", row: proto.AgentModel{ID: "opus[1m]", Resolved: "model[1m]"},
+			wantLevels: []string{"low", "high"}, wantEffort: "high"},
+		{name: "exact marked capability wins", row: proto.AgentModel{ID: "model[1m]"},
+			models:     []proto.ProviderModel{{ID: "model[1m]", Efforts: []string{"medium"}, DefaultEffort: "medium"}},
+			wantLevels: []string{"medium"}, wantEffort: "medium"},
+		{name: "exact marked no effort wins", row: proto.AgentModel{ID: "opus[1m]", Resolved: "model[1m]"},
+			models: []proto.ProviderModel{{ID: "model[1m]", NoEffort: true}}},
+		{name: "base no effort", row: proto.AgentModel{ID: "flat[1m]"},
+			models: []proto.ProviderModel{{ID: "flat", NoEffort: true}}},
+		{name: "existing capability wins", row: proto.AgentModel{ID: "model", Efforts: []string{"medium"}, DefaultEffort: "medium"},
+			wantLevels: []string{"medium"}, wantEffort: "medium"},
+		{name: "compatible missing default", row: proto.AgentModel{ID: "model", Efforts: []string{"medium", "high"}},
+			wantLevels: []string{"medium", "high"}, wantEffort: "high"},
+		{name: "incompatible missing default", row: proto.AgentModel{ID: "model", Efforts: []string{"medium"}},
+			wantLevels: []string{"medium"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := proto.ProviderModel{ID: "model", Efforts: []string{"low", "high"}, DefaultEffort: "high"}
+			l := storedLauncher{ManagedLauncher: proto.ManagedLauncher{Models: append([]proto.ProviderModel{base}, tc.models...)}}
+			res := withProviderModels(proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{tc.row}}, l)
+			row := res.Models[0]
+			if row.ID != tc.row.ID || row.Resolved != tc.row.Resolved || !slices.Equal(row.Efforts, tc.wantLevels) || row.DefaultEffort != tc.wantEffort {
+				t.Fatalf("row = %+v, want effort levels %v and default %q", row, tc.wantLevels, tc.wantEffort)
+			}
+			if strings.HasSuffix(row.ID, "[1m]") && (len(res.Models) < 2 || res.Models[1].ID != base.ID) {
+				t.Errorf("base model disappeared from %v", res.Models)
+			}
+		})
+	}
+}
+
 func keptOf(t *testing.T, out map[string]json.RawMessage) ([]string, []keptPurpose) {
 	t.Helper()
 	var assigned []string

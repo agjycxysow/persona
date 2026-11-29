@@ -141,8 +141,12 @@ func (n *Node) scopedTranscriptAllows(path string) bool {
 }
 
 func (n *Node) offlineCacheKey() string {
+	key := n.home
 	if n.sessionScope != nil {
-		return n.home + "\x00" + n.dir + "\x00" + n.sessionScope.dir
+		key += "\x00" + n.dir + "\x00" + n.sessionScope.dir
 	}
-	return n.home
+	if n.personaStartedSessionsOnly.Load() {
+		key += "\x00persona-started"
+	}
+	return key
 }

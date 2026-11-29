@@ -11,6 +11,7 @@
     <string name="designsystem_status_unknown">Unknown</string>
     <string name="designsystem_status_waiting">Waiting</string>
     <string name="designsystem_status_muted">Muted</string>
+    <string name="designsystem_status_error">Error</string>
     <!-- Layout density (Settings › Appearance › Layout density) -->
     <string name="designsystem_density_standard">Standard</string>
     <string name="designsystem_density_compact">Compact</string>

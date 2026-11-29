@@ -1,4 +1,6 @@
 {
+  "cleanup_in_progress": "Saved data is being deleted. Try again when deletion finishes.",
+  "settings_unavailable": "Connector settings are temporarily unavailable. Try again.",
   "not_installed": "lark-cli is not installed on the hub machine",
   "install_guide": "Install lark-cli on the hub machine, or set lark.cli.bin to its executable",
   "old_version": "lark-cli {got} is too old; Persona needs {want} or newer",

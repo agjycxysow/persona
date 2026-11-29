@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../../lib/api";
 import type { FeishuBotStatus } from "../../../lib/feishu-bot";
 import type { GroupAccess, GroupAccessPolicy } from "../../../lib/feishu-group-access";
+import { bindScopedAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock("../../../lib/feishu-group-access", async (original) => ({
   ...(await original<typeof import("../../../lib/feishu-group-access")>()),
-  groupAccess: () => api.get(),
+  groupAccess: (_client: unknown, fresh: boolean) => api.get(fresh),
   updateGroupAccess: (revision: number, policy: GroupAccessPolicy) => api.put(revision, policy),
 }));
 import { t } from "../../../i18n";
@@ -55,10 +56,11 @@ const paired = (over: Partial<FeishuBotStatus> = {}): FeishuBotStatus => ({
 
 let host: HTMLDivElement;
 let root: Root;
+const client = bindScopedAssistant(ownedAssistant("assistant"), { kind: "service", id: "feishu-bot" });
 
 const flush = () => act(async () => {});
 const render = async (status: FeishuBotStatus = paired()) => {
-  act(() => root.render(<FeishuGroupAccess status={status} saving={false} />));
+  act(() => root.render(<FeishuGroupAccess status={status} saving={false} client={client} />));
   await flush();
 };
 const button = (text: string) => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text)!;
@@ -93,9 +95,20 @@ afterEach(() => {
 
 describe("FeishuGroupAccess", () => {
   it("stays hidden when the hub has no group access route (404)", async () => {
-    api.get.mockRejectedValue(new ApiError(404, "HTTP 404", {}, false));
+    api.get.mockResolvedValue(null);
     await render();
     expect(document.body.textContent).not.toContain(t("settings-feishubot.group_access_title"));
+  });
+
+  it("shows a failed first read and retries it in place", async () => {
+    api.get.mockRejectedValueOnce(new ApiError(503, "Group permissions unavailable", { error: "Group permissions unavailable" }));
+    api.get.mockResolvedValueOnce(access());
+    await render();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Group permissions unavailable");
+    await act(async () => button(t("sidebar.retry")).click());
+    expect(api.get.mock.calls).toEqual([[false], [true]]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(share()).toBeTruthy();
   });
 
   it("stays hidden, and asks nothing, while the bot has no owner", async () => {

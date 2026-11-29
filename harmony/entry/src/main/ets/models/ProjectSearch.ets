@@ -5,7 +5,7 @@ import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
 
 export const projectQuickFilters: string[] = ['all','needsYou','unread','working','backgroundWaiting','feishu','terminal'];
-export const projectQuickLabels: Record<string,string> = { 'all':'all', 'needsYou':'needs_you', 'unread':'agent_group_unread',
+export const projectQuickLabels: Record<string,string> = { 'all':'all', 'needsYou':'needs_you', 'unread':'agent_group_done',
   'working':'working', 'backgroundWaiting':'agent_group_background', 'feishu':'agent_source_lark_group', 'terminal':'terminal' };
 
 export class ProjectSearchResult {
@@ -17,27 +17,21 @@ function identity(group:string, manager:string, machine:string, session:string):
   return JSON.stringify([group,manager,machine,session]);
 }
 
-/** The repository outline admits only real rows. A pending card outside the text search still contributes one
- * Needs You entry per waiting session, or one for a sessionless card, as in AgentsNeedsYou.rows on iPhone. */
+/** The repository outline admits only real rows. Its Needs you count is the core's: the matching sessions whose
+ * five-phase view is `counted` (`Session.view`, else the core's fallback), plus one entry per sessionless card, as in
+ * AgentsNeedsYou.rows on iPhone. */
 export function projectSearchResult(root:ClientModel, sessions:ResourceRow[], projection:CoreAgentListProjection,
   pending:AgentDecisionSnapshot[], machineFilter:string, quick:string, coreID:(row:ResourceRow) => string):ProjectSearchResult {
   const result = new ProjectSearchResult();
   const counts = projection.filter_counts;
   if (counts) for (const key of Object.keys(counts)) result.counts[key] = counts[key];
-  const matches = new Set(projection.queryMatches || []);
   const selected = new Set(projection.filtered || []);
-  const waiting = new Set<string>(), attention = new Set<string>(), held = new Set<string>();
-  const bySession = new Map<string,ResourceRow>(), hidden = new Set<string>();
   for (const row of sessions) {
-    const data = row.data(), key = identity(row.group,row.manager,row.machine,row.session || row.id);
-    if (Wire.bool(data,'assistant') || Wire.bool(data,'hidden_by_directory') || Wire.bool(data,'archived')) {
-      hidden.add(key); continue;
-    }
-    bySession.set(key,row);
-    const id = coreID(row);
-    if (selected.has(id)) result.rows.add(row.key());
-    if (matches.has(id) && (row.state === 'needs_you' || row.state === 'blocked')) waiting.add(key);
+    const data = row.data();
+    if (Wire.bool(data,'assistant') || Wire.bool(data,'hidden_by_directory') || Wire.bool(data,'archived')) continue;
+    if (selected.has(coreID(row))) result.rows.add(row.key());
   }
+  const sessionless = new Set<string>();
   const visibleOwners = new Set(root.directoryOwners());
   for (const snapshot of pending) {
     const owner = snapshot.owner;
@@ -46,32 +40,16 @@ export function projectSearchResult(root:ClientModel, sessions:ResourceRow[], pr
       const inner = Wire.object(outer,'interaction');
       const field = (key:string):string => Wire.text(outer,key) || Wire.text(inner,key);
       const manager = field('manager') || field('manager_id') || owner.profile.manager, group = owner.profile.id;
-      const machine = field('machine_id'), session = field('session_id'), id = field('id') || field('interaction_id');
-      if (!id || manager !== owner.profile.manager || (machineFilter && machineFilter !== JSON.stringify([group,manager,machine]))) continue;
+      const machine = field('machine_id'), id = field('id') || field('interaction_id');
+      if (!id || field('session_id') || manager !== owner.profile.manager ||
+        (machineFilter && machineFilter !== JSON.stringify([group,manager,machine]))) continue;
       const status = field('status');
       if (status && status !== 'open' && status !== 'pending') continue;
-      const supervisorHeld = supervisorHoldsCard(field('kind'),Wire.bool(Object.keys(inner).length ? inner : outer,'delegating'));
-      if (!session) {
-        if (!supervisorHeld) attention.add(JSON.stringify([group,manager,'card',id,'']));
-        continue;
+      if (!supervisorHoldsCard(field('kind'),Wire.bool(Object.keys(inner).length ? inner : outer,'delegating'))) {
+        sessionless.add(JSON.stringify([group,manager,id]));
       }
-      const key = identity(group,manager,machine,session);
-      if (!machine || hidden.has(key)) continue;
-      const home = identity(group,manager,machine,field('folded_under'));
-      const target = waiting.has(home) ? home : key;
-      if (supervisorHeld) { held.add(target); continue; }
-      attention.add(target);
-      const row = bySession.get(target);
-      if (quick === 'needsYou' && row) result.rows.add(row.key());
     }
   }
-  for (const key of waiting) {
-    if (!held.has(key)) attention.add(key);
-    else if (quick === 'needsYou' && !attention.has(key)) {
-      const row = bySession.get(key);
-      if (row) result.rows.delete(row.key());
-    }
-  }
-  result.counts['needsYou'] = attention.size;
+  result.counts['needsYou'] = Wire.number(projection.counts,'needsYou') + sessionless.size;
   return result;
 }

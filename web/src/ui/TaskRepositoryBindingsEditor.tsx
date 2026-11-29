@@ -319,7 +319,20 @@ const isUnsupported = (error: unknown) => error instanceof ApiError && error.sta
 
 /** A to-do's own PR, as the page already parses it (the editor does not read the stage bar, a first-screen chunk). */
 type LegacyPR = { url: string; text: string };
-type TodoRepositoryBindingsProps = { manager: string; owner: string; todoId: string; legacyPRs?: LegacyPR[]; prStatus?: PRFacts; otherPRs?: PRFacts[]; version?: unknown; todosV2?: boolean; repoGate?: TodoRepoGate; hideRepoGateBanner?: boolean; onRepositoriesCount?: (count: number) => void };
+type TodoRepositoryBindingsProps = {
+  manager: string;
+  owner: string;
+  todoId: string;
+  legacyPRs?: LegacyPR[];
+  prStatus?: PRFacts;
+  otherPRs?: PRFacts[];
+  version?: unknown;
+  todosV2?: boolean;
+  repoGate?: TodoRepoGate;
+  hideRepoGateBanner?: boolean;
+  compactEmpty?: boolean;
+  hideWhenEmpty?: boolean;
+};
 
 function hasNewPRLinkTitle(previous: Map<string, PRFacts>, current: Map<string, PRFacts>, saved?: TaskRepositorySet) {
   if (previous === current) return false;
@@ -335,7 +348,7 @@ function hasNewPRLinkTitle(previous: Map<string, PRFacts>, current: Map<string, 
 export function TodoRepositoryBindings(props: TodoRepositoryBindingsProps) {
   return <TodoRepositoryBindingsSession key={`${props.owner}:${props.manager}:${props.todoId}`} {...props} />;
 }
-function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [], prStatus, otherPRs, version, todosV2, repoGate, hideRepoGateBanner, onRepositoriesCount }: TodoRepositoryBindingsProps) {
+function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [], prStatus, otherPRs, version, todosV2, repoGate, hideRepoGateBanner, compactEmpty = false, hideWhenEmpty = false }: TodoRepositoryBindingsProps) {
   const prByURL = useMemo(() => {
     const facts = new Map<string, PRFacts>();
     if (prStatus) facts.set(normalizedPR(prStatus.url), prStatus);
@@ -353,6 +366,9 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
+  const [quickUrl, setQuickUrl] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [quickError, setQuickError] = useState("");
   const identities = useMemo(() => {
     const map = new Map<string, RepositoryIdentity>();
     for (const entry of catalog?.repositories ?? []) map.set(entry.id, entry);
@@ -498,15 +514,122 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     } catch (failure) { if (context.isCurrent()) setError(errorMessage(failure)); }
     finally { lock.current = false; endBusy(busy); }
   };
+  const submitQuickLink = async () => {
+    const raw = quickUrl.trim();
+    if (!raw || lock.current || quickBusy || !context.isCurrent()) return;
+    lock.current = true;
+    setQuickBusy(true);
+    setQuickError("");
+    try {
+      const [latestCatalog, latestSaved] = await Promise.all([
+        loadRepositoryCatalog(context),
+        loadTaskRepositories(context, todoId),
+      ]);
+      if (!context.isCurrent()) return;
+      setCatalog(latestCatalog);
+      setSaved(latestSaved);
+      const nextRows = repositoryDraft(latestSaved.repositories);
+      let matched = false;
+      let duplicate = false;
+      for (let i = 0; i < latestSaved.repositories.length; i++) {
+        const repo = latestSaved.repositories[i]!;
+        const view = repositoryLinkView(repo.source_snapshot.identity, { url: raw }, repo.links);
+        if (!view) continue;
+        matched = true;
+        const existingLinks = nextRows[i]!.links ?? [];
+        if (existingLinks.some((l) => repositoryLinkView(repo.source_snapshot.identity, l, repo.links)?.url === view.url)) {
+          duplicate = true;
+        } else {
+          nextRows[i] = { ...nextRows[i]!, links: [...existingLinks, { url: view.url }] };
+        }
+        break;
+      }
+      if (!matched) {
+        for (const entry of latestCatalog.repositories) {
+          const view = repositoryLinkView(entry, { url: raw });
+          if (!view) continue;
+          matched = true;
+          nextRows.push({ repo_id: entry.id, requested_ref: { kind: "default" }, links: [{ url: view.url }] });
+          break;
+        }
+      }
+      if (!matched) {
+        setQuickError(t("task-repositories.quick_paste_invalid"));
+        return;
+      }
+      if (duplicate) {
+        setQuickUrl("");
+        toast(t("task-repositories.saved"), "ok");
+        return;
+      }
+      const clean = cleanRepositoryDraft(nextRows);
+      const result = await saveTaskRepositories(context, todoId, latestSaved.revision, latestCatalog.catalog_revision, clean);
+      if (!context.isCurrent()) return;
+      setSaved(result);
+      setDraft(repositoryDraft(result.repositories));
+      setQuickUrl("");
+      toast(t("task-repositories.saved"), "ok");
+    } catch (failure) {
+      if (context.isCurrent()) setQuickError(errorMessage(failure));
+    } finally {
+      lock.current = false;
+      setQuickBusy(false);
+    }
+  };
   const repositories = saved?.repositories ?? [];
-  useEffect(() => {
-    onRepositoriesCount?.(repositories.length);
-  }, [onRepositoriesCount, repositories.length]);
   const matrix = useMemo(() => (todosV2 === true && repositories.length ? partitionTaskRepositories(repositories) : undefined), [todosV2, repositories]);
   const cleanDraft = cleanRepositoryDraft(draft);
   const duplicateLinks = repositoryDuplicateLink(cleanDraft, identities, saved?.repositories);
   const dirty = !!saved && JSON.stringify(cleanDraft) !== JSON.stringify(repositoryDraft(saved.repositories));
   if (unsupported && !legacyPRs.length) return null;
+  if (hideWhenEmpty && !editing && repositories.length === 0 && !legacyPRs.length) return null;
+  const quickPasteRow = todosV2 === true && !unsupported ? (
+    <form
+      noValidate
+      data-testid="todo-repo-quick-paste-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submitQuickLink();
+      }}
+      className={compactEmpty && repositories.length === 0 ? "flex min-w-0 flex-1 flex-col gap-1" : "border-t border-line px-4 py-2"}
+    >
+      <div className="flex items-center gap-1.5">
+        <input
+          type="url"
+          inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
+          value={quickUrl}
+          disabled={quickBusy || busy}
+          data-testid="todo-repo-quick-paste-input"
+          aria-label={t("task-repositories.quick_paste_aria")}
+          placeholder={t("task-repositories.quick_paste_placeholder")}
+          onChange={(e) => {
+            setQuickUrl(e.target.value);
+            if (quickError) setQuickError("");
+          }}
+          className="h-7 min-w-0 flex-1 rounded-control border border-line bg-surface px-2 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-accent disabled:opacity-50"
+        />
+        <Button
+          type="submit"
+          tone="quiet"
+          size="sm"
+          icon="link"
+          busy={quickBusy}
+          disabled={quickBusy || busy || !quickUrl.trim()}
+          testId="todo-repo-quick-paste-submit"
+          className="h-7 shrink-0 border border-line bg-surface px-2 text-label whitespace-nowrap text-ink-2 hover:bg-hover"
+        >
+          {t("task-repositories.quick_paste_submit")}
+        </Button>
+      </div>
+      {quickError && (
+        <p role="alert" data-testid="todo-repo-quick-paste-error" className="text-submeta text-red">
+          {quickError}
+        </p>
+      )}
+    </form>
+  ) : null;
   const renderMatrixGroup = (role: TaskRepositoryRole, rows: readonly TaskRepository[]) => {
     if (!rows.length) return null;
     const isTarget = role === "target";
@@ -618,51 +741,65 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
       </div>
     );
   };
-  return <section className="mt-6" data-todo-repositories>
-    <Group title={t("task-repositories.section")} right={!unsupported &&
-      // It stays enabled while the editor opens: a disabled button that had the focus drops it to the page, and the
-      // dialog would then have nothing to hand it back to. Opening is guarded against a second press by its lock.
-      <Button icon={repositories.length ? "pencil" : "plus"} tone="quiet" size="sm" onClick={() => void openEditor()}>
-        {t(repositories.length ? "task-repositories.manage" : "task-repositories.add")}
-      </Button>}>
-      {unsupported
-        ? legacyPRs.map((p) => {
-            const href = safeWebURL(p.url);
-            return <Row key={p.url} icon="pullRequest" hint={t("task-repositories.legacy_note")}
-              label={href ? <a href={href} target="_blank" rel="noreferrer noopener" className="text-accent-ink hover:underline">{p.text}</a> : p.text} />;
-          })
-        : <>
-          {renderRepoGateBanner()}
-          {matrix
-            ? <div data-repo-matrix className="divide-y divide-line">
-                {renderMatrixGroup("target", matrix.target)}
-                {renderMatrixGroup("reference", matrix.reference)}
-              </div>
-            : repositories.map((repository) => {
-                const source = extensionSource(repository.source_snapshot.identity, repository.source_snapshot.provider_name, repository.provider_state);
-                return <Fragment key={repository.repo_id}>
-                  <RepositoryRow identity={repository.source_snapshot.identity} source={source?.name}>
-                    {source?.unavailable && <Pill>{t("task-repositories.unavailable")}</Pill>}
-                    {!!repository.links.length && <Pill>{repository.links.length}</Pill>}
-                  </RepositoryRow>
-                  {repository.links.map((link) => {
-                    const view = repositoryLinkView(repository.source_snapshot.identity, link);
-                    return view ? <LinkRow key={`${link.kind}:${link.number}`} identity={repository.source_snapshot.identity} view={view} labels={repository.link_kinds}
-                      pr={link.kind === "pull_request" ? prByURL.get(normalizedPR(link.canonical_url)) : undefined} /> : null;
-                  })}
-                  {source?.unavailable && <SourceNote name={source.name} />}
-                  {!!repository.catalog_state && repository.catalog_state !== "current" && <p role="status" data-repository-note className="py-2 pr-4 pl-10 text-submeta leading-snug text-ink-3">
-                    {t(repository.catalog_state === "removed" ? "task-repositories.catalog_removed" : repository.catalog_state === "identity_changed" ? "task-repositories.identity_changed" : "task-repositories.unlisted")}
-                  </p>}
-                </Fragment>;
-              })}
-          {!saved && !error && <div className="px-4 py-3"><Loading /></div>}
-          {/* A successful answer is the store's whole word, even empty: the manager imports the legacy history once and
-              honours an explicit removal, so `pr_url` is a fallback for a missing route (above) and nowhere else. */}
-          {saved && !repositories.length && <Row label={t("task-repositories.no_links")} hint={t("task-repositories.agent_hint")} wrapHint />}
-          {error && <RowFailed text={error} retry={t("task-repositories.retry")} onRetry={() => { setError(""); setAttempt((n) => n + 1); }} />}
-        </>}
-    </Group>
+  const compactEmptyView = compactEmpty && !unsupported && !error && (!saved || repositories.length === 0);
+  return <section className={compactEmptyView ? "mt-4" : "mt-6"} data-todo-repositories>
+    {compactEmptyView ? (
+      <div
+        data-testid="todo-repo-compact-empty"
+        className="flex flex-wrap items-center gap-2 rounded-control border border-dashed border-line bg-inset/50 px-3 py-2"
+      >
+        <Button icon="plus" tone="quiet" size="sm" onClick={() => void openEditor()} className="h-7 shrink-0 px-2 text-label whitespace-nowrap text-ink-2 hover:text-ink">
+          {t("task-repositories.add")}
+        </Button>
+        {quickPasteRow}
+      </div>
+    ) : (
+      <Group title={t("task-repositories.section")} right={!unsupported &&
+        // It stays enabled while the editor opens: a disabled button that had the focus drops it to the page, and the
+        // dialog would then have nothing to hand it back to. Opening is guarded against a second press by its lock.
+        <Button icon={repositories.length ? "pencil" : "plus"} tone="quiet" size="sm" onClick={() => void openEditor()}>
+          {t(repositories.length ? "task-repositories.manage" : "task-repositories.add")}
+        </Button>}>
+        {unsupported
+          ? legacyPRs.map((p) => {
+              const href = safeWebURL(p.url);
+              return <Row key={p.url} icon="pullRequest" hint={t("task-repositories.legacy_note")}
+                label={href ? <a href={href} target="_blank" rel="noreferrer noopener" className="text-accent-ink hover:underline">{p.text}</a> : p.text} />;
+            })
+          : <>
+            {renderRepoGateBanner()}
+            {matrix
+              ? <div data-repo-matrix className="divide-y divide-line">
+                  {renderMatrixGroup("target", matrix.target)}
+                  {renderMatrixGroup("reference", matrix.reference)}
+                </div>
+              : repositories.map((repository) => {
+                  const source = extensionSource(repository.source_snapshot.identity, repository.source_snapshot.provider_name, repository.provider_state);
+                  return <Fragment key={repository.repo_id}>
+                    <RepositoryRow identity={repository.source_snapshot.identity} source={source?.name}>
+                      {source?.unavailable && <Pill>{t("task-repositories.unavailable")}</Pill>}
+                      {!!repository.links.length && <Pill>{repository.links.length}</Pill>}
+                    </RepositoryRow>
+                    {repository.links.map((link) => {
+                      const view = repositoryLinkView(repository.source_snapshot.identity, link);
+                      return view ? <LinkRow key={`${link.kind}:${link.number}`} identity={repository.source_snapshot.identity} view={view} labels={repository.link_kinds}
+                        pr={link.kind === "pull_request" ? prByURL.get(normalizedPR(link.canonical_url)) : undefined} /> : null;
+                    })}
+                    {source?.unavailable && <SourceNote name={source.name} />}
+                    {!!repository.catalog_state && repository.catalog_state !== "current" && <p role="status" data-repository-note className="py-2 pr-4 pl-10 text-submeta leading-snug text-ink-3">
+                      {t(repository.catalog_state === "removed" ? "task-repositories.catalog_removed" : repository.catalog_state === "identity_changed" ? "task-repositories.identity_changed" : "task-repositories.unlisted")}
+                    </p>}
+                  </Fragment>;
+                })}
+            {!saved && !error && <div className="px-4 py-3"><Loading /></div>}
+            {/* A successful answer is the store's whole word, even empty: the manager imports the legacy history once and
+                honours an explicit removal, so `pr_url` is a fallback for a missing route (above) and nowhere else. */}
+            {saved && !repositories.length && <Row label={t("task-repositories.no_links")} hint={t("task-repositories.agent_hint")} wrapHint />}
+            {error && <RowFailed text={error} retry={t("task-repositories.retry")} onRetry={() => { setError(""); setAttempt((n) => n + 1); }} />}
+            {quickPasteRow}
+          </>}
+      </Group>
+    )}
     <Dialog open={editing} onClose={() => { if (!busy) setEditing(false); }} title={t("task-repositories.manage")} width={480}
       footer={<>
         <Button disabled={busy} onClick={() => setEditing(false)}>{t("common.cancel")}</Button>

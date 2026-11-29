@@ -124,6 +124,22 @@ func (d *DB) TaskPlansQueuedForTodo(ctx context.Context, todoID string) ([]TaskP
 	return scanTaskPlans(rows)
 }
 
+// TaskPlansWithOpenWriteScopes reads started plans that declare a scope for an open to-do.
+func (d *DB) TaskPlansWithOpenWriteScopes(ctx context.Context) ([]TaskPlanRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans p
+		WHERE p.state = 'started' AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(
+				CASE WHEN jsonb_typeof(p.tasks) = 'array' THEN p.tasks ELSE '[]'::jsonb END
+			) task
+			JOIN todos t ON t.id = task->>'todo_id'
+			WHERE t.done_at IS NULL AND jsonb_typeof(task->'write_scope') = 'object'
+		)`)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 func scanTaskPlans(rows pgx.Rows) ([]TaskPlanRow, error) {
 	defer rows.Close()
 	var out []TaskPlanRow

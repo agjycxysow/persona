@@ -41,8 +41,6 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.designsystem.GroupPosition
-import persona.core.designsystem.JAction
-import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -65,6 +63,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.pagePadding
 import persona.core.designsystem.startFailureCodeLine
@@ -161,7 +160,7 @@ private fun TaskDetailSheet(todoId: String, host: AssistantTaskHost, onDismiss: 
         }
         TaskDetail(todo, state, host, onDismiss, onRemove = { menu = true })
     }
-    if (menu && todo != null) TaskRemoveSheet(todo, host, onDismiss) { menu = false }
+    if (menu && todo != null) TaskRemoveConfirmation(todo, host, onDismiss = { menu = false }, onRemoved = onDismiss)
 }
 
 /** A task's detail as a page beside the chat (#9347): the sheet's content under a bar with Back and the task's state. */
@@ -193,7 +192,7 @@ private fun TaskDetailPage(todoId: String, host: AssistantTaskHost, onDismiss: (
             } else TaskDetail(todo, state, host, onDismiss, onRemove = { menu = true }, gap = Tokens.Space.l)
         }
     }
-    if (menu && todo != null) TaskRemoveSheet(todo, host, onDismiss) { menu = false }
+    if (menu && todo != null) TaskRemoveConfirmation(todo, host, onDismiss = { menu = false }, onRemoved = onDismiss)
 }
 
 /**
@@ -288,7 +287,7 @@ private fun TaskGone() {
     JEmptyState(stringResource(R.string.chat_task_detail_gone), stringResource(R.string.chat_task_detail_gone_body), icon = PhIcons.ListChecks)
 }
 
-/** "More" on a task nothing of it runs any more: the sheet's head and the page's bar, both opening [TaskRemoveSheet]. */
+/** "More" on a task nothing of it runs any more: the sheet's head and the page's bar, both opening [TaskRemoveConfirmation]. */
 @Composable
 private fun TaskMoreButton(onClick: () -> Unit) {
     JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_task_detail_more), onClick)
@@ -302,14 +301,28 @@ private fun taskStateLine(todo: Todo, state: TaskState): CoreText =
 private fun taskStateLineCautions(todo: Todo, state: TaskState): Boolean =
     state != TaskState.NeedsYou && todo.orphanedLine != null
 
-/** "Remove task", for a task nothing of it runs any more (iOS `TaskRemoveMenuItem`): the ⋯ menu of the sheet's head and of the page's bar. */
+/** Removing an Assistant task is permanent, including one whose agent never started (#18014). */
 @Composable
-private fun TaskRemoveSheet(todo: Todo, host: AssistantTaskHost, onDismiss: () -> Unit, onClose: () -> Unit) {
-    JActionSheet(listOf(JAction(stringResource(R.string.chat_task_detail_remove), PhIcons.Trash, destructive = true) {
-        host.tasks.removeTask(todo, host.onError)
-        onClose()
-        onDismiss()
-    }), onClose, title = todo.title)
+private fun TaskRemoveConfirmation(todo: Todo, host: AssistantTaskHost, onDismiss: () -> Unit, onRemoved: () -> Unit = {}) {
+    JDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.chat_task_detail_remove),
+        text = stringResource(R.string.chat_task_detail_remove_body, todo.title),
+        confirm = stringResource(R.string.chat_tasks_remove) to {
+            onDismiss()
+            host.tasks.removeTask(todo, host.onError)
+            onRemoved()
+        },
+        destructive = true,
+    )
+}
+
+@Composable
+internal fun TaskRemoveButton(todo: Todo, host: AssistantTaskHost, modifier: Modifier = Modifier, icon: PhIcon? = null, enabled: Boolean = true) {
+    var asking by remember(todo.id) { mutableStateOf(false) }
+    JButton(stringResource(R.string.chat_tasks_remove), { asking = true }, modifier = modifier,
+        kind = JButtonKind.Destructive, size = JButtonSize.Small, icon = icon, enabled = enabled)
+    if (asking) TaskRemoveConfirmation(todo, host, onDismiss = { asking = false })
 }
 
 /** An agent no task stands for, as a task's would show: it is an agent of its own, opened from the Agents page. */
@@ -557,9 +570,7 @@ private fun TaskBoardSheet(host: AssistantTaskHost, onDismiss: () -> Unit) {
         section(R.string.chat_task_board_failed, rows.filter { it.second == TaskState.Failed })
     }
     removing?.let { todo ->
-        JActionSheet(listOf(JAction(stringResource(R.string.chat_task_detail_remove), PhIcons.Trash, destructive = true) {
-            host.tasks.removeTask(todo, host.onError)
-        }), { removing = null }, title = todo.title)
+        TaskRemoveConfirmation(todo, host, onDismiss = { removing = null })
     }
 }
 

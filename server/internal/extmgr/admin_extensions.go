@@ -232,12 +232,13 @@ func (h *Manager) adminExtensionRoutes(mux *http.ServeMux) {
 		writeJSON(w, detailOut(r, ps.detail(r.Context(), np)))
 	}))
 	mux.HandleFunc("POST /api/v1/admin/extensions/{id}/rollback", one(func(w http.ResponseWriter, r *http.Request, ps *extensions, p *extension.Extension) {
-		np, err := ps.reg.Rollback(r.Context(), p.Record.ID, adminActor)
+		ps.packageMu.Lock()
+		defer ps.packageMu.Unlock()
+		np, err := h.rollbackExtension(r.Context(), p.Record.ID, adminActor)
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "rollback_failed", err)
 			return
 		}
-		h.extensionUpgrades().rolledBackByUser(r.Context(), np.Record.ID, p.Record.Version)
 		h.logf("admin: rolled plugin %s back to %s", np.Record.ID, np.Record.Version)
 		writeJSON(w, detailOut(r, ps.detail(r.Context(), np)))
 	}))

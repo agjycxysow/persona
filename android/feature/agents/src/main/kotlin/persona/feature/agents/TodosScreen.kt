@@ -315,13 +315,15 @@ fun TodosScreen(
             }
         }
     }
-    val delete: (Todo) -> Unit = { todo ->
-        scope.launch {
-            try {
-                tasks?.deleteTodo(todo.id)
-            } catch (e: Exception) {
-                onError(res.getString(R.string.agents_todo_delete_failed, e.message.orEmpty()))
-            }
+    // A row swiped Done or Reopen (#18014): never a permanent delete (that is the detail's Delete…, which confirms). The
+    // row moves at once with an Undo toast; Undo waits for the write, then puts the to-do back as it was.
+    val swipeDone: (Todo, Boolean) -> Unit = swipe@{ todo, done ->
+        val store = tasks ?: return@swipe
+        store.setTodoDoneWithUndo(todo, done, onError = { e, to ->
+            if (feedback?.failure(e) != true) onError(res.getString(if (to) R.string.agents_todo_done_failed else R.string.agents_todo_reopen_failed, e.message.orEmpty()))
+        }) { undo ->
+            feedback?.notice(res.getString(if (done) R.string.agents_todo_swiped_done else R.string.agents_todo_swiped_reopened),
+                FeedbackAction(res.getString(R.string.agents_todo_done_undo), undo))
         }
     }
 
@@ -522,7 +524,7 @@ fun TodosScreen(
                                 now = now,
                                 onOpen = { onOpenTodo(todo.id) },
                                 onDone = setDone,
-                                onDelete = delete,
+                                onSwipeDone = swipeDone,
                                 onRestore = { restored = restores.restore(todo.id, System.currentTimeMillis()) },
                                 onSeen = if (seenOn && triage.section == TriageSection.JustDone && todo.seenCanFile) ({
                                     gotIt(todo, triage.last)
@@ -571,7 +573,7 @@ fun TodosScreen(
                                 now = now,
                                 onOpen = { onOpenTodo(group.lead.id) },
                                 onDone = setDone,
-                                onDelete = delete,
+                                onSwipeDone = swipeDone,
                                 onRestore = { restored = restores.restore(group.lead.id, System.currentTimeMillis()) },
                                 onSeen = if (seenOn && section == TriageSection.JustDone && group.lead.seenCanFile) ({
                                     gotIt(group.lead, group.triage.getValue(group.lead.id).last)
@@ -673,7 +675,8 @@ private fun TodoTriageRow(
     now: Instant,
     onOpen: () -> Unit,
     onDone: (Todo, Boolean) -> Unit,
-    onDelete: (Todo) -> Unit,
+    /** The swipe's Done / Reopen, which says so with Undo; the tick is [onDone]. */
+    onSwipeDone: (Todo, Boolean) -> Unit,
     onRestore: () -> Unit,
     onSeen: (() -> Unit)?,
 ) {
@@ -699,12 +702,12 @@ private fun TodoTriageRow(
         }
     }
     val lastMoved = if (triage.last > 0) Instant.ofEpochMilli(triage.last) else todo.updated ?: todo.created
+    // Only a reversible swipe (#18014): deleting is the detail's Delete…, behind its confirmation.
     JSwipeActions(
-        start = if (finished) SwipeAction(stringResource(R.string.agents_todo_reopen), PhIcons.ArrowUUpLeft, Status.Working, { onDone(todo, false) })
-        else SwipeAction(stringResource(R.string.agents_todo_done_action), PhIcons.Check, Status.Working, { onDone(todo, true) }),
-        end = SwipeAction(stringResource(R.string.agents_todo_delete_action), PhIcons.Trash, Status.NeedsYou, { onDelete(todo) }, destructive = true),
+        start = if (finished) SwipeAction(stringResource(R.string.agents_todo_reopen), PhIcons.ArrowUUpLeft, Status.Working, { onSwipeDone(todo, false) })
+        else SwipeAction(stringResource(R.string.agents_todo_done_action), PhIcons.Check, Status.Working, { onSwipeDone(todo, true) }),
     ) {
-        JCard(modifier = Modifier.fillMaxWidth(), onClick = onOpen) {
+        JCard(modifier = Modifier.fillMaxWidth().swipeActionSemantics(), onClick = onOpen) {
             Column(Modifier.padding(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     // TalkBack reads the tick as a "Done" checkbox whose checked state says whether it is done, and the

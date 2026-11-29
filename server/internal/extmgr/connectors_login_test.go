@@ -41,6 +41,26 @@ func (s *keepStore) PutSetting(_ context.Context, key string, v any) error {
 	return err
 }
 
+func (s *keepStore) UpdateSetting(_ context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, ok := s.settings[key]
+	var current json.RawMessage
+	if ok {
+		current = json.RawMessage(raw)
+	}
+	next, err := edit(current)
+	switch {
+	case err != nil:
+		return nil, err
+	case next == nil:
+		return current, nil
+	default:
+		s.settings[key] = string(next)
+		return next, nil
+	}
+}
+
 func (s *keepStore) ConnectorSecret(_ context.Context, id string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

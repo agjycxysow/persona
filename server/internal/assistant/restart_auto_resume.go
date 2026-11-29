@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const (
@@ -116,15 +117,13 @@ func (s *Service) runRestartAutoResumeSweep(
 			continue
 		}
 		session, found := findListedSession(list.list, sessionID)
-		if !found {
+		if !found || session.SessionID != sessionID || session.MachineID != "" && session.MachineID != machineID {
 			audit.Action, audit.Reason = "skipped", "session_missing"
 			result.SkippedTodoIDs = append(result.SkippedTodoIDs, todoID)
 			result.Audit = append(result.Audit, audit)
 			continue
 		}
-		if session.MachineID == "" {
-			session.MachineID = machineID
-		}
+		session.MachineID = machineID
 
 		serverRestart := rec.LastActiveBootEpoch != currentBoot
 		nodeRestart := !serverRestart && sameBootRestartInterrupted(rec, session)
@@ -166,16 +165,12 @@ func (s *Service) runRestartAutoResumeSweep(
 		}
 
 		if rec.RecoveryAttempts >= maxRestartAutoResumeAttempts {
-			if err := st.RecordTodoActiveCheckpoint(ctx, db.TodoRecoveryState{
-				TodoID:              rec.TodoID,
-				MachineID:           rec.MachineID,
-				SessionID:           rec.SessionID,
-				LastActiveBootEpoch: currentBoot,
-				RecoveryAttempts:    rec.RecoveryAttempts,
-				LastRecoveredAt:     rec.LastRecoveredAt,
-				UpdatedAt:           now.UTC(),
-			}); err != nil {
+			marked, err := markRestartRecoverySwept(ctx, st, rec, currentBoot, now)
+			if err != nil {
 				s.logf("restart auto-resume: mark capped todo %s: %v", todoID, err)
+			}
+			if err != nil || !marked {
+				continue
 			}
 			s.signal(superviseSignal{
 				Todo:    task.ID,
@@ -203,37 +198,60 @@ func (s *Service) runRestartAutoResumeSweep(
 			continue
 		}
 
-		updated, err := st.IncrementTodoRecoveryAttempts(ctx, todoID, currentBoot, now)
-		if err != nil {
-			audit.Action, audit.Reason = "skipped", "attempt_not_recorded"
-			result.SkippedTodoIDs = append(result.SkippedTodoIDs, todoID)
-			result.Audit = append(result.Audit, audit)
-			s.logf("restart auto-resume: record attempt for todo %s: %v", todoID, err)
+		attempt, err := dispatchRestartRecovery(ctx, st, rec, currentBoot, now, func(attempt int) error {
+			return s.sendRestartRecovery(ctx, task, session, formatRestartAutoResumePrompt(attempt, maxRestartAutoResumeAttempts))
+		})
+		if attempt == 0 {
+			if err != nil {
+				audit.Action, audit.Reason = "skipped", "attempt_not_recorded"
+				result.SkippedTodoIDs = append(result.SkippedTodoIDs, todoID)
+				result.Audit = append(result.Audit, audit)
+				s.logf("restart auto-resume: record attempt for todo %s: %v", todoID, err)
+			}
 			continue
 		}
-		audit.Attempt = updated.RecoveryAttempts
-		prompt := formatRestartAutoResumePrompt(updated.RecoveryAttempts, maxRestartAutoResumeAttempts)
-		if err := s.sendRestartAutoResume(ctx, task, session, prompt); err != nil {
+		audit.Attempt = attempt
+		if err != nil {
 			audit.Action, audit.Reason = "skipped", "resume_send_failed"
 			result.SkippedTodoIDs = append(result.SkippedTodoIDs, todoID)
 			result.Audit = append(result.Audit, audit)
 			s.logf("restart auto-resume: todo=%s machine=%s session=%s action=sent-failed reason=%s attempt=%d",
-				todoID, machineID, sessionID, clip(oneLine(err.Error()), 240), updated.RecoveryAttempts)
+				todoID, machineID, sessionID, clip(oneLine(err.Error()), 240), attempt)
 			continue
 		}
 		audit.Action, audit.Reason = "resumed", "restart_interrupted"
 		result.RecoveredTodoIDs = append(result.RecoveredTodoIDs, todoID)
 		result.Audit = append(result.Audit, audit)
 		s.logf("restart auto-resume: todo=%s machine=%s session=%s action=resumed reason=restart_interrupted attempt=%d",
-			todoID, machineID, sessionID, updated.RecoveryAttempts)
+			todoID, machineID, sessionID, attempt)
 	}
 	return result
 }
 
-func (s *Service) sendRestartAutoResume(ctx context.Context, task Todo, session proto.Session, prompt string) error {
+// sendRestartRecovery writes to the validated checkpoint session and records its identity on the feed.
+func (s *Service) sendRestartRecovery(ctx context.Context, task Todo, session proto.Session, prompt string) error {
+	cur, ok := s.todoNow(task.ID)
+	if !ok {
+		return db.ErrTodoNotFound
+	}
+	if cur.DoneAt != nil || cur.Cancelled() || !sameTime(cur.ReopenedAt, task.ReopenedAt) {
+		return db.ErrTodoCompleted
+	}
+	if agent, linked := findActiveLinkedAgent(cur, session.MachineID, session.SessionID); !linked || isManualTodoAgent(agent) {
+		return errTaskAgentsStopped
+	}
 	if !stoppedAgent(session) {
-		_, err := s.sendTaskInput(ctx, task, prompt, true, nil, false, nil)
-		return err
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveSendWait)
+		defer cancel()
+		if err := s.call(sendCtx, session.MachineID, DeviceSessionSend, sendParams(session.SessionID, prompt, false), nil); err != nil {
+			return err
+		}
+		if _, err := s.appendFeed(sendCtx, task.Origin, feedRouted, task.ID, map[string]string{
+			"text": prompt, "from": routedFromAssistant, "machine_id": session.MachineID, "session_id": session.SessionID,
+		}); err != nil {
+			s.logf("task %s: restart recovery feed: %v", task.ID, err)
+		}
+		return nil
 	}
 	device, ok := s.device(ctx, session.MachineID)
 	if !ok || !device.Reachable {
@@ -241,7 +259,7 @@ func (s *Service) sendRestartAutoResume(ctx context.Context, task Todo, session 
 	}
 	why := "a Persona manager or computer restart interrupted this supervised task"
 	if err := s.resumeAllowed(ctx, task.Origin, device, session, why, nil, resumeReview{}); err != nil {
-		return err
+		return rpc.NotSent(err)
 	}
 	_, err := s.resumeAndSend(ctx, task.Origin, device, session, map[string]any{"text": prompt}, why, prompt, "", nil)
 	return err

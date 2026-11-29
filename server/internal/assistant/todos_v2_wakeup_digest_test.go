@@ -70,7 +70,7 @@ func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 	})
 }
 
-func TestTodosV2WakeupAcceptancePreservesAfterDigest(t *testing.T) {
+func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
 	store := newMemBlockerStore()
 	s, f := newQuietServiceTimed(t, store, heldSuperviseTimings())
 	setBlockersTodosV2Flag(t, s, true, false)
@@ -93,19 +93,37 @@ func TestTodosV2WakeupAcceptancePreservesAfterDigest(t *testing.T) {
 		defer s.supervise.mu.Unlock()
 		after := s.supervise.pending[dep.ID+"|"+sigTodoReady]
 		unblocked := s.supervise.pending[dep.ID+"|"+sigBlockersUnblocked]
-		checkedAtUnblock = strings.HasPrefix(after.Key, "after:") && unblocked.Key != ""
+		checkedAtUnblock = strings.HasPrefix(after.Key, "after:") && unblocked.Key == ""
 	})
 	if closed, err := s.reviewDoneTodo(ctx, pre.ID, "accepted", true); err != nil || !closed {
 		t.Fatalf("accept prerequisite: closed=%v, err=%v", closed, err)
 	}
 	if !checkedAtUnblock {
-		t.Fatal("the blocker wake must preserve the after wake already pending during acceptance")
+		t.Fatal("the blocker resolution must share the ready wake pending during acceptance")
 	}
 	sendV2WakeupDigest(t, s)
 	ready := wakeupDigests(f, "conv1", dep.ID, "todo_ready")
 	unblocked := wakeupDigests(f, "conv1", dep.ID, "blockers_unblocked")
-	if len(ready) != 1 || len(unblocked) != 1 || ready[0] != unblocked[0] || !strings.Contains(ready[0], "Publish the verified build") {
-		t.Fatalf("acceptance must deliver both wakes for %s in the same digest, got %q", dep.ID, sendsToConversation(f, "conv1"))
+	if len(ready) != 1 || len(unblocked) != 0 || !strings.Contains(ready[0], "Publish the verified build") {
+		t.Fatalf("acceptance must deliver one ready wake for %s, got %q", dep.ID, sendsToConversation(f, "conv1"))
+	}
+
+	open, done := false, true
+	if _, err := s.editTodo(ctx, pre.ID, db.TodoEdit{Done: &open}); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepTodoAfterReady(ctx)
+	sendV2WakeupDigest(t, s)
+	if got := wakeupDigests(f, "conv1", dep.ID, "todo_ready"); len(got) != 1 {
+		t.Fatalf("reopening the upstream woke a still-blocked dependent, got %q", got)
+	}
+	if _, err := s.editTodo(ctx, pre.ID, db.TodoEdit{Done: &done}); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepTodoAfterReady(ctx)
+	sendV2WakeupDigest(t, s)
+	if got := wakeupDigests(f, "conv1", dep.ID, "todo_ready"); len(got) != 2 {
+		t.Fatalf("upstream re-completion must wake the dependent once again, got %q", got)
 	}
 }
 

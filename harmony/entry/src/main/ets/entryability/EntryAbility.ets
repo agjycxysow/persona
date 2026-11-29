@@ -15,6 +15,8 @@ import { ClientModel, client } from '../models/ClientModel';
 import { nativeNotifications, NOTIFICATION_ACTION } from '../platform/NativeNotifications';
 import { LIVE_VIEW_ACTION, nativeLiveView } from '../platform/NativeLiveView';
 import { Wire } from '../models/Wire';
+import { AgentViewCore } from '../models/AgentViews';
+import { nativeAgentViews } from '../core/AgentListAdapter';
 import { KnowledgeRecording } from '../models/KnowledgeRecording';
 import { deviceLook } from '../models/DeviceLook';
 import { NativeDictation } from '../platform/NativeDictation';
@@ -36,6 +38,8 @@ export default class EntryAbility extends UIAbility {
   private pendingNotification: Record<string, Object> | undefined;
   private pendingXiaoYiRoute: string = '';
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // Sessions from an older manager get their five-phase view from the shared core (#15397).
+    AgentViewCore.fallback = nativeAgentViews;
     XiaoYiRuntimeContext.bind(this.context);
     ClientModel.registerForgetHook(clearXiaoYiSuggestionsOnForget);
     ClientModel.registerStatusHook(syncXiaoYiSuggestionsOnStatus);

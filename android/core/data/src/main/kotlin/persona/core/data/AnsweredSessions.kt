@@ -1,6 +1,7 @@
 package persona.core.data
 
 import persona.core.contracts.AgentState
+import persona.core.contracts.withAgentViews
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -67,5 +68,21 @@ fun SessionsRepository.showing(shown: StateFlow<List<Session>>): SessionsReposit
     val base = this
     return object : SessionsRepository by base {
         override val sessions = shown
+    }
+}
+
+/**
+ * [sessions] as every page reads them (#15397): a session whose manager predates `Session.view` gets the view that
+ * manager would have sent, decided with its own manager's [pending] cards and the owner's [mutes]
+ * (core:contracts legacyAgentViews); a newer manager's view is kept as it came.
+ */
+fun agentViewedSessions(
+    sessions: Flow<List<Session>>,
+    pending: Flow<List<Interaction>>,
+    mutes: Flow<persona.core.contracts.api.HubPreferenceSet>,
+): Flow<List<Session>> = combine(sessions, pending, mutes) { list, cards, muted ->
+    withAgentViews(list, cards) { s ->
+        val path = s.key.path
+        path in muted.sessions || (path !in muted.allowed && s.spaceName?.let { "${s.machineId}/$it" } in muted.spaces)
     }
 }

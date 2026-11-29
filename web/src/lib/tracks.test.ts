@@ -168,7 +168,7 @@ describe("the client", () => {
   });
 
   it("reads an extension's trust, a third party's with no grant without a row", async () => {
-    const client: ScopedAssistantClient = { managerId: "assistant", key: "notes", request: api, subscribe: () => () => {} };
+    const client: ScopedAssistantClient = { managerId: "assistant", key: "notes", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: api, subscribe: () => () => {} };
     expect(await readScopedExtensionTrust(client, "notes")).toEqual({ trust: "owner", categories: [] });
     const items = (await listExtensionTrust())!;
     expect(trustOf(items, "notes")).toEqual({ trust: "owner", categories: [] });

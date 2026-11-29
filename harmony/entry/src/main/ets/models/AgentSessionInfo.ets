@@ -1,4 +1,5 @@
 import type { ClientModel } from './ClientModel';
+import { displayView, viewPhase, viewStatusKey } from './AgentViews';
 import { ResourceRow, Wire } from './Wire';
 
 export function sessionSlot(data: Record<string,Object>): string {
@@ -13,20 +14,14 @@ export function sessionInfoPath(path: string, home: string): string {
   return path.replace(/^\/(?:Users|home|data00\/home)\/[^/]+(?=\/|$)/,'~');
 }
 
+/** The tone a session's title takes from its five-phase view: needs_you, error, working, unread (done) or idle. */
 export function agentTitleState(row: ResourceRow): string {
-  const state = row.state;
-  if (state === 'blocked') return 'needs_you';
-  if (state === 'done') return 'unread';
-  return ['needs_you','working','unread','idle','offline'].includes(state) ? state : 'unknown';
+  const phase = viewPhase(displayView(row));
+  return phase === 'done' ? 'unread' : phase;
 }
 
-const stateKeys: Record<string,string> = {'needs_you':'phone_todo_section_needs','working':'phone_todo_section_working',
-  'unread':'phone_sidebar_unread','idle':'agent_group_idle','offline':'phone_session_not_running','unknown':'unknown'};
-
 export function agentInfoState(row: ResourceRow, word: (key: string) => string): string {
-  const state = agentTitleState(row);
-  if (state === 'working' && Wire.bool(row.data(),'background_working')) return word('phone_session_background_work');
-  return word(stateKeys[state]);
+  return word(viewStatusKey(displayView(row)));
 }
 
 export class AgentHeaderWords {
@@ -43,7 +38,7 @@ export function agentHeaderWords(row: ResourceRow, machine: string, space: strin
   words.state = agentTitleState(row); words.status = agentInfoState(row,word);
   const slot = sessionSlot(data);
   const place = [space,hasTabStrip ? '' : slot].filter((part:string) => !!part).join(' › ');
-  const active = ['needs_you','working','unread'].includes(words.state) ? words.status : '';
+  const active = words.state !== 'idle' ? words.status : '';
   words.full = [active,machine,place].filter((part:string) => !!part).join(' · ') || words.status;
   words.short = [active,place || machine].filter((part:string) => !!part).join(' · ') || words.status;
   words.location = [machine,space,slot].filter((part:string) => !!part).join(' › ');

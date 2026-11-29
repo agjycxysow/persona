@@ -304,7 +304,15 @@ class PlanCardConversationTest {
 
     @Test fun editOpensTheEditSheetBeforeAnythingStarts() {
         show(AppStyle.Glass)
-        rule.onNodeWithTag("plan-edit-plan").performClick(); settle()
+        rule.onNodeWithTag("plan-edit-plan").performClick()
+        rule.mainClock.autoAdvance = true
+        try {
+            rule.waitUntil(5_000) {
+                rule.onAllNodes(hasText("Edit plan")).fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            rule.mainClock.autoAdvance = false
+        }
         rule.onNode(hasText("Edit plan")).assertExists()
         assertNull(api.started)
     }

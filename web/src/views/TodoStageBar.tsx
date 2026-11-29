@@ -12,19 +12,19 @@ import { Icon } from "../ui/icons";
 /** A step of the bar: one of the six, or Done, which ends a finished bar. */
 type Step = TodoStage | "done";
 
-const STAGE_LABEL: Record<Step, string> = {
-  plan: t("todos.stage_plan"),
-  develop: t("todos.stage_develop"),
-  review: t("todos.stage_review"),
-  merge: t("todos.stage_merge"),
-  deploy: t("todos.stage_deploy"),
-  verify: t("todos.stage_verify"),
-  done: t("todos.stage_done"),
-};
+const STAGE_KEY = {
+  plan: "todos.stage_plan",
+  develop: "todos.stage_develop",
+  review: "todos.stage_review",
+  merge: "todos.stage_merge",
+  deploy: "todos.stage_deploy",
+  verify: "todos.stage_verify",
+  done: "todos.stage_done",
+} as const satisfies Record<Step, string>;
 
 const DOT: Record<TodoStageState, string> = {
   done: "bg-green-tint text-green",
-  current: "bg-accent text-white ring-2 ring-accent-tint",
+  current: "bg-accent-ink text-surface ring-2 ring-accent-tint",
   ahead: "border border-line-strong bg-surface",
 };
 
@@ -83,13 +83,13 @@ export function TodoStageBar({ stage, stageKind, prURL, done = false, className 
                     {state === "done" ? (
                       <Icon name="check" size={9} stroke={3.2} />
                     ) : state === "current" ? (
-                      <span aria-hidden className="size-1.5 rounded-full bg-white" />
+                      <span aria-hidden className="size-1.5 rounded-full bg-surface" />
                     ) : null}
                   </span>
                   <span aria-hidden className={cx(i === steps.length - 1 && "opacity-0", connector(state, "after"))} />
                 </span>
                 <span className={cx("max-w-full truncate text-[11px] leading-4 whitespace-nowrap", LABEL[state])}>
-                  {STAGE_LABEL[s]}
+                  {t(STAGE_KEY[s])}
                 </span>
               </li>
             );

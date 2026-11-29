@@ -4,8 +4,10 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestRepoGateInputsUseExplicitDeliveryLinks(t *testing.T) {
@@ -381,4 +383,74 @@ func TestTodosV2RepoGateTracksDeliveryAcrossTargets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTodosV2MergedPrerequisiteUsesTargetDeliveryBindings(t *testing.T) {
+	st := &todoReadyRepoStore{memStore: &memStore{}}
+	s, _ := newTodoReadyService(t, st)
+	ctx := t.Context()
+	setTodosV2Enabled(t, s, true)
+
+	root := createRequestAndPiece(t, s, "conv1", "Rollout", "", "", nil)
+	pre := createRequestAndPiece(t, s, "conv1", "Two-repository delivery", "", root.ID, nil)
+	dep := createRequestAndPiece(t, s, "conv1", "Downstream work", "", root.ID, []string{pre.ID})
+	const api = "https://github.com/example/api/pull/1"
+	const web = "https://github.com/example/web/pull/2"
+	const reference = "https://github.com/example/docs/pull/3"
+	bound := []repository.TaskRepository{
+		{RepoID: "api", Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: api}}},
+		{RepoID: "web"},
+		{RepoID: "docs", Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: reference, Role: repository.LinkRoleReference}}},
+	}
+	st.setRepo(pre.ID, repository.TaskSet{Repositories: bound})
+	s.setTaskStage(ctx, pre.ID, "review", api)
+	if _, err := s.updateTaskRuntime(ctx, pre.ID, func(_ Todo, stage *todoStage) (bool, error) {
+		stage.Phase = assistantwire.TaskPhaseReviewing
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(url, state string) {
+		t.Helper()
+		if err := s.applyPRStatus(ctx, todoNow(s, pre.ID), TodoPRStatus{
+			URL: url, State: state, CheckedAt: time.Now(), Review: "approved", Checks: "success",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assert := func(wantGate string, wantMerged bool) {
+		t.Helper()
+		current := todoNow(s, pre.ID)
+		if gate := projectRepoGate(current, bound); gate == nil || gate.State != wantGate {
+			t.Fatalf("repo gate = %+v, want %s", gate, wantGate)
+		}
+		for _, task := range []PlanTask{{}, {UnlockStage: "merged"}} {
+			got, err := s.taskTodoReadiness(ctx, dep, task)
+			if err != nil || got.ready() != wantMerged {
+				t.Fatalf("after readiness for unlock_stage %q = %+v, %v, want %v", task.UnlockStage, got, err, wantMerged)
+			}
+			if wantMerged && (len(got.prerequisites) != 1 || !slices.Equal(got.prerequisites[0].MergedPRs, []string{api, web})) {
+				t.Fatalf("delivery evidence = %+v, want both target PRs", got.prerequisites)
+			}
+		}
+	}
+	observe(api, "merged")
+	assert(repoGateMissingPR, false)
+	if current := todoNow(s, pre.ID); current.Stage != "review" || current.Delivery == nil || current.Delivery.State != deliveryPR {
+		t.Fatalf("single PR advanced partial delivery: stage=%q, delivery=%+v", current.Stage, current.Delivery)
+	}
+
+	// Old progress markers and an approved green PR still cannot establish a merge.
+	s.setTaskStage(ctx, pre.ID, "verify", api)
+	bound = slices.Clone(bound)
+	bound[1].Links = []repository.TaskLink{{Kind: "pull_request", CanonicalURL: web}}
+	st.setRepo(pre.ID, repository.TaskSet{Repositories: bound})
+	s.setTaskStage(ctx, pre.ID, "review", web)
+	observe(web, "open")
+	assert(repoGateReady, false)
+	observe(web, "closed")
+	assert(repoGateMissingPR, false)
+	observe(web, "open")
+	observe(web, "merged")
+	assert(repoGateReady, true)
 }

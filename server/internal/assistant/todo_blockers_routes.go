@@ -142,8 +142,11 @@ func (s *Service) todoBlockersRoutes() {
 		}
 		if cancelled != nil {
 			s.todosChanged(ctx)
-			ready, err := s.blockerUnblockStillHolds(ctx, superviseSignal{Todo: todoID, Key: blockerResolutionKey(*cancelled)})
-			if ready || err != nil {
+			if receipts, ok := st.(todoBlockerReceiptStore); ok {
+				if err := s.replayTodoBlockerWakes(ctx, receipts); err != nil {
+					s.logf("todo %s: queue dismissed blocker wake: %v", todoID, err)
+				}
+			} else {
 				s.emitTodoBlockerWake(ctx, todoBlockerWake{last: *cancelled})
 			}
 			s.sweepAdmissionQueue(ctx)

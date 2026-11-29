@@ -166,7 +166,9 @@ func (h *Manager) installSpacesOperation(ctx context.Context, op *extOp) error {
 	}
 	h.opPreviewed(op, pv, nil)
 	h.installing(op, pv, pv.Digest)
+	h.extensions.packageMu.Lock()
 	p, err := h.extensions.reg.Install(ctx, pv.ID, pv.Digest, spacesMigrationActor)
+	h.extensions.packageMu.Unlock()
 	if err != nil {
 		installErr = err
 		return installErr

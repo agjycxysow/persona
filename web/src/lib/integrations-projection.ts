@@ -8,7 +8,7 @@ import {
   type IntegrationSourceAvailability,
 } from "./integrations-projection-wire";
 import type { ManagerList } from "./managers";
-import { AssistantScopeUnverified, bindScopedAssistant, ownedAssistant, type ScopedAssistantClient } from "./scoped-assistant-api";
+import { AssistantScopeUnverified, type ScopedAssistantClient } from "./scoped-assistant-api";
 
 const path = "/assistant/integrations";
 
@@ -42,15 +42,15 @@ function decodeAvailability(sources: IntegrationSourceAvailability[], manager: s
   });
 }
 
-export async function readIntegrationsCatalog(client: ScopedAssistantClient): Promise<IntegrationCatalog> {
-  const result = await client.request<IntegrationCatalog>(path);
+export async function readIntegrationsCatalog(client: ScopedAssistantClient, fresh = false): Promise<IntegrationCatalog> {
+  const result = await client.read<IntegrationCatalog>(path, { fresh });
   if (!Array.isArray(result?.items) || !result.counts) throw new AssistantScopeUnverified();
   const items = result.items.flatMap((item) => decodeItem(item, client.managerId) ?? []);
   return { items, counts: result.counts, availability: decodeAvailability(result.availability, client.managerId) };
 }
 
-export async function readIntegrationDetail(client: ScopedAssistantClient, kind: IntegrationKind, id: string): Promise<IntegrationDetail> {
-  const result = await client.request<IntegrationDetail>(`${path}/${enc(kind)}/${enc(id)}`);
+export async function readIntegrationDetail(client: ScopedAssistantClient, kind: IntegrationKind, id: string, fresh = false): Promise<IntegrationDetail> {
+  const result = await client.read<IntegrationDetail>(`${path}/${enc(kind)}/${enc(id)}`, { fresh });
   if (!Array.isArray(result?.sections)) throw new AssistantScopeUnverified();
   const item = decodeItem(result.item, client.managerId);
   const sections = result.sections.flatMap((section) => {
@@ -71,30 +71,8 @@ export async function readIntegrationDetail(client: ScopedAssistantClient, kind:
 
 export const projectedConnectorsResource = "integration-connectors";
 
-type ConnectorRead = { promise: Promise<HubConnector[]>; replace: (next: Promise<HubConnector[]>) => void };
-const connectorReads = new Map<string, ConnectorRead>();
-let connectorReadId = 0;
-
 /** All projected connector panels of an assistant share its read. Auth changes move their waiters to a fresh GET. */
 export async function readProjectedConnectors(client: ScopedAssistantClient, fresh = false): Promise<HubConnector[]> {
-  const scope = ownedAssistant(client.managerId);
-  const binding = { kind: projectedConnectorsResource, id: "" };
-  if (bindScopedAssistant(scope, binding).key !== client.key) throw new DOMException("aborted", "AbortError");
-  const previous = connectorReads.get(client.key);
-  if (previous && !fresh) return previous.promise;
-
-  // Each request needs its own resource key so the scoped transport can never join the retired GET.
-  const reader = bindScopedAssistant(scope, { ...binding, id: String(++connectorReadId) });
-  let replace!: ConnectorRead["replace"];
-  const promise = new Promise<HubConnector[]>((resolve, reject) => {
-    replace = resolve;
-    void reader.request<{ connectors?: HubConnector[] }>("/connectors?all=1").then(
-      (answer) => resolve(answer?.connectors ?? []), reject,
-    );
-  }).finally(() => {
-    if (connectorReads.get(client.key)?.promise === promise) connectorReads.delete(client.key);
-  });
-  connectorReads.set(client.key, { promise, replace });
-  previous?.replace(promise);
-  return promise;
+  const result = await client.read<{ connectors?: HubConnector[] }>("/connectors?all=1", { fresh });
+  return result?.connectors ?? [];
 }

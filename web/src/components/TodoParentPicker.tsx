@@ -39,8 +39,10 @@ export function TodoParentPicker({
 }) {
   const normalizedCurrent = currentParentId?.trim() ?? "";
   const [selectedValue, setSelectedValue] = useState(normalizedCurrent);
-  const [submitting, setSubmitting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [submittingAction, setSubmittingAction] = useState<"apply" | "promote" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const submitting = submittingAction !== null;
 
   const options = useMemo(() => {
     const eligible = eligibleParentTargets(todos, [todoId]).filter(
@@ -55,6 +57,18 @@ export function TodoParentPicker({
     }
     return list;
   }, [todos, todoId, normalizedCurrent, currentParentTitle]);
+
+  const filteredOptions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter((item) => item.id === selectedValue || item.title.toLowerCase().includes(q));
+  }, [options, searchQuery, selectedValue]);
+
+  const hasSearchMatch = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return options.some((item) => item.title.toLowerCase().includes(q));
+  }, [options, searchQuery]);
 
   const changed = selectedValue.trim() !== normalizedCurrent;
   const request = useMemo(() => {
@@ -79,9 +93,9 @@ export function TodoParentPicker({
     });
   }, [normalizedCurrent, todoId]);
 
-  const submitRequest = async (req: TodoReorganizeRequest | null) => {
+  const submitRequest = async (req: TodoReorganizeRequest | null, action: "apply" | "promote") => {
     if (!req || submitting) return;
-    setSubmitting(true);
+    setSubmittingAction(action);
     setError(null);
     try {
       await onApply(req);
@@ -89,7 +103,7 @@ export function TodoParentPicker({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
@@ -100,8 +114,18 @@ export function TodoParentPicker({
       className="mb-3 rounded-control border border-line bg-surface p-3"
     >
       <div className="flex flex-col gap-2">
-        <label className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <span className="text-label font-medium text-ink-2">{t("todos.reorganize_part_of_label")}</span>
+          <input
+            type="search"
+            value={searchQuery}
+            disabled={submitting}
+            data-testid="todo-detail-parent-search"
+            aria-label={t("todos.detail_parent_search_aria")}
+            placeholder={t("todos.detail_parent_search_placeholder")}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="h-7 w-full min-w-0 rounded-control border border-line bg-inset px-2 text-xs text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
+          />
           <select
             data-testid="todo-detail-parent-select"
             aria-label={t("todos.reorganize_part_of_label")}
@@ -114,13 +138,18 @@ export function TodoParentPicker({
             className="h-8 w-full min-w-0 rounded-control border border-line bg-inset px-2 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50"
           >
             <option value="">{t("todos.detail_parent_standalone")}</option>
-            {options.map((p) => (
+            {filteredOptions.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.title}
               </option>
             ))}
           </select>
-        </label>
+          {!hasSearchMatch && (
+            <p data-testid="todo-detail-parent-no-match" className="text-submeta text-ink-3">
+              {t("todos.detail_parent_search_empty")}
+            </p>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <span className="text-submeta text-ink-3">{t("todos.detail_change_parent_hint")}</span>
@@ -129,8 +158,9 @@ export function TodoParentPicker({
               <Button
                 tone="quiet"
                 size="sm"
+                busy={submittingAction === "promote"}
                 disabled={submitting}
-                onClick={() => void submitRequest(promoteRequest)}
+                onClick={() => void submitRequest(promoteRequest, "promote")}
                 testId="todo-detail-parent-promote"
                 className="whitespace-nowrap text-xs"
               >
@@ -150,9 +180,9 @@ export function TodoParentPicker({
             <Button
               tone="accent"
               size="sm"
-              busy={submitting}
+              busy={submittingAction === "apply"}
               disabled={!request || submitting}
-              onClick={() => void submitRequest(request)}
+              onClick={() => void submitRequest(request, "apply")}
               testId="todo-detail-parent-apply"
               className="whitespace-nowrap text-xs"
             >

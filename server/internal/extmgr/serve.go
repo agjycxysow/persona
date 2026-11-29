@@ -96,16 +96,7 @@ func (h *Manager) stopExtensions() {
 	ps.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, hp := range procs {
-		if hp.proc == nil {
-			hp.closeIdle()
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			hp.proc.Stop()
-			hp.closeIdle()
-		}()
+		wg.Go(hp.stop)
 	}
 	wg.Wait()
 }

@@ -17,6 +17,9 @@ vi.hoisted(() => {
 const api = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock("../../lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../lib/api")>()), api }));
 vi.mock("../../lib/store", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../lib/store")>()), upsertSession: vi.fn() }));
+// the app's own confirmation (#18014)
+const askConfirm = vi.hoisted(() => vi.fn(async (_request: { title: string; message?: string; confirmLabel: string }) => false));
+vi.mock("../../ui/confirm", () => ({ askConfirm }));
 
 import { PermissionPicker, usePlanMode, type PlanMode } from "./PermissionPicker";
 import { requestPermissionPicker } from "../../lib/permissions-command";
@@ -334,12 +337,25 @@ describe("Plan mode, the + panel's check row (#5324)", () => {
   });
 
   it("asks first when it leaves a Full access the agent can't come back to", async () => {
-    const ask = vi.fn(() => false);
-    vi.stubGlobal("confirm", ask);
+    askConfirm.mockClear();
+    askConfirm.mockResolvedValueOnce(false);
     probe(agent({ session_id: "p4", permission_mode: "bypassPermissions" }));
     await act(async () => plan!.toggle());
-    expect(ask).toHaveBeenCalledOnce();
-    expect(String((ask.mock.calls[0] as unknown[])[0])).toContain(t("chat-sessiondialogs.leave_bypass_detail"));
+    expect(askConfirm).toHaveBeenCalledOnce();
+    expect(askConfirm.mock.calls[0][0].message).toBe(t("chat-sessiondialogs.leave_bypass_detail"));
+    expect(api).not.toHaveBeenCalled();
+    askConfirm.mockResolvedValueOnce(true);
+    await act(async () => plan!.toggle());
+    expect(api).toHaveBeenLastCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "plan" } }));
+  });
+
+  it("does not apply a confirmation to a conversation opened while it was visible", async () => {
+    let answer!: (approved: boolean) => void;
+    askConfirm.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    probe(agent({ session_id: "original", permission_mode: "bypassPermissions" }));
+    await act(async () => plan!.toggle());
+    probe(agent({ session_id: "other", permission_mode: "bypassPermissions" }));
+    await act(async () => answer(true));
     expect(api).not.toHaveBeenCalled();
   });
 });

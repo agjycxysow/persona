@@ -50,7 +50,7 @@ func (h *Manager) larkAvatar(ctx context.Context, caller, value, account string,
 			return nil, err
 		}
 		defer end()
-		res, err := larkAvatarRequest(ctx, hp, "media/"+url.PathEscape(value), params)
+		res, err := larkGatewayRequest(ctx, hp, "media/"+url.PathEscape(value), params)
 		if err != nil {
 			return nil, err
 		}
@@ -67,7 +67,7 @@ func (h *Manager) larkAvatar(ctx context.Context, caller, value, account string,
 }
 
 // A fixed request to the registered plugin. Its transport never follows an upstream redirect.
-func larkAvatarRequest(ctx context.Context, hp *hubExtension, path string, q url.Values) (*http.Response, error) {
+func larkGatewayRequest(ctx context.Context, hp *hubExtension, path string, q url.Values) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://plugin/api/v1/lark/"+path, nil)
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func larkAvatarRequest(ctx context.Context, hp *hubExtension, path string, q url
 func defaultLarkAvatarAccount(ctx context.Context, hp *hubExtension) int {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	res, err := larkAvatarRequest(ctx, hp, "accounts", nil)
+	res, err := larkGatewayRequest(ctx, hp, "accounts", nil)
 	if err != nil {
 		return 0
 	}

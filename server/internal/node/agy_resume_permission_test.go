@@ -251,7 +251,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 		afterRestartRowMod string // what fresh companion reports from local settings.json after restart
 		wantListedMode     string
 		wantSendMode       string
-		wantStateRecorded  bool
 	}{
 		{
 			name:               "bypassPermissions survives ask settings",
@@ -260,7 +259,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: "",
 			wantListedMode:     proto.ModeBypass,
 			wantSendMode:       proto.ModeBypass,
-			wantStateRecorded:  true,
 		},
 		{
 			name:               "acceptEdits survives ask settings",
@@ -269,7 +267,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: "",
 			wantListedMode:     "acceptEdits",
 			wantSendMode:       "acceptEdits",
-			wantStateRecorded:  true,
 		},
 		{
 			name:               "explicit default not escalated by always-proceed settings",
@@ -278,7 +275,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: proto.ModeBypass,
 			wantListedMode:     proto.ModeDefault,
 			wantSendMode:       proto.ModeDefault,
-			wantStateRecorded:  true,
 		},
 		{
 			name:               "read-only plan not escalated by always-proceed settings",
@@ -287,7 +283,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: proto.ModeBypass,
 			wantListedMode:     "plan",
 			wantSendMode:       "plan",
-			wantStateRecorded:  true,
 		},
 		{
 			name:               "refused auto fallback persisted as bypassPermissions",
@@ -296,7 +291,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: "",
 			wantListedMode:     proto.ModeBypass,
 			wantSendMode:       proto.ModeBypass,
-			wantStateRecorded:  true,
 		},
 		{
 			name:               "unset mode stays settings-derived",
@@ -305,7 +299,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			afterRestartRowMod: "acceptEdits",
 			wantListedMode:     "acceptEdits",
 			wantSendMode:       "",
-			wantStateRecorded:  false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,9 +328,9 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			if _, err := nodeCall(t, n, "session.start", startParams); err != nil {
 				t.Fatalf("session.start: %v", err)
 			}
-			_, recorded := n.state.get(sid)
-			if recorded != tc.wantStateRecorded {
-				t.Fatalf("state recorded = %v, want %v", recorded, tc.wantStateRecorded)
+			st, _ := n.state.get(sid)
+			if st.AppMode != tc.wantSendMode {
+				t.Fatalf("recorded permission mode = %q, want %q", st.AppMode, tc.wantSendMode)
 			}
 
 			// Simulate companion/machine restart: first companion disconnects, a fresh companion connects with

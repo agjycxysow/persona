@@ -14,7 +14,7 @@ import { openLink } from "../../lib/links";
 import { openTargetOf } from "../../ui/AssistantCard";
 import {
   actUI, fieldValues, httpOnlyUI, isUnsupported, numberProblem, outcome, pushPage, refreshDelay, renderUI, submitValues, uiPlaces, UI_VERSION,
-  type UIAction, type UIContext, type UIFilter, type UIItem, type UIMore, type UIPage, type UIPlace, type UIPush, type UISearch, type UITabs, type UIView,
+  type ExtensionSettingsIntent, type UIAction, type UIContext, type UIFilter, type UIItem, type UIMore, type UIPage, type UIPlace, type UIPush, type UISearch, type UITabs, type UIView,
 } from "../../lib/extension-ui";
 import { takeOverlayEntry, withoutOverlayState } from "../../lib/back-close";
 import { navigate } from "../../lib/router";
@@ -38,6 +38,7 @@ import { chosenManager, defaultKnown, defaultManager, otherManager, useKnownDefa
 import { keepView, NATIVE_UI_VERSION, readKeptView } from "../../lib/extension-view-cache";
 import type { UIRowControl } from "../../lib/extension-ui-v6";
 import { ExtensionSetupNotice } from "./ExtensionSetupNotice";
+import { settingsHref } from "./href";
 import { currentLanguage, t } from "../../i18n";
 import { HEALTH_INTAKE_UI, STRENGTH_EVENT } from "../../lib/health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "../../lib/subscriptions-ui";
@@ -150,6 +151,11 @@ export function pageHref(extension: string, ui: string, state?: string): string 
   return `/extension/${encodeURIComponent(extension)}/${encodeURIComponent(ui)}${state ? `?state=${encodeURIComponent(state)}` : ""}`;
 }
 
+export function openOwnExtensionSettings(extension: string, manager: string, { prefill }: ExtensionSettingsIntent, client?: ScopedAssistantClient) {
+  const href = client?.settingsUrl("extensions", extension) ?? settingsHref("extensions", extension, false, manager);
+  navigate(prefill === undefined ? href : `${href}&set=${encodeURIComponent(prefill)}`);
+}
+
 /**
  * Loads and draws one of an extension's views. `embedded`: inside another page (a launcher's), lighter, and gone when the
  * extension says the launcher is not its (404 unsupported) instead of showing an error. `compact`: a card ("Overview"), no
@@ -174,11 +180,12 @@ function wireFallbackReset() {
 }
 // The native stream page and its schema validator are a chunk of their own: most pages are drawn over HTTP and never need it.
 const NativeExtensionUI = lazyPage(() => import("./NativeExtensionUI").then((m) => m.NativeExtensionUI));
-export function ExtensionUI({ remember, ...props }: Parameters<typeof LegacyExtensionUI>[0] & {
+export function ExtensionUI({ remember, client, manager, ...pageProps }: Parameters<typeof LegacyExtensionUI>[0] & {
   /** A full page, or a card on Overview (`compact`, #11091): drawn at once from its last view while the extension draws
    *  it again (lib/extension-view-cache.ts). */
   remember?: boolean;
 }) {
+  const props = { ...pageProps, client, manager: client?.managerId ?? manager };
   const supported = useStore((s) => canTryUIStream(s.features));
   const known = useStore((s) => s.features.length > 0);
   const defaultId = useKnownDefault();
@@ -372,7 +379,7 @@ export function LegacyExtensionUI({
   const pageKeyRef = useRef(pageKey);
   pageKeyRef.current = pageKey;
   const ctxKey = `${context?.launcher ?? ""}\n${context?.machine ?? ""}\n${context?.item ?? ""}\n${context?.size ?? ""}`;
-  const targetKey = `${extension}\0${pageKey}\0${ctxKey}\0${manager ?? ""}`;
+  const targetKey = `${extension}\0${pageKey}\0${ctxKey}\0${client?.key ?? manager ?? ""}`;
   const targetKeyRef = useRef(targetKey);
   targetKeyRef.current = targetKey;
   const [shownView, setShownView] = useState<{ key: string; view: UIView } | null>(null);
@@ -692,6 +699,7 @@ export function LegacyExtensionUI({
     }
     busyReqRef.current = mine;
     setBusy(action.id);
+    const actionOwner = client?.managerId ?? manager ?? defaultManager();
     const expectedKey = pageKey;
     const expectedId = top.id;
     const expectedVisit = visitRef.current;
@@ -709,10 +717,9 @@ export function LegacyExtensionUI({
       if (r.url) openLink(r.url, undefined, linkManager);
       if (r.track) navigate(r.track);
       if (r.source) onOpenSource?.();
-      // an extension's own settings (persona://settings/extensions/<id>) open in the app
-      if (r.settings) navigate(r.settings);
+      if (r.settings) openOwnExtensionSettings(extension, actionOwner, r.settings, client);
       // the subscription pages' Set Up with … (persona://ask): the text to the assistant's main conversation, which opens
-      if (r.ask) askAssistant(r.ask, client?.managerId ?? manager ?? defaultManager());
+      if (r.ask) askAssistant(r.ask, actionOwner);
       // an extension's own quick prompt (persona://compose?prompt=<id>&text=<text>): into the main composer, not sent
       if (r.compose) composeAssistant(r.compose);
       if (r.push) push(r.push);

@@ -472,10 +472,10 @@ internal fun ChatLineContent(
                     // A BotMux message: as written in Lark while the chat decodes (BotmuxMessages.kt)
                     item.botmux != null -> BotmuxUserMessage(item, userImages.isNotEmpty()) { shown ->
                         MergedUserBubble(listOf(shown), if (shown === item) textUpdates else emptyMap(), onLastLine.takeIf { line.row.id == lastUserId },
-                            images = userPictures(userImages, session, loader), openingSource = openingSource)
+                            images = userPictures(userImages, session, loader), isLatest = line.row.id == lastUserId, openingSource = openingSource)
                     }
                     else -> MergedUserBubble(listOf(item), textUpdates, onLastLine.takeIf { line.row.id == lastUserId },
-                        images = userPictures(userImages, session, loader), openingSource = openingSource)
+                        images = userPictures(userImages, session, loader), isLatest = line.row.id == lastUserId, openingSource = openingSource)
                 }
             }
             "reply" -> line.row.item?.item?.takeUnless { botmuxSentinelHidden(it, agentSession) }?.let { item ->
@@ -483,11 +483,8 @@ internal fun ChatLineContent(
                     val hideCloseout = closeoutReply == line.row.id && update?.streaming != true
                     // only the block goes; a reply that said nothing else is not drawn at all
                     if (!hideCloseout || !onlyCloseout(update?.text ?: item.text, cut = item.fullSize != null)) {
-                        Column(Modifier.fillMaxWidth()) {
-                            MessageContent(item, false, update, boxed = true, hideCloseout = hideCloseout)
-                            val usage = LocalReplyUsage.current[item.id]
-                            // A reply still streaming has no total yet (the web hides the bar while the turn is live).
-                            if (usage != null && update?.streaming != true) ReplyUsageFooter(item, usage)
+                        MessageContent(item, false, update, boxed = true, hideCloseout = hideCloseout) { target ->
+                            ReplyActionFooter(item, target, streaming = update?.streaming == true, usage = LocalReplyUsage.current[item.id])
                         }
                     }
                 }

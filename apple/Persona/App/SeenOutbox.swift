@@ -87,14 +87,8 @@ nonisolated struct SeenOutbox {
         Array(marks.filter { key, m in key.group == group && m.recordedAt == nil && !m.answered && !expired(m, now) }.keys)
     }
 
-    /// Whether this row still carries the pre-open `seen_at` and its mark has not expired.
-    func holds(_ session: Session, at now: Date) -> Bool {
-        guard let mark = marks[session.key], !expired(mark, now) else { return false }
-        return session.seenAt == mark.seenBefore
-    }
-
     /// Lists from the hub landing: new activity ends a mark; the first proof of recording starts its settling window;
-    /// rows with the pre-open `seen_at` stay seen. Lists of other machines leave their marks alone. `dropMissing` is
+    /// rows keep the hub's state. Lists of other machines leave their marks alone. `dropMissing` is
     /// false for partial/paged landings (e.g. `roots=1` or child fetches) so marks on folded side sessions are not
     /// wiped by a root page (#13524).
     mutating func land(_ lists: [MachineRef: [Session]], at now: Date, dropMissing: Bool = true) -> [MachineRef: [Session]] {
@@ -105,31 +99,27 @@ nonisolated struct SeenOutbox {
             else if lists[key.machineRef] != nil { pending[key.machineRef, default: [:]][key.sessionID] = (key, mark) }
         }
 
-        var out = lists
         for (machine, var remaining) in pending {
-            guard var list = lists[machine] else { continue }
-            var changed = false
+            guard let list = lists[machine] else { continue }
             for i in list.indices {
                 if remaining.isEmpty { break }
                 guard let (key, mark) = remaining.removeValue(forKey: list[i].sessionID) else { continue }
                 let s = list[i]
                 let recorded = (s.seenAt ?? .distantPast) > (mark.seenBefore ?? .distantPast)
                 let newTurn = (s.updatedAt ?? .distantPast) > (mark.updatedBefore ?? .distantPast).addingTimeInterval(Self.sameTurn)
-                if newTurn || s.state == .working || s.state == .needsYou {
+                if newTurn || s.agentView.phase == .working || s.agentView.phase == .needsYou {
                     marks[key] = nil
                 } else if recorded {
                     if marks[key]?.recordedAt == nil { marks[key]?.recordedAt = now }
-                } else if s.needsSeen(), s.seenAt == mark.seenBefore {
-                    list[i].markLocallySeen()
-                    changed = true
                 }
+                // A mark the hub has not recorded yet leaves the row as the hub sent it: no optimistic state
+                // (docs/plans/plan-typed-core.md 2.4); the mark is sent again until it is recorded.
             }
-            if changed { out[machine] = list }
             if dropMissing {
                 for entry in remaining.values { marks[entry.key] = nil } // gone from this machine's list
             }
         }
-        return out
+        return lists
     }
 
     /// Apply and settle pending marks onto a partial list of rows (e.g. a parent's fetched child/side sessions) without

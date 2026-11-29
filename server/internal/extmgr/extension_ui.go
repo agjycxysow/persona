@@ -694,54 +694,73 @@ func (ps *extensions) setBadge(id string, params json.RawMessage) {
 	}
 }
 
-// invalidations are ui.invalidate events waiting for their second: what each extension said changed, told to the
-// apps together (extension_ui {invalidate}) a second after the first, so an extension changing a lot at once is one
-// redraw. Only the new event: the apps that know plugin_ui take it for a badge.
+// invalidations belong to one runtime, from startup to retirement.
 type invalidations struct {
 	mu      sync.Mutex
-	pending map[string]map[string]bool // extension → its ui ids ("" all of them)
+	pending map[string]bool // UI ids ("" means all)
+	timer   *time.Timer
+	retired bool
+	warned  bool
 }
 
 // invalidateWait is how long ui.invalidate events are gathered before the apps are told.
-var invalidateWait = time.Second
+const invalidateWait = time.Second
 
-// invalidate takes an extension's ui.invalidate: what it draws changed, so the apps showing it draw it again.
-func (ps *extensions) invalidate(id string, params json.RawMessage) {
-	p := ps.reg.Get(id)
-	var ev extension.InvalidateEvent
-	if p == nil || (len(params) > 0 && string(params) != "null" && json.Unmarshal(params, &ev) != nil) {
-		return
-	}
-	if ev.Contribution != "" && !slices.ContainsFunc(p.Manifest.UIs(), func(u extension.UIItem) bool { return u.ID == ev.Contribution }) {
-		ps.logf("extension %s: ui.invalidate for %q, which it does not have: dropped", id, ev.Contribution)
-		return
-	}
-	in := &ps.invalid
+func (in *invalidations) retire() {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if in.pending == nil {
-		in.pending = map[string]map[string]bool{}
+	in.retired = true
+	if in.timer != nil {
+		in.timer.Stop()
+		in.timer = nil
 	}
-	ids, waiting := in.pending[id]
-	if !waiting {
-		ids = map[string]bool{}
-		in.pending[id] = ids
-		time.AfterFunc(invalidateWait, func() { ps.tellInvalid(id) })
-	}
-	ids[ev.Contribution] = true
+	in.pending = nil
 }
 
-// tellInvalid tells the apps what extension id said changed in the last second.
-func (ps *extensions) tellInvalid(id string) {
-	in := &ps.invalid
-	in.mu.Lock()
-	ids := in.pending[id]
-	delete(in.pending, id)
-	in.mu.Unlock()
-	if ps.h == nil || len(ids) == 0 {
+// invalidate takes an extension's ui.invalidate: what it draws changed, so the apps showing it draw it again.
+func (ps *extensions) invalidate(hp *hubExtension, p *extension.Extension, params json.RawMessage) {
+	var ev extension.InvalidateEvent
+	if len(params) > 0 && json.Unmarshal(params, &ev) != nil {
 		return
 	}
-	ps.h.widgetsChanged(id, ids)
+	in := &hp.invalid
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.retired {
+		return
+	}
+	if ev.Contribution != "" {
+		matches := func(u extension.UIItem) bool { return u.ID == ev.Contribution }
+		if !slices.ContainsFunc(p.Manifest.UIs(), matches) {
+			// Disabled contributions are still in the installed manifest. An undeclared ID is a diagnostic once per runtime.
+			if !in.warned && !slices.ContainsFunc(p.Full.UIs(), matches) {
+				in.warned = true
+				ps.logf("extension %s: ui.invalidate for %q, which it does not have: dropped", p.Record.ID, ev.Contribution)
+			}
+			return
+		}
+	}
+	if in.pending == nil {
+		in.pending = map[string]bool{}
+		in.timer = time.AfterFunc(invalidateWait, func() { ps.tellInvalid(hp, p) })
+	}
+	in.pending[ev.Contribution] = true
+}
+
+// tellInvalid tells the apps what the current runtime said changed in the last second.
+func (ps *extensions) tellInvalid(hp *hubExtension, p *extension.Extension) {
+	id := p.Record.ID
+	unlock := ps.lockRuntime(id)
+	defer unlock()
+	in := &hp.invalid
+	in.mu.Lock()
+	ids := in.pending
+	in.pending, in.timer = nil, nil
+	in.mu.Unlock()
+	if ps.h == nil || len(ids) == 0 || ps.runtimeAt(id) != hp || !sameExtensionRevision(ps.reg.SnapshotExact(id), p) {
+		return
+	}
+	ps.h.widgetsChanged(id, p.Manifest, ids)
 	if ids[""] {
 		ps.h.broadcast(map[string]any{"type": "extension_ui", "extension": id, "invalidate": true})
 		return

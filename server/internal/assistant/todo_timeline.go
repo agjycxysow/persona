@@ -63,7 +63,7 @@ func (s *Service) todoTimelineRoutes() {
 			apierr.WriteCode(w, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found"))
 			return
 		}
-		sessions := s.todoFactsOf(ctx, list)[0].Sessions
+		sessions := s.todoFactsOf(ctx, list, s.location(ctx))[0].Sessions
 		list[0].Todo = s.withBrief(list[0].Todo) // as the item route lists it
 		raw, err := json.Marshal(list[0])
 		if err != nil {

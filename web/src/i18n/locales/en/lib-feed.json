@@ -2,5 +2,8 @@
   "remove_confirm": "Remove “{title}”?\nThe task leaves this chat; its agents and their chats stay on the Agents page.",
   "draft_blank": "The draft still has a blank to fill in: {blank}",
   "today": "Today · {day}",
-  "yesterday": "Yesterday · {day}"
+  "yesterday": "Yesterday · {day}",
+  "remove_title": "Remove task?",
+  "remove_action": "Remove",
+  "remove_confirm_unstarted": "Remove “{title}”?\nThe task leaves this chat. This can't be undone."
 }

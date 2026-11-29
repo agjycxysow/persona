@@ -272,6 +272,7 @@
     <string name="chat_menu_share">共有</string>
     <string name="chat_menu_context">コンテキストにする</string>
     <string name="chat_menu_edit">編集</string>
+    <string name="chat_menu_more_actions">メッセージのその他の操作</string>
     <string name="chat_menu_context_title">%1$s · メッセージ</string>
     <string name="chat_draft_read_failed">下書きを読み込めませんでした。入力内容はこのページに一時的に残ります</string>
     <string name="chat_draft_save_failed">下書きを保存できませんでした。入力内容はこのページに残っています。アプリを終了しないでください</string>

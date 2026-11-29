@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 )
@@ -27,14 +26,11 @@ func TestTodoRecoveryStateCRUD(t *testing.T) {
 		t.Fatalf("expected missing recovery state, got found=%t err=%v", found, err)
 	}
 
-	// Record initial checkpoints.
-	if err := d.RecordTodoActiveCheckpoint(ctx, TodoRecoveryState{
-		TodoID:              "todo_rec_a",
-		MachineID:           "mac-1",
-		SessionID:           "sess-a1",
-		LastActiveBootEpoch: "boot-1",
-		UpdatedAt:           t0,
-	}); err != nil {
+	// An older manager's original checkpoint remains readable and its upsert remains valid.
+	if _, err := d.pool.Exec(ctx, `INSERT INTO todo_recovery_state (todo_id, machine_id, session_id, last_active_boot_epoch, updated_at)
+		VALUES ('todo_rec_a', 'mac-1', 'sess-a1', 'boot-1', $1)
+		ON CONFLICT (todo_id) DO UPDATE SET machine_id = EXCLUDED.machine_id, session_id = EXCLUDED.session_id,
+			last_active_boot_epoch = EXCLUDED.last_active_boot_epoch, updated_at = EXCLUDED.updated_at`, t0); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.RecordTodoActiveCheckpoint(ctx, TodoRecoveryState{
@@ -56,38 +52,51 @@ func TestTodoRecoveryStateCRUD(t *testing.T) {
 		t.Fatalf("unexpected list order: %+v", list)
 	}
 
-	// Increment attempts atomically updates attempts, boot epoch, and last_recovered_at.
+	// Reserve an attempt against the legacy checkpoint and reject a second reservation from the same snapshot.
 	t1 := t0.Add(2 * time.Minute)
-	inc, err := d.IncrementTodoRecoveryAttempts(ctx, "todo_rec_a", "boot-2", t1)
-	if err != nil {
-		t.Fatal(err)
+	original := list[0]
+	inc := original
+	inc.RecoveryAttempts, inc.LastActiveBootEpoch, inc.LastRecoveredAt, inc.UpdatedAt = 1, "boot-2", &t1, t1
+	if ok, err := d.UpdateTodoRecoveryState(ctx, original, inc); err != nil || !ok {
+		t.Fatalf("reserve legacy attempt: updated=%t err=%v", ok, err)
 	}
-	if inc.RecoveryAttempts != 1 || inc.LastActiveBootEpoch != "boot-2" || inc.LastRecoveredAt == nil || !inc.LastRecoveredAt.Equal(t1) {
-		t.Fatalf("unexpected incremented state: %+v", inc)
+	if ok, err := d.UpdateTodoRecoveryState(ctx, original, inc); err != nil || ok {
+		t.Fatalf("stale attempt reservation: updated=%t err=%v", ok, err)
 	}
 
-	// Subsequent checkpoint update preserves recovery_attempts and last_recovered_at.
+	// Refreshing a checkpoint preserves its own attempts. A same-machine sibling has a separate ledger.
 	t2 := t0.Add(3 * time.Minute)
-	if err := d.RecordTodoActiveCheckpoint(ctx, TodoRecoveryState{
-		TodoID:              "todo_rec_a",
-		MachineID:           "mac-1",
-		SessionID:           "sess-a2",
-		LastActiveBootEpoch: "boot-2",
-		UpdatedAt:           t2,
-	}); err != nil {
+	refresh := original
+	refresh.LastActiveBootEpoch, refresh.UpdatedAt = "boot-2", t2
+	if err := d.RecordTodoActiveCheckpoint(ctx, refresh); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := d.GetTodoRecoveryState(ctx, "todo_rec_a")
-	if err != nil || !found {
-		t.Fatalf("GetTodoRecoveryState failed: found=%t err=%v", found, err)
-	}
-	if got.SessionID != "sess-a2" || got.RecoveryAttempts != 1 || got.LastRecoveredAt == nil || !got.LastRecoveredAt.Equal(t1) {
-		t.Fatalf("checkpoint update did not preserve attempts: %+v", got)
+	if err != nil || !found || got.SessionID != "sess-a1" || got.RecoveryAttempts != 1 || got.LastRecoveredAt == nil || !got.LastRecoveredAt.Equal(t1) {
+		t.Fatalf("checkpoint refresh did not preserve attempts: %+v found=%t err=%v", got, found, err)
 	}
 
-	// Incrementing a missing todo returns ErrTodoNotFound.
-	if _, err := d.IncrementTodoRecoveryAttempts(ctx, "todo_missing", "boot-2", t2); !errors.Is(err, ErrTodoNotFound) {
-		t.Fatalf("expected ErrTodoNotFound, got %v", err)
+	sibling := refresh
+	sibling.SessionID = "sess-a2"
+	if err := d.RecordTodoActiveCheckpoint(ctx, sibling); err != nil {
+		t.Fatal(err)
+	}
+	list, err = d.ListTodoRecoveryStates(ctx)
+	if err != nil || len(list) != 3 || list[1].SessionID != "sess-a1" || list[1].RecoveryAttempts != 1 ||
+		list[2].SessionID != "sess-a2" || list[2].RecoveryAttempts != 0 {
+		t.Fatalf("expected separate recovery state for both siblings: %+v err=%v", list, err)
+	}
+	reserved := sibling
+	reserved.RecoveryAttempts, reserved.LastRecoveredAt = 1, &t2
+	if ok, err := d.UpdateTodoRecoveryState(ctx, sibling, reserved); err != nil || !ok {
+		t.Fatalf("reserve sibling attempt: updated=%t err=%v", ok, err)
+	}
+	if ok, err := d.UpdateTodoRecoveryState(ctx, reserved, sibling); err != nil || !ok {
+		t.Fatalf("refund sibling attempt: updated=%t err=%v", ok, err)
+	}
+	got, found, err = d.GetTodoRecoveryState(ctx, "todo_rec_a")
+	if err != nil || !found || got.SessionID != "sess-a2" || got.RecoveryAttempts != 0 || got.LastRecoveredAt != nil {
+		t.Fatalf("sibling refund did not restore its checkpoint: %+v found=%t err=%v", got, found, err)
 	}
 
 	// Reset clears attempts and last_recovered_at.
@@ -95,12 +104,14 @@ func TestTodoRecoveryStateCRUD(t *testing.T) {
 	if err := d.ResetTodoRecoveryState(ctx, "todo_rec_a", t3); err != nil {
 		t.Fatal(err)
 	}
-	got, found, err = d.GetTodoRecoveryState(ctx, "todo_rec_a")
-	if err != nil || !found {
-		t.Fatalf("GetTodoRecoveryState after reset failed: found=%t err=%v", found, err)
+	list, err = d.ListTodoRecoveryStates(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("list after resetting task: %+v err=%v", list, err)
 	}
-	if got.RecoveryAttempts != 0 || got.LastRecoveredAt != nil {
-		t.Fatalf("expected reset attempts=0 and nil last_recovered_at, got %+v", got)
+	for _, row := range list {
+		if row.RecoveryAttempts != 0 || row.LastRecoveredAt != nil {
+			t.Errorf("expected reset attempts=0 and nil last_recovered_at, got %+v", row)
+		}
 	}
 
 	// Explicit delete removes the row.

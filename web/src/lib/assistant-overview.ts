@@ -1,0 +1,509 @@
+import { t } from "../i18n";
+import type { RunningItem } from "./assistant-entries";
+import { backgroundWorkLine, type BackgroundWork } from "./background-work";
+import { activityOf } from "./format";
+import { taskMeter } from "./task-cards";
+import { isCancelled, makeSessionLookup, mostUrgentAgent, type SessionLookup, type Todo } from "./todos";
+import type { TodoWaitKind, TodoWaitPRBlocker } from "./todo-wait-wire";
+import type { Session } from "./types";
+
+export type RunningTrayMode = "overview" | "details";
+
+export const RUNNING_TRAY_MODE_KEY = "persona.assistant.runningTrayMode";
+
+const EXTERNAL_WAIT_KINDS = new Set<TodoWaitKind>([
+  "person_reply",
+  "merge_review",
+  "pr_merge",
+  "external_event",
+  "date",
+  "todo_handoff",
+  "usage_limit",
+  "parked",
+]);
+
+const EXTERNAL_REPO_GATE_STATES = new Set<string>([
+  "awaiting_review",
+  "checks_pending",
+  "ready",
+  "blocked_conflict",
+  "blocked_changes",
+  "blocked_ci",
+]);
+
+const MAX_SUMMARY_LEN = 96;
+
+/** Patterns that look like raw internal IDs we should never surface in concise user-facing summaries. */
+const RAW_ID_PATTERN = /\b(?:ses_[a-zA-Z0-9_-]{4,}|agy-[a-zA-Z0-9_-]{4,}|todo_[a-zA-Z0-9_-]{6,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi;
+
+export interface OverviewAgentLink {
+  machineId: string;
+  sessionId: string;
+  live: boolean;
+}
+
+export interface OverviewProgress {
+  done: number;
+  total: number;
+  ratio: number;
+  source: "children" | "steps";
+}
+
+export interface OverviewStep {
+  todoId: string;
+  title: string;
+  state: "done" | "working" | "waiting" | "open";
+  statusText?: string;
+  waitingOnTitles: string[];
+  agent?: OverviewAgentLink;
+}
+
+export interface OverviewGroup {
+  key: string;
+  todoId: string;
+  title: string;
+  isConcern: boolean;
+  hasActiveAgent: boolean;
+  externalWaiting: boolean;
+  progress?: OverviewProgress;
+  summary?: string;
+  agent?: OverviewAgentLink;
+  steps: OverviewStep[];
+}
+
+export interface OverviewStandaloneAgent {
+  key: string;
+  session: Session;
+  activity?: BackgroundWork;
+}
+
+export interface RunningOverview {
+  active: OverviewGroup[];
+  external: OverviewGroup[];
+  standaloneAgents: OverviewStandaloneAgent[];
+}
+
+export interface BuildRunningOverviewInput {
+  running: readonly RunningItem[];
+  todos: readonly Todo[];
+  sessions: readonly Session[];
+}
+
+/** Reads the persisted running-tray view mode from localStorage, defaulting to "details" for backward compatibility. */
+export function loadRunningTrayMode(): RunningTrayMode {
+  try {
+    if (typeof localStorage === "undefined") return "details";
+    return localStorage.getItem(RUNNING_TRAY_MODE_KEY) === "overview" ? "overview" : "details";
+  } catch {
+    return "details";
+  }
+}
+
+/** Persists the user's preferred running-tray view mode to localStorage without throwing in restricted environments. */
+export function saveRunningTrayMode(mode: RunningTrayMode): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(RUNNING_TRAY_MODE_KEY, mode);
+  } catch {
+    // Ignore storage errors (private browsing / quota exceeded).
+  }
+}
+
+/**
+ * Resolves the highest open ancestor to-do ID along the `part_of` chain.
+ * Returns undefined for top-level items, broken parent links, closed-only parents, self-references, or cycles.
+ */
+export function resolveTopLevelOpenTodoId(id: string, byId: ReadonlyMap<string, Todo>): string | undefined {
+  const start = byId.get(id);
+  if (!start?.part_of || start.part_of === id || !byId.has(start.part_of)) return undefined;
+  const visited = new Set<string>([id]);
+  let current: string | undefined = start.part_of;
+  let highestOpen: string | undefined;
+  while (current) {
+    if (visited.has(current)) return undefined;
+    visited.add(current);
+    const node = byId.get(current);
+    if (!node) break;
+    if (!node.done_at && !isCancelled(node)) highestOpen = current;
+    const next = node.part_of;
+    if (!next || next === current || !byId.has(next)) break;
+    current = next;
+  }
+  return highestOpen;
+}
+
+/** Collapses multi-line or raw markdown text into a clean single-line summary without exposing raw session IDs. */
+export function sanitizeOneLine(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const lines = raw.split(/\r?\n/);
+  for (const line of lines) {
+    const cleaned = line
+      .replace(/^\s*(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+)/, "")
+      .replace(RAW_ID_PATTERN, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    if (cleaned.length <= MAX_SUMMARY_LEN) return cleaned;
+    return `${cleaned.slice(0, MAX_SUMMARY_LEN - 1).trimEnd()}…`;
+  }
+  return undefined;
+}
+
+function isTodoDone(todo: Todo): boolean {
+  return Boolean(todo.done_at) || todo.view?.section === "done";
+}
+
+function findBestAgentLink(todo: Todo, lookup: SessionLookup): OverviewAgentLink | undefined {
+  const valid = (todo.agents ?? []).filter((a) => !a.dismissed_at && !a.start_error && a.machine_id && a.session_id);
+  if (!valid.length) return undefined;
+
+  const urgent = mostUrgentAgent({ ...todo, agents: valid }, lookup);
+  if (urgent?.agent) {
+    const live = Boolean(lookup(urgent.agent.machine_id, urgent.agent.session_id));
+    return { machineId: urgent.agent.machine_id, sessionId: urgent.agent.session_id, live };
+  }
+
+  // Prefer active non-released agents first, then fall back to most recently linked historical agent.
+  const sorted = [...valid].sort((a, b) => {
+    const aReleased = a.released_at ? 1 : 0;
+    const bReleased = b.released_at ? 1 : 0;
+    if (aReleased !== bReleased) return aReleased - bReleased;
+    const aTime = Date.parse(a.linked_at) || 0;
+    const bTime = Date.parse(b.linked_at) || 0;
+    return bTime - aTime;
+  });
+  const chosen = sorted[0];
+  return {
+    machineId: chosen.machine_id,
+    sessionId: chosen.session_id,
+    live: Boolean(lookup(chosen.machine_id, chosen.session_id)),
+  };
+}
+
+function liveLeadSession(todo: Todo, lookup: SessionLookup): Session | undefined {
+  const valid = (todo.agents ?? []).filter((a) => !a.dismissed_at && !a.start_error && !a.released_at);
+  const urgent = mostUrgentAgent({ ...todo, agents: valid }, lookup);
+  if (urgent?.session) return urgent.session;
+  for (const agent of valid) {
+    const s = lookup(agent.machine_id, agent.session_id);
+    if (s) return s;
+  }
+  return undefined;
+}
+
+function todoHasActiveAgent(todo: Todo, runningItem: Extract<RunningItem, { kind: "task" }> | undefined, lookup: SessionLookup): boolean {
+  if (isTodoDone(todo) || isCancelled(todo)) return false;
+  if (runningItem?.activity) return true;
+  if (runningItem?.status === "working") return true;
+  for (const agent of todo.agents ?? []) {
+    if (agent.dismissed_at || agent.released_at || agent.start_error) continue;
+    const session = lookup(agent.machine_id, agent.session_id);
+    if (session && activityOf(session) === "working") return true;
+  }
+  return false;
+}
+
+function unmetPrerequisiteTitles(todo: Todo, byId: ReadonlyMap<string, Todo>): string[] {
+  if (isTodoDone(todo) || isCancelled(todo)) return [];
+  const titles: string[] = [];
+  const seen = new Set<string>();
+  const add = (title: string | undefined) => {
+    const clean = sanitizeOneLine(title);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    titles.push(clean);
+  };
+
+  const depIds = todo.prerequisite_blockers ?? todo.after ?? [];
+  for (const depId of depIds) {
+    const dep = byId.get(depId);
+    if (!dep || isTodoDone(dep) || isCancelled(dep)) continue;
+    add(dep.title);
+  }
+  for (const blocker of todo.active_blockers ?? []) {
+    if (blocker.target_title) add(blocker.target_title);
+  }
+  return titles;
+}
+
+function formatWaitingAfter(titles: readonly string[]): string | undefined {
+  if (!titles.length) return undefined;
+  if (titles.length === 1) return t("assistant-tasks.overview_waiting_after", { title: titles[0] });
+  return t("assistant-tasks.overview_waiting_after_more", { title: titles[0], count: titles.length - 1 });
+}
+
+function prBlockerText(blocker: TodoWaitPRBlocker): string {
+  switch (blocker) {
+    case "conflicts":
+      return t("assistant-tasks.pr_blocker_conflicts");
+    case "changes_requested":
+      return t("assistant-tasks.pr_blocker_changes_requested");
+    case "checks_failing":
+      return t("assistant-tasks.pr_blocker_checks_failed");
+    case "checks_pending":
+      return t("assistant-tasks.pr_blocker_checks_pending");
+    case "review_required":
+      return t("assistant-tasks.pr_blocker_review_required");
+  }
+}
+
+function externalPrOrWaitSummary(todo: Todo): string | undefined {
+  if (todo.wait?.pr_blockers?.length) {
+    return prBlockerText(todo.wait.pr_blockers[0]);
+  }
+  const gate = todo.repo_gate?.state;
+  if (gate === "blocked_conflict") return t("assistant-tasks.pr_blocker_conflicts");
+  if (gate === "blocked_changes") return t("assistant-tasks.pr_blocker_changes_requested");
+  if (gate === "blocked_ci") return t("assistant-tasks.pr_blocker_checks_failed");
+  if (gate === "awaiting_review") return t("assistant-tasks.pr_blocker_review_required");
+  if (gate === "checks_pending") return t("assistant-tasks.pr_blocker_checks_pending");
+  if (gate === "ready") return t("assistant-tasks.todo_waiting_merge");
+
+  const prs = [todo.pr_status, ...(todo.other_prs ?? [])].filter((p): p is NonNullable<Todo["pr_status"]> => Boolean(p && p.state === "open"));
+  for (const pr of prs) {
+    if (pr.conflicts) return t("assistant-tasks.pr_blocker_conflicts");
+    if (pr.review === "changes_requested") return t("assistant-tasks.pr_blocker_changes_requested");
+    if (pr.checks === "failure") return t("assistant-tasks.pr_blocker_checks_failed");
+    if (pr.review === "required") return t("assistant-tasks.pr_blocker_review_required");
+    if (pr.checks === "pending") return t("assistant-tasks.pr_blocker_checks_pending");
+    return t("assistant-tasks.todo_waiting_merge");
+  }
+
+  if (todo.wait?.reason) return sanitizeOneLine(todo.wait.reason);
+  if (todo.supervision?.parked?.reason) return sanitizeOneLine(todo.supervision.parked.reason);
+  if (todo.wait?.kind === "merge_review") return t("assistant-tasks.pr_blocker_review_required");
+  if (todo.wait?.kind === "pr_merge") return t("assistant-tasks.todo_waiting_merge");
+  if (todo.supervision?.state === "parked") return t("assistant-tasks.review_parked");
+  if (todo.supervision?.state === "pending_review") return t("assistant-tasks.review_pending");
+  return undefined;
+}
+
+function isExternallyWaitingTodo(todo: Todo): boolean {
+  if (isTodoDone(todo) || isCancelled(todo)) return false;
+  if (todo.supervision?.state === "parked" || Boolean(todo.supervision?.parked)) return true;
+  if (todo.supervision?.state === "pending_review") return true;
+  if (todo.wait && EXTERNAL_WAIT_KINDS.has(todo.wait.kind)) return true;
+  if (todo.pr_status?.state === "open") return true;
+  if (todo.other_prs?.some((p) => p.state === "open")) return true;
+  if (todo.repo_gate?.state && EXTERNAL_REPO_GATE_STATES.has(todo.repo_gate.state)) return true;
+  if (todo.view?.section === "waiting" || todo.view?.section === "can_wait") return true;
+  return false;
+}
+
+function activeActivitySummary(
+  todo: Todo,
+  runningItem: Extract<RunningItem, { kind: "task" }> | undefined,
+  lookup: SessionLookup,
+  isChild: boolean,
+): string | undefined {
+  const progressText = sanitizeOneLine(todo.supervision?.progress?.text);
+  if (progressText) return progressText;
+
+  const lead = liveLeadSession(todo, lookup);
+  const planCurrent = sanitizeOneLine(lead?.plan?.current);
+  if (planCurrent) return planCurrent;
+
+  const bgLine = backgroundWorkLine(runningItem?.activity);
+  if (bgLine) return bgLine;
+
+  if (isChild) {
+    const cleanTitle = sanitizeOneLine(todo.title);
+    if (cleanTitle) return t("assistant-tasks.overview_active_step", { title: cleanTitle });
+  }
+  return undefined;
+}
+
+function deriveStepStatusText(
+  todo: Todo,
+  state: OverviewStep["state"],
+  waitingOnTitles: readonly string[],
+  runningItem: Extract<RunningItem, { kind: "task" }> | undefined,
+  lookup: SessionLookup,
+): string | undefined {
+  if (state === "done") return undefined;
+  if (state === "working") {
+    return activeActivitySummary(todo, runningItem, lookup, false);
+  }
+  const afterText = formatWaitingAfter(waitingOnTitles);
+  if (afterText) return afterText;
+  return externalPrOrWaitSummary(todo);
+}
+
+function stepOrder(state: OverviewStep["state"]): number {
+  switch (state) {
+    case "done":
+      return 0;
+    case "working":
+      return 1;
+    case "waiting":
+      return 2;
+    case "open":
+      return 3;
+  }
+}
+
+/**
+ * Aggregates running tray items by top-level open goal/concern (`part_of`), calculates real child-task or
+ * single-agent step progress, derives a sanitized one-line status/blocker summary, and separates quiet /
+ * externally waiting initiatives into a collapsible group.
+ */
+export function buildRunningOverview({ running, todos, sessions }: BuildRunningOverviewInput): RunningOverview {
+  const byId = new Map<string, Todo>();
+  for (const td of todos) byId.set(td.id, td);
+
+  const runningByTodoId = new Map<string, Extract<RunningItem, { kind: "task" }>>();
+  const standaloneAgents: OverviewStandaloneAgent[] = [];
+  const taskItems: Extract<RunningItem, { kind: "task" }>[] = [];
+
+  for (const item of running) {
+    if (item.kind === "agent") {
+      standaloneAgents.push({ key: item.key, session: item.session, activity: item.activity });
+      continue;
+    }
+    taskItems.push(item);
+    runningByTodoId.set(item.todo.id, item);
+    if (!byId.has(item.todo.id)) byId.set(item.todo.id, item.todo);
+  }
+
+  const lookup = makeSessionLookup([...sessions]);
+
+  // Index all non-cancelled descendant todos under their top-level open goal.
+  const descendantsByRoot = new Map<string, Todo[]>();
+  for (const td of byId.values()) {
+    if (isCancelled(td)) continue;
+    const rootId = resolveTopLevelOpenTodoId(td.id, byId);
+    if (!rootId || rootId === td.id) continue;
+    const list = descendantsByRoot.get(rootId);
+    if (list) list.push(td);
+    else descendantsByRoot.set(rootId, [td]);
+  }
+
+  // Group running task items by their top-level open goal ID, preserving first-seen order.
+  const groupBuckets = new Map<string, Extract<RunningItem, { kind: "task" }>[]>();
+  for (const item of taskItems) {
+    const rootId = resolveTopLevelOpenTodoId(item.todo.id, byId) ?? item.todo.id;
+    const bucket = groupBuckets.get(rootId);
+    if (bucket) bucket.push(item);
+    else groupBuckets.set(rootId, [item]);
+  }
+
+  const active: OverviewGroup[] = [];
+  const external: OverviewGroup[] = [];
+
+  for (const [rootId, bucket] of groupBuckets) {
+    const rootTodo = byId.get(rootId) ?? bucket[0].todo;
+    const children = descendantsByRoot.get(rootId) ?? [];
+    const openChildren = children.filter((td) => !isTodoDone(td));
+
+    // Determine whether any task in this group currently has an active running agent.
+    const activeChildren = openChildren.filter((td) => todoHasActiveAgent(td, runningByTodoId.get(td.id), lookup));
+    const rootActive = todoHasActiveAgent(rootTodo, runningByTodoId.get(rootTodo.id), lookup);
+    const hasActiveAgent = rootActive || activeChildren.length > 0;
+
+    // Progress: prefer real child task completion counts; fall back to single-agent step counts.
+    let progress: OverviewProgress | undefined;
+    if (children.length > 0) {
+      const done = children.filter(isTodoDone).length;
+      const total = children.length;
+      progress = { done, total, ratio: total > 0 ? done / total : 0, source: "children" };
+    } else {
+      const meter = taskMeter(rootTodo, liveLeadSession(rootTodo, lookup));
+      if (meter) {
+        progress = { done: meter.value, total: meter.total, ratio: meter.value / meter.total, source: "steps" };
+      }
+    }
+
+    // Build expandable steps from child todos.
+    const steps: OverviewStep[] = children
+      .map((child): OverviewStep => {
+        const childRunning = runningByTodoId.get(child.id);
+        const done = isTodoDone(child);
+        const working = !done && todoHasActiveAgent(child, childRunning, lookup);
+        const waitingOnTitles = done ? [] : unmetPrerequisiteTitles(child, byId);
+        const waiting = !done && !working && (waitingOnTitles.length > 0 || isExternallyWaitingTodo(child));
+        const state: OverviewStep["state"] = done ? "done" : working ? "working" : waiting ? "waiting" : "open";
+        return {
+          todoId: child.id,
+          title: child.title,
+          state,
+          statusText: deriveStepStatusText(child, state, waitingOnTitles, childRunning, lookup),
+          waitingOnTitles,
+          agent: findBestAgentLink(child, lookup),
+        };
+      })
+      .sort((a, b) => {
+        const orderDiff = stepOrder(a.state) - stepOrder(b.state);
+        if (orderDiff !== 0) return orderDiff;
+        const aTodo = byId.get(a.todoId);
+        const bTodo = byId.get(b.todoId);
+        const timeDiff = (Date.parse(aTodo?.created_at ?? "") || 0) - (Date.parse(bTodo?.created_at ?? "") || 0);
+        return timeDiff || a.todoId.localeCompare(b.todoId);
+      });
+
+    // Derive concise one-line status/blocker following strict priority:
+    // 1. Active running child/task latest activity
+    // 2. Waiting on prerequisite `after` task title
+    // 3. External PR waiting / conflict / review state
+    // 4. First-line note summary
+    let summary: string | undefined;
+
+    for (const child of activeChildren) {
+      summary = activeActivitySummary(child, runningByTodoId.get(child.id), lookup, true);
+      if (summary) break;
+    }
+    if (!summary && rootActive) {
+      summary = activeActivitySummary(rootTodo, runningByTodoId.get(rootTodo.id), lookup, false);
+    }
+
+    if (!summary) {
+      const candidates = openChildren.length > 0 ? [...openChildren, rootTodo] : [rootTodo];
+      for (const td of candidates) {
+        const depTitles = unmetPrerequisiteTitles(td, byId);
+        if (depTitles.length > 0) {
+          summary = formatWaitingAfter(depTitles);
+          break;
+        }
+      }
+    }
+
+    if (!summary) {
+      const candidates = openChildren.length > 0 ? [...openChildren, rootTodo] : [rootTodo];
+      for (const td of candidates) {
+        summary = externalPrOrWaitSummary(td);
+        if (summary) break;
+      }
+    }
+
+    if (!summary) {
+      summary = sanitizeOneLine(rootTodo.notes);
+      if (!summary) {
+        for (const td of openChildren) {
+          summary = sanitizeOneLine(td.notes);
+          if (summary) break;
+        }
+      }
+    }
+
+    // Quiet / externally waiting routing: no active agent AND every open unit is externally waiting/parked.
+    const openUnits = openChildren.length > 0 ? openChildren : [rootTodo];
+    const externalWaiting = !hasActiveAgent && openUnits.every(isExternallyWaitingTodo);
+
+    const group: OverviewGroup = {
+      key: `overview:${rootId}`,
+      todoId: rootId,
+      title: rootTodo.title,
+      isConcern: rootTodo.kind === "concern",
+      hasActiveAgent,
+      externalWaiting,
+      progress,
+      summary,
+      agent: findBestAgentLink(rootTodo, lookup),
+      steps,
+    };
+
+    if (externalWaiting) external.push(group);
+    else active.push(group);
+  }
+
+  return { active, external, standaloneAgents };
+}

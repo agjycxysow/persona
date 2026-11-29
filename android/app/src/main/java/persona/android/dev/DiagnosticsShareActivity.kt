@@ -39,7 +39,6 @@ import persona.core.designsystem.JSheet
 import persona.core.designsystem.JTextButton
 import persona.core.designsystem.JTextField
 import persona.core.domain.sort.AgentSession
-import persona.core.domain.sort.agentRank
 import persona.feature.agents.AgentsPreferences
 import persona.feature.agents.AgentsPreferencesSnapshot
 import javax.inject.Inject
@@ -78,7 +77,7 @@ class DiagnosticsShareActivity : ComponentActivity() {
                             sorting.seen[session.key.path] == version) session.copy(state = "idle") else session
                         AgentSession(visible, session.stateSince, session.subagents.orEmpty().any { it.running == true })
                     }
-                    .sortedWith(compareBy<AgentSession> { agentRank(it, sorting.mutes) }
+                    .sortedWith(compareBy<AgentSession> { it.view.rank }
                         .thenByDescending { it.sortDate }.thenBy { it.session.sessionId }.thenBy { it.id })
                 val selected = model.selected(rows.mapTo(HashSet()) { it.session.key })
                 val targets = recentFirst(rows, { it.session.key }, model.recents).map { row ->

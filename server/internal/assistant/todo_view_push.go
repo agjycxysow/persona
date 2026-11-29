@@ -385,7 +385,8 @@ func (s *Service) todoViewsCheck(gen uint64, ids map[string]bool, now time.Time)
 // read (todosAroundLocked). Only their rows and their runs' sessions are read, and a failed start among them reads as
 // superseded when the whole list has it so (todoSuperseded).
 func (s *Service) todoViewsOf(ctx context.Context, ids map[string]bool, now time.Time) (todoProjection, error) {
-	list, err := s.listedTodosOf(ctx, false, ids)
+	cfg, _ := s.settingsLastGood(ctx)
+	list, err := s.collectTodoRows(ctx, false, ids, zoneOf(cfg.Timezone))
 	if err != nil {
 		return todoProjection{}, err
 	}
@@ -393,7 +394,7 @@ func (s *Service) todoViewsOf(ctx context.Context, ids map[string]bool, now time
 	if slices.ContainsFunc(list, func(row listedTodo) bool { return row.StartError != "" }) {
 		superseded = s.todoSuperseded()
 	}
-	return s.projectTodoRows(ctx, list, now, superseded), nil
+	return s.projectTodoRows(ctx, list, now, superseded, cfg), nil
 }
 
 // todoSuperseded are the failed starts whose work finished in a related to-do anywhere in the list

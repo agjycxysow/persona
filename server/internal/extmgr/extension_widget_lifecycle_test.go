@@ -86,12 +86,13 @@ func TestWidgetLifecycleInvalidatesViewsAndWakesReportedDevices(t *testing.T) {
 			request("PUT", "/api/v1/devices/other-phone/widgets", `{"widgets":[{"extension":"other-extension","id":"today","family":"small"}]}`)
 
 			// Content invalidations retain their ordinary throttle and manifest scope.
-			h.widgetsChanged("example-sys", map[string]bool{"": true})
+			manifest := h.extensions.reg.SnapshotExact("example-sys").Manifest
+			h.widgetsChanged("example-sys", manifest, map[string]bool{"": true})
 			if got, want := takeWidgetPushes(t, h), (map[string]int{"phone/example-sys/today": 1, "watch/example-sys/today": 1}); !reflect.DeepEqual(got, want) {
 				t.Fatalf("content wake: got %v, want %v", got, want)
 			}
 			draw("2")
-			h.widgetsChanged("example-sys", map[string]bool{"": true})
+			h.widgetsChanged("example-sys", manifest, map[string]bool{"": true})
 			if got := takeWidgetPushes(t, h); len(got) != 0 {
 				t.Fatalf("repeated content invalidation bypassed throttle: %v", got)
 			}

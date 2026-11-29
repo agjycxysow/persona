@@ -571,7 +571,7 @@ export function submitValues(view: UIView | null | undefined, values: Record<str
 /**
  * What to do after a press: the view to show (new, or "reload" to draw again), a word to say, a link to open; `source`:
  * open the inbox item's own source page (an inbox_item's open_url persona://inbox/<item>/source, for the item it is
- * drawn for); `settings`: the in-app path of an extension's own settings (open_url persona://settings/extensions/<id>);
+ * drawn for); `settings`: an intent to open its own settings, with optional prefill. The host owns the destination.
  * `ask`: the text for the assistant's main conversation (open_url persona://ask?text=…), taken only from the manager's
  * own subscription pages (`extension` SUBSCRIPTIONS_UI, docs/extensions/subscriptions.md "Pages"); `compose`: the text
  * of one of this extension's own quick prompts, to put in the main conversation's composer without sending it
@@ -581,11 +581,11 @@ export function outcome(
   r: UIActionResult,
   item?: string,
   extension?: string,
-): { view?: UIView; items?: UIItem[]; reload: boolean; toast?: string; url?: string; source?: true; settings?: string; ask?: string; compose?: string; track?: Route; push?: UIPush; pop?: true } {
+): { view?: UIView; items?: UIItem[]; reload: boolean; toast?: string; url?: string; source?: true; settings?: ExtensionSettingsIntent; ask?: string; compose?: string; track?: Route; push?: UIPush; pop?: true } {
   const url = r.open_url && isHttps(r.open_url) ? r.open_url : undefined;
   const track = r.open_url ? extensionTrackRoute(r.open_url) : undefined;
   const source = !!item && !!r.open_url && inboxSourceItem(r.open_url) === item;
-  const settings = r.open_url ? extensionSettingsHref(r.open_url) : undefined;
+  const settings = r.open_url && extension ? extensionSettingsIntent(r.open_url, extension) : undefined;
   const ask = extension === SUBSCRIPTIONS_UI && r.open_url ? askText(r.open_url) : undefined;
   const compose = r.open_url ? composeText(r.open_url) : undefined;
   const push = readPush(r.push);
@@ -676,13 +676,10 @@ export function inboxSourceItem(url: string): string | undefined {
   }
 }
 
-/**
- * The in-app path of an extension's settings page that persona://settings/extensions/<id> names (the id escaped as one
- * path segment): /settings?tab=extensions&extension=<id>. A bounded ?set=<url-encoded JSON object> proposes ordinary
- * values for that same page and is preserved. undefined for any other link, and for an id the hub keeps for itself (one
- * starting with "-") or one with a "/".
- */
-export function extensionSettingsHref(url: string): string | undefined {
+export type ExtensionSettingsIntent = { prefill?: string };
+
+/** The extension can propose values for its own settings. The workbench supplies its assistant and extension IDs. */
+export function extensionSettingsIntent(url: string, extension: string): ExtensionSettingsIntent | undefined {
   const m = /^persona:\/\/settings\/extensions\/([^/?#]+)(?:\?([^#]*))?$/.exec(canonicalAppURL(url));
   if (!m) return undefined;
   let id: string;
@@ -691,12 +688,11 @@ export function extensionSettingsHref(url: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (!id || id.startsWith("-") || id.includes("/")) return undefined;
-  const href = `/settings?tab=extensions&extension=${encodeURIComponent(id)}`;
-  if (m[2] === undefined || m[2] === "") return href;
+  if (!id || id !== extension || id.startsWith("-") || id.includes("/")) return undefined;
+  if (!m[2]) return {};
   if (!m[2].startsWith("set=") || /[&;#]/.test(m[2])) return undefined;
   const set = new URLSearchParams(m[2]).get("set");
-  return decodeSettingsPrefill(set) ? `${href}&set=${encodeURIComponent(set!)}` : undefined;
+  return set && decodeSettingsPrefill(set) ? { prefill: set } : undefined;
 }
 
 // ── reading what the hub sent (UI version 2) ─────────────

@@ -157,15 +157,15 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
       <div className="divide-y divide-line">
         <div
           data-todos-v2-pref="todos_v2_auto_seen"
-          className="flex flex-col gap-x-3 gap-y-2 py-2.5 sm:flex-row sm:items-center"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             <div className="text-meta text-ink">{t("settings-labs.todos_v2_auto_seen_label")}</div>
             <p id={autoSeenHintId} className="mt-0.5 text-submeta leading-snug text-ink-3">
               {t("settings-labs.todos_v2_auto_seen_hint")}
             </p>
           </div>
-          <fieldset disabled={saving} aria-describedby={autoSeenHintId} className="shrink-0">
+          <fieldset disabled={saving} aria-describedby={autoSeenHintId} className="min-w-0 max-w-full">
             <Segmented<TodosV2AutoSeen>
               compact
               wrap
@@ -181,15 +181,15 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
 
         <div
           data-todos-v2-pref="todos_v2_pending_review_sla_hours"
-          className="flex flex-col gap-x-3 gap-y-2 py-2.5 sm:flex-row sm:items-center"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             <div className="text-meta text-ink">{t("settings-labs.todos_v2_pending_review_sla_label")}</div>
             <p id={pendingReviewHintId} className="mt-0.5 text-submeta leading-snug text-ink-3">
               {t("settings-labs.todos_v2_pending_review_sla_hint")}
             </p>
           </div>
-          <fieldset disabled={saving} aria-describedby={pendingReviewHintId} className="shrink-0">
+          <fieldset disabled={saving} aria-describedby={pendingReviewHintId} className="min-w-0 max-w-full">
             <Segmented<string>
               compact
               wrap
@@ -208,15 +208,15 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
 
         <div
           data-todos-v2-pref="todos_v2_can_wait_sla_hours"
-          className="flex flex-col gap-x-3 gap-y-2 py-2.5 sm:flex-row sm:items-center"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             <div className="text-meta text-ink">{t("settings-labs.todos_v2_can_wait_sla_label")}</div>
             <p id={canWaitHintId} className="mt-0.5 text-submeta leading-snug text-ink-3">
               {t("settings-labs.todos_v2_can_wait_sla_hint")}
             </p>
           </div>
-          <fieldset disabled={saving} aria-describedby={canWaitHintId} className="shrink-0">
+          <fieldset disabled={saving} aria-describedby={canWaitHintId} className="min-w-0 max-w-full">
             <Segmented<string>
               compact
               wrap
@@ -235,9 +235,9 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
 
         <div
           data-todos-v2-pref="todos_v2_quiet_hours"
-          className="flex flex-col gap-x-3 gap-y-2 py-2.5 sm:flex-row sm:items-center"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             <div className="text-meta text-ink">{t("settings-labs.todos_v2_quiet_hours_label")}</div>
             <p id={quietHoursHintId} className="mt-0.5 text-submeta leading-snug text-ink-3">
               {t("settings-labs.todos_v2_quiet_hours_hint")}
@@ -248,7 +248,7 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
               </p>
             )}
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
             <input
               type="time"
               data-testid="todos-v2-quiet-hours-start"
@@ -327,15 +327,15 @@ export function TodosV2AttentionPrefs({ manager }: { manager: string }) {
 
         <div
           data-todos-v2-pref="todos_v2_digest_window_minutes"
-          className="flex flex-col gap-x-3 gap-y-2 py-2.5 sm:flex-row sm:items-center"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(12rem,100%)] flex-1">
             <div className="text-meta text-ink">{t("settings-labs.todos_v2_digest_window_label")}</div>
             <p id={digestWindowHintId} className="mt-0.5 text-submeta leading-snug text-ink-3">
               {t("settings-labs.todos_v2_digest_window_hint")}
             </p>
           </div>
-          <fieldset disabled={saving} aria-describedby={digestWindowHintId} className="shrink-0">
+          <fieldset disabled={saving} aria-describedby={digestWindowHintId} className="min-w-0 max-w-full">
             <Segmented<string>
               compact
               wrap

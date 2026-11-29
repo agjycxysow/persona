@@ -85,8 +85,8 @@ removes the mark. A decision that changes the count's own rule also goes into `a
 
 | Case | Client | Decision | Today |
 | --- | --- | --- | --- |
-| `muted_and_quiet_agents_are_rows_but_not_on_the_badge` | iOS, Android | D6 | The header and the filter count every row of the section, muted agents and a quiet task's agent included (5, not 2) |
-| `a_quiet_tasks_card_is_a_row_but_not_on_the_badge` | iOS, Android | D6 | The header and the filter count the quiet task's agent's row (2, not 1) |
-| `a_held_card_is_listed_but_counts_nowhere` | iOS, Android | D11 | Every pending card's session counts, held or not: the badge, the header and the filter count it (1, not 0) |
-| `a_routed_terminal_question_is_held` | Android | D11 | Android reads no `delegating`: the supervisor's terminal question is listed under its session, and the badge, the header and the filter count it (1, not 0) |
+| `muted_and_quiet_agents_are_rows_but_not_on_the_badge` | iOS | D6 | The header and the filter count every row of the section, muted agents and a quiet task's agent included (5, not 2) |
+| `a_quiet_tasks_card_is_a_row_but_not_on_the_badge` | iOS | D6 | The header and the filter count the quiet task's agent's row (2, not 1) |
+| `a_held_card_is_listed_but_counts_nowhere` | iOS | D11 | Every pending card's session counts, held or not: the badge, the header and the filter count it (1, not 0) |
+| `a_routed_terminal_question_is_held` | Android | D11 | Android lists the supervisor's terminal question under its session; since the manager's view (#15397) it no longer counts it |
 | `a_supervisor_held_card_beside_an_open_one_leaves_the_row` | Android | D11 | Android reads no `delegating`: the supervisor's permission is listed in the session's row beside the question (the count is 1 either way) |

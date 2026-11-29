@@ -27,6 +27,11 @@ type parentCloseoutWakeMarker struct {
 	At     time.Time `json:"at"`
 }
 
+type concernClosedChildren struct {
+	Key      string                        `json:"key"`
+	Children []prompts.ParentCloseoutChild `json:"children"`
+}
+
 func isOutsideDecisionTodo(id string) bool {
 	return strings.HasPrefix(id, "todo_od_")
 }
@@ -198,13 +203,13 @@ func (s *Service) parentCloseoutSupervisor(ctx context.Context, cfg Settings, pa
 	return cfg.Main
 }
 
-// pendingSignalKind reports whether a signal of kind is already queued for todoID.
-func (s *Service) pendingSignalKind(todoID, kind string) bool {
+// pendingConcernCloseout reports whether a pending signal carries the evidence being queued.
+func (s *Service) pendingConcernCloseout(todoID string, covers func(superviseSignal) bool) bool {
 	b := &s.supervise
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, g := range b.pending {
-		if g.Todo == todoID && g.Kind == kind {
+		if g.Todo == todoID && covers(g) {
 			return true
 		}
 	}
@@ -284,8 +289,6 @@ func (s *Service) recordParentCloseoutWakes(ctx context.Context, wakes []supervi
 }
 
 // parentCloseoutTold persists idempotent wake markers for delivered or durably queued sigParentCloseout signals.
-// For concerns, any directly bound delivery PRs already observed as merged at delivery time are also recorded so
-// pr_merge_wake does not emit a duplicate wake for the same state, while PRs that merge later still wake cleanly.
 func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal) {
 	var wakes []superviseSignal
 	for _, g := range list {
@@ -293,37 +296,7 @@ func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal
 			wakes = append(wakes, g)
 		}
 	}
-	if len(wakes) == 0 {
-		return
-	}
 	s.recordParentCloseoutWakes(ctx, wakes)
-
-	var coveredPRs []superviseSignal
-	for _, g := range wakes {
-		t, ok := s.todoNow(g.Todo)
-		if !ok || !t.isConcern() {
-			continue
-		}
-		delivery, err := s.todoDeliveryPRs(ctx, t)
-		if err != nil {
-			continue
-		}
-		generation := concernGeneration(t)
-		for _, u := range delivery {
-			if f, ok := todoObservedPRState(t, u); ok && strings.EqualFold(f.State, "merged") {
-				coveredPRs = append(coveredPRs, superviseSignal{
-					Todo:          t.ID,
-					Kind:          sigPRMerged,
-					PRURL:         u,
-					Key:           prMergeSignalKeyFor(u, generation),
-					GenerationKey: generation,
-				})
-			}
-		}
-	}
-	if len(coveredPRs) > 0 {
-		s.recordPRMergeWakes(ctx, coveredPRs)
-	}
 }
 
 // pruneParentCloseoutWakes removes wake markers for closed or deleted parents.
@@ -428,17 +401,30 @@ func (s *Service) maybeEmitParentCloseout(ctx context.Context, parent Todo) {
 	if recorded {
 		return
 	}
-	if parent.isConcern() && s.pendingSignalKind(parent.ID, sigPRMerged) {
-		return // a direct delivery PR merge wake is already queued and will cover this child set on delivery
-	}
 	cfg := s.settings(ctx)
-	to := s.parentCloseoutSupervisor(ctx, cfg, parent, children)
-	s.signal(superviseSignal{
+	g := superviseSignal{
 		Todo: parent.ID,
 		Kind: sigParentCloseout,
 		Key:  key,
-		To:   to,
-	})
+		To:   s.parentCloseoutSupervisor(ctx, cfg, parent, children),
+	}
+	if parent.isConcern() {
+		if s.pendingConcernCloseout(parent.ID, func(pending superviseSignal) bool {
+			return pending.Kind == sigPRMerged && pending.ClosedChildren != nil && pending.ClosedChildren.Key == key
+		}) {
+			return // the pending PR wake includes this exact child set
+		}
+		g.GenerationKey = concernGeneration(parent)
+		delivery, err := s.todoDeliveryPRs(ctx, parent)
+		if err == nil {
+			for _, u := range delivery {
+				if facts, ok := todoObservedPRState(parent, u); ok && strings.EqualFold(facts.State, "merged") {
+					g.MergedPRs = append(g.MergedPRs, u)
+				}
+			}
+		}
+	}
+	s.signal(g)
 }
 
 // evaluateParentCloseoutForChild checks the part_of parent of completed childID.
@@ -491,7 +477,7 @@ func (s *Service) sweepParentCloseout(ctx context.Context) {
 // parentCloseoutDigestEntry builds and revalidates a sigParentCloseout supervision entry at delivery time.
 func (s *Service) parentCloseoutDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	t, ok := s.todoNow(g.Todo)
-	if !ok || t.DoneAt != nil {
+	if !ok || t.DoneAt != nil || len(g.MergedPRs) > 0 && !t.isConcern() {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	children, promptChildren, ready, err := s.checkParentCloseoutReady(ctx, t)
@@ -510,11 +496,12 @@ func (s *Service) parentCloseoutDigestEntry(ctx context.Context, g superviseSign
 		lang = "English"
 	}
 	wakeText := prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
-		Language: lang,
-		Personal: isPlainPersonalTodo(t),
-		Concern:  t.isConcern(),
-		Children: promptChildren,
-		Notes:    clip(strings.TrimSpace(t.Notes), 1000),
+		Language:  lang,
+		Personal:  isPlainPersonalTodo(t),
+		Concern:   t.isConcern(),
+		Children:  promptChildren,
+		MergedPRs: g.MergedPRs,
+		Notes:     clip(strings.TrimSpace(t.Notes), 1000),
 	})
 	e := prompts.SuperviseEntry{
 		ID:             t.ID,

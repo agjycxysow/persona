@@ -152,3 +152,18 @@ func populateTodoChildSummaries(list []listedTodo, views []assistantwire.TodoSum
 		}
 	}
 }
+
+// populateTodoParentTitles resolves direct parents before pagination can remove their rows. Callers provide the
+// complete device list so the title comes from the same rows as the board and counts.
+func populateTodoParentTitles(list []listedTodo) {
+	titles := make(map[string]string, len(list))
+	for i := range list {
+		titles[list[i].ID] = list[i].Title
+	}
+	for i := range list {
+		row := &list[i]
+		if parentID := strings.TrimSpace(row.PartOf); parentID != "" && parentID != row.ID {
+			row.ParentTitle = strings.TrimSpace(titles[parentID])
+		}
+	}
+}

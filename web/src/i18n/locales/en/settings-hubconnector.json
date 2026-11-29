@@ -55,6 +55,7 @@
   "add": "Add",
   "imessage_ai": "Hand to Persona",
   "imessage_delete": "Delete messages saved on the hub",
+  "imessage_delete_blocked": "Turn off Hand to Persona before deleting.",
   "imessage_delete_title": "Delete messages saved on the hub?",
   "imessage_delete_message": "Messages chats and people in the knowledge base and Messages items in the inbox will be deleted. Messages on that Mac are not affected.",
   "imessage_read_only": "Persona only reads and never sends for you; it reads that Mac directly and marks nothing as read.",

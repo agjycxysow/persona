@@ -427,7 +427,7 @@ func (h *Hub) broadcastMachines() {
 		h.broadcastSessionListNotice()
 	}
 	h.machineEventsMu.Lock()
-	h.broadcast(map[string]any{"type": "machines", "machines": h.machineList()})
+	h.broadcast(proto.NewMachinesEvent(h.machineList()))
 	h.machineEventsMu.Unlock()
 	h.meshTouch() // a member's record says which of its computers the center can reach through it
 	h.assistantUpdated()

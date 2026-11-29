@@ -342,10 +342,10 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 			UpdatedAt:    agedPendingSince,
 		},
 	}
-	if rule := snapshotDoneRuleWithConfig(agedPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleOwnerDecides {
+	if rule, _ := snapshotDoneRuleWithConfig(agedPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleOwnerDecides {
 		t.Fatalf("todos_v2=true aged pending_review (>12h SLA): want %q, got %q", ruleOwnerDecides, rule)
 	}
-	if rule := snapshotDoneRuleWithConfig(agedPending, nil, nil, nil, nil, now, time.UTC, cfgLegacy); rule != ruleFinishedUnseen {
+	if rule, _ := snapshotDoneRuleWithConfig(agedPending, nil, nil, nil, nil, now, time.UTC, cfgLegacy); rule != ruleFinishedUnseen {
 		t.Fatalf("todos_v2=false aged pending_review: want legacy %q, got %q", ruleFinishedUnseen, rule)
 	}
 
@@ -362,7 +362,7 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 			UpdatedAt:    freshPendingSince,
 		},
 	}
-	if rule := snapshotDoneRuleWithConfig(freshPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleAgentRunning {
+	if rule, _ := snapshotDoneRuleWithConfig(freshPending, nil, nil, nil, nil, now, time.UTC, cfgV2); rule != ruleAgentRunning {
 		t.Fatalf("todos_v2=true fresh pending_review (<12h SLA): want %q, got %q", ruleAgentRunning, rule)
 	}
 
@@ -370,15 +370,66 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	canWaitFresh := &todoAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-6 * time.Hour), ForBriefing: true}
 	canWaitAged := &todoAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-30 * time.Hour), ForBriefing: true}
 	plainTodo := Todo{ID: "todo_cw", Title: "Can wait task", CreatedAt: now.Add(-40 * time.Hour), UpdatedAt: now.Add(-6 * time.Hour)}
-	if rule := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitFresh, nil, nil, now, time.UTC, cfgV2); rule == ruleOwnerDecides {
+	if rule, _ := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitFresh, nil, nil, now, time.UTC, cfgV2); rule == ruleOwnerDecides {
 		t.Fatalf("todos_v2=true can_wait within 24h SLA must not escalate to %q", ruleOwnerDecides)
 	}
-	if rule := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitAged, nil, nil, now, time.UTC, cfgV2); rule != ruleOwnerDecides {
+	if rule, _ := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitAged, nil, nil, now, time.UTC, cfgV2); rule != ruleOwnerDecides {
 		t.Fatalf("todos_v2=true can_wait past 24h SLA: want %q, got %q", ruleOwnerDecides, rule)
 	}
 	// Legacy ignores ForBriefing and immediately treats outcomeDecide as ruleOwnerDecides.
-	if rule := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitFresh, nil, nil, now, time.UTC, cfgLegacy); rule != ruleOwnerDecides {
+	if rule, _ := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitFresh, nil, nil, now, time.UTC, cfgLegacy); rule != ruleOwnerDecides {
 		t.Fatalf("todos_v2=false can_wait should preserve legacy %q, got %q", ruleOwnerDecides, rule)
+	}
+}
+
+func TestTodosV2TasksSnapshotUsesProjectedCanWait(t *testing.T) {
+	s := manyTodos(0)
+	now := time.Now().UTC()
+	for _, decision := range []struct {
+		id  string
+		age time.Duration
+	}{
+		{"todo_deferred", time.Hour},
+		{"todo_escalated", 25 * time.Hour},
+	} {
+		at := now.Add(-decision.age)
+		s.todos.mu.Lock()
+		s.todos.todos[decision.id] = &Todo{ID: decision.id, Title: "Review a change", Origin: "conv_main",
+			CreatedAt: at.Add(-time.Hour), UpdatedAt: at,
+			Supervision: &Supervision{State: reviewNeedsUser, Supervisor: "conv_main", UpdatedAt: at,
+				Reviews: []TaskReview{{At: at, Verdict: reviewNeedsUser, Reason: "Choose a rollout option"}}}}
+		s.todos.mu.Unlock()
+		s.accept.mu.Lock()
+		if s.accept.asks == nil {
+			s.accept.asks = map[string]*acceptAsk{}
+		}
+		s.accept.loaded = true
+		s.accept.asks[decision.id] = &acceptAsk{AskedAt: at, Conclusion: true, Outcome: outcomeDecide,
+			Reason: "Choose a rollout option", Recommend: "Start with a pilot", ForBriefing: true}
+		s.accept.mu.Unlock()
+	}
+	for _, v2 := range []bool{true, false} {
+		setSettings(t, s, func(v *Settings) {
+			v.TodosV2 = boolPtr(v2)
+			v.TodosV2CanWaitSLAHours = intPtr(24)
+		})
+		var order []string
+		for _, task := range s.snapshotTasks(t.Context(), "") {
+			order = append(order, task.ID)
+			want := taskStateLabel("owner_wait")
+			if v2 && task.ID == "todo_deferred" {
+				want = "可稍后处理" // i18n-ignore: expected model snapshot text
+				if task.Health == taskStateLabel("owner_wait") {
+					t.Errorf("deferred task still has an active owner wait in its health: %+v", task)
+				}
+			}
+			if task.State != want {
+				t.Errorf("snapshot v2=%v: %s state = %q, want %q", v2, task.ID, task.State, want)
+			}
+		}
+		if len(order) != 2 || v2 && order[0] != "todo_escalated" {
+			t.Errorf("snapshot v2=%v task order = %v", v2, order)
+		}
 	}
 }
 

@@ -279,6 +279,7 @@
     <string name="chat_menu_share">Share</string>
     <string name="chat_menu_context">Use as context</string>
     <string name="chat_menu_edit">Edit</string>
+    <string name="chat_menu_more_actions">More message actions</string>
     <string name="chat_menu_context_title">%1$s · Message</string>
     <string name="chat_draft_read_failed">Couldn\'t read the draft; your typing stays on this page for now</string>
     <string name="chat_draft_save_failed">Couldn\'t save the draft. Your typing is still on this page; don\'t quit the app</string>

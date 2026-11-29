@@ -15,10 +15,25 @@ import (
 
 type integrationMail struct {
 	Mail
-	err error
+	accounts []mailwire.MailAccount
+	err      error
 }
 
-func (m integrationMail) ListAccounts() ([]mailwire.MailAccount, error) { return nil, m.err }
+func (m integrationMail) ListAccounts() ([]mailwire.MailAccount, error) { return m.accounts, m.err }
+
+func TestIntegrationMailAccountErrorPreservesSources(t *testing.T) {
+	needsMailModule(t)
+	h := New(Options{Dir: t.TempDir()})
+	h.bots.loaded = true
+	h.mail = integrationMail{accounts: []mailwire.MailAccount{{Status: "ok"}, {Status: "error"}}}
+	close(h.started)
+	for _, service := range h.IntegrationServices(t.Context()) {
+		if service.ID == "mail" && service.ExternalSources && service.Availability == integrationUnavailable(assistantwire.IntegrationReasonRuntimeError) {
+			return
+		}
+	}
+	t.Fatal("expected a Mail error with the external-source settings still available")
+}
 
 func TestIntegrationServiceReadsFollowProviderSwitches(t *testing.T) {
 	if !botport.InBuild() {

@@ -890,7 +890,10 @@ export function firstScreenOverBudget(bytes: [string, number][], budget = FIRST_
 // And 33 B for Dashboards phase 2 watch rendering (#13020): the idle renderer (ViewBody.tsx) wraps a lone metric's
 // label and detail instead of truncating and caps a row's value at max-w-[45%]. Core-only build on main 9760656350
 // with #13020 sends 46,124 B at idle (23 B over); 10 B of room on top.
-export const IDLE_TIER_BUDGET = 46_134;
+// And 37 B of chunk-hash gzip drift (#18345): no idle-tier source or raw byte size changed (Todos stays intent-loaded;
+// updating lazy locale catalogs changes the modules-standalone chunk hash imported by the 13 idle chunks, measuring
+// 46,135–46,140 B at idle vs 46,134 B). 31 B of room on top of the measured 46,140 B so the next main does not tip it.
+export const IDLE_TIER_BUDGET = 46_171;
 
 const gzip = promisify(gzipCompress);
 

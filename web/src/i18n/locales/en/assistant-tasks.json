@@ -221,5 +221,21 @@
   "dispatch_reason_switched": "Switched from the previous candidate to candidate {candidate}",
   "dispatch_reason_switched_detail": "Switched from the previous candidate ({detail}) to candidate {candidate}",
   "dispatch_reason_over_pace": "All candidates are over pace; using candidate {candidate} in order",
-  "dispatch_reason_fallback": "Preset {tier}: candidate {candidate} ({reason})"
+  "dispatch_reason_fallback": "Preset {tier}: candidate {candidate} ({reason})",
+  "tray_view_mode": "View mode",
+  "tray_view_overview": "Overview",
+  "tray_view_details": "Details",
+  "overview_summary_both": "{active} in progress · {external} waiting externally",
+  "overview_summary_active_one": "{count} in progress",
+  "overview_summary_active_other": "{count} in progress",
+  "overview_summary_external_one": "{count} waiting externally",
+  "overview_summary_external_other": "{count} waiting externally",
+  "overview_external_group": "Waiting externally · {count}",
+  "overview_active_step": "Working on {title}",
+  "overview_waiting_after": "Waiting for \"{title}\"",
+  "overview_waiting_after_more": "Waiting for \"{title}\" +{count}",
+  "overview_open_agent": "Agent",
+  "overview_open_agent_label": "Open Agent for \"{title}\"",
+  "overview_open_task_label": "Open task \"{title}\"",
+  "overview_standalone_agents": "Standalone Agents"
 }

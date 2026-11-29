@@ -74,6 +74,7 @@
   "err_development_external_quiesce": "This hub snapshots extra databases, extra roots, or another local manager that the built-in pause cannot stop. Configure both backup quiesce and resume commands in hub.json.",
   "err_development_topology": "Development updates require the Hub to start its built-in assistant.",
   "err_development_platform": "Development updates need a hub on Linux or macOS.",
+  "err_development_python": "Web development updates need Python 3.11 or later on the hub's PATH (python3, or python3.11 to python3.14). Install one, or put it on the PATH of the hub's service.",
   "err_development_quiesce": "The hub could not pause its writers for the backup: {error}",
   "err_computer_packages": "The hub updated, but computer packages could not be prepared. Their staged files are retained on the hub machine; inspect the update logs before redeploying computers.",
   "err_development_recovery": "An interrupted development update needs recovery. Inspect update/development/adopting.json and the retained snapshot on the hub machine before updating or changing sources.",

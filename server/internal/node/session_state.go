@@ -22,10 +22,12 @@ type stateFile struct {
 	// it only after persist returns; neither n.mu nor mu is held across persist. Node recovery/ultracode writers take
 	// their recoveryPersistMu / ultracodeState.persistMu before this lock (releasing n.mu after their own snapshots),
 	// and switchShare.drain releases switchShare.mu before adoptSwitch takes it.
-	persistMu sync.Mutex
-	mu        sync.Mutex
-	Sessions  map[string]sessionState `json:"sessions"`
-	persist   func(id string, v sessionState)
+	persistMu    sync.Mutex
+	mu           sync.Mutex
+	Sessions     map[string]sessionState `json:"sessions"`
+	olderStarts  map[string]bool
+	startAliases map[string]string
+	persist      func(id string, v sessionState)
 	// loading: the hub's copy has yet to come (Serve opens it before loadState runs, which closes it). Until then a
 	// session missing from Sessions may still be Persona's. Nil once loaded.
 	loading chan struct{}
@@ -62,6 +64,8 @@ type sessionState struct {
 	IsMain                  bool            `json:"is_main,omitempty"`
 	SupervisionInstructions string          `json:"supervision_instructions,omitempty"`
 	StartedAt               time.Time       `json:"started_at"`
+	ExternalResume          bool            `json:"external_resume,omitempty"`
+	LaunchTranscript        string          `json:"launch_transcript,omitempty"`
 	StopCause               proto.StopCause `json:"stop_cause,omitempty"`
 	StopCauseAt             int64           `json:"stop_cause_at,omitempty"`
 
@@ -135,7 +139,7 @@ type sessionState struct {
 	// PendingHandoff: the handoff of a switch to this session whose first message a dialog held back (engine_switch.go
 	// startEngine): put in front of the next message sent to the session, then cleared (send.go).
 	PendingHandoff *pendingHandoff `json:"pending_handoff,omitempty"`
-	// EngineRuntime: the engine runtime (Paseo, Cindy) whose new start wrote this record (recordEngineStart). The
+	// EngineRuntime: the engine runtime (Paseo, Cindy) whose new start wrote this record (recordRuntimeStart). The
 	// runtime keeps the Agent and none of its resumes writes the record again, so Cwd is where the Agent started; a
 	// terminal start or resume writes a whole new record without it, and a launcher switch carries the switch's. An
 	// extension's resume of a conversation its computer does not list passes on such a record alone, with no transcript
@@ -196,10 +200,16 @@ func (s *stateFile) merge(m map[string]sessionState) {
 				v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
 			}
 			s.Sessions[id] = v
-		} else if len(v.SegmentInputs) > 0 {
-			cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
+		} else {
+			if len(v.SegmentInputs) > 0 {
+				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
+			}
+			if cur.LaunchTranscript == "" {
+				cur.LaunchTranscript = v.LaunchTranscript
+			}
 			s.Sessions[id] = cur
 		}
+		s.indexStartAlias(id, s.Sessions[id].LaunchTranscript)
 	}
 }
 
@@ -442,6 +452,64 @@ func (s *stateFile) get(id string) (sessionState, bool) {
 	return v, ok
 }
 
+func (s *stateFile) personaStart(id string) (sessionState, bool) {
+	row, ok := s.get(id)
+	if ok && isCodexWaitID(id) && row.Launcher == "" {
+		return sessionState{}, false // a manually discovered waiting row only records its pane
+	}
+	return row, ok
+}
+
+func (s *stateFile) launchOrigin(id string) (owned, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.olderStarts[id] {
+		return true, true
+	}
+	if row, ok := s.Sessions[id]; ok && (!isCodexWaitID(id) || row.Launcher != "") {
+		return !row.ExternalResume, true
+	}
+	if alias := s.startAliases[id]; alias != "" {
+		if row, ok := s.Sessions[alias]; ok {
+			return !row.ExternalResume, true
+		}
+	}
+	return false, false
+}
+
+// indexStartAlias is called with mu held.
+func (s *stateFile) indexStartAlias(id, transcript string) {
+	if transcript == "" || transcript == id {
+		return
+	}
+	if s.startAliases == nil {
+		s.startAliases = make(map[string]string)
+	}
+	s.startAliases[transcript] = id
+}
+
+func (s *stateFile) rememberOlderStarts(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A state load that began before a live enable can arrive after its compact provenance.
+	if s.olderStarts == nil {
+		s.olderStarts = make(map[string]bool, len(ids))
+	}
+	for _, id := range ids {
+		if !isCodexWaitID(id) {
+			s.olderStarts[id] = true
+		}
+	}
+}
+
+func (s *stateFile) ownsLaunch(id string) bool {
+	owned, _ := s.launchOrigin(id)
+	return owned
+}
+
 // byStartOp finds the session started with opID, if any (#10674).
 func (s *stateFile) byStartOp(opID string) (string, sessionState, bool) {
 	if s == nil || opID == "" {
@@ -515,6 +583,10 @@ func (s *stateFile) put(id string, v sessionState) bool {
 	defer s.persistMu.Unlock()
 	s.mu.Lock()
 	if old, ok := s.Sessions[id]; ok {
+		v.ExternalResume = old.ExternalResume
+		if old.LaunchTranscript != "" {
+			v.LaunchTranscript = old.LaunchTranscript
+		}
 		v.SegmentRetired = old.SegmentRetired
 		if old.SegmentOperation != "" {
 			v.SegmentOperation = old.SegmentOperation
@@ -550,6 +622,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 	} else if len(v.SegmentInputs) > 0 {
 		v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
 	}
+	s.indexStartAlias(id, v.LaunchTranscript)
 	s.Sessions[id] = v
 	persist := s.persist
 	s.mu.Unlock()

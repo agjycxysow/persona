@@ -84,7 +84,8 @@ func upsertTodoBlocker(ctx context.Context, q queryRower, r TodoBlockerRow) (*To
 		state = EXCLUDED.state,
 		attempts = EXCLUDED.attempts,
 		updated_at = EXCLUDED.updated_at,
-		resolved_at = EXCLUDED.resolved_at`)
+		resolved_at = EXCLUDED.resolved_at,
+		wake_pending = false`)
 }
 
 // EnsureTodoBlocker inserts a missing blocker without reactivating a row that has already ended.
@@ -149,6 +150,16 @@ func (d *DB) ListTodoReadinessBlockers(ctx context.Context, todoIDs []string) ([
 	rows, err := d.pool.Query(ctx, `SELECT `+todoBlockerCols+` FROM todo_blockers
 		WHERE todo_id = ANY($1) AND (state = 'active' OR kind IN ('todo_stage', 'external_pr'))
 		ORDER BY created_at ASC, id ASC`, todoIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTodoBlockerRows(rows)
+}
+
+// ListMergeTrainBlockers reads the durable conflict and dismissal edges that participate in the PR queues.
+func (d *DB) ListMergeTrainBlockers(ctx context.Context) ([]TodoBlockerRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+todoBlockerCols+` FROM todo_blockers WHERE kind = 'merge_train'`)
 	if err != nil {
 		return nil, err
 	}
@@ -266,4 +277,40 @@ func (d *DB) IncrementTodoBlockerAttempts(ctx context.Context, id string, at tim
 		return nil, nil
 	}
 	return row, err
+}
+
+// FinishTodoBlockerWithWake ends the wait and records the replayable receipt in one statement.
+// An observation evaluated against an older wait cannot settle the row after it was rebound.
+func (d *DB) FinishTodoBlockerWithWake(ctx context.Context, id string, observedAt *time.Time, cancelled bool, at time.Time) (*TodoBlockerRow, error) {
+	state := TodoBlockerStateResolved
+	if cancelled {
+		state = TodoBlockerStateCancelled
+	}
+	row, err := scanTodoBlocker(d.pool.QueryRow(ctx, `UPDATE todo_blockers
+		SET state = $2, updated_at = $3, resolved_at = $3, wake_pending = true
+		WHERE id = $1 AND state = 'active' AND ($4::timestamptz IS NULL OR updated_at = $4)
+		RETURNING `+todoBlockerCols, id, state, at, observedAt))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return row, err
+}
+
+// PendingTodoBlockerWakes returns the newest unacknowledged transition for each to-do.
+func (d *DB) PendingTodoBlockerWakes(ctx context.Context) ([]TodoBlockerRow, error) {
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT ON (todo_id) `+todoBlockerCols+`
+		FROM todo_blockers WHERE wake_pending AND state <> 'active' ORDER BY todo_id, resolved_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTodoBlockerRows(rows)
+}
+
+// AckTodoBlockerWake retires this receipt and any earlier receipts for the same to-do.
+func (d *DB) AckTodoBlockerWake(ctx context.Context, row TodoBlockerRow) error {
+	_, err := d.pool.Exec(ctx, `UPDATE todo_blockers SET wake_pending = false
+		WHERE todo_id = $1 AND wake_pending AND state <> 'active' AND (resolved_at, id) <= ($2, $3)`,
+		row.TodoID, row.ResolvedAt, row.ID)
+	return err
 }

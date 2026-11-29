@@ -31,7 +31,7 @@ import (
 //   - whose it is: a message from any manager but the assistant the hub starts gets top-level "manager" (its id,
 //     replacing one it carried), so an app showing one manager's assistant page leaves the others' live updates out.
 //     The assistant's go without it, as they always did (one it carried is taken out): no "manager" is the
-//     assistant's (docs/protocol/protocol.md).
+//     assistant's (docs/protocol/protocol.md). A settings change always names its manager.
 //   - its place in the stream: a top-level "event_seq" is taken out. The apps read it from every message for their
 //     resume cursor, and only the event log numbers a message; an extension_operation, which the log does not keep,
 //     goes without one.
@@ -44,7 +44,7 @@ var managerMessageTypes = map[string]bool{
 	"assistant_view_block": true, "agents.triage": true, "direction_offer": true, "directions": true, "interaction_reanswered": true, "kb_selection": true, "launcher_health": true,
 	"model_profile": true, "navigation": true, "task_plan": true, "todos": true, "workspace_board": true, "workspace_board_settings": true,
 	"resources": true, "meeting_live": true, "urgent_call": true, "health_intake": true, "health_strength": true,
-	"health_items": true, "assistant_pages": true, "assistant_labs_seen": true,
+	"health_items": true, "assistant_pages": true, "assistant_labs_seen": true, "assistant_settings": true,
 	// its extensions' manager
 	"agents": true, "agents.prefs": true, "inbox": true, "mail_accounts": true, "messaging": true,
 	"extension_auth": true, "extension_operation": true, "extension_ui": true, "plugin_ui": true,
@@ -103,7 +103,7 @@ func (h *Hub) relayBroadcastFrom(from string, message json.RawMessage) error {
 	if err := h.ownRefs(from, m); err != nil {
 		return fmt.Errorf("%q: %w: dropped", clip(typ, 64), err)
 	}
-	if from == assistantwire.AssistantID {
+	if from == assistantwire.AssistantID && typ != string(assistantwire.SettingsChangedEventType) {
 		delete(m, ManagerQuery) // the hub says whose a message is, not the message
 	} else {
 		m[ManagerQuery] = from

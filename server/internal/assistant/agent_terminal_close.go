@@ -51,6 +51,9 @@ func (s *Service) closeEndedTerminal(ctx context.Context, machine, session strin
 		Closed bool `json:"closed"`
 	}
 	if err := s.call(ctx, machine, deviceSessionRetire, params, &out); err != nil {
+		if retirementPaneMissing(err) {
+			return true, nil
+		}
 		return false, err
 	}
 	return out.Closed, nil

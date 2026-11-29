@@ -555,7 +555,7 @@ struct UndeliveredBubble: View {
         // Copy, and Delete, from the long-press bar as on a message only on this phone (#6427).
         .messageActionBar(id: "undelivered-" + message.id, text: shown, isUser: true, date: message.at, pending: true,
                           delete: canManage ? MessageBarDelete(title: String(localized: "Delete"), run: requestDelete) : nil)
-        .alert("Delete this held message?", isPresented: $confirmingDelete) {
+        .accessibleConfirmationDialog("Delete this held message?", isPresented: $confirmingDelete, titleVisibility: .visible, hasCancel: true) {
             Button("Delete", role: .destructive, action: discard)
             Button("Cancel", role: .cancel) {}
         }

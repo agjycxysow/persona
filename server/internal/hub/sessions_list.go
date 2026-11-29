@@ -1172,7 +1172,7 @@ func (h *Hub) broadcastSessionListNotice() {
 	defer h.mu.Unlock()
 	for c := range h.clients {
 		if c.listMode {
-			c.sendJSON(map[string]any{"type": "sessions_list", "revision": revision})
+			c.sendJSON(proto.NewSessionsListEvent(revision))
 		}
 	}
 }
@@ -1192,5 +1192,5 @@ func sessionListErr(w http.ResponseWriter, err error) {
 // A paginated subscriber gets no whole list, including on reconnect. The HTTP
 // page/revision is authoritative; this event only wakes a delta/count request.
 func (h *Hub) sessionListNotice(c *client) {
-	c.sendJSON(map[string]any{"type": "sessions_list", "revision": h.sessionListIndex().Revision()})
+	c.sendJSON(proto.NewSessionsListEvent(h.sessionListIndex().Revision()))
 }

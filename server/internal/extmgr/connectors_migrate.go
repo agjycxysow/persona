@@ -41,12 +41,17 @@ func (h *Manager) restoreOwnConnector(id string) {
 	if r, ok := own.(interface{ Reload() }); ok {
 		r.Reload() // the plugin's may have signed in or out under the same id
 	}
+	cs, readErr := h.readConnectorSettings(context.Background())
+	if readErr != nil {
+		h.logf("connectors: settings: %v", readErr)
+	}
+	h.connectors.StartOff(id)
 	if err := h.addConnector(own); err != nil {
 		h.logf("connector %s: back to the hub's own: %v", id, err)
 		return
 	}
 	// The user's switches and settings as they are now (changed while the plugin's held the id), and GitHub's source.
-	h.restoreSwitchesOf(own, h.connectorSettings(context.Background()))
+	h.restoreConnectorPreferences(own, cs, readErr, h.connectorChange(id))
 	if id == "github" {
 		h.restoreGitHubSource(context.Background())
 	}
@@ -55,6 +60,9 @@ func (h *Manager) restoreOwnConnector(id string) {
 
 // removeExtensionConnector takes a plugin's connector out, and gives a migratable id back to the hub.
 func (h *Manager) removeExtensionConnector(id string) {
+	ch := h.connectorChange(id)
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
 	h.connectors.Remove(id)
 	h.restoreOwnConnector(id)
 }

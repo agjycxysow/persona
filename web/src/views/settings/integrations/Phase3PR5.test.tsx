@@ -68,6 +68,7 @@ let extensions: Record<string, HubExtensionDetail>;
 let policies: Record<string, Record<string, unknown>>;
 let bindingsByProvider: Record<string, unknown[]>;
 let imessageAI: boolean;
+let invalidArrayPath: string;
 
 const flush = async () => {
   for (let i = 0; i < 16; i++) {
@@ -144,6 +145,7 @@ beforeEach(() => {
   forgetChannels();
   requests = [];
   imessageAI = true;
+  invalidArrayPath = "";
   feishuBot = makeFeishuBot();
   groupAccess = {
     paired: true,
@@ -280,6 +282,7 @@ beforeEach(() => {
       enabled: true,
       description: "Extended Lark messaging and workspace automation.",
       contributes: { channel: ["larkx_chat"] },
+      contributions: [{ point: "channel", id: "larkx_chat", title: "LarkX Chat", enabled: true, can_disable: true }],
       secrets: [
         { name: "app_secret", title: "App Secret", required: true, set: true, hint: "8899" },
         { name: "webhook_signing_key", title: "Webhook Signing Key", required: false, set: false },
@@ -419,6 +422,9 @@ beforeEach(() => {
       const id = decodeURIComponent(url.match(/\/api\/v1\/extensions\/([^/?]+)\/-\/config/)![1]);
       const payload = body && typeof body === "object" ? (body as { config?: Record<string, unknown> }) : {};
       const cfg = payload.config ?? {};
+      if (id === "larkx" && invalidArrayPath) return Response.json({
+        code: "invalid_config", field: invalidArrayPath, message: "Choose a valid label",
+      }, { status: 400 });
       if (id === "larkx" && typeof cfg.rate_limit === "number" && cfg.rate_limit > 100) {
         return {
           ok: false,
@@ -431,6 +437,11 @@ beforeEach(() => {
         extensions[id] = { ...extensions[id], config: { ...(extensions[id].config ?? {}), ...cfg } as never };
       }
       return ok(extensions[id]);
+    }
+    if (url.includes("/extensions/larkx/-/contributions/channel/larkx_chat") && method === "PUT") {
+      const enabled = (body as { enabled: boolean }).enabled;
+      extensions.larkx = { ...extensions.larkx, contributions: [{ ...extensions.larkx.contributions![0], enabled }] };
+      return ok(extensions.larkx);
     }
     const extMatch = url.match(/\/api\/v1\/extensions\/([^/?]+)/);
     if (extMatch) {
@@ -481,6 +492,19 @@ afterEach(() => {
 });
 
 describe("Phase 3 PR 5 — 1. Feishu Bot (§3.5)", () => {
+  it("keeps only the file-managed credentials read-only when a hub has no projection", async () => {
+    feishuBot = makeFeishuBot({ from_config: true });
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot", manager: "assistant" }} />));
+    await flush();
+    const credentials = host.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-credentials"] > button')!;
+    await act(async () => credentials.click());
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="App ID"]')?.disabled).toBe(true);
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="App Secret"]')?.disabled).toBe(true);
+    expect(host.textContent).toContain(t("settings-feishubot.credentials_managed"));
+    const enable = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-feishubot.enable")}"]`)!;
+    expect(enable.disabled).toBe(false);
+  });
+
   it("renders L1 Hero with unique master switch, eliminates duplicates, relocates LarkSync to L2-B, splits 6 core + folded advanced, folds blocked/agents/credentials, and isolates DangerZone Dialogs", async () => {
     bindingsByProvider.lark = [
       {
@@ -494,7 +518,7 @@ describe("Phase 3 PR 5 — 1. Feishu Bot (§3.5)", () => {
       },
     ];
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot" }} onOpenSources={vi.fn()} onSettings={vi.fn()} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot", manager: "assistant" }} onOpenSources={vi.fn()} onSettings={vi.fn()} />);
     });
     await flush();
 
@@ -592,7 +616,7 @@ describe("Phase 3 PR 5 — 1. Feishu Bot (§3.5)", () => {
     };
     feishuBot = makeFeishuBot({ owner: null, connected: false });
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot" }} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot", manager: "assistant" }} />);
     });
     await flush();
 
@@ -604,7 +628,7 @@ describe("Phase 3 PR 5 — 1. Feishu Bot (§3.5)", () => {
     // Without secret: Hero quick action offers scan-to-create.
     feishuBot = makeFeishuBot({ has_secret: false, app_id: "", owner: null, connected: false });
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot" }} key="no-secret" />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot", manager: "assistant" }} key="no-secret" />);
     });
     await flush();
     expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("settings-feishubot.create_start"));
@@ -614,7 +638,7 @@ describe("Phase 3 PR 5 — 1. Feishu Bot (§3.5)", () => {
 describe("Phase 3 PR 5 — 2. Auth + Data-stream Extension (Steam, §3.8)", () => {
   it("deduplicates Connection status & Sign out when showAuth is true, shows last_sync in Hero, renders PolicySummaryRow with hideEmptyFlows, and consolidates destructive actions in L4 DangerZone", async () => {
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "extension", id: "steam", connectorId: "steam_conn" }} />);
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "steam", connectorId: "steam_conn", manager: "assistant" }} />);
     });
     await flush();
 
@@ -658,7 +682,7 @@ describe("Phase 3 PR 5 — 2. Auth + Data-stream Extension (Steam, §3.8)", () =
     };
     connectors = connectors.map((c) => (c.id === "steam_conn" ? { ...c, status: "not_signed_in", account: undefined } : c));
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "extension", id: "steam", connectorId: "steam_conn" }} />);
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "steam", connectorId: "steam_conn", manager: "assistant" }} />);
     });
     await flush();
 
@@ -704,9 +728,9 @@ describe("Phase 3 PR 5 — 3. Channel + Multi-config Extension & Zero-Schema Aut
     expect(tiered.overflow.map((f) => f.name)).toEqual(["opt_1", "opt_2", "second_obj"]);
   });
 
-  it("merges channel delivery/routing/features without 3-layer subheadings, suppresses redundant enable switch, conditionally discloses thread_idle_hours with presets, auto-folds >6 fields, opens on validation error, and shows exact unsaved count", async () => {
+  it("merges channel delivery, routing and features with an independent switch and opens folded validation errors", async () => {
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", channelId: "larkx_chat" }} />);
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", channelId: "larkx_chat", manager: "assistant" }} />);
     });
     await flush();
 
@@ -719,12 +743,12 @@ describe("Phase 3 PR 5 — 3. Channel + Multi-config Extension & Zero-Schema Aut
     expect(connSec.textContent).toContain("App Secret");
     expect(connSec.textContent).not.toContain("Webhook Signing Key");
 
-    // L2 Channel merges Send-to + routing + features into one card; no redundant channel enable switch; thread_idle_hours hidden under channel_default.
+    // L2 Channel merges Send-to, routing, features and the independent switch in one card.
     const chanSec = section("channel")!;
     expect(chanSec.textContent).toContain(t("settings-channels.target_row"));
     expect(chanSec.textContent).toContain(t("settings-integrations.thread_mode_title"));
     expect(chanSec.textContent).toContain("Questions & approvals");
-    expect(chanSec.textContent).not.toContain(t("settings-channels.enable", { name: "LarkX Chat" }));
+    expect(chanSec.textContent).toContain(t("settings-channels.enable", { name: "LarkX Chat" }));
     expect(chanSec.textContent).not.toContain(t("settings-integrations.thread_idle_hours_title"));
     // Zero nested 3-layer h2 headings inside the merged channel routing card.
     const mergedCard = chanSec.querySelector('[data-settings-group="channel-routing-delivery"]')!;
@@ -781,13 +805,58 @@ describe("Phase 3 PR 5 — 3. Channel + Multi-config Extension & Zero-Schema Aut
 
   it("keeps channel enable switch visible with a disabled notice when the channel itself is disabled", async () => {
     channels.larkx_chat = { ...channels.larkx_chat, enabled: false, state: "disabled" };
+    extensions.larkx.contributions![0].enabled = false;
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", channelId: "larkx_chat" }} />);
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", channelId: "larkx_chat", manager: "assistant" }} />);
     });
     await flush();
     const chanSec = section("channel")!;
     expect(chanSec.textContent).toContain(t("settings-integrations.channel_disabled_notice"));
     expect(chanSec.querySelector(`[role="switch"][aria-label="${t("settings-channels.enable", { name: "LarkX Chat" })}"]`)).not.toBeNull();
+  });
+
+  it("pauses and resumes an independent channel on a composite extension without changing the extension or connector", async () => {
+    const connector: HubConnector = { id: "larkx-records", name: "LarkX Records", status: "ok", enabled: true, capabilities: ["login", "archive"] };
+    connectors.push(connector);
+    extensions.larkx.contributes!.connectors = [connector.id];
+    extensions.larkx.contributions!.push({ point: "connectors", id: connector.id, enabled: true, can_disable: false, via: "connector" });
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", manager: "assistant" }} />));
+    await flush();
+    const channel = () => section("channel")!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-channels.enable", { name: "LarkX Chat" })}"]`)!;
+    const connectorSwitch = section("connection")!.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("lib-connectors.switch_sync", { name: connector.name })}"]`)!;
+    expect(connectorSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(channel().getAttribute("aria-checked")).toBe("true");
+    await act(async () => channel().click());
+    await flush();
+    expect(channel().getAttribute("aria-checked")).toBe("false");
+    expect(section("channel")!.textContent).toContain(t("settings-integrations.channel_disabled_notice"));
+    await act(async () => channel().click());
+    await flush();
+    expect(channel().getAttribute("aria-checked")).toBe("true");
+    expect(requests.filter((request) => request.method === "PUT").map(({ url, body }) => ({ path: url.split("?")[0], body }))).toEqual([
+      { path: "/api/v1/extensions/larkx/-/contributions/channel/larkx_chat", body: { enabled: false } },
+      { path: "/api/v1/extensions/larkx/-/contributions/channel/larkx_chat", body: { enabled: true } },
+    ]);
+  });
+
+  it.each(["list[0].field", "list.0.field"])("unfolds the entry field when a save returns %s", async (errorPath) => {
+    invalidArrayPath = errorPath;
+    extensions.larkx.form!.fields!.push({ name: "list", type: "array", title: "Saved entries", section: "advanced", secret: { name: "token", title: "Token" },
+      items: { name: "entry", type: "object", fields: [{ name: "field", type: "string", title: "Entry label" }] } });
+    extensions.larkx.config!.list = [{ _id: "example-entry", field: "Initial" }];
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", manager: "assistant" }} />));
+    await flush();
+    const disclosure = section("extension-settings")!.querySelector<HTMLButtonElement>('[data-disclosure-row="advanced"] > button')!;
+    await act(async () => disclosure.click());
+    const entry = host.querySelector<HTMLInputElement>('[data-field="list[0].field"] input')!;
+    await act(async () => setInputValue(entry, "Rejected"));
+    await act(async () => disclosure.click());
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    const save = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === t("common.save"))!;
+    await act(async () => save.click());
+    await flush();
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-field="list[0].field"] [role="alert"]')?.textContent).toBe("Choose a valid label");
   });
 });
 
@@ -795,7 +864,7 @@ describe("Phase 3 PR 5 — 4. Tool Extensions & iMessage (§3.10)", () => {
   it("promotes uiPages workbench and device toggles to top of L2 for tool extensions", async () => {
     const onPage = vi.fn();
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "extension", id: "toolkit" }} onPage={onPage} />);
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "toolkit", manager: "assistant" }} onPage={onPage} />);
     });
     await flush();
 
@@ -806,12 +875,12 @@ describe("Phase 3 PR 5 — 4. Tool Extensions & iMessage (§3.10)", () => {
     expect(sectionIds().indexOf("extension-settings")).toBeLessThan(sectionIds().indexOf("management"));
     const boardBtn = [...sec.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Kanban Board"))!;
     act(() => boardBtn.click());
-    expect(onPage).toHaveBeenCalledWith("toolkit", "board", undefined);
+    expect(onPage).toHaveBeenCalledWith("toolkit", "board", "assistant");
   });
 
   it("isolates iMessage hub-data deletion into L4 DangerZone with Dialog and disables delete while Hand to Persona is on", async () => {
     act(() => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "imessage" }} onSettings={vi.fn()} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "imessage", manager: "assistant" }} onSettings={vi.fn()} />);
     });
     await flush();
 

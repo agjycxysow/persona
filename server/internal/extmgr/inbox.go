@@ -209,6 +209,7 @@ func (h *Manager) inboxManagerConnected() {
 // (inbox.collected), which applies them before it answers. Not connected, or not taken, what was read is kept for the
 // next round, and a full round is owed once one is taken again (inboxLoop).
 func (h *Manager) collectInbox(ctx context.Context, round inboxRound) error {
+	h.retryConnectorPreferences(ctx)
 	h.inbox.init()
 	if err := h.inbox.lock(ctx); err != nil {
 		return err

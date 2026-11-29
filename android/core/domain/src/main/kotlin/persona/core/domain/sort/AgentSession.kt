@@ -4,7 +4,13 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
 import persona.core.contracts.WorkState
+import persona.core.contracts.agentView
+import persona.core.contracts.generated.AgentPhase
+import persona.core.contracts.generated.AgentView
+import persona.core.contracts.generated.ReasonAsks
+import persona.core.contracts.generated.ReasonJustFinished
 import persona.core.contracts.parseTime
+import persona.core.contracts.waitsInBackgroundView
 import java.time.Instant
 import kotlinx.serialization.json.*
 
@@ -25,21 +31,27 @@ data class AgentSession(
     val seenPlace: AgentSeenPlace? = null,
 ) {
     val id: String get() = session.key.path
+    /**
+     * The manager's view of this row (`Session.view`, docs/protocol/agent-states.md "Five phases"): its phase, reason,
+     * whether Needs you counts it, and its rank. Every grouping, count and word of the list reads it.
+     */
+    val view: AgentView get() = session.agentView
+    val phase: AgentPhase get() = view.phase
+    /** The older host vocabulary, folded with its children: read receipts, the composer and terminal controls go by it. */
     val state: AgentState get() = session.foldedState
     val isLive: Boolean get() = state != AgentState.Offline
     val isQuiet: Boolean get() = state == AgentState.Idle || state == AgentState.Unknown
     val isWaiting: Boolean get() = isQuiet && (session.waiting
         ?: (session.loop != null || !session.background.isNullOrEmpty() || hasRunningSubagent || session.work?.hubWaits == true))
     /**
-     * Awaiting Reply (#5096, docs/protocol/agent-states.md): seen, but it stopped on a question nobody answered yet. Not quiet unless
-     * muted ([awaitsReply] with the mutes): its space stays open and it stays out of the idle folds.
+     * Awaiting Reply (#5096, D-A of docs/plans/plan-typed-core.md): Done, its reason the question nobody answered yet. Not
+     * quiet: its space stays open and it stays out of the idle folds.
      */
-    val asksYou: Boolean get() = state == AgentState.Idle && session.awaitsReply
-    /** A triaged-done turn nobody has opened yet; muted rows remain ordinary Seen. */
-    val justFinished: Boolean get() = state == AgentState.Idle && session.work?.justFinished == true
-    /** Working, but all it still runs in the background only waits (iOS `Session.waitsInBackground`, #6045). */
-    val waitsInBackground: Boolean get() = state == AgentState.Working && session.backgroundWaiting &&
-        (session.children?.working ?: 0) == 0 && (session.children?.needsYou ?: 0) == 0
+    val asksYou: Boolean get() = view.reason is ReasonAsks
+    /** Done, a turn the hub's triage found finished before anybody looked (#9751). */
+    val justFinished: Boolean get() = view.reason is ReasonJustFinished
+    /** Working, but all it still runs in the background only waits (#6045): the view's `background` reason, `waiting`. */
+    val waitsInBackground: Boolean get() = session.waitsInBackgroundView
     /**
      * Working while its turn has ended, because a workflow runs (iOS `Session.isBackgroundWorking`, #2935): its state is written
      * "Working (Background)" where a state is spelled out ([stateWord]). iOS reads it off the running workflows, not off the
@@ -48,8 +60,9 @@ data class AgentSession(
     val isBackgroundWorking: Boolean get() = !session.assistant && state == AgentState.Working &&
         // a summary row's count also covers a run it sends no progress for (an older runtime's background entry, #5888)
         (session.runningWorkflows.isNotEmpty() || (session.waiting != null && (session.runningWorkflowsCount ?: 0) > 0))
-    fun awaitsReply(mutes: AgentPreferences): Boolean = asksYou && !mutes.mutes(this)
-    fun justFinished(mutes: AgentPreferences): Boolean = justFinished && !mutes.mutes(this)
+    /** The manager already weighed the mutes into a view it sent; an older manager's row is muted here, as before. */
+    fun awaitsReply(mutes: AgentPreferences): Boolean = asksYou && (session.view != null || !mutes.mutes(this))
+    fun justFinished(mutes: AgentPreferences): Boolean = justFinished && (session.view != null || !mutes.mutes(this))
     /** Held rows stay out of idle folds; quiet-space membership separately includes [AgentSpace.quiet]. */
     fun stays(mutes: AgentPreferences): Boolean = !isQuiet || heldInList || isWaiting || awaitsReply(mutes) || justFinished(mutes)
     val updatedAt: Instant? get() = parseTime(session.updatedAt)
@@ -85,7 +98,8 @@ data class AgentSession(
      * the session, so the shared core's DEBUG shadow reads the same row.
      */
     fun heldAsFinished(): AgentSession =
-        copy(heldFinished = true, session = session.copy(work = (session.work ?: WorkState()).copy(justFinished = true)))
+        copy(heldFinished = true, session = session.copy(work = (session.work ?: WorkState()).copy(justFinished = true),
+            view = session.view?.copy(phase = AgentPhase.Done, reason = ReasonJustFinished(), rank = 32)))
 
     companion object {
         fun fromJson(value: JsonObject) = AgentSession(

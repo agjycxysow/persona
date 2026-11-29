@@ -591,8 +591,7 @@ private fun TaskCard(todo: Todo, host: AssistantTaskHost) {
                     // Nothing to say a word to: the ways out are on the card — start it again as it was, or let it go.
                     JButton(stringResource(R.string.chat_tasks_retry), { host.tasks.retryTask(todo, host.onError) }, kind = JButtonKind.Quiet, size = JButtonSize.Small,
                         icon = PhIcons.ArrowClockwise, loading = TasksStore.retryKey(todo.id) in busy)
-                    JButton(stringResource(R.string.chat_tasks_remove), { host.tasks.removeTask(todo, host.onError) }, kind = JButtonKind.Destructive, size = JButtonSize.Small,
-                        icon = PhIcons.Trash)
+                    TaskRemoveButton(todo, host, icon = PhIcons.Trash)
                 } else {
                     // The model service cut its turn off: "Continue" tells its agent to go on, as the chat's "Retry" does (#1516).
                     if (cut?.canContinue == true) JButton(stringResource(R.string.chat_tasks_continue), { host.tasks.retryTask(todo, host.onError) }, kind = JButtonKind.Quiet,

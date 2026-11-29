@@ -97,7 +97,6 @@ type Options struct {
 type Service struct {
 	toolVisibility   toolVisibilityBook
 	blockerReconcile todoBlockerReconciler
-	mergeTrain       mergeTrainCoordinator
 	// modules are the feature modules loaded (modules.go); nil, none.
 	modules *kernel.Kernel
 	// moduleSwitch is the same list as the provider seams read it (moduleswitch): recording's and Lark's layers.
@@ -1112,6 +1111,15 @@ func (s *Service) event(ctx context.Context, ev map[string]any) {
 		if s.conversationIDAvailable(ctx, id) != nil {
 			return // a deleted conversation's content goes to nobody
 		}
+	}
+	s.broadcastEvent(ctx, ev)
+}
+
+// conversationEvent sends the apps ev, an event with conversation's content, unless that conversation was deleted
+// (the typed form of event's check, #15397 P7).
+func (s *Service) conversationEvent(ctx context.Context, conversation string, ev any) {
+	if s.conversationIDAvailable(ctx, conversation) != nil {
+		return // a deleted conversation's content goes to nobody
 	}
 	s.broadcastEvent(ctx, ev)
 }

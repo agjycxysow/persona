@@ -46,7 +46,7 @@ import { LarkSyncSection } from "./LarkSyncSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const client: ScopedAssistantClient = { managerId: "work", key: "work-sync", request: vi.fn(), subscribe: () => () => {} };
+const client: ScopedAssistantClient = { managerId: "work", key: "work-sync", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: vi.fn(), subscribe: () => () => {} };
 const HOUR = 3600_000;
 const binding = (over: Partial<LarkSyncBinding> = {}): LarkSyncBinding => ({
   key: "primary~a1",

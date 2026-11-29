@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 )
 
@@ -92,6 +93,9 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 		return err
 	}
 	names, err := hh.PaneForeground(ctx, ref)
+	if herdr.IsPaneNotFound(err) {
+		return n.confirmHerdrPaneGone(ctx, id, pane)
+	}
 	if err != nil {
 		return err
 	}
@@ -112,5 +116,9 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 			return err
 		}
 	}
-	return target.c.PaneClose(ctx, target.id)
+	err = target.c.PaneClose(ctx, target.id)
+	if herdr.IsPaneNotFound(err) {
+		return n.confirmHerdrPaneGone(ctx, id, pane)
+	}
+	return err
 }

@@ -6,6 +6,7 @@ import { initI18n, t } from "../../../i18n";
 import { setPairedToken } from "../../../lib/api";
 import { MANAGER_HEADER, resetManagerChoice } from "../../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../../lib/managers";
+import { ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { useExtensionBinding, useExtensionConfiguration } from "./extensionDrafts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,7 +21,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 function ConfigurationProbe() {
-  const binding = useExtensionBinding(id, manager);
+  const binding = useExtensionBinding(id, ownedAssistant(manager));
   const { draft, edit, save, saveNow, canSave, checkFailed } = useExtensionConfiguration(id, binding, undefined);
   return <>
     <output data-name>{String(draft.name ?? "")}</output>

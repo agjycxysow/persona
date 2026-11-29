@@ -627,7 +627,7 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 			return false, nil // an unknown deployment or an ordinary open PR adds no deployment evidence
 		}
 		st.Deploy = &deployWatch{PR: pr, Since: at.UTC(), Hub: r.Hub, State: r.State, Merged: merged, CheckedAt: at.UTC(), Gate: reason}
-		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow)
+		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false)
 		return true, nil
 	})
 	return err

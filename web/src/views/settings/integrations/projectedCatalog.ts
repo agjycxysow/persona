@@ -23,7 +23,7 @@ export function projectionStatus(
   }
   switch (state) {
     case "available": return { text: t("settings-integrations.projection_available"), tone: "green" };
-    case "needs_setup": return { text: t("settings-integrations.status_not_configured"), tone: "orange" };
+    case "needs_setup": return { text: t("settings-integrations.status_not_configured"), tone: "idle" };
     case "disabled": return { text: t("settings-integrations.status_off"), tone: "idle" };
     case "module_off": return { text: t("settings-integrations.projection_module_off"), tone: "idle" };
     case "read_only": return { text: t("settings-integrations.projection_read_only"), tone: "idle" };

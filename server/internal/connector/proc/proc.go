@@ -92,8 +92,9 @@ var (
 
 // Conn is the connector of one program.
 type Conn struct {
-	cfg    Config
-	events chan struct{} // a scope is pending; one slot, so Watch wakes once for any number of them
+	cfg         Config
+	events      chan struct{} // a scope is pending; one slot, so Watch wakes once for any number of them
+	optionsEdit sync.Mutex    // serializes options.set and startup replay
 
 	mu sync.Mutex
 	// pending are the scopes the program reported changed that Watch has not passed on yet: one each, so a backlog

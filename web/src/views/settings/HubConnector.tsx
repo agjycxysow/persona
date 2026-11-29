@@ -236,7 +236,7 @@ function ConnectorResource({ id, manager, onBack, onChannel, client }: Connector
       {c && id === "imessage" && <IMessageSections client={client} />}
 
       {c && id === "github" && signsInHere(c) && <GitHubSections c={c} client={client} reload={reload} />}
-      {c && id !== "github" && (signsInHere(c) || undescribed(c)) && <SignInSections c={c} client={client} reload={reload} />}
+      {c && id !== "github" && id !== "imessage" && (signsInHere(c) || undescribed(c)) && <SignInSections c={c} client={client} reload={reload} />}
 
       {c && c.status !== "ok" && !!c.guide?.length && (
         <Group title={t("settings-hubconnector.fix_title")}>
@@ -462,21 +462,43 @@ export function IMessageSections({ client, hideDelete = false, hideReadOnlyNote 
   hideDelete?: boolean;
   hideReadOnlyNote?: boolean;
 } = {}) {
+  const settings = useIMessageSettings(client);
+  return <IMessageGroups {...settings} hideDelete={hideDelete} hideReadOnlyNote={hideReadOnlyNote} />;
+}
+
+/** Both Settings hosts use the same status, deletion precondition, and Messages-specific operations. */
+export function useIMessageSettings(client?: ScopedAssistantClient, enabled = true, onChanged?: () => void) {
   const [st, setSt] = useState<IMessageStatus | null>(null);
   const [busy, setBusy] = useState<"" | "ai" | "delete">("");
   const [confirm, setConfirm] = useState(false);
   const [deleted, setDeleted] = useState("");
   const [error, setError] = useState("");
+  const reads = useRef(0);
+  const load = useCallback((fresh = false) => {
+    if (!enabled) return;
+    const read = ++reads.current;
+    void imessageStatus(client, fresh).then(
+      (next) => { if (read === reads.current) setSt(next); },
+      () => { if (read === reads.current) setSt(null); },
+    );
+  }, [client, enabled]);
   useEffect(() => {
-    imessageStatus(client).then(setSt, () => setSt(null));
-  }, [client]);
+    load();
+    return () => { reads.current++; };
+  }, [load]);
+
+  const ai = enabled ? st?.ai : undefined;
+  const canDelete = ai === false && !busy;
 
   const setAI = async (on: boolean) => {
+    if (ai === undefined || busy) return;
+    reads.current++;
     setBusy("ai");
     try {
       setSt(await setIMessageAI(on, client));
       setDeleted("");
       setError("");
+      onChanged?.();
     } catch (e) {
       setError(t("settings-hubconnector.imessage_ai_failed", { error: errorText(e) }));
     } finally {
@@ -484,11 +506,13 @@ export function IMessageSections({ client, hideDelete = false, hideReadOnlyNote 
     }
   };
   const remove = async () => {
+    if (!canDelete) return;
     setBusy("delete");
     try {
       setDeleted(deletedLine(await deleteIMessageData(client)));
       setError("");
       setConfirm(false);
+      onChanged?.();
     } catch (e) {
       setError(t("settings-hubconnector.imessage_delete_failed", { error: errorText(e) }));
       setConfirm(false);
@@ -497,21 +521,12 @@ export function IMessageSections({ client, hideDelete = false, hideReadOnlyNote 
     }
   };
 
-  return (
-    <IMessageGroups
-      ai={st?.ai}
-      busy={busy}
-      deleted={deleted}
-      error={error}
-      confirm={confirm}
-      hideDelete={hideDelete}
-      hideReadOnlyNote={hideReadOnlyNote}
-      onAI={(on) => void setAI(on)}
-      onDelete={() => setConfirm(true)}
-      onCancel={() => setConfirm(false)}
-      onConfirm={() => void remove()}
-    />
-  );
+  return { ai, busy, deleted, error, confirm, canDelete, load,
+    onAI: (on: boolean) => void setAI(on),
+    onDelete: () => { if (canDelete) setConfirm(true); },
+    onCancel: () => { if (busy !== "delete") setConfirm(false); },
+    onConfirm: () => void remove(),
+  };
 }
 
 /** The groups as drawn, apart from loading them (for the tests). */
@@ -549,6 +564,7 @@ export function IMessageGroups({ ai, busy, deleted, error, confirm, hideDelete =
               >
                 {t("settings-hubconnector.imessage_delete")}
               </button>
+              {ai && <p className="mt-1 text-submeta text-ink-3">{t("settings-hubconnector.imessage_delete_blocked")}</p>}
             </div>
           )}
           {deleted && <p className="px-4 py-2.5 text-[12px] text-ink-2">{deleted}</p>}

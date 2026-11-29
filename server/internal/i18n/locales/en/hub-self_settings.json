@@ -2,6 +2,7 @@
   "title_inbox_rules": "Inbox sorting rules",
   "title_agent_rules": "Inbox task-linking rules",
   "title_mail": "Mail",
+  "title_lark": "Lark",
   "none": "(none)",
   "change": "Change {title}: {before} → {after}",
   "no_change": "{title}: no change",

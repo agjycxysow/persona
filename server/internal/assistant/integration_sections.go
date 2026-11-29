@@ -23,7 +23,7 @@ func (b *integrationBook) sections(ctx context.Context, node *integrationNode, r
 			connection := n.section(assistantwire.IntegrationSectionKindConnection, state, false)
 			connection.CredentialsReadOnly = n.credentialsReadOnly
 			out = append(out, connection)
-			if n.serviceHasChannel {
+			if n.serviceHasChannel || n.storesData {
 				out = append(out, n.section(assistantwire.IntegrationSectionKindInboxAndSync, state, false))
 			}
 		case assistantwire.IntegrationKindChannel:

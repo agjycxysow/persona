@@ -4,14 +4,14 @@ import (
 	"context"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // todoV2WakeDigestEntry revalidates the event at each delivery boundary. A failed store read leaves it retryable.
 func (s *Service) todoV2WakeDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	t, ok := s.todoNow(g.Todo)
-	if !ok || t.DoneAt != nil || t.Cancelled() || !s.settings(ctx).todosV2On() || g.Key == "" {
+	if !ok || t.DoneAt != nil || t.Cancelled() || g.Key == "" ||
+		g.Kind != sigBlockersUnblocked && !s.settings(ctx).todosV2On() {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	wake := prompts.SuperviseTodoV2Wakeup{Kind: g.Kind}
@@ -23,13 +23,14 @@ func (s *Service) todoV2WakeDigestEntry(ctx context.Context, g superviseSignal, 
 		}
 		wake.BlockerPRs = g.BlockerPRs
 	case sigMergeTrainTurn:
-		head, ok := s.mergeTrainHeadForWake(g)
+		head, ok, err := s.mergeTrainHeadForWake(ctx, g)
 		if !ok {
-			return prompts.SuperviseEntry{}, false, false
+			return prompts.SuperviseEntry{}, false, err != nil
 		}
 		wake.PR, wake.PreviousPR = head.PRURL, g.MergeTrainTurn.PreviousPRURL
 		wake.PreviousClosed = g.MergeTrainTurn.PreviousState == "closed"
-		wake.NeedsApproval = head.Policy == mergetrain.PolicyHumanReviewRequired && !head.Approved
+		wake.PreviousDismissed = g.MergeTrainTurn.PreviousState == "dismissed"
+		wake.NeedsApproval = !head.Approved
 	case sigWriteConflict:
 		pair, peer, err := s.recheckWriteConflict(ctx, g)
 		if peer.ID == "" {

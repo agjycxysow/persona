@@ -1,0 +1,513 @@
+{
+  "cases": [
+    {
+      "name": "built-in integrations catalog",
+      "expected": {
+        "catalog": {
+          "items": [
+            {
+              "ref": {
+                "manager": "assistant",
+                "kind": "extension",
+                "id": "imessage"
+              },
+              "name": "Messages",
+              "origin": "builtin_extension",
+              "capabilities": [
+                "data",
+                "tools"
+              ],
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "name": "Lark",
+              "origin": "builtin_service",
+              "capabilities": [
+                "data"
+              ],
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "name": "Mail",
+              "origin": "builtin_service",
+              "capabilities": [
+                "data"
+              ],
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              }
+            }
+          ],
+          "counts": {
+            "all": 3,
+            "channels": 0,
+            "data": 3,
+            "tools": 1
+          },
+          "availability": [
+            {
+              "source": "extensions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "channels",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "connectors",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "subscriptions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "module_feature": "module.mail",
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "/extension/imessage",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {
+              "manager": "assistant",
+              "kind": "extension",
+              "id": "imessage"
+            },
+            "name": "Messages",
+            "origin": "builtin_extension",
+            "capabilities": [
+              "data",
+              "tools"
+            ],
+            "availability": {
+              "state": "available"
+            }
+          },
+          "sections": [
+            {
+              "kind": "connection",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "inbox_and_sync",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "external_sources",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "extension_configuration",
+              "ref": {
+                "manager": "assistant",
+                "kind": "extension",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings",
+              "configuration_groups": [
+                "general"
+              ]
+            },
+            {
+              "kind": "information_access",
+              "ref": {
+                "manager": "assistant",
+                "kind": "extension",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "lifecycle",
+              "ref": {
+                "manager": "assistant",
+                "kind": "extension",
+                "id": "imessage"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            }
+          ],
+          "availability": [
+            {
+              "source": "extensions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "channels",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "connectors",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "subscriptions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "module_feature": "module.mail",
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "/service/lark",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {
+              "manager": "assistant",
+              "kind": "service",
+              "id": "lark"
+            },
+            "name": "Lark",
+            "origin": "builtin_service",
+            "capabilities": [
+              "data"
+            ],
+            "availability": {
+              "state": "available"
+            }
+          },
+          "sections": [
+            {
+              "kind": "connection",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "connection",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "inbox_and_sync",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "external_sources",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            }
+          ],
+          "availability": [
+            {
+              "source": "extensions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "channels",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "connectors",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "subscriptions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "module_feature": "module.mail",
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "/service/mail",
+      "expected": {
+        "detail": {
+          "item": {
+            "ref": {
+              "manager": "assistant",
+              "kind": "service",
+              "id": "mail"
+            },
+            "name": "Mail",
+            "origin": "builtin_service",
+            "capabilities": [
+              "data"
+            ],
+            "availability": {
+              "state": "unavailable",
+              "reason": "runtime_error"
+            }
+          },
+          "sections": [
+            {
+              "kind": "connection",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "mail"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "connection",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "inbox_and_sync",
+              "ref": {
+                "manager": "assistant",
+                "kind": "connector",
+                "id": "mail"
+              },
+              "availability": {
+                "state": "available"
+              },
+              "edit": "settings"
+            },
+            {
+              "kind": "external_sources",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              },
+              "edit": "settings"
+            }
+          ],
+          "availability": [
+            {
+              "source": "extensions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "channels",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "connectors",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "subscriptions",
+              "availability": {
+                "state": "available"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "mail"
+              },
+              "module_feature": "module.mail",
+              "availability": {
+                "state": "unavailable",
+                "reason": "runtime_error"
+              }
+            },
+            {
+              "source": "service",
+              "ref": {
+                "manager": "assistant",
+                "kind": "service",
+                "id": "lark"
+              },
+              "availability": {
+                "state": "available"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

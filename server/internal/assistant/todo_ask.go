@@ -87,6 +87,7 @@ type listedTodo struct {
 	RepoGate               *repoGate                         `json:"repo_gate,omitempty"`
 	ItemType               string                            `json:"item_type,omitempty"`
 	ChildSummary           *todoChildSummary                 `json:"child_summary,omitempty"`
+	ParentTitle            string                            `json:"parent_title,omitempty"`
 	EffectiveDirectionID   string                            `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string                            `json:"effective_direction_name,omitempty"`
 }
@@ -154,7 +155,11 @@ func (w awaitingAccept) verificationDetails(web, verdict string) (summary, link 
 // todoAsks are the open asks by to-do id, in the request's language: the ones the briefing lists (not passed, not ended,
 // not from before the to-do's latest reopen).
 func (s *Service) todoAsks(ctx context.Context) map[string]todoAsk {
-	l, loc, web := s.botLang(ctx), s.location(ctx), s.webBase(ctx)
+	return s.todoAsksInZone(ctx, s.location(ctx))
+}
+
+func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location) map[string]todoAsk {
+	l, web := s.botLang(ctx), s.webBase(ctx)
 	out := map[string]todoAsk{}
 	for _, w := range s.awaitingAcceptance(ctx) {
 		a := todoAsk{Outcome: w.ask.Outcome, Verdict: verdictText(l, &w.ask, w.delivery), AskedAt: w.ask.AskedAt}

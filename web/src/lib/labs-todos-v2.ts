@@ -2,7 +2,7 @@
 import { t } from "../i18n";
 import { api, ApiError, onCredentialChange } from "./api";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
-import { patchAssistant, refreshTodos } from "./store";
+import { onHubEvent, patchAssistant, refreshTodos } from "./store";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
 import type {
   TodosV2AttentionPrefs,
@@ -161,7 +161,7 @@ export async function saveTodosV2AttentionPrefs(
   recordState(manager, state, true);
   if (sameManager(manager, shownManager())) {
     patchAssistant(resolved);
-    void refreshTodos({ invalidate: patch.todos_v2_fold_children !== undefined });
+    void refreshTodos({ invalidate: true });
   }
   return resolved;
 }
@@ -193,6 +193,9 @@ export function todosV2LabsSource(manager: string): ConfigurationSource {
   const headers = { [MANAGER_HEADER]: manager };
   return {
     key: `labs:assistant-todos-v2:${manager}`,
+    subscribe: (changed) => onHubEvent("assistant_settings", (event) => {
+      if (event.manager === manager) changed();
+    }),
     read: async (signal) => {
       const state = await api<Settings>("/assistant", { headers, signal });
       const doc = document(manager, state);

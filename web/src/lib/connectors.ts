@@ -425,8 +425,8 @@ export interface IMessageStatus {
   ai?: boolean;
 }
 
-export function imessageStatus(client?: ScopedAssistantClient): Promise<IMessageStatus> {
-  return (client?.request ?? api)<IMessageStatus>("/imessage");
+export function imessageStatus(client?: ScopedAssistantClient, fresh = false): Promise<IMessageStatus> {
+  return client ? client.read<IMessageStatus>("/imessage", { fresh }) : api<IMessageStatus>("/imessage", { dedupe: !fresh });
 }
 
 /** "Hand to Persona" on or off: off stops at once, what the hub kept stays until deleteIMessageData. */

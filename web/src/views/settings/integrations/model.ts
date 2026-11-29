@@ -9,7 +9,7 @@ import {
   checkUpdate, CONFIGURATION_VERSION, ConfigurationError,
   type ConfigurationDocument, type ConfigurationSource,
 } from "../../../lib/configuration/contract";
-import { fieldPath, type ExtensionField, type ExtensionSecret } from "../../../lib/extensions";
+import { fieldErrorPath, type ExtensionField, type ExtensionSecret } from "../../../lib/extensions";
 import { sameManager } from "../../../lib/manager-choice";
 import type { ResourceConfiguration } from "./resourceConfiguration";
 
@@ -18,14 +18,14 @@ export type BuiltinIntegrationId = "mail" | "feishu-bot" | "imessage" | "github"
 export type IntegrationResourceKind = "service" | "extension" | "channel" | "connector" | "push_source" | "subscription";
 
 export interface IntegrationResourceIdentity {
-  manager?: string;
+  manager: string;
   kind: IntegrationResourceKind;
   id: string;
 }
 
 /** Stable resource identity key `(manager, kind, id)` for mounting detail containers across layout changes. */
-export function integrationResourceKey(manager: string | undefined, kind: IntegrationResourceKind, id: string): string {
-  return JSON.stringify([manager ?? "", kind, id]);
+export function integrationResourceKey(manager: string, kind: IntegrationResourceKind, id: string): string {
+  return JSON.stringify([manager, kind, id]);
 }
 
 export type IntegrationTarget =
@@ -51,11 +51,11 @@ export type IntegrationTarget =
 /** Derives canonical `(manager, kind, id)` resource identity for a target and optional server projection. */
 export function resolveIntegrationResource(
   target: IntegrationTarget,
-  manager: string | undefined,
-  projectedRef?: { manager: string; kind: IntegrationResourceKind; id: string },
+  manager: string,
+  projectedRef?: { kind: IntegrationResourceKind; id: string },
 ): IntegrationResourceIdentity {
   if (projectedRef) {
-    return { manager: projectedRef.manager, kind: projectedRef.kind, id: projectedRef.id };
+    return { manager, kind: projectedRef.kind, id: projectedRef.id };
   }
   if (target.kind === "extension") {
     return { manager, kind: "extension", id: target.id };
@@ -173,17 +173,11 @@ export function fieldsHaveError(
   fields: readonly ExtensionField[],
   errors: Record<string, string>,
   problems: Record<string, string>,
-  prefix: string[] = [],
 ): boolean {
-  for (const f of fields) {
-    const path = [...prefix, f.name];
-    const key = fieldPath(path);
-    if (errors[key] || problems[key]) return true;
-    if (f.type === "object" && f.fields?.length && fieldsHaveError(f.fields, errors, problems, path)) {
-      return true;
-    }
-  }
-  return false;
+  const paths = Object.keys({ ...errors, ...problems })
+    .filter((key) => errors[key] || problems[key])
+    .map(fieldErrorPath);
+  return fields.some(({ name }) => paths.some((path) => path === name || path.startsWith(`${name}.`) || path.startsWith(`${name}[`)));
 }
 
 /**

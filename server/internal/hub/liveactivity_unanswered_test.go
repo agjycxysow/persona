@@ -1,10 +1,13 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -52,6 +55,158 @@ func elapse(d time.Duration) {
 }
 
 func fleetStarts(sink *fleetPushSink) int { return sink.count("phone", "liveactivity", "start") }
+
+type countingFleetStartStore struct {
+	*fleetStartStore
+	phoneClaims atomic.Int32
+}
+
+func (s *countingFleetStartStore) ClaimLiveActivityStart(ctx context.Context, device, token string, at time.Time, cooldown, maxAge time.Duration) (time.Time, bool, error) {
+	if device == "phone" {
+		s.phoneClaims.Add(1)
+	}
+	return s.fleetStartStore.ClaimLiveActivityStart(ctx, device, token, at, cooldown, maxAge)
+}
+
+func TestLiveActivityCooldownCoalescesStartClaims(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &countingFleetStartStore{fleetStartStore: newFleetStartStore()}
+		h, sink, stop := localFleetLoopWith(t, func(h *Hub) { h.store = store })
+		defer stop()
+		h.live.update("phone", func(v *db.LiveActivity) { v.PushToken = "" })
+		reportLive(t, h, fleetWorking, FleetStats{})
+		elapse(fleetCoalesce)
+		h.live.phoneAnswered(context.Background(), "phone")
+		due := time.Now().Add(fleetRefresh)
+
+		reportLive(t, h, FleetState{}, FleetStats{})
+		elapse(fleetCoalesce)
+		latest := fleetAsking
+		for i := range 5 {
+			latest.NeedsYou = i + 1
+			reportLive(t, h, latest, FleetStats{})
+			elapse(time.Second)
+		}
+		elapse(time.Until(due) - time.Millisecond)
+		if claims, starts := store.phoneClaims.Load(), fleetStarts(sink); claims != 1 || starts != 1 {
+			t.Fatalf("before cooldown expiry: %d claims, %d starts; want 1 each", claims, starts)
+		}
+
+		elapse(time.Millisecond)
+		if claims, starts := store.phoneClaims.Load(), fleetStarts(sink); claims != 2 || starts != 2 {
+			t.Fatalf("at cooldown expiry: %d claims, %d starts; want 2 each", claims, starts)
+		}
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		var last FleetState
+		for _, call := range sink.got {
+			if call.device == "phone" && call.event == "start" {
+				last = call.state
+			}
+		}
+		if last.NeedsYou != latest.NeedsYou {
+			t.Fatalf("deferred start carried %d requests, want latest count %d", last.NeedsYou, latest.NeedsYou)
+		}
+	})
+}
+
+func TestLiveActivityLateRefusalWakesDeferredStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, sink, stop := localFleetLoop(t)
+		defer stop()
+		release := make(chan struct{})
+		var starts atomic.Int32
+		sink.mu.Lock()
+		sink.answer = func(call fleetPushCall) (int, string, error) {
+			if call.device == "phone" && call.event == "start" && starts.Add(1) == 1 {
+				<-release
+				return http.StatusBadRequest, `{"error":"refused"}`, nil
+			}
+			return http.StatusOK, `{"ok":true}`, nil
+		}
+		sink.mu.Unlock()
+		h.live.update("phone", func(v *db.LiveActivity) { v.PushToken = "" })
+		reportLive(t, h, fleetWorking, FleetStats{})
+		elapse(fleetCoalesce)
+		reportLive(t, h, FleetState{}, FleetStats{})
+		elapse(fleetCoalesce)
+		reportLive(t, h, fleetAsking, FleetStats{})
+		elapse(fleetRefresh)
+		before := fleetStarts(sink)
+
+		close(release)
+		synctest.Wait()
+		if after := fleetStarts(sink); before != 1 || after != 2 {
+			t.Fatalf("starts before and after a late refusal: %d, %d; want 1, 2", before, after)
+		}
+		elapse(fleetRefresh)
+		if got := fleetStarts(sink); got != 2 {
+			t.Fatalf("same episode produced another start: %d, want 2", got)
+		}
+	})
+}
+
+func TestLiveActivityRefusalLogResumesAfterRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		h, sink, stop := localFleetLoopWith(t, func(h *Hub) { h.logger = log.New(&logs, "", 0) })
+		defer stop()
+		var starts atomic.Int32
+		sink.mu.Lock()
+		sink.answer = func(call fleetPushCall) (int, string, error) {
+			if call.device == "phone" && call.event == "start" && starts.Add(1) != 3 {
+				return http.StatusBadRequest, `{"error":"refused"}`, nil
+			}
+			return http.StatusOK, `{"ok":true}`, nil
+		}
+		sink.mu.Unlock()
+		h.live.update("phone", func(v *db.LiveActivity) { v.PushToken = "" })
+		for i, wantLogs := range []int{1, 1, 1, 2} {
+			reportLive(t, h, fleetAsking, FleetStats{})
+			synctest.Wait()
+			if got := fleetStarts(sink); got != i+1 {
+				t.Fatalf("episode %d after cooldown: %d starts, want %d", i+1, got, i+1)
+			}
+			if got := strings.Count(logs.String(), "live activity start refused:"); got != wantLogs {
+				t.Errorf("episode %d: %d refusal logs, want %d", i+1, got, wantLogs)
+			}
+			if i == 2 {
+				h.live.phoneAnswered(context.Background(), "phone")
+			}
+			reportLive(t, h, FleetState{}, FleetStats{})
+			elapse(fleetRefresh)
+		}
+	})
+}
+
+func TestLiveActivityWithoutPushRouteDoesNotSpendCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &countingFleetStartStore{fleetStartStore: newFleetStartStore()}
+		h, sink, stop := localFleetLoopWith(t, func(h *Hub) { h.store = store })
+		defer stop()
+		phone, _ := h.push.device("phone")
+		unreachable := phone
+		unreachable.RelayGrant = ""
+		if err := h.push.register(unreachable); err != nil {
+			t.Fatal(err)
+		}
+		h.live.update("phone", func(v *db.LiveActivity) { v.PushToken = "" })
+		reportLive(t, h, fleetWorking, FleetStats{})
+		elapse(fleetCoalesce)
+		if got := store.phoneClaims.Load(); got != 0 {
+			t.Errorf("phone without a push route made %d claims, want 0", got)
+		}
+
+		if err := h.push.register(phone); err != nil {
+			t.Fatal(err)
+		}
+		reportLive(t, h, fleetAsking, FleetStats{})
+		synctest.Wait()
+		if got := fleetStarts(sink); got != 1 {
+			t.Fatalf("new request after the route was restored: %d starts, want 1", got)
+		}
+	})
+}
 
 // A push-started activity whose update token the phone reported follows the fleet as before: the agent it lists
 // ending and the card it shows being answered end it, across a hub restart too, and start nothing more.

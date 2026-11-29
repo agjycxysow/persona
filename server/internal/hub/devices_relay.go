@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
@@ -233,38 +235,44 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 		_ = taken.conn.Close(websocket.StatusTryAgainLater, relayMoved)
 		return
 	}
+	h.spliceLink(conn, taken, l.stream)
+}
+
+func (h *Hub) spliceLink(conn *websocket.Conn, taken *relayTaken, stream bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	every, timeout, _ := h.linkPingTimes()
-	var why atomic.Value // why the hub ended it, for the manager
-	go func() {          // a link whose network went away quietly (a laptop gone to sleep): no pong
-		t := time.NewTicker(every)
-		defer t.Stop()
-		for {
+	var reportRTT func(time.Duration)
+	if !stream {
+		// A stalled manager bus must not hold up heartbeats. Keep at most one RTT report in flight for this relay.
+		owner, id := taken.handed.manager, taken.id
+		reporting := make(chan struct{}, 1)
+		reportRTT = func(rtt time.Duration) {
 			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				pctx, pcancel := context.WithTimeout(ctx, timeout)
-				start := time.Now()
-				err := conn.Ping(pctx)
-				pcancel()
-				if err != nil && ctx.Err() == nil {
-					// With the error: a pong that never came, or a ping coder/websocket could not even send within its
-					// own 5 s for control frames (behind a large message still being written). Clipped to a close
-					// reason's 123 bytes.
-					why.Store(clip(fmt.Sprintf("no pong within %s: %v", timeout, err), 120))
-					_ = conn.CloseNow()
-					return
-				}
-				if err == nil && !l.stream { // the link's round trip, for the manager's choice of paths
-					_ = h.notifyBus(h.machineOwner(a.MachineID), devicewire.EventLinkRTT, devicewire.LinkRTT{ID: taken.id,
-						RTTMS: max(1, int(time.Since(start).Milliseconds()))})
-				}
+			case reporting <- struct{}{}:
+				go func() {
+					defer func() { <-reporting }()
+					_ = h.notifyBusContext(ctx, owner, devicewire.EventLinkRTT, devicewire.LinkRTT{
+						ID: id, RTTMS: max(1, int(rtt.Milliseconds())),
+					})
+				}()
+			default:
 			}
+		}
+	}
+	var why atomic.Value // why the hub ended it, for the manager
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		err := bus.KeepaliveWithRTT(ctx, conn, every, timeout, reportRTT)
+		if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+			why.Store(clip(err.Error(), 120))
+			_ = conn.CloseNow()
 		}
 	}()
 	spliceWS(conn, taken.conn, func() string { s, _ := why.Load().(string); return s })
+	cancel()
+	<-heartbeatDone
 }
 
 // handToManager has the manager take a connection the hub holds: it dials the relay with the id and the hub waits

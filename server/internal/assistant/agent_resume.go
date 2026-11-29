@@ -388,7 +388,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 			if task != nil && task.made {
 				s.taskCard(sctx, task.self, task.todo.ID, task.wake)
 			}
-			return "", fmt.Errorf("%w (the agent may have resumed without a first message; check with agent_read before resuming again)", err)
+			return "", rpc.NotSent(fmt.Errorf("%w (the agent may have resumed without a first message; check with agent_read before resuming again)", err))
 		}
 		sendNote.sent(sctx, err)
 		if sendUnknown(err) {
@@ -399,6 +399,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 	compacted := ""
 	if full {
 		send := maps.Clone(params)
+		send["session_id"] = c.SessionID
 		send["compact_if_full"] = true
 		var sent struct {
 			Compacted bool `json:"compacted"`

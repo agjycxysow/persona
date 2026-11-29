@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -23,6 +24,12 @@ import (
 // Its chat page reports a Feishu user identity and its media endpoint serves the exact thumbnail requested.
 func serveTestLarkAvatars(w http.ResponseWriter, r *http.Request, reads *atomic.Int32) bool {
 	switch r.URL.EscapedPath() {
+	case "/api/v1/lark/status":
+		if r.Header.Get("X-Persona-Role") != roleFull || r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected caller", http.StatusForbidden)
+			return true
+		}
+		io.WriteString(w, `{"configured":true,"connected":true}`)
 	case "/api/v1/lark/accounts":
 		io.WriteString(w, `{"default":2,"accounts":[{"id":2,"avatar":"photo/one"},{"id":3,"avatar":"photo/one"}]}`)
 	case "/api/v1/lark/conversations":
@@ -70,6 +77,16 @@ func TestLarkAvatarPagesAcrossTheRegisteredGateway(t *testing.T) {
 		hp := h.extensions.get("example-feed")
 		return hp != nil && hp.proc != nil && hp.proc.Ready()
 	})
+	var gateway *assistantwire.IntegrationServiceRead
+	for _, service := range h.IntegrationServices(t.Context()) {
+		if service.ID == "lark" {
+			gateway = &service
+		}
+	}
+	if gateway == nil || gateway.Connector != "lark" || !gateway.LegacyConnectorAlias || !gateway.ExternalSources ||
+		gateway.Availability.State != assistantwire.IntegrationStateAvailable {
+		t.Fatalf("registered Lark gateway projection: %+v", gateway)
+	}
 	get := func(token, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)

@@ -707,7 +707,7 @@ func (u *updater) set(state, progress, errText string) {
 }
 
 func (u *updater) broadcastStatus() {
-	u.h.broadcast(map[string]any{"type": "hub_update", "update": u.view()})
+	u.h.broadcast(newHubUpdateEvent(u.view()))
 }
 
 func (u *updater) setLocked(state, progress, errText string) {

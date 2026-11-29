@@ -135,5 +135,7 @@
   "input_hint": "Use @ for files and skills, or / for skills and saved prompts. Each run uses the current selection.",
   "input_loading": "Checking the task’s computer and working directory…",
   "input_unsupported": "File and skill selections are unavailable with these execution settings. You can still use text and reusable prompts.",
-  "input_changed": "This file belongs to a different computer, folder or agent. Remove it and select it again."
+  "input_changed": "This file belongs to a different computer, folder or agent. Remove it and select it again.",
+  "plan_edit_discard_body": "Your edits to this plan will be lost.",
+  "plan_edit_discard_action": "Discard"
 }

@@ -40,6 +40,8 @@ struct TodosView: View {
     @StoredValue("todos.grouping") private var grouping = TodosGrouping.status
     @State private var calendarAnchor = Date.now
     @State private var quickAdd: TodoCalendarSlot?
+    /// The to-do whose Delete To-Do asks first (the row's menu).
+    @State private var deleting: TodoItem?
     @Environment(\.tabIsActive) private var inFront
 
     /// What the list draws: the to-dos by status section (#3206, docs/assistant/todo-status-sop.md), related ones merged
@@ -168,6 +170,14 @@ struct TodosView: View {
         .contentMargins(.top, Theme.Space.xs, for: .scrollContent)
         .refreshable {
             await store.refresh()
+        }
+        .accessibleConfirmationDialog("Delete To-Do", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                      titleVisibility: .visible, hasCancel: true, presenting: deleting) { todo in
+            Button("Delete", role: .destructive) { delete(todo) }
+                .accessibilityIdentifier("todos.delete.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Delete this to-do? Its linked agent sessions won't be deleted.")
         }
         .task(id: inFront) {
             // a minute's tick moves to-dos across the 24 h / 48 h lines while the page is in front
@@ -385,14 +395,14 @@ struct TodosView: View {
                 .tint(Theme.accent)
             } else if !open {
                 Button {
-                    store.toggleDone(todo, done: false)
+                    setDoneWithUndo(todo, done: false)
                 } label: {
                     Label("Reopen", systemImage: Theme.Icon.undo)
                 }
                 .tint(Theme.accent)
             } else {
                 Button {
-                    store.toggleDone(todo, done: true)
+                    setDoneWithUndo(todo, done: true)
                 } label: {
                     Label("Done [Extension System Presentation c0b3fb]", systemImage: Theme.Icon.done)
                 }
@@ -406,12 +416,25 @@ struct TodosView: View {
                 .tint(Theme.accent)
             }
         }
+        // Never a delete at one swipe (HIG-004, #18014): an open to-do is closed, with Undo in the toast; Delete To-Do
+        // is in the row's menu and on its page, and asks first.
         .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                Task { do { try await store.delete(id: todo.id) } catch { TodoStore.reportWriteFailure(error) } }
-            } label: {
-                Label("Delete", systemImage: Theme.Icon.delete)
+            if open, todo.doneAt == nil {
+                Button {
+                    setDoneWithUndo(todo, done: true)
+                } label: {
+                    Label("Done [Extension System Presentation c0b3fb]", systemImage: Theme.Icon.done)
+                }
+                .tint(Theme.positive)
             }
+        }
+        .contextMenu {
+            Button(role: .destructive) {
+                deleting = todo
+            } label: {
+                Label("Delete To-Do", systemImage: Theme.Icon.delete)
+            }
+            .accessibilityIdentifier("todos.delete")
         }
         // VoiceOver: the row opens the to-do; its "N related" is an action of its own, not lost inside the row
         .modifier(RelatedAction(related: related))
@@ -441,6 +464,29 @@ struct TodosView: View {
                 }
             }
         })
+    }
+
+    /// Swipe changes the state at once. Undo waits for the first save so a late reply cannot undo the Undo.
+    private func setDoneWithUndo(_ todo: TodoItem, done: Bool) {
+        let write = store.toggleDone(todo, done: done)
+        // The legacy leading swipe can clear a failed start (#3713). Reopening cannot restore its failure details.
+        guard (todo.doneAt == nil) == done else { return }
+        let id = todo.id
+        let group = AppModel.shared.hub?.group
+        AppModel.shared.toast = Toast(done ? String(localized: "Moved to Done") : String(localized: "To-do reopened"), style: .success,
+                                      action: Toast.Action(title: String(localized: "Undo")) {
+            Task {
+                guard await write.value, AppModel.shared.hub?.group == group,
+                      let current = TodoStore.shared.todo(id: id), (current.doneAt != nil) == done else { return }
+                TodoStore.shared.toggleDone(current, done: !done)
+            }
+        }, duration: Theme.Motion.todoUndo)
+    }
+
+    /// Delete To-Do, once its confirmation said what goes (the row's menu; the swipe never deletes).
+    private func delete(_ todo: TodoItem) {
+        let id = todo.id
+        Task { do { try await store.delete(id: id) } catch { TodoStore.reportWriteFailure(error) } }
     }
 
     /// Restore from Shelved: counts as activity now, so it goes back to its section until another 48 hours pass.

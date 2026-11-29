@@ -33,6 +33,7 @@ registerHooks({
    export const KnowledgeRecording={async backgroundAll(){s.recordingStops++;}};
    export const deviceLook={async initialize(){},async bind(owner){if(owner===undefined)s.lookUnbinds++;}};
    export const nativeEnvironment={update(){},bindWindow(){},unbindWindow(){}};
+   export const AgentViewCore={fallback:null};export function nativeAgentViews(input){return input;}
    export const ClientModel={registerForgetHook(fn){s.forgetHook=fn;},registerStatusHook(fn){s.statusHook=fn;}};
    export const client={get ready(){return s.ready;},set ready(value){s.ready=value;},appearance:0,get language(){return s.language;},announceLanguage(){s.localeAnnouncements++;},error:'',initialize:()=>s.init,activateForeground(){s.activated++;},async foregrounded(){s.foregrounded++;},async background(){s.background++;},async shutdown(){s.background++;},async openNotification(target){s.notifications.push(target);},openXiaoYiRoute(route){s.xiaoYiRoutes.push(route);}};
   `};

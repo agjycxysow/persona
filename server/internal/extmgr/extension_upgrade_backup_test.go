@@ -193,6 +193,10 @@ func TestExtensionAutoUpgradeRequiredBackupFails(t *testing.T) {
 // upgrade.health on a stopped non-OnCall process (which returns ErrNotRunning and causes a false rollback), while still
 // lazily starting OnCall extensions and rolling back genuinely unhealthy ones.
 func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
+	watch := func(ctx context.Context, h *Manager) (bool, string) {
+		ps := h.extensions
+		return ps.watchUpgrade(ctx, ps.reg.SnapshotExact("example-ui"), ps.runtimeAt("example-ui"), nil)
+	}
 	setupStoppedHealthCheckProc := func(t *testing.T, onCall bool, unhealthy string) (*Manager, *host.Proc) {
 		t.Helper()
 		h, mux, phone, mk, dir, mid := upgradeHub(t)
@@ -248,7 +252,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 		defer cancel()
 
-		rolledBack, why := h.extensions.watchUpgrade(ctx, "example-ui")
+		rolledBack, why := watch(ctx, h)
 		if rolledBack {
 			t.Fatalf("unheld non-OnCall extension was falsely rolled back: %q", why)
 		}
@@ -266,7 +270,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		)
 		go func() {
 			defer close(done)
-			rolledBack, why = h.extensions.watchUpgrade(t.Context(), "example-ui")
+			rolledBack, why = watch(t.Context(), h)
 		}()
 
 		timer := time.NewTimer(50 * time.Millisecond)
@@ -297,7 +301,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		)
 		go func() {
 			defer close(done)
-			rolledBack, why = h.extensions.watchUpgrade(t.Context(), "example-ui")
+			rolledBack, why = watch(t.Context(), h)
 		}()
 
 		timer := time.NewTimer(50 * time.Millisecond)
@@ -324,7 +328,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 
 	t.Run("control OnCall extension lazily starts from StateStopped for upgrade.health", func(t *testing.T) {
 		h, _ := setupStoppedHealthCheckProc(t, true, "lazy broken")
-		rolledBack, why := h.extensions.watchUpgrade(t.Context(), "example-ui")
+		rolledBack, why := watch(t.Context(), h)
 		if !rolledBack {
 			t.Fatal("unhealthy OnCall extension was not rolled back")
 		}
@@ -345,7 +349,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		var rolledBack bool
 		go func() {
 			defer close(done)
-			rolledBack, _ = h.extensions.watchUpgrade(t.Context(), "example-ui")
+			rolledBack, _ = watch(t.Context(), h)
 		}()
 
 		timer := time.NewTimer(40 * time.Millisecond)
@@ -377,7 +381,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		if rolledBack {
 			t.Fatal("superseded watchUpgrade rolled back")
 		}
-		if got, ok := h.extensions.upgradeBackups.take(key, "1.2.0"); !ok || got.backup != "backup-1.1.0.tar.gz" {
+		if got, ok := h.extensions.upgradeBackups.take(key, "1.2.0", false); !ok || got.backup != "backup-1.1.0.tar.gz" {
 			t.Fatalf("superseded watchUpgrade dropped newer version's pending backup: %+v, ok=%v", got, ok)
 		}
 		u.watched(t.Context(), "example-ui", "1.0.0", "1.1.0", false, "")
@@ -393,7 +397,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		h, _ := setupStoppedHealthCheckProc(t, true, "")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		rolledBack, why := h.extensions.watchUpgrade(ctx, "example-ui")
+		rolledBack, why := watch(ctx, h)
 		if rolledBack {
 			t.Fatalf("canceled watchUpgrade rolled back: %q", why)
 		}

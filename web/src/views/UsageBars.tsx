@@ -17,7 +17,7 @@ const shown = (p: number) => `${Math.round(p)}%`;
 export const TONE_BG: Record<RemainingTone, string> = { green: "bg-green", orange: "bg-orange", red: "bg-red" };
 export const TONE_TEXT: Record<RemainingTone, string> = { green: "text-green", orange: "text-orange", red: "text-red" };
 // The strip's row text: one place for the named secondary-meta size.
-const ROW_NAME = "min-w-0 flex-1 truncate text-submeta text-ink-3";
+const ROW_NAME = "min-w-0 flex-1 truncate text-submeta text-ink-2";
 const ROW_VALUE = "shrink-0 text-submeta tabular-nums";
 
 /** Compact remaining-quota progress bar for the collapsed sidebar strip. Popover-only overlays (protection zone/line/flag
@@ -105,9 +105,9 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
           </span>
         ))}
         {unconnected.slice(0, Math.max(0, 4 - barCount)).map((p) => (
-          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs text-ink-3">
-            <span className="min-w-0 flex-1 truncate">{p.title}</span>
-            <span className="shrink-0">{tr("usage.not_connected")}</span>
+          <span key={`_${p.id}`} data-usage-unconnected={p.id} className="flex items-baseline gap-2 text-xs">
+            <span className="min-w-0 flex-1 truncate text-ink-2">{p.title}</span>
+            <span className="shrink-0 text-ink-3">{tr("usage.not_connected")}</span>
           </span>
         ))}
       </button>

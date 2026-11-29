@@ -1285,6 +1285,10 @@ function pauseToasts(on: boolean) {
 
 const gate = new FeedbackGate();
 
+/** The least a toast with a button (Undo) stays (#18014, HIG-005): long enough to reach it with a keyboard or a screen
+ *  reader. A caller's `durationMs` can lengthen it, never shorten it. Pointer or focus on it holds it (pauseToasts). */
+export const UNDO_TOAST_MS = 8000;
+
 /** Shows a line at the bottom. While the hub is out of reach an error that is about it (lib/feedback.ts
  *  isOfflineError) is one calm "didn't go through" at most every few seconds; any other error keeps its words. The
  *  same line again within a few seconds is folded; one with a button always shows. At most three at a time: a fourth
@@ -1296,7 +1300,7 @@ export function toast(text: string, tone: Toast["tone"] = "info", action?: Toast
   toasts.filter((t) => !t.leaving).slice(0, -2).forEach((t) => dropToast(t.id));
   toasts = [...toasts, { id, text: shown.text, tone: shown.tone, action }];
   // One with a button stays long enough to reach it.
-  const ms = action?.durationMs ?? (action ? 6000 : shown.tone === "error" ? 5200 : 2800);
+  const ms = action ? Math.max(UNDO_TOAST_MS, action.durationMs ?? 0) : shown.tone === "error" ? 5200 : 2800;
   if (!action?.sticky) toastTimers.set(id, { left: ms, since: Date.now(), handle: toastsPaused ? undefined : setTimeout(() => dropToast(id), ms) });
   toastsChanged();
 }

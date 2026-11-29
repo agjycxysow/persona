@@ -206,5 +206,21 @@
   "dispatch_reason_switched": "前の候補から候補 {candidate} に切り替え",
   "dispatch_reason_switched_detail": "前の候補から切り替え（{detail}）、候補 {candidate} を使用",
   "dispatch_reason_over_pace": "すべての候補がペース超過のため、順に候補 {candidate} を使用",
-  "dispatch_reason_fallback": "プリセット {tier} 候補 {candidate}（{reason}）"
+  "dispatch_reason_fallback": "プリセット {tier} 候補 {candidate}（{reason}）",
+  "tray_view_mode": "表示モード",
+  "tray_view_overview": "概要",
+  "tray_view_details": "詳細",
+  "overview_summary_both": "進行中 {active} 件 · 外部待ち {external} 件",
+  "overview_summary_active_one": "進行中 {count} 件",
+  "overview_summary_active_other": "進行中 {count} 件",
+  "overview_summary_external_one": "外部待ち {count} 件",
+  "overview_summary_external_other": "外部待ち {count} 件",
+  "overview_external_group": "外部待ち・対応不要 · {count} 件",
+  "overview_active_step": "進行中：{title}",
+  "overview_waiting_after": "前提タスク待ち：{title}",
+  "overview_waiting_after_more": "前提タスク待ち：{title} ほか {count} 件",
+  "overview_open_agent": "エージェント",
+  "overview_open_agent_label": "「{title}」のエージェント詳細を開く",
+  "overview_open_task_label": "「{title}」のタスク詳細を開く",
+  "overview_standalone_agents": "独立して実行中のエージェント"
 }

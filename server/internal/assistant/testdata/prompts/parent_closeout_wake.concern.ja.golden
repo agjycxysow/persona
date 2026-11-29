@@ -3,5 +3,6 @@
    完了した子 To-Do：
    - 「Implement API」（todo_child_1；PR：https://github.com/example/app/pull/101）
    - 「Add UI tests」（todo_child_2；PR：https://github.com/example/app/pull/102）
+   マージ済みの直接交付 PR：https://github.com/example/app/pull/103
    懸念のメモ：
    Owner asked whether API + UI rollout is live

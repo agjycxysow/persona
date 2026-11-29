@@ -840,13 +840,15 @@ nonisolated enum Theme {
         /// Opening and closing things (a work card, a menu, a section): a state change, 0.25 s (it was the system's
         /// default snappy, 0.5 s, which trailed behind the finger).
         static let standard = state
-        /// Task-draft dismissal uses the same six-second Undo window as the web.
-        static let draftUndo: Duration = .seconds(6)
+        /// The least a toast with a button (Undo) stays, on every client (HIG-005, #18014): long enough to read it and
+        /// reach the button. `ToastCapsule.shown` never gives such a toast less, and holds it while VoiceOver is on it.
+        static let undoToast: Duration = .seconds(8)
+        /// Task-draft dismissal uses the same Undo window as the web: the shared one (`undoToast`).
+        static let draftUndo: Duration = undoToast
         /// A to-do ticked, put in Someday or deleted from the list (#10465): its "Done · Undo" toast stays this long, and
         /// the write waits as long on the device before it goes, so Undo sends nothing (`TodoOutbox`).
-        static let todoUndo: Duration = .seconds(4)
-        /// `todoUndo` while VoiceOver or Switch Control runs: the toast's Undo is out of their reach, so the rows offer it
-        /// and the write waits this long (HIG-005).
+        static let todoUndo: Duration = undoToast
+        /// Gives VoiceOver and Switch Control extra time to reach Undo in a to-do row while its write waits (HIG-005).
         static let todoUndoAssistive: Duration = .seconds(20)
         /// How long an alert that follows another waits before asking: UIKit drops a presentation made while another is
         /// still going away, and SwiftUI took up to about 0.8 s to close one answered elsewhere (queued "already exists"

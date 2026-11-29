@@ -64,11 +64,12 @@ export interface GroupAccess {
 export const HOURLY_CHOICES = [5, 10, 20, 40, 60, 120];
 
 /** Null when the hub predates group access (404): the section is hidden, nothing else changes. */
-export async function groupAccess(client?: ScopedAssistantClient): Promise<GroupAccess | null> {
+export async function groupAccess(client?: ScopedAssistantClient, fresh = false): Promise<GroupAccess | null> {
   try {
-    return await (client?.request ?? api)<GroupAccess>("/bots/feishu/group-access");
+    const path = "/bots/feishu/group-access";
+    return await (client ? client.read<GroupAccess>(path, { fresh }) : api<GroupAccess>(path, { dedupe: !fresh }));
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
+    if (e instanceof ApiError && e.status === 404 && (!e.code || e.code === "not_found")) return null;
     throw e;
   }
 }

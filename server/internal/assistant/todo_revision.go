@@ -20,9 +20,9 @@ import (
 // and list settings and labels. Formatting every row, its brief, lineage and runs just to answer 304 was the costly
 // part of #9590's full-list ETag. The old GET /todos response is unchanged.
 //
-// A full read emits a token only when its write revision, classes and projection inputs still match the current
-// token. A concurrent change can cost a later full read. The per-process instance prevents a restarted manager
-// from reusing a token.
+// A full read emits a token for its projection inputs when its write revision and stable classes still agree.
+// A concurrent change can cost a later full read. The per-process instance prevents a restarted manager from
+// reusing a token.
 type todoRevisionBook struct {
 	writes   atomic.Uint64
 	once     sync.Once
@@ -90,24 +90,29 @@ func (s *Service) todoRevisionFor(writes uint64, views []todoRevisionView, known
 	return `W/"tr1-` + hex.EncodeToString(sum[:16]) + `"`
 }
 
-// todoRevisionCurrent reads stable classes and the small set of settings and labels that can change a list
-// independently of its rows. It never loads, formats or projects the to-do list.
-func (s *Service) todoRevisionCurrent(ctx context.Context) string {
+func (s *Service) todoRevisionViews() ([]todoRevisionView, bool) {
 	b := &s.tview
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	views := make([]todoRevisionView, 0, len(b.listed))
 	for id, class := range b.listed {
 		views = append(views, todoRevisionViewOf(id, class))
 	}
-	known := b.listed != nil
-	b.mu.Unlock()
+	return views, b.listed != nil
+}
+
+// todoRevisionCurrent reads stable classes and the small set of settings and labels that can change a list
+// independently of its rows. It never loads, formats or projects the to-do list.
+func (s *Service) todoRevisionCurrent(ctx context.Context) string {
+	views, known := s.todoRevisionViews()
 	cfg, _ := s.settingsLastGood(ctx)
 	labels := s.todoDirectionLabels(ctx, cfg)
 	return s.todoRevisionFor(s.trevision.writes.Load(), views, known, todoRevisionPrefsOf(cfg), labels)
 }
 
-// tagTodoRevision attaches a token for the full answer only if it also describes the current list.
-func (s *Service) tagTodoRevision(ctx context.Context, w http.ResponseWriter, writes uint64, p todoProjection, prefs todoRevisionPrefs, labels map[string]string) {
+// tagTodoRevision attaches a token only when the writes and stable view classes agree with the full answer.
+// Both hashes use the settings and labels that produced the answer.
+func (s *Service) tagTodoRevision(w http.ResponseWriter, writes uint64, p todoProjection, prefs todoRevisionPrefs, labels map[string]string) {
 	if writes != s.trevision.writes.Load() {
 		return
 	}
@@ -116,7 +121,8 @@ func (s *Service) tagTodoRevision(ctx context.Context, w http.ResponseWriter, wr
 		views = append(views, todoRevisionViewOf(p.facts[i].ID, todoClassOf(p.views[i])))
 	}
 	tag := s.todoRevisionFor(writes, views, true, prefs, labels)
-	if tag == s.todoRevisionCurrent(ctx) {
+	current, known := s.todoRevisionViews()
+	if tag == s.todoRevisionFor(writes, current, known, prefs, labels) && writes == s.trevision.writes.Load() {
 		w.Header().Set(assistantwire.TodoRevisionHeader, tag)
 	}
 }

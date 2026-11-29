@@ -3,5 +3,6 @@
    已完成子待办：
    - 「Implement API」（todo_child_1；PR：https://github.com/example/app/pull/101）
    - 「Add UI tests」（todo_child_2；PR：https://github.com/example/app/pull/102）
+   已合并的直接交付 PR：https://github.com/example/app/pull/103
    concern 备注：
    Owner asked whether API + UI rollout is live

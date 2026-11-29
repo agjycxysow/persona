@@ -95,4 +95,24 @@ describe("SharedBlockersStrip (#14728, #17938)", () => {
     expect(host.textContent).toContain(t("todos.shared_blockers_title", { count: 1 }));
     expect(host.querySelector("[data-testid=shared-blocker-open-todo]")).toBeNull();
   });
+
+  it("uses valid bg-inset surface and AA text-accent-ink tokens when selected (#18345)", async () => {
+    await act(async () => {
+      root.render(
+        <SharedBlockersStrip
+          blockers={blockers}
+          selectedKey={blockers[0].key}
+          onSelect={() => {}}
+          onOpenTodo={() => {}}
+          openableTodoIds={new Set(["todo_e8acf635da201b7a", "t1", "t2", "t3"])}
+        />,
+      );
+    });
+    const html = host.innerHTML;
+    expect(html).not.toContain("bg-elevated");
+    expect(html).toContain("bg-inset");
+    expect(host.querySelector("[data-testid=shared-blockers-clear]")?.className).toContain("text-accent-ink");
+    expect(host.querySelector("[data-testid=shared-blocker-count]")?.className).toContain("text-accent-ink");
+    expect(host.querySelector("[data-testid=shared-blocker-open-todo]")?.className).toContain("text-accent-ink");
+  });
 });

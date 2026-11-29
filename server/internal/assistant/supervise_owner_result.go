@@ -18,11 +18,31 @@ var errOwnerResultNeedsReview = errors.New("bare accepted refused: the owner nee
 // ownerResultDelivery is bound to the Agent work and conversation checked before the review. For a
 // same-turn delivery, notice must be committed with the closure. A promotion alone can leave an empty turn.
 type ownerResultDelivery struct {
-	task   Todo
-	work   time.Time
-	after  time.Time
-	agents []turnLook
-	notice *FeedItem
+	task    Todo
+	work    time.Time
+	after   time.Time
+	agents  []turnLook
+	replyID string
+	notice  *FeedItem
+}
+
+// ownerResultRelayTurn correlates the delivered wake with the turn that raised its review.
+// A digest about multiple tasks can still deliver each explicitly in a review notice.
+func (s *Service) ownerResultRelayTurn(ctx context.Context, to string, msg relayMsg) proto.TaskResultTurnID {
+	signals, _ := decodeDigestSignals(msg.Signals)
+	if len(signals) != 1 || signals[0].Kind != sigReview || !turnSignalKind(signals[0]) {
+		return ""
+	}
+	g := signals[0]
+	t, ok := s.todoNow(g.Todo)
+	if !ok || t.Origin != to || t.PlanID == "" || t.DoneAt != nil {
+		return ""
+	}
+	turn, ok := s.turnOf(ctx, t.ID)
+	if !ok || turn.State != turnDone || !turn.Signal.matches(g) || !s.taskWorkCurrent(t.ID, turn.Work) {
+		return ""
+	}
+	return proto.TaskResultTurnID(receiptID(t.ID, turn))
 }
 
 // checkOwnerResultBeforeAccept separates delivery of an investigation from requests for owner action.
@@ -62,7 +82,7 @@ func (s *Service) checkOwnerResultBeforeAccept(ctx context.Context, self string,
 	}
 	delivery := s.ownerResultDelivery(ctx, self, t, in)
 	if delivery == nil {
-		return nil, fmt.Errorf("%w. A read-only result can also close after a visible reply to the latest Agent turn in the original conversation, or with the result in reason or note during supervision there", errOwnerResultNeedsReview)
+		return nil, fmt.Errorf("%w. A read-only result can also close after a visible reply to this task's latest result wake in the original conversation, or with the result in reason or note during supervision there", errOwnerResultNeedsReview)
 	}
 	return delivery, nil
 }
@@ -81,6 +101,8 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	if !taskAgentsSettled(t, s.rowsProven(agents)) {
 		return nil
 	}
+	turn, _ := s.turnOf(ctx, t.ID)
+	var resultTurnEnd time.Time
 	for _, agent := range currentTaskAgents(agents, supersededAgents(t, agents)) {
 		if s.devs != nil {
 			// The final guard reads the same raw inventory, without the app's state decorations.
@@ -91,20 +113,26 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 			}
 			delivery.agents = append(delivery.agents, lookOf(raw))
 		}
-		endedAt := s.ownerResultAgentEnd(ctx, t.ID, agent)
-		if endedAt.IsZero() {
+		end := s.ownerResultAgentEnd(ctx, t.ID, agent, turn)
+		if end.At.IsZero() {
 			return nil
 		}
-		delivery.after = maxTime(delivery.after, endedAt)
+		if turn.State == turnDone && turn.of(agent, end) {
+			resultTurnEnd = end.At
+		}
+		delivery.after = maxTime(delivery.after, end.At)
 	}
 	if t.ReopenedAt != nil {
 		delivery.after = maxTime(delivery.after, *t.ReopenedAt)
 	}
 	machine := s.conversationMachine(ctx, t.Origin, "")
-	cfg := s.settings(ctx)
-	foldRelay := t.Origin == cfg.Main && quietOn(cfg.MainBackgroundFolded) && cfg.foldRoutineRelayReplies()
-	visible, supervising := s.ownerResultHistory(ctx, machine, t.Origin, delivery.after, foldRelay)
-	if visible {
+	var resultTurn proto.TaskResultTurnID
+	if !resultTurnEnd.IsZero() && resultTurnEnd.Equal(delivery.after) && s.taskWorkCurrent(t.ID, turn.Work) {
+		resultTurn = proto.TaskResultTurnID(receiptID(t.ID, turn))
+	}
+	replyID, supervising := s.ownerResultHistory(ctx, machine, t.Origin, delivery.after, resultTurn)
+	if replyID != "" {
+		delivery.replyID = replyID
 		return delivery
 	}
 	caller, _ := ctx.Value(toolCallerKey{}).(toolCaller)
@@ -116,29 +144,29 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	return delivery
 }
 
-func (s *Service) ownerResultAgentEnd(ctx context.Context, todo string, agent proto.Session) time.Time {
+func (s *Service) ownerResultAgentEnd(ctx context.Context, todo string, agent proto.Session, turn taskTurn) turnClose {
 	var page historyPage
 	if agent.Starting || s.call(ctx, agent.MachineID, DeviceSessionItems, map[string]any{
 		"session_id": agent.SessionID, "turns": 1, "lazy_images": true,
 	}, &page) != nil || page.Partial {
-		return time.Time{}
+		return turnClose{}
 	}
 	_, items := splitLastTurn(page.Items)
 	if end, closed := turnEndForSession(agent, items); closed {
-		return end.At
+		return end
 	}
 	// Older runtimes may omit a turn end. Use only the manager's receipt for this exact stopped row.
-	if turn, ok := s.turnOf(ctx, todo); ok && turn.State == turnDone && turn.Machine == agent.MachineID && turn.Session == agent.SessionID &&
+	if turn.State == turnDone && turn.Machine == agent.MachineID && turn.Session == agent.SessionID &&
 		turn.Key == "" && turn.Open != "" && turn.Open == turnOpen(items) && !taskTurnAwaitingAnswer(items) &&
 		turn.Rev == agent.Rev && turn.Seen.Equal(agent.UpdatedAt) && !turn.At.IsZero() && s.taskWorkCurrent(todo, turn.Work) {
-		return maxTime(turn.Seen, turn.At)
+		return turnClose{At: maxTime(turn.Seen, turn.At)}
 	}
-	return time.Time{}
+	return turnClose{}
 }
 
 // ownerResultHistory uses the conversation's persisted history, including retired logical segments. Never
 // use unread or last-text summaries here, which can outlive a reply or include folded work.
-func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation string, after time.Time, foldRelay bool) (visible, supervising bool) {
+func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation string, after time.Time, turn proto.TaskResultTurnID) (replyID string, supervising bool) {
 	var items []proto.Item
 	var history string
 	before := 0
@@ -163,13 +191,23 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 			break // an older node may ignore before_seq
 		}
 		items = append(page.Items, items...)
-		visible, supervising = transcript.AssistantReplyDelivery(items, after, foldRelay)
-		if visible || first <= 1 || !(page.MoreBefore || page.More || page.HasMore != nil && *page.HasMore) {
+		replyID, supervising = transcript.AssistantReplyDelivery(items, after, conversation, turn)
+		if replyID != "" || first <= 1 || !(page.MoreBefore || page.More || page.HasMore != nil && *page.HasMore) {
 			break
 		}
 		before = first
 	}
-	return visible, supervising
+	return replyID, supervising
+}
+
+func (d *ownerResultDelivery) messageID() string {
+	if d == nil {
+		return ""
+	}
+	if d.notice != nil {
+		return d.notice.ID
+	}
+	return d.replyID
 }
 
 // current rechecks the proof at the review transaction's final guard without making any RPC or DB calls.
@@ -177,8 +215,11 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 	if d == nil || t.DoneAt != nil {
 		return true
 	}
-	if t.Origin != d.task.Origin || t.PlanID != d.task.PlanID || t.InboxItem != d.task.InboxItem ||
+	if d.messageID() == "" || t.ID != d.task.ID || t.Origin != d.task.Origin || t.PlanID != d.task.PlanID || t.InboxItem != d.task.InboxItem ||
 		!sameOptionalTime(t.ReopenedAt, d.task.ReopenedAt) || !slices.EqualFunc(t.Agents, d.task.Agents, sameOwnerResultAgent) || !s.taskWorkCurrent(t.ID, d.work) {
+		return false
+	}
+	if (t.Supervision == nil) != (d.task.Supervision == nil) || t.Supervision != nil && t.Supervision.Round != d.task.Supervision.Round {
 		return false
 	}
 	if state := t.Supervision.state(t); state == reviewUserCheck || state == reviewNeedsUser {

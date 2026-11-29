@@ -457,6 +457,24 @@ func (s *memStore) PutSetting(_ context.Context, key string, v any) error {
 	return nil
 }
 
+func (s *memStore) UpdateSetting(_ context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.settings[key]
+	next, err := edit(current)
+	switch {
+	case err != nil:
+		return nil, err
+	case next == nil:
+		return current, nil
+	}
+	if s.settings == nil {
+		s.settings = map[string]json.RawMessage{}
+	}
+	s.settings[key] = next
+	return next, nil
+}
+
 // fakeAssistant is the assistant in the manager's process, for the tests that need one: what it was asked (method →
 // params), its answers by method (nil: {}), and the events it was told.
 type fakeAssistant struct {

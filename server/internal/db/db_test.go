@@ -857,6 +857,36 @@ func TestNodeSessions(t *testing.T) {
 	}
 }
 
+func TestNodeSessionLaunchProvenance(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const machine = "server"
+	old := time.Now().Add(-61 * 24 * time.Hour)
+	resumed := NodeSession{Launcher: "claude", ExternalResume: true}
+	put := func(machine, id string, s NodeSession) {
+		t.Helper()
+		if err := d.PutNodeSession(ctx, machine, id, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(machine, "external", resumed)
+	resumed.ExternalResume = false // a later writer that omits the origin
+	put(machine, "external", resumed)
+	got, err := d.NodeSessions(ctx, machine)
+	if err != nil || !got["external"].ExternalResume {
+		t.Fatalf("reloaded external resume = %+v, %v", got["external"], err)
+	}
+	put(machine, "external", NodeSession{Launcher: "claude", StartedAt: old})
+	put(machine, "runtime", NodeSession{Launcher: "claude", StartedAt: old, LaunchTranscript: "transcript"})
+	put(machine, "runtime", NodeSession{Launcher: "claude", StartedAt: old})
+	put(machine, "creation", NodeSession{Launcher: "claude", StartedAt: old, CreationID: "creation"})
+	put("another-machine", "other", NodeSession{Launcher: "claude", StartedAt: old})
+	ids, err := d.OlderPersonaStarts(ctx, machine)
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []string{"runtime", "transcript"}) {
+		t.Fatalf("older starts = %v, %v", ids, err)
+	}
+}
+
 func TestNodeSessionOrcaTerminalRoundTrip(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	state := NodeSession{Pane: "orca:tab:leaf", Launcher: "claude", Cwd: "/project",

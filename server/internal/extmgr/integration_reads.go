@@ -2,7 +2,11 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -79,6 +83,17 @@ func (h *Manager) IntegrationChannels(ctx context.Context) ([]channel.View, erro
 	for _, pc := range h.extensionChannels() {
 		out = append(out, h.extensionChannelView(ctx, pc))
 	}
+	// A paused independent contribution still has settings and can be addressed through its extension.
+	if h.extensions != nil {
+		for _, p := range h.extensions.reg.Snapshots() {
+			for _, item := range p.Full.Channels() {
+				if item.Connector == "" && slices.Contains(p.Record.DisabledContributions, extension.ContributionKey("channel", item.ID)) {
+					out = append(out, channel.View{ID: item.ID, Name: item.Name, Kind: item.Kind, Source: channel.SourcePlugin,
+						Plugin: p.Record.ID, Installed: true, State: channel.StateDisabled, ReadOnly: p.ReadOnly()})
+				}
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -140,13 +155,55 @@ func (h *Manager) IntegrationSubscriptions(ctx context.Context) ([]assistantwire
 func (h *Manager) IntegrationServices(ctx context.Context) []assistantwire.IntegrationServiceRead {
 	l := h.contextLang(ctx)
 	botStatus, credentialsReadOnly := h.integrationBotAvailability(ctx)
-	return []assistantwire.IntegrationServiceRead{
+	services := []assistantwire.IntegrationServiceRead{
 		{ID: "feishu-bot", Name: i18n.T(l, "hub-channels.feishu_name"), ModuleFeature: "module.lark",
 			Channel: channel.Feishu, Connector: "larkcli", Capability: assistantwire.IntegrationFilterCapabilityChannels,
 			Availability: botStatus, CredentialsReadOnly: credentialsReadOnly},
 		{ID: "mail", Name: i18n.T(l, "hub-self_settings.title_mail"), ModuleFeature: "module.mail",
 			Connector: "mail", Capability: assistantwire.IntegrationFilterCapabilityData,
-			Availability: h.integrationMailAvailability(ctx)},
+			Availability: h.integrationMailAvailability(ctx), ExternalSources: true},
+	}
+	if gateway, _ := h.extensions.apiRoute("/api/v1/lark/status"); gateway != nil {
+		services = append(services, assistantwire.IntegrationServiceRead{
+			ID: "lark", Name: i18n.T(l, "hub-self_settings.title_lark"), Connector: "lark",
+			Capability: assistantwire.IntegrationFilterCapabilityData, Availability: integrationLarkGatewayAvailability(ctx, gateway),
+			InboxAndSync: true, ExternalSources: true, LegacyConnectorAlias: true,
+		})
+	}
+	return services
+}
+
+func integrationLarkGatewayAvailability(ctx context.Context, gateway *hubExtension) assistantwire.IntegrationAvailability {
+	end, err := gateway.proc.BeginHTTP(ctx)
+	if err != nil {
+		return integrationReadFailed()
+	}
+	defer end()
+	// The projection route requires full access. The fixed status probe carries that role without a device credential.
+	ctx = withPrincipal(ctx, principal{Role: roleFull})
+	res, err := larkGatewayRequest(ctx, gateway, "status", nil)
+	if err != nil {
+		return integrationReadFailed()
+	}
+	defer res.Body.Close()
+	var status struct {
+		Configured *bool  `json:"configured"`
+		Connected  *bool  `json:"connected"`
+		Error      string `json:"error"`
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, larkDefaultMost)).Decode(&status) != nil ||
+		status.Configured == nil || status.Connected == nil {
+		return integrationReadFailed()
+	}
+	switch {
+	case status.Error != "":
+		return integrationUnavailable(assistantwire.IntegrationReasonRuntimeError)
+	case !*status.Configured:
+		return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateNeedsSetup}
+	case !*status.Connected:
+		return integrationUnavailable(assistantwire.IntegrationReasonNotConnected)
+	default:
+		return integrationAvailable()
 	}
 }
 

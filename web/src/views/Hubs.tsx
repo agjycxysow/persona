@@ -3,8 +3,8 @@
 // before (only Settings shows the list, to add one from).
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { errorText } from "../lib/api";
-import { addHub, here, hostOf, hubTitle, normalizeHubURL, removeHub, renameHub, type SavedHub } from "../lib/hubs";
-import { Button, Dialog, IconButton, toast } from "../ui/atoms";
+import { addHub, here, hostOf, hubTitle, normalizeHubURL, removeHub, renameHub, restoreHub, type SavedHub } from "../lib/hubs";
+import { Button, Dialog, IconButton, toast, type ToastAction } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { Group, Pill, Row } from "./settings/SettingsParts";
 import { goToHub, noopSubscribe, useHubs, type UseHubsDeps } from "./hub-menu";
@@ -88,8 +88,10 @@ export interface HubListDeps extends UseHubsDeps {
   removeHub?: (url: string, signal: AbortSignal) => SavedHub[] | void | Promise<SavedHub[] | void>;
   /** Switch to another hub (sync or async; defaults to `goToHub`). */
   switchHub?: (hub: SavedHub, signal: AbortSignal) => void | Promise<unknown>;
-  /** Show toast notifications (defaults to `atoms.toast`). */
-  notify?: (message: string, tone?: HubNoticeTone) => void;
+  /** Show toast notifications (defaults to `atoms.toast`); `action` is the removal's Undo. */
+  notify?: (message: string, tone?: HubNoticeTone, action?: ToastAction) => void;
+  /** Put a removed hub back at its place (Undo; defaults to `lib/hubs.restoreHub`). */
+  restoreHub?: (hub: SavedHub, index: number) => SavedHub[] | void;
   /** Format thrown action errors (defaults to `api.errorText`). */
   formatError?: (error: unknown) => string;
   /** Error observer invoked when add/rename/remove/switch throws or rejects in the active scope. */
@@ -147,9 +149,12 @@ function safeFormatError(fmt: ((error: unknown) => string) | undefined, error: u
   }
 }
 
-function safeNotify(notify: ((message: string, tone?: HubNoticeTone) => void) | undefined, message: string, tone?: HubNoticeTone) {
+function safeNotify(notify: ((message: string, tone?: HubNoticeTone, action?: ToastAction) => void) | undefined, message: string, tone?: HubNoticeTone, action?: ToastAction) {
   try {
-    if (notify) notify(message, tone);
+    if (notify) {
+      if (action) notify(message, tone, action);
+      else notify(message, tone);
+    } else if (action) toast(message, tone, action);
     else toast(message, tone);
   } catch {
     // Notification failures stay non-blocking so recovery never leaves busy stuck.
@@ -743,10 +748,25 @@ export function HubList({ deps }: HubListProps = {}) {
     const controller = new AbortController();
     const runSeq = ++opSeqRef.current;
     const title = hubTitle(hub);
+    const index = listRef.current.findIndex((h) => h.url === hub.url);
+    const restore = depsRef.current?.restoreHub ?? restoreHub;
+    const notify = depsRef.current?.notify;
+    const formatError = depsRef.current?.formatError;
     const isRunCurrent = () =>
       !controller.signal.aborted
       && isScopeLive()
       && pendingRemoveRef.current.get(hub.url)?.seq === runSeq;
+    // Removing a saved hub is reversible (#18014): an eight-second Undo puts it back at its place.
+    const undo: ToastAction = {
+      label: t("hubs.undo"),
+      run: () => {
+        try {
+          restore(hub, index);
+        } catch (err) {
+          safeNotify(notify, safeFormatError(formatError, err), "error");
+        }
+      },
+    };
 
     const finishError = (err: unknown) => {
       const msg = safeFormatError(depsRef.current?.formatError, err);
@@ -767,7 +787,7 @@ export function HubList({ deps }: HubListProps = {}) {
     }
 
     if (!isThenable(res)) {
-      if (isScopeLive()) safeNotify(depsRef.current?.notify, t("hubs.removed", { name: title }));
+      if (isScopeLive()) safeNotify(depsRef.current?.notify, t("hubs.removed", { name: title }), undefined, undo);
       return;
     }
 
@@ -779,7 +799,7 @@ export function HubList({ deps }: HubListProps = {}) {
     void (async () => {
       try {
         await res;
-        if (isRunCurrent()) safeNotify(depsRef.current?.notify, t("hubs.removed", { name: title }));
+        if (isRunCurrent()) safeNotify(depsRef.current?.notify, t("hubs.removed", { name: title }), undefined, undo);
       } catch (err) {
         if (isRunCurrent()) finishError(err);
       } finally {

@@ -99,9 +99,10 @@ export function Empty({ icon, title, children, action }: { icon: IconName; title
 }
 
 /** A tag in one of the tones (a memory's kind). */
-export function Tag({ children, tone = "neutral" }: { children: React.ReactNode; tone?: "accent" | "orange" | "green" | "red" | "neutral" }) {
+export function Tag({ children, tone = "neutral" }: { children: React.ReactNode; tone?: "accent" | "attention" | "orange" | "green" | "red" | "neutral" }) {
   const tones = {
     accent: "bg-accent-tint text-accent-ink",
+    attention: "bg-field text-attention",
     orange: "bg-orange-tint text-orange",
     green: "bg-green-tint text-green",
     red: "bg-red-tint text-red",

@@ -245,6 +245,50 @@ func TestSetOptionsKeptWhenReadFails(t *testing.T) {
 	}
 }
 
+func TestStageOptionsPublishesOnlyAfterCommit(t *testing.T) {
+	const old, next = `{"ci":"all"}`, `{"ci":"none"}`
+	p := &settingsProgram{}
+	if err := p.SetOptions(json.RawMessage(old)); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Config{ID: "example", Name: "Example", Manifest: p.Manifest()})
+	c.options = json.RawMessage(old)
+	c.peer = pipedProgram(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case serve.MOptionsSet:
+			var in serve.OptionsParams
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			return struct{}{}, p.SetOptions(in.Options)
+		case serve.MOptionsGet:
+			return serve.OptionsResult{Options: p.Options()}, nil
+		default:
+			return nil, fmt.Errorf("unexpected %s", method)
+		}
+	})
+	for _, commit := range []bool{false, true} {
+		accepted, publish, discard, err := c.StageOptions(json.RawMessage(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(accepted) != next || string(c.Options()) != old {
+			_ = discard()
+			t.Fatalf("staging returned %s and published %s", accepted, c.Options())
+		}
+		want := old
+		if commit {
+			publish()
+			want = next
+		} else if err := discard(); err != nil {
+			t.Fatal(err)
+		}
+		if string(c.Options()) != want || string(p.Options()) != want {
+			t.Fatalf("commit=%v: cache %s, program %s, want %s", commit, c.Options(), p.Options(), want)
+		}
+	}
+}
+
 // Without machines declared, a program is not told of computers (connector.As); without options it has none.
 func TestUndeclaredSettings(t *testing.T) {
 	c := New(Config{ID: "example", Name: "Example", Manifest: (&exampleProgram{}).Manifest()})

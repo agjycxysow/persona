@@ -1,6 +1,7 @@
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { needsYouBySupervisor, type AssistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
+import { loadRunningTrayMode, saveRunningTrayMode, type RunningTrayMode } from "../../lib/assistant-overview";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
 import { field } from "../../lib/feed";
 import { sessionTitle } from "../../lib/format";
@@ -18,6 +19,7 @@ import { cardLine } from "../chat/dock";
 import { TaskActivityDetail } from "./TaskActivityDetail";
 import { FinishedTasks, isDecision, NeedsYouBody, OpenEntry, ParkedTasks, ProgressTaskRow, type AssistantTray } from "./Tasks";
 import { conversationTitle } from "./conversations";
+import { RunningModeToggle, RunningOverviewList } from "./RunningOverview";
 
 /** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
  *  end. None for the rows that are one line already (an Agent with no question, a task that only waits, a failed start). */
@@ -194,6 +196,19 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
   // switch off, or every row this conversation's, the tray is as it was.
   const foldBackground = useStore((s) => s.assistant?.main_background_folded) !== false;
   const conversations = useStore((s) => s.assistant?.conversations);
+  const todos = useStore((s) => s.todos);
+  const useSummaries = useStore((s) => s.features.includes("sessions_list"));
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const sessionsByMachine = useStore((s) => s.sessions);
+  const sessions = useMemo(
+    () => (useSummaries ? sessionSummaries : Object.values(sessionsByMachine).flat()),
+    [useSummaries, sessionSummaries, sessionsByMachine],
+  );
+  const [runningMode, setRunningMode] = useState<RunningTrayMode>(() => loadRunningTrayMode());
+  const changeRunningMode = (next: RunningTrayMode) => {
+    setRunningMode(next);
+    saveRunningTrayMode(next);
+  };
   const groups = foldBackground ? needsYouBySupervisor(waiting, conversation, directWaiting) : [{ supervisor: conversation, items: waiting }];
   const own = groups[0].items;
   const asking = own.filter(isAsking);
@@ -211,12 +226,23 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
     <section id={id} aria-label={label} data-expanded={expanded || undefined} className="assistant-action-tray flex min-h-0 flex-col overflow-hidden rounded-card bg-surface shadow-card">
       <div className="flex shrink-0 items-center gap-2 bg-surface px-3 py-2 text-sm">
         <h2 className="min-w-0 flex-1 truncate font-semibold">{label}</h2>
+        {tray === "running" && <RunningModeToggle mode={runningMode} onChange={changeRunningMode} />}
         <Button onClick={openBoard}>{t("assistant-tasks.all")}</Button>
         <IconButton icon={expanded ? "collapse" : "expand"} label={t(expanded ? "assistant-tasks.tray_restore" : "assistant-tasks.tray_expand")} onClick={toggleExpanded} />
         <IconButton icon="x" label={t("ui-atoms.close")} onClick={close} />
       </div>
       <div data-tray-list className="min-h-0 grow overflow-y-auto overscroll-contain">
-        {tray === "running" && <div className="divide-y divide-line">
+        {tray === "running" && runningMode === "overview" && (
+          <RunningOverviewList
+            entries={entries}
+            todos={todos}
+            sessions={sessions}
+            conversation={conversation}
+            showShelved={showShelved}
+            toggleShelved={toggleShelved}
+          />
+        )}
+        {tray === "running" && runningMode === "details" && <div className="divide-y divide-line">
           {entries.running.map((item) => item.kind === "task" ? <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} /> : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
           {!entries.running.length && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_progress")}</p>}
           {entries.shelved.length > 0 && (

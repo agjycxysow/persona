@@ -87,7 +87,7 @@ export function homeTasks(todos: Todo[], lookup: SessionLookup, max = HOME_TASKS
   }
   const now = Date.now();
   const open = todos.filter((todo) => !todo.done_at).map((todo) => {
-    const status = todoStatus(todo, lookup);
+    const status = todo.view?.section === "needs_you" ? "needs_you" : todoStatus(todo, lookup);
     const progress = subtaskProgress(todo, children.get(todo.id), lookup);
     const subtasksWorking = Boolean(progress?.working && progress.count.done < progress.count.total && showsPlainRestStatus(todo, status, now));
     const rank = todoRank(todo, subtasksWorking ? "working" : status);

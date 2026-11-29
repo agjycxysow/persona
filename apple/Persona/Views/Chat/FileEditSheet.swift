@@ -52,7 +52,7 @@ struct FileEditSheet: View {
                 Text("It changed after you opened it, maybe by an Agent or another app. Saving now would overwrite those changes.")
             }
         }
-        .alert("Overwrite the newer version?", isPresented: $overwriting) {
+        .accessibleConfirmationDialog("Overwrite the newer version?", isPresented: $overwriting, titleVisibility: .visible, hasCancel: true) {
             Button("Overwrite", role: .destructive) { Task { await save(force: true) } }
             Button("Cancel", role: .cancel) {}
         } message: {

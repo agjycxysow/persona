@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -305,7 +306,7 @@ func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused,
 		return false
 	}
 	params := map[string]any{"session_id": a.session}
-	if err := s.call(cctx, a.machine, deviceSessionStop, params, nil); err != nil {
+	if err := s.call(cctx, a.machine, deviceSessionStop, params, nil); err != nil && !retirementPaneMissing(err) {
 		s.noteTaskCloseError(refused, "task "+a.todo, a.machine, c, now, err)
 		return false
 	}
@@ -402,7 +403,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 	if closeIt {
 		params["close_terminal"] = true
 	}
-	if err := s.call(cctx, machine, nodeproto.StopIfIdle, params, &res); err != nil {
+	if err := s.call(cctx, machine, nodeproto.StopIfIdle, params, &res); err != nil && !retirementPaneMissing(err) {
 		s.noteTaskCloseError(refused, who, machine, c, now, err)
 		return false
 	}
@@ -414,6 +415,18 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		s.logf("%s: stopped agent %s/%s (its terminal stays)", who, machine, c.SessionID)
 	}
 	return true
+}
+
+func retirementPaneMissing(err error) bool {
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		return false
+	}
+	if re.Code != "" {
+		return re.Code == "pane_not_found"
+	}
+	// Older nodes sent herdr.Error as an uncoded RPC error, starting with the engine's exact code.
+	return strings.HasPrefix(re.Message, "pane_not_found: ")
 }
 
 func (s *Service) noteTaskCloseError(refused taskCloseRefused, who, machine string, c proto.Session, now time.Time, err error) {

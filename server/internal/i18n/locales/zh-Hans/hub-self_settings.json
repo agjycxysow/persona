@@ -2,6 +2,7 @@
   "title_inbox_rules": "收件箱分拣规则",
   "title_agent_rules": "收件箱关联任务的规则",
   "title_mail": "邮箱",
+  "title_lark": "飞书",
   "none": "（无）",
   "change": "改{title}：{before} → {after}",
   "no_change": "{title}没有变化",

@@ -351,8 +351,8 @@ private struct SentDetailSheet: View {
                 }
             }
             .themedPage()
-            // The row's id is the sheet's own (`opened`): the alert never rereads a selection that may have gone.
-            .alert("Recall this message?", isPresented: $askingRecall) {
+            // The row's id is the sheet's own (`opened`): the confirmation never rereads a selection that may have gone.
+            .accessibleConfirmationDialog("Recall this message?", isPresented: $askingRecall, titleVisibility: .visible, hasCancel: true) {
                 Button("Cancel", role: .cancel) {}
                 Button("Recall", role: .destructive) { Task { await page.recall(opened.id) } }
             } message: {

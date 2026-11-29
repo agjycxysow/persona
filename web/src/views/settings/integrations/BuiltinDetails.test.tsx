@@ -288,7 +288,7 @@ describe("Persona (kind === 'app') built-in detail & status", () => {
     await act(async () => {
       root.render(
         <IntegrationDetail
-          target={{ kind: "builtin", id: "apps", channelId: "apps", connectorId: null }}
+          target={{ kind: "builtin", id: "apps", channelId: "apps", connectorId: null, manager: "assistant" }}
           onSettings={onSettings}
         />,
       );
@@ -317,9 +317,9 @@ describe("Persona (kind === 'app') built-in detail & status", () => {
     act(() => notifBtn.click());
     act(() => devicesBtn.click());
     act(() => moreBtn.click());
-    expect(onSettings).toHaveBeenNthCalledWith(1, "settings/notifications");
-    expect(onSettings).toHaveBeenNthCalledWith(2, "settings/devices");
-    expect(onSettings).toHaveBeenNthCalledWith(3, "settings/general");
+    expect(onSettings).toHaveBeenNthCalledWith(1, "settings/notifications", "assistant");
+    expect(onSettings).toHaveBeenNthCalledWith(2, "settings/devices", "assistant");
+    expect(onSettings).toHaveBeenNthCalledWith(3, "settings/general", "assistant");
 
     // L3 Recent activity hidden when empty.
     expect(host.querySelector("[data-persona-recent]")).toBeNull();
@@ -339,7 +339,7 @@ describe("Persona (kind === 'app') built-in detail & status", () => {
     await act(async () => {
       root.render(
         <IntegrationDetail
-          target={{ kind: "builtin", id: "apps", channelId: "apps", connectorId: null }}
+          target={{ kind: "builtin", id: "apps", channelId: "apps", connectorId: null, manager: "assistant" }}
           onSettings={onSettings}
         />,
       );
@@ -357,7 +357,7 @@ describe("GitHub built-in dynamic L1-L4 detail", () => {
     ];
 
     await act(async () => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "github" }} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "github", manager: "assistant" }} />);
     });
     await flush();
 
@@ -435,7 +435,7 @@ describe("GitHub built-in dynamic L1-L4 detail", () => {
     ghAuth = { source: "device", machines: [], missing: [] };
 
     await act(async () => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "github" }} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "github", manager: "assistant" }} />);
     });
     await flush();
 
@@ -459,7 +459,7 @@ describe("Mail built-in v2 detail", () => {
     ];
 
     await act(async () => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail" }} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail", manager: "assistant" }} />);
     });
     await flush();
 
@@ -502,7 +502,7 @@ describe("Lark Gateway (lark) & standalone connector:larkcli", () => {
     ];
 
     await act(async () => {
-      root.render(<IntegrationDetail target={{ kind: "builtin", id: "lark" }} />);
+      root.render(<IntegrationDetail target={{ kind: "builtin", id: "lark", manager: "assistant" }} />);
     });
     await flush();
 
@@ -539,7 +539,7 @@ describe("Lark Gateway (lark) & standalone connector:larkcli", () => {
     await act(async () => {
       root.render(
         <IntegrationDetail
-          target={{ kind: "builtin", id: "larkcli", connectorId: "larkcli" }}
+          target={{ kind: "builtin", id: "larkcli", connectorId: "larkcli", manager: "assistant" }}
           hasFeishuBot
           onOpenBuiltin={onOpenBuiltin}
         />,
@@ -555,14 +555,14 @@ describe("Lark Gateway (lark) & standalone connector:larkcli", () => {
 
     const jumpBtn = hint.querySelector<HTMLButtonElement>('[data-testid="larkcli-open-feishu-bot"]')!;
     act(() => jumpBtn.click());
-    expect(onOpenBuiltin).toHaveBeenCalledWith("feishu-bot", undefined);
+    expect(onOpenBuiltin).toHaveBeenCalledWith("feishu-bot", "assistant");
 
     // Hidden when the assistant does not have feishu-bot.
     act(() => root.render(null));
     await act(async () => {
       root.render(
         <IntegrationDetail
-          target={{ kind: "builtin", id: "larkcli", connectorId: "larkcli" }}
+          target={{ kind: "builtin", id: "larkcli", connectorId: "larkcli", manager: "assistant" }}
           hasFeishuBot={false}
           onOpenBuiltin={onOpenBuiltin}
         />,

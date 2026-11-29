@@ -78,4 +78,24 @@
     <string name="chat_tray_held_reason_dedup">A related push already alerted in the last 12 hours</string>
     <string name="chat_tray_held_load_failed">Couldn\'t load held pushes. Check the connection and retry.</string>
     <string name="chat_tray_held_p2_toggle">Show or hide quiet pushes</string>
+    <string name="chat_tray_mode_overview">Overview</string>
+    <string name="chat_tray_mode_details">Details</string>
+    <string name="chat_tray_overview_summary_both">In progress: %1$d · Waiting external: %2$d</string>
+    <string name="chat_tray_overview_summary_active">In progress: %1$d</string>
+    <string name="chat_tray_overview_summary_external">Waiting external: %1$d</string>
+    <string name="chat_tray_overview_external_group">Waiting external / hands-off (%1$d)</string>
+    <string name="chat_tray_overview_external_toggle">Show or hide external waiting items</string>
+    <string name="chat_tray_overview_item_toggle">Show or hide steps</string>
+    <string name="chat_tray_overview_progress">%1$d / %2$d</string>
+    <string name="chat_tray_overview_after">Waiting on %1$s</string>
+    <string name="chat_tray_overview_pr_conflicts">PR has merge conflicts</string>
+    <string name="chat_tray_overview_pr_changes_requested">PR changes requested</string>
+    <string name="chat_tray_overview_pr_checks_failed">PR checks failed</string>
+    <string name="chat_tray_overview_pr_in_review">PR waiting for review</string>
+    <string name="chat_tray_overview_pr_checks_pending">PR checks running</string>
+    <string name="chat_tray_overview_pr_waiting_merge">PR waiting to merge</string>
+    <string name="chat_tray_overview_external_wait">Waiting on external update</string>
+    <string name="chat_tray_overview_open_agent">Agent</string>
+    <string name="chat_tray_overview_open_agent_desc">Open agent details</string>
+    <string name="chat_tray_overview_standalone_agents">Standalone agents</string>
 </resources>

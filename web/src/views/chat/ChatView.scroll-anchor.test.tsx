@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+// Regression tests for ChatView scroll-anchor preservation and loadEarlierNearTop re-entry guards:
+// - Does not re-trigger loadEarlier or drop the scroll anchor before a deferred earlierPage transition commits.
+// - Compensates scrollTop once prepended items + earlierPage commit together, preventing cascading upward paging.
+// - Guards loadEarlierNearTop while loading, replacing, or actively folding/unfolding a disclosure card,
+//   while keeping manual upward scrolling responsive.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Item, Session } from "../../lib/types";
+
+vi.hoisted(() => {
+  const g = globalThis as Record<string, unknown>;
+  g.matchMedia = (q: string) => ({ matches: q.includes("pointer: fine"), addEventListener() {}, removeEventListener() {} });
+  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+});
+vi.mock("./Composer", async (importOriginal) => ({ ...await importOriginal<typeof import("./Composer")>(), Composer: () => null }));
+const transcript = vi.hoisted(() => ({
+  items: [] as Item[],
+  history: "" as string | undefined,
+  replaceEpoch: 0,
+  replacing: false,
+  loading: false,
+  error: "",
+  hasMore: true,
+  loadingEarlier: false,
+  earlierPage: undefined as symbol | undefined,
+  streaming: "",
+  loadEarlier: (() => Promise.resolve(undefined)) as () => Promise<symbol | undefined>,
+}));
+vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
+vi.mock("./NavRail", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./NavRail")>(),
+  NavRail: () => null,
+}));
+vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
+vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
+
+import { applyCompleteSessions, reset } from "../../lib/store";
+const { ChatView } = await import("./ChatView");
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+let size = { scrollHeight: 0, clientHeight: 0 };
+let top = 0;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { status: 200 }))));
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => size.scrollHeight);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => size.clientHeight);
+  top = 0;
+  vi.spyOn(HTMLElement.prototype, "scrollTop", "get").mockImplementation(() => top);
+  vi.spyOn(HTMLElement.prototype, "scrollTop", "set").mockImplementation((v: number) => {
+    top = Math.max(0, Math.min(v, Math.max(0, size.scrollHeight - size.clientHeight)));
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  reset();
+  vi.restoreAllMocks();
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const row = { machine_id: "mac", session_id: "s1", title: "s1", cwd: "/code", status: "idle", state: "idle" } as Session;
+
+const currentItems: Item[] = [
+  { id: "u2#0", seq: 20, ts: "2026-11-21T08:02:00Z", role: "user", kind: "text", text: "current turn" },
+  { id: "a2#0", seq: 21, ts: "2026-11-21T08:02:10Z", role: "assistant", kind: "text", text: "current reply" },
+];
+
+const olderItems: Item[] = [
+  { id: "u1#0", seq: 10, ts: "2026-11-21T08:01:00Z", role: "user", kind: "text", text: "older turn" },
+  { id: "a1#0", seq: 11, ts: "2026-11-21T08:01:10Z", role: "assistant", kind: "text", text: "older reply" },
+];
+
+describe("ChatView scroll anchor and loadEarlierNearTop guards", () => {
+  it("preserves scroll anchor across a deferred earlierPage commit and prevents cascading loads", async () => {
+    size = { scrollHeight: 2000, clientHeight: 800 };
+    const pageToken = Symbol("earlier-page");
+    let resolveLoad!: (p: symbol | undefined) => void;
+    const loadEarlier = vi.fn(() => new Promise<symbol | undefined>((resolve) => { resolveLoad = resolve; }));
+
+    // Initial mount loading -> first items settle (clears first.current just like a live load).
+    Object.assign(transcript, {
+      items: [],
+      history: "h1",
+      replaceEpoch: 0,
+      replacing: false,
+      loading: true,
+      hasMore: true,
+      loadingEarlier: false,
+      earlierPage: undefined,
+      streaming: "",
+      loadEarlier,
+    });
+    act(() => applyCompleteSessions([row]));
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+    Object.assign(transcript, { items: currentItems, loading: false });
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+
+    const scroller = host.querySelector<HTMLElement>("[data-chat-scroll]")!;
+    expect(scroller.scrollTop).toBe(1200);
+
+    // User scrolls up near the top (< 300px) to trigger one older-page load.
+    act(() => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    scroller.scrollTop = 50;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+
+    // Simulate HTTP completing (loadingEarlier flips false and returns pageToken),
+    // while startTransition has NOT yet committed items or earlierPage.
+    Object.assign(transcript, { loadingEarlier: true });
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+    await act(async () => { resolveLoad(pageToken); });
+    Object.assign(transcript, { loadingEarlier: false });
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+
+    // Must NOT re-enter loadEarlier while the returned page is awaiting DOM commit.
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+
+    // Now the transition commits both prepended items and earlierPage together, growing scrollHeight by +2000px.
+    size = { scrollHeight: 4000, clientHeight: 800 };
+    Object.assign(transcript, {
+      items: [...olderItems, ...currentItems],
+      earlierPage: pageToken,
+      hasMore: true,
+    });
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+
+    // Scroll anchor must compensate by +2000px (50 -> 2050), keeping scrollTop well above 300 with no cascade.
+    expect(scroller.scrollTop).toBe(2050);
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks loadEarlierNearTop while replacing or collapsing a disclosure card, then allows manual upward scroll", async () => {
+    size = { scrollHeight: 1600, clientHeight: 800 };
+    const loadEarlier = vi.fn(() => Promise.resolve(undefined));
+    Object.assign(transcript, {
+      items: [],
+      history: "h1",
+      replaceEpoch: 0,
+      replacing: false,
+      loading: true,
+      hasMore: true,
+      loadingEarlier: false,
+      earlierPage: undefined,
+      streaming: "",
+      loadEarlier,
+    });
+    act(() => applyCompleteSessions([row]));
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+    Object.assign(transcript, { items: currentItems, loading: false, replacing: true });
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+
+    const scroller = host.querySelector<HTMLElement>("[data-chat-scroll]")!;
+
+    // While replacing is true, scrolling near top must not fire loadEarlier.
+    act(() => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    scroller.scrollTop = 40;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(loadEarlier).not.toHaveBeenCalled();
+
+    // Finish replacing with scrollTop > 300, then click a disclosure button inside the scroller
+    // and shrink scrollHeight so scrollTop clamps < 300.
+    Object.assign(transcript, { replacing: false });
+    scroller.scrollTop = 600;
+    act(() => root.render(<ChatView mid="mac" sid="s1" inPage />));
+    expect(loadEarlier).not.toHaveBeenCalled();
+
+    const btn = document.createElement("button");
+    btn.setAttribute("aria-expanded", "true");
+    scroller.append(btn);
+    act(() => { btn.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+
+    size = { scrollHeight: 900, clientHeight: 800 };
+    scroller.scrollTop = 80;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(loadEarlier).not.toHaveBeenCalled();
+
+    // Once the reader manually scrolls up with the wheel, the disclosure anchor drops and loadEarlier works normally.
+    act(() => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true })); });
+    scroller.scrollTop = 40;
+    act(() => scroller.dispatchEvent(new Event("scroll")));
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+  });
+});

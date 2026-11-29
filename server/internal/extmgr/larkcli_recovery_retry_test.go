@@ -129,7 +129,7 @@ exec "$LARKCLI_RECOVERY_REAL" "$@"
 }
 
 type dualLarkReadStore struct {
-	Store
+	connectorSettingsStore
 	failed         atomic.Bool
 	botReads       atomic.Int32
 	connectorReads atomic.Int32
@@ -145,7 +145,7 @@ func (s *dualLarkReadStore) Setting(ctx context.Context, key string, out any) (b
 	if s.failed.Load() && (key == botSettingsKey || key == connectorSettingsKey) {
 		return false, errors.New("synthetic dual-key storage outage")
 	}
-	return s.Store.Setting(ctx, key, out)
+	return s.connectorSettingsStore.Setting(ctx, key, out)
 }
 
 func TestLarkCLIDualSettingsOutageRestoresDurableSwitches(t *testing.T) {
@@ -176,7 +176,7 @@ func TestLarkCLIDualSettingsOutageRestoresDurableSwitches(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			st := &dualLarkReadStore{Store: w.store}
+			st := &dualLarkReadStore{connectorSettingsStore: w.store}
 			st.failed.Store(true)
 			w.h.store = st
 			w.startRecoveryConnectors(t)
@@ -194,7 +194,7 @@ func TestLarkCLIDualSettingsOutageRestoresDurableSwitches(t *testing.T) {
 			if err := w.h.setConnectorFeed(w.ctx, "larkcli", connector.FeedInbox, true); !errors.Is(err, errBotSettingsUnread) {
 				t.Fatalf("unknown preferences accepted a feed write: %v", err)
 			}
-			if err := w.h.applyConnectorOptions(w.ctx, "larkcli", json.RawMessage(`{}`)); !errors.Is(err, errBotSettingsUnread) {
+			if err := w.h.setConnectorOptions(w.ctx, "larkcli", json.RawMessage(`{}`)); !errors.Is(err, errBotSettingsUnread) {
 				t.Fatalf("unknown preferences accepted an options write: %v", err)
 			}
 			if raw, _ := os.ReadFile(log); len(raw) > 0 {
@@ -231,7 +231,9 @@ func TestLarkCLIDualSettingsOutageRestoresDurableSwitches(t *testing.T) {
 					return strings.Contains(string(raw), "--profile "+want+" ")
 				})
 			}
-			if st.connectorReads.Load() != initialReads+1 {
+			// One read restores the other connectors that also started
+			// quarantined. Lark CLI's profile recovery reads the row once.
+			if st.connectorReads.Load() != initialReads+2 {
 				t.Fatalf("connector preference recovery reads: initial=%d final=%d", initialReads, st.connectorReads.Load())
 			}
 			var durable connectorSettings

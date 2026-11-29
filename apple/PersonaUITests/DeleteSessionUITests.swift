@@ -46,24 +46,37 @@ final class DeleteSessionUITests: XCTestCase {
         return sessions.contains { $0["session_id"] as? String == recipe }
     }
 
-    @MainActor private func confirmation() -> XCUIElement {
-        let alert = app.alerts["删除这个对话？"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 20), "no confirmation:\n\(app.debugDescription)")
-        XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "对话记录不会删除")).firstMatch.exists)
-        return alert
+    @MainActor @discardableResult private func confirmation() -> XCUIElement {
+        let title = app.staticTexts["删除这个对话？"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20), "no confirmation:\n\(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "对话记录不会删除")).firstMatch.exists)
+        return title
+    }
+
+    @MainActor private func dismissConfirmation(_ title: XCUIElement) {
+        let cancel = app.buttons["取消"].firstMatch
+        let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+        if cancel.exists {
+            cancel.tap()
+        } else if outside.exists {
+            outside.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "confirmation stayed open")
     }
 
     @MainActor func testCancelKeepsTheConversation() async throws {
-        let alert = confirmation()
+        let title = confirmation()
         shot("confirm")
-        alert.buttons["取消"].tap()
-        XCTAssertFalse(alert.waitForExistence(timeout: 1))
+        dismissConfirmation(title)
         let stillListed = try await listed()
         XCTAssertTrue(stillListed)
     }
 
     @MainActor func testDeleteTakesItOutOfTheList() async throws {
-        confirmation().buttons["删除"].tap()
+        confirmation()
+        app.buttons["删除"].firstMatch.tap()
         // The chat goes back to the list, which no longer has it.
         let title = app.staticTexts["菜谱网站加搜索"]
         let deadline = Date.now.addingTimeInterval(10)
@@ -95,8 +108,7 @@ final class DeleteSessionUITests: XCTestCase {
         XCTAssertTrue(delete.waitForExistence(timeout: 5), "no 删除对话:\n\(app.debugDescription)")
         shot("row-menu")
         delete.tap()
-        XCTAssertTrue(confirmation().exists)
-        app.alerts.buttons["取消"].tap()
+        dismissConfirmation(confirmation())
         // One at work does not offer it.
         search.buttons.firstMatch.tap() // clear
         search.typeText("orders")

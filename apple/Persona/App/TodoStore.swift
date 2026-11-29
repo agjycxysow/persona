@@ -902,8 +902,9 @@ final class TodoStore {
     /// `api` is the client to write through (tests pass a fake hub's); the app uses the current hub connection.
     /// Closes an open to-do or reopens a closed one. `done` says which when the row knows better than `doneAt`: a failed
     /// start waiting on the owner reads open and is closed for good (#3713, `TodoTriageLogic.checksAsOpen`).
+    @discardableResult
     func toggleDone(_ todo: TodoItem, done: Bool? = nil, api: APIClient? = nil,
-                    onFailure: (@MainActor (Error) -> Void)? = nil) {
+                    onFailure: (@MainActor (Error) -> Void)? = nil) -> Task<Bool, Never> {
         let targetGeneration = generation
         let newDone = done ?? !todo.isDone
         let before = byID[todo.id] ?? todo
@@ -915,14 +916,15 @@ final class TodoStore {
             updated[idx].startError = nil // closed by the owner, or reopened: no longer failed (the hub does the same)
             apply(updated)
         }
-        Task {
-            guard generation == targetGeneration else { return }
+        return Task {
+            guard generation == targetGeneration else { return false }
             do {
                 _ = try await update(id: todo.id, done: newDone, api: api)
+                return generation == targetGeneration
             } catch {
                 // Revert only this to-do on failure so concurrent updates to other to-dos during a long confirmation
                 // wait stay intact.
-                guard generation == targetGeneration else { return }
+                guard generation == targetGeneration else { return false }
                 mutationRevision += 1
                 var back = todos
                 if let idx = back.firstIndex(where: { $0.id == before.id }) {
@@ -930,6 +932,7 @@ final class TodoStore {
                     apply(back)
                 }
                 if let onFailure { onFailure(error) } else { Self.reportWriteFailure(error) }
+                return false
             }
         }
     }

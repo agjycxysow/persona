@@ -191,5 +191,6 @@
   "undelivered_waiting_one": "{count} message not delivered yet",
   "undelivered_waiting_other": "{count} messages not delivered yet",
   "undelivered_expired_one": "{count} message not delivered: needs you",
-  "undelivered_expired_other": "{count} messages not delivered: needs you"
+  "undelivered_expired_other": "{count} messages not delivered: needs you",
+  "delete_group_title": "Delete group?"
 }

@@ -1,4 +1,6 @@
-import type { AgentDecisionQueue } from './AgentDecisionQueue';
+import type { AgentDecisionCard, AgentDecisionQueue } from './AgentDecisionQueue';
+import { interactionIsDelegated } from './InteractionDecision';
+import { rowView } from './AgentViews';
 import type { ClientModel } from './ClientModel';
 import { ResourceRow, Wire } from './Wire';
 import type { AgentListAdapter } from '../core/AgentListAdapter';
@@ -139,7 +141,6 @@ export class AgentWorkspace {
   private actionEpoch: number = 0;
   revokeRowActions(): void { this.actionEpoch++; this.busy = false; }
   private supervisorQueue: AgentDecisionQueue | undefined;
-  private hidSupervisorRows: boolean = false;
   private sourceRows: ResourceRow[] = [];
   private latestSourceRows: ResourceRow[] = [];
   private externalSelection: ResourceRow | undefined;
@@ -216,7 +217,7 @@ export class AgentWorkspace {
     this.viewScope = JSON.stringify([this.scope, this.owner]);
     this.openingView = true; this.loading = true; this.busy = false; this.error = '';
     this.externalSelection = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.projectRows = undefined; this.historyRows = []; this.historyLoaded = false; this.frozenGroups = undefined;
-    this.supervisorQueue = undefined; this.hidSupervisorRows = false;
+    this.supervisorQueue = undefined;
     this.quickFilter = 'all'; this.filterCounts = {}; this.unpinnedRows = []; this.unreadShownRows = []; this.filterKept = [];
     this.preferredGrouping = this.defaultGrouping; this.groupingMode = this.defaultGrouping;
     this.supportsTodos = false; this.supportsDirections = false;
@@ -261,7 +262,7 @@ export class AgentWorkspace {
   }
 
   hide(): void {
-    this.supervisorQueue = undefined; this.hidSupervisorRows = false;
+    this.supervisorQueue = undefined;
     this.projectRows = undefined;
     this.filterCounts = {}; this.unpinnedRows = []; this.unreadShownRows = []; this.filterKept = [];
     this.revision++; this.openingView = false; this.client = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.historyRows = []; this.historyLoaded = false;
@@ -865,29 +866,10 @@ export class AgentWorkspace {
 
   updateSupervisorCards(client: ClientModel, queue?: AgentDecisionQueue): void {
     if (!this.isBoundTo(client)) return;
+    const had = this.supervisorQueue?.cards.length || 0;
     this.supervisorQueue = queue;
-    if (this.hidSupervisorRows || queue?.hasSupervisorCards) this.rebuild();
-  }
-
-  private applySupervisorHolds(matches:string[]):void {
-    this.hidSupervisorRows = false;
-    if (this.history || !this.client || !this.supervisorQueue?.hasSupervisorCards) return;
-    const held = this.supervisorQueue.heldOnlyRows(this.client,this.sourceRows);
-    if (!held.size) return;
-    this.hidSupervisorRows = true;
-    const ids = new Set(Array.from(held).map((row:ResourceRow) => coreRowId(row)));
-    const visible = (id:string):boolean => !ids.has(id);
-    const quick = this.quickFilter === 'needsYou';
-    const affected = matches.filter((id:string) => ids.has(id)).length;
-    this.filterCounts['needsYou'] = Math.max(0,Wire.number(this.filterCounts,'needsYou') - affected);
-    if (quick) this.unpinnedRows = this.unpinnedRows.filter((row:ResourceRow) => visible(coreRowId(row)));
-    this.groups = this.groups.filter((group:AgentWorkspaceGroup):boolean => {
-      if (!quick && group.id !== 'state/needs') return true;
-      group.memberIds = group.memberIds.filter(visible);
-      group.totalRowCount = group.memberIds.length;
-      group.rows = group.rows.filter((row:ResourceRow) => visible(coreRowId(row)));
-      return group.totalRowCount > 0;
-    });
+    // Only a session from an older manager is decided with these cards; its own view already is.
+    if ((had || queue?.cards.length) && this.latestSourceRows.some((row: ResourceRow): boolean => !rowView(row))) this.rebuild();
   }
 
   private effectiveKept(): string[] {
@@ -908,12 +890,10 @@ export class AgentWorkspace {
   private rebuild(): void {
     let groups: CoreAgentListGroup[];
     let unpinned: string[];
-    let matches: string[];
     let unreadIds: string[];
     try {
       const input = this.makeListInput();
       const projection = this.adapter.project(input);
-      matches = projection.queryMatches || [];
       groups = phoneAgentGroups(input,projection);
       unpinned = projection.unpinned || [];
       unreadIds = projection.unread_shown || [];
@@ -956,7 +936,6 @@ export class AgentWorkspace {
         }
         return copy;
       }).filter((group) => group.rows.length > 0 || group.totalRowCount > 0);
-      this.applySupervisorHolds(matches);
       return;
     }
     this.unpinnedRows = unpinned.flatMap((id:string):ResourceRow[]=>{ const row=byId.get(id); return row ? [row] : []; });
@@ -972,7 +951,6 @@ export class AgentWorkspace {
       return native;
     });
     if (this.readingDetail && this.sourceReady() && !this.freezeSuppressed && !this.frozenGroups) this.frozenGroups = this.copyGroups(this.groups);
-    this.applySupervisorHolds(matches);
   }
 
   // Project search renders the same Agent groups, with its own query, machine and quick filter.
@@ -995,7 +973,8 @@ export class AgentWorkspace {
       ({ 'id':row.id, 'name':row.title, 'group':row.group, 'manager':row.manager }));
     return this.adapter.project({
       rows:this.listRows(sessions), includeSourceFilters:true, grouping:'repo', quick, query, machineFilter:machine,
-      kept:[], history:false, reading:false, machines, coreSettings:{ 'sort':'state', 'include_filter_counts':true },
+      kept:[], history:false, reading:false, machines, coreSettings:{ 'sort':'state', 'include_filter_counts':true, 'agent_view':true },
+      interactions:this.viewCards(),
       preferencesFor:(row:AgentListRow):AgentListPreferences => bound ? this.preferencesFor(row.source as ResourceRow) : new AgentPreferences(),
       machineIdentity:(row:AgentListRow):string => rowMachine(row.source as ResourceRow),
       machineName:(row:AgentListRow):string => root.machineName(rowMachine(row.source as ResourceRow))
@@ -1009,6 +988,16 @@ export class AgentWorkspace {
       raw['cwd'] = row.path; raw['state'] = row.state; raw['manager'] = row.manager; raw['app_hub_group'] = row.group;
       return {id:coreRowId(row), raw, source:row};
     });
+  }
+
+  // The pending cards a session from an older manager is decided with (the core's AgentView fallback); the
+  // manager's own Session.view already carries them.
+  private viewCards(): Record<string, Object>[] {
+    const queue = this.supervisorQueue;
+    if (!queue) return [];
+    return queue.cards.map((card: AgentDecisionCard): Record<string, Object> => ({
+      'app_hub_group': card.owner.profile.id, 'manager': card.manager, 'machine_id': card.machine, 'session_id': card.session,
+      'id': card.request.id, 'kind': card.request.kind, 'delegating': interactionIsDelegated(card.request) }));
   }
 
   private makeListInput(): AgentListInput {
@@ -1029,7 +1018,9 @@ export class AgentWorkspace {
         return current;
       }),
       coreSettings: { 'sort': 'state', 'folded': this.quickFilter !== 'all' && this.filterKept.length > 0 && !this.folded.includes('state/idle') && !this.folded.includes('!state/idle') ? this.folded.concat(['!state/idle']) : this.folded, 'expanded_idle': this.expandedIdle, 'expanded_quiet': this.expandedQuiet,
-        'compact': this.compactDisplay, 'history': this.history, 'include_filter_counts': true, 'now': new Date().toISOString(), 'held': this.heldSession },
+        'compact': this.compactDisplay, 'history': this.history, 'include_filter_counts': true, 'now': new Date().toISOString(), 'held': this.heldSession,
+        'agent_view': true },
+      interactions: this.viewCards(),
       preferencesFor: (row: AgentListRow): AgentListPreferences => this.preferencesFor(row.source as ResourceRow),
       machineIdentity: (row: AgentListRow): string => this.machineIdentity(row.source as ResourceRow),
       machineName: (row: AgentListRow): string => {

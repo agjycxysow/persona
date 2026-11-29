@@ -7,6 +7,7 @@
     <string name="chat_task_detail_close">关闭</string>
     <string name="chat_task_detail_failed">Agent 没开起来</string>
     <string name="chat_task_detail_remove">移除任务</string>
+    <string name="chat_task_detail_remove_body">从这个对话中移除“%1$s”？此操作无法撤回。关联会话仍保留在 Agents 中。</string>
     <string name="chat_task_detail_starting">正在开 Agent</string>
     <string name="chat_task_detail_starting_body">开好以后这里就是它的对话。</string>
     <string name="chat_task_detail_agent">Agent</string>

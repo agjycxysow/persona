@@ -8,6 +8,7 @@ import { useStore, putLaunch } from "../lib/store";
 import { releaseAttachments, type LocalAttachment } from "../lib/attachments";
 import { AttachmentTray } from "../ui/AttachmentTray";
 import { Button, Loading } from "../ui/atoms";
+import { askConfirm } from "../ui/confirm";
 import { Icon } from "../ui/icons";
 import { t } from "../i18n";
 
@@ -37,7 +38,7 @@ export interface StartingAgentDeps {
   releaseAttachments?: (attachments: LocalAttachment[]) => void;
   /** Navigate to the started session or list (defaults to `router.navigate`). */
   navigate?: (route: Route, replace?: boolean) => void;
-  /** Confirm retrying an uncertain launch (defaults to `window.confirm`). */
+  /** Confirm retrying an uncertain launch (defaults to the app's own dialog, `ui/confirm` askConfirm). */
   confirm?: (message: string) => boolean | Promise<boolean>;
   /** Format persistence or retry errors for display (defaults to `api.errorText`). */
   formatError?: (error: unknown) => string;
@@ -389,7 +390,8 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
 
     if (currentLaunch.uncertain) {
       const message = currentLaunch.session ? t("startingagent.resend_confirm") : t("startingagent.restart_confirm");
-      const ask = depsRef.current?.confirm ?? ((msg: string) => confirm(msg));
+      const resend = Boolean(currentLaunch.session);
+      const ask = depsRef.current?.confirm ?? ((msg: string) => askConfirm({ title: t("startingagent.uncertain_title"), message: msg, confirmLabel: t(resend ? "startingagent.resend_action" : "startingagent.restart_action") }));
       let answer: boolean | Promise<boolean>;
       try {
         answer = ask(message);

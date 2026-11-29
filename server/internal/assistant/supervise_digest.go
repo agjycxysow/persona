@@ -522,7 +522,6 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.agentDecisionRepliesTold(ctx, holds)
 		s.handoffResultsTold(ctx, holds)
 		s.todoReadyTold(ctx, holds)
-		s.prMergeWakeTold(ctx, holds)
 		s.parentCloseoutTold(ctx, holds)
 		s.topicFollowupsTold(ctx, holds)
 		s.turnsTold(ctx, holds) // said the same within the window: told
@@ -578,7 +577,6 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		s.agentDecisionRepliesTold(ctx, kept)
 		s.handoffResultsTold(ctx, kept)
 		s.todoReadyTold(ctx, kept)
-		s.prMergeWakeTold(ctx, kept)
 		s.parentCloseoutTold(ctx, kept)
 		s.topicFollowupsTold(ctx, holds)
 		s.turnsTold(ctx, holds) // and how a turn ended: kept went, the rest of them was said the same within the window
@@ -619,6 +617,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		// The last message may still wait in the queue: this one takes its place with both.
 		all := mergeSignals(queued, kept)
 		var allEntries []prompts.SuperviseEntry
+		replace := true
 		for i, g := range all {
 			if e, ok := s.digestEntry(ctx, g, web); ok {
 				if g.Kind == sigAsk {
@@ -627,11 +626,15 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 				key, _ := digestFingerprint(e, all[i])
 				ackKeys[[2]string{g.id(), g.Key}] = key
 				allEntries = append(allEntries, e)
+			} else if g.Kind == sigPRMerged || g.Kind == sigParentCloseout {
+				// A closeout receipt must match an entry rendered into the replacement text.
+				replace = false
+				break
 			}
 		}
 		msg.Text, msg.Urgent = render(allEntries), anyDecision(all)
 		msg.Signals = encodeDigestSignals(all)
-		if s.replaceQueuedSupervise(to, msg) {
+		if replace && s.replaceQueuedSupervise(to, msg) {
 			delivered = all
 			accepted = true
 			b.mu.Lock()
@@ -932,11 +935,11 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 	if !ok || t.DoneAt != nil {
 		return prompts.SuperviseEntry{}, false, false
 	}
-	prereqs, ready, err := s.checkTodoAfterReady(ctx, t)
+	prereqs, key, err := s.checkTodoAfterReadyRound(ctx, t)
 	if err != nil {
 		return prompts.SuperviseEntry{}, false, true
 	}
-	if !ready || todoReadyKey(t) != g.Key {
+	if key == "" || key != g.Key {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	var doneWhen []string
@@ -950,6 +953,7 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		DoneWhen: doneWhen,
 		Link:     todoLink(web, t.ID),
 		Quiet:    t.Quiet,
+		Detail:   g.Detail,
 		TodoReady: &prompts.SuperviseTodoReady{
 			PartOf:    t.PartOf,
 			Notes:     clip(strings.TrimSpace(t.Notes), 2000),

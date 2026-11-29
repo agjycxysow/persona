@@ -235,6 +235,48 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 	return err
 }
 
+// UpdateSetting edits the current value under a row lock, including on the
+// first write. edit receives nil for a missing key and returns nil to leave
+// the value alone. It must do no I/O. Only a successful commit returns a value.
+func (d *DB) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	if isHubKey(key) {
+		return nil, fmt.Errorf("update setting: %s is a hub key", key)
+	}
+	table := d.settingsTable()
+	var saved json.RawMessage
+	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO `+table+` (key, value) VALUES ($1, 'null')
+			ON CONFLICT (key) DO NOTHING`, key)
+		if err != nil {
+			return err
+		}
+		missing := tag.RowsAffected() == 1
+		var current json.RawMessage
+		if !missing {
+			if err := tx.QueryRow(ctx, `SELECT value FROM `+table+` WHERE key = $1 FOR UPDATE`, key).Scan(&current); err != nil {
+				return err
+			}
+		}
+		next, err := edit(current)
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			saved = current
+			if missing {
+				_, err = tx.Exec(ctx, `DELETE FROM `+table+` WHERE key = $1`, key)
+			}
+			return err
+		}
+		return tx.QueryRow(ctx, `UPDATE `+table+` SET value = $2, updated_at = now()
+			WHERE key = $1 RETURNING value`, key, next).Scan(&saved)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
 // PutSettings writes several settings in one transaction: all of them or none (a model profile's switch writes the
 // categories it sets, the launchers and what it replaced together, docs/assistant/model-profiles.md). Only keys of this
 // database's own: a hub key, kept for an older hub too, goes through PutSetting.

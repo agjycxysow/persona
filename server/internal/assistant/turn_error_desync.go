@@ -14,8 +14,13 @@ import (
 // the word CANCELED in the text is not a cancel by anyone: the structured code goes ahead of modelretry.Permanent.
 // The manager continues it once per input (docs/assistant/agent-work.md "Runtime step desync").
 
-// desyncError is the start of the runtime's own words for it (Work.Wait keeps them, clipped).
-var desyncError = lazyre.New(`^agent executor error: expected pending tool step at index \d+, got status CORTEX_STEP_STATUS_CANCELL?ED\b`)
+// desyncError is the start of the runtime's own words for it (Work.Wait keeps them, clipped). Besides the cancelled
+// variant, two agy processes running one conversation end it with the expected step already run (got status
+// CORTEX_STEP_STATUS_DONE) or replaced (got CORTEX_STEP_TYPE_PLANNER_RESPONSE).
+var desyncError = lazyre.New(`^agent executor error: expected (?:pending )?tool step at index \d+, got (?:status CORTEX_STEP_STATUS_[A-Z_]+|CORTEX_STEP_TYPE_[A-Z_]+)\b`)
+
+// desyncCancelled is the variant where the runtime cancelled the queued steps: only then are tools named as not run.
+var desyncCancelled = lazyre.New(`^agent executor error: expected (?:pending )?tool step at index \d+, got status CORTEX_STEP_STATUS_CANCELL?ED\b`)
 
 // desyncNotRun is the names of the tool steps that did not run, as the runtime appends them to the error: names only.
 var desyncNotRun = lazyre.New(`\(not run: ([\w.:-]{1,80}(?:, [\w.:-]{1,80}){0,7})\)$`)
@@ -26,8 +31,19 @@ func runtimeStepDesync(c proto.Session) bool {
 		desyncError.MatchString(strings.TrimSpace(c.TurnError))
 }
 
-// desyncTools: the tool names the runtime listed as not run, nil when it listed none.
+// desyncCollision: the desync is not the cancelled variant, so a step may have run twice or out of order and the
+// continuation asks the model to check what already happened before it repeats anything.
+func desyncCollision(text string) bool {
+	text = strings.TrimSpace(text)
+	return desyncError.MatchString(text) && !desyncCancelled.MatchString(text)
+}
+
+// desyncTools: the tool names the runtime listed as not run, nil when it listed none or the desync is not the
+// cancelled variant (a tool another executor ran must never be called not run).
 func desyncTools(text string) []string {
+	if !desyncCancelled.MatchString(strings.TrimSpace(text)) {
+		return nil
+	}
 	m := desyncNotRun.FindStringSubmatch(strings.TrimSpace(text))
 	if m == nil {
 		return nil

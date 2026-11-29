@@ -2466,6 +2466,12 @@ Settings and keeps them scoped to the named assistant and hub credential. A fail
 assistant while readable sections remain usable. Older hubs or assistants that lack the announcement use the legacy
 catalog, and existing settings endpoints still handle edits.
 
+Resources opened from Settings use their owning assistant for reads, writes and links derived from the detail. A
+hub with a roster receives the assistant header even for its default assistant. A declarative workbench can ask to open
+its own settings and propose field values. The host builds the settings address from the workbench's binding and keeps
+the proposal as an unsaved draft. The same binding names the assistant in Admin links. Ordinary reads share a pending
+request for the same resource. A refresh after a write or a sign-in change starts a new read and moves pending readers to it.
+
 Built-in services, standalone channels and connectors, installed or built-in extensions, and standalone push or
 subscription sources all compose through one capability-section detail shell (`web/src/views/settings/integrations/DetailShell.tsx`),
 mounted stably by `(manager, kind, id)` across the 740 px split breakpoint so drafts and open disclosures stay intact.
@@ -2475,6 +2481,11 @@ after **Inbox & sync** to match extensions. Single-pane standalone source detail
 entry when Inbox Sources is available while preserving single-source scope. Settings host navigation metadata for the
 Integrations entry (`web/src/views/settings/integrations-registration.ts`) keeps its label, search keywords, visibility,
 route resolution, legacy 4-tab compatibility mapping, and lazy boundary self-contained for future registry adoption.
+
+Mail's projection includes external-source rules even when an account needs attention. A registered Lark Gateway
+supplies its own status and accepts the old connector address. The Mac Messages adapter can appear under its built-in
+extension, where **Hand to Persona** and deletion use the same controls as the Messages connector. An independent
+channel contribution can be paused and resumed in **Chat & delivery** while its extension and connector stay enabled.
 
 Channel and extension editors keep their configuration in tab memory under the bound hub credential, assistant, resource
 kind, and ID (#17762). The split breakpoint and legacy Extensions entry read the same drafts. Saves run in order for a
@@ -3685,7 +3696,7 @@ The defaults add nothing to the page (no attribute, no stylesheet), so the defau
   - Explicit choices precede the theme's fallback stack. Default restores it for that family. Terminals read the code stack when opened and preserve their separate font size and CJK width correction. A retained Full UI feed also reads the stack when another terminal surface attaches.
 - **Recent chats in the sidebar** (`persona.sidebar-recent`, #5146): 5 / 10 / 15 / 25, default 5 (#6228), how many of the latest chats the sidebar's Persona chats › 最近 lists before **Show N more**. iOS and Android list 5 and have no such setting yet. The fold of the 最近 group itself is `fold:recent-chats` (#6228).
 - **Sidebar icons** (`persona.sidebar-icons`, #10822): Monochrome (stores nothing, the default) or Colored (`colored`), a color for each page's icon in the sidebar ("The sidebar's pages", **Icon colors**). Other tabs follow through the `storage` event.
-- **Window style** (`persona.surface-style`, #16607, #16776, #17012, #17112): Default (stores nothing, preserving crisp opaque surfaces) or **Frosted Glass** (`liquid-glass`), an opt-in translucent frosted surface style under Settings › Advanced › Appearance that clears opaque root backgrounds on macOS desktop (`setSurfaceStyle` + `data-desktop-glass`), syncs `persona.theme` via `setThemeSource` so native vibrancy matches light/dark mode, disables document-wide CSS `backdrop-filter` utilities across `<main>`, the split panel `<aside>`, and overlays when `data-desktop-glass` is active, maps the **Glass translucency** slider (`persona.glass-translucency`, `0%–100%`, `step 5%`, default `75%`) 1:1 to sidebar/bezel translucency (`0%` fully opaque to `100%` pure vibrancy) over a subtly translucent flat inset `<main>` workspace aligned with Default's flat card, button, and border tokens (with flat alpha-modulated controls scoped to the frosted sidebar and macOS control bay), and respects `prefers-reduced-transparency`. Other tabs follow through the `storage` event.
+- **Window style** (`persona.surface-style`, #16607, #16776, #17012, #17112, #18377): Default (stores nothing, preserving crisp opaque surfaces, while elevating sidebar `--ink-2` locally for clearer navigation hierarchy) or **Frosted Glass** (`liquid-glass`), an opt-in translucent frosted surface style under Settings › Advanced › Appearance that clears opaque root backgrounds on macOS desktop (`setSurfaceStyle` + `data-desktop-glass`), syncs `persona.theme` via `setThemeSource` so native vibrancy matches light/dark mode, disables document-wide CSS `backdrop-filter` utilities across `<main>`, the split panel `<aside>`, and overlays when `data-desktop-glass` is active, maps the **Glass translucency** slider (`persona.glass-translucency`, `0%–100%`, `step 5%`, default `75%`) smoothly from `0%` fully opaque to `100%` smoked vibrancy (keeping a `38%` `--canvas` contrast backing floor) over a subtly translucent flat inset `<main>` workspace aligned with Default's flat card, button, and border tokens, uses pure-alpha sidebar inks (`--ink`/`--ink-2`/`--ink-3`) and balanced monochrome navigation/bay icons over flat alpha-modulated controls (no bevels), and restores solid tokens under `prefers-reduced-transparency`. Other tabs follow through the `storage` event.
 - **Launcher quota in the sidebar** (`persona.sidebar-usage`, #13493): on by default (stores nothing); off (`0`) stops the sidebar mounting its usage card (`lib/sidebar-usage.ts`, `views/UsageBars.tsx`). Settings › General › Appearance. Other tabs follow through the `storage` event.
 
 ## New versions

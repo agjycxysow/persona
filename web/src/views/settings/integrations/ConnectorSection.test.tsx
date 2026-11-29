@@ -53,6 +53,7 @@ describe("ConnectorConnectionBlock", () => {
     act(() => {
       root.render(
         <ConnectorConnectionBlock
+          manager="assistant"
           connector={HUB_CONFIGURED_CONNECTOR}
           reload={vi.fn(async () => {})}
         />,
@@ -68,6 +69,7 @@ describe("ConnectorConnectionBlock", () => {
     act(() => {
       root.render(
         <ConnectorConnectionBlock
+          manager="assistant"
           connector={HUB_CONFIGURED_CONNECTOR}
           reload={vi.fn(async () => {})}
           authManagedByHost

@@ -110,7 +110,7 @@ struct TodoDetailView: View {
         .sheet(item: $link) { target in
             LinkSheet(target: target, key: model.assistantMain ?? model.assistantCurrent)
         }
-        .alert("Delete To-Do", isPresented: $showDeleteConfirm) {
+        .accessibleConfirmationDialog("Delete To-Do", isPresented: $showDeleteConfirm, titleVisibility: .visible, hasCancel: true) {
             Button("Delete", role: .destructive) {
                 Task { await deleteTodo() }
             }

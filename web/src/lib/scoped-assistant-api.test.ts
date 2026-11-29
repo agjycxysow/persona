@@ -173,6 +173,27 @@ it("discards reads from before a write and refreshes subscribers for just that r
   expect(refresh).toHaveBeenCalledOnce();
 });
 
+it("replaces an in-flight read with a confirmation without affecting other owners or paths", async () => {
+  setRoster({ ...roster });
+  const old = deferred<Response>();
+  const confirmed = deferred<Response>();
+  let reads = 0;
+  const fetcher = hub((url, init) => {
+    if (url.endsWith(path) && manager(init) === home.id) return ++reads === 1 ? old.promise : confirmed.promise;
+    return json({ manager: manager(init) });
+  });
+  const pending = defaultOwner().request(path);
+  const latest = defaultOwner().read(path, { fresh: true });
+  const joined = defaultOwner().request(path);
+  expect(fetcher.mock.calls.filter(targetRequest)).toHaveLength(2);
+  expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  confirmed.resolve(json({ status: "confirmed" }));
+  old.resolve(json({ status: "stale" }));
+  for (const read of [pending, latest, joined]) await expect(read).resolves.toEqual({ status: "confirmed" });
+  await expect(workOwner().request(path)).resolves.toEqual({ manager: work.id });
+  await expect(defaultOwner().request(`${path}?other=1`)).resolves.toEqual({ manager: home.id });
+});
+
 it("retires reads, subscribers, and queued writes on re-pairing with the same token", async () => {
   setRoster({ ...roster });
   const late = deferred<Response>();

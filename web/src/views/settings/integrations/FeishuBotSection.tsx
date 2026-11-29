@@ -26,8 +26,7 @@ import {
   type BotCredentials, type BotFeatures, type FeishuBotStatus,
 } from "../../../lib/feishu-bot";
 import { ago, safeWebURL } from "../../../lib/format";
-import { useShownManager } from "../../../lib/manager-choice";
-import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
+import { ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { useStore } from "../../../lib/store";
 import { countsOf, useSubscriptionSummary } from "../../../lib/subscriptions";
 import { documentPage, visiblePoll } from "../../../lib/visible-poll";
@@ -446,17 +445,15 @@ export function FeishuBotDetail({
   resourceKey: string;
   target: Extract<IntegrationTarget, { kind: "builtin" }>;
   projection?: ProjectedDetail;
-  manager?: string;
+  manager: string;
   onBack?: () => void;
   onSwitchAssistant?: () => void;
   onSettings?: (url: string, manager?: string) => void;
   onOpenSources?: (state?: string, manager?: string) => void;
 }) {
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
   const channelId = projection ? target.channelId ?? null : resolveBuiltinChannelId(target) ?? "feishu";
   const connectorId = projection ? target.connectorId ?? null : "larkcli";
-  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "service", target.id);
+  const { client } = useScopedAssistant(ownedAssistant(manager), "service", target.id);
 
   const channelCtl = projectedChannel(useChannelController(channelId, manager), projection);
   const { connectors: [larkcli], load: loadLarkcli, loading: connectorLoading, error: connectorError, onSaved } =
@@ -464,7 +461,6 @@ export function FeishuBotDetail({
 
   const serviceConnection = projectedSections(projection, "connection", "service")[0];
   const botEditable = !projection || (!!serviceConnection && editableSection(serviceConnection));
-  const credentialsReadOnly = Boolean(serviceConnection?.credentials_read_only);
   const channelSection = projectedSections(projection, "conversation_and_push", "channel")[0];
   const canDeliver = !projection || (!!channelSection && editableSection(channelSection));
   const editInbox = !projection || projectedSections(projection, "inbox_and_sync", "connector").some(editableSection);
@@ -472,9 +468,10 @@ export function FeishuBotDetail({
 
   const feishuCtl = useFeishuBotController(client, botEditable || canDeliver, loadLarkcli, channelCtl.load);
   const { status, loading, saving, error, form, changed, created, now, reloadAll, edit, run, sendTest } = feishuCtl;
+  const credentialsReadOnly = serviceConnection?.credentials_read_only === true || status?.from_config === true;
 
   const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.connector === connectorId);
-  const bindingSummary = useExternalBindingSummary(effectiveManager, "lark");
+  const bindingSummary = useExternalBindingSummary(manager, "lark");
   const machines = useStore((s) => s.machines);
   const fullReplyDetail = useId();
   const larkcliActions = useActions("larkcli", () => loadLarkcli({ fresh: true }), client);
@@ -497,7 +494,7 @@ export function FeishuBotDetail({
   const title = target.name ?? status?.bot_name ?? t("settings-feishubot.title");
   const description = target.description ?? t("settings-integrations.feishu_bot_description");
   const pairing = livePairing(status, now);
-  const noApp = Boolean(botEditable && status && !status.has_secret && !status.from_config && !credentialsReadOnly);
+  const noApp = Boolean(botEditable && status && !status.has_secret && !credentialsReadOnly);
   const serviceReadOnly = Boolean(serviceConnection && !botEditable);
 
   // Determine channel settings link (avoid self-link back to feishu-bot).
@@ -860,7 +857,7 @@ export function FeishuBotDetail({
         <Group anchor="feishu-policy-subs" title={t("settings-integrations.feishu_card_policy_subs")}>
           {showExternalSources && (
             <PolicySummaryRow
-              manager={effectiveManager}
+              manager={manager}
               externalRef={{ provider: "lark" }}
               fixedProvider="lark"
               label={t("external-sources.channel_defaults")}
@@ -897,7 +894,7 @@ export function FeishuBotDetail({
       <SectionHeading title={t("settings-integrations.feishu_section_related")} />
       {showExternalSources && !isExternalSourcesUnsupported(bindingSummary.error) && (
         <ConnectedWorkGroup
-          manager={effectiveManager}
+          manager={manager}
           provider="lark"
           summary={bindingSummary}
           hideEmpty
@@ -1012,9 +1009,7 @@ export function FeishuBotDetail({
         <p className="px-4 py-2 text-submeta leading-relaxed text-ink-3">
           {t(credentialsReadOnly
             ? "settings-feishubot.credentials_managed"
-            : status?.from_config
-              ? "settings-feishubot.credentials_from_config"
-              : "settings-feishubot.credentials_secret_note")}
+            : "settings-feishubot.credentials_secret_note")}
           {larkcli && (
             <>
               <br />

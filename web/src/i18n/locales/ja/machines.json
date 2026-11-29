@@ -51,11 +51,12 @@
   "view_services": "サービス",
   "view_files": "ファイル",
   "view_storage": "ストレージ",
-  "view_toolchain": "ツールチェーン",
   "battery": "バッテリー",
   "charging": "充電中",
   "temperature": "温度",
   "hosted_assistant": "アシスタント · {name}",
   "manager_pending_restart": "再起動待ち",
-  "manager_version_lag": "旧バージョン"
+  "manager_version_lag": "旧バージョン",
+  "reject_title": "「{name}」を削除しますか？",
+  "reject_body": "接続できなくなります。後で使うには、新しいリンクでもう一度ペアリングしてください。"
 }

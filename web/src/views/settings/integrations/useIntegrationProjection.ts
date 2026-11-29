@@ -69,11 +69,12 @@ export function useIntegrationProjectionMode(manager: string) {
 type ProjectionRead<T> = { key: string; routing: string; attempt: number; value?: T; error?: string };
 
 function useProjectionRead<T>(
-  manager: string, kind: string, id: string, read?: (client: ScopedAssistantClient) => Promise<T>,
+  manager: string, kind: string, id: string, read?: (client: ScopedAssistantClient, fresh: boolean) => Promise<T>,
   keepWhileUnavailable?: (value: T) => boolean,
 ) {
   const { client, routing } = useScopedAssistant(ownedAssistant(manager), kind, id);
   const [attempt, setAttempt] = useState(0);
+  const readAttempt = useRef(0);
   const [snapshot, setSnapshot] = useState<ProjectionRead<T>>();
   const refresh = useCallback(() => setAttempt((n) => n + 1), []);
 
@@ -84,7 +85,9 @@ function useProjectionRead<T>(
     }
     let active = true;
     const request = { key: client.key, routing, attempt };
-    void read(client).then(
+    const fresh = readAttempt.current !== attempt;
+    readAttempt.current = attempt;
+    void read(client, fresh).then(
       (value) => { if (active) setSnapshot({ ...request, value }); },
       (error: unknown) => {
         if (active) setSnapshot((previous) => ({
@@ -112,14 +115,14 @@ export function useIntegrationCatalogProjection(manager: string, enabled: boolea
 export function useIntegrationDetailProjection(manager: string, resource: { kind: IntegrationKind; id: string } | null) {
   const kind = resource?.kind;
   const id = resource?.id ?? "";
-  const read = useCallback((client: ScopedAssistantClient) => readIntegrationDetail(client, kind!, id), [kind, id]);
+  const read = useCallback((client: ScopedAssistantClient, fresh: boolean) => readIntegrationDetail(client, kind!, id, fresh), [kind, id]);
   return useProjectionRead(manager, kind ?? "", id, resource ? read : undefined);
 }
 
 export function useProjectedMarkets(manager: string, enabled: boolean) {
   const root = extRoot();
-  const read = useCallback(async (client: ScopedAssistantClient) => {
-    const result = await client.request<{ markets?: unknown[] }>(`${root}/-/markets`);
+  const read = useCallback(async (client: ScopedAssistantClient, fresh: boolean) => {
+    const result = await client.read<{ markets?: unknown[] }>(`${root}/-/markets`, { fresh });
     return Array.isArray(result.markets) && result.markets.length > 0;
   }, [root]);
   return useProjectionRead(manager, "extension-markets", "", enabled ? read : undefined);

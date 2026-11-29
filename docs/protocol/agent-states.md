@@ -19,7 +19,7 @@ whether there's a pending interaction, and whether the user has looked at it in 
 
 A dispatched session with an unknown host status reads as `state unknown` in `dispatch_read`. Its last reply may be partial. A session marked `offline` on a connected computer is interrupted. When the computer itself is offline, the manager reports `computer offline` and leaves the transcript unread. A stopped session with `turn_error_code: "upstream_unavailable"` (#13372) keeps its wire `state` (`unread` or `idle`) and client badge counts unchanged, while server-side `agents_list` and the Assistant live snapshot group it under `Needs you` so stalled external `/loop` and coding Agent sessions remain visible.
 
-The Web Agents list uses `Session.view.rank` ("Five phases" below). Clients using the older list order (iOS / Mac `AgentListOrder.rank`, Android `agentRank`) show Needs you → Unread → Awaiting reply → Working → Just finished → Seen → Unknown → Not running.
+The Web, iOS / Mac and Android Agents lists use `Session.view.rank` ("Five phases" below; iOS / Mac through `AgentListOrder.rank`, P5b; Android's By Status, Needs you filter, tab badge and switcher badges read `view` through `core:contracts` `agentView`, P5c). Before them every client sorted Needs you → Unread → Awaiting reply → Working → Just finished → Seen → Unknown → Not running.
 
 Sort priority of a folded row or tab (which agent it speaks for and which pane it opens on; web `lib/herdr-tree.ts`, Android `tabUrgency`): Needs you → Working → Unread → Seen → Unknown → Not running, with Awaiting reply and then Just finished right after Unread on Android.
 iOS / Mac tab rows (`TabPanes.swift`) go by `AgentState.priority` instead: Needs you → Unread → Working → Seen → Unknown → Not running.
@@ -329,7 +329,7 @@ Needs you; **D-B** `unknown` (and a state this hub does not know) is `idle`, rea
   running; anything else is `host_unknown`.
 - **Per computer.** Each machine's list is told on its own, so a row is decided with its own computer's rows and every
   pending card: a child folded under a parent on another computer is decided as a row of its own (`counted` on the
-  child, not on the parent). The Web Agents list keeps that counted child visible. Clients using the older hierarchy
+  child, not on the parent). The Web and Android Agents lists keep that counted child visible. Clients using the older hierarchy
   can fold it under the parent. Cross-computer folds are rare (A2A subagents). Deciding the whole fleet at once is a follow-up.
 
 ### Rank
@@ -368,7 +368,26 @@ ahead of Unread and Awaiting reply, since done asks nothing of the owner that Ne
 
 Older hubs send no `view` (no `agent_view` in the features) and a hub's older manager may send rows without one. The
 fallback, inferring a view from `state`, `status` and the fields above, is written once, in the Rust core
-(`native/app-core`, `state.rs`) with its TypeScript output for the web, never per client (the plan's 2.4).
+(`native/app-core`, `state.rs`: `legacy_views` for one manager's snapshot, `infer_view` for a session read alone) with
+its TypeScript output for the web, never per client (the plan's 2.4); every `spec/fixtures/agent-view` case replays
+through it. HarmonyOS (P5d) reaches it through the NAPI `coreProjectAgentViews`, and its Agents list asks the core's sort
+for the five-phase mode (`settings.agent_view`): By Status groups Needs you, Error, Working, Done and Idle, every list
+orders by `rank`, and Needs you, the Agents badge and the Projects search count `counted`. The sort's nine legacy
+sections stay for the native iOS and Android replays of `spec/fixtures/sort` until they move to `view`.
+
+The Apple core library (`persona-core-ffi`) does not export it yet, so the Apple clients (P5b) keep theirs in one
+place, `apple/Shared/AgentViewFallback.swift`, the same rules, whose rows come
+from the app's Needs you (`AgentsNeedsYou.fallbackRows`) and which `PersonaTests/AgentViewFallbackFixtureTests` replays
+against `spec/fixtures/agent-view`; it goes once that library exports the core's.
+
+**The Apple clients (P5b).** Every Apple screen reads `Session.agentView` (the hub's `view`, else the fallback): the
+Agents list's By Status has the five phases as its sections (muted rows last in their phase, Idle folded at first),
+each row says its reason under the phase (`AgentView.reasonText`: Unread, Awaiting Reply, Just finished, Model error,
+Usage limit reached, Couldn't start, Interrupted, Seen, Not Running, Status unknown…), rows sort by `rank`, and an
+error has its own red (`StatusPalette.error`). The Agents tab's Needs you counts a row exactly when its session's view
+is `counted` (a sessionless card, and a hub without views, keep `TabBadges.place`). Marking a row seen sends it and
+holds the row's place; the row keeps the hub's state until the hub's next list (no optimistic state). The legacy
+six-state `AgentState` is read off the view (`AgentView.legacyState`) by the screens not yet moved.
 
 ## Spaces / slots (multi-tab collaboration)
 

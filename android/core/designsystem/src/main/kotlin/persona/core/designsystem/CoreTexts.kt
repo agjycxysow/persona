@@ -136,6 +136,15 @@ private fun resourceOf(key: CoreText.Key): Int = when (key) {
     CoreText.Key.CodexWaiting -> R.string.designsystem_core_codex_waiting
     CoreText.Key.StateNotRunning -> R.string.designsystem_core_state_not_running
     CoreText.Key.StateUnknown -> R.string.designsystem_core_state_unknown
+    CoreText.Key.StateError -> R.string.designsystem_core_state_error
+    CoreText.Key.StateDone -> R.string.designsystem_core_state_done
+    CoreText.Key.PhaseIdle -> R.string.designsystem_core_phase_idle
+    CoreText.Key.ReasonRestarted -> R.string.designsystem_core_reason_restarted
+    CoreText.Key.ReasonRestartedResumable -> R.string.designsystem_core_reason_restarted_resumable
+    CoreText.Key.ReasonModelError -> R.string.designsystem_core_reason_model_error
+    CoreText.Key.ReasonUsageLimit -> R.string.designsystem_core_reason_usage_limit
+    CoreText.Key.ReasonCardsHeld -> R.string.designsystem_core_reason_cards_held
+    CoreText.Key.ReasonTerminalDialog -> R.string.designsystem_core_reason_terminal_dialog
     CoreText.Key.AgentsNoTodo -> R.string.designsystem_core_agents_no_todo
     CoreText.Key.AgentsManual -> R.string.designsystem_core_agents_manual
     CoreText.Key.AgentsQuietSpaces -> R.string.designsystem_core_agents_quiet_spaces

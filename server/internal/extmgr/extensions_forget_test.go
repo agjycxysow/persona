@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -19,11 +20,11 @@ func (s *failingForgetStore) DeleteConnectorSecret(ctx context.Context, id strin
 	return s.keepStore.DeleteConnectorSecret(ctx, id)
 }
 
-func (s *failingForgetStore) PutSetting(ctx context.Context, key string, v any) error {
+func (s *failingForgetStore) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
 	if s.putErr != nil {
-		return s.putErr
+		return nil, s.putErr
 	}
-	return s.keepStore.PutSetting(ctx, key, v)
+	return s.keepStore.UpdateSetting(ctx, key, edit)
 }
 
 func forgetFixture(t *testing.T, st *failingForgetStore) (*Manager, *strings.Builder) {

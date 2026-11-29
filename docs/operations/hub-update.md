@@ -120,7 +120,9 @@ runs on every failure path, including cancellation; a Hub process that dies mid-
 may leave a staging directory. The next preflight removes it under the backup lock. Snapshot JSON, SQL dumps and file history keep their existing privacy rules.
 
 The host needs Git, Python 3.11+, Node matching `web/package.json`, Go matching `server/go.mod`,
-and compatible `pg_dump`/`pg_restore` tools with access to every included database. Their libpq
+and compatible `pg_dump`/`pg_restore` tools with access to every included database. The Hub runs the helper with `python3` when it is 3.11 or later, otherwise with the newest
+`python3.14` to `python3.11` on its `PATH`, and says so when there is none; a build tool that is
+not on the service's `PATH` is named in the failure. Their libpq
 shared library must be discoverable by Python. The helper parses URI and keyword connections
 with libpq, then passes their explicit fields through libpq environment variables. It does not
 put connection strings or passwords in process arguments or receipts. Invalid connections and

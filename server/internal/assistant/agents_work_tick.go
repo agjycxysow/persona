@@ -335,7 +335,8 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries = min(e.Retries+1, 1<<30)
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {
-			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), desyncTools(c.TurnError))
+			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), desyncTools(c.TurnError),
+				desyncCollision(c.TurnError))
 		}
 		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text,
 			e.Retries)

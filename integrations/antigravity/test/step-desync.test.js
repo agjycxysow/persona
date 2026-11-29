@@ -1,7 +1,9 @@
 // agy 1.5.19 can end a turn with "agent executor error: expected pending tool step at index N, got status
 // CORTEX_STEP_STATUS_CANCELED" when another agy process revives the running conversation and cancels its queued tool
 // steps. The companion marks that error recoverable (turn_error_kind transient, turn_error_code runtime_step_desync)
-// only when it follows the turn's last input and the companion did not cancel the turn itself.
+// only when it follows the turn's last input and the companion did not cancel the turn itself. Two agy processes on one
+// conversation also end it with the expected step already DONE or a PLANNER_RESPONSE in its place: recoverable too,
+// but never naming tools as not run.
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,8 +31,26 @@ test('the desync error is recoverable only when the caller vouches for it', () =
     assert.deepEqual(nativeErrorStep(errorStep(text), 5, undefined).turn_error, { turn_error: text })
   }
   for (const text of [`${DESYNC} extra`, 'expected pending tool step at index 4, got status CORTEX_STEP_STATUS_CANCELED',
-    'agent executor error: expected pending tool step at index 4, got status CORTEX_STEP_STATUS_ERROR', 'Request was canceled']) {
+    'agent executor error: expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED',
+    'agent executor error: expected pending tool step at index 4, got status cortex_step_status_canceled',
+    'agent executor error: expected pending model step at index 4, got status CORTEX_STEP_STATUS_DONE',
+    'agent executor error: something else went wrong', 'Request was canceled']) {
     assert.deepEqual(nativeErrorStep(errorStep(text), 5, { recover: true, tools: ['x'] }).turn_error, { turn_error: text })
+  }
+})
+
+// Two agy processes running the same conversation (#18239 follow-up): the step the executor expected pending already
+// ran, or a planner response took its place. The error is recoverable, but no tool is ever named as not run: a step
+// the other executor marked cancelled may have been run by it again, so the model checks what happened instead.
+test('the collision variants are recoverable and never name tools as not run', () => {
+  for (const text of [
+    'agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE',
+    'agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    'agent executor error: expected pending tool step at index 12, got status CORTEX_STEP_STATUS_ERROR',
+  ]) {
+    assert.deepEqual(nativeErrorStep(errorStep(text), 5, { recover: true, tools: ['run_command'] }).turn_error,
+      { turn_error: text, turn_error_kind: 'transient', turn_error_code: 'runtime_step_desync' })
+    assert.deepEqual(nativeErrorStep(errorStep(text), 5).turn_error, { turn_error: text })
   }
 })
 
@@ -108,4 +128,15 @@ test('the same error is not recoverable when a later input follows it', async (t
   const error = page.items.find((item) => /expected pending tool step/.test(item.text || ''))
   assert.ok(error)
   assert.equal(error.text, `API Error: ${DESYNC}`)
+})
+
+test('a collision variant after the last input is recoverable without a not-run list', async (t) => {
+  const text = 'agent executor error: expected pending tool step at index 4, got status CORTEX_STEP_STATUS_DONE'
+  const steps = [...native.slice(0, -1), { ...errorStep(text), status: 'CORTEX_STEP_STATUS_DONE' }]
+  const f = await fixture(t, steps, exportedSteps)
+  const page = await f.n.peer.call('session.items', { session_id: f.session })
+  assert.equal(page.items.at(-1).text, `API Error: ${text}`)
+  await until('the session row', () => row(f)?.turn_error_code === 'runtime_step_desync')
+  assert.equal(row(f).turn_error, text)
+  assert.equal(row(f).turn_error_kind, 'transient')
 })

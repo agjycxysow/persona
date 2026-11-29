@@ -6,10 +6,10 @@ import {
   type ConnectorTone, type HubConnector,
 } from "../../../lib/connectors";
 import { ago } from "../../../lib/format";
-import { currentAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
+import { ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { Button, cx } from "../../../ui/atoms";
 import {
-  DataGroup, FeedsGroup, GitHubInbox, GitHubSections, IMessageSections,
+  DataGroup, FeedsGroup, GitHubInbox, GitHubSections,
   LarkCLIDocuments, LarkCLITriage, SignInSteps, SwitchGroup, useActions,
 } from "../HubConnector";
 import { Group, Row, SettingsHint } from "../SettingsParts";
@@ -27,6 +27,10 @@ export function showHubSideNote(c: HubConnector, authManagedByHost = false): boo
   return !authManagedByHost && c.id !== "imessage" && !signsInHere(c) && !undescribed(c);
 }
 
+export function hasConnectorEnableSwitch(c: HubConnector) {
+  return signsInHere(c) || (c.id !== "github" && undescribed(c));
+}
+
 /** Connection status, sign-in, fix guide, and sign-out/delete-data for one hub connector. */
 export function ConnectorConnectionBlock({
   connector: c,
@@ -37,12 +41,11 @@ export function ConnectorConnectionBlock({
   hideStatusHeader = false,
   authManagedByHost = false,
   hideDanger = false,
-  hideEnableSwitch = false,
   hideSignIn = false,
   readOnly = false,
 }: {
   connector: HubConnector;
-  manager?: string;
+  manager: string;
   reload: () => Promise<void>;
   loading?: boolean;
   showStatusCard?: boolean;
@@ -56,12 +59,10 @@ export function ConnectorConnectionBlock({
   authManagedByHost?: boolean;
   /** Omit inline sign-out / delete-data cards when the host moves destructive actions into L4 DangerZone. */
   hideDanger?: boolean;
-  /** Omit the redundant connector enable switch when governed by the extension's L1 master switch. */
-  hideEnableSwitch?: boolean;
   /** Suppress duplicate connector SignInSteps when the Hero already shows the host sign-in CTA. */
   hideSignIn?: boolean;
 }) {
-  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", c.id);
+  const { client } = useScopedAssistant(ownedAssistant(manager), "connector", c.id);
   const a = useActions(c.id, reload, client);
   const rateLimited = c.status === "rate_limited";
 
@@ -93,13 +94,11 @@ export function ConnectorConnectionBlock({
         </p>
       )}
 
-      {!readOnly && c.id === "imessage" && <IMessageSections client={client} hideDelete={hideDanger} />}
-
       {!readOnly && c.id === "github" && signsInHere(c) && <GitHubSections c={c} reload={reload} hideFeeds client={client} />}
 
-      {!readOnly && c.id !== "github" && (signsInHere(c) || undescribed(c)) && (
+      {!readOnly && c.id !== "github" && hasConnectorEnableSwitch(c) && (
         <>
-          {!(hideEnableSwitch && isEnabled(c)) && <SwitchGroup c={c} a={a} />}
+          <SwitchGroup c={c} a={a} />
           {isEnabled(c) && !isSignedIn(c) && (signsInHere(c) ? (
             !hideSignIn && <SignInSteps c={c} reload={reload} footer={signInFooter(c)} client={client} />
           ) : (
@@ -107,7 +106,7 @@ export function ConnectorConnectionBlock({
               <p className="px-4 py-3 text-meta text-ink-3">{t("settings-hubconnector.starting", { name: c.name })}</p>
             </Group>
           ))}
-          {!hideDanger && <DataGroup c={c} a={a} logout={!authManagedByHost} />}
+          {!hideDanger && c.id !== "imessage" && <DataGroup c={c} a={a} logout={!authManagedByHost} />}
         </>
       )}
 
@@ -147,19 +146,19 @@ export function ConnectorInboxBlock({
   hideDelete = false,
 }: {
   connector: HubConnector;
-  manager?: string;
+  manager: string;
   reload: () => Promise<void>;
   onSaved: (next: HubConnector) => void;
   hideDelete?: boolean;
 }) {
-  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", c.id);
+  const { client } = useScopedAssistant(ownedAssistant(manager), "connector", c.id);
   const a = useActions(c.id, reload, client);
   const gh = c.id === "github" ? githubOptions(c.options) : null;
   const lc = c.id === "larkcli" ? larkcliOptions(c.options) : null;
 
   return (
     <>
-      <FeedsGroup c={c} a={a} hideDelete={hideDelete} />
+      <FeedsGroup c={c} a={a} hideDelete={hideDelete || c.id === "imessage"} />
       {gh && <GitHubInbox key={JSON.stringify(c.options)} options={gh} onSaved={onSaved} client={client} />}
       {lc && <LarkCLITriage key={`t:${JSON.stringify(c.options)}`} options={lc} onSaved={onSaved} client={client} />}
       {lc && <LarkCLIDocuments key={JSON.stringify(c.options)} options={lc} onSaved={onSaved} client={client} />}

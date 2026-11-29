@@ -22,6 +22,7 @@ import org.junit.runners.Parameterized
 import persona.core.contracts.Interaction
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
+import persona.core.contracts.withAgentViews
 import persona.core.domain.FixtureReader
 
 /**
@@ -39,16 +40,20 @@ class AgentsNeedsYouFixtureTest(private val name: String, private val fixture: F
         val want = wanted()
         val quiet = input.strings("quiet").toSet()
         // The hub marks a quiet task's agents on the session; the fixture lists them apart.
-        val sessions = input.list<Session>("sessions").map { if (it.key.path in quiet) it.copy(quiet = true) else it }
-        val byKey = sessions.associateBy { it.key }
         val mutes = input.getValue("mutes").jsonObject.let {
             AgentPreferences(spaces = it.strings("spaces"), sessions = it.strings("sessions"), allowed = it.strings("allowed").toSet())
         }
-        val rows = needsYouRows(needsYouCards(input.list<Interaction>("interactions"), byKey), needsYouWaiting(sessions))
+        val cards = input.list<Interaction>("interactions")
+        // As core:data shows them (agentViewedSessions, #15397): these sessions come without the manager's view, so the
+        // view that manager would send is resolved from its cards and the owner's mutes before anything counts.
+        val sessions = withAgentViews(input.list<Session>("sessions").map { if (it.key.path in quiet) it.copy(quiet = true) else it },
+            cards) { mutes.mutes(it.key.path, it.spaceName?.let { space -> "${it.machineId}/$space" }) }
+        val byKey = sessions.associateBy { it.key }
+        val rows = needsYouRows(needsYouCards(cards, byKey), needsYouWaiting(sessions))
         val badgeRows = needsYouBadgeRows(rows, byKey, mutes)
         val badge = needsYouBadge(rows, byKey, mutes)
-        // The Agents page's Needs you header and filter count the section's rows (agentNeedsYouRows, by these rules).
-        val header = rows.size
+        // The Agents page's Needs you header and filter count the badge's rows (D6; AgentsScreen's countedNeedsYou).
+        val header = badgeRows.size
         // Reported before the assertions, so a case that fails is in the report with what Android counted.
         report("agents_tab", badge, badgeRows)
         report("agents_section", header, rows)

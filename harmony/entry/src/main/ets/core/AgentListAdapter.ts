@@ -96,6 +96,7 @@ export function coreAgentSortInput(input: AgentListInput): CoreSortInput {
     pins: {spaces: pinsSpaces, sessions: pinsSessions}, mutes: {spaces: mutesSpaces, sessions: mutesSessions, allowed: mutesAllowed},
     hub_preferences: hubPreferences,
     manager_preferences: managerPreferences,
+    interactions: input.interactions || [],
     settings: {...input.coreSettings, grouping, quick, query: input.query, machine_filter: machineFilter, kept: input.kept, history: input.history}};
 }
 
@@ -115,6 +116,11 @@ export function coreMachineFilter(input: AgentListInput): string | undefined {
     } catch (_) { return undefined; }
   }
   return input.machineFilter;
+}
+
+/** The shared core's old-hub AgentView fallback (`persona_core::state::legacy_views`). */
+export function nativeAgentViews(input: string): string {
+  return native.coreProjectAgentViews(input);
 }
 
 export function nativeCoreProjection(input: AgentListInput): CoreAgentListProjection {

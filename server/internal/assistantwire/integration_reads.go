@@ -37,9 +37,12 @@ type IntegrationServiceRead struct {
 	Name          string
 	ModuleFeature string
 	// Registered children of this service. Older subscriptions can refer to the connector while it is off.
-	Channel             IntegrationResourceID
-	Connector           IntegrationResourceID
-	Capability          IntegrationFilterCapability
-	Availability        IntegrationAvailability
-	CredentialsReadOnly bool
+	Channel              IntegrationResourceID
+	Connector            IntegrationResourceID
+	Capability           IntegrationFilterCapability
+	Availability         IntegrationAvailability
+	CredentialsReadOnly  bool
+	InboxAndSync         bool
+	ExternalSources      bool
+	LegacyConnectorAlias bool // the HTTP service also owns the old connector address without a connector registration
 }

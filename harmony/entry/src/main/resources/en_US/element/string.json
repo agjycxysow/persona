@@ -4893,6 +4893,18 @@
       "value": "Seen"
     },
     {
+      "name": "agent_group_error",
+      "value": "Errors"
+    },
+    {
+      "name": "agent_group_done",
+      "value": "Done"
+    },
+    {
+      "name": "phone_session_error",
+      "value": "Error"
+    },
+    {
       "name": "agent_group_more_idle",
       "value": "more idle"
     },

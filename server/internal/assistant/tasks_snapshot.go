@@ -163,8 +163,8 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 	var all []ranked
 	now := time.Now()
 	cfg := s.settings(ctx)
-	loc := s.location(ctx)
-	asks := s.todoAsks(ctx)
+	loc := zoneOf(cfg.Timezone)
+	asks := s.todoAsksInZone(ctx, loc)
 	var blockersByTodo map[string][]assistantwire.TodoActiveBlocker
 	if cfg.todosV2On() && len(list) > 0 {
 		tmp := make([]listedTodo, len(list))
@@ -222,10 +222,13 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 			// The hub snapshot follows the same owner / Accepted / Seen decision table as every client. In particular,
 			// dismissing a review keeps an independent delivery approval, reopening accepted work does not erase acceptance,
 			// and Seen files only an ordinary finished turn (#5707, #5732).
-			switch snapshotDoneRuleWithConfig(t, agents, ask, decision, blockersByTodo[t.ID], now, loc, cfg) {
-			case ruleOwnerDecides:
+			rule, canWait := snapshotDoneRuleWithConfig(t, agents, ask, decision, blockersByTodo[t.ID], now, loc, cfg)
+			switch {
+			case canWait:
+				st = assistantwire.TodoListSectionCanWait
+			case rule == ruleOwnerDecides:
 				st = "owner_wait"
-			case ruleAccepted, ruleSeen:
+			case rule == ruleAccepted || rule == ruleSeen:
 				st = "done"
 			}
 			if st == "not_started" || st == "followup" {
@@ -265,7 +268,7 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 		}
 		task.Link = todoLink(web, t.ID)
 		task.OriginID, task.OriginTitle, task.OriginLink = s.originAttribution(ctx, t, web)
-		if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != s.settings(ctx).Main {
+		if t.Supervision != nil && t.Supervision.Supervisor != "" && t.Supervision.Supervisor != cfg.Main {
 			task.SupervisedElsewhere = true
 		}
 		if t.Cancelled() {
@@ -295,7 +298,10 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 			task.Health, rank = "你选了不处理这个决定", 6 // i18n-ignore: the snapshot's words, as taskHealth has them
 		}
 		if v := t.Supervision; v.state(t) == reviewParked {
-			task.Health = parkedHealth(v.parked(), s.location(ctx)) // until when, in the owner's zone (parked.go)
+			task.Health = parkedHealth(v.parked(), loc) // until when, in the owner's zone (parked.go)
+		}
+		if st == assistantwire.TodoListSectionCanWait {
+			task.Health, rank = "", 6 // the state already describes the deferred wait
 		}
 		if o, ok := s.orphanOf(t.ID); ok && t.DoneAt == nil {
 			task.Orphan = o.Reason   // nobody works on it any more (tasks_orphan.go)
@@ -493,10 +499,11 @@ func taskState(t Todo, agents []proto.Session) string {
 // transitions the snapshot needs: accepted and ordinarily Seen. Working, concern, open-PR and acceptance-required rows
 // keep their existing snapshot projection instead of getting a second, divergent copy of those rules here.
 func snapshotDoneRule(t Todo, agents []proto.Session, ask *todoAsk, decision *decisionReview, now time.Time, loc *time.Location) string {
-	return snapshotDoneRuleWithConfig(t, agents, ask, decision, nil, now, loc, Settings{})
+	rule, _ := snapshotDoneRuleWithConfig(t, agents, ask, decision, nil, now, loc, Settings{})
+	return rule
 }
 
-func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, decision *decisionReview, activeBlockers []assistantwire.TodoActiveBlocker, now time.Time, loc *time.Location, cfg Settings) string {
+func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, decision *decisionReview, activeBlockers []assistantwire.TodoActiveBlocker, now time.Time, loc *time.Location, cfg Settings) (rule string, canWait bool) {
 	lookup := func(machine, session string) (proto.Session, bool) {
 		for _, c := range agents {
 			if c.MachineID == machine && c.SessionID == session {
@@ -513,9 +520,10 @@ func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, de
 		}
 		f := projectionFacts(lt, sessions, loc)
 		applyTodosV2FactsConfig(&f, cfg)
-		return todoTriageFromProjectionView(lt, projection.View(f, now), lookup).Rule
+		view := projection.View(f, now)
+		return todoTriageFromProjectionView(lt, view, lookup).Rule, view.CanWait
 	}
-	return triageTodo(lt, lookup, now, time.Time{}, loc, false).Rule
+	return triageTodo(lt, lookup, now, time.Time{}, loc, false).Rule, false
 }
 
 // deliveryAwaitsReview is the snapshot's unaccepted live state at rest. A new working stretch is still work in
@@ -547,7 +555,7 @@ func agentWaits(c proto.Session) bool {
 
 func taskStateLabel(st string) string {
 	return map[string]string{"done": "已完成", "auto_done": "已完成（hub 判断做完了，自动关的）", "failed": "没开起来", "needs_you": "等用户",
-		"owner_wait": "等你处理", "awaiting_review": "已交付·待看", // i18n-ignore: the model reads these snapshot labels
+		"owner_wait": "等你处理", "awaiting_review": "已交付·待看", assistantwire.TodoListSectionCanWait: "可稍后处理", // i18n-ignore: the model reads these snapshot labels
 		"interrupted": "模型服务出错，中断了（没做完，等用户让它继续）", "unread": "已交付·待看", "working": "在做",
 		"followup": "停着", "not_started": "还没开始", "timed_out": "Timed out; Continue resumes the retained session",
 		// "cancelled" shares the ignored final line: every label here is model-read prompt text, and this keeps the

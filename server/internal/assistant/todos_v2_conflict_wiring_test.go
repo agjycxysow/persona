@@ -3,6 +3,7 @@ package assistant
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTodosV2ConflictOffBypass(t *testing.T) {
@@ -208,5 +209,48 @@ func TestTodosV2ConflictRollbackToOff(t *testing.T) {
 	waitFor(t, "rollback off dispatch", func() bool { return s.taskStarting.Load() == 0 })
 	if strings.Contains(outOff, "Write-scope conflicts") {
 		t.Fatalf("expected zero conflict advisory after rolling back to todos_v2=false, got:\n%s", outOff)
+	}
+}
+
+func TestTodosV2WriteScopesRebuiltFromCurrentPlanAfterRestart(t *testing.T) {
+	st := todoTestDB(t)
+	first, _ := newQuietServiceOn(t, st)
+	ctx := t.Context()
+	setTodosV2Enabled(t, first, true)
+
+	peer := createRequestAndPiece(t, first, "conv1", "Existing editor", "", "", nil)
+	task := PlanTask{
+		TodoID: peer.ID, Title: peer.Title, Machine: "server", Cwd: "/code/app",
+		WriteScope: &planWriteScope{WritePrefixes: []string{"src/shared"}},
+	}
+	now := time.Now()
+	plan := &TaskPlan{ID: "plan_original", State: planStarted, Conversation: "conv1",
+		Tasks: []PlanTask{task}, CreatedAt: now, UpdatedAt: now}
+	if err := first.savePlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	first.stopSuperviseTimers()
+	restarted := newRestartedMergeTrainService(t, st)
+
+	candidate := []PlanTask{{Title: "New editor", Machine: "server", Cwd: "/code/app",
+		WriteScope: &planWriteScope{WritePrefixes: []string{"src/shared/button"}}}}
+	if got := restarted.planWriteScopeConflicts(ctx, candidate); !strings.Contains(got, peer.ID) || !strings.Contains(got, "src/shared/button") {
+		t.Fatalf("restarted manager missed the active write scope: %q", got)
+	}
+
+	// The replacement is the only exact execution binding. The old plan may still name the task in its history.
+	if err := restarted.patchPlanTask(ctx, plan.ID, 0, func(task *PlanTask) {
+		task.TodoID, task.ReuseTodo = "", peer.ID
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task.WriteScope = nil
+	replacement := &TaskPlan{ID: "plan_replacement", State: planStarted, Conversation: "conv1",
+		Tasks: []PlanTask{task}, CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)}
+	if err := restarted.savePlan(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.planWriteScopeConflicts(ctx, candidate); got != "" {
+		t.Fatalf("retired execution binding still owns a write scope: %q", got)
 	}
 }

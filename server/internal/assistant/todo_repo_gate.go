@@ -111,12 +111,20 @@ func snapshotRepoGate(t Todo, bound []repository.TaskRepository, todosV2 bool) *
 // in ReferenceCount and strictly ignored for blocking and readiness calculations.
 // Returns nil when repos is empty.
 func aggregateRepoGate(repos []repoGateRepo) *repoGate {
+	gate, _ := assessRepoDelivery(repos)
+	return gate
+}
+
+// assessRepoDelivery reports readiness for review or merge, and the PRs proving that every target has merged.
+func assessRepoDelivery(repos []repoGateRepo) (*repoGate, []string) {
 	if len(repos) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var targetCount, readyCount, refCount int
 	var worst *repoGateEval
+	var merged []string
+	var mergedTargets int
 
 	for _, repo := range repos {
 		if !repo.IsTarget {
@@ -124,7 +132,11 @@ func aggregateRepoGate(repos []repoGateRepo) *repoGate {
 			continue
 		}
 		targetCount++
-		ev := evaluateTargetRepo(repo)
+		ev, repoMerged := evaluateTargetRepo(repo)
+		if len(repoMerged) > 0 {
+			mergedTargets++
+			merged = append(merged, repoMerged...)
+		}
 		if ev.severity == gateSeverityReady {
 			readyCount++
 			continue
@@ -142,17 +154,20 @@ func aggregateRepoGate(repos []repoGateRepo) *repoGate {
 			ReadyCount:     0,
 			ReferenceCount: refCount,
 			Reason:         "reference_only",
-		}
+		}, nil
 	}
 
 	if worst == nil {
+		if mergedTargets != targetCount {
+			merged = nil
+		}
 		return &repoGate{
 			State:          repoGateReady,
 			TargetCount:    targetCount,
 			ReadyCount:     readyCount,
 			ReferenceCount: refCount,
 			Reason:         "all_targets_ready",
-		}
+		}, merged
 	}
 
 	return &repoGate{
@@ -163,10 +178,10 @@ func aggregateRepoGate(repos []repoGateRepo) *repoGate {
 		BlockingRepo:   worst.repo,
 		BlockingPR:     worst.pr,
 		Reason:         worst.reason,
-	}
+	}, nil
 }
 
-func evaluateTargetRepo(repo repoGateRepo) repoGateEval {
+func evaluateTargetRepo(repo repoGateRepo) (repoGateEval, []string) {
 	name := strings.TrimSpace(repo.RepoLabel)
 	if name == "" {
 		name = strings.TrimSpace(repo.RepoKey)
@@ -174,6 +189,7 @@ func evaluateTargetRepo(repo repoGateRepo) repoGateEval {
 
 	var worst *repoGateEval
 	activeOrMerged := 0
+	var merged []string
 
 	for _, pr := range repo.PRs {
 		state := strings.ToLower(strings.TrimSpace(pr.State))
@@ -181,6 +197,9 @@ func evaluateTargetRepo(repo repoGateRepo) repoGateEval {
 			continue
 		}
 		activeOrMerged++
+		if state == "merged" {
+			merged = append(merged, pr.URL)
+		}
 		ev := evaluateTargetPR(name, pr)
 		if worst == nil || isWeakerEval(ev, *worst) {
 			cp := ev
@@ -194,9 +213,12 @@ func evaluateTargetRepo(repo repoGateRepo) repoGateEval {
 			state:    repoGateMissingPR,
 			repo:     name,
 			reason:   "missing_pr",
-		}
+		}, nil
 	}
-	return *worst
+	if len(merged) != activeOrMerged {
+		merged = nil
+	}
+	return *worst, merged
 }
 
 func evaluateTargetPR(repoName string, pr repoGatePR) repoGateEval {

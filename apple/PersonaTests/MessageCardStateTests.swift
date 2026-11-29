@@ -59,8 +59,8 @@ struct MessageCardStateTests {
 
     @Test func draftUndoMatchesTheWebWithoutChangingOtherToasts() {
         let action = Toast.Action(title: "Undo") {}
-        #expect(ToastCapsule.shown(Toast("Dismissed", action: action, duration: Theme.Motion.draftUndo)) == .seconds(6))
-        #expect(ToastCapsule.shown(Toast("Other undo", action: action)) == .seconds(5))
+        #expect(ToastCapsule.shown(Toast("Dismissed", action: action, duration: Theme.Motion.draftUndo)) == .seconds(8))
+        #expect(ToastCapsule.shown(Toast("Other undo", action: action)) == .seconds(8))
         #expect(ToastCapsule.shown(Toast("Error", style: .error)) == .seconds(4))
         #expect(ToastCapsule.shown(Toast("Info")) == .seconds(2.5))
     }

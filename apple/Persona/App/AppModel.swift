@@ -523,7 +523,11 @@ final class AppModel {
     }
     /// A short message: the result of something just done, floating over the page for a moment (`ToastOverlay`; in the
     /// iPhone's shell in a window of its own, `ToastWindow`, docs/apple/shell.md「Connection status and toasts」).
-    var toast: Toast?
+    var toast: Toast? {
+        didSet {
+            if oldValue?.id != toast?.id { oldValue?.onDismiss?() }
+        }
+    }
     /// The extension page opened from a notification, widget or shortcut; not written to UserDefaults.
     var extensionOpen: ExtensionSystemOpen?
     /// What a chat's model last did on each Mac (`ComputerActivity`), kept by the open chat: the live screen shows it
@@ -4525,12 +4529,13 @@ final class AppModel {
     /// The user looked at this session: finished work stops being "unread" (docs/protocol/agent-states.md).
     func markSeen(_ key: SessionKey) {
         sendSeen(key)
-        // Optimistic: flip the local copy right away (in `sessionsByMachine`, `childIndex`, or both on paged hubs).
-        var machineChanged = false
-        if var list = sessionsByMachine[key.machineRef], let i = list.firstIndex(where: { $0.sessionID == key.sessionID }),
+        // The rows keep the state the hub gave them until its next list says they are seen: an optimistic update never
+        // invents a state (docs/plans/plan-typed-core.md 2.4). Only the place a row was shown in is held here.
+        if let list = sessionsByMachine[key.machineRef], let i = list.firstIndex(where: { $0.sessionID == key.sessionID }),
            list[i].needsSeen() {
-            if list[i].state == .unread || list[i].showsJustFinished(muted: isMuted(list[i])) {
-                let place: AgentListOrder.Held = list[i].state == .idle ? .justFinished : .unread
+            let unseen = list[i].agentView.isUnseen
+            if unseen || list[i].showsJustFinished(muted: isMuted(list[i])) {
+                let place: AgentListOrder.Held = unseen ? .unread : .justFinished
                 if key == visibleSession {
                     heldInList = key
                     heldJustFinished = place == .justFinished
@@ -4543,15 +4548,7 @@ final class AppModel {
                     if seenThisVisit[key] != place { seenThisVisit[key] = place }
                 }
             }
-            list[i].markLocallySeen()
-            sessionsByMachine[key.machineRef] = list
-            machineChanged = true
-        }
-        let childChanged = childIndex.markLocallySeen([key])
-        if childChanged && !machineChanged { sessionsChanged() }
-        if machineChanged || childChanged {
             seenRevision &+= 1
-            sessionLists.markSeen([key], model: self)
         }
     }
 
@@ -4601,12 +4598,6 @@ final class AppModel {
     func releaseAllSeen(keeping shown: [SessionKey: AgentListOrder.Held] = [:]) {
         shownThisVisit = seenRows == .stay ? shown : [:]
         if !seenThisVisit.isEmpty { seenThisVisit = [:] }
-    }
-
-    func keepSeen(in list: SessionListModel<Session>) {
-        guard !seenOutbox.marks.isEmpty else { return }
-        let now = Date()
-        list.keepSeen { seenOutbox.holds($0, at: now) }
     }
 
     /// Retire marks and their held row when their pairing is forgotten. Reconnecting keeps both.
@@ -4666,25 +4657,7 @@ final class AppModel {
         let unread = keys.filter { key in sessionIndex[key].map { $0.needsSeen(muted: isMuted($0)) } == true }
         guard !unread.isEmpty else { return }
         for key in unread { sendSeen(key) }
-        var lists = sessionsByMachine
-        var machinesChanged = false
-        for (machine, keys) in Dictionary(grouping: unread, by: \.machineRef) {
-            guard var list = lists[machine] else { continue }
-            var remaining = Set(keys.map(\.sessionID))
-            for i in list.indices {
-                if remaining.isEmpty { break }
-                if remaining.remove(list[i].sessionID) != nil {
-                    list[i].markLocallySeen()
-                    machinesChanged = true
-                }
-            }
-            lists[machine] = list
-        }
-        if machinesChanged { sessionsByMachine = lists }
-        let childrenChanged = childIndex.markLocallySeen(Set(unread))
-        if childrenChanged && !machinesChanged { sessionsChanged() }
         seenRevision &+= 1
-        sessionLists.markSeen(unread, model: self)
         Haptics.success()
     }
 
@@ -4917,6 +4890,7 @@ final class AppModel {
                 copy.title = copy.title.hasPrefix(prefix) || copy.title.hasPrefix("分支 · ") ? copy.title : prefix + copy.title // i18n-ignore
                 copy.status = .offline
                 copy.state = .offline
+                copy.view = nil // a copy is not the original's view: the fallback reads it as not running
                 copy.paneID = nil // offline, in no tab: the header shows its own name, not the original's place
                 copy.tabID = nil
                 copy.workspaceID = nil
@@ -5025,6 +4999,7 @@ final class AppModel {
                     var item = item
                     item.status = .offline
                     item.state = .offline
+                    item.view = nil // closed: the hub's view of it is gone; the fallback reads it as not running
                     return item
                 }
             }
@@ -5641,7 +5616,7 @@ final class AppModel {
         // projection as its cards.
         let waitingNow = waitingRows(scoped(allSessions), reading: session)
         b.agents = AgentsNeedsYou.badge(AgentsNeedsYou.rows(cards: scopedInteractions, waiting: AgentsNeedsYou.waiting(waitingNow)),
-                                        place: place)
+                                        session: { self.sessionIndex[$0] }, place: place)
         if b != badges { badges = b }
         let waiting = waitingAgents()
         if waiting != assistantWaiting { assistantWaiting = waiting }
@@ -6094,13 +6069,17 @@ struct Toast: Identifiable, Equatable {
     let secondary: Action?
     /// An explicit display window for flows whose Undo timing is shared across clients.
     let duration: Duration?
+    /// Completes a deferred operation when this toast leaves. The Undo action runs before dismissal.
+    let onDismiss: (@MainActor () -> Void)?
 
-    init(_ message: String, style: Style = .info, action: Action? = nil, secondary: Action? = nil, duration: Duration? = nil) {
+    init(_ message: String, style: Style = .info, action: Action? = nil, secondary: Action? = nil,
+         duration: Duration? = nil, onDismiss: (@MainActor () -> Void)? = nil) {
         self.message = message
         self.style = style
         self.action = action
         self.secondary = secondary
         self.duration = duration
+        self.onDismiss = onDismiss
     }
 
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }

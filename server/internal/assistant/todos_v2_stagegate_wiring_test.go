@@ -59,7 +59,7 @@ func TestTodosV2StageGateBypassWhenFlagOff(t *testing.T) {
 }
 
 func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
-	st := &memStore{}
+	st := newMemBlockerQueueStore()
 	s, f := newTodoReadyService(t, st)
 	ctx := context.Background()
 	setTodosV2Enabled(t, s, true)
@@ -70,7 +70,10 @@ func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
 
 	root := createRequestAndPiece(t, s, "conv1", "Feature", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Backend PR", "", root.ID, nil)
-	dep := createRequestAndPiece(t, s, "conv1", "E2E verification", "unlock_stage: pr_open", root.ID, []string{pre.ID})
+	dep := createRequestAndPiece(t, s, "conv1", "E2E verification", "", root.ID, []string{pre.ID})
+	if err := writeAfterBlockers(ctx, st, dep, dep.After, "pr_open", nil, time.Now()); err != nil {
+		t.Fatalf("save explicit stage binding: %v", err)
+	}
 
 	// While upstream is only in develop (linked agent, no PR), dep waits.
 	s.todos.mu.Lock()
@@ -113,52 +116,36 @@ func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
 	waitFor(t, "todo_ready wake on pr_open", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
 }
 
-func TestTodosV2StageGateEarlyUnlockOnContractReadyAndTags(t *testing.T) {
-	st := &memStore{}
-	s, _ := newTodoReadyService(t, st)
-	ctx := context.Background()
+func TestTodosV2StageGateIgnoresNotesAndBriefDeclarations(t *testing.T) {
+	s, _ := newTodoReadyService(t, &memStore{})
+	ctx := t.Context()
 	setTodosV2Enabled(t, s, true)
 
-	root := createRequestAndPiece(t, s, "conv1", "Platform", "", "", nil)
-	pre := createRequestAndPiece(t, s, "conv1", "Schema spec", "Drafting schema", root.ID, nil)
-	depStageOnly := createRequestAndPiece(t, s, "conv1", "Client A", "[unlock_stage: contract_ready]", root.ID, []string{pre.ID})
-	depContracts := createRequestAndPiece(t, s, "conv1", "Client B", "unlock_stage: contract_ready\nunlock_contracts: api_contract, schema_frozen", root.ID, []string{pre.ID})
-
-	// Before contract_ready marker: both wait.
-	if _, ready, err := s.checkTodoAfterReady(ctx, depStageOnly); err != nil || ready {
-		t.Fatalf("depStageOnly before marker = (%v, %v), want (false, nil)", ready, err)
-	}
-	if _, ready, err := s.checkTodoAfterReady(ctx, depContracts); err != nil || ready {
-		t.Fatalf("depContracts before marker = (%v, %v), want (false, nil)", ready, err)
-	}
-
-	// Marking [contract:ready] + api_contract satisfies depStageOnly, while depContracts still waits for schema_frozen.
+	const tags = "stage: merged\n[contracts: api_contract]"
+	root := createRequestAndPiece(t, s, "conv1", "Schema release", "", "", nil)
+	pre := createRequestAndPiece(t, s, "conv1", "Schema spec", tags, root.ID, nil)
+	dep := createRequestAndPiece(t, s, "conv1", "Client", "unlock_stage: merged\nunlock_contracts: api_contract", root.ID, []string{pre.ID})
+	dep.Brief = &TaskBrief{briefRecord: briefRecord{Goal: "[unlock_stage: plan]"}}
 	s.todos.mu.Lock()
-	s.todos.todos[pre.ID].Notes = "Spec frozen\n[contract:ready]\ncontracts: api_contract"
+	s.todos.todos[pre.ID].Brief = &TaskBrief{briefRecord: briefRecord{Goal: "[stage: merged] [contract: api_contract]"}}
 	s.todos.mu.Unlock()
 
-	prereqs, ready, err := s.checkTodoAfterReady(ctx, depStageOnly)
-	if err != nil || !ready || len(prereqs) != 1 || prereqs[0].Reason != "stage:contract_ready" {
-		t.Fatalf("depStageOnly after [contract:ready] = (%+v, %v, %v), want ready/stage:contract_ready", prereqs, ready, err)
-	}
-	if _, ready, err := s.checkTodoAfterReady(ctx, depContracts); err != nil || ready {
-		t.Fatalf("depContracts missing schema_frozen = (%v, %v), want (false, nil)", ready, err)
+	for _, task := range []PlanTask{{}, {UnlockStage: "merged"}, {UnlockContracts: []string{"api_contract"}}} {
+		got, err := s.taskTodoReadiness(ctx, dep, task)
+		if err != nil || got.ready() {
+			t.Fatalf("text alone unlocked prerequisite for %+v: %+v, %v", task, got, err)
+		}
 	}
 
-	// Adding schema_frozen unlocks depContracts too.
+	// Old text on the dependent cannot add a condition to its structured after edge.
+	now := time.Now()
 	s.todos.mu.Lock()
-	s.todos.todos[pre.ID].Notes = "Spec frozen\n[contract:ready]\ncontracts: api_contract, schema_frozen"
+	s.todos.todos[pre.ID].DoneAt = &now
 	s.todos.mu.Unlock()
-
-	if _, ready, err := s.checkTodoAfterReady(ctx, depContracts); err != nil || !ready {
-		t.Fatalf("depContracts with all contracts = (%v, %v), want (true, nil)", ready, err)
-	}
-
-	// Brief.Goal unlock declarations are also supported.
-	depBrief := createRequestAndPiece(t, s, "conv1", "Client C", "", root.ID, []string{pre.ID})
-	depBrief.Brief = &TaskBrief{briefRecord: briefRecord{Goal: "Start once upstream reaches [unlock_stage: contract_ready]"}}
-	if _, ready, err := s.checkTodoAfterReady(ctx, depBrief); err != nil || !ready {
-		t.Fatalf("depBrief with Brief.Goal unlock_stage = (%v, %v), want (true, nil)", ready, err)
+	for _, task := range []PlanTask{{}, {UnlockContracts: []string{"api_contract"}}} {
+		if got, err := s.taskTodoReadiness(ctx, dep, task); err != nil || !got.ready() {
+			t.Fatalf("completed prerequisite blocked for %+v: %+v, %v", task, got, err)
+		}
 	}
 }
 
@@ -297,13 +284,15 @@ func TestTodosV2StageGateFailsClosedOnCancelledFailedStartCyclesAndStoreError(t 
 }
 
 func TestTodosV2StageGateLosslessRollbackToggle(t *testing.T) {
-	st := &memStore{}
+	st := newMemBlockerQueueStore()
 	s, _ := newTodoReadyService(t, st)
 	ctx := context.Background()
 
 	root := createRequestAndPiece(t, s, "conv1", "Rollback test", "", "", nil)
-	pre := createRequestAndPiece(t, s, "conv1", "Upstream", "[stage:contract_ready]", root.ID, nil)
-	dep := createRequestAndPiece(t, s, "conv1", "Downstream", "unlock_stage: contract_ready", root.ID, []string{pre.ID})
+	pre := createRequestAndPiece(t, s, "conv1", "Upstream", "", root.ID, nil)
+	dep := createRequestAndPiece(t, s, "conv1", "Downstream", "", root.ID, []string{pre.ID})
+	url := "https://github.com/example/app/pull/41"
+	s.setTaskStage(ctx, pre.ID, "review", url)
 
 	// Flag off -> not ready.
 	setTodosV2Enabled(t, s, false)
@@ -313,19 +302,22 @@ func TestTodosV2StageGateLosslessRollbackToggle(t *testing.T) {
 
 	// Flag on -> early unlock ready.
 	setTodosV2Enabled(t, s, true)
+	if err := writeAfterBlockers(ctx, st, dep, dep.After, "pr_open", nil, time.Now()); err != nil {
+		t.Fatalf("save explicit stage binding: %v", err)
+	}
 	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || !ready {
 		t.Fatalf("flag=true = (%v, %v), want (true, nil)", ready, err)
 	}
 
-	// Rollback flag off -> immediately reverts to not ready without side effects.
+	// The saved stage rule still applies after the view rolls back.
 	setTodosV2Enabled(t, s, false)
-	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || ready {
-		t.Fatalf("flag=false after rollback = (%v, %v), want (false, nil)", ready, err)
+	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || !ready {
+		t.Fatalf("flag=false after rollback = (%v, %v), want (true, nil)", ready, err)
 	}
 }
 
 func TestTodoStageGateNodeMapping(t *testing.T) {
-	node := todoStageGateNode(Todo{
+	todo := Todo{
 		ID:    "t1",
 		Notes: "notes\n[contract:api_v2]\nunlock_stage: pr_open\nunlock_contracts: schema_v1",
 		After: []string{"p2", "p1"},
@@ -333,18 +325,19 @@ func TestTodoStageGateNodeMapping(t *testing.T) {
 			URL:   "https://github.com/example/repo/pull/99",
 			State: "open",
 		},
-	}, true, nil)
+	}
+	node := todoStageGateNode(todo, todoAfterStageEdges(todo, true, nil), nil)
 
 	if node.Stage != stagegate.StagePROpen {
 		t.Fatalf("Stage = %q, want %q", node.Stage, stagegate.StagePROpen)
 	}
-	if len(node.Contracts) != 1 || node.Contracts[0] != "api_v2" {
-		t.Fatalf("Contracts = %v, want [api_v2]", node.Contracts)
+	if len(node.Contracts) != 0 {
+		t.Fatalf("Contracts = %v, want no facts from notes", node.Contracts)
 	}
 	if len(node.After) != 2 || node.After[0].PrereqID != "p1" || node.After[1].PrereqID != "p2" {
 		t.Fatalf("After = %+v, want sorted edges [p1 p2]", node.After)
 	}
-	if node.After[0].Mode != stagegate.UnlockOnStage || node.After[0].RequiredStage != stagegate.StagePROpen || !node.After[0].RequireAccepted {
-		t.Fatalf("After[0] = %+v, want UnlockOnStage/pr_open/RequireAccepted=true", node.After[0])
+	if node.After[0].Mode != stagegate.UnlockOnAccepted || node.After[0].RequiredStage != "" || !node.After[0].RequireAccepted {
+		t.Fatalf("After[0] = %+v, want structured acceptance edge", node.After[0])
 	}
 }

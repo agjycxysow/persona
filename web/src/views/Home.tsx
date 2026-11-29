@@ -404,9 +404,11 @@ function taskAgentLine({ agents, lead }: Pick<HomeTask, "agents" | "lead">, mach
 function TaskCard({ task, machine }: { task: HomeTask; machine: (mid: string) => string }) {
   const { todo, status, subtasks, subtasksWorking } = task;
   // its state word and tone; a waiting one's say what it waits on, attention only on the owner (#11090)
-  const look = subtasksWorking
-    ? { label: t("home.task_subtasks_working"), tone: TODO_STATUS_INFO.working.tone }
-    : todoLook(todo, status, task.wait, status);
+  const look = status === "needs_you" && todo.view?.section === "needs_you"
+    ? TODO_STATUS_INFO.needs_you
+    : subtasksWorking
+      ? { label: t("home.task_subtasks_working"), tone: TODO_STATUS_INFO.working.tone }
+      : todoLook(todo, status, task.wait, status);
   useModelLists(); // a model list the pill reads later names the model here too
   const to: Route = { name: "todos", id: todo.id };
   const held = heldDelivery(todo);

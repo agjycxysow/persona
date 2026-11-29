@@ -8,13 +8,14 @@ import persona.core.contracts.Session
 import org.junit.Assert.*
 import org.junit.Test
 
-/** By Status as iOS lays it out (#4338 A5): nine sections in rank order, and Seen folded until it is opened. */
+/** By Status from the manager's view (#15397): five phase sections in rank order, and Idle folded until it is opened. */
 class ByStatusTest {
     private val machines = listOf(Machine("m", online = true))
     private val byStatus = AgentListSettings(grouping = AgentGrouping.State)
 
     private fun row(id: String, state: String, background: Boolean = false) = AgentSession(Session(machineId = "m", sessionId = id,
-        state = state, title = id, updatedAt = "2026-01-01T00:00:00Z", backgroundWaiting = background))
+        state = state, title = id, updatedAt = "2026-01-01T00:00:00Z", backgroundWaiting = background,
+        backgroundWorking = true.takeIf { background }))
 
     @Test fun aSessionReadsTheHubsBackgroundWaiting() {
         assertTrue(JsonCodec.decodeFromString(Session.serializer(),
@@ -23,7 +24,7 @@ class ByStatusTest {
         assertFalse(JsonCodec.decodeFromString(Session.serializer(), """{"machine_id":"m","session_id":"s"}""").backgroundWaiting)
     }
 
-    @Test fun waitingInTheBackgroundIsASectionAfterWorking() {
+    @Test fun waitingInTheBackgroundIsWorkingAfterTheTurns() {
         val busy = row("busy", "working")
         val sleeping = row("sleeping", "working", background = true)
         val seen = row("seen", "idle")
@@ -31,11 +32,12 @@ class ByStatusTest {
         assertFalse(busy.waitsInBackground)
         // Only a working agent waits in the background.
         assertFalse(row("stale", "idle", background = true).waitsInBackground)
-        assertEquals(listOf(3, 4, 8), listOf(busy, sleeping, seen).map { agentRank(it) })
+        assertEquals(listOf(20, 22, 40), listOf(busy, sleeping, seen).map { it.view.rank })
         val list = buildAgentList(listOf(seen, sleeping, busy), machines, settings = byStatus)
-        assertEquals(listOf("state/working", "state/background", "state/idle"), list.groups.map { it.id })
-        assertEquals(CoreText.Key.StateBackgroundWaiting, list.groups[1].title.key)
-        assertEquals(AgentStateSections.map { "state/${it.first}" }.indexOf("state/background"), agentRank(sleeping))
+        assertEquals(listOf("state/working", "state/idle"), list.groups.map { it.id })
+        assertEquals(CoreText.Key.StateWorking, list.groups[0].title.key)
+        assertEquals(listOf("m/busy", "m/sleeping"), list.groups[0].rows.map { it.id })
+        assertEquals(CoreText.Key.StateBackgroundWaiting, sleeping.reasonWord?.key)
     }
 
     @Test fun seenStartsFoldedAndOpensFromItsHeader() {

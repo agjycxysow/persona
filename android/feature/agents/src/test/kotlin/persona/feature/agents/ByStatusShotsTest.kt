@@ -31,7 +31,7 @@ import persona.core.navigation.Navigator
 import java.io.File
 
 /**
- * By Status with an agent in every state (#4338 A5), light and dark, as it opens and with Seen opened from its header.
+ * By Status with an agent in every state (#4338 A5), light and dark, as it opens and with Idle opened from its header.
  * The sessions are the hub's JSON. PNGs in `build/by-status-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
@@ -99,7 +99,7 @@ class ByStatusShotsTest {
             out.resolve("$name-${if (dark) "dark" else "light"}.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         }
         save("by-status")
-        rule.onNodeWithText("Seen").performClick()
+        rule.onNodeWithText("Idle").performClick()
         rule.waitForIdle()
         save("by-status-seen-open")
         // A chosen quick filter takes its own state's color (#4338 A11).

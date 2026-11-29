@@ -14,8 +14,6 @@ import Observation
     /// Incremented whenever `counts` is replaced by a hub answer or cleared, so views can key local adjustments
     /// to the exact counts snapshot (#13524).
     private(set) var countsGeneration: UInt64 = 0
-    /// IDs whose unread count was already deducted from the current `counts` by `keepSeen` (#13524).
-    private(set) var seenAdjustedUnreadIDs: Set<String> = []
     /// IDs whose rows arrived in the same answer as `counts`; nil means a separate, authoritative counts read.
     @ObservationIgnored private var countRowIDs: Set<String>?
     private(set) var total = 0
@@ -424,7 +422,6 @@ import Observation
     private func setHubCounts(_ value: SessionListCounts?) {
         counts = value
         countsGeneration &+= 1
-        seenAdjustedUnreadIDs = []
     }
 
     private func unique(_ rows: [Row]) -> [Row] {
@@ -433,38 +430,3 @@ import Observation
     }
 }
 
-extension SessionListModel where Row == Session {
-    /// Apply pending local receipts to this window without changing its cursor, revision or row order. Only counts
-    /// embedded in the same answer as a held row move; standalone hub counts stay authoritative (#12770).
-    func keepSeen(where marked: (Session) -> Bool) {
-        var visible = rows
-        var changed = false
-        var unread = 0
-        var justFinished = 0
-        for i in visible.indices where visible[i].needsSeen() && marked(visible[i]) {
-            if countRowIDs?.contains(id(visible[i])) == true {
-                // A folded parent with unread sides stays Unread even after its own row is marked seen (#13524).
-                if visible[i].state == .unread, (visible[i].children?.sidesUnread ?? 0) == 0 {
-                    unread += 1
-                    seenAdjustedUnreadIDs.insert(id(visible[i]))
-                }
-                if visible[i].work?.justFinished == true { justFinished += 1 }
-            }
-            visible[i].markLocallySeen()
-            changed = true
-        }
-        if changed {
-            rows = visible
-            if var held = counts, unread > 0 || justFinished > 0 {
-                if unread > 0 {
-                    held.state["unread"] = max(0, (held.state["unread"] ?? 0) - unread)
-                    held.state["idle"] = (held.state["idle"] ?? 0) + unread
-                }
-                if justFinished > 0, let count = held.justFinished {
-                    held.justFinished = max(0, count - justFinished)
-                }
-                counts = held
-            }
-        }
-    }
-}

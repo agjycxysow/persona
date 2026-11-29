@@ -1,0 +1,358 @@
+import { useMemo, useState } from "react";
+import { t } from "../../i18n";
+import type { AssistantEntries } from "../../lib/assistant-entries";
+import {
+  buildRunningOverview,
+  type OverviewGroup,
+  type OverviewStep,
+  type RunningTrayMode,
+} from "../../lib/assistant-overview";
+import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
+import { sessionTitle } from "../../lib/format";
+import { openAgent, openTask } from "../../lib/handoff";
+import { stateName } from "../../lib/state-labels";
+import type { Todo } from "../../lib/todos";
+import type { Session } from "../../lib/types";
+import { cx } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
+import { StatusMark } from "../../ui/StatusMark";
+import { ProgressTaskRow } from "./Tasks";
+
+/** Compact segmented control for switching the In progress tray between Overview and Details. */
+export function RunningModeToggle({
+  mode,
+  onChange,
+}: {
+  mode: RunningTrayMode;
+  onChange: (next: RunningTrayMode) => void;
+}) {
+  const options: { value: RunningTrayMode; label: string }[] = [
+    { value: "overview", label: t("assistant-tasks.tray_view_overview") },
+    { value: "details", label: t("assistant-tasks.tray_view_details") },
+  ];
+  return (
+    <div
+      role="radiogroup"
+      aria-label={t("assistant-tasks.tray_view_mode")}
+      data-running-view-toggle
+      className="flex h-7 shrink-0 items-center rounded-control bg-field p-0.5"
+    >
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          role="radio"
+          aria-checked={mode === opt.value}
+          data-running-view={opt.value}
+          onClick={() => onChange(opt.value)}
+          className={cx(
+            "flex h-6 items-center justify-center whitespace-nowrap rounded-chip px-2 text-xs font-medium transition-[background-color,color,box-shadow] duration-150",
+            mode === opt.value ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink",
+          )}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function StepRow({ step }: { step: OverviewStep }) {
+  const done = step.state === "done";
+  return (
+    <div data-overview-step={step.todoId} className="flex items-center gap-2 py-1.5 pl-6 pr-3">
+      <span className="flex w-4 shrink-0 justify-center">
+        {done ? (
+          <Icon name="check" size={13} className="text-green" />
+        ) : step.state === "working" ? (
+          <StatusMark state="working" size="sm" />
+        ) : (
+          <StatusMark state="idle" size="sm" />
+        )}
+      </span>
+      <button
+        type="button"
+        data-overview-step-task={step.todoId}
+        aria-label={t("assistant-tasks.overview_open_task_label", { title: step.title })}
+        onClick={() => openTask(step.todoId)}
+        className="min-w-0 flex-1 text-left hover:underline"
+      >
+        <div className={cx("truncate text-xs font-medium", done ? "text-ink-2 line-through" : "text-ink")} title={step.title}>
+          {step.title}
+        </div>
+        {step.statusText && (
+          <div data-overview-step-status className="truncate text-submeta text-ink-2" title={step.statusText}>
+            {step.statusText}
+          </div>
+        )}
+      </button>
+      {step.agent && (
+        <button
+          type="button"
+          data-overview-open-agent={`${step.agent.machineId}/${step.agent.sessionId}`}
+          aria-label={t("assistant-tasks.overview_open_agent_label", { title: step.title })}
+          onClick={() => openAgent(step.agent!.machineId, step.agent!.sessionId)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-field px-2 py-1 text-submeta font-medium text-ink-2 hover:bg-hover hover:text-ink"
+        >
+          <Icon name="agent" size={12} />
+          <span>{t("assistant-tasks.overview_open_agent")}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function OverviewGroupRow({
+  group,
+  open,
+  onToggle,
+}: {
+  group: OverviewGroup;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const progressLabel = group.progress
+    ? t("assistant-tasks.progress_count", { value: group.progress.done, total: group.progress.total })
+    : undefined;
+  return (
+    <div data-overview-group={group.todoId}>
+      <button
+        type="button"
+        data-overview-group-toggle={group.todoId}
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2.5 text-left hover:bg-hover"
+      >
+        <span className="mt-1 flex w-4 shrink-0 justify-center">
+          <StatusMark state={group.hasActiveAgent ? "working" : "idle"} size="sm" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={group.title}>
+              {group.title}
+            </span>
+            {progressLabel && (
+              <span data-overview-progress-text className="shrink-0 text-xs text-ink-2 tabular-nums">
+                {progressLabel}
+              </span>
+            )}
+          </div>
+          {group.summary && (
+            <p data-overview-group-summary className="mt-0.5 truncate text-xs text-ink-2" title={group.summary}>
+              {group.summary}
+            </p>
+          )}
+          {group.progress && (
+            <div className="mt-1.5 flex items-center gap-2">
+              <div
+                role="progressbar"
+                aria-label={group.title}
+                aria-valuemin={0}
+                aria-valuemax={group.progress.total}
+                aria-valuenow={group.progress.done}
+                aria-valuetext={progressLabel}
+                className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field"
+              >
+                <span
+                  className={cx("block h-full origin-left rounded-full", group.externalWaiting ? "bg-ink-3" : "bg-accent")}
+                  style={{ width: `${Math.max(0, Math.min(100, group.progress.ratio * 100))}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+        <span className="mt-0.5 flex w-4 shrink-0 justify-center">
+          <Icon name={open ? "chevron" : "chevronRight"} size={14} className="text-ink-3" />
+        </span>
+      </button>
+      {open && (
+        <div data-overview-steps={group.todoId} className="border-t border-line/60 bg-field/30 pb-2 pt-1">
+          {group.steps.map((step) => (
+            <StepRow key={step.todoId} step={step} />
+          ))}
+          <div className="flex flex-wrap items-center gap-2 pl-9 pr-3 pt-1.5">
+            <button
+              type="button"
+              data-overview-open-task={group.todoId}
+              onClick={() => openTask(group.todoId)}
+              className="inline-flex items-center gap-1 rounded-chip bg-surface px-2 py-1 text-xs font-medium text-ink-2 shadow-btn hover:text-ink"
+            >
+              <span>{t("assistant-tasks.open_task")}</span>
+              <Icon name="chevronRight" size={12} />
+            </button>
+            {group.agent && (
+              <button
+                type="button"
+                data-overview-open-agent={`${group.agent.machineId}/${group.agent.sessionId}`}
+                aria-label={t("assistant-tasks.overview_open_agent_label", { title: group.title })}
+                onClick={() => openAgent(group.agent!.machineId, group.agent!.sessionId)}
+                className="inline-flex items-center gap-1 rounded-chip bg-surface px-2 py-1 text-xs font-medium text-ink-2 shadow-btn hover:text-ink"
+              >
+                <Icon name="agent" size={12} />
+                <span>{t("assistant-tasks.overview_open_agent")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StandaloneAgentRow({ session, activity }: { session: Session; activity?: BackgroundWork }) {
+  const title = sessionTitle(session);
+  const line = backgroundWorkLine(activity) ?? session.activity?.trim();
+  return (
+    <button
+      type="button"
+      data-overview-standalone-agent={`${session.machine_id}/${session.session_id}`}
+      onClick={() => openAgent(session.machine_id, session.session_id)}
+      className="flex w-full min-w-0 items-center gap-3 px-3 py-2 text-left hover:bg-hover"
+    >
+      <span className="flex w-4 shrink-0 justify-center">
+        <StatusMark state="working" size="sm" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold" title={title}>
+          {title}
+        </span>
+        {line && <p className="truncate text-xs text-ink-2" title={line}>{line}</p>}
+      </div>
+      <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">{stateName("working")}</span>
+      <span className="flex w-4 shrink-0 justify-center">
+        <Icon name="chevronRight" className="text-ink-3" />
+      </span>
+    </button>
+  );
+}
+
+export function RunningOverviewList({
+  entries,
+  todos,
+  sessions,
+  conversation,
+  showShelved,
+  toggleShelved,
+}: {
+  entries: AssistantEntries;
+  todos: readonly Todo[];
+  sessions: readonly Session[];
+  conversation: string;
+  showShelved: boolean;
+  toggleShelved: () => void;
+}) {
+  const overview = useMemo(
+    () => buildRunningOverview({ running: entries.running, todos, sessions }),
+    [entries.running, todos, sessions],
+  );
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [showExternal, setShowExternal] = useState(false);
+
+  const toggleGroup = (key: string) =>
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  const activeCount = overview.active.length;
+  const externalCount = overview.external.length;
+  const standaloneCount = overview.standaloneAgents.length;
+  const hasAny = activeCount > 0 || externalCount > 0 || standaloneCount > 0;
+
+  let summaryText: string | undefined;
+  if (activeCount > 0 && externalCount > 0) {
+    summaryText = t("assistant-tasks.overview_summary_both", { active: activeCount, external: externalCount });
+  } else if (activeCount > 0) {
+    summaryText = t("assistant-tasks.overview_summary_active", { count: activeCount });
+  } else if (externalCount > 0) {
+    summaryText = t("assistant-tasks.overview_summary_external", { count: externalCount });
+  }
+
+  return (
+    <div data-running-overview className="divide-y divide-line">
+      {summaryText && (
+        <div data-overview-summary className="bg-field/40 px-3 py-1.5 text-xs font-medium text-ink-2">
+          {summaryText}
+        </div>
+      )}
+      {overview.active.length > 0 && (
+        <div data-overview-active className="divide-y divide-line">
+          {overview.active.map((group) => (
+            <OverviewGroupRow
+              key={group.key}
+              group={group}
+              open={expandedGroups.has(group.key)}
+              onToggle={() => toggleGroup(group.key)}
+            />
+          ))}
+        </div>
+      )}
+      {overview.standaloneAgents.length > 0 && (
+        <div data-overview-standalone-agents className="divide-y divide-line">
+          <div className="px-3 py-1.5 text-submeta font-medium text-ink-3">
+            {t("assistant-tasks.overview_standalone_agents")}
+          </div>
+          {overview.standaloneAgents.map((item) => (
+            <StandaloneAgentRow key={item.key} session={item.session} activity={item.activity} />
+          ))}
+        </div>
+      )}
+      {!hasAny && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_progress")}</p>}
+      {overview.external.length > 0 && (
+        <div>
+          <button
+            type="button"
+            data-overview-external-toggle
+            aria-expanded={showExternal}
+            onClick={() => setShowExternal((v) => !v)}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-ink-2 hover:bg-hover"
+          >
+            <Icon name={showExternal ? "chevron" : "chevronRight"} size={12} className="shrink-0" />
+            <span className="whitespace-nowrap">
+              {t("assistant-tasks.overview_external_group", { count: overview.external.length })}
+            </span>
+          </button>
+          {showExternal && (
+            <div data-overview-external className="divide-y divide-line border-t border-line">
+              {overview.external.map((group) => (
+                <OverviewGroupRow
+                  key={group.key}
+                  group={group}
+                  open={expandedGroups.has(group.key)}
+                  onToggle={() => toggleGroup(group.key)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {entries.shelved.length > 0 && (
+        <button
+          type="button"
+          data-progress-shelved
+          aria-expanded={showShelved}
+          onClick={toggleShelved}
+          title={t("assistant-tasks.tray_shelved_hint")}
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-ink-2 hover:bg-hover"
+        >
+          <Icon name={showShelved ? "chevron" : "chevronRight"} size={12} className="shrink-0" />
+          <span className="whitespace-nowrap">{t("assistant-tasks.tray_shelved", { count: entries.shelved.length })}</span>
+        </button>
+      )}
+      {showShelved &&
+        entries.shelved.map(
+          (item) =>
+            item.kind === "task" && (
+              <ProgressTaskRow
+                key={item.key}
+                card={item.card}
+                conversation={conversation}
+                activity={item.activity}
+                countsOpen={item.countsOpen}
+              />
+            ),
+        )}
+    </div>
+  );
+}

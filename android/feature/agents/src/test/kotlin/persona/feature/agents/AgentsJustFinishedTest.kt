@@ -115,18 +115,18 @@ class AgentsJustFinishedTest {
             preferences.markSeen(listOf(session))
             visible.value = null
             withTimeout(10_000) {
-                model!!.page.first { page -> page.list.groups.singleOrNull { it.id == "state/unread" }?.heldSeen?.contains(session.key.path) == true }
+                model!!.page.first { page -> page.list.place("state/unread")?.heldSeen?.contains(session.key.path) == true }
             }
         }
-        val section = model!!.page.value.list.groups.single { it.id == "state/unread" }
+        val section = model!!.page.value.list.place("state/unread")!!
         assertEquals(keys, section.heldSeen)
         assertEquals(0, section.sectionCount)
 
         model!!.refresh()
         withTimeout(10_000) {
             model!!.page.first { page ->
-                page.list.groups.none { it.id == "state/unread" } &&
-                    page.list.groups.singleOrNull { it.id == "state/idle" }?.rows?.map { it.id }?.containsAll(keys) == true
+                page.list.place("state/unread") == null &&
+                    page.list.place("state/idle")?.rows?.map { it.id }?.containsAll(keys) == true
             }
         }
     }
@@ -165,7 +165,7 @@ class AgentsJustFinishedTest {
             model!!.markRead(unread.map { row(it.key.path) }, clear = true)
             withTimeout(10_000) {
                 writeStarted.await()
-                model!!.page.first { page -> page.list.groups.none { it.id == "state/unread" } }
+                model!!.page.first { page -> page.list.place("state/unread") == null }
             }
             assertTrue(hub.value.seen.isEmpty())
         } finally {
@@ -181,7 +181,7 @@ class AgentsJustFinishedTest {
         preferences.markSeen(listOf(unread.first()))
         val heldSection = withTimeout(10_000) {
             model!!.page.first { it.list.groups.any { group -> group.heldSeen.contains(unread.first().key.path) } }
-        }.list.groups.single { it.id == "state/unread" }
+        }.list.place("state/unread")!!
         model!!.clearSeen(heldSection.heldSeen.toSet())
         awaitSection("state/unread", unread.last().key.path)
     }
@@ -207,14 +207,14 @@ class AgentsJustFinishedTest {
         preferences.markSeen(listOf(held))
         val section = withTimeout(10_000) {
             model!!.page.first { page ->
-                page.list.groups.singleOrNull { it.id == "state/unread" }?.heldSeen == listOf(held.key.path)
+                page.list.place("state/unread")?.heldSeen == listOf(held.key.path)
             }
-        }.list.groups.single { it.id == "state/unread" }
+        }.list.place("state/unread")!!
         val markAll = markAllSeenBatch(section.rows)
 
         model!!.markRead(markAll.unread, clear = true, release = markAll.release)
 
-        withTimeout(10_000) { model!!.page.first { page -> page.list.groups.none { it.id == "state/unread" } } }
+        withTimeout(10_000) { model!!.page.first { page -> page.list.place("state/unread") == null } }
     }
 
     @Test fun aSeenChatHoldsNothingAndLeavesJustFinishedAsItIs() = runBlocking {
@@ -270,7 +270,7 @@ class AgentsJustFinishedTest {
     private suspend fun awaitSection(section: String, vararg ids: String) {
         val expected = ids.toList()
         val matched = withTimeoutOrNull(10_000) {
-            model!!.page.first { page -> page.list.groups.singleOrNull { it.id == section }?.visibleRows?.map { it.id } == expected }
+            model!!.page.first { page -> page.list.place(section)?.visibleRows?.map { it.id } == expected }
         }
         assertTrue("$section expected $expected; actual " + describe(), matched != null)
     }
@@ -278,9 +278,9 @@ class AgentsJustFinishedTest {
     private suspend fun awaitIdle(vararg ids: String, finishedLeft: Boolean = true) {
         val matched = withTimeoutOrNull(10_000) {
             model!!.page.first { page ->
-                val group = page.list.groups.singleOrNull { it.id == "state/idle" }
+                val group = page.list.place("state/idle")
                 group?.visibleRows?.isEmpty() == true && group.rows.map { it.id } == ids.toList() &&
-                    (!finishedLeft || page.list.groups.none { it.id == "state/just_finished" })
+                    (!finishedLeft || page.list.place("state/just_finished") == null)
             }
         }
         assertTrue("idle expected ${ids.toList()}; actual " + describe(), matched != null)

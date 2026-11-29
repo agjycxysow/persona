@@ -7,6 +7,7 @@
     <string name="chat_task_detail_close">Close</string>
     <string name="chat_task_detail_failed">The agent didn\'t start</string>
     <string name="chat_task_detail_remove">Remove task</string>
+    <string name="chat_task_detail_remove_body">Remove “%1$s” from this chat? This can\'t be undone. Linked sessions stay in Agents.</string>
     <string name="chat_task_detail_starting">Starting the agent</string>
     <string name="chat_task_detail_starting_body">Once it\'s up, its chat shows here.</string>
     <string name="chat_task_detail_agent">Agent</string>

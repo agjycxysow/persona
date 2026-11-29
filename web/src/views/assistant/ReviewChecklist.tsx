@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from "react";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { resultExtras } from "../../lib/brief";
 import { useCachedDirectionNames } from "../../lib/direction-names";
 import { evidenceAuthorLabel, type EvidenceAuthorContext } from "../../lib/evidence-author";
@@ -24,7 +24,17 @@ const MARK: Record<CheckMark, { icon: "check" | "x" | "clock" | "minus"; classNa
 };
 
 /** The task's criteria, each as its latest report or review found it, and what the supervisor said last. */
-export function ReviewChecklist({ todo, lookup, compact = false }: { todo: Todo; lookup?: SessionLookup; compact?: boolean }) {
+export function ReviewChecklist({
+  todo,
+  lookup,
+  compact = false,
+  hideWaitInfo = false,
+}: {
+  todo: Todo;
+  lookup?: SessionLookup;
+  compact?: boolean;
+  hideWaitInfo?: boolean;
+}) {
   const cachedDirectionNames = useCachedDirectionNames();
   const assistant = useStore((s) => s.assistant);
   const shown = useShownManager();
@@ -32,7 +42,7 @@ export function ReviewChecklist({ todo, lookup, compact = false }: { todo: Todo;
   if (!sup) return null;
   const list = checklist(sup);
   const review = latestReview(sup);
-  const parked = todo.wait == null && triage(todo, lookup, Date.now()).section === "parked";
+  const parked = !hideWaitInfo && todo.wait == null && triage(todo, lookup, Date.now()).section === "parked";
   // What this list cannot say of finished work (#3822): the criteria a scope change dropped, and what was done beyond the brief.
   const extras = todo.done_at ? resultExtras(todo) : undefined;
   const hasReviewNote = Boolean(review?.note && review.note !== todo.ask?.summary);
@@ -90,7 +100,11 @@ export function ReviewChecklist({ todo, lookup, compact = false }: { todo: Todo;
                   {(c.at || author) && (
                     <span className="flex flex-wrap gap-x-1.5 text-[11px] text-ink-3">
                       {author && <span data-testid="review-evidence-author">{author}</span>}
-                      {c.at && <time dateTime={c.at} title={c.at}>{new Date(c.at).toLocaleString()}</time>}
+                      {c.at && (
+                        <time dateTime={c.at} title={c.at}>
+                          {formatDate(c.at, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </time>
+                      )}
                     </span>
                   )}
                 </span>

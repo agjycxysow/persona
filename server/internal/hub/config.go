@@ -66,6 +66,8 @@ type MachineConfig struct {
 	// Botmux false: the machine's node does not list botmux's sessions and never runs botmux (docs/integrations/engines.md "botmux");
 	// unset lists them, as before.
 	Botmux *bool `json:"botmux,omitempty"`
+	// PersonaStartedSessionsOnly limits Agents listings to sessions started by Persona on this computer.
+	PersonaStartedSessionsOnly bool `json:"persona_started_sessions_only,omitempty"`
 	// HerdrAutostart false: the machine's node never starts herdr's server itself when it is not running
 	// (docs/integrations/engines.md "When herdr is not running"); unset starts it when needed.
 	HerdrAutostart *bool `json:"herdr_autostart,omitempty"`

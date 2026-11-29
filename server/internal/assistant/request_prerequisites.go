@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -242,7 +243,7 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 		if next != nil {
 			s.savePlacement(ctx, current.Placement)
 		}
-		s.event(ctx, map[string]any{"type": "task_plan", "plan": s.planWithSpace(ctx, plan)})
+		s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, plan)})
 	}
 	return changed
 }

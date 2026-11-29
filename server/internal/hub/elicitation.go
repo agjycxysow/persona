@@ -141,6 +141,6 @@ func (h *Hub) sendPendingInteractionSelection(c *client, elicitationOnly, mirror
 		} else if elicitationOnly {
 			continue
 		}
-		c.sendJSON(map[string]any{"type": "interaction", "interaction": ix})
+		c.sendJSON(proto.NewInteractionEvent(ix))
 	}
 }

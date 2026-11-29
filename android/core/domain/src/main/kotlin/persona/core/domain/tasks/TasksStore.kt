@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -437,31 +438,66 @@ class TasksStore(
     }
 
     suspend fun setTodoDone(todo: Todo, done: Boolean): Todo {
-        val before = _todos.value
+        val before = _todos.value.firstOrNull { it.id == todo.id } ?: todo
         val now = Instant.now().toString()
-        _todos.update { list -> list.map { if (it.id == todo.id) it.copy(doneAt = if (done) now else null, doneBy = if (done) "user" else null) else it } }
+        val moved = before.copy(doneAt = if (done) now else null, doneBy = if (done) "user" else null)
+        _todos.update { list -> list.map { if (it == before) moved else it } }
         return try {
             val updated = api.patchTodo(todo.id, done = done)
-            _todos.update { list -> list.map { if (it.id == updated.id) updated else it } }
+            _todos.update { list -> list.map { current ->
+                when {
+                    current.id != updated.id -> current
+                    current == moved || current == before -> updated
+                    current.doneAt == moved.doneAt && current.doneBy == moved.doneBy ->
+                        current.copy(doneAt = updated.doneAt, doneBy = updated.doneBy, startError = updated.startError)
+                    else -> current
+                }
+            } }
             updated
         } catch (t: Throwable) {
-            _todos.value = before
+            _todos.update { list -> list.map { current ->
+                if (current.id == todo.id && current.doneAt == moved.doneAt && current.doneBy == moved.doneBy)
+                    current.copy(doneAt = before.doneAt, doneBy = before.doneBy)
+                else current
+            } }
             throw t
         }
+    }
+
+    /** A swipe and its Undo can finish after the user leaves the list. Undo follows the first save in order. */
+    fun setTodoDoneWithUndo(todo: Todo, done: Boolean, onError: (Throwable, Boolean) -> Unit, offerUndo: (() -> Unit) -> Unit) {
+        suspend fun save(item: Todo, to: Boolean): Boolean = try {
+            setTodoDone(item, to)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(e, to)
+            false
+        }
+        val write = scope.async(start = CoroutineStart.LAZY) { save(todo, done) }
+        offerUndo {
+            scope.launch {
+                if (!write.await()) return@launch
+                val current = _todos.value.firstOrNull { it.id == todo.id } ?: return@launch
+                if ((current.doneAt != null) == done) save(current, !done)
+            }
+        }
+        write.start()
     }
 
     /** Got it / Undo (#5707): only seen_at changes, at once; [after] keeps a slow phone's mark after the finish it saw. */
     suspend fun setTodoSeen(id: String, seen: Boolean, after: Long = 0): Todo {
         val before = _todos.value.firstOrNull { it.id == id } ?: error("no to-do $id")
         val seenAt = if (seen) Instant.ofEpochMilli(maxOf(clock.millis(), after)).toString() else null
-        val moved = before.copy(seenAt = seenAt)
-        _todos.update { list -> list.map { if (it.id == id) moved else it } }
+        _todos.update { list -> list.map { if (it.id == id) it.copy(seenAt = seenAt) else it } }
         return try {
             val updated = api.setTodoSeen(id, seen)
-            _todos.update { list -> list.map { if (it.id == updated.id && it == moved) updated else it } }
+            // The reply can arrive while a separate completion write is pending. It only confirms the seen mark.
+            _todos.update { list -> list.map { if (it.id == updated.id && it.seenAt == seenAt) it.copy(seenAt = updated.seenAt) else it } }
             updated
         } catch (t: Throwable) {
-            _todos.update { list -> list.map { if (it.id == id && it == moved) before else it } }
+            _todos.update { list -> list.map { if (it.id == id && it.seenAt == seenAt) it.copy(seenAt = before.seenAt) else it } }
             throw t
         }
     }

@@ -107,6 +107,17 @@ describe("homeTasks", () => {
       .toMatchObject({ status: "not_started", subtasksWorking: false, subtasks: { done: 1, total: 2 } });
   });
 
+  it("keeps a parent's projected attention ahead of newer working rows", () => {
+    const parent = todo("parent", {
+      child_summary: activeChildren,
+      view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 },
+    });
+    const working = todo("working", { created_at: "2026-11-03T00:00:00Z", agents: [on("worker")] });
+    const { rows } = homeTasks([working, parent], makeSessionLookup([agent("worker", "working")]));
+    expect(rows.map((row) => row.todo.id)).toEqual(["parent", "working"]);
+    expect(rows[0]).toMatchObject({ status: "needs_you", subtasksWorking: false, subtasks: { done: 0, total: 1 } });
+  });
+
   it.each(["needs_you", "working", "unread"] as const)("preserves a parent Agent's %s status", (state) => {
     const parent = todo("parent", { agents: [on("parent-agent")], child_summary: activeChildren });
     expect(homeTasks([parent], makeSessionLookup([agent("parent-agent", state)])).rows[0])

@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { herdrTabName } from '../entry/src/main/ets/core/SessionNaming.ts';
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.includes('/entry/src/main/ets/models/') && specifier.startsWith('./') && !/\.[a-z]+$/i.test(specifier))
+      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (!url.endsWith('.ets')) return next(url, context);
+    const code = readFileSync(new URL(url), 'utf8').replace(/@ObservedV2\s*/g, '').replace(/@Trace\s+/g, '');
+    return { format: 'module', source: stripTypeScriptTypes(code), shortCircuit: true };
+  }
+});
+const { viewPhase, viewStatusKey } = await import('../entry/src/main/ets/models/AgentViews.ets');
+// The rows below carry the manager's view (Session.view); a row written without one reads as the hub's simplest
+// translation of its state, standing in for the core fallback these source-level tests do not load.
+const stubViews = { needs_you: { phase: 'needs_you', reason: { kind: 'terminal_dialog' }, counted: true, rank: 0 },
+  working: { phase: 'working', reason: { kind: 'turn' }, rank: 20 }, idle: { phase: 'idle', reason: { kind: 'seen' }, rank: 40 } };
+const displayView = (row) => {
+  const data = JSON.parse(row.raw);
+  return data.view || stubViews[row.state || data.state || data.status] || stubViews.idle;
+};
 
 const source = readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets', import.meta.url), 'utf8');
 const rowBindingSource = readFileSync(new URL('../entry/src/main/ets/models/RowBinding.ets', import.meta.url), 'utf8');
@@ -45,10 +67,12 @@ const BoundAgentGroup = new Function('return ' + stripTypeScriptTypes(classCode(
 
 function pageClass(wire, translate) {
   return new Function('BoundAgentRow', 'AgentRowPresentation', 'BoundAgentGroup', 'Wire', 'tr', 'Colors', 'reconcileBoundRows', 'herdrTabName',
+    'displayView', 'viewPhase', 'viewStatusKey',
     stripTypeScriptTypes('class Page {\n' + ['isRowSelected','syncRowBindings', 'bindAgentRows', 'updateAgentRowPresentation', 'rowTime', 'rowStatus', 'rowStatusColor', 'needsStatusLabel', 'rowTitle', 'rowPlace']
       .map(methodCode).join('\n') + '\n}\n') + '\nreturn Page;')(
         BoundAgentRow, AgentRowPresentation, BoundAgentGroup, wire, translate,
-        { needs: 'needs', working: 'working', unread: 'unread', secondary: 'secondary' }, reconcileBoundRows, herdrTabName);
+        { needs: 'needs', working: 'working', unread: 'unread', danger: 'danger', secondary: 'secondary' }, reconcileBoundRows, herdrTabName,
+        displayView, viewPhase, viewStatusKey);
 }
 
 function row(raw, fields = {}) {
@@ -248,10 +272,10 @@ test('idle status uses the same localized words for the row and its spoken label
  }
 });
 
-test('state group headers replace repeated status words, while muted and machine sections retain each Agent’s state',()=>{
+test('phase section headers replace repeated status words, while machine and space sections retain each Agent’s state',()=>{
  const {page}=fixture();
- for(const group of ['pinned','state/needs','state/idle','state/working']) assert.equal(page.needsStatusLabel(group),false);
- for(const group of ['state/muted','machine/home','space/project']) assert.equal(page.needsStatusLabel(group),true);
+ for(const group of ['pinned','state/needs','state/error','state/working','state/done','state/idle']) assert.equal(page.needsStatusLabel(group),false);
+ for(const group of ['machine/home','space/project']) assert.equal(page.needsStatusLabel(group),true);
  page.mixedMachines=true;page.workspace={groupingMode:'state'};
  const display={brand:'claude',provider:'claude',spaceName:'login-form',metadata:['Hub','MacBook']};
  assert.equal(page.rowPlace(display),'Claude · MacBook · login-form');

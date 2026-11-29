@@ -15,7 +15,7 @@ import { hubHasExt } from "../../lib/extension-api";
 import { onAuthChange, withAuth } from "../../lib/extension-auth";
 import { watchOperations } from "../../lib/extension-operations";
 import { EXTENSIONS_CHANGED } from "../../lib/extension-prompts";
-import { extensionDetail, extensionTone, listExtensionsInfo, type HubExtension, type HubExtensionDetail, type JsonObject } from "../../lib/extensions";
+import { extensionDetail, listExtensionsInfo, type HubExtension, type HubExtensionDetail, type JsonObject } from "../../lib/extensions";
 import { ExtensionOwnerScope } from "../../lib/extension-owner";
 import { botStatus, type FeishuBotStatus } from "../../lib/feishu-bot";
 import { lazyPage } from "../../lib/lazy-page";
@@ -49,14 +49,19 @@ import {
 import {
   buildIntegrationCatalog,
   classifyIntegrationAttention,
+  countIntegrationItems,
   effectiveAlertTone,
   filterIntegrationItems,
-  groupIntegrationItems,
+  groupIntegrationItemsByCapability,
   isIntegrationRowSelected,
+  isIntegrationUnconfigured,
+  orderFlatIntegrationItems,
   resolveIntegrationTarget,
   resolveSourceItem,
+  type IntegrationCapability,
   type IntegrationItem,
   type IntegrationListFilter,
+  type IntegrationListLayout,
   type IntegrationTone,
   type LarkGatewaySummary,
   type SubscriptionAlertSummary,
@@ -66,7 +71,7 @@ import { useScopedAssistant } from "./integrations/useScopedAssistant";
 import { useExtensionBinding } from "./integrations/extensionDrafts";
 import { projectedCatalogItem, projectedResource, projectionSourceErrors } from "./integrations/projectedCatalog";
 import { editableSection, IntegrationReadProblem, projectedIntegrationTarget, projectedSections, type ProjectedDetail } from "./integrations/projectedDetail";
-import { IntegrationDetailShell, originBadgeLabel } from "./integrations/DetailShell";
+import { IntegrationDetailCloseProvider, IntegrationDetailShell, originBadgeLabel } from "./integrations/DetailShell";
 import { integrationResourceKey } from "./integrations/model";
 import { useIntegrationCatalogProjection, useIntegrationDetailProjection, useIntegrationProjectionMode, useProjectedMarkets } from "./integrations/useIntegrationProjection";
 
@@ -103,11 +108,56 @@ const DOT_CLASS: Record<IntegrationTone, string> = {
   idle: "bg-line-strong",
 };
 
-const EXT_TILE: Record<ReturnType<typeof extensionTone>, string> = {
+const EXT_TILE: Record<IntegrationTone, string> = {
   red: "bg-red-tint text-red",
   orange: "bg-orange-tint text-orange",
   green: "bg-accent-tint text-accent-ink",
   idle: "bg-inset text-ink-3 shadow-hairline",
+};
+
+const HIDE_UNCONFIGURED_KEY = "persona.integrations.hideUnconfigured";
+const LIST_LAYOUT_KEY = "persona.integrations.layout";
+
+function readHideUnconfigured(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(HIDE_UNCONFIGURED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeHideUnconfigured(hide: boolean) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (hide) localStorage.setItem(HIDE_UNCONFIGURED_KEY, "1");
+    else localStorage.removeItem(HIDE_UNCONFIGURED_KEY);
+  } catch {
+    // Ignore storage errors (e.g. private browsing).
+  }
+}
+
+function readListLayout(): IntegrationListLayout {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(LIST_LAYOUT_KEY) === "grouped" ? "grouped" : "flat";
+  } catch {
+    return "flat";
+  }
+}
+
+function writeListLayout(layout: IntegrationListLayout) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (layout === "grouped") localStorage.setItem(LIST_LAYOUT_KEY, "grouped");
+    else localStorage.removeItem(LIST_LAYOUT_KEY);
+  } catch {
+    // Ignore storage errors (e.g. private browsing).
+  }
+}
+
+const CAPABILITY_LABEL_KEY: Record<IntegrationCapability, string> = {
+  channels: "settings-integrations.filter_channels",
+  data: "settings-integrations.filter_data",
+  tools: "settings-integrations.filter_tools",
 };
 
 const FILTER_CHIPS: readonly { id: IntegrationFilter; labelKey: string }[] = [
@@ -124,7 +174,7 @@ function ItemMark({ item }: { item: IntegrationItem }) {
         url={item.extension?.icon_url}
         manager={item.extension?.manager ?? item.manager ?? ""}
         iconSize={15}
-        className={cx("flex size-8 shrink-0 items-center justify-center rounded-control", EXT_TILE[item.extension ? extensionTone(item.extension) : item.tone])}
+        className={cx("flex size-8 shrink-0 items-center justify-center rounded-control", EXT_TILE[item.tone])}
       />
     );
   }
@@ -183,6 +233,7 @@ function PushSourceDetailPane({
   manager,
   onBack,
   backLabel,
+  onClose,
   onSwitchAssistant,
   onOpenDataFlow,
   reloadKey,
@@ -192,9 +243,10 @@ function PushSourceDetailPane({
 }: {
   state: string;
   item: IntegrationItem | null;
-  manager?: string;
+  manager: string;
   onBack?: () => void;
   backLabel?: string;
+  onClose?: () => void;
   onSwitchAssistant?: () => void;
   onOpenDataFlow?: () => void;
   reloadKey: number;
@@ -243,6 +295,7 @@ function PushSourceDetailPane({
       manager={manager}
       onBack={onBack}
       backLabel={backLabel}
+      onClose={onClose}
       onSwitchAssistant={onSwitchAssistant}
       onRefresh={onReload}
       hideHeaderCard={!item}
@@ -269,7 +322,7 @@ function SourcesFlowPane({
   manager,
   reloadKey,
 }: {
-  manager?: string;
+  manager: string;
   reloadKey: number;
   onOpenSource?: (page: string) => void;
   onOpenSent?: () => void;
@@ -297,11 +350,11 @@ function IntegrationExtensionPage({
 }: {
   id: string;
   ui: string;
-  manager?: string;
+  manager: string;
   onBack?: () => void;
   onWide?: (wide: boolean) => void;
 }) {
-  const { client } = useExtensionBinding(id, manager);
+  const { client } = useExtensionBinding(id, ownedAssistant(manager));
   const [detail, setDetail] = useState<HubExtensionDetail | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
   useEffect(() => {
@@ -322,7 +375,7 @@ function IntegrationExtensionPage({
       </div>
       <ExtensionOwnerScope owner={id}>
         <Suspense fallback={<Loading />}>
-          <ExtensionUI key={reloadCount} extension={id} ui={ui} title={title} manager={client.managerId} client={client} onWide={onWide} />
+          <ExtensionUI key={reloadCount} extension={id} ui={ui} title={title} client={client} onWide={onWide} />
         </Suspense>
       </ExtensionOwnerScope>
     </>
@@ -564,38 +617,82 @@ function IntegrationsForManager({
     );
   }, [legacy, catalog.value, ownExtensions, channels, ownConnectors, subscriptions, hasMail, hasLark, larkModule, announcesLarkModule, mailAccounts, larkStatus, feishuBotStatus, owner]);
 
+  const [hideUnconfigured, setHideUnconfiguredState] = useState<boolean>(readHideUnconfigured);
+  const setHideUnconfigured = useCallback((next: boolean) => {
+    setHideUnconfiguredState(next);
+    writeHideUnconfigured(next);
+  }, []);
+  const [listLayout, setListLayoutState] = useState<IntegrationListLayout>(readListLayout);
+  const setListLayout = useCallback((next: IntegrationListLayout) => {
+    setListLayoutState(next);
+    writeListLayout(next);
+  }, []);
+
+  const visibleItems = useMemo(
+    () => (hideUnconfigured ? items.filter((it) => !isIntegrationUnconfigured(it)) : items),
+    [items, hideUnconfigured],
+  );
   const counts = useMemo(
-    () => legacy ? {
-      all: items.length,
-      channels: items.filter((it) => it.capabilities.includes("channels")).length,
-      data: items.filter((it) => it.capabilities.includes("data")).length,
-      tools: items.filter((it) => it.capabilities.includes("tools")).length,
-    } : catalog.value?.counts,
-    [legacy, items, catalog.value],
+    () => (!legacy && !hideUnconfigured && catalog.value?.counts ? catalog.value.counts : countIntegrationItems(visibleItems)),
+    [legacy, hideUnconfigured, catalog.value, visibleItems],
   );
   const loaded = legacy ? legacyLoaded : !!catalog.value;
   const loading = legacy ? legacyLoading : catalog.loading || mode.mode === "pending";
   const markets = legacy ? legacyMarkets : projectedMarkets;
 
-  const attentionItems = useMemo(() => items.filter((it) => classifyIntegrationAttention(it) === "attention"), [items]);
+  const attentionItems = useMemo(() => visibleItems.filter((it) => effectiveAlertTone(it) !== undefined), [visibleItems]);
   const attentionCount = attentionItems.length;
   const hasRedAttention = useMemo(() => attentionItems.some((it) => effectiveAlertTone(it) === "red"), [attentionItems]);
 
-  const filtered = useMemo(() => filterIntegrationItems(items, activeFilter), [items, activeFilter]);
-  const grouped = useMemo(() => groupIntegrationItems(filtered), [filtered]);
+  const filtered = useMemo(() => filterIntegrationItems(visibleItems, activeFilter), [visibleItems, activeFilter]);
+  const unconfiguredHiddenCount = useMemo(
+    () => (hideUnconfigured ? filterIntegrationItems(items, activeFilter).length - filtered.length : 0),
+    [hideUnconfigured, items, activeFilter, filtered.length],
+  );
+  const flatOrdered = useMemo(() => orderFlatIntegrationItems(filtered), [filtered]);
+  const capabilityGrouped = useMemo(
+    () => groupIntegrationItemsByCapability(filtered, activeFilter),
+    [filtered, activeFilter],
+  );
 
   const isSourcesView = view.kind === "data-flow";
   const sourceDetailState = view.kind === "source" ? view.state : null;
   const compactList = showDetail && twoCol;
+  const stackedRow = compactList || headerBack;
   const listScrollRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const viewKey = view.kind === "source" ? view.state : "id" in view ? `${view.kind}:${view.id}` : view.kind;
+
+  const closeDetail = useCallback(() => {
+    const nextScope = named && named !== current ? route.scope : integrationScope();
+    onOpen({ scope: nextScope, view: { kind: "list" }, filter }, "replace");
+  }, [named, current, route.scope, onOpen, filter]);
 
   useLayoutEffect(() => {
     if (compactList && detailScrollRef.current) {
       detailScrollRef.current.scrollTop = 0;
     }
   }, [compactList, view.kind, viewKey]);
+
+  // Allow closing the desktop split-pane detail panel with Escape when no modal dialog or editable field owns focus.
+  useEffect(() => {
+    if (!compactList) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement) {
+        const tag = active.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable) return;
+        if (active.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [contenteditable="true"]')) return;
+      }
+      event.preventDefault();
+      closeDetail();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [compactList, closeDetail]);
 
   // Full-width subviews (Market catalog, Market item, Manage markets, Extension UI page, Sent records).
   if (view.kind === "catalog") {
@@ -692,12 +789,12 @@ function IntegrationsForManager({
       <span
         className={cx(
           "flex items-center gap-1.5 whitespace-nowrap",
-          compactList ? "min-w-0 text-submeta" : "shrink-0 text-label",
+          stackedRow ? "min-w-0 text-submeta" : "shrink-0 text-label",
           alertTone === "red" ? "text-red" : alertTone === "orange" ? "text-orange" : "text-ink-2",
         )}
       >
         <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", DOT_CLASS[dotTone])} />
-        <span className={cx(compactList && "truncate")}>{item.statusText}</span>
+        <span className={cx(stackedRow && "truncate")}>{item.statusText}</span>
       </span>
     );
     return (
@@ -711,23 +808,31 @@ function IntegrationsForManager({
         data-integration-capabilities={item.capabilities.join(",")}
         data-integration-group-key={attentionGroup}
         data-integration-sub-alert={item.subscriptionAlert?.state}
+        data-integration-stacked={stackedRow ? "" : undefined}
         aria-current={selected || undefined}
         onClick={() => go(item.view, item.manager ?? resourceOwner, compactList ? "replace" : "push")}
         className={cx(
-          "flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors",
-          selected ? "bg-accent-tint" : "hover:bg-hover",
+          "relative flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors",
+          selected ? "bg-hover ring-1 ring-inset ring-line-strong" : "hover:bg-hover",
         )}
       >
+        {selected && (
+          <span
+            aria-hidden
+            data-integration-selected-indicator
+            className="absolute inset-y-0 left-0 w-[3px] rounded-r-full bg-accent"
+          />
+        )}
         <ItemMark item={item} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
             <span className="max-w-full truncate text-meta font-medium text-ink">{item.name}</span>
-            {!compactList && item.subscriptionAlert && item.kind !== "source" && (
+            {!stackedRow && item.subscriptionAlert && item.kind !== "source" && (
               <SubscriptionAlertBadge alert={item.subscriptionAlert} />
             )}
           </div>
-          {compactList && (
-            <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          {stackedRow && (
+            <div data-integration-row-status className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
               {status}
               {item.subscriptionAlert && item.kind !== "source" && (
                 <SubscriptionAlertBadge alert={item.subscriptionAlert} compact />
@@ -745,7 +850,7 @@ function IntegrationsForManager({
             </div>
           )}
         </div>
-        {!compactList && status}
+        {!stackedRow && status}
         <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
       </button>
     );
@@ -773,21 +878,22 @@ function IntegrationsForManager({
     </div>
   ) : null;
 
+  const compactMarket = headerBack;
   const marketButton = markets ? (
     <Button
       tone="secondary"
-      size={compactList ? "sm" : undefined}
+      size={compactMarket ? "sm" : undefined}
       icon="search"
-      title={compactList ? t("settings-integrations.browse_market_action") : undefined}
+      title={compactMarket ? t("settings-integrations.browse_market_action") : undefined}
       testId="integrations-market-entry"
       onClick={() => go({ kind: "catalog" })}
-      className={cx("shrink-0 whitespace-nowrap", compactList && "px-2")}
+      className={cx("shrink-0 whitespace-nowrap", compactMarket && "px-2")}
     >
-      {t(compactList ? "settings-integrations.browse_market_compact" : "settings-integrations.browse_market_action")}
+      {t(compactMarket ? "settings-integrations.browse_market_compact" : "settings-integrations.browse_market_action")}
     </Button>
   ) : null;
 
-  const showTopBarSwitch = Boolean(viewSwitch && (!isSourcesView || (!headerBack && !crossAssistantSources)));
+  const showTopBarSwitch = Boolean(viewSwitch && (!isSourcesView || !crossAssistantSources));
   const topBar = (
     <div data-integrations-topbar className="mb-3 flex flex-wrap items-center gap-2">
       {!headerBack && (
@@ -869,11 +975,7 @@ function IntegrationsForManager({
       role="group"
       aria-label={t("settings-integrations.filter_label")}
       data-integrations-filters
-      className={cx(
-        compactList
-          ? "-mx-1 -my-0.5 flex flex-nowrap items-center gap-1 overflow-x-auto overscroll-x-contain px-1 py-0.5 integrations-chip-scroll"
-          : "mb-4 flex flex-wrap items-center gap-1.5",
-      )}
+      className="flex flex-wrap items-center gap-1.5"
     >
       {filterChips.map((chip) => {
         const active = activeFilter === chip.id;
@@ -885,8 +987,7 @@ function IntegrationsForManager({
             aria-pressed={active}
             onClick={() => setFilter(chip.id)}
             className={cx(
-              "inline-flex shrink-0 items-center rounded-full whitespace-nowrap transition-colors",
-              compactList ? "h-6 gap-1 px-2 text-submeta" : "h-7 gap-1.5 px-3 text-label",
+              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-label whitespace-nowrap transition-colors",
               active
                 ? "bg-ink font-medium text-surface"
                 : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
@@ -903,10 +1004,75 @@ function IntegrationsForManager({
     </div>
   );
 
+  const controlsBar = (
+    <div data-integrations-controls className="flex flex-wrap items-center justify-between gap-2">
+      {filterBar}
+      <div data-integrations-view-prefs className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={hideUnconfigured}
+          data-integrations-hide-unconfigured
+          onClick={() => setHideUnconfigured(!hideUnconfigured)}
+          className={cx(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-label whitespace-nowrap transition-colors",
+            hideUnconfigured
+              ? "bg-accent-tint font-medium text-accent-ink ring-1 ring-inset ring-accent/40"
+              : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
+          )}
+        >
+          <Icon name={hideUnconfigured ? "eyeOff" : "eye"} size={13} className="shrink-0" />
+          <span>{t("settings-integrations.hide_unconfigured")}</span>
+        </button>
+        <div
+          role="radiogroup"
+          aria-label={t("settings-integrations.layout_label")}
+          data-integrations-layout-switch
+          className="inline-flex h-7 shrink-0 items-center rounded-full bg-inset p-0.5 shadow-hairline"
+        >
+          {(
+            [
+              { id: "flat", icon: "list", labelKey: "settings-integrations.layout_flat" },
+              { id: "grouped", icon: "layers", labelKey: "settings-integrations.layout_grouped" },
+            ] as const
+          ).map((option) => {
+            const active = listLayout === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-integration-layout={option.id}
+                onClick={() => setListLayout(option.id)}
+                className={cx(
+                  "inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-label whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-surface font-medium text-ink shadow-hairline"
+                    : "text-ink-3 hover:text-ink-2",
+                )}
+              >
+                <Icon name={option.icon} size={12} className="shrink-0" />
+                <span>{t(option.labelKey)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
   const loadErrors = legacy ? (subscriptionError ? [...partialErrors, subscriptionError] : partialErrors)
     : projectionSourceErrors(catalog.value?.availability ?? []);
   const catalogError = mode.mode === "error" ? mode.error : catalog.error;
   const retryCatalog = mode.mode === "error" ? mode.retry : reloadList;
+  const hiddenByToggle = hideUnconfigured && unconfiguredHiddenCount > 0;
+  const attentionRows = listLayout === "grouped" ? capabilityGrouped.attention : flatOrdered.attention;
+  const flatOtherLabelKey =
+    activeFilter === "channels" || activeFilter === "data" || activeFilter === "tools"
+      ? CAPABILITY_LABEL_KEY[activeFilter]
+      : "settings-integrations.group_other";
+
   const listBody = (
     <>
       {catalogError && (
@@ -934,21 +1100,38 @@ function IntegrationsForManager({
           ) : (
             <div className="flex flex-col items-center gap-2 px-6 py-8 text-center" data-integrations-empty>
               <span className="flex size-10 items-center justify-center rounded-card bg-inset text-ink-3 shadow-hairline">
-                <Icon name="plug" size={18} />
+                <Icon name={hiddenByToggle ? "eyeOff" : "plug"} size={18} />
               </span>
               <p className="text-meta font-medium text-ink">
-                {t(activeFilter === "all" ? "settings-integrations.empty_all_title" : "settings-integrations.empty_filtered_title")}
+                {t(
+                  hiddenByToggle
+                    ? "settings-integrations.empty_hidden_title"
+                    : activeFilter === "all"
+                      ? "settings-integrations.empty_all_title"
+                      : "settings-integrations.empty_filtered_title",
+                )}
               </p>
               <p className="max-w-[420px] text-label leading-relaxed text-ink-3">
-                {t(activeFilter === "all" ? "settings-integrations.empty_all_detail" : "settings-integrations.empty_filtered_detail")}
+                {t(
+                  hiddenByToggle
+                    ? "settings-integrations.empty_hidden_detail"
+                    : activeFilter === "all"
+                      ? "settings-integrations.empty_all_detail"
+                      : "settings-integrations.empty_filtered_detail",
+                )}
               </p>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                {hiddenByToggle && (
+                  <Button tone="secondary" onClick={() => setHideUnconfigured(false)}>
+                    {t("settings-integrations.show_unconfigured")}
+                  </Button>
+                )}
                 {activeFilter !== "all" && (
-                  <Button tone="secondary" onClick={() => setFilter("all")}>
+                  <Button tone={hiddenByToggle ? "quiet" : "secondary"} onClick={() => setFilter("all")}>
                     {t("settings-integrations.show_all")}
                   </Button>
                 )}
-                {markets && (
+                {!hiddenByToggle && markets && (
                   <Button tone="accent" icon="search" onClick={() => go({ kind: "catalog" })}>
                     {t("settings-integrations.browse_market_action")}
                   </Button>
@@ -959,7 +1142,7 @@ function IntegrationsForManager({
         </Group>
       )}
 
-      {grouped.attention.length > 0 && (
+      {attentionRows.length > 0 && (
         <div data-integration-group="attention">
           <Group
             anchor="integrations"
@@ -969,57 +1152,59 @@ function IntegrationsForManager({
                   aria-hidden
                   className={cx(
                     "size-1.5 shrink-0 rounded-full",
-                    grouped.attention.some((it) => effectiveAlertTone(it) === "red") ? "bg-red" : "bg-orange",
+                    attentionRows.some((it) => effectiveAlertTone(it) === "red") ? "bg-red" : "bg-orange",
                   )}
                 />
                 <span
                   className={cx(
                     "font-semibold",
-                    grouped.attention.some((it) => effectiveAlertTone(it) === "red") ? "text-red" : "text-orange",
+                    attentionRows.some((it) => effectiveAlertTone(it) === "red") ? "text-red" : "text-orange",
                   )}
                 >
                   {t("settings-integrations.group_attention")}
                 </span>
-                <span className="font-normal text-ink-3">{t("settings-integrations.count", { count: grouped.attention.length })}</span>
+                <span className="font-normal text-ink-3">{t("settings-integrations.count", { count: attentionRows.length })}</span>
               </span>
             }
           >
-            {grouped.attention.map((item) => renderRow(item))}
+            {attentionRows.map((item) => renderRow(item))}
           </Group>
         </div>
       )}
 
-      {grouped.inUse.length > 0 && (
-        <div data-integration-group="in_use">
+      {listLayout === "flat" && flatOrdered.items.length > 0 && (
+        <div data-integration-group="flat">
           <Group
-            anchor={grouped.attention.length === 0 ? "integrations" : "in-use"}
+            anchor={attentionRows.length === 0 ? "integrations" : "flat-items"}
             title={
-              <span className="flex items-center gap-2">
-                {t("settings-integrations.group_in_use")}
-                <span className="font-normal">{t("settings-integrations.count", { count: grouped.inUse.length })}</span>
-              </span>
+              attentionRows.length > 0 ? (
+                <span className="flex items-center gap-2">
+                  {t(flatOtherLabelKey)}
+                  <span className="font-normal">{t("settings-integrations.count", { count: flatOrdered.items.length })}</span>
+                </span>
+              ) : undefined
             }
           >
-            {grouped.inUse.map((item) => renderRow(item))}
+            {flatOrdered.items.map((item) => renderRow(item))}
           </Group>
         </div>
       )}
 
-      {grouped.offAndBuiltin.length > 0 && (
-        <div data-integration-group="off_and_builtin">
+      {listLayout === "grouped" && capabilityGrouped.groups.map((section, idx) => (
+        <div key={section.capability} data-integration-group={section.capability}>
           <Group
-            anchor={grouped.attention.length === 0 && grouped.inUse.length === 0 ? "integrations" : "off-and-builtin"}
+            anchor={attentionRows.length === 0 && idx === 0 ? "integrations" : section.capability}
             title={
               <span className="flex items-center gap-2">
-                {t("settings-integrations.group_off_and_builtin")}
-                <span className="font-normal">{t("settings-integrations.count", { count: grouped.offAndBuiltin.length })}</span>
+                {t(CAPABILITY_LABEL_KEY[section.capability])}
+                <span className="font-normal">{t("settings-integrations.count", { count: section.items.length })}</span>
               </span>
             }
           >
-            {grouped.offAndBuiltin.map((item) => renderRow(item))}
+            {section.items.map((item) => renderRow(item))}
           </Group>
         </div>
-      )}
+      ))}
 
       {!hasInboxSources && (
         <Group anchor="sent">
@@ -1042,7 +1227,7 @@ function IntegrationsForManager({
   const waitForProjection = showDetail && !legacy && !projection && (mode.mode !== "projection" || !!requested);
   const pendingBack = detailBack ?? (detailError && !headerBack ? onBack : undefined);
 
-  const detailOwner = projection?.detail.item.ref.manager ?? owner;
+  const detailOwner = managerId;
   const switchDetailAssistant = detailOwner && detailOwner !== current
     ? () => {
         chooseManager(otherManager(detailOwner) ?? null);
@@ -1053,13 +1238,24 @@ function IntegrationsForManager({
   const openSourceDataFlow = !compactList && hasInboxSources && parentView?.kind !== "data-flow"
     ? () => go({ kind: "data-flow" }, detailOwner ?? resourceOwner)
     : undefined;
+  const detailClose = compactList ? closeDetail : undefined;
 
   const detailPane = waitForProjection ? (
     <>
-      {pendingBack && (
-        <Button tone="quiet" icon="chevronLeft" onClick={pendingBack} className="touch-hit -ml-2 mb-3">
-          {t("settings-integrations.back")}
-        </Button>
+      {(pendingBack || detailClose) && (
+        <div data-integration-detail-bar className="mb-3 flex flex-wrap items-center gap-2">
+          {pendingBack && (
+            <Button tone="quiet" icon="chevronLeft" onClick={pendingBack} className="touch-hit -ml-2">
+              {t("settings-integrations.back")}
+            </Button>
+          )}
+          <span className="flex-1" />
+          {detailClose && (
+            <span data-integration-detail-close className="inline-flex">
+              <IconButton icon="x" label={t("settings-integrations.close_detail")} onClick={detailClose} />
+            </span>
+          )}
+        </div>
       )}
       {detailProblem || <Loading />}
     </>
@@ -1072,6 +1268,7 @@ function IntegrationsForManager({
         manager={detailOwner}
         onBack={detailBack}
         backLabel={pushSourceBackLabel}
+        onClose={detailClose}
         onSwitchAssistant={switchDetailAssistant}
         onOpenDataFlow={openSourceDataFlow}
         reloadKey={sourcesReload}
@@ -1092,21 +1289,22 @@ function IntegrationsForManager({
         prefill={prefill}
         integrationsV2={true}
         onBack={detailBack}
+        onClose={detailClose}
         onUnavailableBack={headerBack ? undefined : onBack}
         onSwitchAssistant={switchDetailAssistant}
         onUninstalled={onBack}
-        onPage={(id, ui, manager) => go({ kind: "page", id, ui }, manager)}
-        onUpgrade={(market, id, manager) => go({ kind: "item", market, id }, manager)}
-        onSettings={onSettings}
-        onOpenConnector={(id, manager) => go({ kind: "connector", id }, manager)}
-        onOpenBuiltin={(id, manager) => go({ kind: "builtin", id }, manager)}
+        onPage={(id, ui) => go({ kind: "page", id, ui }, detailOwner)}
+        onUpgrade={(market, id) => go({ kind: "item", market, id }, detailOwner)}
+        onSettings={onSettings && ((url) => onSettings(url, detailOwner))}
+        onOpenConnector={(id) => go({ kind: "connector", id }, detailOwner)}
+        onOpenBuiltin={(id) => go({ kind: "builtin", id }, detailOwner)}
         hasFeishuBot={
           loaded
             ? items.some((it) => it.kind === "builtin" && it.id === "feishu-bot" && sameManager(it.manager, detailOwner))
             : undefined
         }
-        onOpenChannel={(id, manager) => go({ kind: "channel", id }, manager)}
-        onOpenSources={(state, manager) => go(state ? { kind: "source", state } : { kind: "data-flow" }, manager)}
+        onOpenChannel={(id) => go({ kind: "channel", id }, detailOwner)}
+        onOpenSources={(state) => go(state ? { kind: "source", state } : { kind: "data-flow" }, detailOwner)}
       />
     </Suspense>
   ) : null;
@@ -1114,49 +1312,43 @@ function IntegrationsForManager({
   if (detailPane) {
     return (
       <div
-        className={compactList ? "flex h-full min-h-0 min-w-0 flex-1 overflow-hidden" : undefined}
+        className={compactList ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : undefined}
         data-integrations-split={compactList ? "" : undefined}
       >
         {compactList && (
           <div
-            data-integrations-list
-            className="flex h-full min-h-0 w-[300px] shrink-0 flex-col border-r border-line"
+            data-integrations-toolbar
+            className="shrink-0 border-b border-line px-5 pt-4 pb-3 sm:px-6"
           >
-            <div
-              data-integrations-list-header
-              className="shrink-0 border-b border-line px-3 pt-3 pb-2.5"
-            >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-                {hasInboxSources ? (
-                  <>
-                    <h1 className="sr-only">{t("settings-integrations.list_title")}</h1>
-                    {viewSwitch}
-                  </>
-                ) : (
-                  <h1 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">
-                    {t("settings-integrations.list_title")}
-                  </h1>
-                )}
-                {marketButton}
-              </div>
-              {filterBar}
-            </div>
-            <div
-              ref={listScrollRef}
-              data-integrations-list-scroll
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-8"
-            >
-              {listBody}
-            </div>
+            {topBar}
+            {controlsBar}
           </div>
         )}
-        <div
-          ref={detailScrollRef}
-          data-integrations-detail-scroll={compactList ? "" : undefined}
-          className={compactList ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" : undefined}
-        >
-          <div className={compactList ? "mx-auto max-w-[820px] px-6 pt-4 pb-12 sm:px-8" : undefined}>
-            {detailPane}
+        <div className={compactList ? "flex min-h-0 min-w-0 flex-1 overflow-hidden" : undefined}>
+          {compactList && (
+            <div
+              data-integrations-list
+              className="flex h-full min-h-0 w-[300px] shrink-0 flex-col border-r border-line"
+            >
+              <div
+                ref={listScrollRef}
+                data-integrations-list-scroll
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-8"
+              >
+                {listBody}
+              </div>
+            </div>
+          )}
+          <div
+            ref={detailScrollRef}
+            data-integrations-detail-scroll={compactList ? "" : undefined}
+            className={compactList ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" : undefined}
+          >
+            <div className={compactList ? "mx-auto max-w-[820px] px-6 pt-4 pb-12 sm:px-8" : undefined}>
+              <IntegrationDetailCloseProvider onClose={detailClose}>
+                {detailPane}
+              </IntegrationDetailCloseProvider>
+            </div>
           </div>
         </div>
       </div>
@@ -1165,8 +1357,10 @@ function IntegrationsForManager({
 
   return (
     <div data-integrations-list>
-      {topBar}
-      {filterBar}
+      <div data-integrations-toolbar className="mb-4">
+        {topBar}
+        {controlsBar}
+      </div>
       {listBody}
     </div>
   );

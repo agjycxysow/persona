@@ -22,6 +22,7 @@ import {
 import { useFsLive } from "../../lib/use-fs-live";
 import { useStore } from "../../lib/store";
 import { Button, cx, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
+import { askConfirm } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
 import type { MenuItem } from "../../ui/menu-model";
 import { t } from "../../i18n";
@@ -349,7 +350,7 @@ export function ReviewPanel({ mid, sid, cwd, scope, base, target: targetHash, li
         compose(v.body ?? "");
         return;
       case "discard":
-        if (confirm(t("review.discard_confirm", { count }))) setPendingReview(session, { comments: [] });
+        void askConfirm({ title: t("review.discard_title"), message: t("review.discard_confirm", { count }), confirmLabel: t("review.discard_action"), destructive: true }).then((ok) => ok && setPendingReview(session, { comments: [] }));
     }
   };
 

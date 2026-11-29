@@ -20,9 +20,10 @@ const (
 )
 
 type todoBlockerReconciler struct {
-	mu    sync.Mutex // serializes storage reconciliation in this Service
-	sweep atomic.Bool
-	prs   externalPRObservations
+	mu     sync.Mutex // serializes storage reconciliation in this Service
+	wakeMu sync.Mutex // serializes receipt replay and its handoff to supervision
+	sweep  atomic.Bool
+	prs    externalPRObservations
 }
 
 type externalPRObservations struct {
@@ -32,7 +33,7 @@ type externalPRObservations struct {
 
 type externalPRCacheEntry struct {
 	fact      todoBlockerPRFact
-	startedAt time.Time
+	attemptAt time.Time
 	nextAt    time.Time
 	backoff   time.Duration
 }
@@ -44,14 +45,15 @@ func externalPRObservationKey(ref string) string {
 func (c *externalPRObservations) due(targets map[string]string, now time.Time) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key := range c.byURL {
-		if _, active := targets[key]; !active {
+	for key, entry := range c.byURL {
+		if _, active := targets[key]; !active && !now.Before(entry.nextAt) {
 			delete(c.byURL, key)
 		}
 	}
 	var due []string
 	for key, ref := range targets {
-		if !now.Before(c.byURL[key].nextAt) {
+		entry := c.byURL[key]
+		if !entry.fact.merged() && !now.Before(entry.nextAt) {
 			due = append(due, ref)
 		}
 	}
@@ -63,10 +65,15 @@ func (c *externalPRObservations) lookup(ref string, now time.Time) (todoBlockerP
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.byURL[externalPRObservationKey(ref)]
-	return entry.fact, entry.fact.URL != "" && now.Before(entry.nextAt)
+	fact := entry.fact
+	if !fact.merged() && !now.Before(fact.CheckedAt.Add(externalPRObservationTTL)) {
+		// Keep the source timestamp as a watermark against older local facts.
+		fact.State = ""
+	}
+	return fact, fact.URL != ""
 }
 
-func (c *externalPRObservations) record(ref string, fact todoBlockerPRFact, ok bool, started, finished time.Time) bool {
+func (c *externalPRObservations) record(ref string, fact todoBlockerPRFact, ok bool, attempted, finished time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.byURL == nil {
@@ -74,24 +81,37 @@ func (c *externalPRObservations) record(ref string, fact todoBlockerPRFact, ok b
 	}
 	key := externalPRObservationKey(ref)
 	prev := c.byURL[key]
-	if started.Before(prev.startedAt) {
-		return false
-	}
-	entry := externalPRCacheEntry{startedAt: started}
 	if ok {
 		fact.URL = normalizeTodoBlockerPRRef(ref)
-		entry.fact = fact
-		entry.nextAt = finished.Add(externalPRObservationTTL)
-	} else {
-		entry.backoff = min(externalPRRetryMax, max(externalPRRetryMin, prev.backoff*2))
-		entry.nextAt = finished.Add(entry.backoff)
+		if !preferBlockerPRFact(fact, prev.fact) {
+			return false
+		}
+		// Pace polls on the scheduler clock. Lookup and resolution use the observation clock.
+		c.byURL[key] = externalPRCacheEntry{fact: fact, attemptAt: attempted, nextAt: finished.Add(externalPRObservationTTL)}
+		return true
 	}
-	c.byURL[key] = entry
-	return ok
+	if !prev.fact.merged() && !attempted.Before(prev.attemptAt) {
+		prev.attemptAt = attempted
+		prev.backoff = min(externalPRRetryMax, max(externalPRRetryMin, prev.backoff*2))
+		prev.nextAt = finished.Add(prev.backoff)
+		c.byURL[key] = prev
+	}
+	return false
+}
+
+func preferBlockerPRFact(fact, previous todoBlockerPRFact) bool {
+	if fact.merged() != previous.merged() {
+		return fact.merged()
+	}
+	if previous.URL == "" || fact.CheckedAt.After(previous.CheckedAt) {
+		return true
+	}
+	// If two sources give different states at the same instant, prefer waiting.
+	return fact.CheckedAt.Equal(previous.CheckedAt) && strings.EqualFold(previous.State, "closed") && !strings.EqualFold(fact.State, "closed")
 }
 
 func terminalBlockerPR(fact todoBlockerPRFact) bool {
-	return fact.Merged || strings.EqualFold(fact.State, "merged") || strings.EqualFold(fact.State, "closed")
+	return fact.merged() || strings.EqualFold(fact.State, "closed")
 }
 
 // queueTodoBlockerSweep leaves the supervision tick free to process other work. A slow
@@ -120,7 +140,7 @@ func (s *Service) refreshTodoBlockers(ctx context.Context, now time.Time) error 
 		return errors.Join(reconcileErr, err)
 	}
 	if !s.settings(ctx).todosV2On() {
-		rows = s.approvedExternalPRWaits(ctx, rows)
+		rows = s.blockerRowsAfterLabsRollback(ctx, rows)
 	}
 	targets := make(map[string]string)
 	for _, row := range rows {
@@ -158,19 +178,25 @@ func (s *Service) refreshTodoBlockers(ctx context.Context, now time.Time) error 
 	return reconcileErr
 }
 
-// approvedExternalPRWaits keeps work already approved under Labs recoverable when Labs is disabled.
-func (s *Service) approvedExternalPRWaits(ctx context.Context, rows []db.TodoBlockerRow) []db.TodoBlockerRow {
-	if !slices.ContainsFunc(rows, func(row db.TodoBlockerRow) bool { return row.Kind == todoBlockerKindExternalPR }) {
-		return nil
-	}
-	approved, err := s.queuedTodoTasks(ctx)
-	if err != nil {
-		s.logf("todo blockers: read approved PR waits: %v", err)
-		return nil
+// blockerRowsAfterLabsRollback keeps persisted explicit waits live while the legacy UI is shown.
+func (s *Service) blockerRowsAfterLabsRollback(ctx context.Context, rows []db.TodoBlockerRow) []db.TodoBlockerRow {
+	var approved map[string]*PlanTask
+	if slices.ContainsFunc(rows, func(row db.TodoBlockerRow) bool {
+		return row.Kind == todoBlockerKindExternalPR && !explicitPRWait(row, PlanTask{})
+	}) {
+		var err error
+		approved, err = s.queuedTodoTasks(ctx)
+		if err != nil {
+			s.logf("todo blockers: read approved PR waits: %v", err)
+		}
 	}
 	var waiting []db.TodoBlockerRow
 	for _, row := range rows {
-		if row.Kind != todoBlockerKindExternalPR || approved[row.TodoID] == nil {
+		var task PlanTask
+		if saved := approved[row.TodoID]; saved != nil {
+			task = *saved
+		}
+		if !explicitPRWait(row, task) && !isTodoAfterMirror(row) {
 			continue
 		}
 		if todo, ok := s.todoNow(row.TodoID); ok && todo.DoneAt == nil && !todo.Cancelled() {

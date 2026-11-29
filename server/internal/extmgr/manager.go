@@ -151,17 +151,19 @@ type Manager struct {
 	// cloud is the cloud hosts' bindings lock and start-and-reconnects (extension_cloud.go).
 	cloud cloudState
 
-	mail               Mail
-	connectors         *connector.Registry
-	larkCLIRefreshMu   sync.Mutex
-	larkCLIRecovery    larkCLIRecovery
-	imessageSettingsMu imessageContextLock
-	imessageArchive    imessageArchiveFence
-	imessageAIPending  atomic.Bool
-	subs               *subscriptions.Service // source subscriptions (subscriptions.go); nil until Run
+	mail                     Mail
+	connectors               *connector.Registry
+	connectorChanges         sync.Map // connector ID -> *connectorChange
+	connectorSettingsPending atomic.Bool
+	larkCLIRefreshMu         sync.Mutex
+	larkCLIRecovery          larkCLIRecovery
+	imessageSettingsMu       imessageContextLock
+	imessageArchive          imessageArchiveFence
+	imessageAIPending        atomic.Bool
+	subs                     *subscriptions.Service // source subscriptions (subscriptions.go); nil until Run
 	// subsLive is subs once it runs, for the connectors' events, which start before it (connectorChanged).
 	subsLive      atomic.Pointer[subscriptions.Service]
-	connectorsOff map[string]bool
+	connectorsOff sync.Map // connector ID -> true for connectors that default to off
 	migrated      sync.Map
 	media         mediaCache
 	avatars       *remoteimage.Fetcher // the avatars route's (avatars.go)

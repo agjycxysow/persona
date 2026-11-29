@@ -49,6 +49,7 @@ func testNodePackage(t *testing.T) (proto.PluginNodeProgram, nodePackage, []byte
 
 func TestNodePackageSlowPipeKeepsPingResponsive(t *testing.T) {
 	prog, pkg, data := testNodePackage(t)
+	open := func() (*os.File, error) { return os.Open(pkg.file) }
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		h2nR, h2nW := io.Pipe()
@@ -94,7 +95,7 @@ func TestNodePackageSlowPipeKeepsPingResponsive(t *testing.T) {
 		go node.Serve(ctx, h2nR)
 		m := &Machine{peer: hub}
 		done := make(chan error, 1)
-		go func() { done <- putNodePackage(ctx, m, prog, pkg) }()
+		go func() { done <- putNodePackage(ctx, m, prog, pkg, open) }()
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		pings := 0
@@ -192,6 +193,7 @@ func TestNodePackageLeaseRetries(t *testing.T) {
 
 func TestNodePackageRetryAfterReconnect(t *testing.T) {
 	prog, pkg, _ := testNodePackage(t)
+	open := func() (*os.File, error) { return os.Open(pkg.file) }
 	synctest.Test(t, func(t *testing.T) {
 		begins, chunks := 0, 0
 		have, fail := false, true
@@ -218,12 +220,12 @@ func TestNodePackageRetryAfterReconnect(t *testing.T) {
 			}}
 		}
 		m := &Machine{peer: peer()}
-		if err := putNodePackage(t.Context(), m, prog, pkg); !errors.Is(err, lost) {
+		if err := putNodePackage(t.Context(), m, prog, pkg, open); !errors.Is(err, lost) {
 			t.Fatalf("first failure: %v", err)
 		}
 		for range 3 {
 			m.peer = peer()
-			if err := putNodePackage(t.Context(), m, prog, pkg); !errors.Is(err, lost) {
+			if err := putNodePackage(t.Context(), m, prog, pkg, open); !errors.Is(err, lost) {
 				t.Fatalf("reconnect failure: %v", err)
 			}
 		}
@@ -232,18 +234,18 @@ func TestNodePackageRetryAfterReconnect(t *testing.T) {
 		}
 		next := prog
 		next.Version = "1.0.1"
-		if err := putNodePackage(t.Context(), m, next, pkg); !errors.Is(err, lost) || begins != 2 {
+		if err := putNodePackage(t.Context(), m, next, pkg, open); !errors.Is(err, lost) || begins != 2 {
 			t.Fatalf("another version must not inherit cooldown: begins=%d err=%v", begins, err)
 		}
-		if err := putNodePackage(t.Context(), m, prog, pkg); !errors.Is(err, lost) || begins != 2 {
+		if err := putNodePackage(t.Context(), m, prog, pkg, open); !errors.Is(err, lost) || begins != 2 {
 			t.Fatalf("another failure erased original cooldown: begins=%d err=%v", begins, err)
 		}
 		have = true
-		if err := putNodePackage(t.Context(), m, prog, pkg); err != nil {
+		if err := putNodePackage(t.Context(), m, prog, pkg, open); err != nil {
 			t.Fatalf("already installed package must bypass retry delay: %v", err)
 		}
 		have, fail = false, false
-		if err := putNodePackage(t.Context(), m, prog, pkg); err != nil {
+		if err := putNodePackage(t.Context(), m, prog, pkg, open); err != nil {
 			t.Fatalf("have=true must clear the old failure: %v", err)
 		}
 		if begins != 3 || !have {

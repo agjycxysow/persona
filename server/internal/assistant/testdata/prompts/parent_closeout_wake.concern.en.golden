@@ -3,5 +3,6 @@ This concern's real part_of child to-dos are now done.
    Completed children:
    - "Implement API" (todo_child_1; PRs: https://github.com/example/app/pull/101)
    - "Add UI tests" (todo_child_2; PRs: https://github.com/example/app/pull/102)
+   Merged direct delivery PRs: https://github.com/example/app/pull/103
    Concern notes:
    Owner asked whether API + UI rollout is live

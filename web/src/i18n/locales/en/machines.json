@@ -53,11 +53,12 @@
   "view_services": "Services",
   "view_files": "Files",
   "view_storage": "Storage",
-  "view_toolchain": "Toolchain",
   "battery": "Battery",
   "charging": "charging",
   "temperature": "Temp",
   "hosted_assistant": "Assistant · {name}",
   "manager_pending_restart": "Pending restart",
-  "manager_version_lag": "Older version"
+  "manager_version_lag": "Older version",
+  "reject_title": "Remove “{name}”?",
+  "reject_body": "It won't be able to connect. To use it later, pair it again with a new link."
 }

@@ -1,7 +1,7 @@
 // Settings › hub (docs/operations/hub-update.md "In the app", the app's HubSettingsPage): the hub's version and channel, checking for
 // and installing a release (waiting for the assistant and the agents to be idle, or now after a confirmation), a Docker
 // hub's commands, auto-update, the personad on each computer, and the history. Follows the hub's `hub_update` pushes.
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError, errorText } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { formatDate, formatNumber, t } from "../../i18n";
@@ -18,11 +18,15 @@ import { isResumed } from "../../lib/reconnect";
 import { onHubEvent, useStore } from "../../lib/store";
 import { Button, copyText, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { PageBoundary } from "../PageBoundary";
 import { Group, Pill, Row, Switch, SettingsHint, settingsInputClass } from "./SettingsParts";
 import { SettingsChapter } from "./SettingsToc";
 import { ExtensionDownloadMirrors } from "./ExtensionDownloadMirrors";
 import { RecoveryEntry } from "./RecoverySettings";
 import { HubUpdatePipeline, observeHubUpdate } from "./HubUpdatePipeline";
+import type { HubBackupExplorerRequest } from "./HubBackupExplorer";
+
+const HubBackupExplorer = lazy(() => import("./HubBackupExplorer"));
 
 const twoDigits = (value: number) => String(value).padStart(2, "0");
 const HISTORY_PAGE_SIZE = 5;
@@ -72,6 +76,10 @@ function HubUpdates() {
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [selectedVersion, setSelectedVersion] = useState("");
   const [confirmBackup, setConfirmBackup] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [explorerRequest, setExplorerRequest] = useState<HubBackupExplorerRequest | null>(null);
+  const explorerNonce = useRef(0);
+  const explorerRef = useRef<HTMLDivElement>(null);
   const last = useRef<string | undefined>(undefined);
   const activeSource = useRef<string>("release");
   const revision = useRef(0);
@@ -119,7 +127,7 @@ function HubUpdates() {
     if (status?.source === "web-dev") {
       if (!updateWorking(status)) void loadBackups();
     }
-    else { setBackups([]); setSelectedVersion(""); setConfirmBackup(false); }
+    else { setBackups([]); setSelectedVersion(""); setConfirmBackup(false); setExplorerOpen(false); }
     // The effective folder too: after a change the list must come from the new
     // one, or a selection would name a snapshot the hub cannot find there.
   }, [status?.source, status?.state, status?.backup?.id, status?.development?.backup_directory, loadBackups]);
@@ -259,6 +267,12 @@ function HubUpdates() {
     }
   };
 
+  const inspectBackup = (snapshotId: string) => {
+    setExplorerRequest({ mode: "snapshot", snapshotId, nonce: ++explorerNonce.current });
+    setExplorerOpen(true);
+    explorerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  };
+
   if (unsupported) {
     return (
       <Group>
@@ -368,7 +382,10 @@ function HubUpdates() {
               <span className="break-normal tabular-nums">{updateDate(selectedBackup.created_at)}</span>
             </Row>
             <SettingsHint>{t("settings-hubsettings.program_backup_hint")}</SettingsHint>
-            {!working && <div className="flex justify-end px-4 py-2.5">
+            {!working && <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-2.5">
+              <Button tone="quiet" disabled={loadingBackups} onClick={() => inspectBackup(selectedBackup.id)}>
+                {t("settings-hubsettings.inspect_backup_contents")}
+              </Button>
               <Button tone="accent" busy={starting} disabled={starting || checking || savingSource || loadingBackups} onClick={() => setConfirmBackup(true)}>{t("settings-hubsettings.apply_backup")}</Button>
             </div>}
           </>}
@@ -434,7 +451,15 @@ function HubUpdates() {
 
       {status.source === "web-dev" && status.development && (
         <SettingsChapter id="hub-dev-backup" title={t("settings-hubsettings.dev_backup")} showHeading={false}>
-          <DevelopmentBackup s={status} onSaved={apply} />
+          <DevelopmentBackup
+            s={status}
+            backups={backups}
+            explorerOpen={explorerOpen}
+            explorerRequest={explorerRequest}
+            explorerRef={explorerRef}
+            onToggleExplorer={() => setExplorerOpen((open) => !open)}
+            onSaved={apply}
+          />
         </SettingsChapter>
       )}
 
@@ -591,9 +616,26 @@ function UpdateVersionRow({ latest, backups, activeBackup, selectedID, disabled,
 
 /** Web development backups: where snapshots go and how many are kept. Only a
  *  folder and a count — the hub pauses its own writers; no command is accepted. */
-function DevelopmentBackup({ s, onSaved }: { s: HubUpdateStatus; onSaved: (s: HubUpdateStatus) => void }) {
+function DevelopmentBackup({
+  s,
+  backups,
+  explorerOpen,
+  explorerRequest,
+  explorerRef,
+  onToggleExplorer,
+  onSaved,
+}: {
+  s: HubUpdateStatus;
+  backups: HubUpdateBackup[];
+  explorerOpen: boolean;
+  explorerRequest: HubBackupExplorerRequest | null;
+  explorerRef: React.RefObject<HTMLDivElement | null>;
+  onToggleExplorer: () => void;
+  onSaved: (s: HubUpdateStatus) => void;
+}) {
   const d = s.development!;
   const fieldId = useId();
+  const explorerPanelId = `${fieldId}-backup-explorer`;
   const folderInput = useRef<HTMLInputElement>(null);
   const recommended = d.backup_default_directory ?? "";
   const savedDir = savedBackupFolder(d);
@@ -629,46 +671,82 @@ function DevelopmentBackup({ s, onSaved }: { s: HubUpdateStatus; onSaved: (s: Hu
     } finally { setSaving(false); }
   };
   return (
-    <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <Group title={t("settings-hubsettings.dev_backup")} anchor="hub-dev-backup" footer={t("settings-hubsettings.dev_backup_footer")}>
-        <div className="space-y-2 px-4 py-2.5">
+    <>
+      <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <Group title={t("settings-hubsettings.dev_backup")} anchor="hub-dev-backup" footer={t("settings-hubsettings.dev_backup_footer")}>
+          <div className="space-y-2 px-4 py-2.5">
+            <div>
+              <label htmlFor={fieldId} className="text-meta text-ink">{t("settings-hubsettings.backup_folder")}</label>
+              <p id={`${fieldId}-folder-hint`} className="mt-0.5 text-submeta leading-snug text-ink-3">
+                {t("settings-hubsettings.backup_folder_hint")}
+              </p>
+            </div>
+            <div className="relative grid min-h-8 pointer-coarse:min-h-11">
+              <input ref={folderInput} id={fieldId} aria-describedby={`${fieldId}-folder-hint`}
+                spellCheck={false} autoCapitalize="none" autoComplete="off" disabled={saving}
+                className={cx(settingsInputClass, "absolute inset-0 h-full! font-mono placeholder:text-transparent!")}
+                placeholder={recommended} value={dir} onChange={(e) => setDir(e.target.value)} />
+              {/* Give the empty field room to show the whole recommended path. */}
+              {dir === "" && (
+                <span aria-hidden="true" className="pointer-events-none relative self-center px-2.5 py-1.5 font-mono text-label leading-snug text-ink-3 wrap-anywhere">
+                  {recommended}
+                </span>
+              )}
+            </div>
+          </div>
           <div>
-            <label htmlFor={fieldId} className="text-meta text-ink">{t("settings-hubsettings.backup_folder")}</label>
-            <p id={`${fieldId}-folder-hint`} className="mt-0.5 text-submeta leading-snug text-ink-3">
-              {t("settings-hubsettings.backup_folder_hint")}
-            </p>
+            <Row label={t("settings-hubsettings.backup_retain")} wrapHint
+              hint={<span id={`${fieldId}-retain-hint`}>{t(d.builtin_quiesce ? "settings-hubsettings.backup_builtin" : "settings-hubsettings.backup_external")}</span>}>
+              <select aria-label={t("settings-hubsettings.backup_retain")} aria-describedby={`${fieldId}-retain-hint`}
+                className={cx(settingsInputClass, "min-w-11 pointer-coarse:min-h-11")} value={retain} disabled={saving}
+                onChange={(e) => setRetain(Number(e.target.value))}>
+                {[...new Set([1, 2, 3, 5, 10, 20, 50, savedRetain])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </Row>
+            <div className="flex flex-wrap justify-end gap-1.5 px-4 pb-2.5">
+              {customDir && <Button tone="quiet" size="sm" className="pointer-coarse:min-h-11" disabled={saving}
+                onClick={() => { setDir(""); folderInput.current?.focus(); }}>{t("settings-hubsettings.use_recommended")}</Button>}
+              <Button type="submit" tone="accent" size="sm" className="pointer-coarse:min-h-11"
+                busy={saving} disabled={!dirty || saving}>{t("settings-hubsettings.save_backup")}</Button>
+            </div>
           </div>
-          <div className="relative grid min-h-8 pointer-coarse:min-h-11">
-            <input ref={folderInput} id={fieldId} aria-describedby={`${fieldId}-folder-hint`}
-              spellCheck={false} autoCapitalize="none" autoComplete="off" disabled={saving}
-              className={cx(settingsInputClass, "absolute inset-0 h-full! font-mono placeholder:text-transparent!")}
-              placeholder={recommended} value={dir} onChange={(e) => setDir(e.target.value)} />
-            {/* Give the empty field room to show the whole recommended path. */}
-            {dir === "" && (
-              <span aria-hidden="true" className="pointer-events-none relative self-center px-2.5 py-1.5 font-mono text-label leading-snug text-ink-3 wrap-anywhere">
-                {recommended}
-              </span>
-            )}
-          </div>
-        </div>
-        <div>
-          <Row label={t("settings-hubsettings.backup_retain")} wrapHint
-            hint={<span id={`${fieldId}-retain-hint`}>{t(d.builtin_quiesce ? "settings-hubsettings.backup_builtin" : "settings-hubsettings.backup_external")}</span>}>
-            <select aria-label={t("settings-hubsettings.backup_retain")} aria-describedby={`${fieldId}-retain-hint`}
-              className={cx(settingsInputClass, "min-w-11 pointer-coarse:min-h-11")} value={retain} disabled={saving}
-              onChange={(e) => setRetain(Number(e.target.value))}>
-              {[...new Set([1, 2, 3, 5, 10, 20, 50, savedRetain])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
+        </Group>
+      </form>
+      <div ref={explorerRef}>
+        <Group anchor="hub-dev-backup-contents">
+          <Row
+            label={t("settings-hubsettings.backup_contents")}
+            hint={t("settings-hubsettings.backup_contents_hint")}
+            wrapHint
+          >
+            <Button
+              tone="secondary"
+              size="sm"
+              className="pointer-coarse:min-h-11"
+              expanded={explorerOpen}
+              aria-controls={explorerPanelId}
+              onClick={onToggleExplorer}
+            >
+              {t(explorerOpen ? "settings-hubsettings.backup_contents_hide" : "settings-hubsettings.backup_contents_browse")}
+            </Button>
           </Row>
-          <div className="flex flex-wrap justify-end gap-1.5 px-4 pb-2.5">
-            {customDir && <Button tone="quiet" size="sm" className="pointer-coarse:min-h-11" disabled={saving}
-              onClick={() => { setDir(""); folderInput.current?.focus(); }}>{t("settings-hubsettings.use_recommended")}</Button>}
-            <Button type="submit" tone="accent" size="sm" className="pointer-coarse:min-h-11"
-              busy={saving} disabled={!dirty || saving}>{t("settings-hubsettings.save_backup")}</Button>
-          </div>
-        </div>
-      </Group>
-    </form>
+          {explorerOpen && (
+            <div id={explorerPanelId}>
+              <PageBoundary page="settings">
+                <Suspense fallback={<div className="px-4 py-6"><Loading /></div>}>
+                  <HubBackupExplorer
+                    backups={backups}
+                    request={explorerRequest}
+                    backupDirectory={d.backup_directory}
+                    latestBackupId={s.backup?.id}
+                  />
+                </Suspense>
+              </PageBoundary>
+            </div>
+          )}
+        </Group>
+      </div>
+    </>
   );
 }
 

@@ -415,8 +415,9 @@ class AgentsTreeTest {
 
     @Test fun aTabOfSeveralAgentsIsOneGroupTheLauncherOnTopItsBranchesUnderIt() {
         val entries = agentTreeEntries(buildAgentList(panes, machines, settings = MachineSpaceTree), "mac", tabs = true)
+        // the tabs and rows go by the manager's rank (#15397): the working agent before the tab whose lead is unread
         assertEquals(listOf("group:mac/w1", "tab:mac/:w1/t1", "session:mac/lead", "session:mac/review", "session:mac/tests",
-            "tab:mac/:w1/t3", "session:mac/peerA", "session:mac/peerB", "session:mac/deps"), entries.map { it.key })
+            "session:mac/deps", "tab:mac/:w1/t3", "session:mac/peerA", "session:mac/peerB"), entries.map { it.key })
         val tab = entries.filterIsInstance<TreeTabEntry>().first()
         assertEquals("review", tab.tab.lead.session.sessionId) // the row speaks for the one that needs you
         assertEquals(3, tab.tab.members.size)
@@ -432,7 +433,7 @@ class AgentsTreeTest {
         assertEquals(listOf(1, 1), listOf("peerA", "peerB").map { rows.getValue(it).depth })
         // the idle peer is shown with its tab, so nothing is left for "N more idle"
         assertTrue(entries.none { it is TreeIdleEntry })
-        assertTrue(rows.getValue("deps").last)
+        assertFalse(rows.getValue("deps").last)
         assertEquals(0, rows.getValue("deps").depth)
     }
 
@@ -440,7 +441,7 @@ class AgentsTreeTest {
         val list = buildAgentList(panes, machines, settings = MachineSpaceTree)
         val tab = agentTreeEntries(list, "mac", tabs = true).filterIsInstance<TreeTabEntry>().first().tab
         val folded = agentTreeEntries(list, "mac", tabs = true, foldedTabs = setOf(tab.foldKey))
-        assertEquals(listOf("group:mac/w1", "tab:mac/:w1/t1", "tab:mac/:w1/t3"), folded.take(3).map { it.key })
+        assertEquals(listOf("group:mac/w1", "tab:mac/:w1/t1", "session:mac/deps", "tab:mac/:w1/t3"), folded.take(4).map { it.key })
         assertTrue(folded.filterIsInstance<TreeTabEntry>().first().folded)
         // without tabs ("By repository", "By status", "By to-do", the way the web lists them too) every agent is a row of its own
         val flat = agentTreeEntries(list, "mac")

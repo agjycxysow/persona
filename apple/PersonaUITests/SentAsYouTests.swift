@@ -260,9 +260,10 @@ final class SentAsYouTests: XCTestCase {
         XCTAssertTrue(recall.exists, "no 撤回… in the details:\n\(app.debugDescription)")
         shot(app, "sent-qa-recall")
         recall.tap()
-        let alert = app.alerts["撤回这条消息？"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "no confirmation:\n\(app.debugDescription)")
-        alert.buttons["撤回"].tap()
+        let question = app.staticTexts["撤回这条消息？"].firstMatch
+        let confirm = app.buttons["撤回"].firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5), "no confirmation:\n\(app.debugDescription)")
+        confirm.tap()
         XCTAssertTrue(any(app, "sent.detail.recalledAt").waitForExistence(timeout: 15), "the sheet does not say when it was recalled")
         XCTAssertFalse(recall.exists, "撤回… stays after the recall")
         app.buttons["sent.detail.close"].tap()
@@ -272,7 +273,8 @@ final class SentAsYouTests: XCTestCase {
         refused.tap()
         for _ in 0..<8 where !(recall.exists && recall.isHittable) { app.swipeUp() }
         recall.tap()
-        app.alerts["撤回这条消息？"].buttons["撤回"].tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 5), "no confirmation:\n\(app.debugDescription)")
+        confirm.tap()
         let error = any(app, "sent.detail.recall.error")
         XCTAssertTrue(error.waitForExistence(timeout: 15), "no refusal under the button:\n\(app.debugDescription)")
         XCTAssertTrue(error.label.contains("消息没有撤回"), error.label)

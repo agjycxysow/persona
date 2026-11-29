@@ -174,11 +174,17 @@ func (b *integrationBook) addService(v assistantwire.IntegrationServiceRead) {
 	key := integrationResource(assistantwire.IntegrationKindService, v.ID)
 	n := b.add(key, v.Name, assistantwire.IntegrationOriginBuiltinService, v.Availability, v.Capability)
 	n.credentialsReadOnly = v.CredentialsReadOnly
+	n.storesData, n.externalSources = v.InboxAndSync, v.ExternalSources
 	b.availability = append(b.availability, assistantwire.IntegrationSourceAvailability{
 		Source: assistantwire.IntegrationSourceService, Ref: &n.item.Ref, ModuleFeature: v.ModuleFeature, Availability: v.Availability,
 	})
 	if v.Connector != "" {
-		b.serviceConnector[integrationResource(assistantwire.IntegrationKindConnector, v.Connector)] = key
+		connectorKey := integrationResource(assistantwire.IntegrationKindConnector, v.Connector)
+		b.serviceConnector[connectorKey] = key
+		if v.LegacyConnectorAlias {
+			alias := b.add(connectorKey, v.Name, assistantwire.IntegrationOriginBuiltinService, v.Availability, v.Capability)
+			b.attach(alias, key)
+		}
 	}
 	if v.Channel != "" && v.Availability.State != assistantwire.IntegrationStateModuleOff {
 		n.serviceHasChannel = true
@@ -267,6 +273,9 @@ func (b *integrationBook) addChannels(list []channel.View) {
 
 func (b *integrationBook) addConnector(v assistantwire.IntegrationConnectorRead) {
 	key := integrationResource(assistantwire.IntegrationKindConnector, v.ID)
+	if b.nodes[key] != nil { // A registered service owns this legacy connector address.
+		return
+	}
 	service, serviceOwned := b.serviceConnector[key]
 	serviceOwned = serviceOwned && v.Builtin && v.OwnerExtension == ""
 	if serviceOwned && b.nodes[service].item.Availability.State == assistantwire.IntegrationStateModuleOff {

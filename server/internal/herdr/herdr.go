@@ -405,6 +405,12 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &he) && strings.HasSuffix(he.Code, "not_found")
 }
 
+// IsPaneNotFound reports whether herdr rejected a call because its target pane no longer exists.
+func IsPaneNotFound(err error) bool {
+	var he *Error
+	return errors.As(err, &he) && he.Code == "pane_not_found"
+}
+
 // IsBlocked: herdr refused an agent prompt because it takes the agent to be waiting on the user (agent_blocked).
 func IsBlocked(err error) bool {
 	var he *Error

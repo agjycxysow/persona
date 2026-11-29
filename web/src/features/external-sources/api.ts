@@ -1,7 +1,7 @@
 // Wire types for the external source bindings and policies endpoints.
-import { api, ApiError, enc } from "../../lib/api";
-import { ownerHeaders, stampedHeaders } from "../../lib/manager-choice";
+import { ApiError, enc } from "../../lib/api";
 import type { LeaderInfo } from "../../lib/direction-names";
+import { bindScopedAssistant, ownedAssistant } from "../../lib/scoped-assistant-api";
 
 export interface ExternalNode {
   kind: string;
@@ -96,6 +96,10 @@ interface ScopedPolicy {
 const BINDINGS = "/assistant/external-source-bindings";
 const POLICIES = "/assistant/external-source-policies";
 
+function externalClient(manager: string, family: "bindings" | "policies" | "directions") {
+  return bindScopedAssistant(ownedAssistant(manager), { kind: "external-sources", id: family });
+}
+
 function withQuery(path: string, params: Record<string, string | undefined>) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -114,25 +118,29 @@ export function listExternalBindings(
   filter: Partial<ExternalTarget & { provider: string; external_ref: ExternalRef }>,
   signal?: AbortSignal,
 ) {
-  return api<{ bindings: ExternalBinding[] }>(withQuery(BINDINGS, {
+  const client = externalClient(manager, "bindings");
+  return client.read<{ bindings: ExternalBinding[] }>(withQuery(BINDINGS, {
     ...filter, external_ref: filter.external_ref ? JSON.stringify(filter.external_ref) : undefined,
-  }), { headers: stampedHeaders(manager), signal });
+  }), { signal });
 }
 
 export function saveExternalBinding(manager: string, input: BindingInput, id?: string) {
-  return api<ExternalBinding>(id ? `${BINDINGS}/${enc(id)}` : BINDINGS, {
-    method: id ? "PUT" : "POST", headers: stampedHeaders(manager), json: input,
+  const client = externalClient(manager, "bindings");
+  return client.request<ExternalBinding>(id ? `${BINDINGS}/${enc(id)}` : BINDINGS, {
+    method: id ? "PUT" : "POST", json: input,
   });
 }
 
 export function deleteExternalBinding(manager: string, id: string) {
-  return api<void>(`${BINDINGS}/${enc(id)}`, { method: "DELETE", headers: stampedHeaders(manager) });
+  const client = externalClient(manager, "bindings");
+  return client.request<void>(`${BINDINGS}/${enc(id)}`, { method: "DELETE" });
 }
 
 export function lookupExternalBindings(manager: string, ref: ExternalRef, signal?: AbortSignal) {
-  return api<{ path: ExternalRef[]; matches: LookupMatch[] }>(
+  const client = externalClient(manager, "bindings");
+  return client.read<{ path: ExternalRef[]; matches: LookupMatch[] }>(
     withQuery(`${BINDINGS}/lookup`, { external_ref: JSON.stringify(ref) }),
-    { headers: stampedHeaders(manager), signal },
+    { signal },
   );
 }
 
@@ -219,14 +227,13 @@ export function externalBindingSummary(
   signal?: AbortSignal,
   range: "active" | "all" | "finished" = "active",
 ) {
-  return api<ExternalBindingSummary>(withQuery(`${BINDINGS}/summary`, {
+  const client = externalClient(manager, "bindings");
+  return client.read<ExternalBindingSummary>(withQuery(`${BINDINGS}/summary`, {
     provider,
     channel,
     include_done: range === "all" ? "true" : undefined,
     done_only: range === "finished" ? "true" : undefined,
-  }), {
-    headers: ownerHeaders(manager), signal,
-  });
+  }), { signal });
 }
 
 /** Fetch finished work on demand. Older summary routes only offer their combined list. */
@@ -246,24 +253,26 @@ export async function externalFinishedBindingSummary(
 }
 
 export function readExternalPolicy(manager: string, ref: ExternalRef, signal?: AbortSignal) {
-  return api<ScopedPolicy>(withQuery(POLICIES, { external_ref: JSON.stringify(ref) }), {
-    headers: ownerHeaders(manager), signal,
-  });
+  const client = externalClient(manager, "policies");
+  return client.read<ScopedPolicy>(withQuery(POLICIES, { external_ref: JSON.stringify(ref) }), { signal });
 }
 
 export function saveExternalPolicy(manager: string, ref: ExternalRef, policy: ExternalPolicy) {
-  return api<ScopedPolicy>(withQuery(POLICIES, { external_ref: JSON.stringify(ref) }), {
-    method: "PUT", headers: stampedHeaders(manager), json: policy,
+  const client = externalClient(manager, "policies");
+  return client.request<ScopedPolicy>(withQuery(POLICIES, { external_ref: JSON.stringify(ref) }), {
+    method: "PUT", json: policy,
   });
 }
 
 export function effectiveExternalPolicy(manager: string, ref: ExternalRef, signal?: AbortSignal, bindingId?: string) {
-  return api<EffectivePolicy>(withQuery(`${POLICIES}/effective`, {
+  const client = externalClient(manager, "policies");
+  return client.read<EffectivePolicy>(withQuery(`${POLICIES}/effective`, {
     external_ref: JSON.stringify(ref), binding_id: bindingId,
-  }), { headers: stampedHeaders(manager), signal });
+  }), { signal });
 }
 
 export async function readExternalDirections(manager: string, signal?: AbortSignal) {
-  const result = await api<{ leaders: LeaderInfo[] }>("/assistant/leaders", { headers: ownerHeaders(manager), signal });
+  const client = externalClient(manager, "directions");
+  const result = await client.read<{ leaders: LeaderInfo[] }>("/assistant/leaders", { signal });
   return result.leaders ?? [];
 }

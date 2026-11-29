@@ -2,6 +2,7 @@
   "title_inbox_rules": "受信トレイの仕分けルール",
   "title_agent_rules": "受信トレイのタスク関連付けルール",
   "title_mail": "メール",
+  "title_lark": "Lark",
   "none": "（なし）",
   "change": "{title}を変更：{before} → {after}",
   "no_change": "{title}に変更はありません",

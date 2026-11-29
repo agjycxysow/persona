@@ -395,7 +395,9 @@
     <string name="agents_todo_done_action">完了</string>
     <string name="agents_todo_delete_action">削除</string>
     <string name="agents_todo_done_failed">ToDoを完了できませんでした：%1$s</string>
-    <string name="agents_todo_delete_failed">ToDoを削除できませんでした：%1$s</string>
+    <string name="agents_todo_swiped_done">完了にしました</string>
+    <string name="agents_todo_swiped_reopened">再開しました</string>
+    <string name="agents_todo_done_undo">元に戻す</string>
     <string name="agents_todo_state_didnt_start">起動失敗</string>
     <string name="agents_todo_start_failed">起動できませんでした：%1$s</string>
     <string name="agents_todo_in_progress">進行中</string>
@@ -425,7 +427,7 @@
     <string name="agents_todo_gone">ToDoは存在しません</string>
     <string name="agents_todo_gone_hint">削除された可能性があります。</string>
     <string name="agents_todo_delete_title">ToDoを削除</string>
-    <string name="agents_todo_delete_text">ToDo「%1$s」を削除しますか？関連付けられたセッションは閉じられません。</string>
+    <string name="agents_todo_delete_text">ToDo「%1$s」を削除しますか？この操作は取り消せません。関連付けられたセッションは閉じられません。</string>
     <string name="agents_todo_delete_error">削除できませんでした：%1$s</string>
     <string name="agents_todo_actions">ToDoの操作</string>
     <string name="agents_todo_more">その他</string>

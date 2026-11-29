@@ -99,13 +99,28 @@ func (c *Connector) Options() json.RawMessage {
 // SetOptions takes the user's choices; the notifications are read again under them at the next poll, and the hub
 // settles what they leave out (Settle).
 func (c *Connector) SetOptions(raw json.RawMessage) error {
-	var o InboxOptions
-	if err := json.Unmarshal(raw, &o); err != nil {
-		return fmt.Errorf("options: %v", err)
-	}
-	if err := checkOptions(o); err != nil {
+	_, publish, err := c.PrepareOptions(raw)
+	if err != nil {
 		return err
 	}
+	publish()
+	return nil
+}
+
+// PrepareOptions validates a settings change and defers its Inbox effects
+// until the manager commits the preferences.
+func (c *Connector) PrepareOptions(raw json.RawMessage) (json.RawMessage, func(), error) {
+	var o InboxOptions
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return nil, nil, fmt.Errorf("options: %v", err)
+	}
+	if err := checkOptions(o); err != nil {
+		return nil, nil, err
+	}
+	return raw, func() { c.applyOptions(o) }, nil
+}
+
+func (c *Connector) applyOptions(o InboxOptions) {
 	c.mu.Lock()
 	c.opts = o
 	c.mu.Unlock()
@@ -118,7 +133,6 @@ func (c *Connector) SetOptions(raw json.RawMessage) error {
 		}
 	}
 	st.mu.Unlock()
-	return nil
 }
 
 // ---- CI ----

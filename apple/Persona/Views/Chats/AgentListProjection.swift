@@ -459,9 +459,9 @@ nonisolated struct AgentListProjection: Sendable {
         result.pinnedAgents = result.filtered.filter { settings.pinned($0.key) }
             .map { (session: $0, rank: settings.preferences[$0.group]?.pins.sessions.firstIndex(of: "\($0.machineID)/\($0.sessionID)") ?? 0) }
             .sorted { $0.rank < $1.rank }.map(\.session)
-        result.unread = result.filtered.filter { $0.state == .unread }.map(\.key)
+        result.unread = result.filtered.filter { $0.agentView.isUnseen }.map(\.key)
         for session in result.base {
-            if session.state == .unread { result.needsSeen[session.key] = .unread }
+            if session.agentView.isUnseen { result.needsSeen[session.key] = .unread }
             else if session.showsJustFinished(muted: settings.muted(session)) { result.needsSeen[session.key] = .justFinished }
         }
         if !settings.heldSeen.isEmpty || settings.held != nil { result.heldSeen = result.filtered.filter(order.isHeldSeen).map(\.key) }

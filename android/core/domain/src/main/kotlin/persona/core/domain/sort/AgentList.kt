@@ -8,6 +8,8 @@ import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.api.AgentWorkspace
+import persona.core.contracts.countsAsNeedsYou
+import persona.core.contracts.generated.AgentPhase
 import persona.core.contracts.state
 
 /** Kept IDs retain membership, not a previous row position. Reselecting a filter replaces kept. */
@@ -120,6 +122,8 @@ enum class AgentQuickFilter(val state: AgentState?, val source: AgentSource? = n
     Feishu(null, AgentSource.Feishu), Terminal(null, AgentSource.Terminal);
     fun matches(session: AgentSession) = when {
         source != null -> session.session.agentSource == source
+        // the rows the manager counts for the owner (`view.counted`): not a muted one, a quiet task's, or one its supervisor holds
+        this == NeedsYou -> session.session.countsAsNeedsYou
         this == BackgroundWaiting -> session.waitsInBackground
         this == Working -> session.state == AgentState.Working && !session.waitsInBackground
         else -> state == null || session.state == state
@@ -195,29 +199,24 @@ data class AgentMachineGroup(
 }
 
 /**
- * State First's order, the index into By Status's sections ([AgentStateSections], iOS `AgentListOrder.rank`): Needs You →
- * Unread → Awaiting Reply → Working → Waiting in the background ([AgentSession.waitsInBackground]) → Just finished →
- * Waiting → Muted → Seen.
- * Muted agents that are working, finished-unread or waiting rank as Muted; a muted one that only waits for the user's
- * reply or is just finished is just Seen ([AgentSession.awaitsReply], [AgentSession.justFinished]); one that needs you stays first.
+ * By Status's sections, one per phase of the manager's view in the order docs/protocol/agent-states.md ("Five phases")
+ * gives: Needs you → Error → Working → Done → Idle. Each one's key (its group is `state/<key>`) and title.
  */
-fun agentRank(session: AgentSession, mutes: AgentPreferences = AgentPreferences()): Int = when {
-    session.state == AgentState.NeedsYou -> 0
-    (session.state == AgentState.Working || session.state == AgentState.Unread ||
-        session.isQuiet && session.heldInList || session.isWaiting) && mutes.mutes(session) -> 7
-    session.state == AgentState.Unread || session.isQuiet && session.heldInList -> 1
-    session.awaitsReply(mutes) -> 2
-    session.state == AgentState.Working -> if (session.waitsInBackground) 4 else 3
-    session.isWaiting -> 6
-    session.justFinished(mutes) -> 5
-    else -> 8
-}
+val AgentStateSections: List<Pair<String, CoreText.Key>> = listOf("needs" to CoreText.Key.StateNeedsYou,
+    "error" to CoreText.Key.StateError, "working" to CoreText.Key.StateWorking, "done" to CoreText.Key.StateDone,
+    "idle" to CoreText.Key.PhaseIdle)
 
-/** By Status's sections in rank order ([agentRank]): each one's key (its group is `state/<key>`) and title (iOS `stateTitles`). */
-val AgentStateSections: List<Pair<String, CoreText.Key>> = listOf("needs" to CoreText.Key.StateNeedsYou, "unread" to CoreText.Key.StateUnread,
-    "awaiting" to CoreText.Key.StateAwaitingReply, "working" to CoreText.Key.StateWorking, "background" to CoreText.Key.StateBackgroundWaiting,
-    "just_finished" to CoreText.Key.StateJustFinished, "waiting" to CoreText.Key.StateWaiting,
-    "muted" to CoreText.Key.StateMuted, "idle" to CoreText.Key.StateIdle)
+/**
+ * The index of this row's section in [AgentStateSections]: its phase, and Done for a row seen during this visit that
+ * keeps the place it was shown in ([AgentSession.heldInList], #12514).
+ */
+val AgentSession.statusSection: Int get() = when (phase) {
+    AgentPhase.NeedsYou -> 0
+    AgentPhase.Error -> 1
+    AgentPhase.Working -> 2
+    AgentPhase.Done -> 3
+    else -> if (heldInList && isQuiet) 3 else 4
+}
 
 /** By Status's Seen, the long tail: it starts folded, and its id is kept in the folds once it is opened (iOS `foldedByDefault`). */
 const val StateSeenGroup = "state/idle"
@@ -320,7 +319,8 @@ fun buildFlatAgentList(
     // Under a quick filter, or sorted by "Recently updated", rows go by time only (iOS `AgentListOrder.byRank`).
     val byRank = !quick && settings.sort == AgentSort.State
     val latest = settings.sort == AgentSort.Updated
-    val comparator = compareBy<AgentSession> { if (byRank) agentRank(it, mutes) else 0 }
+    // the manager's rank (`view.rank`), the one order every client sorts by (docs/protocol/agent-states.md "Rank")
+    val comparator = compareBy<AgentSession> { if (byRank) it.view.rank else 0 }
         .thenByDescending { it.sortDate }.thenBy { it.session.sessionId }.thenBy { it.id }
     fun ordered(rows: List<AgentSession>) = rows.sortedWith(comparator)
     fun stays(row: AgentSession) = row.stays(mutes)
@@ -468,11 +468,11 @@ fun buildFlatAgentList(
                 machines = machineGroups)
         }
         AgentGrouping.State -> {
-            // A section per rank, each folded from its header; Seen starts folded and its header is its one fold, with no
+            // A section per phase, each folded from its header; Idle starts folded and its header is its one fold, with no
             // "N more idle" row inside (iOS `stateSections`). A search opens them all.
-            val byRank = live.groupBy { agentRank(it, mutes) }
-            AgentStateSections.forEachIndexed { rank, (key, title) ->
-                val rows = ordered(byRank[rank].orEmpty())
+            val bySection = live.groupBy { it.statusSection }
+            AgentStateSections.forEachIndexed { section, (key, title) ->
+                val rows = ordered(bySection[section].orEmpty())
                 val id = "state/$key"
                 val folded = settings.query.isEmpty() &&
                     (id in settings.folded || id == StateSeenGroup && StateSeenOpened !in settings.folded)

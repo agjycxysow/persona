@@ -37,14 +37,31 @@ type bundleRef struct {
 // installExtensionPlan validates and commits the members and main package together; no caller installs the main
 // package as a separate operation afterward. Existing consent fields and permission checks are unchanged.
 func (h *Manager) installExtensionPlan(ctx context.Context, id, previewID, digest string, refs []bundleRef, actor string) (*extension.Extension, error) {
+	ps := h.extensions
+	ps.packageMu.Lock()
+	defer ps.packageMu.Unlock()
 	consent := make([]extension.PreviewRef, 0, len(refs))
 	for _, ref := range refs {
 		consent = append(consent, extension.PreviewRef{PreviewID: ref.PreviewID, Digest: ref.Digest})
 	}
 	if id == "" {
-		return h.extensions.reg.InstallPlan(ctx, previewID, digest, consent, actor)
+		return ps.reg.InstallPlan(ctx, previewID, digest, consent, actor)
 	}
-	return h.extensions.reg.UpgradePlan(ctx, id, previewID, digest, consent, actor)
+	return ps.reg.UpgradePlan(ctx, id, previewID, digest, consent, actor)
+}
+
+// rollbackExtension records a user rollback while the caller holds packageMu.
+func (h *Manager) rollbackExtension(ctx context.Context, id, actor string) (*extension.Extension, error) {
+	ps := h.extensions
+	var left string
+	if cur := ps.reg.Snapshot(id); cur != nil {
+		left = cur.Record.Version
+	}
+	p, err := ps.reg.Rollback(ctx, id, actor)
+	if err == nil {
+		h.extensionUpgrades().rolledBackByUser(ctx, p.Record.ID, left)
+	}
+	return p, err
 }
 
 // DependentView is an extension that needs another, for the refusal of switching that one off.

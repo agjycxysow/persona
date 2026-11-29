@@ -55,6 +55,7 @@
   "add": "添加",
   "imessage_ai": "交给 Persona",
   "imessage_delete": "删除 hub 上已保存的信息",
+  "imessage_delete_blocked": "请先关闭「交给 Persona」，再删除信息。",
   "imessage_delete_title": "删除 hub 上已保存的信息？",
   "imessage_delete_message": "知识库中来自「信息」的会话与联系人，以及收件箱中的相关条目都将被删除；该 Mac 上的原始信息不受影响。",
   "imessage_read_only": "Persona 仅拥有读取权限，绝不会代你发送信息；它会直接从该 Mac 读取内容，且不会将任何信息标记为已读。",

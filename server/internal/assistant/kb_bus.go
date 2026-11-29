@@ -150,22 +150,15 @@ func (s *Service) kbForget(ctx context.Context, source string, archiveSources ..
 	} else if err != nil {
 		return assistantwire.KBForgotten{}, err
 	}
-	f, err := e.ForgetSource(source, archiveSources...)
+	var unindex func(string, []string) error
+	if idx, ok := s.store().(kbIndex); ok {
+		unindex = func(kind string, ids []string) error {
+			return idx.DeleteKBEntities(ctx, kind, ids)
+		}
+	}
+	f, err := e.ForgetSourceWithIndex(source, archiveSources, unindex)
 	if err != nil {
 		return assistantwire.KBForgotten{}, err
-	}
-	if idx, ok := s.store().(kbIndex); ok {
-		if err := idx.DeleteKBEntities(ctx, kb.KindChat, f.Chats); err != nil {
-			return assistantwire.KBForgotten{}, err
-		}
-		if err := idx.DeleteKBEntities(ctx, kb.KindPerson, f.People); err != nil {
-			return assistantwire.KBForgotten{}, err
-		}
-		for kind, ids := range f.Items {
-			if err := idx.DeleteKBEntities(ctx, kind, ids); err != nil {
-				return assistantwire.KBForgotten{}, err
-			}
-		}
 	}
 	for _, name := range append([]string{source}, archiveSources...) {
 		if err := s.kbForgetOwner(name); err != nil {

@@ -1,5 +1,5 @@
 {
-  "originHash" : "4b643fb81d9905167b67ad388362f7becffdc8aaf0f1882caebe0057b6016795",
+  "originHash" : "ba25f894185c87ba45b513f3046bfe97af26219a98161c2ec9c85e541f5e4170",
   "pins" : [
     {
       "identity" : "marqueeglow",
@@ -8,15 +8,6 @@
       "state" : {
         "revision" : "2da5a991387838030be5d943abe288289466c76f",
         "version" : "0.1.0"
-      }
-    },
-    {
-      "identity" : "meta-wearables-dat-ios",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/facebook/meta-wearables-dat-ios",
-      "state" : {
-        "revision" : "0bd369298eef6a980ad0bdb6c8a5502f2c02a08c",
-        "version" : "1.0.1"
       }
     },
     {

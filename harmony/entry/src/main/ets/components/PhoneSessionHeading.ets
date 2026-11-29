@@ -49,7 +49,8 @@ export struct PhoneSessionHeading {
   }
   private tone(): ResourceColor {
     const state = this.words.state;
-    return state === 'needs_you' ? Colors.needs : state === 'working' ? Colors.working : state === 'unread' ? Colors.unread : Colors.secondary;
+    return state === 'needs_you' ? Colors.needs : state === 'error' ? Colors.danger : state === 'working' ? Colors.working :
+      state === 'unread' ? Colors.unread : Colors.secondary;
   }
   @Computed get visibleSubtitle(): string {
     if (!this.model.connected) return tr('offline');
@@ -57,7 +58,7 @@ export struct PhoneSessionHeading {
     const ui = this.getUIContext(), scale = nativeEnvironment.fontScale;
     const width = ui.px2vp(ui.getMeasureUtils().measureText({textContent:this.words.full,fontSize:Tokens.interfaceFontVp(12,scale)}));
     // A quiet compact title keeps the place first. An expanded or accessibility-size bar can also name its machine.
-    const compactQuiet = ['idle','offline','unknown'].includes(this.words.state) && this.available <= 270 && scale <= 1.1;
+    const compactQuiet = this.words.state === 'idle' && this.available <= 270 && scale <= 1.1;
     return compactQuiet || width + 30 > this.available ? this.words.short : this.words.full;
   }
   private markSize(): number { return 12*Math.min(nativeEnvironment.fontScale,Tokens.navigationTextMaxScale); }
@@ -235,7 +236,7 @@ export struct PhoneSessionHeading {
         this.emblem()
         this.statusDot()
         Text() {
-          if (this.model.connected && ['needs_you','working','unread'].includes(this.words.state)) {
+          if (this.model.connected && this.words.state !== 'idle') {
             Span(this.words.status).fontColor(this.tone()).fontWeight(600)
             Span(this.visibleSubtitle.slice(this.words.status.length)).fontColor(Colors.secondary)
           } else Span(this.visibleSubtitle).fontColor(Colors.secondary)

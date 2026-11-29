@@ -145,5 +145,10 @@
   "backup_external": "如果快照还包含其他本地助手、额外的数据库或数据目录，需要在 hub.json 中同时配置 quiesce 和 resume 命令。",
   "use_recommended": "使用推荐路径",
   "save_backup": "保存",
-  "backup_saved": "备份设置已保存。"
+  "backup_saved": "备份设置已保存。",
+  "backup_contents": "备份内容",
+  "backup_contents_hint": "浏览下次更新将备份哪些内容、不备份哪些路径，以及已保存快照中包含的条目。",
+  "backup_contents_browse": "浏览",
+  "backup_contents_hide": "收起",
+  "inspect_backup_contents": "查看备份内容"
 }

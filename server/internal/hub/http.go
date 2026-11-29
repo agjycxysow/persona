@@ -37,6 +37,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // nodeOutdated recognizes the prefix also returned by an old manager that lacks
@@ -63,6 +64,7 @@ func (h *Hub) routes() http.Handler {
 	}
 	h.recoveryRoutes(api)
 	h.machineRoutes(api)
+	h.personaSessionFilterRoutes(api)
 	// Confirm / reject / rename a computer (machine_trust.go, machine_rename.go).
 	h.machineTrustRoutes(api)
 	h.machineRenameRoutes(api)
@@ -1495,15 +1497,28 @@ func (c *client) sendJSON(v any) {
 	c.queue(b)
 }
 
+// broadcast sends every app v: a typed proto.HubEvent, or a map[string]any with a "type" (the events P7 has not
+// typed yet, #15397).
 func (h *Hub) broadcast(v any) {
-	m, _ := v.(map[string]any)
 	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	typ, _ := m["type"].(string)
+	var typ string
+	var ix proto.Interaction
+	var carries bool
+	switch e := v.(type) {
+	case proto.HubEvent:
+		typ = string(e.HubEventType())
+		if withCard, ok := e.(interface{ HubEventInteraction() proto.Interaction }); ok {
+			ix, carries = withCard.HubEventInteraction(), true
+		}
+	case map[string]any:
+		typ, _ = e["type"].(string)
+		ix, carries = e["interaction"].(proto.Interaction)
+	}
 	var elicitation, approvalMirror bool
-	if ix, ok := m["interaction"].(proto.Interaction); ok {
+	if carries {
 		elicitation = ix.Kind == proto.IxElicitation
 		approvalMirror = ix.MirrorOf != ""
 	}
@@ -1831,7 +1846,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		}))
 	}()
 
-	c.sendJSON(map[string]any{"type": "machines", "machines": localizedMachines(c.lang(), h.machineList())})
+	c.sendJSON(proto.NewMachinesEvent(localizedMachines(c.lang(), h.machineList())))
 	h.sendCountsViews(c) // the managers' counts views, before the lists they count (counts_view.go)
 	if c.listMode {
 		h.sessionListNotice(c)
@@ -1843,7 +1858,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 				// The kept list, not decorated's copy of every row the manager listed: the archived rows told apart are
 				// never shown (#6836), and stamped copies only when a row lacks the manager.
 				shown := h.shown(m.cfg.ID, stamped(m.keptSessions(), h.machineOwner(m.cfg.ID)))
-				c.sendJSON(map[string]any{"type": "sessions", "machine_id": m.cfg.ID, "sessions": shown})
+				c.sendJSON(proto.NewSessionsEvent(wireids.MachineID(m.cfg.ID), shown))
 			}
 		}
 	}

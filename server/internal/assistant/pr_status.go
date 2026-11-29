@@ -549,6 +549,8 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	if s.ensureTodosLoaded(ctx) != nil {
 		return
 	}
+	// A persisted head departure may have committed before its promotion wake was queued.
+	defer s.publishMergeTrainTurns(ctx)
 	s.followLinkedDeliveryPRs(ctx, now) // delivery PRs only in repository links (#14049)
 	s.todos.mu.RLock()
 	var tasks []Todo
@@ -653,15 +655,11 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 
 // stagePRExclusions lets saved link roles override old stage records when applying or routing PR facts.
 func (s *Service) stagePRExclusions(ctx context.Context, todoID string) (map[string]bool, error) {
-	st, ok := s.store().(todoRepositoryStore)
-	if !ok {
-		return nil, nil
-	}
-	set, err := st.TodoRepositories(ctx, todoID)
+	bound, err := s.todoRepositoryBindings(ctx, todoID)
 	if err != nil {
 		return nil, err
 	}
-	return nonDeliveryPRKeys(set.Repositories), nil
+	return nonDeliveryPRKeys(bound), nil
 }
 
 func (s *Service) stagePRDelivers(ctx context.Context, todoID, prURL string) bool {
@@ -692,7 +690,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	}
 	reconcileEarlyTerminal := func() {
 		if terminalState {
-			s.onPRStatusMergeTrain(ctx, t, status)
+			s.onPRStatusMergeTrain(ctx, t, status, false)
 			reconcileTerminalBlockers()
 		}
 	}
@@ -701,7 +699,8 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		reconcileEarlyTerminal()
 		return nil
 	}
-	excluded, roleErr := s.stagePRExclusions(ctx, current.ID)
+	bound, roleErr := s.todoRepositoryBindings(ctx, current.ID)
+	excluded := nonDeliveryPRKeys(bound)
 	if excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR {
 		if isExternalParkPR {
 			return s.applyExternalParkOnlyPRStatus(ctx, t, current, held, status)
@@ -733,6 +732,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	// earlier PR of it is read.
 	legacyHold := old == nil && (t.Delivery != nil && t.Delivery.State == deliveryPR || t.Stage == "review" || t.Stage == "merge" && len(t.PRs) > 0)
 	terminal := status.State == "merged" || status.State == "closed"
+	v2 := s.settings(ctx).todosV2On()
 	// The stage's PRs are checked under the stage lock first (below): an observation of a PR an Agent reply replaced
 	// while the request was in flight changes nothing, neither the facts nor the supervision.
 	b := &s.reports
@@ -750,7 +750,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	} else if f, ok := cur.EarlierPRStatus[status.URL]; ok {
 		previous = &f
 	}
-	if previous != nil && status.CheckedAt.Before(previous.CheckedAt) {
+	if previous != nil && (status.CheckedAt.Before(previous.CheckedAt) || previous.State == "merged" && status.State != "merged") {
 		b.mu.Unlock()
 		b.stageWriting.Unlock()
 		return nil // an older response must not replace newer facts or resolve a wait
@@ -781,9 +781,18 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		reconcileEarlyTerminal()
 		return nil // a new Agent reply replaced the PR while the request was in flight
 	}
+	if roleErr == nil && (v2 || len(cur.MergeTrain) > 0) {
+		cur.noteMergeTrainObservation(status, previous, time.Now().UTC())
+	}
+	delivered := false
+	if v2 && roleErr == nil {
+		projected := t
+		projected.PRURL, projected.PRs, projected.PRStatus, projected.OtherPRs = cur.PR, cur.PRs, cur.PRStatus, cur.otherPRFacts()
+		delivered = len(prerequisiteMergedPRs(projected, bound, true)) > 0
+	}
 	if roleErr == nil && t.hasTaskRuntime() && (previous == nil || !status.sameRuntimeFacts(*previous) ||
 		previous.CheckedAt.Before(cur.RuntimeAt) && !status.CheckedAt.Before(cur.RuntimeAt)) {
-		cur.refreshRuntimeFromProviders(status.CheckedAt, checksReason, completionMode)
+		cur.refreshRuntimeFromProviders(status.CheckedAt, checksReason, completionMode, v2 && !delivered)
 	}
 	if err := s.keepTodoStageLocked(ctx, t.ID, cur); err != nil {
 		b.mu.Unlock()
@@ -887,27 +896,29 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 			}
 		}
 	}
-	if status.URL == t.PRURL && status.State == "merged" && stageIndex(t.Stage) < stageIndex("merge") {
+	if v2 {
+		if terminal && delivered && cur.PR != "" && stageIndex(cur.Stage) < stageIndex("merge") {
+			s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, cur.PR)
+		}
+	} else if status.URL == t.PRURL && status.State == "merged" && stageIndex(t.Stage) < stageIndex("merge") {
 		s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, status.URL)
 	}
-	s.onPRStatusMergeTrain(ctx, t, status)
+	s.onPRStatusMergeTrain(ctx, t, status, terminal && (prevPR == nil || prevPR.State == "open"))
 	if terminalState {
 		reconcileTerminalBlockers()
 	}
-	if s.settings(ctx).todosV2On() {
-		// Stage/contract after edges can become ready when the tracked PR changes.
+	if v2 {
+		// Structured stage prerequisites can become ready when delivery facts change.
 		if _, err := s.ReconcileTodoBlockers(ctx, t.ID); err != nil {
 			s.logf("task %s: reconcile PR stage prerequisites: %v", t.ID, err)
 		}
 	}
 	if strings.EqualFold(status.State, "merged") {
 		if parkWoke || needsUserMergeHandled {
-			s.prMergeWakeTold(ctx, []superviseSignal{{Todo: t.ID, Kind: sigPRMerged, PRURL: status.URL, Key: prMergeSignalKey(status.URL)}})
+			s.recordPRMergeWakes(ctx, []superviseSignal{{Todo: t.ID, PRURL: status.URL, GenerationKey: concernGeneration(t)}})
 		} else {
 			s.maybeEmitUnparkedPRMerged(ctx, t.ID, status.URL, held, parkWoke, wasOpen, preStage)
 		}
-		s.drainWorkspaceQueuesForPrereq(ctx, t.ID)
-		s.evaluateTodoAfterDependents(ctx, t.ID)
 	} else if status.State == "closed" && !parkWoke && !needsUserMergeHandled {
 		// The last open delivery PR closed unmerged after another merged: the delivery is as complete as it gets, which
 		// its supervisor hears through the merged one (#14049). This closing is that completion, whether or not the closed
@@ -916,6 +927,10 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 			newlyClosed := old == nil || !strings.EqualFold(old.State, "closed")
 			s.maybeEmitUnparkedPRMerged(ctx, t.ID, u, held, parkWoke, newlyClosed, preStage)
 		}
+	}
+	if status.State == "merged" || v2 && status.State == "closed" {
+		s.drainWorkspaceQueuesForPrereq(ctx, t.ID)
+		s.evaluateTodoAfterDependents(ctx, t.ID)
 	}
 	return nil
 }

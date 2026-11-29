@@ -176,7 +176,7 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 	if _, ok := params["hub_features"]; !ok {
 		params["hub_features"] = []string{}
 	}
-	_ = peer.Call(ctx, "node.configure", params, nil)
+	m.configureWithPersonaSessionFilter(ctx, peer, params)
 	var calls []devicewire.NodeCall
 	if hub != nil {
 		calls = hub.Calls

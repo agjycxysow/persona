@@ -13,6 +13,8 @@ let machines: Machine[] = [];
 let roster: ManagerList | null = null;
 const saved: unknown[] = [];
 let backupReads = 0;
+let scopeReads = 0;
+const snapshotEntryReads: Array<{ id: string; path?: string }> = [];
 let updateReads = 0;
 let readUpdate: (() => Promise<HubUpdateStatus>) | undefined;
 const events = new Map<string, (message: { update?: HubUpdateStatus }) => void>();
@@ -57,6 +59,63 @@ vi.mock("../../lib/hub-update-settings", async (original) => ({
   hubUpdateHistory: async () => history,
   hubUpdateBackups: async () => { backupReads++; return [{ id: "snapshot-fixture", version: "web-dev-backup", build: 202611120001,
     commit: "c".repeat(40), updated_at: backupCommitAt, created_at: backupCreatedAt }]; },
+  hubUpdateBackupScope: async (path?: string) => {
+    scopeReads++;
+    return {
+      policy_version: 1,
+      path: path ?? "",
+      parent: "",
+      breadcrumbs: path ? [{ name: path, path }] : [],
+      entries: [
+        {
+          name: "hub.json",
+          path: "hub.json",
+          kind: "file" as const,
+          size: 1024,
+          included: true,
+          hub_version_coupled: true,
+          category: "config" as const,
+          purpose_key: "hub_config",
+          purpose: "Hub configuration.",
+          has_children: false,
+          has_nested_exclusions: false,
+        },
+      ],
+    };
+  },
+  hubUpdateBackupEntries: async (id: string, path?: string) => {
+    snapshotEntryReads.push({ id, path });
+    return {
+      backup: {
+        id,
+        version: "web-dev-backup",
+        build: 202611120001,
+        commit: "c".repeat(40),
+        updated_at: backupCommitAt,
+        created_at: backupCreatedAt,
+        policy_version: 1,
+      },
+      path: path ?? "",
+      parent: "",
+      breadcrumbs: [],
+      entries: [
+        {
+          name: "data",
+          path: "data",
+          kind: "dir" as const,
+          size: 2048,
+          file_count: 2,
+          included: true,
+          hub_version_coupled: true,
+          category: "state" as const,
+          purpose_key: "knowledge_base",
+          purpose: "Knowledge base.",
+          has_children: true,
+          has_nested_exclusions: false,
+        },
+      ],
+    };
+  },
   applyHubUpdateBackup: async (id: string) => {
     saved.push({ backup: id });
     status = { ...status, state: "applying_backup", auto: false };
@@ -80,7 +139,7 @@ let root: ReturnType<typeof createRoot> | undefined;
 let host: HTMLDivElement;
 afterEach(() => {
   act(() => root?.unmount()); host?.remove();
-  saved.length = 0; history = []; machines = []; roster = null; backupReads = 0; events.clear();
+  saved.length = 0; history = []; machines = []; roster = null; backupReads = 0; scopeReads = 0; snapshotEntryReads.length = 0; events.clear();
   updateReads = 0; readUpdate = undefined; vi.useRealTimers();
 });
 
@@ -752,4 +811,40 @@ it("uses the hub cancellation permission through resolution and adoption", async
   expect(host.textContent).toContain("Cancel update");
   await pushUpdate({ state: "restarting", can_cancel: false });
   expect(host.textContent).not.toContain("Cancel update");
+});
+
+it("loads backup contents lazily only when opened and supports inspecting a selected snapshot", async () => {
+  await mount("idle");
+  expect(scopeReads).toBe(0);
+  expect(snapshotEntryReads).toEqual([]);
+  expect(host.querySelector('[data-testid="hub-backup-explorer"]')).toBeNull();
+
+  const contentsGroup = host.querySelector('[data-settings-group="hub-dev-backup-contents"]')!;
+  expect(contentsGroup.textContent).toContain("Backup contents");
+  const browseBtn = [...contentsGroup.querySelectorAll("button")].find((b) => b.textContent === "Browse")!;
+  await act(async () => {
+    browseBtn.click();
+    await import("./HubBackupExplorer");
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(scopeReads).toBe(1);
+  expect(host.querySelector('[data-testid="hub-backup-explorer"]')?.textContent).toContain("hub.json");
+
+  const hideBtn = [...contentsGroup.querySelectorAll("button")].find((b) => b.textContent === "Hide")!;
+  await act(async () => hideBtn.click());
+  expect(host.querySelector('[data-testid="hub-backup-explorer"]')).toBeNull();
+
+  const version = host.querySelector<HTMLSelectElement>('select[aria-label="Update version"]')!;
+  await act(async () => {
+    version.value = "snapshot-fixture";
+    version.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const inspectBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === "Inspect backup contents")!;
+  await act(async () => {
+    inspectBtn.click();
+    await Promise.resolve();
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(snapshotEntryReads).toEqual([{ id: "snapshot-fixture", path: undefined }]);
+  expect(host.querySelector('[data-testid="hub-backup-explorer"]')?.textContent).toContain("2 files · 2.0 KB");
 });

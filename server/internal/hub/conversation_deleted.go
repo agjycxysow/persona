@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The assistant manager owns deletion. The hub enforces the scrubbed tombstone
@@ -55,8 +56,8 @@ func (h *Hub) conversationDeleted(machine, id string) bool {
 	return m != nil && m.conversationDeleted(id)
 }
 
-func deletedConversationEvent(machine, id string) map[string]any {
-	return map[string]any{"type": "conversation_deleted", "machine_id": machine, "session_id": id}
+func deletedConversationEvent(machine, id string) proto.ConversationDeletedEvent {
+	return proto.NewConversationDeletedEvent(wireids.MachineID(machine), wireids.SessionID(id))
 }
 
 func (h *Hub) conversationDeletedPush(m *Machine, id string) {

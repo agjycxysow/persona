@@ -50,7 +50,9 @@ import persona.core.designsystem.icons.PhIcons
 @Composable
 internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? = null, boxed: Boolean = false,
     /** The closeout card above the transcript says this reply's closeout block (#3612): draw the reply without it. */
-    hideCloseout: Boolean = false) {
+    hideCloseout: Boolean = false,
+    /** Optional footer drawn below the message outside long-press / pick overlays (e.g. [ReplyActionFooter]). */
+    footer: (@Composable (MessageTarget) -> Unit)? = null) {
     var whole by remember(item.id) { mutableStateOf<String?>(null) }
     val cut = item.fullSize != null && whole == null && update?.streaming != true
     val text = (whole ?: update?.text ?: item.text.orEmpty().let { if (item.fullSize != null) cutText(it) else it })
@@ -65,29 +67,36 @@ internal fun MessageContent(item: Item, user: Boolean, update: ChatTextUpdate? =
     val target = MessageTarget(item.id, model.plain, user, model.editText(), raw = text,
         from = item.from?.takeIf { it.isNotBlank() } ?: (model.parts.singleOrNull() as? MessagePart.Source)?.name?.takeIf { it.isNotBlank() },
         time = item.ts, cut = item.id.takeIf { cut }, starItem = item)
-    PickableMessageColumn(target, Modifier.fillMaxWidth().messageMenu(target)) {
-        MessageForwardContexts(model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
-        AttachedFileCards(model.attached, alignEnd = user)
-        // a reply still being written: its quotes do not fold yet (#2984)
-        CompositionLocalProvider(LocalReplyStreaming provides (update?.streaming == true)) {
-            // "Select" selects these words where they are
-            SelectableWords(target) {
-                Column(Modifier.fillMaxWidth()) {
-                    MessageParts(model.parts, user, item.id, boxed = boxed, streaming = update?.streaming == true,
-                        ancillaryCards = ancillary?.cards, ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null)
+    val body: @Composable () -> Unit = {
+        PickableMessageColumn(target, Modifier.fillMaxWidth().messageMenu(target)) {
+            MessageForwardContexts(model.contexts, "${item.id}/contexts", uri::openUri, alignEnd = user)
+            AttachedFileCards(model.attached, alignEnd = user)
+            // a reply still being written: its quotes do not fold yet (#2984)
+            CompositionLocalProvider(LocalReplyStreaming provides (update?.streaming == true)) {
+                // "Select" selects these words where they are
+                SelectableWords(target) {
+                    Column(Modifier.fillMaxWidth()) {
+                        MessageParts(model.parts, user, item.id, boxed = boxed, streaming = update?.streaming == true,
+                            ancillaryCards = ancillary?.cards, ownReply = item.role == "assistant" && item.from.isNullOrBlank() && item.source == null)
+                    }
                 }
             }
+            StarredChatMark(item)
+            if (cut) FullTextButton(item) { whole = it } else ReadingContent { ReaderEntry(text) }
+            if (update?.streaming == true) StreamingCursor()
+            // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
+            if (user) FileChips(model.files, alignEnd = true)
+            else {
+                FileChips(model.files.filterNot(FileThumbnails::isDocument), alignEnd = false)
+                DocumentCards(model.files.filter(FileThumbnails::isDocument))
+            }
+            if (!user) PortBadges(text, ancillary?.ports)
         }
-        StarredChatMark(item)
-        if (cut) FullTextButton(item) { whole = it } else ReadingContent { ReaderEntry(text) }
-        if (update?.streaming == true) StreamingCursor()
-        // An answer's documents as cards with their first page (iOS #1543), the rest as chips.
-        if (user) FileChips(model.files, alignEnd = true)
-        else {
-            FileChips(model.files.filterNot(FileThumbnails::isDocument), alignEnd = false)
-            DocumentCards(model.files.filter(FileThumbnails::isDocument))
-        }
-        if (!user) PortBadges(text, ancillary?.ports)
+    }
+    if (footer == null) body()
+    else Column(Modifier.fillMaxWidth()) {
+        body()
+        footer(target)
     }
 }
 
@@ -161,7 +170,10 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
     /** A message only in the outbox, in this state: its menu offers what fits one not sent ([MessageTarget.pending]). */
     pending: persona.core.contracts.api.DeliveryState? = null,
     /** An unsent message's look on Glass ([OutboxBubble]): its bubble faded, its state's mark before it. */
-    faded: Boolean = false, leading: (@Composable () -> Unit)? = null, openingSource: (@Composable () -> Unit)? = null) {
+    faded: Boolean = false,
+    /** Whether this is the latest sent user message in the transcript (pins its compact action bar, #5411). */
+    isLatest: Boolean = false,
+    leading: (@Composable () -> Unit)? = null, openingSource: (@Composable () -> Unit)? = null) {
     // Keyed on this bubble's own texts: [updates] is the whole chat's, and changes with every streamed chunk of a reply.
     val texts = bubbleTexts(items, updates)
     val models = remember(items, texts) { items.mapIndexed { index, item -> messageModel(texts[index], item.from, user = true) } }
@@ -192,19 +204,37 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
         LocalStarredChatContext.current?.source(starredUserItem)?.let { starSource ->
             LocalStarredMessagesStore.current?.state?.collectAsState()?.value?.mark(starSource) != null
         } == true
-    val footer: (@Composable () -> Unit)? = if (time == null && files.isEmpty() && sourceLine == null && !hasStarMark) null else ({
+    val uri = LocalUriHandler.current
+    val streaming = items.any { updates[it.id]?.streaming == true }
+    val menuState = LocalChatRowActions.current?.menu
+    val picking = menuState?.forwardPick?.selected != null
+    val selecting = rememberSelecting(menuState, target.id)
+    val canShowActionBar = userBubbleCanShowActionBar(
+        target = target,
+        menuEnabled = menu,
+        streaming = streaming,
+        picking = picking,
+        selecting = selecting,
+        inPicture = LocalInPicture.current,
+        hasMenu = menuState != null,
+    )
+    val actionsExpanded = rememberUserBubbleActionsExpanded(menuState, target.id)
+    val showActionBar = userBubbleActionBarVisible(canShowActionBar, isLatest = isLatest, expanded = actionsExpanded)
+    val canToggleActions = canShowActionBar && !isLatest
+    val footer: (@Composable () -> Unit)? = if (files.isEmpty() && sourceLine == null && !hasStarMark && (time == null || showActionBar)) null else ({
         Column(horizontalAlignment = Alignment.End) {
             FileChips(files, alignEnd = true)
-            if (sourceLine == null && !hasStarMark) time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3) }
-            else Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
-                sourceLine?.invoke()
-                if (hasStarMark) StarredChatMark(starredUserItem)
-                time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3) }
+            if (sourceLine == null && !hasStarMark) {
+                if (!showActionBar) time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3) }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    sourceLine?.invoke()
+                    if (hasStarMark) StarredChatMark(starredUserItem)
+                    time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3) }
+                }
             }
         }
     })
-    val uri = LocalUriHandler.current
-    val streaming = items.any { updates[it.id]?.streaming == true }
     // Typed by the user: the pale blue; another session's or conversation's keeps the style's tint (#2643).
     val own = remember(items) { items.all(::isOwnMessage) }
     // Only blocks, no words, photos or cursor: the folded row alone, no empty bubble.
@@ -216,7 +246,14 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
         AttachedFileCards(attached)
         if (fromCard) Text(stringResource(R.string.chat_from_card), Modifier.align(Alignment.End).padding(bottom = Tokens.Space.xs),
             style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
-        if (bubble) UserBubbleFrame(Modifier.messageMenu(target.takeIf { menu }), footer = footer, own = own, faded = faded, leading = leading) {
+        if (bubble) UserBubbleFrame(
+            Modifier.messageMenu(target.takeIf { menu }),
+            footer = footer,
+            own = own,
+            faded = faded,
+            leading = leading,
+            bubbleModifier = Modifier.onUserBubbleTap(canToggleActions, target.id) { menuState?.toggleUserBubbleActions(target.id) },
+        ) {
             forwards.forEachIndexed { index, forward ->
                 ForwardBubbleGroup(forward, "${items.firstOrNull()?.id.orEmpty()}/forward/$index")
                 if (index < forwards.lastIndex || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming)
@@ -244,6 +281,18 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
                 }
             }
         } else if (openingSource != null) Box(Modifier.align(Alignment.End)) { footer?.invoke() }
+        if (bubble && showActionBar && menuState != null) {
+            Row(
+                Modifier.align(Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (sourceLine == null && !hasStarMark) {
+                    time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1, softWrap = false) }
+                }
+                UserBubbleActionBar(target, menuState)
+            }
+        }
     }
 }
 

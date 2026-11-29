@@ -4,11 +4,12 @@ package proto
 type AgentPreferenceEventType string
 
 const (
-	PinsEventType  AgentPreferenceEventType = "pins"
-	MutesEventType AgentPreferenceEventType = "mutes"
+	PinsEventType                 AgentPreferenceEventType = "pins"
+	MutesEventType                AgentPreferenceEventType = "mutes"
+	PersonaSessionFilterEventType AgentPreferenceEventType = "persona_session_filter"
 )
 
-// AgentPreferenceEvent tells clients to reload their pins or mutes.
+// AgentPreferenceEvent tells clients to reload the changed preferences.
 type AgentPreferenceEvent struct {
 	Type AgentPreferenceEventType `json:"type"`
 }

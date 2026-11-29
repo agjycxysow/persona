@@ -149,12 +149,12 @@ describe("ultracode on the plan card", () => {
   });
 
   it("does not count the card's own choice as a change to throw away in 改一下", async () => {
-    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
     await render(<PlanCard plan={plan([task()])} />);
     await click(chips()[0]);
     await click(byText("编辑")[0]);
     await click(byText("取消")[0]);
-    expect(ask).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="plan-edit"]')).toBeNull();
+    expect(document.querySelector("[data-confirm-message]")).toBeNull();
     expect(chips()[0].getAttribute("aria-pressed")).toBe("true"); // the card keeps it
   });
 });

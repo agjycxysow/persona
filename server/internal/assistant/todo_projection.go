@@ -38,19 +38,20 @@ type todoProjection struct {
 // to-dos the projection reads as open (a failed start included, whose runs still date its last activity), each
 // computer asked once (todoRunSessions), and with them the pending cards of those runs (todoFactsOf).
 func (s *Service) todoProjectionOf(ctx context.Context, list []listedTodo, now time.Time) todoProjection {
-	return s.projectTodoRows(ctx, list, now, nil)
+	cfg, _ := s.settingsLastGood(ctx)
+	return s.projectTodoRows(ctx, list, now, nil, cfg)
 }
 
 // projectTodoRows is shared by list reads and view rechecks. For a subset, superseded supplies failed-start
 // relationships from the whole list that the subset might not contain.
-func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool) todoProjection {
-	cfg := s.settings(ctx)
-	if cfg.todosV2On() {
+func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool, cfg Settings) todoProjection {
+	v2 := cfg.todosV2On()
+	if v2 {
 		reposByTodo := s.populateTodoRepoGates(ctx, list)
 		populateTodoItemTypes(list, reposByTodo)
 	}
-	targets := s.populateTodoReadiness(ctx, list, cfg.todosV2On())
-	facts := s.todoFactsOf(ctx, list)
+	targets := s.populateTodoReadiness(ctx, list, v2)
+	facts := s.todoFactsOf(ctx, list, zoneOf(cfg.Timezone))
 	b := &s.tbriefs
 	b.mu.Lock()
 	for i := range facts {
@@ -69,7 +70,7 @@ func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now ti
 	}
 	b.mu.Unlock()
 	views, waits := projection.ViewsAndWaits(facts, now)
-	if cfg.todosV2On() {
+	if v2 {
 		for i := range views {
 			if views[i].Phase == assistantwire.TodoPhaseDone {
 				list[i].ActiveBlockers = nil
@@ -490,7 +491,7 @@ func hasParkInteractionLink(v *Supervision) bool {
 
 // todoFactsOf are the rows of list as the projection reads them, with their active runs' sessions and those runs'
 // pending cards (todoRunCards), which say what a run that asks is asking.
-func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo) []projection.Facts {
+func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo, loc *time.Location) []projection.Facts {
 	want := map[string]map[string]bool{} // by computer, the session ids of the open to-dos' active runs
 	for i := range list {
 		t := &list[i]
@@ -521,7 +522,6 @@ func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo) []projecti
 		}
 	}
 	cards := s.todoRunCards(want)
-	loc := s.location(ctx)
 	facts := make([]projection.Facts, len(list))
 	for i := range list {
 		t := &list[i]

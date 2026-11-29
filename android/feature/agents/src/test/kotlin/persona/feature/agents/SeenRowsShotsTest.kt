@@ -77,7 +77,7 @@ class SeenRowsShotsTest {
             model.grouping(AgentGrouping.State)
             model.range(AgentRange.All)
         }
-        rule.waitUntil(10_000) { model.page.value.list.groups.any { it.id == "state/unread" && it.rows.size == 5 } }
+        rule.waitUntil(10_000) { model.page.value.list.place("state/unread")?.rows?.size == 5 }
         for (session in sessions) {
             rule.onNodeWithText(checkNotNull(session.title)).performTouchInput { click() }
             rule.waitUntil(10_000) { visible.value == session.key }
@@ -85,7 +85,7 @@ class SeenRowsShotsTest {
             runBlocking { preferences.markSeen(listOf(session)) }
             rule.runOnIdle { navigator.back() }
             rule.waitUntil(10_000) {
-                model.page.value.list.groups.singleOrNull { it.id == "state/unread" }?.heldSeen?.contains(session.key.path) == true
+                model.page.value.list.place("state/unread")?.heldSeen?.contains(session.key.path) == true
             }
         }
         val output = File(System.getProperty("persona.shots") ?: "build/seen-rows-shots").also { it.mkdirs() }

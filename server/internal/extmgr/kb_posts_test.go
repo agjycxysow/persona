@@ -191,6 +191,7 @@ func TestConnectorDeletionWaitsForAdmittedPosts(t *testing.T) {
 	for _, endpoint := range []string{"archive", "data"} {
 		t.Run(endpoint, func(t *testing.T) {
 			h, a, _ := postsManager(t)
+			h.store = newMemStore()
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			var released sync.Once

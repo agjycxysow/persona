@@ -13,13 +13,16 @@ import { Button, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Disclosure } from "../ProviderFields";
 import { Group, Row, settingsInputClass, Switch } from "../SettingsParts";
 import { DisclosureRow } from "./primitives";
+import { IntegrationReadProblem } from "./projectedDetail";
 
 type Save = (change: (p: GroupAccessPolicy) => GroupAccessPolicy) => Promise<boolean>;
 
-export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBotStatus; saving: boolean; client?: ScopedAssistantClient }) {
+export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBotStatus; saving: boolean; client: ScopedAssistantClient }) {
   const [access, setAccess] = useState<GroupAccess | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const configured = !!access?.paired && sharingConfigured(access.policy, access.recent_requests);
   const [sharingOpen, setSharingOpen] = useState(configured);
   const paired = !!status.owner;
@@ -32,26 +35,31 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
   useEffect(() => {
     if (!paired) {
       setAccess(null);
+      setError("");
       setSharingOpen(false);
+      setRetrying(false);
       return;
     }
     let live = true;
-    groupAccess(client).then(
+    void groupAccess(client, attempt > 0).then(
       (next) => {
-        if (live) setAccess(next);
+        if (live) {
+          setAccess(next);
+          setError("");
+        }
       },
       (e) => {
         if (live) setError(t("settings-feishubot.group_access_load_failed", { error: errorText(e) }));
       },
-    );
+    ).finally(() => { if (live) setRetrying(false); });
     return () => {
       live = false;
     };
-  }, [client, paired, pairedAt]);
+  }, [client, paired, pairedAt, attempt]);
 
   const reload = useCallback(async () => {
     try {
-      setAccess(await groupAccess(client));
+      setAccess(await groupAccess(client, true));
     } catch (e) {
       setError(t("settings-feishubot.group_access_load_failed", { error: errorText(e) }));
     }
@@ -79,7 +87,14 @@ export function FeishuGroupAccess({ status, saving, client }: { status: FeishuBo
     }
   };
 
-  if (!access || !access.paired) return null;
+  if (!paired || !access?.paired) {
+    return paired && error ? (
+      <IntegrationReadProblem title={t("settings-feishubot.group_access_title")} text={error} busy={retrying} retry={() => {
+        setRetrying(true);
+        setAttempt((next) => next + 1);
+      }} />
+    ) : null;
+  }
   const { policy, limits, available_tools: tools, recent_requests: requests } = access;
   const groupsOn = policy.mode !== "owner_only";
   const peopleOn = policy.mode === "allowlist";

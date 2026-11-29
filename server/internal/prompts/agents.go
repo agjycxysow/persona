@@ -126,9 +126,14 @@ func RenderAgentLimitContinue(language string) string {
 
 // RenderRuntimeStepDesyncContinue is what the manager sends a conversation whose runtime cancelled the turn's own queued
 // tool steps (proto.TurnErrorRuntimeStepDesync, docs/assistant/agent-work.md "Runtime step desync"), once per input:
-// tools are the names of the steps that did not run, never their arguments.
-func RenderRuntimeStepDesyncContinue(language string, tools []string) string {
-	return render("agents/runtime_step_desync_continue", struct{ Language, Tools string }{language, strings.Join(tools, ", ")})
+// tools are the names of the steps that did not run, never their arguments. collision is a desync where a step may
+// have run twice or out of order (two runtime processes on one conversation): no tools are named, and the model checks
+// what already happened before repeating anything.
+func RenderRuntimeStepDesyncContinue(language string, tools []string, collision bool) string {
+	return render("agents/runtime_step_desync_continue", struct {
+		Language, Tools string
+		Collision       bool
+	}{language, strings.Join(tools, ", "), collision})
 }
 
 // LimitFallbackMarker starts agents/limit_fallback_continue in every language: ParseInjected knows it by this line.

@@ -46,6 +46,7 @@ SIGNATURES = {
     "coreClose": [("handle", "number")],
     "coreConfig": [],
     "coreProjectSort": [("input", "string")],
+    "coreProjectAgentViews": [("input", "string")],
     "coreProjectAnswer": [("input", "string")],
     "coreDisplayAnswer": [("label", "string")],
     "coreProjectStreamChunks": [("input", "string")],

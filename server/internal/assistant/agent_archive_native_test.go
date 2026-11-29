@@ -1,10 +1,14 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -96,6 +100,7 @@ func TestNativeArchiveFollowsPersonaArchive(t *testing.T) {
 	if !ok || !row.Archived || row.NativeArchive == nil || row.NativeArchive.State != nativeArchiveDone {
 		t.Fatalf("archived row: %+v %v", row, ok)
 	}
+	nn.set(func(string) (any, error) { return map[string]any{"native": "done", "already": true}, nil })
 	if got := archiveNative(t, ft.s, "codex-session", false); got == nil || got.State != nativeArchiveDone || got.Archived {
 		t.Fatalf("restore: %+v", got)
 	}
@@ -116,32 +121,267 @@ func TestNativeArchiveFollowsPersonaArchive(t *testing.T) {
 	}
 }
 
-// The machine offline (or Codex refusing for now): Persona's archive succeeds at once and the tool's waits, tried
-// again when the machine's list comes in; a busy session stays refused before anything is asked.
-func TestNativeArchivePendingIsRetried(t *testing.T) {
-	ft, rows := archiveTestService(t)
-	defer func(d time.Duration) { nativeArchiveRetry = d }(nativeArchiveRetry)
-	nativeArchiveRetry = 0
-	nn := playNativeNode(ft, "mac")
-	nn.set(func(string) (any, error) { return nil, errors.New("machine offline") })
-	got := archiveNative(t, ft.s, "codex-session", true)
-	if got == nil || got.State != nativeArchivePending || got.Error == "" {
-		t.Fatalf("native: %+v", got)
-	}
-	if row, ok := archivedRow(t, ft.s, "codex-session"); !ok || row.NativeArchive == nil || row.NativeArchive.State != nativeArchivePending {
-		t.Fatalf("pending row: %+v", row)
-	}
-	nn.set(nil)
-	ft.sessions("mac", rows...)
-	waitUntil(t, func() bool {
-		v := ft.s.nativeArchiveView("mac", "codex-session")
-		return v != nil && v.State == nativeArchiveDone && v.Archived
-	})
+func nativeArchiveList(ft *fleetTest, rows ...proto.Session) {
+	ft.d.setSessions("mac", slices.Clone(rows))
+	ft.s.nativeArchivesListed("mac")
+	synctest.Wait()
+}
 
+func TestNativeArchiveIdentityConflictWaitsForSourceChange(t *testing.T) {
+	for method, archived := range map[string]bool{deviceSessionArchive: true, deviceSessionUnarchive: false} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft, rows := archiveTestService(t)
+				rows[1].SourceKind = "identity_conflict"
+				nativeArchiveList(ft, rows...)
+				sid := rows[1].SessionID
+				nn := playNativeNode(ft, "mac")
+				refusal := &rpc.Error{Code: "identity_conflict", Message: "ambiguous session"}
+				nn.set(func(string) (any, error) { return nil, refusal })
+				got := archiveNative(t, ft.s, sid, archived)
+				for range 3 {
+					<-time.After(45 * time.Minute)
+					nativeArchiveList(ft, rows...)
+				}
+				if calls := nn.calls(); len(calls) != 1 || calls[0] != method+" "+sid {
+					t.Fatalf("repeated ambiguous archive calls: %v", calls)
+				}
+				if got == nil || got.State != nativeArchiveUnsupported || got.Error != refusal.Message || got.Archived != archived {
+					t.Fatalf("refusal receipt: %+v", got)
+				}
+				if archived {
+					if row, ok := archivedRow(t, ft.s, sid); !ok || row.NativeArchive == nil || *row.NativeArchive != *got {
+						t.Fatalf("archived row: %+v", row.NativeArchive)
+					}
+				}
+
+				// Reload the same setting into a new manager. A reconnect, an absent row, and new activity
+				// on a row still marked ambiguous convey no resolution of the identity conflict.
+				restarted, _ := archiveTestService(t)
+				restarted.s.setStore(func() Store { return ft.st })
+				if err := restarted.s.loadNativeArchives(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				nn = playNativeNode(restarted, "mac")
+				nn.set(func(string) (any, error) { return nil, refusal })
+				nativeArchiveList(restarted, rows[0])
+				restarted.d.mu.Lock()
+				restarted.d.machines["mac"].connected = time.Now()
+				restarted.d.mu.Unlock()
+				rows[1].UpdatedAt = time.Now()
+				nativeArchiveList(restarted, rows...)
+				if calls := nn.calls(); len(calls) != 0 {
+					t.Fatalf("unresolved conflict retried: %v", calls)
+				}
+
+				// Only the source changed on this list. The resulting RPC keeps the original direction.
+				nn.set(nil)
+				rows[1].SourceKind = "codex_history"
+				nativeArchiveList(restarted, rows...)
+				<-time.After(45 * time.Minute)
+				nativeArchiveList(restarted, rows...)
+				if calls := nn.calls(); len(calls) != 1 || calls[0] != method+" "+sid {
+					t.Fatalf("resolved conflict calls: %v", calls)
+				}
+				if got := restarted.s.nativeArchiveView("mac", sid); got == nil || got.State != nativeArchiveDone || got.Archived != archived {
+					t.Fatalf("resolved conflict: %+v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestNativeArchiveNewWishCanRetryIdentityConflict(t *testing.T) {
+	ft, rows := archiveTestService(t)
+	rows[1].SourceKind = "identity_conflict"
+	ft.d.setSessions("mac", rows)
+	nn := playNativeNode(ft, "mac")
+	nn.set(func(string) (any, error) {
+		return nil, &rpc.Error{Code: "identity_conflict", Message: "ambiguous session"}
+	})
+	sid := rows[1].SessionID
+	archiveNative(t, ft.s, sid, true)
+	nn.set(nil)
+	if got := archiveNative(t, ft.s, sid, true); got == nil || got.State != nativeArchiveDone || !got.Archived {
+		t.Fatalf("second wish: %+v", got)
+	}
+	if calls := nn.calls(); len(calls) != 2 || calls[1] != deviceSessionArchive+" "+sid {
+		t.Fatalf("second wish calls: %v", calls)
+	}
+}
+
+func TestNativeArchiveInFlightRefusalDoesNotReplaceNewWish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, rows := archiveTestService(t)
+		row := rows[1]
+		nn := playNativeNode(ft, "mac")
+		started, release := make(chan struct{}), make(chan struct{})
+		nn.set(func(method string) (any, error) {
+			if method == deviceSessionArchive {
+				close(started)
+				<-release
+				return nil, &rpc.Error{Code: "identity_conflict", Message: "ambiguous session"}
+			}
+			return map[string]any{"native": "done", "already": true}, nil
+		})
+		ft.s.nativeArchiveWanted(row, true)
+		<-started
+		ft.s.nativeArchiveWanted(row, false)
+		close(release)
+		synctest.Wait()
+		if got := ft.s.nativeArchiveView("mac", row.SessionID); got == nil || got.State != nativeArchiveDone || got.Archived {
+			t.Fatalf("newer unarchive wish: %+v", got)
+		}
+		if calls := nn.calls(); !slices.Equal(calls, []string{deviceSessionArchive + " " + row.SessionID, deviceSessionUnarchive + " " + row.SessionID}) {
+			t.Fatalf("archive wishes: %v", calls)
+		}
+	})
+}
+
+func TestNativeArchiveLegacyPendingLearnsPermanentRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, rows := archiveTestService(t)
+		sid := rows[1].SessionID
+		legacy := map[string]json.RawMessage{
+			runtimeListID("mac", sid): json.RawMessage(`{"machine_id":"mac","session_id":"codex-session","archived":true,"state":"pending","error":"ambiguous session","at":"1999-12-31T00:00:00Z","tries":12}`),
+		}
+		if err := ft.st.PutSetting(t.Context(), agentNativeArchivesKey, legacy); err != nil {
+			t.Fatal(err)
+		}
+		if err := ft.s.loadNativeArchives(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := ft.s.nativeArchiveView("mac", sid); got == nil || got.State != nativeArchivePending || !got.Archived {
+			t.Fatalf("legacy pending record: %+v", got)
+		}
+		nn := playNativeNode(ft, "mac")
+		nn.set(func(string) (any, error) {
+			return nil, &rpc.Error{Code: "identity_conflict", Message: "ambiguous session"}
+		})
+		// The last published row can predate conflict detection. It cannot by itself clear the refusal.
+		rows[1].SourceKind = "codex_history"
+		nativeArchiveList(ft, rows...)
+		<-time.After(45 * time.Minute)
+		nativeArchiveList(ft, rows...)
+		if calls := nn.calls(); len(calls) != 1 || calls[0] != deviceSessionArchive+" "+sid {
+			t.Fatalf("legacy pending record retried an unchanged source: %v", calls)
+		}
+	})
+}
+
+func TestNativeArchivePermanentRefusalsWaitForChange(t *testing.T) {
+	for _, code := range []string{codeSessionNotFound, proto.CodeResumeUnknown, "unsupported", "bad_request", ""} {
+		name := code
+		if name == "" {
+			name = "invalid session id"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft, rows := archiveTestService(t)
+				sid := rows[1].SessionID
+				nn := playNativeNode(ft, "mac")
+				refusal := &rpc.Error{Code: code, Message: name}
+				if code == "" {
+					refusal.Message = fmt.Sprintf("invalid session id %q", sid)
+				}
+				nn.set(func(string) (any, error) { return nil, refusal })
+				got := archiveNative(t, ft.s, sid, false)
+				<-time.After(45 * time.Minute)
+				nativeArchiveList(ft, rows...)
+				if calls := nn.calls(); len(calls) != 1 {
+					t.Fatalf("permanent refusal retried: %v", calls)
+				}
+				if got == nil || got.State != nativeArchiveUnsupported || got.Error != refusal.Message {
+					t.Fatalf("permanent refusal: %+v", got)
+				}
+				nn.set(nil)
+				rows[1].UpdatedAt = time.Now()
+				nativeArchiveList(ft, rows...)
+				if code == codeSessionNotFound || code == proto.CodeResumeUnknown {
+					if got := ft.s.nativeArchiveView("mac", sid); got == nil || got.State != nativeArchiveDone || got.Archived {
+						t.Fatalf("session available again: %+v", got)
+					}
+				} else if calls := nn.calls(); len(calls) != 1 {
+					t.Fatalf("an invalid request or missing capability retried: %v", calls)
+				}
+			})
+		})
+	}
+}
+
+func TestNativeUnarchiveMissingTargetReappears(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, rows := archiveTestService(t)
+		nn := playNativeNode(ft, "mac")
+		sid := rows[1].SessionID
+		archiveNative(t, ft.s, sid, true)
+		nativeArchiveList(ft, rows[0])
+		nn.set(func(string) (any, error) {
+			return nil, &rpc.Error{Code: codeSessionNotFound, Message: "session missing"}
+		})
+		if got := archiveNative(t, ft.s, sid, false); got == nil || got.State != nativeArchiveUnsupported || got.Archived {
+			t.Fatalf("missing target: %+v", got)
+		}
+		<-time.After(45 * time.Minute)
+		nativeArchiveList(ft, rows[0])
+		if calls := nn.calls(); len(calls) != 2 {
+			t.Fatalf("missing target retried: %v", calls)
+		}
+		nn.set(nil)
+		nativeArchiveList(ft, rows...)
+		if got := ft.s.nativeArchiveView("mac", sid); got == nil || got.State != nativeArchiveDone || got.Archived {
+			t.Fatalf("returning target: %+v", got)
+		}
+	})
+}
+
+func TestNativeArchivePendingIsRetried(t *testing.T) {
+	for _, failure := range []error{
+		errors.New("machine offline"), context.DeadlineExceeded, rpc.ErrClosed,
+		&rpc.Error{Code: "runtime_away", Message: "runtime disconnected"},
+		&rpc.Error{Code: "native_archive_busy", Message: "agent working"},
+		&rpc.Error{Code: "native_archive_live", Message: "terminal open"},
+		&rpc.Error{Code: "native_archive_failed", Message: "archive failed"},
+		&rpc.Error{Code: "unexpected", Message: "unclassified failure"},
+	} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft, rows := archiveTestService(t)
+				nn := playNativeNode(ft, "mac")
+				nn.set(func(string) (any, error) { return nil, failure })
+				sid := rows[1].SessionID
+				if got := archiveNative(t, ft.s, sid, true); got == nil || got.State != nativeArchivePending || got.Error == "" {
+					t.Fatalf("pending: %+v", got)
+				}
+				for i, delay := range []time.Duration{1, 2, 4, 8, 16, 30, 30} {
+					<-time.After(delay*time.Minute - time.Second)
+					nativeArchiveList(ft, rows...)
+					if calls := nn.calls(); len(calls) != i+1 {
+						t.Fatalf("retried before %dm: %v", delay, calls)
+					}
+					<-time.After(time.Second)
+					nativeArchiveList(ft, rows...)
+					if calls := nn.calls(); len(calls) != i+2 {
+						t.Fatalf("no retry after %dm: %v", delay, calls)
+					}
+				}
+				nn.set(nil)
+				<-time.After(30 * time.Minute)
+				nativeArchiveList(ft, rows...)
+				if got := ft.s.nativeArchiveView("mac", sid); got == nil || got.State != nativeArchiveDone || !got.Archived {
+					t.Fatalf("after recovery: %+v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestNativeArchivePersonaRefusesBusySession(t *testing.T) {
+	ft, rows := archiveTestService(t)
+	nn := playNativeNode(ft, "mac")
 	rows[0].Status = proto.StatusWorking
 	ft.d.setSessions("mac", rows)
-	before := len(nn.calls())
-	if w := archiveRequest(ft.s, "mac", "claude-session", roleFull, true); w.Code != 409 || len(nn.calls()) != before {
+	if w := archiveRequest(ft.s, "mac", "claude-session", roleFull, true); w.Code != 409 || len(nn.calls()) != 0 {
 		t.Fatalf("busy: %d, calls %v", w.Code, nn.calls())
 	}
 }

@@ -223,7 +223,7 @@ func TestMergeAnswerIsDroppedWhenTheTopicChanged(t *testing.T) {
 		{Kind: "fact", Text: "来自项目的", Sources: []TopicSource{{Kind: KindProject, ID: "a"}}},
 	}})
 	m.during = func() {
-		if _, err := e.forgetTopicSources([]string{"lark-1"}, nil); err != nil {
+		if _, err := e.forgetTopicSources([]string{"lark-1"}, nil, nil); err != nil {
 			t.Error(err)
 		}
 	}

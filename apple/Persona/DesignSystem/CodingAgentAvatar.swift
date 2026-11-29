@@ -304,6 +304,8 @@ struct CodingAgentAvatar: View {
         var size: CGFloat
         var waiting: Bool
         var justFinished: Bool
+        /// Its view's phase is error (docs/protocol/agent-states.md "Five phases"): a red dot.
+        var error = false
     }
 
     var model: CodingAgentAvatarModel
@@ -411,7 +413,7 @@ struct CodingAgentAvatar: View {
         .accessibilityIdentifier("agent.mark")
         .overlay(alignment: .topTrailing) {
             if let status {
-                StatusDot(state: status.state, size: status.size, waiting: status.waiting, justFinished: status.justFinished)
+                StatusDot(state: status.state, size: status.size, waiting: status.waiting, justFinished: status.justFinished, error: status.error)
                     .padding(Theme.Size.rule)
                     .background(ringColor, in: Circle())
                     .offset(x: EngineBadgeTokens.cornerOffset, y: -EngineBadgeTokens.cornerOffset)
@@ -725,5 +727,14 @@ private nonisolated struct BotmuxNodesShape: Shape {
             p.addEllipse(in: CGRect(x: 3.5 * s - rSmall, y: 11.8 * s - rSmall, width: rSmall * 2, height: rSmall * 2))
             p.addEllipse(in: CGRect(x: 12.5 * s - rLarge, y: 8.0 * s - rLarge, width: rLarge * 2, height: rLarge * 2))
         }
+    }
+}
+
+extension CodingAgentAvatar.Status {
+    /// A session's corner dot, read off its five-phase view (`Session.agentView`), as `StatusDot(session:)` does.
+    init(session: Session, size: CGFloat, muted: Bool) {
+        let view = session.agentView(muted: muted)
+        self.init(state: view.legacyState, size: size, waiting: session.waitsInBackground,
+                  justFinished: session.showsJustFinished(muted: muted), error: view.phase == .error)
     }
 }

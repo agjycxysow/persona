@@ -1,2 +1,4 @@
 直接交付 PR https://github.com/example/app/pull/42 已合并（其余直接交付 PR：https://github.com/example/app/pull/41），且已无其他未关闭的直接交付 PR。
    请独立核验结果并告知用户；在同一轮回复中调用 concern_report 提交报告。不要走任务验收或普通待办完成路径关闭；concern 只在 concern_report 后关闭。
+   已完成子待办：
+   - 「Verify the API」（todo_child_1；PR：https://github.com/example/app/pull/43）

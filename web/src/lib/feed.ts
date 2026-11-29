@@ -20,6 +20,7 @@ import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANA
 import { canonicalMcpToolName, stripToolResultTimestampHeaders, type ChatLine } from "./turns";
 import type { Item } from "./types";
 import { upsertTaskCards, type TaskCardMetadata } from "./task-cards";
+import { askConfirm } from "../ui/confirm";
 
 export type TaskWorkspace = "new" | "none" | { existing: string } | { new: { branch?: string } };
 export interface TaskWorkspaceResolved { machine: string; path: string; branch?: string; workspace_id?: string; created?: boolean }
@@ -818,11 +819,12 @@ export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): bool
 
 /**
  * Removes a task that does not run: its todo goes (its agents and their chats stay on the Agents page), and with it
- * its card, pill and panel. One whose agents ran asks first; one whose agent never started goes at once. Answers
- * whether it went.
+ * its card, pill and panel. It always asks first in the app's own dialog (#18014; the hub cannot undo the delete), with
+ * what stays when its agents ran. Answers whether it went.
  */
-export async function removeTask(todo: Todo, ask: (message: string) => boolean = (m) => confirm(m)): Promise<boolean> {
-  if ((todo.agents ?? []).length > 0 && !ask(t("lib-feed.remove_confirm", { title: todo.title }))) return false;
+export async function removeTask(todo: Todo, ask: (message: string) => boolean | Promise<boolean> = askRemoveTask): Promise<boolean> {
+  const ran = (todo.agents ?? []).length > 0;
+  if (!(await ask(t(ran ? "lib-feed.remove_confirm" : "lib-feed.remove_confirm_unstarted", { title: todo.title })))) return false;
   await deleteTodo(todo.id);
   const routes = { ...st.routes };
   for (const [c, route] of Object.entries(routes)) if (routeTodoId(route) === todo.id) delete routes[c];
@@ -835,6 +837,11 @@ export async function removeTask(todo: Todo, ask: (message: string) => boolean =
 
 export function routeTodoId(route: FeedState["routes"][string] | undefined): string | undefined {
   return typeof route === "string" ? route : route?.todoId;
+}
+
+/** removeTask's question: the shared destructive dialog, its button repeating the verb. */
+function askRemoveTask(message: string): Promise<boolean> {
+  return askConfirm({ title: t("lib-feed.remove_title"), message, confirmLabel: t("lib-feed.remove_action"), destructive: true });
 }
 
 export function setRoute(conversation: string, todoId: string | null, askedAt?: string) {

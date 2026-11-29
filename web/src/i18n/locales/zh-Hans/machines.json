@@ -56,5 +56,7 @@
   "temperature": "温度",
   "hosted_assistant": "助手 · {name}",
   "manager_pending_restart": "待空闲重启",
-  "manager_version_lag": "版本落后"
+  "manager_version_lag": "版本落后",
+  "reject_title": "移除「{name}」？",
+  "reject_body": "它将无法再连接。之后要使用，需要用新链接重新配对。"
 }

@@ -83,6 +83,8 @@ describe("the sidebar's To-dos badge (#11085)", () => {
     expect(spoken.textContent).toBe(said);
     expect(spoken.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
     expect(spoken.previousElementSibling?.textContent).toBe("1");
+    expect(spoken.parentElement?.className).toContain("bg-field");
+    expect(spoken.parentElement?.className).toContain("text-attention");
     expect(row.textContent).toBe(`${page}1${said}`);
 
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));

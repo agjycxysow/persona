@@ -175,13 +175,18 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       return fetcher;
     };
 
-    it("deletes a task that never had an agent at once, and drops its route and its panel", async () => {
+    it("asks first even when no agent ever started (#18014), then drops its route and its panel", async () => {
       const fetcher = stub();
       setRoute("c1", "t1");
       openPanel({ kind: "task", todo: "t1" });
-      const ask = vi.fn((_message: string) => true);
-      expect(await removeTask(todo({ start_error: "x", done_at: "2026-11-04T10:00:05Z" }), ask)).toBe(true);
-      expect(ask).not.toHaveBeenCalled();
+      const unstarted = todo({ start_error: "x", done_at: "2026-11-04T10:00:05Z" });
+      expect(await removeTask(unstarted, async () => false)).toBe(false);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(getFeedState().routes.c1).toBe("t1");
+      const ask = vi.fn(async (_message: string) => true);
+      expect(await removeTask(unstarted, ask)).toBe(true);
+      expect(ask).toHaveBeenCalledOnce();
+      expect(ask.mock.calls[0][0]).not.toContain("「Agents」页面");
       expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/todos/t1") && init?.method === "DELETE")).toBe(true);
       expect(getFeedState().routes.c1).toBeUndefined();
       expect(getPanel()).toBeNull();

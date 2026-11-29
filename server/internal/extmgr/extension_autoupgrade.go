@@ -447,7 +447,7 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 // page (#1828): no note, no broadcast, no push, as for any other new version; the user is told once both are on again.
 func (u *extensionUpgrades) upgrade(ctx context.Context) {
 	h := u.h
-	for _, p := range h.extensions.reg.List() {
+	for _, p := range h.extensions.reg.Snapshots() {
 		id := p.Record.StorageKey()
 		up, rec, e, ok := u.candidate(p)
 		if !ok {
@@ -550,6 +550,8 @@ func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension,
 	}
 	backedUp := false
 	if err == nil { // its data is kept first (extension_upgrade_backup.go)
+		h.extensions.packageMu.Lock()
+		defer h.extensions.packageMu.Unlock()
 		if err = h.extensions.backupBeforeUpgrade(ctx, p, pv.Manifest, up.To); err != nil {
 			reg.Discard(pv.ID)
 		} else {

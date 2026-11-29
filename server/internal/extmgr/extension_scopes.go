@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -247,8 +248,15 @@ func (t *extTokens) issueToken(e extToken) string {
 
 // revoke drops id's token; why (db.ExtensionToken…) goes to the record.
 func (t *extTokens) revoke(id, why string) {
+	t.drop(id, "", why)
+	t.flush()
+}
+
+// drop revokes only the given token when match is set, and queues its audit write.
+func (t *extTokens) drop(id, match, why string) bool {
 	t.mu.Lock()
 	hash, ok := t.byExt[id]
+	ok = ok && (match == "" || hash == match)
 	if ok {
 		delete(t.byHash, hash)
 		delete(t.byExt, id)
@@ -261,7 +269,7 @@ func (t *extTokens) revoke(id, why string) {
 	if ok && dropped != nil {
 		dropped(hash)
 	}
-	t.flush()
+	return ok
 }
 
 // lookup is the principal of tok, an extension's token.
@@ -330,4 +338,41 @@ func (t *startToken) current() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.tok
+}
+
+func (t *startToken) release(ps *extensions, id string) {
+	t.mu.Lock()
+	tok := t.tok
+	t.tok = ""
+	t.mu.Unlock()
+	if tok != "" && ps.h.extTokens.drop(id, hashToken(tok), tokenStopReason(ps.reg.SnapshotExact(id))) {
+		go ps.h.extTokens.flush()
+	}
+}
+
+// runtimeObserver also releases credentials on ready local runs' exits and idle stops.
+type runtimeObserver struct {
+	host.Observer
+	release func()
+}
+
+func (o *runtimeObserver) Call(method string, took time.Duration, code string) {
+	if o.Observer != nil {
+		o.Observer.Call(method, took, code)
+	}
+}
+
+func (o *runtimeObserver) Log(source, line string) {
+	if o.Observer != nil {
+		o.Observer.Log(source, line)
+	}
+}
+
+func (o *runtimeObserver) Run(event, detail string) {
+	if event == host.RunExit || event == host.RunStop {
+		o.release()
+	}
+	if o.Observer != nil {
+		o.Observer.Run(event, detail)
+	}
 }

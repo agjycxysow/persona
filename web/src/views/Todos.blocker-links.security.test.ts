@@ -21,5 +21,18 @@ describe("Todos external blocker URL helpers", () => {
       expect(activeBlockerLink(bad), bad).toBeNull();
       expect(validateExternalPRUrl(bad), bad).toBeNull();
     }
+
+    // Aligned PR/MR URL validation rejects non-PR/MR https URLs (#18345)
+    for (const nonPr of [
+      "https://github.com/org/repo/issues/42",
+      "https://example.com/about",
+      "https://github.com/org/repo/pull/not-a-number",
+      "https://github.com/org/repo/pull/0",
+    ]) {
+      expect(validateExternalPRUrl(nonPr), nonPr).toBeNull();
+    }
+    expect(validateExternalPRUrl("https://github.com/org/repo/pull/42/")).toBe(
+      "https://github.com/org/repo/pull/42/",
+    );
   });
 });

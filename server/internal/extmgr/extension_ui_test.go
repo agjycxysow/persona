@@ -151,6 +151,12 @@ func serveUIExtensionForTest() {
 			return nil, nil
 		},
 		Namespaces: map[string]pserve.Handler{
+			"test": func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				if method == "exit" {
+					os.Exit(1)
+				}
+				return nil, pserve.UnknownMethod(method)
+			},
 			// upgrade.prepare leaves prepared-<to> in its data; upgrade.health fails with EXAMPLE_UI_UNHEALTHY
 			// (extension_upgrade_backup_test.go).
 			"upgrade": func(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -500,8 +506,6 @@ func TestExtensionUIVersion3(t *testing.T) {
 	h, _ := extensionTestHub(t)
 	mux := h.routes()
 	master := h.cfg.Token
-	defer func(w time.Duration) { invalidateWait = w }(invalidateWait)
-	invalidateWait = 50 * time.Millisecond
 	_, pv := call(t, mux, "POST", "/api/v1/extensions/-/preview", master, `{"source": "dir:`+uiPackage(t)+`"}`)
 	call(t, mux, "POST", "/api/v1/extensions/-/install", master, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"]))
 	waitLong(t, "the extension up", func() bool {

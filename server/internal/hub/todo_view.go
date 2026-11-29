@@ -121,11 +121,15 @@ func (h *Hub) todoImageFeatures() []string {
 }
 
 // todoListSums are the members of a merged to-dos list the hub adds up over its answers (mergeList, before the list's
-// validator is taken): counts, closed cursors and the optional todos_v2 board and shared blockers.
+// validator is taken): counts, closed cursors and the optional todos_v2 boards and shared blockers.
 func todoListSums(answers []listAnswer) map[string]json.RawMessage {
 	var all []json.RawMessage
 	var blockers []json.RawMessage
 	var boards []json.RawMessage
+	var boardsByManager map[assistantwire.ManagerID]json.RawMessage
+	if len(answers) > 1 {
+		boardsByManager = make(map[assistantwire.ManagerID]json.RawMessage)
+	}
 	for i := range answers {
 		if raw, ok := mergedMember(&answers[i], "todos", "counts"); ok {
 			all = append(all, raw)
@@ -135,6 +139,9 @@ func todoListSums(answers []listAnswer) map[string]json.RawMessage {
 		}
 		if raw, ok := mergedMember(&answers[i], "todos", "board"); ok && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 			boards = append(boards, raw)
+			if boardsByManager != nil {
+				boardsByManager[assistantwire.ManagerID(answers[i].id)] = raw
+			}
 		}
 	}
 	var out map[string]json.RawMessage
@@ -152,6 +159,9 @@ func todoListSums(answers []listAnswer) map[string]json.RawMessage {
 			out = map[string]json.RawMessage{}
 		}
 		out["board"] = merged
+		if len(boardsByManager) > 0 {
+			out["boards_by_manager"], _ = json.Marshal(boardsByManager)
+		}
 	}
 	if cursors := todoClosedCursors(answers); len(cursors) > 0 {
 		if out == nil {

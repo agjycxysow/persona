@@ -13,7 +13,7 @@ import { isExternalSourcesUnsupported } from "../../features/external-sources/ap
 import { errorText, isAbort } from "../../lib/api";
 import { canBind, isBound, type ChannelDetail } from "../../lib/channels";
 import {
-  connectorLogout, connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine,
+  connectorLogout, connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine, imessageAIFooter,
   isEnabled, isSignedIn, logoutMessage, signsInHere, storesData, undescribed, type ConnectorTone, type HubConnector,
 } from "../../lib/connectors";
 import { authLogout, authStateText, canSignOut, needsSignIn, shownPages, signInAsked, signInLabel, takeSignIn } from "../../lib/extension-auth";
@@ -25,8 +25,9 @@ import {
   type ExtensionField, type ExtensionSecret, type ExtensionUpgrade, type JsonObject,
 } from "../../lib/extensions";
 import { ago } from "../../lib/format";
-import { otherManager, useChosenManager, useShownManager } from "../../lib/manager-choice";
+import { useChosenManager } from "../../lib/manager-choice";
 import { useRoster } from "../../lib/managers";
+import { ownedAssistant } from "../../lib/scoped-assistant-api";
 import { useStore } from "../../lib/store";
 import { Button, cx, Dialog, Loading, Pill, toast } from "../../ui/atoms";
 import { ExtensionLogo } from "../../ui/ExtensionLogo";
@@ -36,6 +37,7 @@ import { Feishu, Mail, MailInboxSwitch } from "./Connectors";
 import { ChannelLink } from "./Channels";
 import { AuthGroup, SignInDialog } from "./ExtensionAuth";
 import { ExtensionInfoAccess } from "./ExtensionInfoAccess";
+import { useIMessageSettings } from "./HubConnector";
 import { PackMemberRow, UninstallDialog, useInstalledNames } from "./ExtensionMarket";
 import {
   FieldRow, hasLauncherField, SandboxGroup, SecretDialog, SecretProviderGroups,
@@ -48,17 +50,18 @@ import {
 import { Group, Row, SettingsHint, Switch } from "./SettingsParts";
 import { useExtensionBinding, useExtensionConfiguration, type ExtensionBinding } from "./integrations/extensionDrafts";
 import { useDetailConnectors } from "./integrations/useDetailConnectors";
+import { useScopedAssistant } from "./integrations/useScopedAssistant";
 import {
-  GitHubBuiltinDetail, IMessageBuiltinDetail, LarkCLIIntegratedBanner, LarkGatewayDetail,
+  GitHubBuiltinDetail, IMessageBuiltinDetail, IMessageDangerZone, IMessageSettingsRow, LarkCLIIntegratedBanner, LarkGatewayDetail,
   MailBuiltinDetail, PersonaAppDetail,
 } from "./integrations/BuiltinDetails";
 import {
   canTestChannel, ChannelActivityDisclosure, ChannelBindingBlock, ChannelDeliveryBlock,
   ChannelStateInline, useChannelController,
 } from "./integrations/ChannelSection";
-import { ConnectorConnectionBlock, connectorHasInbox, ConnectorInboxBlock } from "./integrations/ConnectorSection";
+import { ConnectorConnectionBlock, connectorHasInbox, ConnectorInboxBlock, hasConnectorEnableSwitch } from "./integrations/ConnectorSection";
 import {
-  BuiltinMark, ConnectorReadError, IntegrationDetailShell, IntegrationSubscriptions,
+  BuiltinMark, ConnectorReadError, IntegrationDetailCloseProvider, IntegrationDetailShell, IntegrationSubscriptions,
   isGitHubIntegration, KnowledgeScopeShortcut, LastChannelEvent, originBadgeLabel,
   ProjectedStatus, SavedRepositoriesShortcut, type IntegrationDetailSlots, type IntegrationOrderedSlot,
 } from "./integrations/DetailShell";
@@ -76,13 +79,15 @@ export type { BuiltinIntegrationId, IntegrationSectionId, IntegrationTarget };
 export { isIntegrationsV2Active, partitionExtensionFields, partitionExtensionSecrets, tierGeneralExtensionFields };
 
 export interface IntegrationDetailProps {
-  target: IntegrationTarget;
+  target: IntegrationTarget & { manager: string };
   /** Read-only metadata for this exact resource when the owning assistant supports projection. */
   projection?: ProjectedDetail;
   /** Proposed configuration from a settings link, kept as an unsaved draft. */
   prefill?: JsonObject;
   /** Back action; omit when the top bar (phone) or desktop split-pane list already provides navigation. */
   onBack?: () => void;
+  /** Desktop split-pane close action; renders an explicit close button in the detail bar. */
+  onClose?: () => void;
   /** Way back from a disabled integration that has no row in the split-pane catalog. */
   onUnavailableBack?: () => void;
   /** Explicit user-initiated switch to this integration's owning assistant (cross-assistant deep links). */
@@ -205,7 +210,7 @@ function SectionFieldGroups({
  */
 export function IntegrationDetail(props: IntegrationDetailProps) {
   const picked = useChosenManager();
-  const effectiveManager = props.target.manager ?? otherManager(picked ?? undefined);
+  const effectiveManager = props.target.manager;
   const storeEnabled = useStore((s) => isIntegrationsV2Active(s.assistant, effectiveManager, picked));
   const mailEnabled = useMailboxEnabled();
   const larkModule = useStore((s) => hubServes(moduleFeature("lark"), s));
@@ -241,8 +246,12 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
     }
   }
 
+  const withClose = (node: ReactNode) => (
+    <IntegrationDetailCloseProvider onClose={props.onClose}>{node}</IntegrationDetailCloseProvider>
+  );
+
   if (target.kind === "extension") {
-    return (
+    return withClose(
       <ExtensionCapabilityDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -258,12 +267,12 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
         onOpenChannel={props.onOpenChannel}
-      />
+      />,
     );
   }
 
   if (target.id === "feishu-bot" && (!projection || projection.detail.item.ref.kind === "service")) {
-    return (
+    return withClose(
       <FeishuBotDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -274,7 +283,7 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
 
@@ -282,7 +291,7 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
   const isPersonaApp = target.id === "apps" ||
     (projection?.detail.item.ref.kind === "channel" && projection.detail.item.ref.id === "apps");
   if (isPersonaApp) {
-    return (
+    return withClose(
       <PersonaAppDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -293,11 +302,11 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
   if (isServiceRef && target.id === "mail") {
-    return (
+    return withClose(
       <MailBuiltinDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -308,11 +317,11 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
   if (isServiceRef && target.id === "lark") {
-    return (
+    return withClose(
       <LarkGatewayDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -323,14 +332,14 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
   const isGitHubBuiltin = target.id === "github" ||
     target.connectorId === "github" ||
     (projection?.detail.item.ref.kind === "connector" && projection.detail.item.ref.id === "github");
   if (isGitHubBuiltin) {
-    return (
+    return withClose(
       <GitHubBuiltinDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -341,14 +350,14 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
   const isIMessageBuiltin = target.id === "imessage" ||
     target.connectorId === "imessage" ||
     (projection?.detail.item.ref.kind === "connector" && projection.detail.item.ref.id === "imessage");
   if (isIMessageBuiltin) {
-    return (
+    return withClose(
       <IMessageBuiltinDetail
         key={resourceKey}
         resourceKey={resourceKey}
@@ -359,11 +368,11 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
         onSwitchAssistant={props.onSwitchAssistant}
         onSettings={props.onSettings}
         onOpenSources={props.onOpenSources}
-      />
+      />,
     );
   }
 
-  return (
+  return withClose(
     <BuiltinCapabilityDetail
       key={resourceKey}
       resourceKey={resourceKey}
@@ -376,7 +385,7 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
       onSettings={props.onSettings}
       onOpenBuiltin={props.onOpenBuiltin}
       onOpenSources={props.onOpenSources}
-    />
+    />,
   );
 }
 
@@ -422,7 +431,7 @@ function BuiltinCapabilityDetail({
   resourceKey: string;
   target: Extract<IntegrationTarget, { kind: "builtin" }>;
   projection?: ProjectedDetail;
-  manager?: string;
+  manager: string;
   hasFeishuBot?: boolean;
   onBack?: () => void;
   onSwitchAssistant?: () => void;
@@ -543,7 +552,7 @@ function BuiltinCapabilityDetail({
     ) : undefined,
 
     channel: channelId ? (
-      <ChannelDeliveryBlock ctl={channelCtl} target={target} onSettings={onSettings} />
+      <ChannelDeliveryBlock ctl={channelCtl} target={target} onSettings={onSettings && ((url) => onSettings(url, manager))} />
     ) : undefined,
 
     inbox: showInboxSection ? (
@@ -651,7 +660,7 @@ type ExtensionCapabilityProps = {
   resourceKey: string;
   target: Extract<IntegrationTarget, { kind: "extension" }>;
   projection?: ProjectedDetail;
-  manager?: string;
+  manager: string;
   prefill?: JsonObject;
   onBack?: () => void;
   onSwitchAssistant?: () => void;
@@ -664,7 +673,7 @@ type ExtensionCapabilityProps = {
 };
 
 function ExtensionCapabilityDetail(props: ExtensionCapabilityProps) {
-  const binding = useExtensionBinding(props.target.id, props.manager);
+  const binding = useExtensionBinding(props.target.id, ownedAssistant(props.manager));
   return <ExtensionCapabilityResource key={binding.client.key} {...props} binding={binding} />;
 }
 
@@ -685,8 +694,7 @@ function ExtensionCapabilityResource({
   onOpenChannel,
 }: ExtensionCapabilityProps & { binding: ExtensionBinding }) {
   const id = target.id;
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
+  const effectiveManager = binding.client.managerId;
 
   const roster = useRoster();
   const offline = roster?.managers.find((m) => m.id === binding.client.managerId)?.online === false;
@@ -721,7 +729,10 @@ function ExtensionCapabilityResource({
     : target.channelId ?? (detail ? channelOf(detail) : null);
   const channelIds = projection ? projectedChannels.map(({ ref }) => ref.id)
     : target.channelIds ?? detail?.contributes?.channel ?? [];
-  const channelCtl = projectedChannelController(useChannelController(channelId, manager), projection);
+  const channelContribution = detail?.contributions?.find((c) => c.point === "channel" &&
+    (channelId ? c.id === channelId : c.can_disable && !c.via && !c.enabled));
+  const independentChannel = channelContribution?.can_disable && !channelContribution.via ? channelContribution : undefined;
+  const channelCtl = projectedChannelController(useChannelController(independentChannel?.enabled === false ? null : channelId, manager), projection);
 
   const projectedDetail = projection?.detail;
   const projectedConnections = useMemo(() => projectedSections(projection, "connection", "connector"), [projection]);
@@ -735,6 +746,10 @@ function ExtensionCapabilityResource({
     return [...ids];
   }, [projectedConnections, projectedDetail, target.connectorId, detail?.contributes?.connectors]);
   const { connectors, loading: connectorsLoading, error: connectorError, load: loadConnectors, onSaved } = useDetailConnectors(connectorIds, manager, !!projection);
+  const { client: messageClient } = useScopedAssistant(ownedAssistant(manager), "connector", "imessage");
+  const manageMessages = connectorIds.includes("imessage") && (!projection || projectedConnections.some((section) =>
+    section.ref.id === "imessage" && editableSection(section)));
+  const messages = useIMessageSettings(messageClient, manageMessages, projection?.refresh);
   const lastConnectorRefresh = useRef(connectorRefreshKey);
   useEffect(() => {
     if (lastConnectorRefresh.current === connectorRefreshKey) return;
@@ -783,13 +798,10 @@ function ExtensionCapabilityResource({
   }, [showSaveBar]);
 
   // Auto-open the More & Advanced disclosure when a validation error targets a field inside it.
-  const advancedError = useMemo(
-    () => fieldsHaveError(moreAndAdvancedFields, fieldErrors, problems),
-    [moreAndAdvancedFields, fieldErrors, problems],
-  );
+  const advancedError = fieldsHaveError(moreAndAdvancedFields, fieldErrors, problems);
   useEffect(() => {
     if (advancedError) setAdvancedOpen(true);
-  }, [advancedError]);
+  }, [advancedError, fieldErrors, problems]);
 
   const p = detail;
   const lifecycle = projectedSections(projection, "lifecycle", "extension");
@@ -882,6 +894,7 @@ function ExtensionCapabilityResource({
     const connReadOnly = !!projection && !projectedConnections.some((section) => section.ref.id === c.id && editableSection(section));
     if (!showAuth) return true;
     if (c.error || (c.status !== "ok" && Boolean(c.guide?.length))) return true;
+    if (!connReadOnly && hasConnectorEnableSwitch(c)) return true;
     if (!connReadOnly && (c.id === "imessage" || c.id === "github")) return true;
     if (!connReadOnly && c.enabled === false) return true;
     if (!connReadOnly && isEnabled(c) && !isSignedIn(c) && (undescribed(c) || (signsInHere(c) && !showHeroAuthAction))) return true;
@@ -898,7 +911,7 @@ function ExtensionCapabilityResource({
       hasRequiredSecrets ||
       (editable && sections.connection.length > 0)
     );
-  const hasChannelSection = !!p && (!!channelId || (editable && sections.channel.length > 0));
+  const hasChannelSection = !!p && (!!channelId || !!independentChannel || (editable && sections.channel.length > 0));
   const inboxConnectors = connectors.filter((connector) => connectorHasInbox(connector) && (!projection ||
     projectedInbox.some((section) => section.ref.kind === "connector" && section.ref.id === connector.id && editableSection(section))));
   const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.extension === id);
@@ -917,6 +930,7 @@ function ExtensionCapabilityResource({
   const hasInboxSection =
     !!p && (
       inboxConnectors.length > 0 ||
+      messages.ai !== undefined ||
       showKnowledgeScope ||
       showSubscriptions ||
       (editable && sections.inbox.length > 0)
@@ -949,12 +963,26 @@ function ExtensionCapabilityResource({
           : lifecycleReason(p, false);
   const noUninstall = !p ? "" : offline ? t("settings-extensions.manager_offline") : lifecycleReason(p, true);
   const blocked = toggling || saving || offline || dangerBusy;
+  // A connector-bound channel uses its connector's switch. A contribution without a connector has its own preference.
+  const declaredConnectors = p?.contributes?.connectors;
+  const sharedConnector = channelContribution?.via === "connector" && p?.enabled !== false && declaredConnectors?.length === 1
+    ? connectors.find((c) => c.id === declaredConnectors[0] && hasConnectorEnableSwitch(c) && (!projection ||
+      projectedConnections.some((section) => section.ref.id === c.id && editableSection(section))))
+    : undefined;
+  const channelEnable = independentChannel ? {
+    name: independentChannel.title || channelCtl.detail?.name || independentChannel.id,
+    on: independentChannel.enabled,
+    disabled: blocked || !editableLifecycle || p?.enabled === false,
+    paused: !independentChannel.enabled && p?.enabled !== false,
+    change: (on: boolean) => void toggleContribution(independentChannel, on),
+  } : sharedConnector ? null : undefined;
 
   const refreshAll = () => {
     projection?.refresh();
     load();
     if (channelId) void channelCtl.load();
     void loadConnectors({ fresh: true });
+    messages.load(true);
   };
 
   const primarySync = connectors.find((c) => c.last_sync)?.last_sync;
@@ -1071,7 +1099,7 @@ function ExtensionCapabilityResource({
     ? t(p.read_only || p.source === "hub.json" ? "settings-extensions.read_only" : "settings-extensions.externally_managed")
     : undefined;
   const readOnlyAction = p && !editable && (p.read_only || p.source === "hub.json") ? (
-    <Button tone="secondary" size="sm" icon="external" href="/admin/extensions">
+    <Button tone="secondary" size="sm" icon="external" href={binding.client.adminUrl("extensions")}>
       {t("settings-integrations.open_admin")}
     </Button>
   ) : undefined;
@@ -1097,7 +1125,7 @@ function ExtensionCapabilityResource({
     (hasRequiredSecrets ? 1 : 0) +
     (editable && sections.connection.length > 0 ? 1 : 0) +
     (isGitHub ? 1 : 0);
-  const channelBlockCount = (channelId ? 1 : 0) + (editable && sections.channel.length > 0 ? 1 : 0);
+  const channelBlockCount = (channelId || independentChannel ? 1 : 0) + (editable && sections.channel.length > 0 ? 1 : 0);
   const inboxBlockCount =
     inboxConnectors.length +
     (showSubscriptions ? 1 : 0) +
@@ -1155,7 +1183,8 @@ function ExtensionCapabilityResource({
   const canChannelUnbind = Boolean(
     channelCtl.detail && !channelCtl.detail.read_only && channelCtl.detail.source !== "market" && isBound(channelCtl.detail),
   );
-  const editableConnectors = connectors.filter((c) => !projection || projectedConnections.some((section) => section.ref.id === c.id && editableSection(section)));
+  const editableConnectors = connectors.filter((c) => c.id !== "imessage" && (!projection ||
+    projectedConnections.some((section) => section.ref.id === c.id && editableSection(section))));
   const logoutConnectors = showAuth ? [] : editableConnectors.filter((c) => isSignedIn(c) || !!c.via);
   const dataConnectors = editableConnectors.filter((c) => storesData(c));
   const archiveConnectors = editableConnectors.filter((c) => c.archive !== undefined);
@@ -1275,7 +1304,6 @@ function ExtensionCapabilityResource({
             hideStatusHeader={connectionBlockCount === 1 && !connectorError}
             authManagedByHost={showAuth}
             hideDanger
-            hideEnableSwitch={connectors.length === 1}
             hideSignIn={showHeroAuthAction}
             readOnly={!!projection && !projectedConnections.some((section) => section.ref.id === c.id && editableSection(section))}
           />
@@ -1307,14 +1335,14 @@ function ExtensionCapabilityResource({
         {onOpenChannel && channelIds.length > 1 && channelIds.filter((cid) => cid !== channelId).map((cid) => (
           <ChannelLink key={cid} id={cid} manager={binding.client.managerId} onOpen={() => onOpenChannel(cid, binding.client.managerId)} />
         ))}
-        {channelId && (
+        {(channelId || independentChannel) && (
           <ChannelDeliveryBlock
             key={channelCtl.resourceKey}
             ctl={channelCtl}
             target={target}
-            hideRedundantEnable={channelIds.length <= 1}
+            enable={channelEnable}
             cardTitle={channelBlockCount > 1 ? t("settings-integrations.channel_routing_card_title") : undefined}
-            onSettings={onSettings}
+            onSettings={onSettings && ((url) => onSettings(url, manager))}
           />
         )}
         {editable && sections.channel.length > 0 && (
@@ -1330,6 +1358,11 @@ function ExtensionCapabilityResource({
 
     inbox: hasInboxSection ? (
       <>
+        {messages.ai !== undefined && (
+          <Group anchor="imessage-inbox-handling" footer={imessageAIFooter(messages.ai)}>
+            <IMessageSettingsRow messages={messages} />
+          </Group>
+        )}
         {inboxConnectors.map((c) => (
           <ConnectorInboxBlock
             manager={manager}
@@ -1642,7 +1675,9 @@ function ExtensionCapabilityResource({
       </>
     ) : undefined,
 
-    danger: showDangerZone ? (
+    danger: showDangerZone || messages.ai !== undefined ? (<>
+      {messages.ai !== undefined && <IMessageDangerZone messages={messages} />}
+      {showDangerZone && (
       <DangerZone
         title={t("settings-integrations.danger_account_data_title")}
         footer={dangerNotice || (showUninstall ? (uninstallable && !offline ? t("settings-extensions.market_installed_footer") : noUninstall) : undefined)}
@@ -1690,7 +1725,8 @@ function ExtensionCapabilityResource({
           </Row>
         )}
       </DangerZone>
-    ) : undefined,
+      )}
+    </>) : undefined,
   } : {};
 
   const footer = p && showSaveBar ? (

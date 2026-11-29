@@ -28,6 +28,47 @@ const EARLIER_RETRY_MAX_MS = 30_000;
 export const FEED_CACHE_SAVE_MS = 1000;
 /** Batches at or above this size commit in a React transition so large backlog frames do not block input. */
 const LARGE_ITEMS_BATCH_THRESHOLD = 100;
+/** Batches at or above this estimated payload size commit in a React transition so ~512 KiB WS chunks with fewer than 100 items do not freeze the main thread. */
+export const LARGE_ITEMS_BYTES_THRESHOLD = 64 * 1024;
+
+function estimateValueBytes(value: unknown, limit: number, depth = 0): number {
+  if (limit <= 0 || value == null) return 0;
+  if (typeof value === "string") return value.length;
+  if (typeof value !== "object" || depth >= 4) return 0;
+  let total = 0;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      total += estimateValueBytes(value[i], limit - total, depth + 1);
+      if (total >= limit) return total;
+    }
+    return total;
+  }
+  for (const v of Object.values(value)) {
+    total += estimateValueBytes(v, limit - total, depth + 1);
+    if (total >= limit) return total;
+  }
+  return total;
+}
+
+export function estimateBatchBytes(batch: Item[], limit = LARGE_ITEMS_BYTES_THRESHOLD): number {
+  let total = 0;
+  for (let i = 0; i < batch.length; i++) {
+    const item = batch[i];
+    if (item.text) total += item.text.length;
+    if (item.image?.data) total += item.image.data.length;
+    if (total >= limit) return total;
+    if (item.tool_input) total += estimateValueBytes(item.tool_input, limit - total);
+    if (total >= limit) return total;
+    if (item.fold?.latest_thinking?.text) total += item.fold.latest_thinking.text.length;
+    if (total >= limit) return total;
+  }
+  return total;
+}
+
+export function isLargeItemsBatch(batch: Item[]): boolean {
+  return batch.length >= LARGE_ITEMS_BATCH_THRESHOLD ||
+    estimateBatchBytes(batch, LARGE_ITEMS_BYTES_THRESHOLD) >= LARGE_ITEMS_BYTES_THRESHOLD;
+}
 
 // Independent newest-page reads still share one commit order across views of a session. Otherwise an older response
 // can land after a newer one and roll its own view and the shared page cache back to a stale snapshot.
@@ -106,6 +147,8 @@ export interface Transcript {
   history?: string;
   /** Monotonic counter bumped whenever a full-page replacement commits (e.g. history rewrite or gap-fill fallback). */
   replaceEpoch?: number;
+  /** A history rewrite / full-page replacement is currently in flight. */
+  replacing?: boolean;
   loading: boolean;
   /** The hub's first page came or failed: until then a cached page says nothing about what went in since. */
   firstRead: boolean;
@@ -175,6 +218,11 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const [streamEndedThrough, setStreamEndedThrough] = useState<number>();
   const reread = useRef<() => void>(() => {});
   const replacing = useRef(false);
+  const [isReplacing, setIsReplacing] = useState(false);
+  const setReplacing = useCallback((next: boolean) => {
+    replacing.current = next;
+    setIsReplacing(next);
+  }, []);
   const [notLive, setNotLive] = useState(false);
   const [reloading, setReloading] = useState(false);
   const cacheScope = opts.cache?.scope;
@@ -215,15 +263,20 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
   const liveShown = useRef("");
   const coalescer = useRef<ItemCoalescer | null>(null);
 
-  const apply = useCallback((batch: Item[]) => {
-    if (!batch.length) return;
-    if (batch.length >= LARGE_ITEMS_BATCH_THRESHOLD) {
+  const apply = useCallback((batch: Item[], after?: () => void) => {
+    if (!batch.length) {
+      after?.();
+      return;
+    }
+    if (isLargeItemsBatch(batch)) {
       startTransition(() => {
         setItems((have) => mergeItems(have, batch));
+        after?.();
       });
       return;
     }
     setItems((have) => mergeItems(have, batch));
+    after?.();
   }, []);
 
   const invalidateHistoryReads = useCallback(() => {
@@ -263,7 +316,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         saveIdle = undefined;
       }
     };
-    replacing.current = false;
+    setReplacing(false);
     const pageReadKey = sessionPath(mid, sid);
     const ctl = new AbortController();
     let pullCtl: AbortController | undefined;
@@ -394,7 +447,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       disownReads();
       cancelSave();
       itemCoalescer.cancel();
-      replacing.current = true;
+      setReplacing(true);
       authoritative = false;
       ready = false;
       covered.current = 0;
@@ -628,7 +681,10 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         if (skips) itemCoalescer.cancel();
         else itemCoalescer.flush();
         if (!replay) updateHasMore(latestMore);
-        if (skips) disownReads();
+        if (skips) {
+          disownReads();
+          setReplaceEpoch((n) => n + 1);
+        }
         latest = skips ? [] : withoutFolded(latest, batch);
         if (replay) visible = keepExpanded(batch);
         authoritative = true;
@@ -673,11 +729,14 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const batch = p.items ?? [];
       const changed = Boolean(p.history && history.current && p.history !== history.current);
       const active = authoritative && !replacing.current && !changed;
-      const replace = replacing.current || changed || !batch.length || (!active && skipsCached(batch));
+      const skips = !active && skipsCached(batch);
+      const replace = replacing.current || changed || !batch.length || skips;
       const buffered = replace ? (itemCoalescer.cancel(), []) : itemCoalescer.drain();
       const gap = active && !replace && batch[0].seq > covered.current + 1;
       if (replace) disownReads();
-      if (replacing.current || changed) setReplaceEpoch((n) => n + 1);
+      if (replacing.current || changed || skips || (!batch.length && itemsRef.current.length > 0)) {
+        setReplaceEpoch((n) => n + 1);
+      }
       const pushes = changed && !replacing.current && pendingHistory !== p.history ? [] : pendingItems;
       const refreshed = (have: Item[], page: Item[]) => mergeItems(mergeItems(replace ? [] : withoutFolded(have, page), page), withoutFolded(pushes, page));
       const visible = active ? keepExpanded(batch) : batch;
@@ -687,7 +746,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       if (replace || !active) updateHasMore(latestMore);
       history.current = p.history || pendingHistory || history.current;
       if (replacing.current || changed) endLive();
-      replacing.current = false;
+      setReplacing(false);
       authoritative = true;
       recovered();
       replacementReplay = undefined;
@@ -845,19 +904,22 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           return;
         }
         const older = p.items ?? [];
+        const prepended = older.some((item) => item.seq < first.seq);
+        if (prepended) read.page = Symbol();
+        const commitEarlierPage = () => {
+          if (read.page) setEarlierPage(read.page);
+        };
         if (older.length) {
           coalescer.current?.flush();
-          apply(older);
+          apply(older, commitEarlierPage);
+        } else {
+          commitEarlierPage();
         }
         updateHasMore(Boolean(p.has_more));
         setError("");
         earlierRetryAt.current = 0;
         earlierWait.current = 0;
-        if (p.items?.some((item) => item.seq < first.seq)) {
-          read.page = Symbol();
-          setEarlierPage(read.page);
-          return read.page;
-        }
+        if (read.page) return read.page;
       } catch (e) {
         if (!current()) return;
         // Kept in state for the caller to show; the next try waits instead of firing on every scroll tick.
@@ -907,6 +969,6 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     [mid, sid, apply],
   );
 
-  return { items, history: history.current, replaceEpoch, loading, firstRead, error, hasMore, loadingEarlier, earlierPage,
+  return { items, history: history.current, replaceEpoch, replacing: isReplacing, loading, firstRead, error, hasMore, loadingEarlier, earlierPage,
     loadEarlier, expandFold, streaming, streamEnded: streamEndedThrough !== undefined, streamEndedThrough, notLive, reloading, reload: () => reread.current() };
 }

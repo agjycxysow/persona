@@ -484,7 +484,9 @@ function renderShellWithOverlays() {
     root.render(
       <>
         <div data-app-shell="">
+          <div data-mac-bay-tools="" />
           <div data-sidebar-column="">
+            <a href="/overview" aria-current="page" data-probe="sidebar-active-row" className="bg-hover-2">Active</a>
             <div role="separator" data-probe="sidebar-separator" />
           </div>
           <main>
@@ -743,5 +745,75 @@ describe("compiled CSS backdrop-filter suppression & macOS Frosted Glass rules (
     expect(resolvePropCascade(subagentTopRow, "-webkit-app-region", cssRules, wide)).toBe("drag");
     expect(resolvePropCascade(subagentClose, "-webkit-app-region", cssRules, wide)).toBe("no-drag");
     expect(resolvePropCascade(subagentHeader, "height", cssRules, wide)).toBeNull();
+  });
+
+  it("applies high-contrast sidebar typography tokens across Default and Frosted Glass (light/dark) and restores solid ink under reduced transparency", () => {
+    const parseColor = (value: string | null) => {
+      expect(value).not.toBeNull();
+      const v = value!.trim();
+      if (/^#[0-9a-f]{8}$/i.test(v)) {
+        return {
+          r: parseInt(v.slice(1, 3), 16),
+          g: parseInt(v.slice(3, 5), 16),
+          b: parseInt(v.slice(5, 7), 16),
+          a: parseInt(v.slice(7, 9), 16) / 255,
+        };
+      }
+      const m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(v);
+      expect(m, `unexpected CSS color literal: ${v}`).not.toBeNull();
+      return { r: Number(m![1]), g: Number(m![2]), b: Number(m![3]), a: m![4] !== undefined ? Number(m![4]) : 1 };
+    };
+
+    renderShellWithOverlays();
+    const sidebarCol = host.querySelector<HTMLElement>("[data-sidebar-column]")!;
+    const bayTools = host.querySelector<HTMLElement>("[data-mac-bay-tools]")!;
+    const activeRow = host.querySelector<HTMLElement>('[data-probe="sidebar-active-row"]')!;
+
+    // Default (opaque) light & dark elevate --ink-2 inside the sidebar without altering global root tokens.
+    act(() => setSurfaceStyle("default"));
+    expect(resolvePropCascade(sidebarCol, "--ink-2", cssRules)).toBe("#383840");
+    document.documentElement.classList.add("dark");
+    expect(resolvePropCascade(sidebarCol, "--ink-2", cssRules)).toBe("#c8c8d0");
+    document.documentElement.classList.remove("dark");
+
+    // Frosted Glass (wide screen, no reduced transparency): pure-alpha vibrancy ink + smoked scrim floor.
+    act(() => setSurfaceStyle("liquid-glass"));
+    const glassMedia = ["(min-width:64rem)and(prefers-reduced-transparency:no-preference)"];
+
+    const lightCanvas = resolvePropCascade(document.documentElement, "--canvas", cssRules, glassMedia);
+    expect(lightCanvas).toMatch(/var\(--glass-t\)\s*\*\s*0?\.62/);
+    const lightInk = parseColor(resolvePropCascade(sidebarCol, "--ink", cssRules, glassMedia));
+    const lightInk2 = parseColor(resolvePropCascade(sidebarCol, "--ink-2", cssRules, glassMedia));
+    const lightInk3 = parseColor(resolvePropCascade(sidebarCol, "--ink-3", cssRules, glassMedia));
+    const lightBayInk3 = parseColor(resolvePropCascade(bayTools, "--ink-3", cssRules, glassMedia));
+    expect([lightInk.r, lightInk.g, lightInk.b]).toEqual([0, 0, 0]);
+    expect([lightInk2.r, lightInk2.g, lightInk2.b]).toEqual([0, 0, 0]);
+    expect([lightInk3.r, lightInk3.g, lightInk3.b]).toEqual([0, 0, 0]);
+    expect(lightInk.a).toBeGreaterThan(lightInk2.a);
+    expect(lightInk2.a).toBeGreaterThan(lightInk3.a);
+    expect(lightBayInk3.a).toBeGreaterThan(lightInk3.a);
+
+    document.documentElement.classList.add("dark");
+    const darkCanvas = resolvePropCascade(document.documentElement, "--canvas", cssRules, glassMedia);
+    expect(darkCanvas).toMatch(/var\(--glass-t\)\s*\*\s*0?\.62/);
+    const darkInk = parseColor(resolvePropCascade(sidebarCol, "--ink", cssRules, glassMedia));
+    const darkInk2 = parseColor(resolvePropCascade(sidebarCol, "--ink-2", cssRules, glassMedia));
+    const darkInk3 = parseColor(resolvePropCascade(sidebarCol, "--ink-3", cssRules, glassMedia));
+    const darkBayInk3 = parseColor(resolvePropCascade(bayTools, "--ink-3", cssRules, glassMedia));
+    expect([darkInk.r, darkInk.g, darkInk.b]).toEqual([255, 255, 255]);
+    expect([darkInk2.r, darkInk2.g, darkInk2.b]).toEqual([255, 255, 255]);
+    expect([darkInk3.r, darkInk3.g, darkInk3.b]).toEqual([255, 255, 255]);
+    expect(darkInk.a).toBeCloseTo(0.98, 2);
+    expect(darkInk2.a).toBeCloseTo(0.86, 2);
+    expect(darkInk3.a).toBeCloseTo(0.64, 2);
+    expect(darkBayInk3.a).toBeGreaterThan(darkInk3.a);
+    expect(resolvePropCascade(sidebarCol, "--shadow-btn", cssRules, glassMedia)).not.toContain("inset");
+    expect(resolvePropCascade(activeRow, "box-shadow", cssRules, glassMedia)).toBeNull();
+
+    // Reduced transparency: falls back to solid sidebar --ink-2 instead of translucent glass alpha.
+    const reduced = ["(prefers-reduced-transparency: reduce)"];
+    expect(resolvePropCascade(sidebarCol, "--ink-2", cssRules, reduced)).toBe("#c8c8d0");
+    document.documentElement.classList.remove("dark");
+    expect(resolvePropCascade(sidebarCol, "--ink-2", cssRules, reduced)).toBe("#383840");
   });
 });

@@ -22,7 +22,7 @@ func TestLarkCLIRecoveryPublicationRejectsCallsAndRetiredInstances(t *testing.T)
 			if err := w.store.botStore.PutSetting(w.ctx, connectorSettingsKey, cs); err != nil {
 				t.Fatal(err)
 			}
-			st := &dualLarkReadStore{Store: w.store}
+			st := &dualLarkReadStore{connectorSettingsStore: w.store}
 			st.failed.Store(true)
 			w.h.store = st
 			w.startRecoveryConnectors(t)

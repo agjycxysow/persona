@@ -7,6 +7,7 @@
     <string name="chat_task_detail_close">閉じる</string>
     <string name="chat_task_detail_failed">エージェントを起動できませんでした</string>
     <string name="chat_task_detail_remove">タスクを削除</string>
+    <string name="chat_task_detail_remove_body">このチャットから「%1$s」を削除しますか？この操作は取り消せません。関連するセッションは Agents に残ります。</string>
     <string name="chat_task_detail_starting">エージェントを起動中</string>
     <string name="chat_task_detail_starting_body">起動するとここにそのチャットが表示されます。</string>
     <string name="chat_task_detail_agent">エージェント</string>

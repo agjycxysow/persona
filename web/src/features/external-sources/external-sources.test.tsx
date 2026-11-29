@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { type InboxItem } from "../../lib/inbox";
-import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
+import { resetRoster, setRoster } from "../../lib/managers";
 import { parse } from "../../lib/router";
 import { getState } from "../../lib/store";
 import { TodosView } from "../../views/Todos";
@@ -12,7 +13,7 @@ import { InboxDetail } from "../../views/inbox/InboxDetail";
 import { ChannelPage } from "../../views/settings/Channels";
 import { IntegrationDetail } from "../../views/settings/IntegrationDetail";
 import { SourcesUI } from "../../views/subscriptions/SourcesUI";
-import { normalizeExternalBindingSummary, type BindingInput, type BindingMatch, type ExternalBinding, type ExternalPolicy, type ExternalRef } from "./api";
+import { normalizeExternalBindingSummary, readExternalPolicy, saveExternalPolicy, type BindingInput, type BindingMatch, type ExternalBinding, type ExternalPolicy, type ExternalRef } from "./api";
 import { ExternalSourceSettings } from "./ExternalSourceSettings";
 
 const assistant = "assistant";
@@ -66,7 +67,10 @@ const ok = (data: unknown, status = 200) => Response.json(data, { status });
 beforeEach(async () => {
   await initI18n("en");
   resetManagerChoice();
-  setRosterDefault(assistant);
+  setRoster({ default: assistant, managers: [
+    { id: assistant, name: "Home", online: true },
+    { id: "other-assistant", name: "Work", online: true },
+  ] });
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: false, media: query, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {},
   }));
@@ -153,8 +157,28 @@ afterEach(async () => {
   host.remove();
   Object.assign(getState(), before);
   vi.unstubAllGlobals();
+  resetRoster();
   resetManagerChoice();
   await initI18n("zh-Hans");
+});
+
+it("keeps a default assistant's policy baseline and save on that assistant when the hub default changes", async () => {
+  let hubDefault = assistant;
+  const scopedCalls: (string | null)[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options: RequestInit) => {
+    if (!url.includes("/assistant/external-source-policies?")) return ok({});
+    const owner = new Headers(options.headers).get("X-Persona-Manager");
+    scopedCalls.push(owner);
+    return ok({ external_ref: channel, policy: {
+      mode: options.method === "PUT" ? JSON.parse(options.body as string).mode
+        : (owner ?? hubDefault) === assistant ? "realtime" : "off",
+    } });
+  }));
+  hubDefault = "other-assistant"; // The browser has yet to receive the new roster.
+  expect((await readExternalPolicy(assistant, channel)).policy.mode).toBe("realtime");
+  chooseManager("other-assistant");
+  expect((await saveExternalPolicy(assistant, channel, { mode: "digest" })).policy.mode).toBe("digest");
+  expect(scopedCalls).toEqual([assistant, assistant]);
 });
 
 const render = (node: ReactNode) => act(async () => root.render(node));
@@ -274,7 +298,7 @@ describe("external sources in work and Inbox", () => {
 describe("external sources in Settings", () => {
   it.each([
     ["legacy Channels", () => <ChannelPage id="feishu" onBack={() => {}} onSettings={() => {}} />],
-    ["unified Integration detail", () => <IntegrationDetail integrationsV2 target={{ kind: "builtin", id: "chat-fixture", channelId: "feishu", connectorId: null }} />],
+    ["unified Integration detail", () => <IntegrationDetail integrationsV2 target={{ kind: "builtin", id: "chat-fixture", channelId: "feishu", connectorId: null, manager: "assistant" }} />],
     ["legacy Sources", () => <SourcesUI title="Sources" />],
     ["unified Data Flow", () => <SourcesUI title="Data Flow" initialView="graph" />],
   ] as const)("edits only channel defaults and links to work in %s", async (_name, view) => {
@@ -561,14 +585,14 @@ describe("external sources in Settings", () => {
     expect(host.querySelectorAll("[data-external-source-settings] ul li")).toHaveLength(7);
     await click("Show finished work (2)", host);
     await wait(() => expect(host.querySelectorAll("[data-external-source-settings] ul li")).toHaveLength(9));
-    expect(summaryRequests.at(-1)).toEqual({ manager: null, provider: "github", includeDone: "true" });
+    expect(summaryRequests.at(-1)).toEqual({ manager: assistant, provider: "github", includeDone: "true" });
 
     // Switching provider resets both expansion and include_done immediately without issuing an include_done=true fetch.
     await render(<ExternalSourceSettings manager={assistant} provider="lark" />);
     await wait(() => expect(host.textContent).toContain(`${assistant}:lark open task 1`));
     expect(host.querySelectorAll("[data-external-source-settings] ul li")).toHaveLength(5);
     expect(summaryRequests.filter((req) => req.provider === "lark")).toEqual([
-      { manager: null, provider: "lark", includeDone: null },
+      { manager: assistant, provider: "lark", includeDone: null },
     ]);
 
     // Expand again, then switch manager and verify reset + manager-scoped links.

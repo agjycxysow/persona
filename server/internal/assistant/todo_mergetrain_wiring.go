@@ -6,10 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -17,25 +16,28 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-type mergeTrainOutcome struct {
-	Tracked  bool
-	RepoKey  string
-	Decision mergetrain.Decision
-
-	turnWakeup superviseSignal
-}
-
 type mergeTrainTurnWake struct {
-	RepoKey       string `json:"repo_key"`
-	PreviousPRURL string `json:"previous_pr_url"`
-	PreviousState string `json:"previous_state"`
+	RepoKey       string    `json:"repo_key"`
+	PreviousPRURL string    `json:"previous_pr_url"`
+	PreviousState string    `json:"previous_state"`
+	QueuedAt      time.Time `json:"queued_at,omitzero"`
 }
 
 type mergeTrainBlockerCondition struct {
 	RepoKey     string `json:"repo_key,omitempty"`
 	PRURL       string `json:"pr_url,omitempty"`
 	LastHeadOID string `json:"last_head_oid,omitempty"`
-	MaxAttempts int    `json:"max_attempts,omitempty"`
+}
+
+type mergeTrainTiming struct {
+	QueuedAt time.Time `json:"queued_at"`
+	LeftAt   time.Time `json:"left_at,omitzero"`
+}
+
+type mergeTrainDeparture struct {
+	entry mergetrain.Entry
+	at    time.Time
+	state string
 }
 
 func mergeTrainBlockerID(prURL string) string {
@@ -43,238 +45,328 @@ func mergeTrainBlockerID(prURL string) string {
 	return "mt_" + hex.EncodeToString(sum[:8])
 }
 
-type mergeTrainCoordinator struct {
-	mu        sync.Mutex
-	train     *mergetrain.Train
-	checkedAt map[string]time.Time // by canonical PR URL
-}
-
-func (s *Service) resetMergeTrain() {
-	c := &s.mergeTrain
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.train = nil
-	clear(c.checkedAt)
-}
-
-func mergeTrainBlockerPR(targetRef, conditionJSON string) (string, mergeTrainBlockerCondition) {
+func mergeTrainBlockerPR(row db.TodoBlockerRow, todo Todo) (string, mergeTrainBlockerCondition) {
 	var condition mergeTrainBlockerCondition
-	_ = json.Unmarshal([]byte(conditionJSON), &condition)
-	for _, ref := range []string{condition.PRURL, targetRef} {
+	_ = json.Unmarshal([]byte(row.ConditionJSON), &condition)
+	for _, ref := range []string{condition.PRURL, row.TargetRef} {
 		if _, _, prURL, ok := mergetrain.ParsePRURL(ref); ok {
 			return prURL, condition
 		}
 	}
-	return "", condition
+
+	// Older rows could identify just the repository. Match an unambiguous saved PR.
+	repo := mergetrain.NormalizeRepoKey(firstNonEmpty(condition.RepoKey, row.TargetRef))
+	var pr string
+	for _, ref := range append([]string{todo.PRURL}, todo.PRs...) {
+		key, _, url, ok := mergetrain.ParsePRURL(ref)
+		if !ok || key != repo {
+			continue
+		}
+		if pr != "" && pr != url {
+			return "", condition
+		}
+		pr = url
+	}
+	return pr, condition
 }
 
-func (s *Service) clearMergeTrainBlocker(todoID, targetRef, conditionJSON string) {
-	c := &s.mergeTrain
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.train == nil {
+// noteMergeTrainObservation stores FIFO membership alongside the PR observation in the same stage write.
+// Polls for the same open round or terminal state keep the original times.
+func (st *todoStage) noteMergeTrainObservation(status TodoPRStatus, previous *TodoPRStatus, now time.Time) {
+	_, _, prURL, ok := mergetrain.ParsePRURL(status.URL)
+	if !ok {
 		return
 	}
-	prURL, condition := mergeTrainBlockerPR(targetRef, conditionJSON)
-	if prURL == "" {
-		// A legacy row with only a repo and to-do can be paired with a single known PR.
-		// Leave the queue alone if that identity is ambiguous.
-		repoKey := mergetrain.NormalizeRepoKey(firstNonEmpty(condition.RepoKey, targetRef))
-		for _, repo := range c.train.Snapshot().Repos {
-			if repo.RepoKey != repoKey {
-				continue
+	timing := st.MergeTrain[prURL]
+	switch status.State {
+	case "open":
+		if !timing.QueuedAt.IsZero() && timing.LeftAt.IsZero() {
+			return
+		}
+		timing = mergeTrainTiming{QueuedAt: now}
+		if previous != nil && previous.State == "open" && !previous.CheckedAt.IsZero() {
+			timing.QueuedAt = previous.CheckedAt
+		}
+	case "merged", "closed":
+		if timing.QueuedAt.IsZero() && previous != nil && previous.State == "open" {
+			timing.QueuedAt = previous.CheckedAt
+		}
+		if timing.QueuedAt.IsZero() || !timing.LeftAt.IsZero() {
+			return
+		}
+		timing.LeftAt = now
+	default:
+		return
+	}
+	st.MergeTrain = maps.Clone(st.MergeTrain)
+	if st.MergeTrain == nil {
+		st.MergeTrain = make(map[string]mergeTrainTiming)
+	}
+	st.MergeTrain[prURL] = timing
+}
+
+func (st *todoStage) pruneMergeTrain() {
+	if len(st.MergeTrain) == 0 {
+		return
+	}
+	kept := make(map[string]bool, len(st.PRs)+1)
+	for _, ref := range append([]string{st.PR}, st.PRs...) {
+		if _, _, url, ok := mergetrain.ParsePRURL(ref); ok {
+			kept[url] = true
+		}
+	}
+	st.MergeTrain = maps.Clone(st.MergeTrain)
+	maps.DeleteFunc(st.MergeTrain, func(url string, _ mergeTrainTiming) bool { return !kept[url] })
+}
+
+func (s *Service) readMergeTrain(ctx context.Context) (mergetrain.Snapshot, []mergeTrainDeparture, error) {
+	if !s.settings(ctx).todosV2On() {
+		return mergetrain.Snapshot{}, nil, nil
+	}
+	if _, err := s.loadTodoInventory(ctx); err != nil {
+		return mergetrain.Snapshot{}, nil, err
+	}
+
+	rowsByTask := make(map[string][]db.TodoBlockerRow)
+	if st, ok := s.store().(interface {
+		ListMergeTrainBlockers(context.Context) ([]db.TodoBlockerRow, error)
+	}); ok {
+		rows, err := st.ListMergeTrainBlockers(ctx)
+		if err != nil {
+			return mergetrain.Snapshot{}, nil, err
+		}
+		for _, row := range rows {
+			rowsByTask[row.TodoID] = append(rowsByTask[row.TodoID], row)
+		}
+	}
+
+	s.todos.mu.RLock()
+	var todos []Todo
+	for id, todo := range s.todos.todos {
+		if !todo.Cancelled() && (len(todo.mergeTrain) > 0 || len(rowsByTask[id]) > 0 ||
+			todo.DoneAt == nil && (todo.PRStatus != nil || len(todo.OtherPRs) > 0)) {
+			todos = append(todos, copyTodoLocked(todo))
+		}
+	}
+	s.todos.mu.RUnlock()
+
+	exclusions, err := s.mergeTrainPRExclusions(ctx, todos)
+	if err != nil {
+		return mergetrain.Snapshot{}, nil, err
+	}
+	var entries []mergetrain.Entry
+	var departures []mergeTrainDeparture
+	for _, todo := range todos {
+		live, left := mergeTrainTaskEntries(todo, rowsByTask[todo.ID], exclusions[todo.ID])
+		entries = append(entries, live...)
+		departures = append(departures, left...)
+	}
+	return mergetrain.Project(entries), departures, nil
+}
+
+func (s *Service) mergeTrainPRExclusions(ctx context.Context, todos []Todo) (map[string]map[string]bool, error) {
+	out := make(map[string]map[string]bool)
+	if len(todos) == 0 {
+		return out, nil
+	}
+	if batch, ok := s.store().(todoRepositoryBatchStore); ok {
+		ids := make([]string, 0, len(todos))
+		for _, t := range todos {
+			ids = append(ids, t.ID)
+		}
+		bindings, err := batch.ListTodoRepositories(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for id, rows := range bindings {
+			out[id] = nonDeliveryPRKeys(rows)
+		}
+		return out, nil
+	}
+	if _, ok := s.store().(todoRepositoryStore); ok {
+		for _, t := range todos {
+			rows, err := s.todoRepositoryBindings(ctx, t.ID)
+			if err != nil {
+				return nil, err
 			}
-			entries := slices.Concat(repo.Queue, repo.Escalated)
-			if repo.Head != nil {
-				entries = append(entries, *repo.Head)
+			out[t.ID] = nonDeliveryPRKeys(rows)
+		}
+	}
+	return out, nil
+}
+
+func mergeTrainTaskEntries(todo Todo, rows []db.TodoBlockerRow, excluded map[string]bool) ([]mergetrain.Entry, []mergeTrainDeparture) {
+	observed := make(map[string]TodoPRStatus)
+	for _, status := range todo.OtherPRs {
+		if _, _, pr, ok := mergetrain.ParsePRURL(status.URL); ok {
+			observed[pr] = status
+		}
+	}
+	if todo.PRStatus != nil {
+		if _, _, pr, ok := mergetrain.ParsePRURL(todo.PRStatus.URL); ok {
+			observed[pr] = *todo.PRStatus
+		}
+	}
+
+	firstBlocker := make(map[string]time.Time)
+	dismissals := make(map[string]time.Time)
+	for _, row := range rows {
+		pr, condition := mergeTrainBlockerPR(row, todo)
+		if pr == "" {
+			continue
+		}
+		if old := firstBlocker[pr]; old.IsZero() || row.CreatedAt.Before(old) {
+			firstBlocker[pr] = row.CreatedAt
+		}
+		status, seen := observed[pr]
+		if !seen && row.State == db.TodoBlockerStateActive {
+			observed[pr] = TodoPRStatus{URL: pr, State: "open", HeadOID: condition.LastHeadOID}
+		}
+		sameHead := !seen || condition.LastHeadOID == status.HeadOID || status.State != "open" && status.HeadOID == ""
+		if row.State == db.TodoBlockerStateCancelled && sameHead {
+			if !seen {
+				observed[pr] = TodoPRStatus{URL: pr, State: "open", HeadOID: condition.LastHeadOID}
 			}
-			for _, entry := range entries {
-				if entry.TodoID == todoID {
-					if prURL != "" {
-						return
-					}
-					prURL = entry.PRURL
-				}
+			if row.ResolvedAt != nil && row.ResolvedAt.After(dismissals[pr]) {
+				dismissals[pr] = *row.ResolvedAt
 			}
 		}
 	}
-	c.train.Forget(prURL)
+
+	var live []mergetrain.Entry
+	var left []mergeTrainDeparture
+	for pr, status := range observed {
+		if excluded[normalizePRKey(pr)] {
+			continue
+		}
+		repo, number, _, _ := mergetrain.ParsePRURL(pr)
+		timing := todo.mergeTrain[pr]
+		if timing.QueuedAt.IsZero() {
+			timing.QueuedAt = firstBlocker[pr]
+			if timing.QueuedAt.IsZero() && status.State == "open" {
+				timing.QueuedAt = status.CheckedAt
+				if timing.QueuedAt.IsZero() {
+					timing.QueuedAt = todo.CreatedAt
+				}
+			}
+		}
+		if timing.QueuedAt.IsZero() {
+			continue // A terminal PR first observed after it left never held the queue.
+		}
+		entry := mergetrain.Entry{TodoID: todo.ID, RepoKey: repo, PRNumber: number, PRURL: pr, QueuedAt: timing.QueuedAt,
+			Approved:    strings.EqualFold(status.Review, "approved") && !status.Draft,
+			ChecksGreen: strings.EqualFold(status.Checks, "success") && !status.Draft && !status.Conflicts}
+		if at := dismissals[pr]; !at.IsZero() && !at.Before(timing.QueuedAt) &&
+			(timing.LeftAt.IsZero() || at.Before(timing.LeftAt)) {
+			left = append(left, mergeTrainDeparture{entry: entry, at: at, state: "dismissed"})
+			continue
+		}
+		switch status.State {
+		case "open":
+			if todo.DoneAt == nil {
+				live = append(live, entry)
+			}
+		case "merged", "closed":
+			at := timing.LeftAt
+			if at.IsZero() {
+				at = status.CheckedAt
+			}
+			left = append(left, mergeTrainDeparture{entry: entry, at: at, state: status.State})
+		}
+	}
+	return live, left
 }
 
-func (s *Service) mergeTrainSnapshot(ctx context.Context) mergetrain.Snapshot {
-	if !s.settings(ctx).todosV2On() {
-		s.resetMergeTrain()
-		return mergetrain.Snapshot{}
+func (s *Service) mergeTrainHeadForWake(ctx context.Context, g superviseSignal) (mergetrain.Entry, bool, error) {
+	if g.MergeTrainTurn == nil {
+		return mergetrain.Entry{}, false, nil
 	}
-	c := &s.mergeTrain
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.train == nil {
-		return mergetrain.Snapshot{}
-	}
-	return c.train.Snapshot()
-}
-
-func mergeTrainHeadState(entry mergetrain.Entry) bool {
-	return entry.State == mergetrain.StateActive || entry.State == mergetrain.StateAwaitingApproval
-}
-
-func (s *Service) mergeTrainHeadForWake(g superviseSignal) (mergetrain.Entry, bool) {
-	c := &s.mergeTrain
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.train == nil || g.MergeTrainTurn == nil {
-		return mergetrain.Entry{}, false
-	}
-	head, ok := c.train.Head(g.MergeTrainTurn.RepoKey)
-	_, _, prURL, _ := mergetrain.ParsePRURL(g.PRURL)
-	return head, ok && mergeTrainHeadState(head) && head.PRURL == prURL && head.TodoID == g.Todo
-}
-
-func mergeTrainTurnSignal(repoKey, previousPR string, status TodoPRStatus, head mergetrain.Entry) superviseSignal {
-	at := status.terminalAt
-	if at.IsZero() {
-		at = status.CheckedAt
-	}
-	if at.IsZero() {
-		at = time.Now()
-	}
-	return superviseSignal{
-		Todo: head.TodoID, Kind: sigMergeTrainTurn, PRURL: head.PRURL,
-		Key:            previousPR + "@" + status.State + "@" + at.UTC().Format(time.RFC3339Nano),
-		MergeTrainTurn: &mergeTrainTurnWake{RepoKey: repoKey, PreviousPRURL: previousPR, PreviousState: status.State},
-	}
-}
-
-// onPRStatusMergeTrain follows an observed PR through the repository queue and stores conflict
-// evidence. Forge observations never count as rebase attempts. The existing PR feedback path
-// already wakes supervisors about conflicts.
-func (s *Service) onPRStatusMergeTrain(ctx context.Context, todo Todo, status TodoPRStatus) mergeTrainOutcome {
-	if !s.settings(ctx).todosV2On() {
-		s.resetMergeTrain()
-		return mergeTrainOutcome{}
-	}
-	repoKey, _, prURL, ok := mergetrain.ParsePRURL(status.URL)
-	if todo.ID == "" || !ok {
-		return mergeTrainOutcome{}
-	}
-	status.State = strings.ToLower(strings.TrimSpace(status.State))
-	if status.State != "open" && status.State != "merged" && status.State != "closed" {
-		return mergeTrainOutcome{}
-	}
-
-	out, changed, resolved, err := s.applyMergeTrainObservation(ctx, todo.ID, repoKey, prURL, status)
+	snap, _, err := s.readMergeTrain(ctx)
 	if err != nil {
-		s.logf("merge train: persist observation of %s: %v", prURL, err)
+		return mergetrain.Entry{}, false, err
 	}
-	if changed {
+	head, ok := snap.Head(g.MergeTrainTurn.RepoKey)
+	_, _, prURL, _ := mergetrain.ParsePRURL(g.PRURL)
+	round := g.MergeTrainTurn.QueuedAt
+	return head, ok && head.PRURL == prURL && head.TodoID == g.Todo && (round.IsZero() || round.Equal(head.QueuedAt)), nil
+}
+
+// publishMergeTrainTurns is shared by merge, close, dismissal and recovery. A departure can promote
+// only a PR already queued behind it. The head's membership is the stable deduplication key.
+func (s *Service) publishMergeTrainTurns(ctx context.Context) {
+	snap, departed, err := s.readMergeTrain(ctx)
+	if err != nil {
+		s.logf("merge train: read queue for wakeups: %v", err)
+		return
+	}
+	byRepo := make(map[string][]mergeTrainDeparture)
+	for _, d := range departed {
+		byRepo[d.entry.RepoKey] = append(byRepo[d.entry.RepoKey], d)
+	}
+	cfg := s.settings(ctx)
+	for _, repo := range snap.Repos {
+		head := *repo.Head
+		var previous mergeTrainDeparture
+		for _, d := range byRepo[repo.RepoKey] {
+			if d.entry.PRURL != head.PRURL && d.entry.Before(head) && !d.at.Before(head.QueuedAt) &&
+				(d.at.After(previous.at) || d.at.Equal(previous.at) && previous.entry.Before(d.entry)) {
+				previous = d
+			}
+		}
+		if previous.at.IsZero() {
+			continue
+		}
+		if todo, ok := s.todoNow(head.TodoID); ok && todo.DoneAt == nil && !todo.Cancelled() {
+			s.signal(superviseSignal{Todo: todo.ID, Kind: sigMergeTrainTurn, PRURL: head.PRURL,
+				Key: head.PRURL + "@" + head.QueuedAt.UTC().Format(time.RFC3339Nano),
+				To:  s.todoReadySupervisor(ctx, cfg, todo),
+				MergeTrainTurn: &mergeTrainTurnWake{RepoKey: repo.RepoKey, PreviousPRURL: previous.entry.PRURL,
+					PreviousState: previous.state, QueuedAt: head.QueuedAt}})
+		}
+	}
+}
+
+// onPRStatusMergeTrain retains actual conflict evidence. The queue's membership and order come
+// from saved observations and blocker edges. Conflict handling belongs to the notified supervisor.
+func (s *Service) onPRStatusMergeTrain(ctx context.Context, todo Todo, status TodoPRStatus, departed bool) {
+	if !s.settings(ctx).todosV2On() {
+		return
+	}
+	repo, _, pr, ok := mergetrain.ParsePRURL(status.URL)
+	if !ok || todo.ID == "" || status.State != "open" && status.State != "merged" && status.State != "closed" {
+		return
+	}
+	s.blockerReconcile.mu.Lock()
+	if now, found := s.todoNow(todo.ID); found {
+		if latest, known := todoObservedPRState(now, status.URL); known && (status.CheckedAt.Before(latest.CheckedAt) ||
+			latest.State == "merged" && status.State != "merged") {
+			s.blockerReconcile.mu.Unlock()
+			return
+		}
+	}
+	write, err := s.storeMergeTrainObservation(ctx, todo.ID, repo, pr, status)
+	s.blockerReconcile.mu.Unlock()
+	if err != nil {
+		s.logf("merge train: persist observation of %s: %v", pr, err)
+	}
+	if write.changed {
 		s.todosChanged(ctx)
 	}
-	for _, row := range resolved {
+	for _, row := range write.resolved {
 		ready, err := s.blockerUnblockStillHolds(ctx, superviseSignal{Todo: row.TodoID, Key: blockerResolutionKey(row)})
 		if ready || err != nil {
 			s.emitTodoBlockerWake(ctx, todoBlockerWake{last: row})
 		}
 	}
-	if len(resolved) > 0 {
+	if len(write.resolved) > 0 {
 		s.sweepAdmissionQueue(ctx)
 	}
-	if wake := out.turnWakeup; wake.Todo != "" {
-		if next, ok := s.todoNow(wake.Todo); ok && next.DoneAt == nil && !next.Cancelled() {
-			wake.To = s.todoReadySupervisor(ctx, s.settings(ctx), next)
-			s.signal(wake)
-		}
+	if departed || len(write.resolved) > 0 && (status.State == "merged" || status.State == "closed") {
+		s.publishMergeTrainTurns(ctx)
 	}
-	return out
-}
-
-func (s *Service) applyMergeTrainObservation(ctx context.Context, todoID, repoKey, prURL string, status TodoPRStatus) (mergeTrainOutcome, bool, []db.TodoBlockerRow, error) {
-	// Keep the observed row and queue transition ordered with other PR observations and blocker reconciliation.
-	s.blockerReconcile.mu.Lock()
-	defer s.blockerReconcile.mu.Unlock()
-	c := &s.mergeTrain
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	out := mergeTrainOutcome{RepoKey: repoKey}
-	if !s.settings(ctx).todosV2On() || !status.CheckedAt.IsZero() && status.CheckedAt.Before(c.checkedAt[prURL]) {
-		return out, false, nil, nil
-	}
-	if c.train == nil {
-		c.train = mergetrain.New()
-		c.checkedAt = make(map[string]time.Time)
-	}
-	old, seen := c.train.Entry(prURL)
-	if seen {
-		if old.State == mergetrain.StateMerged && status.State != "merged" {
-			return out, false, nil, nil
-		}
-		todoID = old.TodoID
-	}
-	write, err := s.storeMergeTrainObservation(ctx, todoID, repoKey, prURL, status)
-	changed, resolved := write.changed, write.resolved
-	if err != nil {
-		return out, changed, resolved, err
-	}
-	if !seen && write.owner != "" {
-		todoID = write.owner
-	}
-	if !status.CheckedAt.IsZero() {
-		c.checkedAt[prURL] = status.CheckedAt
-	}
-
-	if status.State != "open" {
-		before, _ := c.train.Head(repoKey)
-		if status.State == "merged" {
-			out.Decision, err = c.train.RecordMerged(prURL)
-		} else {
-			out.Decision, err = c.train.Cancel(prURL)
-		}
-		if err != nil {
-			return out, changed, resolved, nil
-		}
-		out.Tracked = true
-		after, _ := c.train.Head(repoKey)
-		if after.PRURL != before.PRURL && mergeTrainHeadState(after) {
-			out.turnWakeup = mergeTrainTurnSignal(repoKey, prURL, status, after)
-		}
-		return out, changed || old.State != mergetrain.StateMerged && old.State != mergetrain.StateCancelled, resolved, nil
-	}
-
-	approved := strings.EqualFold(strings.TrimSpace(status.Review), "approved") && !status.Draft
-	policy := mergetrain.PolicyHumanReviewRequired
-	if approved {
-		policy = mergetrain.PolicyAutoMerge
-	}
-	entry, err := c.train.Enqueue(mergetrain.Entry{TodoID: todoID, PRURL: prURL, Policy: policy, Approved: approved})
-	if err != nil {
-		return out, changed, resolved, err
-	}
-	if approved && !entry.Approved {
-		if _, err := c.train.Approve(prURL); err == nil {
-			entry, _ = c.train.Entry(prURL)
-		}
-	}
-	out.Tracked = true
-	out.Decision = mergetrain.Decision{RepoKey: repoKey, TodoID: entry.TodoID, State: entry.State, Action: mergetrain.ActionWaitQueue}
-	switch {
-	case entry.State == mergetrain.StateEscalated:
-		out.Decision.Action = mergetrain.ActionEscalateNeedsUser
-		out.Decision.Reason = entry.LastError
-	case status.Conflicts:
-		out.Decision.Reason = "waiting on merge conflict resolution"
-	case mergeTrainHeadState(entry):
-		green := strings.EqualFold(strings.TrimSpace(status.Checks), "success") && !status.Draft
-		if !approved && (entry.Policy == mergetrain.PolicyAutoMerge || entry.Approved) {
-			green = false
-		}
-		out.Decision = c.train.EvaluateHead(repoKey, green)
-	}
-	return out, changed || !seen || old.State != out.Decision.State || old.Approved != entry.Approved, resolved, nil
 }
 
 type mergeTrainObservationWrite struct {
-	owner    string
 	changed  bool
 	resolved []db.TodoBlockerRow
 }
@@ -294,16 +386,15 @@ func (s *Service) storeMergeTrainObservation(ctx context.Context, todoID, repoKe
 	var result mergeTrainObservationWrite
 	var writeErr error
 	for _, row := range rows {
-		storedPR, condition := mergeTrainBlockerPR(row.TargetRef, row.ConditionJSON)
+		owner, _ := s.todoNow(row.TodoID)
+		storedPR, condition := mergeTrainBlockerPR(row, owner)
 		if storedPR != prURL {
 			continue
 		}
 		if row.State != db.TodoBlockerStateActive {
-			dismissed = dismissed || row.State == db.TodoBlockerStateCancelled && condition.LastHeadOID == status.HeadOID
+			dismissed = dismissed || row.State == db.TodoBlockerStateCancelled && condition.LastHeadOID == status.HeadOID &&
+				!row.UpdatedAt.Before(owner.mergeTrain[prURL].QueuedAt)
 			continue
-		}
-		if result.owner == "" {
-			result.owner = row.TodoID
 		}
 		if !conflict {
 			saved, err := st.ResolveTodoBlocker(ctx, row.ID, now)
@@ -343,22 +434,19 @@ func (s *Service) storeMergeTrainObservation(ctx context.Context, todoID, repoKe
 }
 
 type mergeTrainQueueItemView struct {
-	TodoID         string `json:"todo_id"`
-	PRNumber       int    `json:"pr_number,omitempty"`
-	PRURL          string `json:"pr_url,omitempty"`
-	State          string `json:"state"`
-	Policy         string `json:"policy"`
-	Approved       bool   `json:"approved"`
-	Position       int    `json:"position"`
-	RebaseFailures int    `json:"rebase_failures,omitempty"`
-	LastError      string `json:"last_error,omitempty"`
+	TodoID   string `json:"todo_id"`
+	PRNumber int    `json:"pr_number,omitempty"`
+	PRURL    string `json:"pr_url,omitempty"`
+	State    string `json:"state"`
+	Policy   string `json:"policy"`
+	Approved bool   `json:"approved"`
+	Position int    `json:"position"`
 }
 
 type mergeTrainRepoQueueView struct {
-	RepoKey   string                    `json:"repo_key"`
-	Head      *mergeTrainQueueItemView  `json:"head,omitempty"`
-	Queue     []mergeTrainQueueItemView `json:"queue"`
-	Escalated []mergeTrainQueueItemView `json:"escalated,omitempty"`
+	RepoKey string                    `json:"repo_key"`
+	Head    *mergeTrainQueueItemView  `json:"head,omitempty"`
+	Queue   []mergeTrainQueueItemView `json:"queue"`
 }
 
 type mergeTrainTodoBadgeView struct {
@@ -374,16 +462,18 @@ type mergeTrainSnapshotResponse struct {
 }
 
 func mergeTrainItemView(e mergetrain.Entry, pos int) mergeTrainQueueItemView {
+	policy := "human_review_required"
+	if e.Approved {
+		policy = "auto_merge" // Legacy snapshot label for a PR with an approved review.
+	}
 	return mergeTrainQueueItemView{
-		TodoID:         e.TodoID,
-		PRNumber:       e.PRNumber,
-		PRURL:          e.PRURL,
-		State:          string(e.State),
-		Policy:         string(e.Policy),
-		Approved:       e.Approved,
-		Position:       pos,
-		RebaseFailures: e.RebaseFailures,
-		LastError:      e.LastError,
+		TodoID:   e.TodoID,
+		PRNumber: e.PRNumber,
+		PRURL:    e.PRURL,
+		State:    string(e.State),
+		Policy:   policy,
+		Approved: e.Approved,
+		Position: pos,
 	}
 }
 
@@ -394,8 +484,7 @@ func buildMergeTrainSnapshotResponse(snap mergetrain.Snapshot, hidden map[string
 	}
 	addBadge := func(todoID string, next mergeTrainTodoBadgeView) {
 		current, exists := resp.ByTodo[todoID]
-		if !exists || current.State != string(mergetrain.StateEscalated) &&
-			(next.State == string(mergetrain.StateEscalated) || next.Position < current.Position) {
+		if !exists || next.Position < current.Position {
 			resp.ByTodo[todoID] = next
 		}
 	}
@@ -438,18 +527,7 @@ func buildMergeTrainSnapshotResponse(snap mergetrain.Snapshot, hidden map[string
 				State:      string(e.State),
 			})
 		}
-		for _, e := range rs.Escalated {
-			if hidden[e.TodoID] {
-				continue
-			}
-			rv.Escalated = append(rv.Escalated, mergeTrainItemView(e, 0))
-			addBadge(e.TodoID, mergeTrainTodoBadgeView{
-				RepoKey:  rs.RepoKey,
-				Position: 0,
-				State:    string(e.State),
-			})
-		}
-		if rv.Head != nil || len(rv.Queue) > 0 || len(rv.Escalated) > 0 {
+		if rv.Head != nil || len(rv.Queue) > 0 {
 			resp.Repos = append(resp.Repos, rv)
 		}
 	}
@@ -464,7 +542,11 @@ func (s *Service) todoMergeTrainRoutes() {
 			apierr.Write(w, http.StatusConflict, errors.New("merge train queue requires todos_v2 to be enabled"))
 			return
 		}
-		snap := s.mergeTrainSnapshot(ctx)
+		snap, _, err := s.readMergeTrain(ctx)
+		if err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
 		var hidden map[string]bool
 		if r.Header.Get(RoleHeader) == roleExtension {
 			if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -477,9 +559,6 @@ func (s *Service) todoMergeTrainRoutes() {
 					ids = append(ids, rs.Head.TodoID)
 				}
 				for _, e := range rs.Queue {
-					ids = append(ids, e.TodoID)
-				}
-				for _, e := range rs.Escalated {
 					ids = append(ids, e.TodoID)
 				}
 			}

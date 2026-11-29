@@ -396,11 +396,12 @@ func TestTodosV2BoardMergedAcrossManagers(t *testing.T) {
 	ra.set(aList+`,"board":`+a+`}`, "", 0)
 	rb.set(bList+`,"board":`+b+`}`, "", 0)
 
-	read := func(want string) string {
+	read := func(want string, boards map[string]string) string {
 		t.Helper()
 		resp, body := todoViewGet(t, h, srv, "/api/v1/todos", nil)
 		var list struct {
-			Board json.RawMessage `json:"board"`
+			Board           json.RawMessage            `json:"board"`
+			BoardsByManager map[string]json.RawMessage `json:"boards_by_manager"`
 		}
 		if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &list) != nil {
 			t.Fatalf("list: %d %s", resp.StatusCode, body)
@@ -408,16 +409,25 @@ func TestTodosV2BoardMergedAcrossManagers(t *testing.T) {
 		if want == "" && list.Board != nil || want != "" && !sameJSONValue(string(list.Board), want) {
 			t.Fatalf("board = %s, want %s", list.Board, want)
 		}
+		if len(boards) == 0 && list.BoardsByManager != nil || len(list.BoardsByManager) != len(boards) {
+			t.Fatalf("boards_by_manager = %v, want IDs from %v", list.BoardsByManager, boards)
+		}
+		for id, board := range boards {
+			if got := string(list.BoardsByManager[id]); !sameJSONValue(got, board) {
+				t.Errorf("boards_by_manager[%q] = %s, want %s", id, got, board)
+			}
+		}
 		return resp.Header.Get("ETag")
 	}
-	tag := read(expected)
-	if again := read(expected); tag == "" || again != tag {
+	both := map[string]string{assistantwire.AssistantID: a, "m-0c0c0c": b}
+	tag := read(expected, both)
+	if again := read(expected, both); tag == "" || again != tag {
 		t.Fatalf("identical board merges gave different ETags: %q and %q", tag, again)
 	}
 	ra.set(aList+`}`, "", 0)
-	read(b) // An older default manager has no board.
+	read(b, map[string]string{"m-0c0c0c": b}) // An older default manager has no board.
 	rb.set(bList+`}`, "", 0)
-	read("") // No manager publishes a board.
+	read("", nil) // No manager publishes a board.
 
 	answers := []listAnswer{listOf("assistant", 200, aList+`,"board":`+a+`}`)}
 	sums := todoListSums(answers)

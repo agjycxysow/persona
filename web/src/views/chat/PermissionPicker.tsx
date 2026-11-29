@@ -11,6 +11,7 @@ import { onPermissionPicker } from "../../lib/permissions-command";
 import { BYPASS_MODE, BYPASS_WARNING, listedModeNow, listedModeOption, listedModesOf, modeTitle, PERMISSION_MODES } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import { cx, Menu, useMenu } from "../../ui/atoms";
+import { askConfirm } from "../../ui/confirm";
 import type { MenuItem } from "../../ui/menu-model";
 import { Icon, type IconName } from "../../ui/icons";
 import { t } from "../../i18n";
@@ -118,6 +119,11 @@ const beforePlan = new Map<string, string>();
 export function usePlanMode(session: Session | undefined, assistant?: boolean): PlanMode | undefined {
   const latest = useRef(session);
   latest.current = session;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const key = session ? `${session.machine_id}/${session.session_id}` : "";
   const mode = session?.permission_mode;
   useEffect(() => {
@@ -128,8 +134,14 @@ export function usePlanMode(session: Session | undefined, assistant?: boolean): 
     if (!s) return;
     const to = s.permission_mode === PLAN ? leavePlanTo(s, beforePlan.get(`${s.machine_id}/${s.session_id}`), assistant) : PLAN;
     // into Plan mode from a Full access the agent can't come back to asks first, as the picker's row does
-    if (modeConfirmation(s, to, assistant) === "leave" && !confirm(`${t("chat-sessiondialogs.leave_bypass_confirm", { mode: modeTitle(to) })}\n\n${t("chat-sessiondialogs.leave_bypass_detail")}`)) return;
-    void applyModes(() => latest.current ?? s, { permission_mode: to });
+    const apply = () => void applyModes(() => latest.current ?? s, { permission_mode: to });
+    if (modeConfirmation(s, to, assistant) !== "leave") return apply();
+    const verb = t("chat-sessiondialogs.leave_bypass_confirm", { mode: modeTitle(to) });
+    void askConfirm({ title: verb, message: t("chat-sessiondialogs.leave_bypass_detail"), confirmLabel: verb }).then((ok) => {
+      const current = latest.current;
+      if (ok && mounted.current && current?.machine_id === s.machine_id && current.session_id === s.session_id
+        && current.permission_mode === s.permission_mode) apply();
+    });
   }, [assistant]);
   const on = mode === PLAN;
   return useMemo(() => (key ? { on, toggle } : undefined), [key, on, toggle]);

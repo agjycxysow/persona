@@ -3,12 +3,14 @@ package assistant
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -18,37 +20,75 @@ var silentOwnerResultFinish = json.RawMessage(`{"visibility":"silent","summary":
 
 func ownerDeliveryTask(t *testing.T, st Store) (*Service, *fakeHub, Todo, time.Time) {
 	t.Helper()
-	ctx := t.Context()
 	s, f := newQuietServiceTimed(t, st, heldSuperviseTimings())
-	raw := json.RawMessage(`{"tasks":[{"title":"Compare two samples","prompt":"Check whether the samples match.","machine":"box","cwd":"/code/app","readonly":true,"user_requested":true}]}`)
-	if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
-	plans, err := s.conversationPlans(ctx, "conv1")
-	if err != nil || len(plans) != 1 {
-		t.Fatalf("expected one plan: %d, %v", len(plans), err)
-	}
-	if plan := plans[0]; plan.State == planOpen {
-		if _, err := s.startPlan(ctx, plan.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitFor(t, "task Agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	todo := onlyTodo(s)
+	todo := startOwnerDeliveryTask(t, s, PlanTask{Title: "Compare two samples", Prompt: "Check whether the samples match.", Cwd: "/code/app"})
 	f.mu.Lock()
-	f.judge = `{"verdict":"done","reason":"The checksums agree."}`
+	f.judge = `{"verdict":"done","reason":"The read-only checks are complete."}`
 	f.mu.Unlock()
 	return s, f, todo, ownerDeliveryAgentTurn(t, s, f, todo.ID)
 }
 
+func startOwnerDeliveryTask(t *testing.T, s *Service, task PlanTask) Todo {
+	t.Helper()
+	ctx := t.Context()
+	task.Machine, task.Readonly, task.UserRequested = "box", true, true
+	raw, err := json.Marshal(map[string][]PlanTask{"tasks": {task}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
+		t.Fatal(err)
+	}
+	plans, err := s.conversationPlans(ctx, "conv1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(plans, func(p *TaskPlan) bool { return len(p.Tasks) == 1 && p.Tasks[0].Title == task.Title })
+	if index < 0 {
+		t.Fatal("missing investigation plan")
+	}
+	plan := plans[index]
+	if plan.State == planOpen {
+		if _, err := s.startPlan(ctx, plan.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var todo Todo
+	waitFor(t, "task Agent", func() bool {
+		s.todos.mu.RLock()
+		defer s.todos.mu.RUnlock()
+		for _, td := range s.todos.todos {
+			if td.PlanID == plan.ID && len(td.Agents) == 1 {
+				todo = copyTodoLocked(td)
+				return true
+			}
+		}
+		return false
+	})
+	return todo
+}
+
 func ownerDeliveryAgentTurn(t *testing.T, s *Service, f *fakeHub, id string) time.Time {
 	t.Helper()
-	agentTurn(s, f, proto.StatusWorking, "", 0)
+	agent := todoNow(s, id).Agents[0]
+	ctx := t.Context()
+	setStatus := func(status, state, text string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		rows := slices.DeleteFunc(f.sessions[agent.MachineID], func(row proto.Session) bool { return row.SessionID == agent.SessionID })
+		f.sessions[agent.MachineID] = append(rows, proto.Session{
+			MachineID: agent.MachineID, SessionID: agent.SessionID, Cwd: agent.Cwd, Agent: "claude",
+			Status: status, State: state, LastText: text, UpdatedAt: time.Now(),
+		})
+	}
+	setStatus(proto.StatusWorking, proto.StateWorking, "")
+	s.taskWorking(ctx, agent.MachineID, agent.SessionID, startRow{})
 	now := time.Now().UTC()
 	items := ownerDeliveryReply(ownerDeliveryInput(now, false), now)
 	items[2].ID = now.Format(time.RFC3339Nano)
-	ownerDeliveryHistory(f, "s1", items...)
-	agentTurn(s, f, proto.StatusDone, investigationAnswer, 0)
+	ownerDeliveryHistory(f, agent.SessionID, items...)
+	setStatus(proto.StatusDone, proto.StateUnread, investigationAnswer)
+	s.taskTurnEnded(ctx, agent.MachineID, agent.SessionID)
 	waitFor(t, "supervisor review", func() bool { return todoNow(s, id).Supervision.State == reviewPending })
 	turn, ok := s.turnOf(t.Context(), id)
 	if !ok || turn.Key != items[2].ID {
@@ -115,16 +155,18 @@ func assertOwnerResultRefused(t *testing.T, s *Service, id string, err error) {
 }
 
 func TestOwnerResultRequiresCurrentVisibleReply(t *testing.T) {
-	for _, name := range []string{"visible", "promoted", "stale", "same time", "new Agent turn", "Agent resumed", "silent", "empty promoted", "narration"} {
+	for _, name := range []string{"visible", "promoted", "stale", "same time", "new Agent turn", "Agent resumed", "silent", "empty promoted",
+		"narration", "other conversation", "missing reply ID", "unbound legacy reply", "queued wake", "late duration"} {
 		t.Run(name, func(t *testing.T) {
 			s, f, todo, at := ownerDeliveryTask(t, nil)
 			after := at.Add(time.Nanosecond)
-			before := at.Add(-time.Minute)
-			input := ownerDeliveryInput(before, false)
+			turn, _ := s.turnOf(t.Context(), todo.ID)
+			input := ownerDeliveryInput(after, true)
+			input.Source.ConversationID = todo.Origin
+			input.Source.TaskResultTurnID = proto.TaskResultTurnID(receiptID(todo.ID, turn))
 			items := ownerDeliveryReply(input, after)
 			switch name {
 			case "promoted", "silent", "empty promoted":
-				input = ownerDeliveryInput(before, true)
 				visibility := "user"
 				if name == "silent" {
 					visibility = "silent"
@@ -138,14 +180,28 @@ func TestOwnerResultRequiresCurrentVisibleReply(t *testing.T) {
 			case "same time":
 				items = ownerDeliveryReply(input, at)
 			case "new Agent turn":
-				if latest := ownerDeliveryAgentTurn(t, s, f, todo.ID); !latest.After(after) {
+				latest := ownerDeliveryAgentTurn(t, s, f, todo.ID)
+				if !latest.After(after) {
 					t.Fatal("the second Agent turn must end after the visible reply")
 				}
+				// A delayed wake can land after the next worker turn, while still naming the previous one.
+				input.TS = latest.Add(time.Second)
+				items = ownerDeliveryReply(input, input.TS)
 			case "Agent resumed":
 				// The start arrived before the new runtime row. Its prior, stopped row still looks current.
 				s.taskWorking(t.Context(), "box", "s1", startRow{})
 			case "narration":
 				items[1].Narration = true
+			case "other conversation":
+				input.Source.ConversationID = "other"
+			case "missing reply ID":
+				items[1].ID = ""
+			case "unbound legacy reply":
+				input.Source.TaskResultTurnID = ""
+			case "queued wake":
+				items[0].Queued = true
+			case "late duration":
+				items[2].TurnDuration = &proto.TurnDuration{UserItemID: "previous-input"}
 			}
 			ownerDeliveryHistory(f, todo.Origin, items...)
 			_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted}))
@@ -158,6 +214,66 @@ func TestOwnerResultRequiresCurrentVisibleReply(t *testing.T) {
 				assertOwnerResultRefused(t, s, todo.ID, err)
 			}
 		})
+	}
+}
+
+func TestOwnerResultDoesNotCrossInvestigationsInOneConversation(t *testing.T) {
+	s, f, first, _ := ownerDeliveryTask(t, nil)
+	second := startOwnerDeliveryTask(t, s, PlanTask{Title: "Check data format", Prompt: "Identify the input file format.", Cwd: "/code/data"})
+	afterBoth := ownerDeliveryAgentTurn(t, s, f, second.ID).Add(time.Nanosecond)
+	ctx := t.Context()
+	var turn taskTurn
+	waitFor(t, "review wake for the first investigation", func() bool {
+		turn, _ = s.turnOf(ctx, first.ID)
+		return turn.Signal != nil && turn.Signal.Kind == sigReview
+	})
+	g := superviseSignal{Todo: first.ID, Kind: sigReview, Key: turn.Signal.Key, Recipient: turn.Signal.Recipient}
+	msg := relayMsg{Tool: superviseTool, Text: "Review the sample comparison.", Signals: encodeDigestSignals([]superviseSignal{g}), At: afterBoth}
+	if _, _, err := s.sendRelay(ctx, "server", first.Origin, msg); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	wakes := slices.Clone(f.sentItems[first.Origin])
+	f.mu.Unlock()
+	if len(wakes) != 1 {
+		t.Fatalf("expected one wake in the original conversation, got %d", len(wakes))
+	}
+	wake := wakes[0]
+	if source := prompts.ItemSource(wake); source == nil || source.ConversationID != first.Origin ||
+		source.TaskResultTurnID != proto.TaskResultTurnID(receiptID(first.ID, turn)) {
+		t.Fatalf("missing task result correlation on the persisted wake: %+v", source)
+	}
+	ownerDeliveryHistory(f, first.Origin, ownerDeliveryReply(wake, wake.TS.Add(time.Nanosecond))...)
+
+	_, err := s.runTool(ctx, "server", second.Origin, "task_review", reviewRaw(t, second.ID, map[string]any{"verdict": reviewAccepted}))
+	assertOwnerResultRefused(t, s, second.ID, err)
+	if _, err := s.runTool(ctx, "server", first.Origin, "task_review", reviewRaw(t, first.ID, map[string]any{"verdict": reviewAccepted})); err != nil {
+		t.Fatalf("the reply should settle the task named by the wake: %v", err)
+	}
+	assertOwnerResultClosed(t, s, first.ID)
+}
+
+func TestOwnerResultIgnoresUnrelatedReplyAfterInvestigation(t *testing.T) {
+	s, f, todo, at := ownerDeliveryTask(t, nil)
+	input := ownerDeliveryInput(at.Add(time.Second), false)
+	input.Text = "What is the capital of Portugal?"
+	items := ownerDeliveryReply(input, input.TS.Add(time.Second))
+	items[1].Text = "Lisbon."
+	ownerDeliveryHistory(f, todo.Origin, items...)
+
+	s.reports.mu.Lock()
+	if s.reports.pending == nil {
+		s.reports.pending = make(map[string]*reportItem)
+	}
+	s.reports.pending[todo.ID] = &reportItem{todo: todo.ID, state: reportDone}
+	s.reports.mu.Unlock()
+	_, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted}))
+	assertOwnerResultRefused(t, s, todo.ID, err)
+	s.reports.mu.Lock()
+	_, pending := s.reports.pending[todo.ID]
+	s.reports.mu.Unlock()
+	if !pending {
+		t.Fatal("the unrelated reply withdrew the pending report")
 	}
 }
 

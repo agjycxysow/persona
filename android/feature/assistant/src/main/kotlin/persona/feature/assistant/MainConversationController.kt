@@ -31,6 +31,7 @@ import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.JToastState
+import persona.core.designsystem.UndoToastMillis
 import persona.core.designsystem.operationFeedback
 
 /** Compact the selected Assistant conversation; replace and clear only the manager's main conversation. */
@@ -184,7 +185,7 @@ internal fun clearSuccessNotice(resources: Resources, archived: SessionKey, onOp
         message = resources.getString(R.string.assistant_context_cleared),
         style = FeedbackStyle.Success,
         action = FeedbackAction(resources.getString(R.string.assistant_proactive_open_chat)) { onOpen(archived) },
-        durationMillis = 8_000,
+        durationMillis = UndoToastMillis,
     )
 
 /** Value-returning set-up keeps these state reads and effects in AssistantScreen's recomposition scope. */

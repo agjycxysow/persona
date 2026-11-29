@@ -4,5 +4,6 @@
   "need_on": "on is required.",
   "need_autostart": "autostart is required.",
   "not_herdr": "This computer does not use the herdr engine.",
-  "orca_chat_starts_read_only": "This device can't change how this computer starts new Agents."
+  "orca_chat_starts_read_only": "This device can't change how this computer starts new Agents.",
+  "persona_session_filter_read_only": "This device can't change session visibility for this hub."
 }

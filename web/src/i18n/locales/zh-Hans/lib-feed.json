@@ -2,5 +2,8 @@
   "remove_confirm": "确定要移除「{title}」吗？\n该任务将从当前对话中移除，但其关联的 Agent 及对话记录仍会保留在「Agents」页面中。",
   "draft_blank": "草稿中还有未填写的「{blank}」",
   "today": "今天 · {day}",
-  "yesterday": "昨天 · {day}"
+  "yesterday": "昨天 · {day}",
+  "remove_title": "移除任务？",
+  "remove_action": "移除",
+  "remove_confirm_unstarted": "确定要移除「{title}」吗？\n该任务将从当前对话中移除，且无法撤销。"
 }

@@ -339,6 +339,18 @@ review #14928, #15202 and #15299.
 | **P9 storage CHECKs** | a migration lint (new enum-like TEXT columns need a CHECK); one PR per old table, `ADD CONSTRAINT … NOT VALID` then `VALIDATE`; CHECK values compared with the schema's closed enums | medium: illegal values already stored fail `VALIDATE`; check data first; migrations named by UTC second | recording and Lark tables after their modules move (they may get module-owned tables) |
 | **P10 delete handwritten mirrors** | per domain, delete the parts of Apple `Models.swift`, Android `Models.kt`, web `types.ts` that have generated types; where a client ratchet reaches 0, the lint turns from a count into a hard block | low to medium | client module packages move with their modules |
 
+P7a types the hub's own core events in Go (`server/internal/proto/hub_events.go`): `machines`, `sessions`,
+`sessions_list`, `interaction` and `interaction_resolved` are structs with a closed `HubEventType` and `wireids` IDs, their
+fields in the alphabetical order of their JSON names so the bytes stay those of the old `map[string]any`
+(`TestHubEventsMatchTheirMapBytes`); `Hub.broadcast` reads a typed event's type and card through `proto.HubEvent`.
+P7b adds `revs`, `conversation_deleted` and `hub_restarting` there, and `fleet` and `hub_update`, whose payloads are the
+hub's own types, in `server/internal/hub/hub_events.go`.
+P7c types the assistant's core events in `server/internal/assistantwire/assistant_events.go`: `todos` and `directions`
+(`ChangedEvent`), `interaction_reanswered` and `assistant_view`, the last through `Service.conversationEvent`, which keeps
+the deleted-conversation check; the remaining `task_plan` maps use the existing `TaskPlanEvent`.
+Generating the clients' decoders from an events schema under schema/wire follows once `Machine`, `Session` and
+`Interaction` have schemas of their own.
+
 P8 part 2a introduces `buswire` and binds the seven `extwire` calls to their request and reply types. Source transfers
 forward the original bundle JSON so newer managers can exchange fields the hub does not know. The existing method names
 and empty-object acknowledgments stay on the wire.

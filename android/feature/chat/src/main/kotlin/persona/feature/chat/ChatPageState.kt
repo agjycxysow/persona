@@ -1043,18 +1043,18 @@ internal class ChatPageForkRewind(val onFork: ((String) -> Unit)?, val rewindMen
 /** The model-route fixes a turn error offers: open the picker or the setup, or drop the kept pick (moved as is, #17578). */
 @Composable
 internal fun rememberChatPageModelActions(chrome: ChatChromeBindings, session: Session?, switches: Boolean,
-    glass: Boolean, readOnly: Boolean, canSend: Boolean, turnFix: TurnErrorFix?, flags: ChatPageFlags,
+    glass: Boolean, assistantChat: Boolean, readOnly: Boolean, canSend: Boolean, turnFix: TurnErrorFix?, flags: ChatPageFlags,
     notice: MutableState<String?>, res: android.content.res.Resources, scope: kotlinx.coroutines.CoroutineScope,
     sessions: SessionsRepository): ChatPageModelActions {
     val fixModel = chrome.onFixModel?.let { open -> { action: persona.core.designsystem.ReadinessActionId -> open(action, session?.launcher, session?.manager) } }
     val ownModelPicker = switches && chrome.assistantManagement != null &&
-        (glass || (!readOnly && (canSend || turnFix == TurnErrorFix.ModelRoute)))
+        (glass || (assistantChat && !readOnly && (canSend || turnFix == TurnErrorFix.ModelRoute)))
     val clearModelAction: (() -> Unit)? = session?.takeIf {
         it.modelPick != null && persona.core.domain.models.PersonaModelPanel.MODEL_PICK in persona.core.designsystem.LocalHubFeatures.current &&
             chrome.assistantManagement != null
     }?.let { current ->
         {
-            if (glass && ownModelPicker) flags.clearModelPick.value = true
+            if (ownModelPicker) flags.clearModelPick.value = true
             else scope.launch {
                 try {
                     chrome.assistantManagement?.clearModelPick(current.key)

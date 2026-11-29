@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -73,6 +74,80 @@ func (w *wsFrameRW) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+func TestPeerLinkReplacesAConnectionWithAPongPending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const remoteID = "hub-remote"
+		const credID = "tok-peer-1"
+		const every, timeout = time.Second, 500 * time.Millisecond
+		h := newPeerLinkTestHub(remoteID, credID)
+		h.mesh.ping = [2]time.Duration{every, timeout}
+		ctx := t.Context()
+		connect := func(onPing func(context.Context, []byte) bool) (*websocket.Conn, <-chan struct{}, <-chan error) {
+			ended := make(chan struct{})
+			transport := relayPipeTransport{ended: ended, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err == nil {
+					_ = h.runPeerLink(r.Context(), c, remoteID, remoteID, "127.0.0.1", credID)
+				}
+			})}
+			c, _, err := websocket.Dial(ctx, "ws://hub.example.com"+peerPath, &websocket.DialOptions{
+				HTTPClient:     &http.Client{Transport: transport},
+				OnPingReceived: onPing,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.CloseNow() })
+			rw := &wsFrameRW{ctx: ctx, conn: c}
+			p := rpc.New("r", rw)
+			p.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+				return peerHello{HubID: wireids.HubID(remoteID), Name: "Remote", Epoch: 1}, nil
+			}
+			readDone := make(chan error, 1)
+			go func() { readDone <- p.Serve(ctx, rw) }()
+			synctest.Wait()
+			return c, ended, readDone
+		}
+
+		pings := 0
+		current, ended, readDone := connect(func(context.Context, []byte) bool {
+			pings++
+			return pings == 2
+		})
+		original := h.peerLinkTo(remoteID)
+		if original == nil {
+			t.Fatal("peer did not register")
+		}
+		synctest.Sleep(2*every + time.Millisecond)
+		synctest.Wait()
+		if pings != 3 || h.peerLinkTo(remoteID) != original {
+			t.Fatalf("peer did not survive the first timeout: got %d pings", pings)
+		}
+
+		for range 3 {
+			previous := h.peerLinkTo(remoteID)
+			newConn, newEnded, newReadDone := connect(nil)
+			select {
+			case <-ended:
+			default:
+				t.Fatal("replaced peer handler is still running")
+			}
+			if err := <-readDone; websocket.CloseStatus(err) != peerCloseDuplicate {
+				t.Fatalf("replaced peer received %v, want duplicate-link close", err)
+			}
+			if active := h.peerLinkTo(remoteID); active == nil || active == previous {
+				t.Fatal("old peer cleanup removed its replacement")
+			}
+			current, ended, readDone = newConn, newEnded, newReadDone
+		}
+		_ = current.CloseNow()
+		synctest.Wait()
+		if h.peerLinkTo(remoteID) != nil {
+			t.Fatal("closed peer is still registered")
+		}
+	})
 }
 
 func runPeerLinkHelloScenario(t *testing.T, dialerID, tokenID string, onHello func(h *Hub)) (closeStatus websocket.StatusCode, runErr error, linkRegistered bool, recEvents int32) {

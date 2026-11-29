@@ -59,8 +59,12 @@ struct TaskRemoval: ViewModifier {
                                    titleVisibility: .visible, hasCancel: true, presenting: pending) { todo in
             Button("Remove [Task Sheets 6135d4]", role: .destructive) { Task { await TasksStore.shared.remove(todo) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The task is removed from this chat. Its agent and chat history stay on the Agents tab.")
+        } message: { todo in
+            if todo.agents.isEmpty {
+                Text("The task is removed from this chat.")
+            } else {
+                Text("The task is removed from this chat. Its agent and chat history stay on the Agents tab.")
+            }
         }
     }
 }
@@ -70,9 +74,9 @@ extension View {
 }
 
 extension TasksStore {
-    /// Removes a task at once when no agent of it ever ran, else asks first (through `pending`).
+    /// Asks before removing a task, even when none of its agents ran.
     func askRemove(_ todo: TodoItem, pending: Binding<TodoItem?>) {
-        if todo.agents.isEmpty { Task { await remove(todo) } } else { pending.wrappedValue = todo }
+        pending.wrappedValue = todo
     }
 }
 

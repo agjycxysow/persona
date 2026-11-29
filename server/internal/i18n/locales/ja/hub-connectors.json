@@ -1,4 +1,6 @@
 {
+  "cleanup_in_progress": "保存済みのデータを削除しています。削除が完了してからもう一度お試しください。",
+  "settings_unavailable": "コネクタの設定を一時的に利用できません。もう一度お試しください。",
   "not_installed": "ハブのマシンに lark-cli がインストールされていません",
   "install_guide": "ハブのマシンに lark-cli をインストールするか、lark.cli.bin に実行ファイルを設定してください",
   "old_version": "lark-cli {got} は古すぎます。Persona には {want} 以降が必要です",

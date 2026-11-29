@@ -1,0 +1,233 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import enLocale from "../../i18n/locales/en/assistant-tasks.json";
+import jaLocale from "../../i18n/locales/ja/assistant-tasks.json";
+import zhHansLocale from "../../i18n/locales/zh-Hans/assistant-tasks.json";
+import type { AssistantEntries } from "../../lib/assistant-entries";
+import { RUNNING_TRAY_MODE_KEY } from "../../lib/assistant-overview";
+import * as handoff from "../../lib/handoff";
+import { refreshTodos, reset, upsertSession } from "../../lib/store";
+import type { Todo } from "../../lib/todos";
+import type { Session } from "../../lib/types";
+import { AssistantTrayContents } from "./AssistantTrayContents";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeTodo(overrides: Partial<Todo> & { id: string; title: string }): Todo {
+  return {
+    created_at: "2026-11-29T01:00:00Z",
+    updated_at: "2026-11-29T01:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<Session> & { machine_id: string; session_id: string }): Session {
+  return {
+    title: "Worker",
+    cwd: "/workspace",
+    agent: "codex",
+    state: "working",
+    status: overrides.state ?? "working",
+    updated_at: "2026-11-29T01:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("AssistantTrayContents Overview / Details toggle", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    localStorage.clear();
+    reset();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function renderRunningTray(entries: AssistantEntries) {
+    await act(async () => {
+      root.render(
+        <AssistantTrayContents
+          tray="running"
+          id="tray-running"
+          label="In progress"
+          expanded={false}
+          toggleExpanded={() => {}}
+          openBoard={() => {}}
+          close={() => {}}
+          conversation="main"
+          entries={entries}
+          waiting={[]}
+          directWaiting={true}
+          needsCount={0}
+          ownAsks={[]}
+          openRows={new Set()}
+          toggleRow={() => {}}
+          openOwn={() => {}}
+          showShelved={false}
+          toggleShelved={() => {}}
+        />,
+      );
+    });
+  }
+
+  it("defaults to Details, switches to Overview with localStorage persistence, expands steps, and opens Agent/Task directly", async () => {
+    const openAgentSpy = vi.spyOn(handoff, "openAgent").mockImplementation(() => {});
+    const openTaskSpy = vi.spyOn(handoff, "openTask").mockImplementation(() => {});
+
+    const rootGoal = makeTodo({ id: "goal-1", title: "Ship Overview Tray", kind: "concern" });
+    const stepDone = makeTodo({
+      id: "step-1",
+      title: "Create pure model",
+      part_of: "goal-1",
+      done_at: "2026-11-29T01:05:00Z",
+      agents: [{ machine_id: "m1", session_id: "s-done", linked_at: "2026-11-29T01:00:00Z", released_at: "2026-11-29T01:04:00Z" }],
+    });
+    const stepWorking = makeTodo({
+      id: "step-2",
+      title: "Render overview UI",
+      part_of: "goal-1",
+      agents: [{ machine_id: "m1", session_id: "s-work", linked_at: "2026-11-29T01:06:00Z" }],
+      supervision: { supervisor: "main", progress: { kind: "progress", text: "Adding toggle switch", at: "2026-11-29T01:10:00Z" } },
+    });
+    const externalTask = makeTodo({
+      id: "ext-1",
+      title: "Upstream PR #42",
+      pr_status: { url: "https://example.com/pr/42", state: "open", draft: false, review: "required", checks: "success", conflicts: false, checked_at: "2026-11-29T01:00:00Z" },
+    });
+    const liveSession = makeSession({ machine_id: "m1", session_id: "s-work", title: "UI Worker", state: "working" });
+    const freeSession = makeSession({ machine_id: "m2", session_id: "s-free", title: "Standalone Runner", state: "working", activity: "  Running integration checks  " });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ todos: [rootGoal, stepDone, stepWorking, externalTask] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    await refreshTodos();
+    upsertSession(liveSession);
+    upsertSession(freeSession);
+
+    const entries: AssistantEntries = {
+      needsYou: [],
+      verify: [],
+      running: [
+        {
+          kind: "task",
+          key: "task:step-2",
+          card: { id: "task:step-2", todo_id: "step-2", state: "working", at: stepWorking.updated_at, updated_at: stepWorking.updated_at },
+          todo: stepWorking,
+          status: "working",
+          countsOpen: true,
+        },
+        {
+          kind: "task",
+          key: "task:ext-1",
+          card: { id: "task:ext-1", todo_id: "ext-1", state: "waiting", at: externalTask.updated_at, updated_at: externalTask.updated_at },
+          todo: externalTask,
+          status: "waiting",
+          countsOpen: true,
+        },
+        {
+          kind: "agent",
+          key: "agent:m2/s-free",
+          session: freeSession,
+        },
+      ],
+      shelved: [],
+      parked: [],
+      review: [],
+      finished: [],
+    };
+
+    await renderRunningTray(entries);
+
+    // Default mode is Details (backward compatible).
+    expect(host.querySelector("[data-running-view=details]")?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector("[data-running-overview]")).toBeNull();
+    expect(host.querySelectorAll("[data-task-slot]")).toHaveLength(2);
+
+    // Switch to Overview and verify persistence.
+    const overviewBtn = host.querySelector<HTMLButtonElement>("[data-running-view=overview]")!;
+    await act(async () => overviewBtn.click());
+    expect(localStorage.getItem(RUNNING_TRAY_MODE_KEY)).toBe("overview");
+    expect(host.querySelector("[data-running-overview]")).not.toBeNull();
+    expect(host.querySelector("[data-overview-summary]")?.textContent).toContain("1");
+
+    // Top-level group shows real progress 1/2 and summary.
+    const groupRow = host.querySelector("[data-overview-group=goal-1]")!;
+    expect(groupRow.querySelector("[data-overview-progress-text]")?.textContent).toBe("1/2");
+    expect(groupRow.querySelector("[data-overview-group-summary]")?.textContent).toBe("Adding toggle switch");
+
+    // Expand group steps and verify direct Agent & Task navigation.
+    act(() => host.querySelector<HTMLButtonElement>("[data-overview-group-toggle=goal-1]")!.click());
+    expect(host.querySelector("[data-overview-steps=goal-1]")).not.toBeNull();
+    expect(host.querySelectorAll("[data-overview-step]")).toHaveLength(2);
+
+    // Click live step Agent button.
+    act(() => host.querySelector<HTMLButtonElement>("[data-overview-open-agent='m1/s-work']")!.click());
+    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-work");
+
+    // Click historical step Agent button.
+    act(() => host.querySelector<HTMLButtonElement>("[data-overview-open-agent='m1/s-done']")!.click());
+    expect(openAgentSpy).toHaveBeenCalledWith("m1", "s-done");
+
+    // Click step title to open task detail.
+    act(() => host.querySelector<HTMLButtonElement>("[data-overview-step-task=step-2]")!.click());
+    expect(openTaskSpy).toHaveBeenCalledWith("step-2");
+
+    // Standalone unbound running agent falls back to session.activity when no structured backgroundWork exists and is directly clickable.
+    const standaloneRow = host.querySelector<HTMLButtonElement>("[data-overview-standalone-agent='m2/s-free']")!;
+    expect(standaloneRow.textContent).toContain("Running integration checks");
+    act(() => standaloneRow.click());
+    expect(openAgentSpy).toHaveBeenCalledWith("m2", "s-free");
+
+    // External-waiting item starts collapsed and expands on toggle.
+    expect(host.querySelector("[data-overview-external]")).toBeNull();
+    const extToggle = host.querySelector<HTMLButtonElement>("[data-overview-external-toggle]")!;
+    expect(extToggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => extToggle.click());
+    expect(extToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("[data-overview-external] [data-overview-group=ext-1]")).not.toBeNull();
+
+    // Unmount and remount: Overview preference is remembered.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await renderRunningTray(entries);
+    expect(host.querySelector("[data-running-view=overview]")?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector("[data-running-overview]")).not.toBeNull();
+  });
+
+  it("keeps all new Overview/Details i18n keys aligned across en, ja, and zh-Hans", () => {
+    const requiredKeys = [
+      "tray_view_mode",
+      "tray_view_overview",
+      "tray_view_details",
+      "overview_summary_both",
+      "overview_summary_active_one",
+      "overview_summary_active_other",
+      "overview_summary_external_one",
+      "overview_summary_external_other",
+      "overview_external_group",
+      "overview_active_step",
+      "overview_waiting_after",
+      "overview_waiting_after_more",
+      "overview_open_agent",
+      "overview_open_agent_label",
+      "overview_open_task_label",
+      "overview_standalone_agents",
+    ] as const;
+
+    for (const key of requiredKeys) {
+      expect(enLocale[key], `en missing ${key}`).toBeTruthy();
+      expect(jaLocale[key], `ja missing ${key}`).toBeTruthy();
+      expect(zhHansLocale[key], `zh-Hans missing ${key}`).toBeTruthy();
+    }
+  });
+});

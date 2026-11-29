@@ -118,6 +118,34 @@ describe("the to-do page's date fields", () => {
     expect(patches()).toEqual([{ due_date: "2026-12-12" }]);
   });
 
+  it("keeps later priority edits visible across queued writes and a failed background read", async () => {
+    let commitFirst!: () => void;
+    const held = new Promise<void>((resolve) => { commitFirst = resolve; });
+    api.mockImplementation(async (path, init) => {
+      if (path === "/todos") throw new Error("List unavailable");
+      const patch = (init as { json?: { priority?: string } })?.json;
+      if (patch?.priority === "high") await held;
+      return { todo: { ...todo, ...patch } };
+    });
+    const priority = host.querySelector<HTMLSelectElement>("[data-testid=todo-plan-priority]")!;
+    const choose = (value: string) => act(async () => {
+      priority.value = value;
+      priority.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await choose("high");
+    expect(priority.value).toBe("high");
+    await choose("low");
+    expect(priority.value).toBe("low");
+    expect(patches()).toEqual([{ priority: "high" }]);
+    await act(async () => commitFirst());
+    await flush();
+    expect(patches()).toEqual([{ priority: "high" }, { priority: "low" }]);
+    expect(priority.value).toBe("low");
+    expect(getState().todos[0].priority).toBe("low");
+    expect(getState().todosError).toContain("List unavailable");
+    expect(host.querySelector("[data-testid=todo-plan]")?.getAttribute("aria-busy")).toBe("false");
+  });
+
   it("save a day picked without typing at once", async () => {
     const due = field("todo-plan-due");
     await act(async () => {

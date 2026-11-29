@@ -147,6 +147,20 @@ if args == ['tool', 'dist', 'list']:
         return {"runtime": str(runtime), "hub_database":"effective-fixture-database", "executables":{"personad":str(binary)}, "candidate":{"commit":"a"*40}, "config":{"backup":{
             "quiesce":[hook,str(events),"pause"], "resume":[hook,str(events),"resume"]}}}
 
+    def test_missing_program_is_named_without_its_path_or_arguments(self):
+        with self.assertRaises(FileNotFoundError) as caught:
+            webdev.run([str(self.root / "private-dir" / "persona-missing-tool"), "--secret=hidden"])
+        detail = webdev.failure_detail(caught.exception)
+        self.assertEqual(detail, "persona-missing-tool is not installed or not on the Hub's PATH")
+        self.assertNotIn("private-dir", detail)
+        self.assertNotIn("hidden", detail)
+        self.assertEqual(webdev.backup_failure_reason(caught.exception), "missing")
+        # A missing working directory is not a missing program.
+        self.tool("persona-present-tool", "")
+        with self.assertRaises(FileNotFoundError) as caught:
+            webdev.run(["persona-present-tool"], cwd=self.root / "absent")
+        self.assertNotIsInstance(caught.exception, webdev.MissingProgram)
+
     def test_history_progress_counts_regular_files_and_skips_excluded_trees(self):
         root = self.root / "history"
         root.mkdir()

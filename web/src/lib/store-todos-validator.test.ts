@@ -2,7 +2,7 @@
 // The hub tags the list (ETag W/"t1-…", #9590); the page sends the tag back and a 304 applies the list it kept.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "./api";
-import { todosV2LabsSource } from "./labs-todos-v2";
+import { saveTodosV2AttentionPrefs, todosV2LabsSource } from "./labs-todos-v2";
 import { getState, refreshTodos, reset } from "./store";
 
 const todo = (id: string, title: string) => ({ id, title, created_at: "", updated_at: "", spaces: [] });
@@ -61,6 +61,15 @@ describe("the to-do list's validator", () => {
     await source.update({ ...update, revision: "true", reset: ["todos_v2"] });
     await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Rolled back"));
     expect(sent).toEqual([null, null, null]);
+  });
+
+  it("invalidates the list for attention SLA changes", async () => {
+    answers.push({ status: 200, etag: 'W/"before-sla"', todos: [todo("t1", "Before")] });
+    await refreshTodos();
+    answers.push({ status: 200, etag: 'W/"after-sla"', todos: [todo("t1", "After")] });
+    await saveTodosV2AttentionPrefs("assistant", { todos_v2_pending_review_sla_hours: 12, todos_v2_can_wait_sla_hours: 24 });
+    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("After"));
+    expect(sent).toEqual([null, null]);
   });
 
   it("sends the last tag back and keeps the list it has on a 304", async () => {

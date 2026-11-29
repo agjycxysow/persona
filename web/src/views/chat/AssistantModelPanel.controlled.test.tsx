@@ -478,7 +478,13 @@ describe("AssistantModelPanel with controlled props", () => {
     expect(onSubmitSwitch).toHaveBeenCalledTimes(1);
     expect(onSubmitSwitch).toHaveBeenLastCalledWith(session, request);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("network drop");
-    expect(dialogButton(t("common.close"))).toBeDefined();
+    // The footer's first button reads the translated Close, never the raw key a missing catalog entry falls back to.
+    const footerFirst = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((b) => b.textContent?.trim() !== t("chat-modelpanel.switch_confirm") && b.textContent?.trim())!;
+    expect(footerFirst.textContent?.trim()).not.toBe("common.close");
+    expect(t("common.close")).not.toBe("common.close");
+    expect(["Close", "关闭", "閉じる"]).toContain(footerFirst.textContent?.trim());
+    expect(dialogButton(t("common.close"))).toBe(footerFirst);
 
     // Second confirm reuses exact request without calling onPrepareSwitch again; delivered:"none" restores Cancel
     await act(async () => {

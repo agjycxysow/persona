@@ -1,9 +1,12 @@
 package persona.feature.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -109,7 +112,15 @@ internal fun ChatMessageActions(
     } else null
     val pick = messageMenu.forwardPick
     val focus = LocalFocusManager.current
-    MessageMenuSheet(messageMenu, messageMenuWrites(readOnly, session),
+    val menuWrites = messageMenuWrites(readOnly, session)
+    val currentComposer by rememberUpdatedState(composer)
+    val currentFork by rememberUpdatedState(onFork)
+    val hasFork = onFork != null
+    LaunchedEffect(messageMenu, menuWrites, hasFork) {
+        messageMenu.edit = if (menuWrites) ({ text -> currentComposer.edit(text) }) else null
+        messageMenu.fork = if (hasFork) ({ itemId -> currentFork?.invoke(itemId) }) else null
+    }
+    MessageMenuSheet(messageMenu, menuWrites,
         onQuote = quoteTarget, onEdit = composer::edit,
         onContext = onContext, onForward = forwarding?.let { pick::open },
         onNotice = onNotice, onFork = onFork, rewind = rewindMenu, onDelete = onDelete,

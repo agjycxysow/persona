@@ -213,6 +213,9 @@ describe("PolicySummaryRow + ChannelDefaultsDialog immediate refresh", () => {
       const method = options.method ?? "GET";
       const manager = new Headers(options.headers).get("X-Persona-Manager");
       const externalRef = JSON.parse(url.searchParams.get("external_ref") ?? "null") as ExternalRef | null;
+      if (path === "/managers") return ok({ default: "assistant", managers: [
+        { id: "assistant", name: "Home", online: true }, { id: "work-assistant", name: "Work", online: true },
+      ] });
       if (path === "/assistant/external-source-policies" && externalRef) {
         calls.push({ method, manager, ref: externalRef });
         const key = refKey(externalRef);

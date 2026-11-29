@@ -102,6 +102,15 @@
     <string name="designsystem_core_state_idle">已看</string>
     <string name="designsystem_core_state_not_running">未运行</string>
     <string name="designsystem_core_state_unknown">未知</string>
+    <string name="designsystem_core_state_error">出错</string>
+    <string name="designsystem_core_state_done">已完成</string>
+    <string name="designsystem_core_phase_idle">空闲</string>
+    <string name="designsystem_core_reason_restarted">电脑已重启</string>
+    <string name="designsystem_core_reason_restarted_resumable">电脑已重启 · 继续以恢复会话</string>
+    <string name="designsystem_core_reason_model_error">模型返回错误</string>
+    <string name="designsystem_core_reason_usage_limit">用量已达上限</string>
+    <string name="designsystem_core_reason_cards_held">等待审核</string>
+    <string name="designsystem_core_reason_terminal_dialog">等待你在终端中回应</string>
     <string name="designsystem_core_agents_no_todo">没有待办</string>
     <string name="designsystem_core_agents_manual">手动开的</string>
     <string name="designsystem_core_agents_quiet_spaces">空闲的空间</string>

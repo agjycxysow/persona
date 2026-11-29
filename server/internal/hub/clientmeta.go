@@ -112,7 +112,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 			c.hub.noteUserLang(deviceLangKey(c, msg.clientMeta), i18n.Lang(msg.Locale))
 		}
 		if c.role == roleFull && wasLang != c.lang() {
-			c.sendJSON(map[string]any{"type": "machines", "machines": localizedMachines(c.lang(), h.machineList())})
+			c.sendJSON(proto.NewMachinesEvent(localizedMachines(c.lang(), h.machineList())))
 		}
 		if !wasElicitation && c.has("elicitation") {
 			defer h.sendPendingInteractions(c, true)

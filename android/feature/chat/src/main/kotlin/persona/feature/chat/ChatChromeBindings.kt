@@ -63,6 +63,7 @@ data class ChatChromeBindings(
     val tasks: persona.core.domain.tasks.TasksStore? = null,
     val onOpenTodo: ((String) -> Unit)? = null,
     val assistantManagement: persona.core.contracts.api.AssistantManagement? = null,
+    val execution: persona.core.contracts.api.ExecutionConfig? = null,
     val inboxTrays: persona.core.contracts.api.AssistantInboxTrays? = null,
     val inboxScope: String? = null,
     val agentShares: (() -> persona.core.contracts.api.AgentShares)? = null,

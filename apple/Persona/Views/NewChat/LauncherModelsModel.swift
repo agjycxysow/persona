@@ -4,11 +4,16 @@ import Observation
 /// A launcher's /model list on one computer (`GET /api/v1/machines/{mid}/launchers/{name}/models`): New Agent's model
 /// picker, and the model IDs typed there before (`custom: true`, #1644) that "Other Model…" lists under its field in a
 /// running session's switch and the Persona chat's chip. A typed ID can be forgotten (`DELETE …/models/custom`): the
-/// row goes at once and comes back when the hub refuses.
+/// row goes at once with Undo in a toast, the hub is told once Undo's time is over (so Undo sends nothing and the ID
+/// keeps its place, #18014), and the row comes back when the hub refuses.
 @Observable final class LauncherModelsModel {
     struct Deps {
         /// The hub of a group of hubs (`MachineRef.group`); nil: not connected.
         var api: (_ group: String) -> APIClient?
+        /// Where a Forget is said, with its Undo.
+        var toast: (Toast) -> Void = { AppModel.shared.toast = $0 }
+        /// How long a Forget waits for Undo before the hub is told (tests make it short).
+        var undoWindow: Duration = Theme.Motion.undoToast
         static var live: Deps { .init(api: { AppModel.shared.api($0) }) }
     }
 
@@ -23,6 +28,11 @@ import Observation
     private(set) var forgetError: String?
     @ObservationIgnored private let deps: Deps
     @ObservationIgnored private var requestID = 0
+    private struct Forget: Hashable {
+        let catalog: String
+        let model: String
+    }
+    @ObservationIgnored private var pendingForgets: Set<Forget> = []
 
     init(deps: Deps = .live) { self.deps = deps }
 
@@ -66,8 +76,9 @@ import Observation
         error = nil
         defer { if key == k && requestID == request { loading = false } }
         do {
-            let answer = try await api.launcherModels(machine: machine.id, launcher: launcher, refresh: refresh, purpose: purpose, host: host)
+            var answer = try await api.launcherModels(machine: machine.id, launcher: launcher, refresh: refresh, purpose: purpose, host: host)
             guard key == k && requestID == request else { return }
+            answer.models.removeAll { pendingForgets.contains(Forget(catalog: k, model: $0.id)) && $0.custom }
             list = answer
         } catch {
             guard key == k, requestID == request, !error.isCancellation else { return }
@@ -77,23 +88,48 @@ import Observation
         }
     }
 
-    /// Forgets a typed ID on the hub: off the list at once, back where it was when the hub says no.
+    /// Forgets a typed ID: off the list at once, with Undo in a toast; the hub is told once Undo's time is over. Undo
+    /// puts it back where it was and sends nothing; it is back there too when the hub says no.
     func forget(_ id: String, machine: MachineRef, launcher: String, purpose: String? = nil, host: String? = nil) async {
         guard catalogKey(machine, launcher: launcher, purpose: purpose, host: host) == key, let at = list?.models.firstIndex(where: { $0.id == id && $0.custom }),
               let row = list?.models[at] else { return }
         let given = deps.api(machine.group)
         let api = purpose == "assistant" ? given?.currentAssistantSettings() : given
         let k = key
+        let pending = Forget(catalog: k, model: id)
+        guard pendingForgets.insert(pending).inserted else { return }
         forgetError = nil
         list?.models.remove(at: at)
+        let earliestCommit = ContinuousClock.now.advanced(by: deps.undoWindow)
+        // Follow the toast's lifetime, including any accessibility pause. A replacement can dismiss it early, but must
+        // not send the write before the minimum window. The picker starts this work in a task that outlives the view.
+        await withCheckedContinuation { (dismissed: CheckedContinuation<Void, Never>) in
+            deps.toast(Toast(String(localized: "Forgot “\(id)”"), style: .success, action: Toast.Action(title: String(localized: "Undo")) { [weak self] in
+                guard let self, pendingForgets.remove(pending) != nil else { return }
+                putBack(row, at: at, key: k)
+            }, duration: deps.undoWindow, onDismiss: { dismissed.resume() }))
+        }
+        guard pendingForgets.contains(pending) else { return }
+        defer { pendingForgets.remove(pending) }
         do {
+            try await ContinuousClock().sleep(until: earliestCommit)
             guard let api else { throw APIError(status: 0, message: String(localized: "Not connected to the hub yet")) }
             try await api.forgetCustomModel(machine: machine.id, launcher: launcher, model: id)
+            if key == k && loading {
+                // A read started before DELETE can still contain the old row.
+                requestID += 1
+                loading = false
+            }
         } catch {
-            guard key == k, var models = list?.models else { return }
-            if !models.contains(where: { $0.id == id }) { models.insert(row, at: min(at, models.count)) }
-            list?.models = models
+            putBack(row, at: at, key: k)
+            guard key == k, !error.isCancellation else { return }
             forgetError = String(localized: "Couldn't forget “\(id)”: \(error.shown ?? error.localizedDescription)")
         }
+    }
+
+    private func putBack(_ row: AgentModel, at: Int, key k: String) {
+        guard key == k, var models = list?.models, !models.contains(where: { $0.id == row.id }) else { return }
+        models.insert(row, at: min(at, models.count))
+        list?.models = models
     }
 }

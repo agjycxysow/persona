@@ -8,10 +8,10 @@ export const startLatestHubUpdate = () => api<HubUpdateStatus>("/hub/update", { 
 export const cancelHubUpdate = () => api<HubUpdateStatus>("/hub/update/cancel", { method: "POST" });
 export const hubUpdateHistory = () => api<{ history: HubUpdateRecord[] | null }>("/hub/update/history").then(r => r.history ?? []);
 export const hubUpdateBackups = () => api<{ backups: HubUpdateBackup[] }>("/hub/update/backups").then(r => r.backups);
-export const hubUpdateBackupScope = (path?: string) =>
-  api<HubBackupScopeResponse>("/hub/update/backup-scope", { query: path ? { path } : undefined });
-export const hubUpdateBackupEntries = (id: string, path?: string) =>
-  api<HubBackupEntriesResponse>(`/hub/update/backups/${encodeURIComponent(id)}/entries`, { query: path ? { path } : undefined });
+export const hubUpdateBackupScope = (path?: string, signal?: AbortSignal) =>
+  api<HubBackupScopeResponse>("/hub/update/backup-scope", { query: path ? { path } : undefined, signal });
+export const hubUpdateBackupEntries = (id: string, path?: string, signal?: AbortSignal) =>
+  api<HubBackupEntriesResponse>(`/hub/update/backups/${encodeURIComponent(id)}/entries`, { query: path ? { path } : undefined, signal });
 export const applyHubUpdateBackup = (id: string) => api<HubUpdateStatus>(`/hub/update/backups/${encodeURIComponent(id)}/apply`, { method: "POST" });
 
 /** An update is under way (the progress row, no buttons). */

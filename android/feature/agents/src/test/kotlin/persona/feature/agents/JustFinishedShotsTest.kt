@@ -110,7 +110,7 @@ class JustFinishedShotsTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             rule.runOnIdle { style = s; dark = d; model.grouping(AgentGrouping.State) }
             rule.waitForIdle()
-            assertTrue("$s: the section", rule.onAllNodesWithText("Just finished").fetchSemanticsNodes().isNotEmpty())
+            assertTrue("$s: the row in Done", rule.onAllNodesWithText("Just finished", substring = true).fetchSemanticsNodes().isNotEmpty())
             save("by-status")
             rule.runOnIdle { model.grouping(AgentGrouping.Repo) }
             rule.waitForIdle()

@@ -125,7 +125,7 @@
       ],
       "status": "differs",
       "decisions": ["D1", "D11"],
-      "why": "It reads no hidden_by_directory, so a directory-hidden session's cards count on every hub; on hubs with bounded lists it counts over the 50 rows it holds until the Agents page is shown; a session whose only card is held counts (the needs-you fixture's Android mark, D11)."
+      "why": "It reads no hidden_by_directory, so a directory-hidden session's cards count on every hub; on hubs with bounded lists it counts over the 50 rows it holds until the Agents page is shown. Since #15397 a session counts by the manager's view (view.counted), so a held card's session no longer does, though its rows still list a card the task's supervisor holds (the needs-you fixture's Android marks, D11)."
     },
     {
       "client": "android",
@@ -137,8 +137,8 @@
       "code": [{"file": "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsListInfo.kt", "symbol": "agentNeedsYouRows"}],
       "tests": [{"file": "android/feature/agents/src/test/kotlin/persona/feature/agents/AgentsListInfoTest.kt", "symbol": "agentNeedsYouRows"}],
       "status": "differs",
-      "decisions": ["D6", "D1", "D11"],
-      "why": "Its header and filter count every row, muted agents and quiet tasks' agents included, which the count leaves out (D6), a session whose only card is held (D11) and, reading no hidden_by_directory, a directory-hidden session that waits (D1): the needs-you fixture's Android marks."
+      "decisions": ["D1", "D11"],
+      "why": "Reading no hidden_by_directory, a directory-hidden session that waits counts (D1). Since #15397 its header and filter count the badge's rows by the manager's view (view.counted), leaving muted, quiet and held agents out as D6 decides; its rows still list a card the task's supervisor holds (the needs-you fixture's Android marks, D11)."
     },
     {
       "client": "web",

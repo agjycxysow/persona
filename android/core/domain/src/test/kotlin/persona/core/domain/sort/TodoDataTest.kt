@@ -153,8 +153,8 @@ class TodoDataTest {
         assertEquals("todo/t1", (nonPinnedGroups[1].id).zhAny())
         assertEquals(TodoNoneGroup, (nonPinnedGroups[2].id).zhAny())
 
-        // In section t2: a2 (unread) vs mute1 (muted working). Rank: Unread < Muted -> a2 first
-        assertEquals(listOf("a2", "mute1"), (nonPinnedGroups[0].rows.map { it.session.sessionId }).zhAny())
+        // In section t2: a2 (unread, Done 30) vs mute1 (working, 20; the manager weighs mutes into the rank it sends, #15397)
+        assertEquals(listOf("mute1", "a2"), (nonPinnedGroups[0].rows.map { it.session.sessionId }).zhAny())
 
         // In section t1: a1 (idle) -> sPin1 is in the pinned group
         assertEquals(listOf("a1"), (nonPinnedGroups[1].rows.map { it.session.sessionId }).zhAny())

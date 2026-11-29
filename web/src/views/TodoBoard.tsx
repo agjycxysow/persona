@@ -431,7 +431,7 @@ export function TodoBoard({
                         {row.direction.label}
                       </span>
                     )}
-                    {row.waiting && <Tag tone="accent"><span data-testid="board-owner">{waitName("owner")}</span></Tag>}
+                    {row.waiting && <Tag tone="attention"><span data-testid="board-owner">{waitName("owner")}</span></Tag>}
                     {row.stale && <Tag tone="orange"><span data-testid="board-stale">{t("todos.board_stale")}</span></Tag>}
                   </span>
                   {isV2 && row.parentGoal && (
@@ -447,7 +447,7 @@ export function TodoBoard({
                           }}
                           className="touch-hit relative z-10 inline-flex min-w-0 max-w-full items-center gap-1 rounded-chip text-submeta font-medium text-accent-ink whitespace-nowrap hover:underline focus-visible:outline-2 focus-visible:outline-accent"
                         >
-                          <Icon name="target" size={11} stroke={2} className="shrink-0" />
+                          <Icon name="layers" size={11} stroke={2} className="shrink-0" />
                           <span className="truncate">{t("todos.goal_parent_hint", { title: row.parentGoal.title })}</span>
                         </button>
                       ) : (
@@ -456,7 +456,7 @@ export function TodoBoard({
                           data-parent-id={row.parentGoal.id}
                           className="inline-flex min-w-0 max-w-full items-center gap-1 text-submeta text-ink-3 whitespace-nowrap"
                         >
-                          <Icon name="target" size={11} stroke={2} className="shrink-0" />
+                          <Icon name="layers" size={11} stroke={2} className="shrink-0" />
                           <span className="truncate">{t("todos.goal_parent_hint", { title: row.parentGoal.title })}</span>
                         </span>
                       )}

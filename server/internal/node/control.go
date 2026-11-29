@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -415,6 +416,7 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 	n.notePaneStart(launcher) // not in the agent sandbox unless a managed launcher (agentsandbox.go)
 	st := sessionState{ModelSource: execution.Source, Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: time.Now().UTC(), Model: execution.Model, ModelEffort: effort, ModelFingerprint: execution.Fingerprint,
 		PlanThen: planThen, TaskInstructions: execution.TaskInstructions, TaskInstructionFile: instructionFile, TaskInstructionChannel: instructionChannel}
+	st.ExternalResume = resume != "" && !n.state.ownsLaunch(id)
 	if mode != "" {
 		// The mode Persona started it in, for herdr's restore after a node restart (backfillMode, #18250). A start without
 		// one records none: it resumes in its profile's default, as it started.
@@ -825,6 +827,7 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 	if err := n.switchingRefusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
 		return err
 	}
+	paneGone := false
 	if cause == proto.StopUser {
 		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
 			return err
@@ -833,7 +836,7 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 	} else {
 		n.state.stopped(id, proto.StopUnknown) // an automatic close that fails grants no recovery
 		defer func() {
-			if err == nil {
+			if err == nil && !paneGone {
 				n.state.stopped(id, cause)
 			}
 		}()
@@ -861,26 +864,38 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 	if err != nil {
 		return err
 	}
+	confirmGone := func() error {
+		paneGone = true
+		return n.confirmHerdrPaneGone(ctx, id, a.PaneID)
+	}
 	if before != nil {
 		if err := before(); err != nil {
 			return err
 		}
 	}
-	_ = n.sendKeys(ctx, a.PaneID, "ctrl+c")
+	if err := n.sendKeys(ctx, a.PaneID, "ctrl+c"); herdr.IsPaneNotFound(err) {
+		return confirmGone()
+	}
 	time.Sleep(200 * time.Millisecond)
 	if before != nil {
 		if err := before(); err != nil {
 			return err
 		}
 	}
-	_ = n.sendKeys(ctx, a.PaneID, "ctrl+c")
+	if err := n.sendKeys(ctx, a.PaneID, "ctrl+c"); herdr.IsPaneNotFound(err) {
+		return confirmGone()
+	}
 	time.Sleep(500 * time.Millisecond)
 	if before != nil {
 		if err := before(); err != nil {
 			return err
 		}
 	}
-	return org.Close(ctx, ref, a.WorkspaceID, a.TabID)
+	err = org.Close(ctx, ref, a.WorkspaceID, a.TabID)
+	if herdr.IsPaneNotFound(err) {
+		return confirmGone()
+	}
+	return err
 }
 
 // exitCommand: the message is Claude's or Codex's own command to quit (/exit, /quit).

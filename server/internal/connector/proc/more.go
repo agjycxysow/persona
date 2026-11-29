@@ -24,37 +24,96 @@ func (c *Conn) Options() json.RawMessage {
 // SetOptions gives the program the user's settings; one not running gets them when it starts (syncOptions). A run
 // ending under the call counts as not running: the settings stay pending for the next one instead of being lost.
 func (c *Conn) SetOptions(raw json.RawMessage) error {
+	c.optionsEdit.Lock()
+	defer c.optionsEdit.Unlock()
 	ctx := c.life()
+	gen := c.optionsGeneration()
+	accepted, sent, err := c.sendOptions(ctx, raw)
+	if err == nil {
+		c.keepOptions(accepted, sent && ctx.Err() == nil, gen)
+	}
+	return err
+}
+
+// StageOptions asks the program to accept the value using the existing
+// options.set protocol. The manager publishes its cached value after commit,
+// or restores the program's previous options if the transaction fails. On
+// success the caller must invoke exactly one of those two functions.
+func (c *Conn) StageOptions(raw json.RawMessage) (json.RawMessage, func(), func() error, error) {
+	c.optionsEdit.Lock()
+	ctx := c.life()
+	gen := c.optionsGeneration()
+	before := c.Options()
+	if before == nil {
+		var old serve.OptionsResult
+		err := c.call(ctx, serve.MOptionsGet, struct{}{}, &old)
+		if err != nil && !errors.Is(err, errNotRunning) && ctx.Err() == nil {
+			c.optionsEdit.Unlock()
+			return nil, nil, nil, err
+		}
+		before = old.Options
+	}
+	accepted, sent, err := c.sendOptions(ctx, raw)
+	if err != nil {
+		c.optionsEdit.Unlock()
+		return nil, nil, nil, err
+	}
+	publish := func() {
+		c.keepOptions(accepted, sent && ctx.Err() == nil, gen)
+		c.optionsEdit.Unlock()
+	}
+	discard := func() error {
+		defer c.optionsEdit.Unlock()
+		if !sent {
+			return nil
+		}
+		_, restored, err := c.sendOptions(ctx, before)
+		// A failed restore leaves the old options pending for startup replay
+		// or the next refresh of this program.
+		c.keepOptions(before, restored && err == nil && ctx.Err() == nil, gen)
+		return err
+	}
+	return accepted, publish, discard, nil
+}
+
+func (c *Conn) sendOptions(ctx context.Context, raw json.RawMessage) (json.RawMessage, bool, error) {
 	err := c.call(ctx, serve.MOptionsSet, serve.OptionsParams{Options: raw}, nil)
 	if errors.Is(err, errNotRunning) || (err != nil && ctx.Err() != nil) {
-		c.mu.Lock()
-		c.options, c.sent = raw, false
-		c.mu.Unlock()
-		return nil
+		return raw, false, nil
 	}
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	// The program took raw: keep it until it says what it kept, so a failed read neither stores nor re-sends the
 	// settings it had before.
-	c.mu.Lock()
-	c.options = raw
-	c.mu.Unlock()
-	c.readOptions(ctx, func(method string, params, out any) error {
+	if kept := c.readOptions(func(method string, params, out any) error {
 		return c.call(ctx, method, params, out)
-	})
+	}); kept != nil {
+		raw = kept
+	}
+	return raw, true, nil
+}
+
+func (c *Conn) optionsGeneration() uint64 {
 	c.mu.Lock()
-	c.sent = true
+	defer c.mu.Unlock()
+	return c.gen
+}
+
+func (c *Conn) keepOptions(raw json.RawMessage, sent bool, generation uint64) {
+	c.mu.Lock()
+	c.options, c.sent = raw, sent && generation == c.gen
 	c.mu.Unlock()
-	return nil
 }
 
 // syncOptions, right after the program (re)started, gives it the user's choice of sign-in (SetAuth) and the settings
 // the hub set, then reads the settings it keeps. When the program does not take either, nothing is marked sent and
 // the hub's settings stay pending, so the next refresh tries again instead of keeping the program's defaults.
 func (c *Conn) syncOptions(ctx context.Context, call func(method string, params, out any) error) {
+	c.optionsEdit.Lock()
+	defer c.optionsEdit.Unlock()
 	c.mu.Lock()
-	pending, sent, auth := c.options, c.sent, c.auth
+	pending, sent, auth, gen := c.options, c.sent, c.auth, c.gen
 	c.mu.Unlock()
 	if sent {
 		return
@@ -77,24 +136,26 @@ func (c *Conn) syncOptions(ctx context.Context, call func(method string, params,
 			return
 		}
 	}
-	c.readOptions(ctx, call)
+	if saved := c.readOptions(call); saved != nil {
+		pending = saved
+	}
 	c.mu.Lock()
-	c.sent = true
+	if gen == c.gen && ctx.Err() == nil {
+		c.options, c.sent = pending, true
+	}
 	c.mu.Unlock()
 }
 
-func (c *Conn) readOptions(_ context.Context, call func(method string, params, out any) error) {
+func (c *Conn) readOptions(call func(method string, params, out any) error) json.RawMessage {
 	var out serve.OptionsResult
 	if err := call(serve.MOptionsGet, struct{}{}, &out); err != nil {
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != serve.CodeNoCapability {
 			c.cfg.Logf("connector %s: read settings: %v", c.cfg.ID, err)
 		}
-		return
+		return nil
 	}
-	c.mu.Lock()
-	c.options = out.Options
-	c.mu.Unlock()
+	return out.Options
 }
 
 // Settle asks the program which of the open items' threads are over; none when it cannot answer.

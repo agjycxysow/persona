@@ -5,15 +5,14 @@
 
 import { foldedState } from "./child-sessions";
 import { safeWebURL } from "./format";
-import { explicitTodoItemType } from "./todo-list-filter";
-import { makeSessionLookup, responsibleOf, type SessionLookup, type Todo } from "./todos";
+import { isAgentTask } from "./todo-list-filter";
+import { makeSessionLookup, type SessionLookup, type Todo } from "./todos";
 import type { AgentState, Session } from "./types";
 
 export type TodoDetailTemplate = "personal" | "work_goal";
 
-/** Extended todo shape supporting optional repository/PR arrays when present on newer payloads. */
+/** Extended to-do shape supporting an optional PR array. */
 export type TodoDetailInput = Todo & {
-  repositories?: readonly unknown[];
   prs?: readonly (string | { url?: string | null })[];
 };
 
@@ -58,46 +57,9 @@ export function firstSafePrUrl(todo: TodoDetailInput): string | undefined {
   return undefined;
 }
 
-/** Whether the to-do carries execution metadata beyond a plain personal note/reminder. */
-function hasExecutionSignals(todo: TodoDetailInput): boolean {
-  return Boolean(
-    todo.audience === "autonomous" ||
-    todo.origin ||
-    todo.plan_id ||
-    todo.brief ||
-    todo.stage ||
-    todo.delivery ||
-    todo.start_error ||
-    todo.ask ||
-    todo.thread ||
-    responsibleOf(todo) ||
-    (todo.spaces && todo.spaces.length > 0),
-  );
-}
-
-/**
- * Classifies a to-do into `"personal"` (lightweight note/reminder form) or `"work_goal"`
- * (action-driven workspace with ownership strip, repo matrix, subtasks, and dynamic CTA).
- */
-export function classifyTodoDetailTemplate(
-  todo: TodoDetailInput,
-  childCount = 0,
-  options?: { repositoryCount?: number },
-): TodoDetailTemplate {
-  const explicit = explicitTodoItemType(todo.item_type);
-  if (explicit) return explicit === "task" ? "work_goal" : "personal";
-  if ((todo.agents?.length ?? 0) > 0) return "work_goal";
-  if (todo.supervision) return "work_goal";
-  if ((todo.repositories?.length ?? 0) > 0 || (options?.repositoryCount ?? 0) > 0) return "work_goal";
-  if (
-    Boolean(todo.pr_url?.trim()) ||
-    Boolean(todo.pr_status?.url?.trim()) ||
-    (todo.other_prs?.length ?? 0) > 0 ||
-    (todo.prs?.length ?? 0) > 0
-  ) {
-    return "work_goal";
-  }
-  return childCount > 0 || hasExecutionSignals(todo) ? "work_goal" : "personal";
+/** The detail and its type switcher share the server's classification and the old-hub fallback. */
+export function classifyTodoDetailTemplate(todo: Todo): TodoDetailTemplate {
+  return isAgentTask(todo) ? "work_goal" : "personal";
 }
 
 function agentPriorityRank(state: AgentState, session: Session): number {

@@ -2,6 +2,7 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/nwverse/persona/server/internal/mailwire"
 )
@@ -12,6 +13,11 @@ import (
 type Store interface {
 	Setting(ctx context.Context, key string, out any) (bool, error)
 	PutSetting(ctx context.Context, key string, v any) error
+}
+
+type connectorSettingsStore interface {
+	Store
+	UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
 }
 
 // secretStore keeps the connectors' credentials (connector_secrets).

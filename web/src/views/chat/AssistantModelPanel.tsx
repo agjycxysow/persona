@@ -13,7 +13,7 @@ import { api, ApiError, errorText, sessionPath } from "../../lib/api";
 import { assistantModelHost, assistantPickKey, assistantSetup, ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantLauncher, type AssistantChat, type AssistantSetup } from "../../lib/assistant-models";
 import { assistantPanel, assistantPickOf } from "../../lib/assistant-panel";
 import { pickEffort, pickLauncher, pickModel, pickServiceTier } from "../../lib/assistant-chat";
-import { conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
+import { conversationModelBody, conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
 import { useChosenManager } from "../../lib/manager-choice";
 import type { PanelConfig, PanelOverride } from "../../lib/model-panel";
 import { usePanelQuotas } from "../../lib/panel-quotas";
@@ -43,7 +43,7 @@ async function keepPick(s: Session, pick: ModelPick, notify: AssistantModelNotic
   const before = s.model_pick;
   upsertSession({ ...s, model_pick: pick });
   try {
-    await api(conversationModelPath(s), { method: "PUT", json: { ...pick, machine_id: s.machine_id } });
+    await api(conversationModelPath(s), { method: "PUT", json: conversationModelBody(s, pick) });
     return true;
   } catch (e) {
     upsertSession({ ...(getSession(s.machine_id, s.session_id) ?? s), model_pick: before });

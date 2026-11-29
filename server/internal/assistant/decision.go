@@ -513,6 +513,10 @@ func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, ask
 func (s *Service) answerDecisionText(ctx context.Context, id, asked, text string) (acceptResult, error) {
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
+	return s.answerDecisionTextFromAppLocked(ctx, id, asked, text)
+}
+
+func (s *Service) answerDecisionTextFromAppLocked(ctx context.Context, id, asked, text string) (acceptResult, error) {
 	if a, err := s.askRound(id, asked); err != nil {
 		return acceptResult{}, err
 	} else if a != nil && a.OutsideID != "" {

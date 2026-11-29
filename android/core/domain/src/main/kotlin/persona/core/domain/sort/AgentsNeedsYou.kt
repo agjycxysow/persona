@@ -3,6 +3,7 @@ package persona.core.domain.sort
 import persona.core.contracts.AgentState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
+import persona.core.contracts.countsAsNeedsYou
 import persona.core.contracts.SessionKey
 import persona.core.contracts.parseTime
 import java.time.Instant
@@ -71,14 +72,14 @@ fun needsYouRows(cards: List<Interaction>, waiting: List<Session>): List<NeedsYo
 }
 
 /**
- * The rows the Agents tab's badge counts: [rows] less the ones that are not the tab's to announce, a quiet task's agents
- * (the main conversation tells about them) and the muted agents and spaces ([mutes]), as the assistant's count leaves
- * them out. The blank page's Needs you lists these too (#4339 C17), so it counts what the badge counts.
+ * The rows the Agents tab's badge counts: a session's row when its manager counts it (`view.counted`, #15397: not a
+ * quiet task's, a muted one's or one whose cards its supervisor holds), and a card on no listed session unless [mutes]
+ * mute where it was asked. The blank page's Needs you lists these too (#4339 C17), so it counts what the badge counts.
  */
 fun needsYouBadgeRows(rows: List<NeedsYouRow>, sessions: Map<SessionKey, Session>, mutes: AgentPreferences): List<NeedsYouRow> =
     rows.filter { row ->
         val session = sessions[row.key]
-        session?.quiet != true && !mutes.mutes(row.key.path, session?.spaceName?.let { "${row.key.machineId}/$it" })
+        session?.countsAsNeedsYou ?: !mutes.mutes(row.key.path, null)
     }
 
 /** The Agents tab's badge: how many [needsYouBadgeRows] there are. */

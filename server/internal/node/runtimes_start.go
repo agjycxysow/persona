@@ -166,6 +166,17 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		}
 		_ = json.Unmarshal(res.Session, &row)
 	}
+	if p.Resume == "" && runtimeIDRe.MatchString(s.SessionID) {
+		n.recordAgyRuntimeStart(h, &s, p)
+		if !h.isDaemon() && s.StartError == "" {
+			transcript := row.Transcript
+			if !namesTranscript(s.SessionID, transcript) || n.transcriptPath(transcript) == "" {
+				transcript = ""
+			}
+			n.recordRuntimeStart(h, &s, p, transcript)
+			s.StartedByPersona = true
+		}
+	}
 	started, err := n.listStarted(h, s, row.Transcript)
 	if err != nil {
 		return nil, nil, err
@@ -178,17 +189,13 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if p.Prompt != "" && started.SessionID != "" && p.SessionID == "" {
 		n.ttft.armIfUnarmed(started.SessionID, sentAt, "")
 	}
-	if p.Resume == "" {
-		n.recordEngineStart(h, started, p.Cwd)
-		n.recordAgyRuntimeStart(h, started, p)
-	}
 	return started, cleanInstead(res.Instead), nil
 }
 
 // recordAgyRuntimeStart persists an explicit permission mode chosen when Persona starts a non-assistant Antigravity
 // companion session. The companion keeps per-session modes in memory only, so without a persisted record a companion,
 // node or machine restart falls back to local settings.json (losing bypassPermissions or escalating read-only plan).
-// Starts that left permission_mode empty stay unrecorded here so they continue to follow local settings.json.
+// Starts that left permission_mode empty keep no mode override so they continue to follow local settings.json.
 func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeStartParams) {
 	if h == nil || h.agent() != agyAgent || s == nil || s.SessionID == "" || n.state == nil {
 		return
@@ -226,21 +233,27 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 	})
 }
 
-// recordEngineStart keeps the node's record of a session an engine runtime (Paseo, Cindy) has just started, as a
-// terminal start keeps one (putAgentState) and a start with a creation identity already did (creationResult): its
-// launcher, its directory, when, and the runtime that started it (EngineRuntime). The engine lists an archived Agent
-// only for a while (Paseo: the 80 newest archived in the last 7 days) and the node has no transcript under the id
-// Persona named it by, so without the record the computer would have nothing of it once it is not listed, and refuse
-// an extension's resume of it (resumeOutsideHealth) that the engine takes back (#10941). A session that has a record
-// keeps it.
-func (n *Node) recordEngineStart(h *runtimeConn, s *proto.Session, cwd string) {
-	if _, engine := engineRuntimes[h.id()]; !engine || s == nil || s.SessionID == "" || n.state == nil {
+// recordRuntimeStart remembers a new local companion session even when later runtime inventories omit its origin.
+// Only engine runtimes get an EngineRuntime binding, which also lets them resume an unlisted Agent without a transcript.
+func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeStartParams, transcript string) {
+	if n.state == nil {
 		return
 	}
-	if _, ok := n.state.get(s.SessionID); ok {
+	if n.state.update(s.SessionID, func(st *sessionState) bool {
+		if transcript == "" || st.LaunchTranscript != "" {
+			return false
+		}
+		st.LaunchTranscript = transcript
+		n.state.indexStartAlias(s.SessionID, transcript)
+		return true
+	}) {
 		return
 	}
-	n.state.put(s.SessionID, sessionState{Launcher: s.Launcher, Cwd: cmp.Or(s.Cwd, cwd), StartedAt: time.Now().UTC(), EngineRuntime: h.id(), RemoteAgent: h.remoteAgent()})
+	engine := engineRuntimes[h.id()]
+	n.state.put(s.SessionID, sessionState{
+		Launcher: cmp.Or(s.Launcher, p.Launcher), Cwd: cmp.Or(s.Cwd, p.Cwd), StartedAt: time.Now().UTC(),
+		EngineRuntime: engine, RemoteAgent: h.remoteAgent(), LaunchTranscript: transcript,
+	})
 }
 
 // listStarted lists a session h just started right away, before the runtime's next runtime.sessions, so the chat

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -370,6 +371,76 @@ func TestLinkHeartbeatDropsADeadLink(t *testing.T) {
 	eventually(t, 3*time.Second, "dead link dropped", func() bool { return linkVersion(m) == "" })
 	// The link is gone once its context is cancelled; the machine says why a moment later (dropLink).
 	eventually(t, 3*time.Second, "the machine says why", func() bool { return strings.Contains(m.snapshot().Error, "no pong") })
+}
+
+func TestRelayLinkPongDetectionContinuesDuringAStalledRTTReport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const every, timeout = time.Second, 500 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		reporting, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		h := &Hub{linkPing: [2]time.Duration{every, timeout}}
+		h.bus.current = map[string]*busConn{
+			devicesOwner: {peer: rpc.New("h", writerFunc(func(p []byte) (int, error) {
+				close(reporting)
+				<-release
+				return len(p), nil
+			}))},
+		}
+		dial := func(handler func(*websocket.Conn), onPing func(context.Context, []byte) bool) (*websocket.Conn, <-chan struct{}) {
+			ended := make(chan struct{})
+			transport := relayPipeTransport{ended: ended, handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, nil)
+				if err == nil {
+					defer c.CloseNow()
+					handler(c)
+				}
+			})}
+			c, _, err := websocket.Dial(ctx, "ws://hub.example.com", &websocket.DialOptions{
+				HTTPClient:     &http.Client{Transport: transport},
+				OnPingReceived: onPing,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.CloseNow() })
+			return c, ended
+		}
+		inside := make(chan *websocket.Conn, 1)
+		manager, _ := dial(func(c *websocket.Conn) { inside <- c; <-ctx.Done() }, nil)
+		taken := &relayTaken{id: "relay", conn: <-inside, handed: relayFor{manager: devicesOwner}}
+		pings := 0
+		outside, ended := dial(func(c *websocket.Conn) { h.spliceLink(c, taken, false) }, func(context.Context, []byte) bool {
+			pings++
+			return pings == 2
+		})
+		outside.CloseRead(ctx)
+		readDone := make(chan error, 1)
+		go func() { _, _, err := manager.Read(ctx); readDone <- err }()
+
+		synctest.Sleep(2*every + 2*timeout + time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-reporting:
+		default:
+			t.Fatal("relay did not report the pong after the first miss")
+		}
+		select {
+		case err := <-readDone:
+			var closed websocket.CloseError
+			if !errors.As(err, &closed) || closed.Code != websocket.StatusGoingAway || !strings.Contains(closed.Reason, "no pong") {
+				t.Fatalf("manager received %v, want a pong timeout close", err)
+			}
+		default:
+			t.Fatal("relay stopped detecting missed pongs while the manager bus was blocked")
+		}
+		select {
+		case <-ended:
+		default:
+			t.Fatal("relay handler is still running while its RTT report is blocked")
+		}
+	})
 }
 
 func TestLinkPairing(t *testing.T) {

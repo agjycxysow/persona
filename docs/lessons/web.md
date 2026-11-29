@@ -60,6 +60,12 @@ Use `board.counts.needs_you` for the Web attention total. The section's visible 
 do not add to that total, and Batch decide counts the immediate projected rows with an open decision. A merged
 board has hub-wide totals. Read the selected assistant's board when the browser shows one of several assistants.
 
+## Keep to-do projections from one list response (#18344)
+
+Read the selected assistant's board from `boards_by_manager` in the same response as its rows. A legacy scoped read
+can only fill in the list response that asked for it. A Seen write overlays the latest list while pending so a refresh
+can deliver other edits and a failed mark can restore the current server state.
+
 ## Channel refreshes keep the routing draft (#17664)
 
 A channel read updates the current configuration document under one resource key. A refresh counter in that key or a
@@ -72,6 +78,12 @@ that follow-up starts.
 The sidebar needs slot metadata, and idle extension renderers need presentation helpers. Keep both independent of the
 declarative view decoder so opening the shell and preloading the renderer can skip parsing code. Check both the
 language-specific first-screen budgets and the idle budget in the same production build.
+
+## A later projection read needs a fresh request (#18332)
+
+A view can ignore earlier responses by sequence and still join a GET that sampled the assistant before a write or sign-in
+change. Use a fresh read on the bound client for confirmation. The pending readers take the new answer, and other
+assistants' reads keep their own request. Build links from that same assistant binding, including links to its Admin page.
 
 ## Configuration editors share the resource's write order (#17762)
 

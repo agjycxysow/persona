@@ -63,5 +63,7 @@
   "bad_commit": "That commit isn't in this repository",
   "bad_base": "That branch isn't in this repository",
   "failed": "Couldn't read the changes",
-  "retry": "Retry"
+  "retry": "Retry",
+  "discard_title": "Delete comments?",
+  "discard_action": "Delete"
 }

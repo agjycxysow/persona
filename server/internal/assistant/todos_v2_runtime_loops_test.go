@@ -203,8 +203,11 @@ func TestTodosV2RuntimeLoopsActiveCheckpointAndResetOnCompletion(t *testing.T) {
 	}
 
 	// Simulate an earlier recovery attempt so we can verify completion resets attempts to 0.
-	if _, err := s.todoRecoveryStore().IncrementTodoRecoveryAttempts(ctx, task.ID, "boot-active-2", time.Now().UTC()); err != nil {
-		t.Fatal(err)
+	now := time.Now().UTC()
+	reserved := rec
+	reserved.RecoveryAttempts, reserved.LastActiveBootEpoch, reserved.LastRecoveredAt, reserved.UpdatedAt = 1, "boot-active-2", &now, now
+	if ok, err := s.todoRecoveryStore().UpdateTodoRecoveryState(ctx, rec, reserved); err != nil || !ok {
+		t.Fatalf("reserve recovery attempt: updated=%t err=%v", ok, err)
 	}
 
 	// Add a dependent todo blocked on task.ID (todo_done) to verify completion triggers targeted blocker reconciliation.

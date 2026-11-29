@@ -17,6 +17,10 @@ vi.mock("../lib/store", async (original) => ({
 import { forgetProviderNames } from "../lib/provider-names";
 import { StartingAgent } from "./StartingAgent";
 
+// the app's own confirmation (#18014)
+const askConfirm = vi.hoisted(() => vi.fn(async (_request: { title: string; message?: string; confirmLabel: string }) => false));
+vi.mock("../ui/confirm", () => ({ askConfirm }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const launch = (o: Partial<AgentLaunch>): AgentLaunch => ({
@@ -132,11 +136,14 @@ it("keeps a repeat-only TRAE CLI target locked", async () => {
 });
 
 it("keeps an uncertain target without dispatch when confirmation is declined", async () => {
-  vi.stubGlobal("confirm", vi.fn(() => false));
+  askConfirm.mockClear();
+  askConfirm.mockResolvedValueOnce(false);
   const fixture = await retryFixture({ uncertain: true });
   expect(host.querySelector("input")).toBeNull();
   await retry(fixture, 0);
   expect(fixture.starts()).toHaveLength(0);
+  expect(askConfirm).toHaveBeenCalledOnce();
+  expect(askConfirm.mock.calls[0][0].confirmLabel).not.toBe("");
   expect(getState().launches[fixture.item.id].agentType).toBe("traex");
 });
 

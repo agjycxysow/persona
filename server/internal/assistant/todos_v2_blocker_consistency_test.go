@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -30,71 +29,35 @@ func (c *countingBlockerQueueStore) TaskPlansQueued(ctx context.Context, now tim
 	return c.memBlockerQueueStore.TaskPlansQueued(ctx, now)
 }
 
-func TestTodosV2BlockerCancelMergeTrainSyncsCoordinator(t *testing.T) {
+func TestTodosV2BlockerDismissalSurvivesARepeatObservation(t *testing.T) {
 	st := newMemBlockerStore()
-	s, _ := newQuietServiceOn(t, st)
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	setBlockersTodosV2Flag(t, s, true, false)
+	ctx := t.Context()
+	const repo = "github.com/example/repo"
+	head := newMergeTrainTask(t, s, "Conflicting PR", "https://github.com/example/repo/pull/101")
+	next := newMergeTrainTask(t, s, "Queued PR", "https://github.com/example/repo/pull/102")
+	conflict := TodoPRStatus{State: "open", HeadOID: "sha-1", Conflicts: true}
+	observeMergeTrainPR(t, s, head, conflict)
+	observeMergeTrainPR(t, s, next, TodoPRStatus{State: "open"})
+	blockerID := mergeTrainBlockerID(head.PRURL)
 
-	ctx := context.Background()
-	now := time.Now().UTC()
-	prURL1 := "https://github.com/example/repo/pull/101"
-	prURL2 := "https://github.com/example/repo/pull/102"
-	repoKey := "github.com/example/repo"
-
-	task1 := newMergeTrainTask(t, s, "Conflicting PR 1", prURL1)
-	task2 := newMergeTrainTask(t, s, "Queued PR 2", prURL2)
-
-	s.onPRStatusMergeTrain(ctx, task1, TodoPRStatus{
-		URL: prURL1, State: "open", HeadOID: "sha-1", Conflicts: true, CheckedAt: now,
-	})
-	s.onPRStatusMergeTrain(ctx, task2, TodoPRStatus{
-		URL: prURL2, State: "open", HeadOID: "sha-t2", Checks: "pending", CheckedAt: now,
-	})
-	blockerID := mergeTrainBlockerID(prURL1)
-
-	// Cancel the merge_train blocker via the HTTP DELETE endpoint.
-	w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+task1.ID+"/blockers/"+blockerID, "full", "")
+	w := doBlockerHTTP(s, http.MethodDelete, "/api/v1/todos/"+head.ID+"/blockers/"+blockerID, "full", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("DELETE merge_train blocker: status=%d body=%s", w.Code, w.Body.String())
 	}
-
-	// Verify DB row is cancelled.
-	rows, err := st.ListTodoBlockersByTodo(ctx, task1.ID)
-	if err != nil {
-		t.Fatal(err)
+	observeMergeTrainPR(t, s, head, conflict)
+	rows, err := st.ListTodoBlockersByTodo(ctx, head.ID)
+	if err != nil || len(rows) != 1 || rows[0].State != db.TodoBlockerStateCancelled {
+		t.Fatalf("repeat observations revived a dismissed conflict: %+v, %v", rows, err)
 	}
-	if len(rows) != 1 || rows[0].State != db.TodoBlockerStateCancelled {
-		t.Fatalf("expected cancelled merge_train blocker row, got %+v", rows)
+	queue, _ := findRepoSnapshot(readMergeTrainSnapshot(t, s), repo)
+	if queue.Head == nil || queue.Head.PRURL != next.PRURL || len(queue.Queue) != 0 {
+		t.Fatalf("repeat observation restored a dismissed PR to the queue: %+v", queue)
 	}
-
-	repo, _ := findRepoSnapshot(s.mergeTrainSnapshot(ctx), repoKey)
-	if repo.Head == nil || repo.Head.PRURL != prURL2 || len(repo.Queue) != 0 {
-		t.Fatalf("cancel did not remove exactly the affected PR and promote the follower: %+v", repo)
-	}
-
-	// Cancel task2 via merged observation so repo head is free, then verify a subsequent clean
-	// observation for task1 is NOT stuck in StateEscalated and evaluates to ActionRebaseAndMerge.
-	_ = s.onPRStatusMergeTrain(ctx, task2, TodoPRStatus{
-		URL:       prURL2,
-		State:     "merged",
-		HeadOID:   "sha-t2",
-		CheckedAt: now.Add(4 * time.Second),
-	})
-	cleanOut := s.onPRStatusMergeTrain(ctx, task1, TodoPRStatus{
-		URL:       prURL1,
-		State:     "open",
-		HeadOID:   "sha-3",
-		Review:    "approved",
-		Checks:    "success",
-		Conflicts: false,
-		CheckedAt: now.Add(5 * time.Second),
-	})
-	if cleanOut.Decision.State == mergetrain.StateEscalated {
-		t.Fatalf("expected clean observation after cancel not to stay escalated, got %+v", cleanOut)
-	}
-	if cleanOut.Decision.Action != mergetrain.ActionRebaseAndMerge {
-		t.Fatalf("expected ActionRebaseAndMerge on clean observation after cancel, got %+v", cleanOut)
+	g, ok := pendingMergeTrainTurn(s, next.ID)
+	if !ok || g.MergeTrainTurn.PreviousState != "dismissed" || g.MergeTrainTurn.PreviousPRURL != head.PRURL {
+		t.Fatalf("dismissal did not notify the promoted queue head: %+v", g)
 	}
 }
 

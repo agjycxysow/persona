@@ -4893,6 +4893,18 @@
       "value": "確認済み"
     },
     {
+      "name": "agent_group_error",
+      "value": "エラー"
+    },
+    {
+      "name": "agent_group_done",
+      "value": "完了"
+    },
+    {
+      "name": "phone_session_error",
+      "value": "エラー"
+    },
+    {
       "name": "agent_group_more_idle",
       "value": "件の待機"
     },

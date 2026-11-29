@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -311,14 +314,25 @@ func TestIMessageDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code, out := call(t, mux, "DELETE", "/api/v1/imessage/data", h.cfg.Token, ""); code != 409 || out["code"] != "ai_on" {
-		t.Fatalf("while on: %d %v", code, out)
+	for _, path := range []string{"/api/v1/imessage/data", "/api/v1/connectors/imessage/data", "/api/v1/connectors/imessage/archive"} {
+		if code, out := call(t, mux, "DELETE", path, h.cfg.Token, ""); code != 409 || out["code"] != "ai_on" {
+			t.Errorf("%s while on: %d %v", path, code, out)
+		}
 	}
 	if n := len(a.got(assistantwire.MethodKBForget)) + len(a.got(assistantwire.MethodInboxForget)); n != 0 {
 		t.Fatal("deleted while on")
 	}
+	if !h.connectors.Enabled(imessagewire.ID) || !h.connectors.Feeds(imessagewire.ID, connector.FeedArchive) {
+		t.Fatal("a rejected delete switched off the connector or its archive")
+	}
+	// An uncertain startup or switch can temporarily disable runtime reads
+	// while the durable AI preference is still on.
+	h.imessage().SetAI(false)
+	if code, out := call(t, mux, "DELETE", "/api/v1/connectors/imessage/data", h.cfg.Token, ""); code != 409 || out["code"] != "ai_on" {
+		t.Fatalf("while still saved as on: %d %v", code, out)
+	}
 	call(t, mux, "PUT", "/api/v1/imessage/settings", h.cfg.Token, `{"ai":false}`)
-	code, out := call(t, mux, "DELETE", "/api/v1/imessage/data", h.cfg.Token, "")
+	code, out := call(t, mux, "DELETE", "/api/v1/connectors/imessage/data", h.cfg.Token, "")
 	if code != 200 || out["chats"] != 1.0 || out["people"] != 1.0 || out["inbox"] != 1.0 {
 		t.Fatalf("delete: %d %v", code, out)
 	}
@@ -327,9 +341,118 @@ func TestIMessageDelete(t *testing.T) {
 			t.Errorf("%s: %s", m, got)
 		}
 	}
+	if code, out := call(t, mux, "DELETE", "/api/v1/connectors/imessage/archive", h.cfg.Token, ""); code != 200 || out["inbox"] != 0.0 {
+		t.Fatalf("archive delete: %d %v", code, out)
+	}
+	if got := len(a.got(assistantwire.MethodInboxForget)); got != 1 {
+		t.Fatalf("archive delete also cleared the Inbox (%d total calls)", got)
+	}
 	// The assistant away: its part is not deleted, the app is told to try again.
 	a.on(assistantwire.MethodKBForget, func(json.RawMessage) (any, error) { return nil, errAssistantOffline })
 	if code, out := call(t, mux, "DELETE", "/api/v1/imessage/data", h.cfg.Token, ""); code != 503 {
 		t.Fatalf("assistant away: %d %v", code, out)
 	}
+}
+
+func TestIMessageGenericDeleteWaitsForAdmittedArchive(t *testing.T) {
+	needsIMessageModule(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestManager(t)
+		h.store = newMemStore()
+		h.connectors = connector.NewRegistry(nil)
+		a := forgettingAssistant(h)
+		if err := h.addIMessage(imessagewire.Config{Machine: "mac"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx := t.Context()
+		gen, err := h.imessageArchive.snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := randomHex(16)
+		if err := h.imessageArchive.begin(ctx, gen, token); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.imessageArchive.end(context.Background(), token) })
+		// Simulate an interrupted AI-off request after the switch reached storage.
+		if err := h.store.PutSetting(ctx, imessageAIKey, false); err != nil {
+			t.Fatal(err)
+		}
+		mux := h.routes()
+		deleted := make(chan int, 1)
+		go func() {
+			code, _ := call(t, mux, "DELETE", "/api/v1/connectors/imessage/data", h.cfg.Token, "")
+			deleted <- code
+		}()
+		synctest.Wait()
+		select {
+		case code := <-deleted:
+			t.Fatalf("deletion returned %d with an admitted archive write", code)
+		default:
+		}
+		if len(a.got(assistantwire.MethodKBForget)) != 0 {
+			t.Fatal("cleanup started while an admitted archive write was active")
+		}
+		if err := h.imessageArchive.end(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+		if code := <-deleted; code != 200 {
+			t.Fatalf("after the archive drained: %d", code)
+		}
+	})
+}
+
+func TestIMessageDedicatedDeleteCanRetryAfterCancellation(t *testing.T) {
+	needsIMessageModule(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestManager(t)
+		h.store = newMemStore()
+		h.connectors = connector.NewRegistry(nil)
+		a := forgettingAssistant(h)
+		if err := h.addIMessage(imessagewire.Config{Machine: "mac"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx := t.Context()
+		gen, err := h.imessageArchive.snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := randomHex(16)
+		if err := h.imessageArchive.begin(ctx, gen, token); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.imessageArchive.end(context.Background(), token) })
+		// An interrupted off request can leave an admitted write draining after saving the preference.
+		if err := h.store.PutSetting(ctx, imessageAIKey, false); err != nil {
+			t.Fatal(err)
+		}
+		const path = "/api/v1/imessage/data"
+		requestCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		req := httptest.NewRequestWithContext(requestCtx, http.MethodDelete, path, nil)
+		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		w := httptest.NewRecorder()
+		mux := h.routes()
+		finished := make(chan struct{})
+		go func() {
+			mux.ServeHTTP(w, req)
+			close(finished)
+		}()
+		synctest.Wait()
+		if !h.imessageArchive.revoked.Load() {
+			t.Fatal("delete did not reach the archive fence")
+		}
+		cancel()
+		<-finished
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "imessage_archive_pending") ||
+			len(a.got(assistantwire.MethodKBForget)) != 0 {
+			t.Fatalf("canceled delete reached cleanup or lost the retry response: %d %s", w.Code, w.Body)
+		}
+		if err := h.imessageArchive.end(ctx, token); err != nil {
+			t.Fatal(err)
+		}
+		if code, out := call(t, mux, http.MethodDelete, path, h.cfg.Token, ""); code != http.StatusOK {
+			t.Fatalf("retry after the archive drained: %d %v", code, out)
+		}
+	})
 }

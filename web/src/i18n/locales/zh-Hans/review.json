@@ -58,5 +58,7 @@
   "bad_commit": "此仓库中不存在该提交",
   "bad_base": "此仓库中不存在该分支",
   "failed": "读取改动失败",
-  "retry": "重试"
+  "retry": "重试",
+  "discard_title": "删除评论？",
+  "discard_action": "删除"
 }

@@ -584,24 +584,23 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 	})
 	fromMarket := func(r *http.Request) func() bool {
 		return func() bool {
-			p := ps().reg.Get(r.PathValue("id"))
+			p := ps().reg.Snapshot(r.PathValue("id"))
 			return p != nil && extension.FromMarket(p.Record.Origin) != ""
 		}
 	}
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/rollback", func(w http.ResponseWriter, r *http.Request) {
+		if ps := ps(); ps != nil {
+			ps.packageMu.Lock()
+			defer ps.packageMu.Unlock()
+		}
 		if !marketOr(w, r, fromMarket(r)) {
 			return
 		}
-		var left string // the version rolled back from
-		if cur := ps().reg.Get(r.PathValue("id")); cur != nil {
-			left = cur.Record.Version
-		}
-		p, err := ps().reg.Rollback(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
+		p, err := h.rollbackExtension(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "rollback_failed", err)
 			return
 		}
-		h.extensionUpgrades().rolledBackByUser(r.Context(), p.Record.ID, left)
 		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), p)))
 	})
 	// An installed package attached to its program running on its own, and back (extension.Registry.Attach): from this
@@ -613,6 +612,8 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		if !readExtensionJSON(w, r, &in) {
 			return
 		}
+		ps().packageMu.Lock()
+		defer ps().packageMu.Unlock()
 		p, err := ps().reg.Attach(r.Context(), r.PathValue("id"), in.Source, actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "attach_failed", err)
@@ -621,6 +622,8 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), p)))
 	}))
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/detach", owner(func(w http.ResponseWriter, r *http.Request) {
+		ps().packageMu.Lock()
+		defer ps().packageMu.Unlock()
 		p, err := ps().reg.Detach(r.Context(), r.PathValue("id"), actorOr(r, "personad extension"))
 		if err != nil {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "detach_failed", err)

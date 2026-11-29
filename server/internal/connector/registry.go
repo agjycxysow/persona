@@ -135,9 +135,9 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 		r.mu.Unlock()
 		return fmt.Errorf("no connector %q", id)
 	}
-	if !comparableConnector(c) {
+	if err := CheckSwitch(c); err != nil {
 		r.mu.Unlock()
-		return fmt.Errorf("connector %q cannot be switched off (not comparable)", id)
+		return err
 	}
 	var cancel context.CancelFunc
 	if on {
@@ -153,6 +153,14 @@ func (r *Registry) SetEnabled(id string, on bool) error {
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	return nil
+}
+
+// CheckSwitch reports whether the registry can apply a connector's main switch.
+func CheckSwitch(c Connector) error {
+	if !comparableConnector(c) {
+		return fmt.Errorf("connector %q cannot be switched off (not comparable)", c.ID())
 	}
 	return nil
 }
@@ -193,19 +201,14 @@ var feedCaps = map[Feed]Capability{FeedArchive: CapArchive, FeedInbox: CapInbox}
 
 // SetFeed turns one of a connector's feeds on or off. The hub keeps the choice (it calls this before Start).
 func (r *Registry) SetFeed(id string, f Feed, on bool) error {
-	cp, ok := feedCaps[f]
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	c := r.currentLocked(id)
 	if c == nil {
 		return fmt.Errorf("no connector %q", id)
 	}
-	if !ok {
-		return fmt.Errorf("no feed %q", f)
-	}
-	m := c.Manifest()
-	if !m.Has(cp) && !(f == FeedInbox && m.InboxSwitch) {
-		return fmt.Errorf("%s has no %s", c.Name(), cp)
+	if err := CheckFeed(c, f); err != nil {
+		return err
 	}
 	if on {
 		delete(r.feedsOff[id], f)
@@ -214,6 +217,19 @@ func (r *Registry) SetFeed(id string, f Feed, on bool) error {
 			r.feedsOff[id] = map[Feed]bool{}
 		}
 		r.feedsOff[id][f] = true
+	}
+	return nil
+}
+
+// CheckFeed reports whether the connector offers the requested feed switch.
+func CheckFeed(c Connector, f Feed) error {
+	cp, ok := feedCaps[f]
+	if !ok {
+		return fmt.Errorf("no feed %q", f)
+	}
+	m := c.Manifest()
+	if !m.Has(cp) && !(f == FeedInbox && m.InboxSwitch) {
+		return fmt.Errorf("%s has no %s", c.Name(), cp)
 	}
 	return nil
 }

@@ -110,7 +110,6 @@ import Observation
             guard let model, let list else { return }
             if list.paged {
                 model.landSessionSummaries(rows, group: group)
-                model.keepSeen(in: list)
             } else {
                 // The query's manager filter (empty: every manager). A held other-manager chat is kept only when this
                 // landing filtered it out (#8748); an unfiltered landing still drops a missing row.
@@ -124,10 +123,6 @@ import Observation
             }
             // Whether the list is a window or the whole collection decides where the switcher's counts come from.
             if group == model.hub?.group { model.followNeedsYou() }
-        }
-        list.published = { [weak model, weak list] in
-            guard let model, let list else { return }
-            model.keepSeen(in: list)
         }
         list.outside = { [weak model] rows in model?.landSessionSummaries(rows, group: group) }
         lists[group] = list
@@ -163,16 +158,6 @@ import Observation
     func hasCompleteSessions(_ group: String) -> Bool {
         guard let list = lists[group] else { return false }
         return list.loaded && !list.paged
-    }
-
-    /// The current windows draw their own rows. An offline mark must reach them as well as the session index.
-    func markSeen(_ keys: [SessionKey], model: AppModel) {
-        guard !lists.isEmpty else { return }
-        for group in Set(keys.lazy.map(\.group)) {
-            guard let list = lists[group], list.paged else { continue }
-            model.keepSeen(in: list)
-            for (scope, page) in sections where scope.hub == group { model.keepSeen(in: page) }
-        }
     }
 
     private var visibleLists: [SessionListModel<Session>] {
@@ -244,7 +229,7 @@ import Observation
                     }
                     var hubParents = snapshot?.parents ?? [:]
                     let currentHubRows = list.rows.compactMap { row -> Session? in
-                        guard !row.assistant, !SideFold.isSideRow(row), !list.seenAdjustedUnreadIDs.contains(row.id) else { return nil }
+                        guard !row.assistant, !SideFold.isSideRow(row) else { return nil }
                         var copy = row
                         if copy.state != .unread, model.seenMark(row.key)?.wasUnread == true { copy.state = .unread }
                         return copy
@@ -317,11 +302,6 @@ import Observation
         page.changed = { [weak model, weak page] rows in
             guard let model, let page else { return }
             model.landSessionSummaries(rows, group: scope.hub)
-            model.keepSeen(in: page)
-        }
-        page.published = { [weak model, weak page] in
-            guard let model, let page else { return }
-            model.keepSeen(in: page)
         }
         page.outside = { [weak model] rows in model?.landSessionSummaries(rows, group: scope.hub) }
         sections[scope] = page

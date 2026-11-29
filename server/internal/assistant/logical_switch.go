@@ -27,13 +27,19 @@ import (
 const conversationSegmentsKey = "assistant.segments"
 
 type logicalSwitchRequest struct {
-	OperationID        string `json:"operation_id"`
-	ExpectedEpoch      int64  `json:"expected_epoch"`
-	MachineID          string `json:"machine_id"`
+	OperationID   string `json:"operation_id"`
+	ExpectedEpoch int64  `json:"expected_epoch"`
+	MachineID     string `json:"machine_id"`
+	// Runtime, Channel, Model and Effort are the spec the target segment runs (docs/assistant/execution-spec.md
+	// "Execution identity"); Launcher is the alias that runs it, filled from the spec, or, from a caller that names
+	// only a launcher, the one the spec is read from (specSwitchRequest).
+	Runtime            string `json:"runtime,omitempty"`
+	Channel            string `json:"channel,omitempty"`
 	Launcher           string `json:"launcher"`
 	Model              string `json:"model,omitempty"`
 	Effort             string `json:"effort,omitempty"`
 	PermissionMode     string `json:"permission_mode,omitempty"`
+	ConfigDir          string `json:"config_dir,omitempty"`
 	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
 }
 type logicalInput struct {
@@ -247,6 +253,18 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		return nil, err
 	}
 	if old != nil {
+		// A retried request from an older client has no config_dir. The
+		// manager-resolved profile lives in the durable request, so use it
+		// for the idempotency comparison rather than treating the retry as a
+		// different operation.
+		var oldRequest logicalSwitchRequest
+		if json.Unmarshal(old.Request, &oldRequest) == nil && p.ConfigDir == "" {
+			p.ConfigDir = oldRequest.ConfigDir
+			request, err = json.Marshal(p)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if string(old.Request) != string(request) {
 			return nil, db.ErrConversationEpoch
 		}
@@ -271,6 +289,14 @@ func (s *Service) beginLogicalSwitch(ctx context.Context, machine, id string, p 
 		}
 	}
 	target, err := s.logicalTarget(ctx, p.MachineID, p.Launcher)
+	if err != nil {
+		return nil, err
+	}
+	p.ConfigDir, err = s.conversationSwitchConfigDir(ctx, target.Engine, p.ConfigDir)
+	if err != nil {
+		return nil, err
+	}
+	request, err = json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
@@ -710,6 +736,9 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 		if method == "assistant.segment.prepare" {
 			row, _ := s.session(ctx, c.MachineID, c.SessionID)
 			params["title"] = row.Title
+			if p.ConfigDir != "" {
+				params["config_dir"] = p.ConfigDir
+			}
 			cwd, err := s.prepareSpace(ctx, p.MachineID, row.Space)
 			if err != nil {
 				_ = st.ResolveConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, "rejected", "preparation unavailable")
@@ -870,6 +899,24 @@ func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversa
 	return (emptyPage || missingTranscript || offlineAllowed) && s.isZeroTurnPreparedSegment(ctx, c, source)
 }
 
+// conversationSwitchConfigDir preserves an explicit per-switch profile. When none is
+// requested, it returns the assistant profile only for the native Claude Code launcher.
+// Runtime/external Claude adapters reject config_dir; sending one there would turn a valid
+// switch into a prepare failure.
+func (s *Service) conversationSwitchConfigDir(ctx context.Context, engine, requested string) (string, error) {
+	if engine != "claude" {
+		return "", nil
+	}
+	if requested != "" {
+		return requested, nil
+	}
+	binding, err := s.resolveModel(ctx, "assistant")
+	if err != nil {
+		return "", err
+	}
+	return binding.ConfigDir, nil
+}
+
 func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, active conversationlog.Segment) (*db.LogicalConversation, error) {
 	launcher := active.Launcher
 	if launcher == "" {
@@ -889,6 +936,10 @@ func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalCon
 	if role && !target.SupervisionPolicy {
 		return nil, s.supervisionRuntimeRefusal(ctx, active.MachineID)
 	}
+	configDir, err := s.conversationSwitchConfigDir(ctx, target.Engine, "")
+	if err != nil {
+		return nil, err
+	}
 	p := logicalSwitchRequest{
 		OperationID:    "zero-turn-recover-" + randomHex(12),
 		ExpectedEpoch:  c.Epoch,
@@ -897,6 +948,7 @@ func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalCon
 		Model:          active.Model,
 		Effort:         active.Effort,
 		PermissionMode: active.PermissionMode,
+		ConfigDir:      configDir,
 	}
 	request, err := json.Marshal(p)
 	if err != nil {

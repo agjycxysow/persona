@@ -43,7 +43,7 @@ struct SessionWorkTests {
         }
         #expect(try !session(work: #"{"phase":"done"}"#).isJustFinished(muted: false))
         #expect(try !session(work: #"{"phase":"done","just_finished":false}"#).isJustFinished(muted: false))
-        row.markLocallySeen()
+        row.seenByTheHub()
         #expect(!row.needsSeen() && row.state == .idle && row.work?.line == "Merged")
     }
 
@@ -101,9 +101,9 @@ struct SessionWorkTests {
         let order = AgentListOrder(isPinned: { _ in false }, isMuted: { _ in false })
         let wake = try session(work: #"{"phase":"blocked","on":"transient","line":"模型出错","wake_at":"\#(at(1))"}"#)
         let done = try session(work: #"{"phase":"done","line":"做完了"}"#)
-        #expect(order.rank(wake) == AgentListOrder.stateKeys.firstIndex(of: "waiting"))
+        #expect(order.section(wake) == AgentListOrder.stateKeys.firstIndex(of: "idle"))
         #expect(order.stays(wake))
-        #expect(order.rank(done) == AgentListOrder.stateKeys.firstIndex(of: "idle"))
+        #expect(order.section(done) == AgentListOrder.stateKeys.firstIndex(of: "idle"))
         #expect(!order.stays(done))
     }
 

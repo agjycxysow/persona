@@ -526,7 +526,6 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 		s.ackSupervisePending(batch)
 		s.topicFollowupsTold(ctx, holds)
 		s.todoReadyTold(ctx, holds)
-		s.prMergeWakeTold(ctx, holds)
 		s.parentCloseoutTold(ctx, holds)
 		s.turnsTold(ctx, holds) // already covered by the deduplication history
 		return false
@@ -575,7 +574,7 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	s.topicFollowupsTold(ctx, holds)
 	s.estimateDueTold(ctx, kept)
 	s.todoReadyTold(ctx, holds)
-	s.prMergeWakeTold(ctx, holds)
+	s.prMergeWakeTold(ctx, kept)
 	s.parentCloseoutTold(ctx, holds)
 	s.turnsTold(ctx, holds) // kept went, the rest was said the same within the deduplication window
 	return true
@@ -654,7 +653,7 @@ func (s *Service) leaderDelivered(ctx context.Context, lead TodoAgent, entries [
 	s.parkedDueTold(ctx, sent)
 	s.estimateDueTold(ctx, sent)
 	s.todoReadyTold(ctx, receipts)
-	s.prMergeWakeTold(ctx, receipts)
+	s.prMergeWakeTold(ctx, sent)
 	s.parentCloseoutTold(ctx, receipts)
 	s.turnsTold(ctx, receipts)
 	s.logf("supervise: %d signal(s) to task leader %s after confirmation", len(sent), short(lead.SessionID))
@@ -801,9 +800,6 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		}
 	}
 	if a.Verdict == reviewAccepted && t.DoneAt == nil {
-		if err := s.closeoutFollowUpError(ctx, t, ""); err != nil {
-			return "", err
-		}
 		if _, why := s.ownerInstructionBlock(ctx, t); why != "" {
 			return "", errors.New("accepted refused: " + why + ". Send the instruction back with rework, or ask the " +
 				"conversation above to collect the owner's explicit confirmation")

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -225,11 +226,17 @@ func (s *Service) createTodoFrom(ctx context.Context, title, notes, inboxItem st
 }
 
 func (s *Service) createTodoFromWithImages(ctx context.Context, title, notes, inboxItem string, plan db.TodoEdit, images []db.TodoImage, bindings ...*repository.CreateBindings) (Todo, error) {
+	row := newPlannedTodo(title, notes, plan)
+	row.InboxItem, row.Images = inboxItem, images
+	return s.insertTodo(ctx, row, bindings...)
+}
+
+func newPlannedTodo(title, notes string, plan db.TodoEdit) db.TodoRow {
 	now := time.Now().UTC()
-	row := db.TodoRow{ID: "todo_" + randomHex(8), Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now, InboxItem: inboxItem, Images: images}
+	row := db.TodoRow{ID: "todo_" + randomHex(8), Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now}
 	plan.Title, plan.Notes, plan.Done = nil, nil, nil
 	plan.Apply(&row, now)
-	return s.insertTodo(ctx, row, bindings...)
+	return row
 }
 
 // createDirectionTodo makes a piece of leader's direction (#5846): a todo with plan's due date, reminder, priority and
@@ -237,16 +244,15 @@ func (s *Service) createTodoFromWithImages(ctx context.Context, title, notes, in
 // (the lark module's thread_open.go). So the direction tree lists it under that direction (as not started until an agent works on
 // it, direction_tree.go), and task_plan's todo_id can run an agent on it later instead of opening a second todo.
 func (s *Service) createDirectionTodo(ctx context.Context, leader, title, notes string, plan db.TodoEdit, bindings ...*repository.CreateBindings) (Todo, error) {
-	now := time.Now().UTC()
-	row := db.TodoRow{ID: "todo_" + randomHex(8), Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now,
-		Origin: leader, Quiet: s.quietTask(ctx, leader)}
-	plan.Title, plan.Notes, plan.Done = nil, nil, nil
-	plan.Apply(&row, now)
-	t, err := s.insertTodo(ctx, row, bindings...)
+	t, err := s.createPieceTodo(ctx, leader, title, notes, plan, bindings...)
 	if err != nil {
 		return Todo{}, err
 	}
-	if err := s.superviseTodo(ctx, t.ID, leader, nil, 0); err != nil {
+	return s.assignNewDirectionTodo(ctx, t)
+}
+
+func (s *Service) assignNewDirectionTodo(ctx context.Context, t Todo) (Todo, error) {
+	if err := s.superviseTodo(ctx, t.ID, t.Origin, nil, 0); err != nil {
 		if rerr := s.removeTodo(context.WithoutCancel(ctx), t.ID); rerr != nil {
 			s.logf("todo %s: take back after supervision failure: %v", t.ID, rerr)
 		}
@@ -263,11 +269,8 @@ func (s *Service) createDirectionTodo(ctx context.Context, leader, title, notes 
 // its turn comes (reusableTodo) instead of opening a second to-do. Unlike a leader's piece (createDirectionTodo) it is
 // not supervised until an Agent works on it: the plan that starts it sets that up.
 func (s *Service) createPieceTodo(ctx context.Context, conversation, title, notes string, plan db.TodoEdit, bindings ...*repository.CreateBindings) (Todo, error) {
-	now := time.Now().UTC()
-	row := db.TodoRow{ID: "todo_" + randomHex(8), Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now,
-		Origin: conversation, Quiet: s.quietTask(ctx, conversation)}
-	plan.Title, plan.Notes, plan.Done = nil, nil, nil
-	plan.Apply(&row, now)
+	row := newPlannedTodo(title, notes, plan)
+	row.Origin, row.Quiet = conversation, s.quietTask(ctx, conversation)
 	return s.insertTodo(ctx, row, bindings...)
 }
 
@@ -279,6 +282,10 @@ func (s *Service) editTodo(ctx context.Context, id string, e db.TodoEdit) (Todo,
 }
 
 func (s *Service) editTodoWithCloseActivity(ctx context.Context, id string, e db.TodoEdit, checkActivity bool) (Todo, error) {
+	return s.editTodoWithBlockers(ctx, id, e, checkActivity, todoBlockerBindings{})
+}
+
+func (s *Service) editTodoWithBlockers(ctx context.Context, id string, e db.TodoEdit, checkActivity bool, blockers todoBlockerBindings) (Todo, error) {
 	if e.Audience != nil {
 		if err := db.ValidateTodoAudience(*e.Audience); err != nil {
 			return Todo{}, err
@@ -346,6 +353,7 @@ func (s *Service) editTodoWithCloseActivity(ctx context.Context, id string, e db
 		e.PartOf, e.After = l.PartOf, l.After
 	}
 	now := time.Now().UTC()
+	blockers.mirrorAfter = blockers.mirrorAfter || e.After != nil && s.settings(ctx).todosV2On()
 	var closeGuard func(Todo) error
 	if e.Done != nil && *e.Done {
 		closeGuard = func(live Todo) error {
@@ -371,7 +379,12 @@ func (s *Service) editTodoWithCloseActivity(ctx context.Context, id string, e db
 	var row *db.TodoRow
 	if st := s.todoDB(); st != nil {
 		var err error
-		if row, err = st.EditTodo(ctx, id, e, now); err != nil {
+		if blockers.mirrorAfter || len(blockers.prs) > 0 {
+			row, err = s.editTodoAndBlockers(ctx, id, e, blockers, now)
+		} else {
+			row, err = st.EditTodo(ctx, id, e, now)
+		}
+		if err != nil {
 			unlock()
 			return Todo{}, err
 		}
@@ -385,6 +398,11 @@ func (s *Service) editTodoWithCloseActivity(ctx context.Context, id string, e db
 		}
 		r := todoRowOf(base)
 		e.Apply(&r, now)
+		base.Notes, base.After = r.Notes, r.After
+		if err := blockers.write(ctx, s.todoBlockerDB(), base, now); err != nil {
+			unlock()
+			return Todo{}, err
+		}
 		row = &r
 	}
 	var beforeWrite func(*Todo) bool
@@ -422,6 +440,25 @@ func (s *Service) editTodoWithCloseActivity(ctx context.Context, id string, e db
 		s.resetParentCloseoutWake(ctx, id)
 	}
 	return out, nil
+}
+
+func (s *Service) editTodoAndBlockers(ctx context.Context, id string, edit db.TodoEdit, blockers todoBlockerBindings, at time.Time) (*db.TodoRow, error) {
+	st, ok := s.store().(todoTransactionStore)
+	if !ok {
+		return nil, errors.New("to-do store does not support topology transactions")
+	}
+	cur, _ := s.todoNow(id)
+	var row *db.TodoRow
+	err := st.Transaction(ctx, func(tx pgx.Tx) error {
+		var err error
+		row, err = db.EditTodoTx(ctx, tx, id, edit, at)
+		if err != nil {
+			return err
+		}
+		cur.Notes, cur.After = row.Notes, row.After
+		return blockers.write(ctx, db.TodoBlockersTx(tx), cur, at)
+	})
+	return row, err
 }
 
 // deleteTodo deletes todo id as the user's DELETE does; db.ErrTodoNotFound when it is not there.

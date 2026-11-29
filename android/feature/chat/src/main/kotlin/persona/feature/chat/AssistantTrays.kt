@@ -69,6 +69,8 @@ import persona.core.domain.tasks.reviewState
 import persona.core.domain.tasks.retryLauncher
 import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.assistantEntries
+import persona.core.domain.tasks.buildRunningOverview
+import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.finishedSummary
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
@@ -319,6 +321,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val feed = feeds[host.conversation].orEmpty()
     val showHeldEntry = main != null && main == host.conversation && lnModeEnabled
     var p2Open by remember { mutableStateOf(false) }
+    val runningOverviewState = rememberRunningOverviewUiState()
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(main, host.conversation, lifecycleOwner) {
         if (main == host.conversation && main != null) {
@@ -570,6 +573,22 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                             }
                         }
                         AssistantTray.Running -> {
+                            item(key = "running:mode-toggle") {
+                                RunningModeToggleBar(
+                                    mode = runningOverviewState.mode,
+                                    onSelect = { runningOverviewState.selectMode(it) },
+                                )
+                            }
+                            if (runningOverviewState.mode == RunningTrayMode.Overview) {
+                                val overview = buildRunningOverview(
+                                    running = entries.running,
+                                    allTodos = todos,
+                                    lookup = { key -> bySession[GroupKeys.rawKey(key)] },
+                                    now = maxOf(nowMs, System.currentTimeMillis()),
+                                    pendingCards = indexPendingCards(requests),
+                                )
+                                runningOverviewItems(overview, runningOverviewState, host)
+                            } else {
                             items(entries.running, key = { it.key }) { entry ->
                                 when (entry) {
                                     is RunningEntry.Task -> {
@@ -610,6 +629,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                         }
                                     }
                                 }
+                            }
                             }
                             // Open tasks with no progress for 48 hours: one quiet line under the rows, not counted; the board
                             // lists them (iOS `shelvedLine`, Glass).
@@ -1191,8 +1211,7 @@ private fun TrayOutcomeRow(entry: NeedsYouEntry.Task, host: AssistantTaskHost, e
                 JButton(stringResource(R.string.chat_tasks_retry), { host.tasks.retryTask(todo, host.onError) },
                     kind = if (instead == null) JButtonKind.Primary else JButtonKind.Secondary,
                     size = JButtonSize.Small, enabled = enabled, loading = retrying, modifier = Modifier.testTag("assistant-tray-retry"))
-                JButton(stringResource(R.string.chat_tasks_remove), { host.tasks.removeTask(todo, host.onError) },
-                    kind = JButtonKind.Destructive, size = JButtonSize.Small, enabled = enabled,
+                TaskRemoveButton(todo, host, enabled = enabled,
                     modifier = Modifier.testTag("assistant-tray-remove"))
             } else if (cut?.canContinue != false) {
                 JButton(stringResource(R.string.chat_tasks_continue), { host.tasks.retryTask(todo, host.onError) },

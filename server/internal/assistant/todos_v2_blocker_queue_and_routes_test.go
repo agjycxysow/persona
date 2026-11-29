@@ -70,6 +70,9 @@ func (m *memBlockerQueueStore) ListActiveTodoBlockers(ctx context.Context) ([]db
 func (m *memBlockerQueueStore) ListTodoReadinessBlockers(ctx context.Context, todoIDs []string) ([]db.TodoBlockerRow, error) {
 	return m.b.ListTodoReadinessBlockers(ctx, todoIDs)
 }
+func (m *memBlockerQueueStore) ListMergeTrainBlockers(ctx context.Context) ([]db.TodoBlockerRow, error) {
+	return m.b.ListMergeTrainBlockers(ctx)
+}
 func (m *memBlockerQueueStore) ListMergeTrainPRBlockers(ctx context.Context, prURL, repoKey string) ([]db.TodoBlockerRow, error) {
 	return m.b.ListMergeTrainPRBlockers(ctx, prURL, repoKey)
 }

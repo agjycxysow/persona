@@ -5,15 +5,19 @@
 import { VerificationFollowUp } from "./assistant/VerificationFollowUp";
 import { EvidenceLink } from "./assistant/EvidenceLink";
 import { DecisionReply, decisionReplyTarget } from "./assistant/DecisionReply";
-import { useId, useRef, useState } from "react";
+import { lazy, Suspense, useId, useRef, useState } from "react";
 import { t } from "../i18n";
 import { errorText } from "../lib/api";
 import { acceptBrief } from "../lib/feed";
 import { stateName } from "../lib/state-labels";
 import { refreshTodos } from "../lib/store";
-import { askTake, askTone, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
+import { askOptions, askTake, askTone, openAsk, type AskTake, type Todo, type TodoAsk } from "../lib/todos";
 import { Button, cx, toast, type ToastAction } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
+
+const LazyDecisionRow = lazy(() =>
+  import("./assistant/DecisionRow").then((m) => ({ default: m.DecisionRow })),
+);
 
 /** Where answering one round stands: not yet, sent, the hub took it, or that round was already answered (409). */
 export type AskTaking = "idle" | "busy" | "taken" | "recorded" | "handled";
@@ -25,6 +29,8 @@ export interface TodoAskControls {
   onRefresh?: () => void | Promise<void>;
   /** `resend`: on a failure, the action that answers the same round again (#17431). */
   onNotice?: (message: string, tone: "ok" | "error", resend?: ToastAction) => void;
+  /** Called once this round is answered or already handled so surrounding banners (e.g. HeldForBriefing) collapse immediately. */
+  onAnswered?: (askedAt: string) => void;
 }
 
 export interface TodoAskLineProps extends TodoAskControls {
@@ -34,6 +40,8 @@ export interface TodoAskLineProps extends TodoAskControls {
 
 export interface TodoAskPanelProps extends TodoAskControls {
   todo: Todo;
+  todosV2?: boolean;
+  hideBriefingMark?: boolean;
 }
 
 const TONE: Record<ReturnType<typeof askTone>, string> = { attention: "text-attention", red: "text-red", green: "text-green" };
@@ -71,7 +79,7 @@ function takenText(what: AskTake, taking: AskTaking): string {
 export function useTakeAsk(
   todo: Pick<Todo, "id">,
   ask: TodoAsk,
-  { onAccept = acceptBrief, onRefresh = refreshTodos, onNotice = toast }: TodoAskControls = {},
+  { onAccept = acceptBrief, onRefresh = refreshTodos, onNotice = toast, onAnswered }: TodoAskControls = {},
 ): { taking: AskTaking; take: () => void } {
   const [state, setState] = useState<{ round: string; taking: AskTaking }>({ round: "", taking: "idle" });
   const taking = state.round === ask.asked_at ? state.taking : "idle";
@@ -100,6 +108,7 @@ export function useTakeAsk(
     try {
       const res = await onAccept(todo.id, round);
       setState({ round, taking: res === "accepted" ? "taken" : res });
+      onAnswered?.(round);
       onNotice(takenText(what, res === "accepted" ? "taken" : res), "ok");
       // Controlled callbacks own the reread; the all-default path needs one only for an earlier round.
       if (onRefresh !== refreshTodos || onAccept !== acceptBrief || res === "handled") void refresh();
@@ -167,7 +176,7 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
               e.stopPropagation();
               take();
             }}
-            className="touch-hit inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-accent hover:underline disabled:opacity-50 disabled:hover:no-underline"
+            className="touch-hit inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-accent-ink hover:underline disabled:opacity-50 disabled:hover:no-underline"
           >
             <Icon name="check" size={11} stroke={2.4} />
             {takeLabel(what, true)}
@@ -178,9 +187,40 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
 }
 
 /** The ask on a to-do's page: what it waits on and how to answer it in place. */
-export function TodoAskPanel({ todo, ...controls }: TodoAskPanelProps) {
+export function TodoAskPanel({ todo, todosV2, hideBriefingMark, ...controls }: TodoAskPanelProps) {
   const ask = openAsk(todo);
-  return ask ? <AskPanel key={`${todo.id}/${ask.asked_at}`} todo={todo} ask={ask} {...controls} /> : null;
+  if (!ask) return null;
+  const useDecisionRow = Boolean(
+    todosV2 && ask.outcome === "decide" && !controls.onAccept && !controls.onOpenConversation && (askOptions(ask).length > 0 || !askTake(ask)),
+  );
+  if (useDecisionRow) {
+    return (
+      <section
+        key={`${todo.id}/${ask.asked_at}`}
+        aria-label={stateName("needs_you")}
+        data-testid="todo-ask-panel"
+        data-ask="decide"
+        className="mt-4 min-w-0 rounded-control bg-inset p-3.5 shadow-hairline ring-1 ring-attention/40"
+      >
+        <div className="flex items-center gap-2">
+          <Icon name={ICON.attention} size={13} stroke={2.2} className={TONE.attention} />
+          <span className="text-submeta font-semibold text-ink-2">{stateName("needs_you")}</span>
+        </div>
+        <div className="mt-2">
+          <Suspense fallback={null}>
+            <LazyDecisionRow
+              todo={todo}
+              ask={ask}
+              hideTitle
+              hideBriefingMark={hideBriefingMark}
+              onAnswered={() => controls.onAnswered?.(ask.asked_at)}
+            />
+          </Suspense>
+        </div>
+      </section>
+    );
+  }
+  return <AskPanel key={`${todo.id}/${ask.asked_at}`} todo={todo} ask={ask} {...controls} />;
 }
 
 function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelProps & { ask: TodoAsk }) {
@@ -229,10 +269,17 @@ function AskPanel({ todo, ask, onOpenConversation, ...controls }: TodoAskPanelPr
         </div>
       )}
       {replyOpen && target && (
-        <DecisionReply id={replyId} todo={todo} ask={ask} target={target} onCancel={() => {
-          setReplyOpen(false);
-          requestAnimationFrame(() => replyButton.current?.focus());
-        }} />
+        <DecisionReply
+          id={replyId}
+          todo={todo}
+          ask={ask}
+          target={target}
+          onAnswered={() => controls.onAnswered?.(ask.asked_at)}
+          onCancel={() => {
+            setReplyOpen(false);
+            requestAnimationFrame(() => replyButton.current?.focus());
+          }}
+        />
       )}
     </section>
   );

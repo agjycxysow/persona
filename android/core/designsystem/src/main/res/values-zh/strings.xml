@@ -9,6 +9,7 @@
     <string name="designsystem_status_unknown">未知</string>
     <string name="designsystem_status_waiting">待唤醒</string>
     <string name="designsystem_status_muted">已屏蔽</string>
+    <string name="designsystem_status_error">出错</string>
     <string name="designsystem_density_standard">标准</string>
     <string name="designsystem_density_compact">紧凑</string>
     <string name="designsystem_style_glass">玻璃</string>

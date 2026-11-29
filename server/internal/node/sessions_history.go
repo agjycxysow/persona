@@ -55,14 +55,33 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessio
 	}
 	after, _ := sessionhistory.DecodeCursor(q.Cursor) // Parse checked it
 	wants := func(source string) bool { return p.Source == "" || p.Source == source }
+	// Warm startup can serve History before this connection's full node.configure reaches the node.
+	if n.sessionListingPending.Load() && n.sessionConfigReady != nil {
+		select {
+		case <-n.sessionConfigReady:
+		case <-ctx.Done():
+			var empty sessionhistory.Answer
+			return empty, ctx.Err()
+		}
+	}
+	ownedOnly := n.personaStartedSessionsOnly.Load()
+	if ownedOnly {
+		if err := n.state.loaded(ctx); err != nil {
+			var empty sessionhistory.Answer
+			return empty, err
+		}
+	}
+	exclude := func(s *proto.Session) bool {
+		return (ownedOnly && !n.startedByPersona(s)) || n.listBlocked(s.SessionID, s.Cwd)
+	}
 	ans := sessionhistory.Answer{Rows: []sessionhistory.Row{}, Complete: true}
 	var parts []sessionhistory.Part[sessionhistory.Row]
 	if wants(sessionhistory.SourceClaude) {
-		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.claudeHistory(q), after)})
+		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.claudeHistory(q, ownedOnly), after)})
 		ans.Sources = append(ans.Sources, sessionhistory.SourceState{Source: sessionhistory.SourceClaude, Honored: true, Complete: true})
 	}
 	if wants(sessionhistory.SourceCodex) {
-		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.codexHistory(q), after)})
+		parts = append(parts, sessionhistory.Part[sessionhistory.Row]{Items: sessionhistory.After(n.codexHistory(q, ownedOnly), after)})
 		ans.Sources = append(ans.Sources, sessionhistory.SourceState{Source: sessionhistory.SourceCodex, Honored: true, Complete: true})
 	}
 	if wants(sessionhistory.SourceRuntime) && n.runtimes != nil {
@@ -71,7 +90,7 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessio
 			if p.Runtime != "" && p.Runtime != id {
 				continue
 			}
-			part, state := runtimeHistory(ctx, h, q, after, n.listBlocked)
+			part, state := runtimeHistory(ctx, h, q, after, exclude)
 			parts = append(parts, part)
 			ans.Sources = append(ans.Sources, state)
 		}
@@ -81,6 +100,9 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (sessio
 	}
 	page, next := sessionhistory.Merge(parts, q.Limit)
 	for _, it := range page {
+		if ownedOnly {
+			it.V.Session.StartedByPersona = true
+		}
 		it.V.Session.Title = transcript.ListTitle(it.V.Session.Title) // as the live list's rows (sessionListIn, #16343)
 		ans.Rows = append(ans.Rows, it.V)
 	}
@@ -96,8 +118,8 @@ func historyItem(r sessionhistory.Row) sessionhistory.Item[sessionhistory.Row] {
 }
 
 // runtimeHistory asks one runtime for the page: not at all when it does not declare caps.history. A session the live
-// list leaves out for a blocked folder (blocked) is in no page either; it is dropped before paging, so a page stays full.
-func runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhistory.Query, after *sessionhistory.Key, blocked func(sid, cwd string) bool) (sessionhistory.Part[sessionhistory.Row], sessionhistory.SourceState) {
+// list would exclude is dropped before paging, so a page stays full.
+func runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhistory.Query, after *sessionhistory.Key, exclude func(*proto.Session) bool) (sessionhistory.Part[sessionhistory.Row], sessionhistory.SourceState) {
 	h.mu.Lock()
 	id, supported := h.hello.Runtime, h.hello.Caps.History
 	h.mu.Unlock()
@@ -143,7 +165,7 @@ func runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhistory.Query,
 			if page.Reached == nil || page.Reached.Before(key) {
 				page.Reached = &key // read, left out or not: the page goes on past it (Merge)
 			}
-			if blocked(s.SessionID, s.Cwd) {
+			if exclude(&s) {
 				continue
 			}
 			s.Archived = r.Session.Archived
@@ -164,7 +186,7 @@ func runtimeHistory(ctx context.Context, h *runtimeConn, q sessionhistory.Query,
 // claudeHistory lists the Claude Code transcripts updated in the window, whatever their age, with the live list's
 // filters on whose they are (scope, blocked directories, other platforms' and programs' runs, probes that never said
 // anything). The assistant's conversations are not Agents' sessions: left out.
-func (n *Node) claudeHistory(q sessionhistory.Query) []sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) claudeHistory(q sessionhistory.Query, ownedOnly bool) []sessionhistory.Item[sessionhistory.Row] {
 	type cand struct {
 		path string
 		st   os.FileInfo
@@ -181,8 +203,11 @@ func (n *Node) claudeHistory(q sessionhistory.Query) []sessionhistory.Item[sessi
 		if !validID(id) {
 			continue
 		}
+		if ownedOnly && !n.state.ownsLaunch(id) {
+			continue
+		}
 		st, err := os.Stat(p)
-		if err != nil || st.ModTime().UnixMilli() < q.Since.UnixMilli() || (st.Size() < 2048 && !forked[id]) {
+		if err != nil || st.ModTime().UnixMilli() < q.Since.UnixMilli() || (st.Size() < 2048 && !forked[id] && !ownedOnly) {
 			continue // a record last written before the window was not used in it
 		}
 		if isAssistantProject(filepath.Base(filepath.Dir(p)), own) {
@@ -225,7 +250,7 @@ func (n *Node) claudeHistory(q sessionhistory.Query) []sessionhistory.Item[sessi
 // codexHistory lists the Codex rollouts (every configured home, archived ones too) updated in the window, whatever
 // their age: the conversations only, not their subagents' threads or programs' one-shot runs (codex exec), with the
 // live list's filters on whose they are. The assistant's conversations are left out.
-func (n *Node) codexHistory(q sessionhistory.Query) []sessionhistory.Item[sessionhistory.Row] {
+func (n *Node) codexHistory(q sessionhistory.Query, ownedOnly bool) []sessionhistory.Item[sessionhistory.Row] {
 	if n.codices == nil {
 		return nil
 	}
@@ -251,6 +276,9 @@ func (n *Node) codexHistory(q sessionhistory.Query) []sessionhistory.Item[sessio
 				continue
 			}
 			id := n.codexPublicID(home, thread)
+			if ownedOnly && !n.state.ownsLaunch(id) {
+				continue
+			}
 			if c, ok := newest[id]; ok && !st.ModTime().After(c.st.ModTime()) {
 				continue
 			}

@@ -405,7 +405,8 @@ type todoStage struct {
 	EarlierPRStatus map[string]TodoPRStatus      `json:"prs_status,omitempty"`
 	Phase           assistantwire.TaskPhase      `json:"phase,omitempty"`
 	WaitState       *assistantwire.TaskWaitState `json:"wait_state,omitempty"`
-	RuntimeAt       time.Time                    `json:"runtime_at,omitzero"`     // most recent report or observed start
+	RuntimeAt       time.Time                    `json:"runtime_at,omitzero"` // most recent report or observed start
+	MergeTrain      map[string]mergeTrainTiming  `json:"merge_train,omitempty"`
 	ObservedWait    bool                         `json:"observed_wait,omitempty"` // wait supplied by a provider
 }
 
@@ -748,6 +749,7 @@ func (st *todoStage) bindPR(pr string) bool {
 		}
 	}
 	st.PR, st.Kind = pr, "code"
+	st.pruneMergeTrain()
 	if st.hasTaskRuntime() && st.Deploy != nil && st.Deploy.PR != pr {
 		st.Deploy = nil
 	}

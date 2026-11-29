@@ -253,6 +253,7 @@ func (n *Node) resumeCodexThread(ctx context.Context, id, launcher, text string,
 		codexResumes.Delete(id)
 	}
 	if (!complete || st.AppMode != previousMode) && (err == nil || maybeDelivered(err)) {
+		st.ExternalResume = !n.state.ownsLaunch(id)
 		// Kept even when the start was not confirmed: the Codex may be up in its tab by now, and it is Persona's.
 		if a, ok := n.agent(id); ok {
 			st.Pane = a.PaneID

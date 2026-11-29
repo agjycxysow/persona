@@ -77,7 +77,7 @@ describe("toasts", () => {
     expect(rows()).toHaveLength(1);
   });
 
-  it("keeps the timings: info 2.8s, error 5.2s, with an action 6s", () => {
+  it("keeps the timings: info 2.8s, error 5.2s, with an action 8s (#18014)", () => {
     show("info", "info");
     show("err", "error");
     show("act", "info", { label: "撤销", run() {} });
@@ -87,7 +87,35 @@ describe("toasts", () => {
     expect(rows().map((r) => r.textContent)).toEqual(["err", "act撤销"]);
     advance(2400);
     expect(rows().map((r) => r.textContent)).toEqual(["act撤销"]);
-    advance(800);
+    advance(2799);
+    expect(rows().map((r) => r.textContent)).toEqual(["act撤销"]);
+    advance(1);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("a shorter durationMs never cuts an Undo toast below 8s; a longer one is kept", () => {
+    show("short", "info", { label: "撤销", run() {}, durationMs: 3000 });
+    advance(7999);
+    expect(rows()).toHaveLength(1);
+    advance(1);
+    expect(rows()).toHaveLength(0);
+    show("long", "info", { label: "撤销", run() {}, durationMs: 12_000 });
+    advance(8000);
+    expect(rows()).toHaveLength(1);
+    advance(4000);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("holds an Undo toast while its button has the focus (a screen reader or Tab on it), and runs on after", () => {
+    show("held", "info", { label: "撤销", run() {} });
+    const undo = rows()[0].querySelector("button")!;
+    act(() => undo.focus());
+    advance(20_000);
+    expect(rows()).toHaveLength(1);
+    act(() => undo.blur());
+    advance(7999);
+    expect(rows()).toHaveLength(1);
+    advance(1);
     expect(rows()).toHaveLength(0);
   });
 });

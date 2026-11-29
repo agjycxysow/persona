@@ -439,6 +439,31 @@ describe("Machines", () => {
     expect(posts).toEqual(["/api/v1/machines/home/confirm"]);
   });
 
+  // #18014 (HIG-058): Not mine ends the pairing at once, so it is quiet, set apart, and asks first in the app's dialog
+  it("asks before Not mine removes a pending computer: Cancel sends nothing, Remove sends it", async () => {
+    fake.features = ["machine_trust", "machines_add"];
+    fake.machines = [{ id: "home", name: "家里的服务器", online: true, trust: "pending" }];
+    act(() => root.render(<Machines onToggleSidebar={() => {}} />));
+    await flush();
+    const reject = buttons(t("machines.reject"))[0]!;
+    const mine = buttons(t("machines.confirm"))[0]!;
+    expect(reject.className).not.toBe(mine.className);
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+    const inDialog = (label: string) => [...dialog()!.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+    await act(async () => reject.click());
+    await flush();
+    expect(dialog()?.textContent).toContain(t("machines.reject_title", { name: "家里的服务器" }));
+    expect(posts).toEqual([]);
+    await act(async () => inDialog(t("common.cancel")).click());
+    await flush();
+    expect(posts).toEqual([]);
+    await act(async () => buttons(t("machines.reject"))[0]!.click());
+    await flush();
+    await act(async () => inDialog(t("machines.remove")).click());
+    await flush();
+    expect(posts).toEqual(["/api/v1/machines/home/reject"]);
+  });
+
   it("gives a pending computer that never connected a new link and no 重新连接", async () => {
     fake.features = ["machine_trust", "machines_add"];
     fake.machines = [{ id: "home", name: "家里的服务器", online: false, kind: "link", trust: "pending", error_code: "never_connected", error: "等你确认" }];

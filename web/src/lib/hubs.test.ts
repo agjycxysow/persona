@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acceptHubs, addHub, hubTitle, loadHubs, loadRemoved, MAX_HUBS, MAX_REMOVED, mergeHubs, normalizeHubURL, rememberHub, removeHub, renameHub, switchURL, takeHubs, type SavedHub } from "./hubs";
+import { acceptHubs, addHub, hubTitle, loadHubs, loadRemoved, MAX_HUBS, MAX_REMOVED, mergeHubs, normalizeHubURL, rememberHub, removeHub, renameHub, restoreHub, switchURL, takeHubs, type SavedHub } from "./hubs";
 
 describe("normalizeHubURL", () => {
   it("keeps only the origin, the way location.origin writes it", () => {
@@ -258,6 +258,26 @@ describe("switching between two hubs' pages", () => {
     tick();
     switchTo(B);
     expect(urls()).toEqual([A, B]);
+  });
+  it("Undo of a removal puts the hub back at its place, and it sticks across pages (#18014)", () => {
+    renameHub(B, "Office");
+    const removed = loadHubs().find((h) => h.url === B)!;
+    removeHub(B);
+    expect(urls()).toEqual([A, C]);
+    const markers = loadRemoved();
+    restoreHub(removed, 1);
+    expect(urls()).toEqual([A, B, C]);
+    expect(loadHubs()[1].label).toBe("Office");
+    expect(loadRemoved()).toEqual([]);
+    expect(acceptHubs([], markers).map((h) => h.url)).toEqual([A, B, C]);
+    tick();
+    switchTo(B);
+    expect(urls()).toEqual([A, B, C]);
+    tick();
+    switchTo(A);
+    expect(urls()).toEqual([A, B, C]);
+    // a second Undo of the same removal adds nothing
+    expect(restoreHub(removed, 0).map((h) => h.url)).toEqual([A, B, C]);
   });
   it("a hub added again after its removal comes back on the other page too", () => {
     removeHub(C);

@@ -27,6 +27,32 @@ func TestRetireAfterExitClosesTheKeptShell(t *testing.T) {
 	}
 }
 
+func TestRetireAfterExitAcceptsShellDisappearingDuringClose(t *testing.T) {
+	for _, method := range []string{"pane.process_info", "pane.close"} {
+		t.Run(method, func(t *testing.T) {
+			n, f, _ := closeAfterExitFixture(t)
+			n.state.stopped(sidA, proto.StopExit)
+			f.reply(method, herdrFail{Code: "pane_not_found", Message: "pane w1:p1 not found"})
+			f.after(func(c herdrCall) {
+				if c.Method == method {
+					f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+				}
+			})
+			res, err := request(t, n, "session.retire", map[string]any{"session_id": sidA, "close_terminal": true, "after_exit": true})
+			if err != nil || res["closed"] != true || n.stopCause(sidA) != proto.StopExit {
+				t.Fatalf("retire after the shell disappeared = %v, %v, stop cause %q", res, err, n.stopCause(sidA))
+			}
+			wantCloses := 0
+			if method == "pane.close" {
+				wantCloses = 1
+			}
+			if calls := f.trace("pane.close", "tab.close"); len(calls) != wantCloses {
+				t.Fatalf("unexpected terminal closes: %v", calls)
+			}
+		})
+	}
+}
+
 func TestRetireCloseWithoutAfterExitKeepsTheShell(t *testing.T) {
 	n, f, _ := closeAfterExitFixture(t)
 	res, err := request(t, n, "session.retire", map[string]any{"session_id": sidA, "close_terminal": true})

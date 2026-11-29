@@ -270,7 +270,7 @@ func (s *Service) directionTreeSync(ctx context.Context) {
 	b.digest, b.told, b.sessions, b.machines = sum, true, sessions, machines
 	b.mu.Unlock()
 	if !same {
-		s.event(ctx, map[string]any{"type": "directions"})
+		s.broadcastEvent(ctx, assistantwire.ChangedEvent{Type: assistantwire.DirectionsChanged})
 	}
 	if !wake.IsZero() {
 		s.directionTreeAt(wake)

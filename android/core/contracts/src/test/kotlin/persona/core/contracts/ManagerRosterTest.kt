@@ -185,4 +185,20 @@ class ManagerRosterTest {
             """{"default":"assistant","managers":[{"id":"assistant","online":true,"inbox_needs_you":3},{"id":"m-2","online":false}]}""")
         assertEquals(listOf(3, null), read.managers.map { it.inboxNeedsYou })
     }
+
+    /** With the manager's view (#15397) a session counts once when `view.counted` says so; its cards add nothing. */
+    @Test fun waitingCountsTheRowsTheManagersViewCounts() {
+        fun view(json: String) = JsonCodec.decodeFromString(persona.core.contracts.generated.AgentView.serializer(), json)
+        val sessions = listOf(
+            Session(machineId = "mac", sessionId = "asks", manager = "m-3", state = "needs_you",
+                view = view("""{"phase":"needs_you","reason":{"kind":"cards","n":2},"counted":true,"rank":0}""")),
+            Session(machineId = "mac", sessionId = "held", manager = "m-3", state = "needs_you",
+                view = view("""{"phase":"needs_you","reason":{"kind":"cards","n":1,"held":true},"rank":1}""")),
+            Session(machineId = "mac", sessionId = "question", manager = "m-3", state = "needs_you",
+                view = view("""{"phase":"done","reason":{"kind":"asks","question":"Tuesday?"},"rank":31}""")),
+        )
+        val cards = listOf(Interaction("c1", "mac", "asks", manager = "m-3"), Interaction("c2", "mac", "asks", manager = "m-3"),
+            Interaction("c3", "mac", "held", manager = "m-3"))
+        assertEquals(mapOf("m-3" to 1), roster.waiting(cards, sessions))
+    }
 }

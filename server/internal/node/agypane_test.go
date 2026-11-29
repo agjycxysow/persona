@@ -12,11 +12,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -602,7 +605,9 @@ func TestAgyPaneReplaysOnlyTheMatchingObservedWake(t *testing.T) {
 	waitFor(t, "the same native export gains its observed wake", func() bool { return len(hub.spans()) > 0 })
 	rows, matchedPage := agyTestItems(t, n, agyTestRow, nil)
 	if len(rows) != 4 || rows[1].ID != prior[1].ID || rows[3].ID != prior[2].ID || !rows[2].Wake ||
-		rows[2].Seq != rows[3].Seq || matchedPage["history"] == page["history"] || hub.spans()[0].fromSeq != 0 {
+		rows[2].Seq != rows[3].Seq || matchedPage["history"] == page["history"] ||
+		hub.spans()[0].n != 0 || hub.spans()[0].fromSeq != matchedPage["to_seq"].(int) || hub.spans()[0].toSeq != matchedPage["to_seq"].(int) ||
+		hub.spans()[0].history != matchedPage["history"] {
 		t.Fatalf("observed wake: %+v, span %+v", rows, hub.spans())
 	}
 	agyTestAppend(t, file, lines[2]+background)
@@ -649,15 +654,14 @@ func TestAgyPaneWatchAppendPartialAndRewrites(t *testing.T) {
 	waitFor(t, "the appended step completion", func() bool { return len(hub.spans()) >= 2 })
 	items, page := agyTestItems(t, n, agyTestRow, nil)
 	if batch := hub.spans()[1]; len(items) != 2 || items[1].ID != draft.ID || items[1].Text != "Final" ||
-		batch.fromSeq != 0 || batch.toSeq != 2 || batch.n != 2 || batch.history == hub.spans()[0].history || batch.history != page["history"] ||
-		hub.got()[2].ID != draft.ID || hub.got()[2].Text != "Final" {
+		batch.fromSeq != 2 || batch.toSeq != 2 || batch.n != 0 || batch.history == hub.spans()[0].history || batch.history != page["history"] {
 		t.Fatalf("same-step completion: page %+v, batches %+v, items %+v", page, hub.spans(), hub.got())
 	}
 
 	agyTestWrite(t, file, first+line+fmt.Sprintf(planner, "Fixed")) // same length and sequence
 	waitFor(t, "the in-place same-size rewrite", func() bool { return len(hub.spans()) >= 3 })
 	full := agyTestCall(t, n, "session.item", agyTestRow, map[string]any{"item_id": draft.ID}).(proto.Item)
-	if batch := hub.spans()[2]; full.Text != "Fixed" || batch.history == page["history"] || batch.fromSeq != 0 || batch.toSeq != 2 || hub.got()[4].Text != "Fixed" {
+	if batch := hub.spans()[2]; full.Text != "Fixed" || batch.history == page["history"] || batch.fromSeq != 2 || batch.toSeq != 2 || batch.n != 0 {
 		t.Fatalf("same-size rewrite: %+v, %+v", full, batch)
 	}
 	last := hub.spans()[2]
@@ -671,7 +675,7 @@ func TestAgyPaneWatchAppendPartialAndRewrites(t *testing.T) {
 	waitFor(t, "the replacement branch", func() bool { return len(hub.spans()) >= 5 })
 	items, page = agyTestItems(t, n, agyTestRow, nil)
 	if batch := hub.spans()[4]; len(items) != 2 || items[1].Text != "Replacement" || items[1].ID == draft.ID ||
-		batch.history == last.history || batch.history != page["history"] || batch.fromSeq != 0 || batch.toSeq != 2 {
+		batch.history == last.history || batch.history != page["history"] || batch.fromSeq != 2 || batch.toSeq != 2 || batch.n != 0 {
 		t.Fatalf("replacement branch: page %+v, batch %+v", page, batch)
 	}
 	if _, err := request(t, n, "session.item", map[string]any{"session_id": agyTestRow, "item_id": draft.ID}); err == nil {
@@ -758,7 +762,7 @@ func TestAgyPaneRunningStepUpdatesKeepHistoryStable(t *testing.T) {
 	waitFor(t, "settled in-place rewrite triggers history reset", func() bool { return len(hub.spans()) >= 4 })
 	_, page = agyTestItems(t, n, agyTestRow, nil)
 	settledHistory := page["history"].(string)
-	if batch := hub.spans()[3]; settledHistory == baseHistory || batch.history != settledHistory || batch.fromSeq != 0 {
+	if batch := hub.spans()[3]; settledHistory == baseHistory || batch.history != settledHistory || batch.n != 0 || batch.fromSeq != 5 || batch.toSeq != 5 {
 		t.Fatalf("settled in-place rewrite did not bump history: page %q, batch %+v", settledHistory, batch)
 	}
 
@@ -767,7 +771,7 @@ func TestAgyPaneRunningStepUpdatesKeepHistoryStable(t *testing.T) {
 	waitFor(t, "truncation triggers history reset", func() bool { return len(hub.spans()) >= 5 })
 	_, page = agyTestItems(t, n, agyTestRow, nil)
 	truncatedHistory := page["history"].(string)
-	if batch := hub.spans()[4]; truncatedHistory == settledHistory || batch.history != truncatedHistory || batch.fromSeq != 0 || batch.toSeq != 2 {
+	if batch := hub.spans()[4]; truncatedHistory == settledHistory || batch.history != truncatedHistory || batch.n != 0 || batch.fromSeq != 2 || batch.toSeq != 2 {
 		t.Fatalf("truncation did not bump history: page %q, batch %+v", truncatedHistory, batch)
 	}
 }
@@ -809,22 +813,23 @@ func TestAgyPaneWatchConversationIsolation(t *testing.T) {
 		pane                host.Agent
 		others              []host.Agent
 		kind, text, history string
+		wantBatch           pushed
 	}{
-		{"ambiguous", first, []host.Agent{agent("w1:p2", agyTestID)}, "notice", noticeText, noticeToken},
-		{"verified again", first, nil, "text", "first conversation", firstToken},
-		{"ID disappeared", agent(agyTestPane, ""), nil, "notice", noticeText, noticeToken},
-		{"ID returned", first, nil, "text", "first conversation", firstToken},
-		{"switched conversation", agent(agyTestPane, agyOtherTestID), nil, "text", "second conversation", agyStepsHistory(agyOtherTestID).token},
+		{"ambiguous", first, []host.Agent{agent("w1:p2", agyTestID)}, "notice", noticeText, noticeToken, pushed{n: 0, history: noticeToken, fromSeq: 1, toSeq: 1}},
+		{"verified again", first, nil, "text", "first conversation", firstToken, pushed{n: 1, history: firstToken, fromSeq: 0, toSeq: 1}},
+		{"ID disappeared", agent(agyTestPane, ""), nil, "notice", noticeText, noticeToken, pushed{n: 0, history: noticeToken, fromSeq: 1, toSeq: 1}},
+		{"ID returned", first, nil, "text", "first conversation", firstToken, pushed{n: 1, history: firstToken, fromSeq: 0, toSeq: 1}},
+		{"switched conversation", agent(agyTestPane, agyOtherTestID), nil, "text", "second conversation", agyStepsHistory(agyOtherTestID).token, pushed{n: 0, history: agyStepsHistory(agyOtherTestID).token, fromSeq: 1, toSeq: 1}},
 	} {
 		setSnapshot(tc.pane, tc.others...)
 		waitFor(t, tc.name, func() bool { return len(hub.spans()) >= i+1 })
-		batches, got := hub.spans(), hub.got()
-		want := pushed{n: 1, history: tc.history, fromSeq: 0, toSeq: 1}
-		if len(batches) != i+1 || batches[i] != want || len(got) != i+1 || got[i].Kind != tc.kind || got[i].Text != tc.text || got[i].TS.IsZero() {
+		batches := hub.spans()
+		got, _ := agyTestItems(t, n, agyTestRow, nil)
+		if len(batches) != i+1 || batches[i] != tc.wantBatch || len(got) != 1 || got[0].Kind != tc.kind || got[0].Text != tc.text || got[0].TS.IsZero() {
 			t.Fatalf("%s: batches %+v, items %+v", tc.name, batches, got)
 		}
 	}
-	if got := hub.got(); got[len(got)-1].ID == items[0].ID {
+	if got, _ := agyTestItems(t, n, agyTestRow, nil); got[len(got)-1].ID == items[0].ID {
 		t.Fatal("new conversation reused an item ID from the previous conversation")
 	}
 }
@@ -1244,9 +1249,9 @@ func TestAgyPaneLegitimateConversationSwitches(t *testing.T) {
 	agyTestWrite(t, nextFile, `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Fresh conversation"}`+"\n")
 	waitFor(t, "legitimate switch to new conversation", func() bool { return len(hub.spans()) >= 1 })
 	spans := hub.spans()
-	got := hub.got()
+	got, _ := agyTestItems(t, n, agyTestRow, nil)
 	wantNextHistory := agyStepsHistory(nextID).token
-	if len(spans) != 1 || spans[0].fromSeq != 0 || spans[0].toSeq != 1 || spans[0].history != wantNextHistory || len(got) != 1 || got[0].Text != "Fresh conversation" {
+	if len(spans) != 1 || spans[0].n != 0 || spans[0].fromSeq != 1 || spans[0].toSeq != 1 || spans[0].history != wantNextHistory || len(got) != 1 || got[0].Text != "Fresh conversation" {
 		t.Fatalf("legitimate switch failed: spans=%+v items=%+v", spans, got)
 	}
 
@@ -1294,9 +1299,10 @@ func TestAgyPaneLegitimateConversationSwitches(t *testing.T) {
 	n.pollAgyPane(w)
 	waitFor(t, "switch from parent to SYSTEM-sourced USER_INPUT conversation", func() bool { return len(hub.spans()) > beforeSwitch })
 	lastSpan := hub.spans()[len(hub.spans())-1]
-	lastItem := hub.got()[len(hub.got())-1]
-	if lastSpan.fromSeq != 0 || lastSpan.history != agyStepsHistory(wakeID).token || lastItem.Text != "Handled background wake." {
-		t.Fatalf("switch to SYSTEM-sourced USER_INPUT conversation failed: span=%+v item=%+v", lastSpan, lastItem)
+	switchedItems, _ := agyTestItems(t, n, agyTestRow, nil)
+	if lastSpan.n != 0 || lastSpan.fromSeq != 2 || lastSpan.toSeq != 2 || lastSpan.history != agyStepsHistory(wakeID).token ||
+		len(switchedItems) != 1 || switchedItems[0].Text != "Handled background wake." {
+		t.Fatalf("switch to SYSTEM-sourced USER_INPUT conversation failed: span=%+v items=%+v", lastSpan, switchedItems)
 	}
 }
 
@@ -1366,5 +1372,187 @@ func TestAgySubagentColdBindResolvesParent(t *testing.T) {
 	items, _ = agyTestItems(t, n, agyTestRow, nil)
 	if len(items) != 1 || items[0].Kind != "notice" {
 		t.Fatalf("cross-pane conflict should refuse stealing parent, got: %+v", items)
+	}
+}
+
+type blockingPeerWriter struct {
+	onFirstWrite sync.Once
+	started      chan struct{}
+	release      <-chan struct{}
+}
+
+func (b *blockingPeerWriter) Write(p []byte) (int, error) {
+	b.onFirstWrite.Do(func() {
+		close(b.started)
+		<-b.release
+	})
+	return len(p), nil
+}
+
+func TestAgyPaneResetSendsLightweightHistorySignalWithoutFullReplay(t *testing.T) {
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID))
+
+	// Build a long multi-turn conversation (>500 steps so a full replay from since=0 would span multiple batches).
+	var initial strings.Builder
+	const turns = 150
+	step := 0
+	payload := strings.Repeat("history-payload-", 40)
+	for turn := range turns {
+		fmt.Fprintf(&initial, `{"step_index":%d,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-29T00:00:00Z","content":"Turn %d"}`+"\n", step, turn)
+		step++
+		fmt.Fprintf(&initial, `{"step_index":%d,"type":"GENERIC","status":"DONE","created_at":"2026-11-29T00:00:01Z","content":%q}`+"\n", step, payload)
+		step++
+		fmt.Fprintf(&initial, `{"step_index":%d,"type":"GENERIC","status":"DONE","created_at":"2026-11-29T00:00:02Z","content":%q}`+"\n", step, payload)
+		step++
+		fmt.Fprintf(&initial, `{"step_index":%d,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T00:00:03Z","content":"Answer %d %s"}`+"\n", step, turn, payload)
+		step++
+	}
+	file := agyTestFile(t, n.agyDataRoot(), agyTestID, initial.String())
+	_, firstPage := agyTestItems(t, n, agyTestRow, map[string]any{"turns": 2, "fold_work": true})
+	baseHistory := firstPage["history"].(string)
+	baseToSeq := firstPage["to_seq"].(int)
+	if baseToSeq != step {
+		t.Fatalf("initial to_seq = %d, want %d", baseToSeq, step)
+	}
+
+	hub := withHub(t, n)
+	agyTestCall(t, n, "session.watch", agyTestRow, map[string]any{"since_seq": baseToSeq})
+	t.Cleanup(func() { n.unwatch(agyTestRow) })
+
+	// Rewrite an already-settled step to force a history token change (reset).
+	rewritten := strings.Replace(initial.String(), `"Answer 0 `, `"Rewritten 0 `, 1)
+	agyTestWrite(t, file, rewritten)
+	waitFor(t, "history reset notification reaches hub", func() bool { return len(hub.spans()) >= 1 })
+
+	// Polling again on the unchanged file must not emit any extra batches.
+	n.mu.Lock()
+	w := n.watches[agyTestRow]
+	n.mu.Unlock()
+	n.pollAgyPane(w)
+
+	_, resetPage := agyTestItems(t, n, agyTestRow, map[string]any{"turns": 2, "fold_work": true})
+	resetHistory := resetPage["history"].(string)
+	if resetHistory == baseHistory {
+		t.Fatalf("expected rewritten settled step to change history token, still %q", resetHistory)
+	}
+	if hasMore, _ := resetPage["has_more"].(bool); !hasMore {
+		t.Fatalf("expected paged latest window to report has_more=true, got %+v", resetPage)
+	}
+	spans := hub.spans()
+	if len(spans) != 1 {
+		t.Fatalf("reset emitted %d batches, want 1 lightweight reset notification: %+v", len(spans), spans)
+	}
+	if got := spans[0]; got.n != 0 || got.history != resetHistory || got.fromSeq != step || got.toSeq != step {
+		t.Fatalf("reset notification = %+v, want {n:0 history:%q fromSeq:%d toSeq:%d}", got, resetHistory, step, step)
+	}
+	if pushedItems := hub.got(); len(pushedItems) != 0 {
+		t.Fatalf("reset flooded %d unfolded items, want 0", len(pushedItems))
+	}
+
+	// Normal incremental streaming and in-place RUNNING->DONE stepHashes updates continue cleanly after reset.
+	fmt.Fprintf(&initial, "") // keep builder clear of unintended use
+	runningLine := fmt.Sprintf(`{"step_index":%d,"type":"PLANNER_RESPONSE","status":"RUNNING","created_at":"2026-11-29T00:01:00Z","content":"Working..."}`+"\n", step)
+	agyTestAppend(t, file, runningLine)
+	waitFor(t, "incremental append after reset", func() bool { return len(hub.spans()) >= 2 })
+	if batch := hub.spans()[1]; batch.history != resetHistory || batch.fromSeq != step || batch.toSeq != step+1 || batch.n != 1 {
+		t.Fatalf("incremental append after reset = %+v", batch)
+	}
+
+	doneLine := fmt.Sprintf(`{"step_index":%d,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T00:01:00Z","content":"Done after reset."}`+"\n", step)
+	agyTestAppend(t, file, doneLine)
+	waitFor(t, "in-place RUNNING->DONE after reset", func() bool { return len(hub.spans()) >= 3 })
+	if batch := hub.spans()[2]; batch.history != resetHistory || batch.fromSeq != step+1 || batch.toSeq != step+1 || batch.n != 1 {
+		t.Fatalf("in-place RUNNING->DONE after reset = %+v", batch)
+	}
+	if items := hub.got(); len(items) != 2 || items[1].Text != "Done after reset." {
+		t.Fatalf("streamed items after reset = %+v", items)
+	}
+}
+
+func TestAgyPaneSessionItemsNotBlockedBySlowWatchPush(t *testing.T) {
+	n, f, home := herdrNode(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	seedAgents(t, n, f, agyTestAgent(agyTestPane, home, agyTestID))
+
+	const first = `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-29T00:00:00Z","content":"Hello"}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T00:00:01Z","content":"World"}` + "\n"
+	file := agyTestFile(t, n.agyDataRoot(), agyTestID, first)
+	items, page := agyTestItems(t, n, agyTestRow, nil)
+	if len(items) != 2 {
+		t.Fatalf("initial items = %+v", items)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	n.peer = rpc.New("n", &blockingPeerWriter{started: started, release: release})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	w := &watch{
+		cancel: cancel,
+		ctx:    ctx,
+		parent: ctx,
+		id:     agyTestRow,
+		agy:    &agyWatch{pane: agyTestPane, since: page["to_seq"].(int), history: page["history"].(string)},
+	}
+
+	agyTestAppend(t, file, `{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T00:00:02Z","content":"Slow push"}`+"\n")
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		n.pollAgyPane(w)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pollAgyPane did not reach blocking NotifyContext")
+	}
+
+	// While pollAgyPane holds pushLock(agyTestRow) across the blocked NotifyContext,
+	// foreground session.items, session.item, and agyEchoBase must complete without waiting.
+	readDone := make(chan error, 1)
+	go func() {
+		gotItems, _ := agyTestItems(t, n, agyTestRow, map[string]any{"turns": 2, "fold_work": true})
+		if len(gotItems) < 3 {
+			readDone <- fmt.Errorf("session.items returned %d items, want >= 3", len(gotItems))
+			return
+		}
+		item := agyTestCall(t, n, "session.item", agyTestRow, map[string]any{"item_id": items[1].ID}).(proto.Item)
+		if item.Text != "World" {
+			readDone <- fmt.Errorf("session.item text = %q, want World", item.Text)
+			return
+		}
+		base := n.agyEchoBase(agyTestRow, agyTestPane)
+		if base.seq < 3 {
+			readDone <- fmt.Errorf("agyEchoBase seq = %d, want >= 3", base.seq)
+			return
+		}
+		readDone <- nil
+	}()
+
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground session.items / session.item / agyEchoBase blocked on watcher pushLock")
+	}
+
+	close(release)
+	select {
+	case <-pollDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pollAgyPane did not finish after releasing peer write")
 	}
 }

@@ -1,2 +1,4 @@
 Delivery PR https://github.com/example/app/pull/42 has merged (along with https://github.com/example/app/pull/41) and no other direct delivery PR remains open.
    Independently verify the outcome and tell the owner. In the same turn, call concern_report with the report. Never close it through task-review acceptance or ordinary to-do completion; the concern closes only after concern_report.
+   Completed children:
+   - "Verify the API" (todo_child_1; PRs: https://github.com/example/app/pull/43)

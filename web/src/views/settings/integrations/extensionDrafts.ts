@@ -10,7 +10,7 @@ import {
   setExtensionConfigPreservingEntries, valueAt, type HubExtension, type HubExtensionDetail, type Json, type JsonObject,
 } from "../../../lib/extensions";
 import { defaultManager, pinManagerAt } from "../../../lib/manager-choice";
-import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
+import type { AssistantScope, ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { toast } from "../../../ui/atoms";
 import { abortedConfiguration, ResourceConfiguration, resourceConfigurations } from "./resourceConfiguration";
 import { useResourceConfiguration } from "./useResourceConfiguration";
@@ -96,8 +96,8 @@ export function dropGoneExtensionDrafts(list: HubExtension[]) {
   }
 }
 
-export function useExtensionBinding(id: string, manager?: string) {
-  return useScopedAssistant(manager === undefined ? currentAssistant : ownedAssistant(manager), "extension", id);
+export function useExtensionBinding(id: string, scope: AssistantScope) {
+  return useScopedAssistant(scope, "extension", id);
 }
 
 export type ExtensionBinding = ReturnType<typeof useExtensionBinding>;
@@ -187,10 +187,12 @@ export function useExtensionConfiguration(id: string, binding: ExtensionBinding,
     : pendingCount > 0 ? t("settings-extensions.fields_to_save", { count: pendingCount }) : undefined;
   const editable = !!detail && canEdit(detail);
   const error = state.saveError?.label === "config" ? state.saveError.error : null;
-  const refused = configError(error);
-  const fieldErrors = refused ? { [refused.field]: refused.message } : {};
+  const fieldErrors = useMemo<Record<string, string>>(() => {
+    const refused = configError(error);
+    return refused ? { [refused.field]: refused.message } : {};
+  }, [error]);
   const checkFailed = detail?.revision && isExtensionConfigConflict(error) ? t("settings-extensions.config_conflict_review")
-    : state.unconfirmed ? t("settings-configuration.error_unconfirmed") : error && !refused ? errorText(error) : "";
+    : state.unconfirmed ? t("settings-configuration.error_unconfirmed") : error && !Object.keys(fieldErrors).length ? errorText(error) : "";
 
   const remove = useCallback(() => {
     if (!active.current) return;

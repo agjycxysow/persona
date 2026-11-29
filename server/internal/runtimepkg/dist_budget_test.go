@@ -128,9 +128,11 @@ import (
 // and cancel the turn's queued tool steps, adds 226 B (330,788 B -> 331,014 B).
 // Marking a turn the runtime ended by cancelling its own queued tool steps as recoverable, with the cancelled tool names, so
 // the manager continues it once, adds 472 B (331,014 B -> 331,486 B, #18239).
+// Recovering the DONE / PLANNER_RESPONSE step-desync variants without naming tools as not run, and never cold-starting an
+// agy acp worker for quota while a conversation runs natively or a turn is busy, add 129 B (331,407 B -> 331,536 B on main).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 331_486
+	const budget = 331_536
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

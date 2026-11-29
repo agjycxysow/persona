@@ -1,15 +1,79 @@
 package assistant
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+func TestTodosListKeepsItsSettingsSnapshotDuringAToggle(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		name := "enable"
+		if on {
+			name = "disable"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := manyTodos(0)
+			now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+			clock := &fakeClock{now: now}
+			s.tpush.after, s.tview.after = clock.After, clock.After
+			pendingAt := now.Add(-15 * time.Hour)
+			s.todos.mu.Lock()
+			s.todos.todos["todo_pending"] = &Todo{ID: "todo_pending", Title: "Ready for review",
+				CreatedAt: pendingAt.Add(-time.Hour), UpdatedAt: pendingAt, Origin: "conv_main",
+				Supervision: &Supervision{State: reviewPending, PendingSince: &pendingAt, UpdatedAt: pendingAt}}
+			s.todos.mu.Unlock()
+			setTodosV2ForTest(t, s, on, false)
+			s.tview.now = func() time.Time { return now }
+			before := serve(s, "GET", "/api/v1/todos", "")
+			tag := before.Header().Get(assistantwire.TodoRevisionHeader)
+			if before.Code != http.StatusOK || tag == "" {
+				t.Fatalf("initial list: %d %s, revision %q", before.Code, before.Body, tag)
+			}
+
+			var changed bool
+			s.tview.now = func() time.Time {
+				if !changed {
+					changed = true
+					// The PUT has committed while the list has collected its rows, before it projects
+					// them and before the PUT publishes the revision invalidation.
+					_, err := s.updateSettings(context.Background(), func(v *Settings) error {
+						v.TodosV2 = boolPtr(!on)
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return now
+			}
+			during := serve(s, "GET", "/api/v1/todos", "")
+			if during.Code != http.StatusOK || !bytes.Equal(during.Body.Bytes(), before.Body.Bytes()) ||
+				during.Header().Get(assistantwire.TodoRevisionHeader) != tag {
+				t.Errorf("list across toggle (started with v2=%v): %d %s with revision %q, want original %s with revision %q",
+					on, during.Code, during.Body, during.Header().Get(assistantwire.TodoRevisionHeader), before.Body, tag)
+			}
+			after := serve(s, "GET", "/api/v1/todos", "")
+			next := after.Header().Get(assistantwire.TodoRevisionHeader)
+			var list todosList
+			if err := json.Unmarshal(after.Body.Bytes(), &list); after.Code != http.StatusOK || err != nil ||
+				(list.Board != nil) == on || next == "" || next == tag {
+				t.Fatalf("next list did not switch to v2=%v: %d %s with revision %q", !on, after.Code, after.Body, next)
+			}
+			if w := readTodosRevision(s, next); w.Code != http.StatusNotModified {
+				t.Errorf("the next list revision differs from the revision endpoint: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
 
 func readTodosRevision(s *Service, tag string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/todos/revision", nil)

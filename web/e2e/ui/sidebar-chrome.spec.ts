@@ -41,8 +41,8 @@ test.describe("Sidebar collapse, resize handle & macOS chrome drag regions", () 
     await expect(shell).not.toHaveAttribute("data-sidebar-animating", "1");
 
     await expect(page.locator("[data-mac-contour]")).toBeVisible();
-    const railPaddingLeft = await header.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingLeft));
-    expect(railPaddingLeft).toBeGreaterThanOrEqual(140);
+    await expect.poll(() => header.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingLeft)))
+      .toBeGreaterThanOrEqual(140);
 
     const railMainBox = await main.boundingBox();
     expect(railMainBox).not.toBeNull();

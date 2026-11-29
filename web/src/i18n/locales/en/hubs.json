@@ -19,5 +19,6 @@
   "rename": "Rename",
   "name": "Name",
   "rename_hint": "Changes the name in this browser only. Clear it to use the hub's own name.",
-  "other_hubs": "Other hubs"
+  "other_hubs": "Other hubs",
+  "undo": "Undo"
 }

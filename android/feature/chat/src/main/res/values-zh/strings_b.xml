@@ -272,6 +272,7 @@
     <string name="chat_menu_share">分享</string>
     <string name="chat_menu_context">作为上下文</string>
     <string name="chat_menu_edit">编辑</string>
+    <string name="chat_menu_more_actions">更多消息操作</string>
     <string name="chat_menu_context_title">%1$s · 消息</string>
     <string name="chat_draft_read_failed">草稿没读出来。打的字先留在这一页</string>
     <string name="chat_draft_save_failed">草稿没保存上。打的字还在这一页，先别退出 App</string>

@@ -67,11 +67,25 @@ internal class MessageMenuState {
     var pointerAnchor by mutableStateOf<Offset?>(null)
         private set
 
-    /** What a swipe to the left quotes with (iOS #1058); null where messages cannot be quoted (read-only). */
+    /** What a swipe to the left or the quick action bar quotes with (iOS #1058); null where messages cannot be quoted (read-only). */
     var quote by mutableStateOf<((MessageTarget) -> Unit)?>(null)
 
     /** What "Quote" does with the words picked in a selected message (iOS Select Text › Quote): the message and the words; null where messages cannot be quoted. */
     var quoteWords by mutableStateOf<((MessageTarget, String) -> Unit)?>(null)
+
+    /** What the user-bubble quick action bar edits with; null in read-only conversations. */
+    var edit by mutableStateOf<((String) -> Unit)?>(null)
+
+    /** What the reply quick action bar branches to a new chat with; null when the session cannot fork. */
+    var fork by mutableStateOf<((String) -> Unit)?>(null)
+
+    /** The historical sent user bubble whose compact action bar is currently expanded; at most one at a time. */
+    var expandedUserBubbleId by mutableStateOf<String?>(null)
+        private set
+
+    fun toggleUserBubbleActions(id: String) {
+        expandedUserBubbleId = if (expandedUserBubbleId == id) null else id
+    }
 
     /**
      * The message whose words are selected where it is ("Select", iOS `LiftSelection.swift`, [SelectableWords]); at most one.

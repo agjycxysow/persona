@@ -9,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
 
-/** 待你回复 (#5096): a seen agent that stopped on a question nobody answered is not quiet and ranks after 完成未看. */
+/** 待你回复 (#5096, D-A): an agent that stopped on a question nobody answered is Done, reason `asks`; not quiet, ranked after 完成未看. */
 class AwaitingReplyTest {
     private val machines = listOf(Machine("m", online = true))
     private val now = Instant.parse("2026-01-05T00:00:00Z")
@@ -30,25 +30,28 @@ class AwaitingReplyTest {
 
     @Test fun onlyASeenAgentAwaitsTheReply() {
         assertTrue(row("a", "idle", awaits = true).asksYou)
-        assertFalse(row("a", "unread", awaits = true).asksYou)
+        // not seen yet: still the question, unseen (rank 30 before a seen one's 31)
+        assertTrue(row("a", "unread", awaits = true).asksYou)
+        assertEquals(listOf(30, 31), listOf(row("a", "unread", awaits = true), row("a", "idle", awaits = true)).map { it.view.rank })
         assertFalse(row("a", "idle").asksYou)
         assertFalse(row("a", "idle", awaits = true).awaitsReply(AgentPreferences(sessions = listOf("m/a"))))
     }
 
-    @Test fun statusFirstPutsAwaitingReplyAfterUnreadAndBeforeWorking() {
+    @Test fun statusFirstPutsAwaitingReplyAfterWorkingAndUnread() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.MachineSpace))
         val space = list.groups.single()
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "waiting", "muted", "idle").map { "m/$it" }, space.rows.map { it.id })
+        assertEquals(listOf("needs", "muted", "working", "unread", "awaiting", "idle", "waiting").map { "m/$it" }, space.rows.map { it.id })
         // the plain seen one folds into 已看; 待你回复 stays out with the busy ones
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "waiting", "muted").map { "m/$it" }, space.visibleRows.map { it.id })
+        assertEquals(listOf("needs", "muted", "working", "unread", "awaiting", "waiting").map { "m/$it" }, space.visibleRows.map { it.id })
     }
 
-    @Test fun byStateHasAnAwaitingReplySection() {
+    @Test fun byStateListsAwaitingReplyInDone() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.State))
-        assertEquals(listOf("needs", "unread", "awaiting", "working", "waiting", "muted", "idle").map { "state/$it" }, list.groups.map { it.id })
-        val awaiting = list.groups.single { it.id == "state/awaiting" }
-        assertEquals("待你回复", awaiting.title.zh())
-        assertEquals(listOf("m/awaiting"), awaiting.visibleRows.map { it.id })
+        assertEquals(listOf("needs", "working", "done", "idle").map { "state/$it" }, list.groups.map { it.id })
+        val done = list.groups.single { it.id == "state/done" }
+        assertEquals("已完成", done.title.zh())
+        assertEquals(listOf("m/unread", "m/awaiting"), done.visibleRows.map { it.id })
+        assertEquals("待你回复", all.single { it.session.sessionId == "awaiting" }.reasonWord?.zh())
         assertTrue(list.groups.single { it.id == "state/idle" }.visibleRows.isEmpty())
     }
 
@@ -64,14 +67,13 @@ class AwaitingReplyTest {
         assertEquals(listOf("m/a", "m/b"), list.groups.map { it.id })
     }
 
-    @Test fun aMutedAgentAwaitingReplyIsJustSeen() {
+    @Test fun aMutedAgentAwaitingReplyFoldsInItsSpaceButStaysDone() {
         val rows = listOf(row("asks", "idle", awaits = true, space = "a"))
         val muted = AgentPreferences(sessions = listOf("m/asks"))
         val list = buildAgentList(rows, machines, mutes = muted, settings = AgentListSettings(grouping = AgentGrouping.MachineSpace))
         assertEquals("quiet", list.groups.single().parent)
         assertTrue(list.groups.single().folded)
-        assertEquals(8, agentRank(rows.single(), muted))
-        assertEquals(listOf("state/idle"),
+        assertEquals(listOf("state/done"),
             buildAgentList(rows, machines, mutes = muted, settings = AgentListSettings(grouping = AgentGrouping.State)).groups.map { it.id })
     }
 

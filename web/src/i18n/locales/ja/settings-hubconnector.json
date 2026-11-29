@@ -55,6 +55,7 @@
   "add": "追加",
   "imessage_ai": "Persona に任せる",
   "imessage_delete": "ハブに保存済みのメッセージを削除",
+  "imessage_delete_blocked": "削除するには、先に「Persona に任せる」をオフにしてください。",
   "imessage_delete_title": "ハブに保存済みのメッセージを削除しますか？",
   "imessage_delete_message": "ナレッジにあるメッセージの会話と人、受信トレイにあるメッセージの項目が削除されます。そのMac上のメッセージには影響しません。",
   "imessage_read_only": "Persona は読むだけで、代わりに送信することはありません。その Mac を直接読み、既読にもしません。",

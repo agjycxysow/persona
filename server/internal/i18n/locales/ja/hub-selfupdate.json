@@ -73,6 +73,7 @@
   "err_development_external_quiesce": "このスナップショットには、hub内蔵の停止では止められない追加データベース・追加ディレクトリ・別のローカルマネージャーが含まれます。hub.jsonでバックアップの停止・再開コマンドを両方設定してください。",
   "err_development_topology": "開発版の更新には、Hub が内蔵アシスタントを子プロセスとして起動する必要があります。",
   "err_development_platform": "開発版の更新にはLinuxまたはmacOSのhubが必要です。",
+  "err_development_python": "開発版の更新には、hubのPATHにPython 3.11以降（python3、またはpython3.11〜python3.14）が必要です。インストールするか、hubのサービスのPATHに追加してください。",
   "err_development_quiesce": "バックアップのためにhubの書き込みを停止できませんでした：{error}",
   "err_computer_packages": "hubは更新されましたが、コンピューター用パッケージを準備できませんでした。hub側に一時ファイルを保持しています。更新ログを確認してから再デプロイしてください。",
   "err_development_recovery": "中断した開発版更新の復旧が必要です。hub側のupdate/development/adopting.jsonと保持したスナップショットを確認してから更新元を変更・更新してください。",

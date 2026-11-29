@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -392,7 +393,12 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "python3", "-c", developmentHelper)
+	python, err := developmentPython(ctx)
+	if err != nil {
+		fmt.Fprintln(log, "Development update helper not started:", err)
+		return err
+	}
+	cmd := exec.CommandContext(ctx, python, "-c", developmentHelper)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(data), log, log
 	cmd.ExtraFiles = extraFiles
 	if !inspection {
@@ -444,6 +450,34 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 	err = json.Unmarshal(data, result)
 	keep = err == nil && (operation == "build" || operation == "prepare_backup")
 	return err
+}
+
+// developmentPythons are the interpreters the helper may run with, in order:
+// python3 first, then the newest versioned name on PATH. Hosts whose system
+// python3 is older than the helper needs often carry a newer one beside it.
+var developmentPythons = []string{"python3", "python3.14", "python3.13", "python3.12", "python3.11"}
+
+// developmentPythonProbe exits 0 only on Python 3.11 or later
+// (docs/operations/hub-update.md, "Web development updates").
+const developmentPythonProbe = "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+
+// developmentPython is the first interpreter in developmentPythons on PATH that
+// is new enough for the helper, so an old python3 fails here in one plain line
+// instead of a minute into the build with a bare exception name.
+func developmentPython(ctx context.Context) (string, error) {
+	for _, name := range developmentPythons {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = exec.CommandContext(probe, path, "-c", developmentPythonProbe).Run()
+		cancel()
+		if err == nil {
+			return path, nil
+		}
+	}
+	return "", i18n.Err("hub-selfupdate.err_development_python")
 }
 
 // DevelopmentNumber keeps the existing rollback marker's monotonic build identity,

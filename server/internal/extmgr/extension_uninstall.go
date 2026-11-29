@@ -24,9 +24,15 @@ type uninstallOptions struct {
 // Uninstall members first. A partial failure retains the pack and names exactly what a retry still needs to remove.
 func (h *Manager) uninstallPack(w http.ResponseWriter, r *http.Request, id string, o uninstallOptions) {
 	ps := h.extensions
-	p := ps.reg.Get(id)
+	ps.packageMu.Lock()
+	defer ps.packageMu.Unlock()
+	p := ps.reg.Snapshot(id)
 	if p == nil {
 		writeErrCode(w, http.StatusNotFound, "not_found", i18n.Err("hub-extension_uninstall.not_found"))
+		return
+	}
+	if !o.owner && extension.FromMarket(p.Record.Origin) == "" {
+		writeExtensionResponseError(w, r, http.StatusForbidden, "this_machine_only", i18n.Err("hub-extension_routes.market_only"))
 		return
 	}
 	if !o.members || !p.Full.IsPack() {

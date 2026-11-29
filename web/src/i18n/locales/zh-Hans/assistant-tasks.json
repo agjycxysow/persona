@@ -206,5 +206,21 @@
   "dispatch_reason_switched": "已从原候选切换为第 {candidate} 候选",
   "dispatch_reason_switched_detail": "原候选触发切换（{detail}），已改用第 {candidate} 候选",
   "dispatch_reason_over_pace": "所有候选均超出配额速率，按顺序选用第 {candidate} 候选",
-  "dispatch_reason_fallback": "预设 {tier} 第 {candidate} 候选（{reason}）"
+  "dispatch_reason_fallback": "预设 {tier} 第 {candidate} 候选（{reason}）",
+  "tray_view_mode": "视图模式",
+  "tray_view_overview": "总览",
+  "tray_view_details": "明细",
+  "overview_summary_both": "推进中 {active} 件事 · 等外部 {external} 项",
+  "overview_summary_active_one": "推进中 {count} 件事",
+  "overview_summary_active_other": "推进中 {count} 件事",
+  "overview_summary_external_one": "等外部 {count} 项",
+  "overview_summary_external_other": "等外部 {count} 项",
+  "overview_external_group": "等外部 / 无需操心 · {count} 项",
+  "overview_active_step": "正在推进：{title}",
+  "overview_waiting_after": "等待前置：{title}",
+  "overview_waiting_after_more": "等待前置：{title} 等 {count} 项",
+  "overview_open_agent": "Agent 详情",
+  "overview_open_agent_label": "打开「{title}」对应的 Agent 详情",
+  "overview_open_task_label": "打开「{title}」任务详情",
+  "overview_standalone_agents": "独立运行中的 Agent"
 }

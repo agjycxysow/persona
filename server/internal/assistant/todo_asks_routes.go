@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -180,6 +181,19 @@ func (s *Service) ownAskOf(row, id string) (ownAsk, error) {
 		return ownAsk{}, errAskNotFound
 	}
 	return a, nil
+}
+
+// expectedDecisionRound pins a batch item to the current decision while its action lock is held.
+// Older callers leave both expectations empty. If both are supplied, both must match.
+func (s *Service) expectedDecisionRound(todo, askID, askedAt string) (string, error) {
+	ask, err := s.askRound(todo, askedAt)
+	if err != nil {
+		return "", err
+	}
+	if ask == nil || askID != "" && askID != projection.DecisionAskID(ask.AskedAt) {
+		return "", errAskStale
+	}
+	return ask.AskedAt.UTC().Format(timeKeyLayout), nil
 }
 
 // answerDecision answers a decision ask (a decision, or a conclusion that says the work cannot be done) with in,

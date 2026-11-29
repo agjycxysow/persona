@@ -282,15 +282,31 @@ func withPresetModels(res proto.LauncherModels, pr LauncherPreset) proto.Launche
 	return res
 }
 
-// withProviderModels adds a managed provider's own models (its `models`) to a launcher's /model list, after the
-// entries already there: Claude Code's /model shows only its tier aliases, so a gateway's other models could not be
-// picked in "New Agent" or sent with a message (launcherHasModel) though --model runs them.
+// withProviderModels appends the managed provider's extra models and fills missing effort metadata on Claude rows.
+// Claude's Default row sends no model, so its resolved ID does not count as an explicit choice.
 func withProviderModels(res proto.LauncherModels, l storedLauncher) proto.LauncherModels {
+	if len(l.Models) == 0 {
+		return res
+	}
+	claude := res.Agent == "" || res.Agent == "claude"
+	var saved map[string]proto.ProviderModel
+	if claude {
+		saved = make(map[string]proto.ProviderModel, len(l.Models))
+		res.Models = slices.Clone(res.Models)
+		for _, m := range l.Models {
+			if _, exists := saved[m.ID]; m.ID != "" && !exists {
+				saved[m.ID] = m
+			}
+		}
+	}
 	seen := map[string]bool{}
-	for _, m := range res.Models {
+	for i, m := range res.Models {
 		seen[m.ID] = true
-		if m.Resolved != "" {
+		if m.Resolved != "" && (!claude || !m.Default) {
 			seen[m.Resolved] = true
+		}
+		if claude && !m.Default && !m.Custom {
+			fillProviderModelEffort(&res.Models[i], savedModelForEffort(saved, m))
 		}
 	}
 	for _, m := range l.Models {
@@ -298,10 +314,36 @@ func withProviderModels(res proto.LauncherModels, l storedLauncher) proto.Launch
 			continue
 		}
 		seen[m.ID] = true
-		res.Models = append(res.Models, proto.AgentModel{ID: m.ID, Name: cmp.Or(m.Name, m.ID), Description: cmp.Or(l.DisplayName, l.Name),
-			Efforts: m.Efforts, DefaultEffort: m.DefaultEffort})
+		row := proto.AgentModel{ID: m.ID, Name: cmp.Or(m.Name, m.ID), Description: cmp.Or(l.DisplayName, l.Name)}
+		if !m.NoEffort {
+			row.Efforts, row.DefaultEffort = m.Efforts, m.DefaultEffort
+		}
+		res.Models = append(res.Models, row)
 	}
 	return res
+}
+
+// Match exact declarations before looking up the base model's efforts. The suffix affects the context window, so
+// the base ID is used only for effort metadata; it still gets its own row when saved separately.
+func savedModelForEffort(saved map[string]proto.ProviderModel, row proto.AgentModel) proto.ProviderModel {
+	for _, id := range []string{row.ID, row.Resolved, strings.TrimSuffix(row.ID, "[1m]"), strings.TrimSuffix(row.Resolved, "[1m]")} {
+		if m, ok := saved[id]; ok {
+			return m
+		}
+	}
+	return proto.ProviderModel{}
+}
+
+func fillProviderModelEffort(row *proto.AgentModel, saved proto.ProviderModel) {
+	if saved.NoEffort {
+		return
+	}
+	if len(row.Efforts) == 0 {
+		row.Efforts = saved.Efforts
+	}
+	if row.DefaultEffort == "" && (len(row.Efforts) == 0 || slices.Contains(row.Efforts, saved.DefaultEffort)) {
+		row.DefaultEffort = saved.DefaultEffort
+	}
 }
 
 // presetModels adds a managed launcher's configured models. Claude Code also gets the models of the preset behind
@@ -313,6 +355,9 @@ func (s *Service) presetModels(ctx context.Context, machine, name string, res pr
 	l, managed := s.managedNamed(ctx, name)
 	if managed {
 		if l.Kind == "api" {
+			if messagesAPI(l.API) && (res.Agent == "" || res.Agent == "claude") {
+				return withProviderModels(res, l)
+			}
 			return res
 		}
 		res = withProviderModels(res, l)

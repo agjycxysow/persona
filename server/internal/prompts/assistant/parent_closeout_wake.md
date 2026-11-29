@@ -1,19 +1,22 @@
 {{- if .Concern}}{{- if eq .Language "English"}}This concern's real part_of child to-dos are now done.
    Independently verify the outcome and tell the owner. In the same turn, call concern_report with the report. Never close it through ordinary to-do completion before reporting it.
    Completed children:{{range .Children}}
-   - "{{.Title}}" ({{.ID}}{{with .PRs}}; PRs: {{join . ", "}}{{end}}){{end}}{{with .Notes}}
+   - "{{.Title}}" ({{.ID}}{{with .PRs}}; PRs: {{join . ", "}}{{end}}){{end}}{{with .MergedPRs}}
+   Merged direct delivery PRs: {{join . ", "}}{{end}}{{with .Notes}}
    Concern notes:
 {{chomp (indent "   " .)}}{{end}}
 {{- else if or (eq .Language "Japanese") (eq .Language "日本語")}}この懸念の実際の part_of 子 To-Do はすべて完了しました。
    結果を独立して確認し、オーナーに伝えてください。同じターンで concern_report を報告内容付きで呼び出してください。報告前に通常の To-Do 完了で懸念を閉じないでください。
    完了した子 To-Do：{{range .Children}}
-   - 「{{.Title}}」（{{.ID}}{{with .PRs}}；PR：{{join . "、"}}{{end}}）{{end}}{{with .Notes}}
+   - 「{{.Title}}」（{{.ID}}{{with .PRs}}；PR：{{join . "、"}}{{end}}）{{end}}{{with .MergedPRs}}
+   マージ済みの直接交付 PR：{{join . "、"}}{{end}}{{with .Notes}}
    懸念のメモ：
 {{chomp (indent "   " .)}}{{end}}
 {{- else}}这个 concern 的真实 part_of 子待办均已完成。
    请独立核验结果并告知用户；在同一轮回复中调用 concern_report 提交报告。报告前绝不要走普通待办完成路径关闭 concern。
    已完成子待办：{{range .Children}}
-   - 「{{.Title}}」（{{.ID}}{{with .PRs}}；PR：{{join . "、"}}{{end}}）{{end}}{{with .Notes}}
+   - 「{{.Title}}」（{{.ID}}{{with .PRs}}；PR：{{join . "、"}}{{end}}）{{end}}{{with .MergedPRs}}
+   已合并的直接交付 PR：{{join . "、"}}{{end}}{{with .Notes}}
    concern 备注：
 {{chomp (indent "   " .)}}{{end}}
 {{- end}}

@@ -193,9 +193,10 @@ import Testing
     }
 
     @Test func aParentWaitingInTheBackgroundIsNotOneWhoseChildrenWork() throws {
-        let quiet = try sessionRow("p", state: "working", extra: ["background_waiting": true])
+        // The hub's rule (`agentview`): waiting in the background is background work that only waits.
+        let quiet = try sessionRow("p", state: "working", extra: ["background_working": true, "background_waiting": true])
         #expect(quiet.waitsInBackground)
-        let busy = try sessionRow("p", state: "working", extra: ["background_waiting": true, "children": ["working": 1]])
+        let busy = try sessionRow("p", state: "working", extra: ["background_working": true, "background_waiting": true, "children": ["working": 1]])
         #expect(!busy.waitsInBackground)
         #expect(busy.countedState == .working)
     }

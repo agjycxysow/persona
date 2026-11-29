@@ -1,5 +1,6 @@
 package persona.core.contracts.api
 
+import persona.core.contracts.countsAsNeedsYou
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -259,18 +260,21 @@ fun ManagerRoster.waiting(
     val tally = HashMap<String, Int>()
     // Each waiting agent once, under its manager: (manager, session).
     val agents = HashSet<Pair<String, persona.core.contracts.SessionKey>>()
+    // A session with the manager's view (#15397) counts once when the view counts it, its cards with it. Only an older
+    // manager's row without one (and a card on no listed session) still counts by its cards, as the web's managerBadges.
     requests.distinctBy { it.id to it.sessionKey }.filter { here(it.machineId) }.forEach { card ->
         val session = bySession[card.sessionKey]
         when {
             session == null -> if (counts(card)) tally.merge(shownUnder(card.manager), 1, Int::plus)
+            session.view != null -> Unit
             sessionCounts(session) && counts(card) -> agents += shownUnder(card.manager ?: session.manager) to session.key
         }
     }
-    // A session in Needs you with no card here (stuck on the computer's own prompt); one with a card is its cards'.
     val asked = requests.mapTo(HashSet()) { it.sessionKey }
     sessions.forEach { session ->
-        if (session.agentState == persona.core.contracts.AgentState.NeedsYou && session.key !in asked && here(session.machineId) &&
-            sessionCounts(session)) agents += shownUnder(session.manager) to session.key
+        val waits = if (session.view != null) session.countsAsNeedsYou
+            else session.agentState == persona.core.contracts.AgentState.NeedsYou && session.key !in asked
+        if (waits && here(session.machineId) && sessionCounts(session)) agents += shownUnder(session.manager) to session.key
     }
     agents.forEach { (manager, _) -> tally.merge(manager, 1, Int::plus) }
     managers.forEach { manager -> manager.inboxNeedsYou?.takeIf { it > 0 }?.let { tally.merge(manager.id, it, Int::plus) } }

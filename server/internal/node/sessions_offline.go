@@ -152,6 +152,7 @@ func (n *Node) scanOffline() []proto.Session {
 	// The desktop app's sessions as its sidebar lists them (claudedesktop.go).
 	desktop := readClaudeDesktopIndex(n.home)
 	desktopProjects := map[string]string{}
+	ownedOnly := n.personaStartedSessionsOnly.Load()
 	for _, p := range files {
 		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
 		if !validID(id) || n.isRoundFork(id) {
@@ -167,7 +168,8 @@ func (n *Node) scanOffline() []proto.Session {
 		}
 		// In the desktop app's sidebar: listed however long it has been quiet, and however little it says yet.
 		inDesktop := desktop.listed(id)
-		if !inDesktop && (time.Since(st.ModTime()) > offlineWindow || (st.Size() < 2048 && !forked[id])) {
+		if !inDesktop && (time.Since(st.ModTime()) > offlineWindow ||
+			(st.Size() < 2048 && !forked[id] && (!ownedOnly || !n.state.ownsLaunch(id)))) {
 			continue
 		}
 		if isAssistantProject(filepath.Base(filepath.Dir(p)), own) {
@@ -199,7 +201,7 @@ func (n *Node) scanOffline() []proto.Session {
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
 	limit := [...]int{others: 80, assistants: maxAssistantOffline, keptOnes: len(cands), desktopOnes: maxDesktopOffline,
 		desktopFolded: maxDesktopFolded}
-	var counted [len(limit)]int
+	var counted, ownedCounted [len(limit)]int
 	listed := map[string]bool{}
 	shown := map[string]bool{} // what the desktop app's rules look at: rows are left out before they are counted
 	for _, c := range cands {
@@ -211,7 +213,8 @@ func (n *Node) scanOffline() []proto.Session {
 		if !keep[id] && !forked[id] && desktop.hidden(id, shown) {
 			continue // an archived session of the desktop app, or a transcript its session went on from
 		}
-		if counted[c.count] >= limit[c.count] {
+		owned := ownedOnly && n.state.ownsLaunch(id)
+		if counted[c.count] >= limit[c.count] && (!owned || ownedCounted[c.count] >= limit[c.count]) {
 			continue
 		}
 		m := n.meta(c.path, c.st)
@@ -273,6 +276,9 @@ func (n *Node) scanOffline() []proto.Session {
 		out = append(out, s)
 		shown[id] = true
 		counted[c.count]++
+		if owned {
+			ownedCounted[c.count]++
+		}
 	}
 	return out
 }

@@ -58,7 +58,7 @@
   "todos_v2_digest_window_label": "Digest batch window",
   "todos_v2_digest_window_hint": "Group non-urgent updates into a single digest over this window instead of pinging one by one.",
   "todos_v2_digest_window_off": "Off",
-  "todos_v2_fold_children_label": "Fold non-urgent child tasks under top-level goals",
+  "todos_v2_fold_children_label": "Fold non-urgent subtasks under parent goals",
   "todos_v2_fold_children_hint": "Keep routine subtasks tucked under their parent goal unless they need your attention.",
   "integrations_v2_title": "Unified Integrations & Extensions",
   "integrations_v2_hint": "On by default. Manage connectors, channels, inbox sources, and extensions in one place.",

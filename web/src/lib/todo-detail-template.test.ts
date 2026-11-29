@@ -29,7 +29,7 @@ const makeSession = (patch: Partial<Session> & { machine_id: string; session_id:
 describe("classifyTodoDetailTemplate", () => {
   it.each(["personal", "quick", "concern"])("keeps explicit %s items personal even with execution signals", (item_type) => {
     const todo = baseTodo({ item_type, origin: "conv-1", plan_id: "plan-1", audience: "autonomous" });
-    expect(classifyTodoDetailTemplate(todo, 2, { repositoryCount: 1 })).toBe("personal");
+    expect(classifyTodoDetailTemplate(todo)).toBe("personal");
   });
 
   it.each(["task", "goal"])("uses the work template for an explicit %s without execution signals", (item_type) => {
@@ -41,37 +41,17 @@ describe("classifyTodoDetailTemplate", () => {
     expect(classifyTodoDetailTemplate(baseTodo({ item_type: "future", origin: "conv-1" }))).toBe("work_goal");
   });
 
-  it("classifies plain personal notes and reminders as personal", () => {
-    expect(classifyTodoDetailTemplate(baseTodo(), 0)).toBe("personal");
-    expect(
-      classifyTodoDetailTemplate(
-        baseTodo({ audience: "human", due_date: "2026-12-01", project: "ops", notes: "Buy milk" }),
-        0,
-      ),
-    ).toBe("personal");
-    // Pure personal item with only direction_id or part_of and no execution signals stays personal
-    expect(classifyTodoDetailTemplate(baseTodo({ direction_id: "dir-1", audience: "human" }), 0)).toBe("personal");
+  it("keeps a legacy personal item personal when it has a PR or other personal planning fields", () => {
+    const todo = baseTodo({ audience: "human", due_date: "2026-12-01", pr_url: "https://github.com/org/repo/pull/1",
+      origin: "conv-1", direction_id: "dir-1", part_of: "goal-1" });
+    expect(classifyTodoDetailTemplate(baseTodo())).toBe("personal");
+    expect(classifyTodoDetailTemplate(todo)).toBe("personal");
   });
 
-  it("classifies items with agents, supervision, repositories, PRs, subtasks, or execution metadata as work_goal", () => {
-    expect(
-      classifyTodoDetailTemplate(
-        baseTodo({ agents: [{ machine_id: "m1", session_id: "s1", linked_at: "2026-11-24T10:00:00Z" }] }),
-        0,
-      ),
-    ).toBe("work_goal");
-    expect(
-      classifyTodoDetailTemplate(baseTodo({ supervision: { supervisor: "main", state: "needs_user" } }), 0),
-    ).toBe("work_goal");
-    expect(
-      classifyTodoDetailTemplate({ ...baseTodo(), repositories: [{ repo_id: "web" }] }, 0),
-    ).toBe("work_goal");
-    expect(classifyTodoDetailTemplate(baseTodo(), 0, { repositoryCount: 1 })).toBe("work_goal");
-    expect(classifyTodoDetailTemplate(baseTodo({ pr_url: "https://github.com/org/repo/pull/1" }), 0)).toBe("work_goal");
-    expect(classifyTodoDetailTemplate({ ...baseTodo(), prs: ["https://github.com/org/repo/pull/2"] }, 0)).toBe("work_goal");
-    expect(classifyTodoDetailTemplate(baseTodo({ audience: "human" }), 2)).toBe("work_goal");
-    expect(classifyTodoDetailTemplate(baseTodo({ direction_id: "dir-1", origin: "conv-1" }), 0)).toBe("work_goal");
-    expect(classifyTodoDetailTemplate(baseTodo({ part_of: "goal-1", audience: "autonomous" }), 0)).toBe("work_goal");
+  it("retains the shared legacy Agent-task fallback", () => {
+    expect(classifyTodoDetailTemplate(baseTodo({ origin: "conv-1" }))).toBe("work_goal");
+    expect(classifyTodoDetailTemplate(baseTodo({ audience: "autonomous" }))).toBe("work_goal");
+    expect(classifyTodoDetailTemplate(baseTodo({ supervision: { supervisor: "main", state: "needs_user" } }))).toBe("work_goal");
   });
 });
 

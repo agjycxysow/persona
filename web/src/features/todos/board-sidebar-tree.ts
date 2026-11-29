@@ -159,15 +159,15 @@ export function consumeBoardSidebarTree(
     const statusLabel = todoLook(todo, status, wait, undefined, now, repoGatePRLook).label;
 
     const allChildIds = [...(node.child_ids ?? []), ...(node.surfaced_child_ids ?? [])];
-    const totalChildren = Math.max(allChildIds.length, node.folded_count + (node.surfaced_child_ids?.length ?? 0));
-    let goalProgress: { done: number; total: number } | undefined;
-    if (totalChildren > 0) {
-      const doneChildren = allChildIds.reduce((n, cid) => {
+    const total = Math.max(allChildIds.length, node.folded_count + (node.surfaced_child_ids?.length ?? 0));
+    const summary = node.child_summary ?? todo.child_summary;
+    const goalProgress = total > 0 ? {
+      total: summary?.total ?? total,
+      done: summary?.done ?? allChildIds.filter((cid) => {
         const child = byId.get(cid);
-        return n + (child?.done_at || child?.view?.section === "done" ? 1 : 0);
-      }, 0);
-      goalProgress = { done: doneChildren, total: totalChildren };
-    }
+        return child?.done_at || child?.view?.section === "done";
+      }).length,
+    } : undefined;
 
     const folded =
       node.section !== "needs_you" &&

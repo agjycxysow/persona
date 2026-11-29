@@ -131,5 +131,7 @@
   "input_hint": "输入 @ 可选择文件或技能，输入 / 可选择技能或常用提示词。每次运行都会使用当前所选内容。",
   "input_loading": "正在检查任务的执行电脑和工作目录…",
   "input_unsupported": "当前执行设置下无法选择文件和技能，但仍可使用纯文本和常用提示词。",
-  "input_changed": "此文件属于其他电脑、目录或 Agent，请移除后重新选择。"
+  "input_changed": "此文件属于其他电脑、目录或 Agent，请移除后重新选择。",
+  "plan_edit_discard_body": "你对这个计划的修改将会丢失。",
+  "plan_edit_discard_action": "放弃修改"
 }

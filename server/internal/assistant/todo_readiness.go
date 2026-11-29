@@ -16,6 +16,7 @@ type todoReadiness struct {
 	after         []string
 	active        []db.TodoBlockerRow
 	missingPRs    []string
+	blockerRound  string
 }
 
 type todoStartBlocked struct {
@@ -24,9 +25,9 @@ type todoStartBlocked struct {
 	err   error
 }
 
-// saveApprovedPRBlockers starts a new wait on approval. Recovery inserts only missing
-// rows so that repeating a queue check cannot undo a resolution or dismissal.
-func (s *Service) saveApprovedPRBlockers(ctx context.Context, todoID string, refs []string, approval bool) {
+// recoverApprovedPRBlockers inserts missing rows left by older managers. Recovery
+// only inserts, so a queue check cannot undo a resolution or dismissal.
+func (s *Service) recoverApprovedPRBlockers(ctx context.Context, todoID string, refs []string) {
 	if len(refs) == 0 {
 		return
 	}
@@ -34,13 +35,9 @@ func (s *Service) saveApprovedPRBlockers(ctx context.Context, todoID string, ref
 	if st == nil {
 		return
 	}
-	save := st.EnsureTodoBlocker
-	if approval {
-		save = st.UpsertTodoBlocker
-	}
 	changed := false
 	for _, ref := range refs {
-		row, err := save(ctx, db.TodoBlockerRow{
+		row, err := st.EnsureTodoBlocker(ctx, db.TodoBlockerRow{
 			ID: todoBlockerID(todoID, todoBlockerKindExternalPR, ref), TodoID: todoID,
 			Kind: todoBlockerKindExternalPR, TargetRef: ref, State: db.TodoBlockerStateActive,
 		})
@@ -132,7 +129,8 @@ func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 		}
 	}
 	v2 := s.settings(ctx).todosV2On()
-	if dispatch && !v2 && task.RequestGate == "" && (task.Queue == nil || task.Queue.Workspace == nil) &&
+	if dispatch && !v2 && task.RequestGate == "" &&
+		(task.Queue == nil || task.Queue.Workspace == nil && task.Queue.Key != blockerWaitQueueKey) &&
 		len(task.BlockedByPR) == 0 && task.UnlockStage == "" && len(task.UnlockContracts) == 0 &&
 		!slices.ContainsFunc(rows, isTodoAfterMirror) {
 		// Plain legacy after edges remain advisory outside enforced requests and workspace waits.
@@ -150,17 +148,22 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 		return todoReadiness{}, err
 	}
 	knownPRs := make(map[string]bool, len(task.BlockedByPR))
+	var last db.TodoBlockerRow
 	for _, row := range rows {
+		mirror := isTodoAfterMirror(row)
+		enforced := v2 || explicitPRWait(row, task)
+		if !mirror && enforced && laterBlockerResolution(row, last) {
+			last = row
+		}
 		if row.Kind == todoBlockerKindExternalPR {
 			knownPRs[strings.ToLower(normalizeTodoBlockerPRRef(row.TargetRef))] = true
 		}
-		if row.State != db.TodoBlockerStateActive ||
-			!v2 && (row.Kind != todoBlockerKindExternalPR || task.Queue == nil && len(task.BlockedByPR) == 0) {
+		if row.State != db.TodoBlockerStateActive || !enforced {
 			continue
 		}
 		// A mirror and its after edge represent the same prerequisite. The live verdict also
 		// accounts for reopened prerequisites after a mirror has already been resolved.
-		if isTodoAfterMirror(row) && !slices.Contains(result.after, row.TargetRef) {
+		if mirror && !slices.Contains(result.after, row.TargetRef) {
 			continue
 		}
 		result.active = append(result.active, row)
@@ -170,7 +173,15 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 			result.missingPRs = append(result.missingPRs, ref)
 		}
 	}
+	result.blockerRound = blockerResolutionKey(last)
 	return result, nil
+}
+
+// Tool-declared PR waits have deterministic IDs. An already approved queue can also
+// carry older blocker rows, which are kept until their recorded wait clears.
+func explicitPRWait(row db.TodoBlockerRow, task PlanTask) bool {
+	return row.Kind == todoBlockerKindExternalPR && (task.Queue != nil || len(task.BlockedByPR) > 0 ||
+		row.ID == todoBlockerID(row.TodoID, row.Kind, row.TargetRef))
 }
 
 func isTodoAfterMirror(row db.TodoBlockerRow) bool {
@@ -185,8 +196,11 @@ func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTas
 	if task.RequestGate == "" && todo.PartOf != "" && s.hasRequestGate(todo.PartOf) {
 		task.RequestGate = todo.PartOf
 	}
-	if task.RequestGate == "" && v2 {
-		return s.evaluateTodoAfterStageGate(ctx, todo, stageRuleForAfter(todo, task, rows))
+	if task.RequestGate == "" {
+		rule := stageRuleForAfter(todo, task, rows)
+		if v2 || rule != nil {
+			return s.evaluateTodoAfterStageGate(ctx, todo, rule)
+		}
 	}
 	requireAccepted := task.RequestGate != ""
 	var result todoReadiness

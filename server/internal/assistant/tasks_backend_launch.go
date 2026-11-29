@@ -286,15 +286,11 @@ func (s *Service) resolveContainerTask(ctx context.Context, t *PlanTask) error {
 }
 
 func (s *Service) createTaskTodoWithRepositories(ctx context.Context, id, title, notes, origin, planID, project, inboxItem string, repoIDs []string) (Todo, error) {
-	return s.createTaskTodoWithRepositoriesAndAudience(ctx, id, title, notes, origin, planID, project, inboxItem, "", "", repoIDs)
+	row := s.newTaskTodoRow(ctx, id, title, notes, origin, planID, project, inboxItem, "", "")
+	return s.insertTaskTodoWithRepositories(ctx, row, repoIDs, todoBlockerBindings{})
 }
 
-func (s *Service) createTaskTodoWithRepositoriesAndAudience(ctx context.Context, id, title, notes, origin, planID, project, inboxItem, audience, directionID string, repoIDs []string) (Todo, error) {
-	now := time.Now().UTC()
-	row := db.TodoRow{
-		ID: id, Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now,
-		Origin: origin, PlanID: planID, Quiet: s.quietTask(ctx, origin), Project: project, InboxItem: inboxItem, Audience: audience, DirectionID: strings.TrimSpace(directionID),
-	}
+func (s *Service) insertTaskTodoWithRepositories(ctx context.Context, row db.TodoRow, repoIDs []string, blockers todoBlockerBindings) (Todo, error) {
 	inputs, _ := containerMergeInputs(nil, repoIDs)
 	var lastErr error
 	for range 3 {
@@ -304,7 +300,7 @@ func (s *Service) createTaskTodoWithRepositoriesAndAudience(ctx context.Context,
 		}
 		rev := doc.Revision
 		bindings := &repository.CreateBindings{CatalogRevision: &rev, Repositories: inputs}
-		todo, err := s.insertTodo(ctx, row, bindings)
+		todo, err := s.insertTaskTodo(ctx, row, bindings, blockers)
 		if err == nil {
 			return todo, nil
 		}

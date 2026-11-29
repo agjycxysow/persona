@@ -13,6 +13,7 @@ export interface PersonaCoreNative {
   coreClose(handle: number): void;
   coreConfig(): Uint8Array;
   coreProjectSort(input: string): string;
+  coreProjectAgentViews(input: string): string;
   coreProjectAnswer(input: string): string;
   coreDisplayAnswer(label: string): string;
   coreProjectStreamChunks(input: string): string;

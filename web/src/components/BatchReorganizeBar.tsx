@@ -120,7 +120,7 @@ export function BatchReorganizeBar({
       data-testid="batch-reorganize-bar"
       className="px-3 pb-2"
     >
-      <div className="rounded-control border border-line bg-elevated/60 px-2.5 py-2">
+      <div className="rounded-control border border-line bg-inset px-2.5 py-2">
         {/* Top row: selection count + quick selection actions + exit */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2 text-xs">
@@ -135,7 +135,7 @@ export function BatchReorganizeBar({
               data-testid="reorganize-select-all"
               disabled={visibleIds.length === 0 || allVisibleSelected}
               onClick={onSelectAll}
-              className="touch-hit rounded-sm px-1 text-xs font-medium whitespace-nowrap text-accent transition-colors enabled:hover:underline disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="touch-hit rounded-sm px-1 text-xs font-medium whitespace-nowrap text-accent-ink transition-colors enabled:hover:underline disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               {t("todos.reorganize_select_all")}
             </button>

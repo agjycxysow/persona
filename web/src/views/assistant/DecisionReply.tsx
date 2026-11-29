@@ -20,13 +20,14 @@ export function decisionReplyTarget(todo: ReplyTodo, ask: TodoAsk): ReplyTarget 
 }
 
 /** The in-place answer shared by a decision row and the to-do's own card. */
-export function DecisionReply({ id, todo, ask, target, admission, onBusyChange, onCancel }: {
+export function DecisionReply({ id, todo, ask, target, admission, onBusyChange, onAnswered, onCancel }: {
   id: string;
   todo: ReplyTodo;
   ask: TodoAsk;
   target: ReplyTarget;
   admission?: { current: boolean };
   onBusyChange?: (busy: boolean) => void;
+  onAnswered?: () => void;
   onCancel: () => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -54,14 +55,17 @@ export function DecisionReply({ id, todo, ask, target, admission, onBusyChange, 
           isAuthContextCurrent: () => credentialOwner() === owner,
         });
         setReceipt(t(result.delivered === "none" ? "assistant-brief.recorded_not_delivered" : "assistant-decisionrow.answer_recorded"));
+        onAnswered?.();
         void refreshTodos();
       } else {
         await sendRouted(target.conversation, text, { todoId: todo.id, askedAt: ask.asked_at, manager: todo.manager });
         setReceipt(t("assistant-decisionrow.answer_recorded"));
+        onAnswered?.();
       }
     } catch (e) {
       if (e instanceof ApiError && e.code === "ask_stale") {
         setReceipt(t("assistant-brief.handled"));
+        onAnswered?.();
         void refreshTodos();
       } else if (e instanceof ApiError && e.code === "send_in_doubt") {
         setError(errorText(e));

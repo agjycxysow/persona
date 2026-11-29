@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks,stripTypeScriptTypes} from 'node:module';
 import test from 'node:test';
+import {coreHelper,hostAgentViews} from './agent-view-core.mjs';
 
 registerHooks({
   resolve(specifier,context,next) {
-    if (specifier==='./Wire' && context.parentURL?.endsWith('/AgentAttention.ets')) return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
+    if (context.parentURL?.includes('/entry/src/main/ets/models/') && specifier.startsWith('./') && !/\.[a-z]+$/i.test(specifier))
+      return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
     return next(specifier,context);
   },
   load(url,context,next) {
@@ -16,17 +18,41 @@ registerHooks({
 });
 const {ResourceRow}=await import('../entry/src/main/ets/models/Wire.ets');
 const {agentAttentionCards,waitingAgentBadge}=await import('../entry/src/main/ets/models/AgentAttention.ets');
-const fixtures=JSON.parse(readFileSync(new URL('../../spec/fixtures/needs-you/cases.json',import.meta.url),'utf8'));
-for (const example of fixtures.cases) test('home badge follows the shared Needs You case '+example.name,()=>{
+const {AgentViewCore}=await import('../entry/src/main/ets/models/AgentViews.ets');
+const needsYou=JSON.parse(readFileSync(new URL('../../spec/fixtures/needs-you/cases.json',import.meta.url),'utf8'));
+const agentView=JSON.parse(readFileSync(new URL('../../spec/fixtures/agent-view/cases.json',import.meta.url),'utf8'));
+const withCore={skip:coreHelper ? false : 'set PERSONA_CORE_HOST_REPLAY for the core fallback'};
+const noCore=()=>{ throw new Error('every session carries its view'); };
+
+function badge(example,views) {
   const {sessions,interactions,mutes,quiet}=example.input;
-  const rows=sessions.map(s=>ResourceRow.from(s,'session'));
+  const rows=sessions.map(s=>{
+    const view=views?.find(v=>v.id===s.machine_id+'/'+s.session_id)?.view;
+    return ResourceRow.from(view ? {...s,view} : s,'session');
+  });
   const todos=[ResourceRow.from({id:'quiet',quiet:true,agents:quiet.map(key=>{const [machine_id,session_id]=key.split('/');return {machine_id,session_id};})},'todo')];
   const muted=row=>{const key=row.machine+'/'+row.id,space=row.machine+'/'+row.data().space_name;
     return mutes.sessions.includes(key) || !mutes.allowed.includes(key) && mutes.spaces.includes(space);};
-  assert.equal(waitingAgentBadge(rows,todos,agentAttentionCards(interactions,'owner'),'group','owner',muted,true),example.expected.badge);
+  return waitingAgentBadge(rows,todos,agentAttentionCards(interactions,'owner'),'group','owner',muted,true);
+}
+
+// The manager's views of the same inputs (spec/fixtures/agent-view): the badge counts only `counted` sessions and
+// the cards no session stands for.
+for (const example of needsYou.cases) test('the home badge reads the manager\'s views in the shared Needs You case '+example.name,()=>{
+  AgentViewCore.fallback=noCore;
+  const views=agentView.cases.find(c=>c.name===example.name);
+  assert.ok(views,'agent-view carries every needs-you case');
+  assert.equal(badge(example,views.expected.views),example.expected.badge);
 });
 
-test('the home badge isolates Hub and assistant scopes and falls back to session summaries until the Hub answers',()=>{
+// An older manager sends no view: the shared core's fallback decides, never ArkTS.
+for (const example of needsYou.cases) test('an older manager\'s badge comes from the core fallback in '+example.name,withCore,()=>{
+  AgentViewCore.fallback=hostAgentViews;
+  assert.equal(badge(example),example.expected.badge);
+});
+
+test('the home badge isolates Hub and assistant scopes and reads sessions alone until the Hub answers',withCore,()=>{
+  AgentViewCore.fallback=hostAgentViews;
   const local=ResourceRow.from({session_id:'same',machine_id:'mac',state:'idle',pending_interactions:2},'session');local.group='a';local.manager='one';
   const foreign=ResourceRow.from({session_id:'same',machine_id:'mac',state:'needs_you'},'session');foreign.group='b';foreign.manager='two';
   const cards=agentAttentionCards([{manager:'two',interaction:{id:'elsewhere',session_id:'',machine_id:'mac',kind:'question'}},
@@ -37,27 +63,25 @@ test('the home badge isolates Hub and assistant scopes and falls back to session
   assert.equal(waitingAgentBadge([local,foreign],[],cards,'a','one',()=>false,true),1);
 });
 
-test('the badge reuses decoded session fields and reads a changed or restored wire row once',()=>{
-  const make=id=>ResourceRow.from({session_id:id,machine_id:'studio',state:'idle',space_name:'review',children:{needs_you:1}},'session');
+test('the badge decodes each session\'s view once per row snapshot and never asks the core when all are sent',()=>{
+  AgentViewCore.fallback=noCore;
+  const counted={phase:'needs_you',reason:{kind:'terminal_dialog'},counted:true,rank:0};
+  const make=id=>ResourceRow.from({session_id:id,machine_id:'studio',state:'idle',space_name:'review',view:counted},'session');
   const sessions=Array.from({length:80},(_,index)=>make(String(index)));
-  const restored=new ResourceRow('restored','Restored','session');
-  restored.machine='studio';
-  restored.raw=JSON.stringify({pending_interactions:1,space_name:'quiet'});
-  sessions.push(restored);
   let reads=0;
   for(const row of sessions){
     const original=row.data.bind(row);
     row.data=()=>{reads++;return original();};
   }
-  const count=()=>waitingAgentBadge(sessions,[],[],'group','owner',(_row,space)=>space==='quiet',false);
+  const count=()=>waitingAgentBadge(sessions,[],[],'group','owner',()=>false,true);
   assert.equal(count(),80);
   assert.equal(count(),80);
-  assert.equal(reads,1);
-  const change=sessions[0].data();
-  change.folded_under='1';
+  assert.equal(reads,0);
+  const change=JSON.parse(sessions[0].raw);
+  change.view={phase:'done',reason:{kind:'asks',question:'Ship it?'},rank:31};
   sessions[0].raw=JSON.stringify(change);
-  restored.raw=JSON.stringify({pending_interactions:1,space_name:'public'});
-  assert.equal(count(),80);
-  assert.equal(count(),80);
-  assert.equal(reads,4);
+  assert.equal(count(),79);
+  // Persona's own conversations are no Agents, whatever the frozen fields say.
+  assert.equal(waitingAgentBadge([ResourceRow.from({session_id:'chat',machine_id:'studio',state:'needs_you',
+    view:{phase:'needs_you',reason:{kind:'terminal_dialog'},rank:1}},'session')],[],[],'group','owner',()=>false,true),0);
 });

@@ -135,13 +135,11 @@ test('terminal activity backs off after a failed quota read', async (t) => {
   const { home, node, runtime, quotaFile, logs, calls, starts } = await fixture(t, ['usage_windows'], { sharedAcpIdleMs: 250 })
   await until('initial empty session list', () => node.last('runtime.sessions'))
   writeFileSync(quotaFile, JSON.stringify({ buckets: true }))
-  const db = new DatabaseSync(join(home, 'agy', 'conversation_summaries.db'))
-  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
-  db.prepare('INSERT INTO conversation_summaries (conversation_id, status) VALUES (?, ?)').run(NATIVE_ID, 'CASCADE_RUN_STATUS_RUNNING')
-  db.close()
+  // Recent terminal activity that has settled: a running one starts no worker at all (the test below).
+  writeNativeTranscript(home)
 
   const list = await refreshOnHubReconnect(node)
-  assert.equal(list.sessions[0].status, 'working')
+  assert.equal(list.sessions[0].session_id, `agy-${NATIVE_ID}`)
   await until('quota read failed', () => logs.some((line) => line.includes('quota bucket collections must be arrays')))
   const [pid] = starts()
   await waitForWorkerExit(pid)
@@ -251,4 +249,25 @@ test('agy enriches usage windows with signed-in account name and plan from GetUs
   await until('worker still retires after idle window with GetUserStatus enabled', () => {
     try { process.kill(sharedPid, 0); return false } catch (error) { assert.equal(error.code, 'ESRCH'); return true }
   })
+})
+
+// Starting a fresh agy acp while another agy process runs a conversation revives it as interrupted and leaves two
+// executors on one conversation (agy 1.5.19, #18239 follow-up). A natively running conversation never cold-starts a
+// worker just to read quota.
+test('a natively running conversation starts no ACP worker for quota', async (t) => {
+  const { home, node, calls, starts } = await fixture(t, ['usage_windows'], { sharedAcpIdleMs: 250 })
+  await until('initial empty session list', () => node.last('runtime.sessions'))
+  writeNativeTranscript(home)
+  const db = new DatabaseSync(join(home, 'agy', 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 1, 0, 1, ?, ?, ?)')
+    .run(NATIVE_ID, 'CASCADE_RUN_STATUS_RUNNING', 'Terminal', JSON.stringify([`file://${home}`]), new Date().toISOString())
+  db.close()
+
+  const list = await refreshOnHubReconnect(node)
+  assert.equal(list.sessions[0].session_id, `agy-${NATIVE_ID}`)
+  assert.equal(list.sessions[0].status, 'working')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(starts(), [])
+  assert.deepEqual(calls(), [])
 })

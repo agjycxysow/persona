@@ -23,6 +23,7 @@ RECORDS = [
     "function coreClose(handle: number): void",
     "function coreConfig(): Uint8Array",
     "function coreProjectSort(input: string): string",
+    "function coreProjectAgentViews(input: string): string",
     "function coreProjectAnswer(input: string): string",
     "function coreDisplayAnswer(label: string): string",
     "function coreProjectStreamChunks(input: string): string",

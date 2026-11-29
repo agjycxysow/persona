@@ -16,8 +16,8 @@ import Testing
         """
     private let box = MachineRef(id: "box")
 
-    private func loaded(_ hub: FakeHub) async -> LauncherModelsModel {
-        let m = LauncherModelsModel(deps: .init(api: { _ in hub.client }))
+    private func loaded(_ hub: FakeHub, show: @escaping (Toast) -> Void = { $0.onDismiss?() }) async -> LauncherModelsModel {
+        let m = LauncherModelsModel(deps: .init(api: { _ in hub.client }, toast: show, undoWindow: .zero))
         await m.load(box, launcher: "claude")
         return m
     }
@@ -80,6 +80,28 @@ import Testing
         #expect(sent.count == 1 && sent.first?.query == ["model": "vendor/model-x"])
     }
 
+    @Test func aVisibleUndoHoldsTheWriteAndRestoresTheModelEvenAfterRefresh() async throws {
+        let hub = FakeHub()
+        hub.on("GET", path, json: list)
+        hub.on("DELETE", path + "/custom", json: #"{"ok":true}"#)
+        var notice: Toast?
+        let m = await loaded(hub) { notice = $0 }
+        let write = Task { await m.forget("vendor/model-x", machine: box, launcher: "claude") }
+        defer { notice?.onDismiss?() }
+        try await waitForRefreshTest { notice != nil }
+        #expect(hub.sent("DELETE", path + "/custom").isEmpty)
+        await m.load(box, launcher: "claude", refresh: true)
+        #expect(m.remembered.map(\.id) == ["~vendor/model-latest"])
+        let shown = try #require(notice)
+        let undo = try #require(shown.action)
+        undo.run()
+        notice = nil
+        shown.onDismiss?()
+        await write.value
+        #expect(m.remembered.map(\.id) == ["vendor/model-x", "~vendor/model-latest"])
+        #expect(hub.sent("DELETE", path + "/custom").isEmpty)
+    }
+
     @Test func aRefusedForgetPutsTheRowBackAndSaysWhy() async {
         let hub = FakeHub()
         hub.on("GET", path, json: list)
@@ -129,7 +151,7 @@ import Testing
         let hub = FakeHub()
         hub.on("GET", path, json: list)
         hub.on("DELETE", path + "/custom", json: #"{"ok":true}"#)
-        let model = LauncherModelsModel(deps: .init(api: { _ in hub.client }))
+        let model = LauncherModelsModel(deps: .init(api: { _ in hub.client }, toast: { $0.onDismiss?() }, undoWindow: .zero))
         await model.load(box, launcher: "claude", purpose: "assistant")
         #expect(model.key == "box|claude|assistant")
         #expect(hub.sent("GET", path).first?.query == ["purpose": "assistant"])
@@ -154,7 +176,7 @@ import Testing
         hub.on("GET", path, json: list)
         hub.on("DELETE", path + "/custom", json: #"{"ok":true}"#)
         var api = hub.client.showing("first")
-        let m = LauncherModelsModel(deps: .init(api: { _ in api }))
+        let m = LauncherModelsModel(deps: .init(api: { _ in api }, toast: { $0.onDismiss?() }, undoWindow: .zero))
         await m.load(box, launcher: "claude", purpose: "assistant")
         #expect(m.key == "box|claude|assistant|first")
         api = hub.client.showing("second")

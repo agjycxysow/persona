@@ -675,11 +675,13 @@ struct DeployRow: View {
 }
 
 /// A computer waiting for the user (feature machine_trust): It's Mine / Not Mine once it is online (it can be looked at),
-/// Remove while it is not.
+/// Remove while it is not. Not Mine and Remove sit apart from It's Mine, quieter, and ask first (HIG-058, #18014): the hub
+/// forgets the computer and its credentials, so it has to be added again.
 struct PendingRow: View {
     @Environment(AppModel.self) private var model
     var machine: Machine
     @State private var busy = false
+    @State private var confirmingReject = false
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
@@ -687,18 +689,29 @@ struct PendingRow: View {
                 Button { Task { await run(confirm: true) } } label: { Text("It's Mine").font(Theme.Font.labelStrong).lineLimit(1) }
                     .themedButton(prominent: true)
                     .accessibilityIdentifier("machine.confirm")
-                Button(role: .destructive) { Task { await run(confirm: false) } } label: { Text("Not Mine").font(Theme.Font.labelStrong).lineLimit(1) }
-                    .themedButton()
-                    .accessibilityIdentifier("machine.reject")
-            } else {
-                Button(role: .destructive) { Task { await run(confirm: false) } } label: { Text("Remove [Add Computer View c94330]").font(Theme.Font.labelStrong).lineLimit(1) }
-                    .themedButton()
-                    .accessibilityIdentifier("machine.reject")
             }
             if busy { ProgressView().controlSize(.small) }
-            Spacer(minLength: 0)
+            Spacer(minLength: Theme.Space.l)
+            Button(role: .destructive) { confirmingReject = true } label: {
+                Text(rejectTitle).font(Theme.Font.labelStrong).lineLimit(1).tapTargetHeight()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("machine.reject")
         }
         .disabled(busy)
+        .accessibleConfirmationDialog(machine.online ? String(localized: "Not your computer?") : String(localized: "Remove this computer?"),
+                                      isPresented: $confirmingReject, titleVisibility: .visible, hasCancel: true) {
+            Button(rejectTitle, role: .destructive) { Task { await run(confirm: false) } }
+                .accessibilityIdentifier("machine.reject.confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("“\(machine.name)” is removed from your computers and can't connect until it is added again.")
+        }
+    }
+
+    /// Not Mine while it is online, Remove while it is not.
+    private var rejectTitle: String {
+        machine.online ? String(localized: "Not Mine") : String(localized: "Remove [Add Computer View c94330]")
     }
 
     private func run(confirm: Bool) async {

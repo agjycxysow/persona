@@ -55,5 +55,9 @@
   "role_reference": "Reference Repo",
   "role_target_hint": "Governs delivery gate",
   "role_reference_hint": "Read-only context, does not block closure",
-  "link_role_reference": "Reference"
+  "link_role_reference": "Reference",
+  "quick_paste_aria": "Paste PR or issue link",
+  "quick_paste_placeholder": "Paste a PR or issue URL to attach…",
+  "quick_paste_submit": "Attach",
+  "quick_paste_invalid": "Use an issue or pull request URL from a saved repository."
 }

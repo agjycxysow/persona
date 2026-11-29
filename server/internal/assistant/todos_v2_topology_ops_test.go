@@ -290,7 +290,9 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		s.todos.mu.Lock()
 		s.todos.todos[downstream.ID].After = []string{source.ID}
 		s.todos.mu.Unlock()
-		s.syncAfterBlockers(ctx, downstream.ID, []string{source.ID}, "", nil)
+		if err := writeAfterBlockers(ctx, s.todoBlockerDB(), downstream, []string{source.ID}, "", nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 
 		// Repo links: shared link (should deduplicate) + unique source link (should transfer).
 		sharedPR := "https://github.com/example/persona/pull/200"

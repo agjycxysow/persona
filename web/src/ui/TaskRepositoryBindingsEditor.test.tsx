@@ -932,3 +932,53 @@ it("renders Target Repo and Reference Repo matrix under todosV2, marks mixed ref
     apiIdentity.canonical_url,
   ]);
 });
+
+it("compacts empty repositories under todosV2 and attaches a pasted PR URL in one step (#18345)", async () => {
+  await act(async () =>
+    root.render(
+      <>
+        <TodoRepositoryBindings manager="assistant" owner={credentialOwner()} todoId="todo_example" todosV2 compactEmpty />
+        <Toasts />
+      </>,
+    ),
+  );
+  await answer(pendingCall("/todos/todo_example/repositories")!, emptySet);
+  await settle();
+
+  // Empty state collapses to single-line compact strip with quick-paste input
+  expect(host.querySelector("[data-testid=todo-repo-compact-empty]")).toBeTruthy();
+  const pasteInput = host.querySelector<HTMLInputElement>("[data-testid=todo-repo-quick-paste-input]")!;
+  expect(pasteInput).toBeTruthy();
+
+  // Invalid URL shows inline error without PUT
+  await typeInto(pasteInput, "https://example.com/not-a-repo/pull/1");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
+  await answerEditor(catalog, emptySet);
+  await settle();
+  expect(host.querySelector("[data-testid=todo-repo-quick-paste-error]")?.textContent).toBeTruthy();
+
+  // Valid catalog PR URL attaches the repository + PR link in one PUT
+  await typeInto(pasteInput, `${identity.canonical_url}/pull/7`);
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todo-repo-quick-paste-submit]")!.click());
+  await answerEditor(catalog, emptySet);
+  await settle();
+
+  const put = pendingCall("/todos/todo_example/repositories")!;
+  expect(put).toBeTruthy();
+  expect(put.init.method).toBe("PUT");
+  expect(JSON.parse(String(put.init.body))).toEqual({
+    expected_revision: emptySet.revision,
+    expected_catalog_revision: catalog.catalog_revision,
+    repositories: [
+      {
+        repo_id: catalog.repositories[0]!.id,
+        requested_ref: { kind: "default" },
+        links: [{ url: `${identity.canonical_url}/pull/7` }],
+      },
+    ],
+  });
+  await answer(put, { ...set, revision: emptySet.revision + 1 });
+  await settle();
+  expect(host.querySelector("[data-testid=todo-repo-compact-empty]")).toBeNull();
+  expect(host.querySelector("[data-repository-link]")?.textContent).toContain("#7");
+});

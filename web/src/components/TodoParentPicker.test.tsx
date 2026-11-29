@@ -165,4 +165,71 @@ describe("TodoParentPicker (#16100)", () => {
     expect(host.querySelector("[data-testid=todo-detail-parent-error]")?.textContent).toContain("parent cycle rejected");
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("filters eligible parent options by keyword and scopes loading busy state to Promote vs Apply (#18345)", async () => {
+    let resolvePromote!: () => void;
+    const onApply = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePromote = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <TodoParentPicker
+          todoId="child_of_a"
+          currentParentId="goal_a"
+          currentParentTitle="Goal A"
+          todos={[
+            ...todos,
+            makeTodo("goal_search_hit", "Launch web console"),
+            makeTodo("goal_other", "Backend database tuning"),
+          ]}
+          onApply={onApply}
+          onClose={onClose}
+        />,
+      );
+    });
+    await flush();
+
+    // Keyword search narrows options while keeping current selection intact
+    const searchInput = host.querySelector<HTMLInputElement>("[data-testid=todo-detail-parent-search]")!;
+    expect(searchInput).toBeTruthy();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(searchInput, "console");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const select = host.querySelector<HTMLSelectElement>("[data-testid=todo-detail-parent-select]")!;
+    const filteredValues = [...select.options].map((o) => o.value);
+    expect(filteredValues).toContain("goal_search_hit");
+    expect(filteredValues).toContain("goal_a");
+    expect(filteredValues).not.toContain("goal_other");
+
+    // Non-matching search shows empty hint
+    await act(async () => {
+      setter.call(searchInput, "no-such-goal-xyz");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector("[data-testid=todo-detail-parent-no-match]")).toBeTruthy();
+
+    // Clicking Promote shows aria-busy ONLY on Promote button, NOT on Apply button
+    const promoteBtn = host.querySelector<HTMLButtonElement>("[data-testid=todo-detail-parent-promote]")!;
+    const applyBtn = host.querySelector<HTMLButtonElement>("[data-testid=todo-detail-parent-apply]")!;
+    await act(async () => {
+      promoteBtn.click();
+    });
+    expect(promoteBtn.getAttribute("aria-busy")).toBe("true");
+    expect(applyBtn.getAttribute("aria-busy")).toBeNull();
+
+    await act(async () => {
+      resolvePromote();
+    });
+    await flush();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

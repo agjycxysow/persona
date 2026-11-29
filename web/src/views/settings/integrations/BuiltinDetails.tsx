@@ -14,21 +14,20 @@ import { mailSummary, type MailAccount } from "../../../lib/agent-settings";
 import { errorText } from "../../../lib/api";
 import { capabilityText, channelStateText, settingsTarget, type ChannelDetail } from "../../../lib/channels";
 import {
-  connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine, deleteIMessageData,
+  connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine,
   feedsFooter, githubAuth, githubMachineLine, githubMachineWarns, githubOptions, githubScopeAdvice,
-  imessageAIFooter, imessageStatus, isEnabled, isSignedIn, setConnector, setGitHubAuth, setIMessageAI,
+  imessageAIFooter, isEnabled, isSignedIn, setConnector, setGitHubAuth,
   signsInHere, storesData, switchFooter, switchLabel, undescribed,
-  type ConnectorTone, type GitHubAuth, type HubConnector, type IMessageStatus,
+  type ConnectorTone, type GitHubAuth, type HubConnector,
 } from "../../../lib/connectors";
 import { ago } from "../../../lib/format";
 import { accountTitle } from "../../../lib/lark-accounts";
-import { useShownManager } from "../../../lib/manager-choice";
-import { currentAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
+import { ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { countsOf, useSubscriptionSummary } from "../../../lib/subscriptions";
 import { Button, cx, Dialog, Loading, Spinner, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { Feishu, LARK_USES_COUNT, LarkUsesRows, Mail, MailInboxSwitch, type LarkGatewaySnapshot } from "../Connectors";
-import { GitHubInbox, SignInSteps, useActions } from "../HubConnector";
+import { GitHubInbox, SignInSteps, useActions, useIMessageSettings } from "../HubConnector";
 import { Group, Row, SettingsHint, Switch } from "../SettingsParts";
 import { useChannelController } from "./ChannelSection";
 import { showHubSideNote } from "./ConnectorSection";
@@ -54,7 +53,7 @@ export interface BuiltinDetailCommonProps {
   resourceKey: string;
   target: Extract<IntegrationTarget, { kind: "builtin" }>;
   projection?: ProjectedDetail;
-  manager?: string;
+  manager: string;
   onBack?: () => void;
   onSwitchAssistant?: () => void;
   onSettings?: (url: string, manager?: string) => void;
@@ -249,9 +248,7 @@ export function GitHubBuiltinDetail({
   onSettings,
   onOpenSources,
 }: BuiltinDetailCommonProps) {
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
-  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", "github");
+  const { client } = useScopedAssistant(ownedAssistant(manager), "connector", "github");
   const { connectors, loaded: connectorsLoaded, load: loadConnector, loading: connectorLoading, error: connectorReadError, onSaved } =
     useDetailConnectors(["github"], manager, !!projection);
   const connector: HubConnector | undefined = connectors[0];
@@ -282,7 +279,7 @@ export function GitHubBuiltinDetail({
   }, [loadAuth]);
 
   const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.connector === "github");
-  const bindingSummary = useExternalBindingSummary(effectiveManager, "github");
+  const bindingSummary = useExternalBindingSummary(manager, "github");
 
   const refreshAll = () => {
     projection?.refresh();
@@ -528,7 +525,7 @@ export function GitHubBuiltinDetail({
           )}
           {showExternalSources && (
             <PolicySummaryRow
-              manager={effectiveManager}
+              manager={manager}
               externalRef={{ provider: "github" }}
               fixedProvider="github"
               label={t("external-sources.channel_defaults")}
@@ -578,7 +575,7 @@ export function GitHubBuiltinDetail({
       )}
       {showExternalSources && !isExternalSourcesUnsupported(bindingSummary.error) && (
         <ConnectedWorkGroup
-          manager={effectiveManager}
+          manager={manager}
           provider="github"
           summary={bindingSummary}
           hideEmpty
@@ -735,24 +732,21 @@ export function MailBuiltinDetail({
   onSettings,
   onOpenSources,
 }: BuiltinDetailCommonProps) {
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
   const serviceConnection = projectedSections(projection, "connection", "service")[0];
   const editService = !projection || (!!serviceConnection && editableSection(serviceConnection));
   const serviceReadOnly = Boolean(serviceConnection && !editService);
-  const showInboxSection = !projection || projectedSections(projection, "inbox_and_sync").length > 0;
   const showExternalSources = !projection || projectedSections(projection, "external_sources").some(editableSection);
+  const showInboxSection = showExternalSources || projectedSections(projection, "inbox_and_sync").length > 0;
 
   const [reloadKey, setReloadKey] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [mailState, setMailState] = useState<{ accounts: MailAccount[] | null; error: string }>({ accounts: null, error: "" });
 
   const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.connector === "mail");
-  const bindingSummary = useExternalBindingSummary(effectiveManager, "mail", undefined, reloadKey);
+  const bindingSummary = useExternalBindingSummary(manager, "mail", undefined, reloadKey);
 
   const accounts = mailState.accounts;
   const hasAccounts = Boolean(accounts?.length);
-  const errorCount = accounts?.filter((a) => a.status === "error").length ?? 0;
 
   const mailChannels = useMemo<ChannelChoice[]>(() => {
     const out: ChannelChoice[] = [{ ref: { provider: "mail" }, label: t("settings-connectors.mail") }];
@@ -767,16 +761,15 @@ export function MailBuiltinDetail({
     setReloadKey((k) => k + 1);
   };
 
-  const heroDot = mailState.error || errorCount > 0
+  const failed = Boolean(mailState.error || accounts?.some((account) => account.status === "error"));
+  const heroDot = failed
     ? "bg-red"
     : hasAccounts
       ? "bg-green"
       : "bg-line-strong";
-  const heroStatusText = accounts !== null
-    ? (hasAccounts
-      ? `${t("settings-integrations.status_connected")} · ${mailSummary(accounts)}`
-      : t("settings-integrations.status_not_configured"))
-    : undefined;
+  const heroStatusText = failed ? t("settings-integrations.status_error")
+    : accounts?.length ? `${t("settings-integrations.status_connected")} · ${mailSummary(accounts)}`
+    : accounts ? t("settings-integrations.status_not_configured") : undefined;
 
   const status = heroStatusText ? (
     <>
@@ -810,7 +803,7 @@ export function MailBuiltinDetail({
         {editService && hasAccounts && <MailInboxSwitch key={reloadKey} manager={manager} />}
         {showExternalSources && hasAccounts && (
           <PolicySummaryRow
-            manager={effectiveManager}
+            manager={manager}
             externalRef={{ provider: "mail" }}
             fixedProvider="mail"
             label={t("external-sources.channel_defaults")}
@@ -832,7 +825,7 @@ export function MailBuiltinDetail({
 
     externalSources: showExternalSources && hasAccounts && !isExternalSourcesUnsupported(bindingSummary.error) ? (
       <ConnectedWorkGroup
-        manager={effectiveManager}
+        manager={manager}
         provider="mail"
         summary={bindingSummary}
         hideEmpty
@@ -898,8 +891,6 @@ export function LarkGatewayDetail({
   onSettings,
   onOpenSources,
 }: BuiltinDetailCommonProps) {
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
   const serviceConnection = projectedSections(projection, "connection", "service")[0];
   const editService = !projection || (!!serviceConnection && editableSection(serviceConnection));
   const serviceReadOnly = Boolean(serviceConnection && !editService);
@@ -910,7 +901,7 @@ export function LarkGatewayDetail({
   const [snapshot, setSnapshot] = useState<LarkGatewaySnapshot | null>(null);
 
   const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.connector === "lark");
-  const bindingSummary = useExternalBindingSummary(effectiveManager, "lark", undefined, reloadKey);
+  const bindingSummary = useExternalBindingSummary(manager, "lark", undefined, reloadKey);
 
   const st = snapshot?.status ?? null;
   const accountList = snapshot?.accounts?.accounts ?? [];
@@ -931,14 +922,15 @@ export function LarkGatewayDetail({
     setReloadKey((k) => k + 1);
   };
 
-  const stateWord = !st
+  const gatewayError = st?.error || (snapshot?.error ? t("settings-connectors.lark_status_failed", { error: snapshot.error }) : "");
+  const stateWord = gatewayError ? t("settings-integrations.status_error") : !st
     ? (snapshot?.loading ? t("settings-connectors.checking") : t("settings-connectors.status_unknown"))
     : !st.configured
       ? t("settings-connectors.not_configured")
       : st.connected
         ? t("settings-connectors.connected")
         : t("settings-connectors.unreachable");
-  const dot = !st ? "bg-line-strong" : st.connected ? "bg-green" : st.configured ? "bg-red" : "bg-line-strong";
+  const dot = gatewayError || (st?.configured && !st.connected) ? "bg-red" : st?.connected ? "bg-green" : "bg-line-strong";
   const accountSummary = defaultAccount
     ? (accountList.length > 1
       ? t("settings-integrations.lark_accounts_count", { name: accountTitle(defaultAccount), count: accountList.length })
@@ -949,7 +941,7 @@ export function LarkGatewayDetail({
     : "";
 
   const statusParts = [stateWord, accountSummary, lastEvent].filter(Boolean);
-  const status = st ? (
+  const status = st || gatewayError ? (
     <>
       <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", dot)} />
       <span className="truncate">{statusParts.join(" · ")}</span>
@@ -958,7 +950,6 @@ export function LarkGatewayDetail({
     <ProjectedStatus projection={projection} />
   ) : undefined;
 
-  const gatewayError = st?.error || (snapshot?.error ? t("settings-connectors.lark_status_failed", { error: snapshot.error }) : "");
   const title = target.name ?? t("settings-connectors.lark");
   const description = target.description ?? t("settings-integrations.lark_gateway_description");
 
@@ -978,7 +969,7 @@ export function LarkGatewayDetail({
         <KnowledgeScopeRow manager={manager} onSettings={onSettings} />
         {showExternalSources && st?.configured && (
           <PolicySummaryRow
-            manager={effectiveManager}
+            manager={manager}
             externalRef={{ provider: "lark" }}
             fixedProvider="lark"
             label={t("external-sources.channel_defaults")}
@@ -999,7 +990,7 @@ export function LarkGatewayDetail({
 
     externalSources: showExternalSources && st?.configured && !isExternalSourcesUnsupported(bindingSummary.error) ? (
       <ConnectedWorkGroup
-        manager={effectiveManager}
+        manager={manager}
         provider="lark"
         summary={bindingSummary}
         hideEmpty
@@ -1061,7 +1052,7 @@ export function LarkCLIIntegratedBanner({
   onOpenBuiltin,
   onSettings,
 }: {
-  manager?: string;
+  manager: string;
   onOpenBuiltin?: (id: string, manager?: string) => void;
   onSettings?: (url: string, manager?: string) => void;
 }) {
@@ -1102,9 +1093,7 @@ export function IMessageBuiltinDetail({
   onSwitchAssistant,
   onSettings,
 }: BuiltinDetailCommonProps) {
-  const shown = useShownManager();
-  const effectiveManager = manager ?? shown;
-  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", "imessage");
+  const { client } = useScopedAssistant(ownedAssistant(manager), "connector", "imessage");
   const { connectors, loaded: connectorsLoaded, load: loadConnector, loading: connectorLoading, error: connectorReadError } =
     useDetailConnectors(["imessage"], manager, !!projection);
   const connector: HubConnector | undefined = connectors[0];
@@ -1114,55 +1103,15 @@ export function IMessageBuiltinDetail({
   const editInbox = !projection || projectedSections(projection, "inbox_and_sync", "connector").some(editableSection);
   const showExternalSources = !projection || projectedSections(projection, "external_sources").some(editableSection);
 
-  const [st, setSt] = useState<IMessageStatus | null>(null);
-  const [aiBusy, setAiBusy] = useState<"" | "ai" | "delete">("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deletedNotice, setDeletedNotice] = useState("");
-  const [imsgError, setImsgError] = useState("");
-
-  const loadIMessage = useCallback(() => {
-    imessageStatus(client).then(setSt, () => setSt(null));
-  }, [client]);
-
-  useEffect(() => {
-    loadIMessage();
-  }, [loadIMessage]);
-
+  const messages = useIMessageSettings(client, editConnection, projection?.refresh);
   const reloadFresh = useCallback(() => loadConnector({ fresh: true }), [loadConnector]);
   const actions = useActions("imessage", reloadFresh, client);
-  const bindingSummary = useExternalBindingSummary(effectiveManager, "imessage");
+  const bindingSummary = useExternalBindingSummary(manager, "imessage");
 
   const refreshAll = () => {
     projection?.refresh();
-    void loadConnector({ fresh: true });
-    loadIMessage();
-  };
-
-  const toggleAI = async (on: boolean) => {
-    setAiBusy("ai");
-    try {
-      setSt(await setIMessageAI(on, client));
-      setDeletedNotice("");
-      setImsgError("");
-    } catch (e) {
-      setImsgError(t("settings-hubconnector.imessage_ai_failed", { error: errorText(e) }));
-    } finally {
-      setAiBusy("");
-    }
-  };
-
-  const confirmDeleteData = async () => {
-    setAiBusy("delete");
-    try {
-      setDeletedNotice(deletedLine(await deleteIMessageData(client)));
-      setImsgError("");
-      setConfirmDelete(false);
-    } catch (e) {
-      setImsgError(t("settings-hubconnector.imessage_delete_failed", { error: errorText(e) }));
-      setConfirmDelete(false);
-    } finally {
-      setAiBusy("");
-    }
+    void reloadFresh();
+    messages.load(true);
   };
 
   const statusParts = connector
@@ -1195,7 +1144,7 @@ export function IMessageBuiltinDetail({
     </div>
   ) : undefined;
 
-  const ai = st?.ai;
+  const { ai } = messages;
   const showKnowledgeScope = Boolean(connector && (connector.archive !== undefined || connector.capabilities?.includes("history")));
   const hasInboxCard = Boolean(
     connectorError ||
@@ -1204,7 +1153,6 @@ export function IMessageBuiltinDetail({
     (editInbox && (connector.inbox !== undefined || connector.archive !== undefined)) ||
     showKnowledgeScope,
   );
-  const showDanger = Boolean(editConnection && ai !== undefined);
   const readOnlyNotice = projection && !editConnection
     ? `${t("settings-integrations.projection_read_only")} · ${t("settings-integrations.read_only_admin_hint")}`
     : undefined;
@@ -1222,14 +1170,7 @@ export function IMessageBuiltinDetail({
           anchor="imessage-inbox-handling"
           footer={ai !== undefined ? imessageAIFooter(ai) : (editInbox ? feedsFooter(connector) || undefined : undefined)}
         >
-          {editConnection && ai !== undefined && (
-            <div className="flex items-center gap-3 px-4 py-2.5">
-              <Icon name="spark" size={15} className="shrink-0 text-accent" />
-              <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.imessage_ai")}</span>
-              {aiBusy === "ai" && <Spinner />}
-              <Switch on={ai} disabled={!!aiBusy} label={t("settings-hubconnector.imessage_ai")} onChange={(on) => void toggleAI(on)} />
-            </div>
-          )}
+          <IMessageSettingsRow messages={messages} />
           {editInbox && connector.inbox !== undefined && (
             <div className="flex items-center gap-3 px-4 py-2.5">
               <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.to_inbox")}</span>
@@ -1255,7 +1196,6 @@ export function IMessageBuiltinDetail({
             </div>
           )}
           {showKnowledgeScope && <KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
-          {imsgError && <SettingsHint alert>{imsgError}</SettingsHint>}
         </Group>
       )}
     </>
@@ -1263,53 +1203,13 @@ export function IMessageBuiltinDetail({
 
   const externalSourcesSlot = showExternalSources && !isExternalSourcesUnsupported(bindingSummary.error) ? (
     <ConnectedWorkGroup
-      manager={effectiveManager}
+      manager={manager}
       provider="imessage"
       summary={bindingSummary}
       hideEmpty
       separateFinishedSection
     />
   ) : undefined;
-
-  const dangerSlot = showDanger ? (
-    <DangerZone
-      title={t("settings-integrations.danger_data_title")}
-      footer={deletedNotice || undefined}
-    >
-      <Row label={t("settings-hubconnector.imessage_delete")}>
-        <Button
-          tone="quiet"
-          size="sm"
-          disabled={ai || !!aiBusy}
-          className="whitespace-nowrap text-red"
-          onClick={() => setConfirmDelete(true)}
-        >
-          {t("settings-hubconnector.delete")}
-        </Button>
-      </Row>
-    </DangerZone>
-  ) : undefined;
-
-  const dialogs = (
-    <Dialog
-      open={confirmDelete}
-      onClose={() => aiBusy !== "delete" && setConfirmDelete(false)}
-      title={t("settings-hubconnector.imessage_delete_title")}
-      width={420}
-      footer={
-        <>
-          <Button tone="quiet" onClick={() => setConfirmDelete(false)} disabled={aiBusy === "delete"}>
-            {t("common.cancel")}
-          </Button>
-          <Button tone="danger" busy={aiBusy === "delete"} onClick={() => void confirmDeleteData()}>
-            {t("settings-hubconnector.delete")}
-          </Button>
-        </>
-      }
-    >
-      <p className="text-meta leading-relaxed text-ink-2">{t("settings-hubconnector.imessage_delete_message")}</p>
-    </Dialog>
-  );
 
   return (
     <IntegrationDetailShell
@@ -1340,13 +1240,54 @@ export function IMessageBuiltinDetail({
       slots={{
         inbox: inboxSlot,
         externalSources: externalSourcesSlot,
-        danger: dangerSlot,
+        danger: ai === undefined ? undefined : <IMessageDangerZone messages={messages} />,
       }}
       sectionTitles={{
         inbox: t("settings-integrations.imessage_section_inbox"),
         management: "",
       }}
-      dialogs={dialogs}
     />
+  );
+}
+
+type MessageSettings = ReturnType<typeof useIMessageSettings>;
+
+export function IMessageSettingsRow({ messages }: { messages: MessageSettings }) {
+  const label = t("settings-hubconnector.imessage_ai");
+  if (messages.ai === undefined) return null;
+  return (
+    <>
+      <div className="flex items-center gap-3 px-4 py-2.5">
+        <Icon name="spark" size={15} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1 truncate text-meta text-ink">{label}</span>
+        {messages.busy === "ai" && <Spinner />}
+        <Switch on={messages.ai} disabled={!!messages.busy} label={label} onChange={messages.onAI} />
+      </div>
+      {messages.error && <SettingsHint alert>{messages.error}</SettingsHint>}
+    </>
+  );
+}
+
+export function IMessageDangerZone({ messages }: { messages: MessageSettings }) {
+  return (
+    <>
+      <DangerZone title={t("settings-integrations.danger_data_title")} footer={messages.deleted || undefined}>
+        <Row label={t("settings-hubconnector.imessage_delete")}
+          hint={messages.ai ? t("settings-hubconnector.imessage_delete_blocked") : undefined} wrapHint>
+          <Button tone="quiet" size="sm" disabled={!messages.canDelete} className="whitespace-nowrap text-red" onClick={messages.onDelete}>
+            {t("settings-hubconnector.delete")}
+          </Button>
+        </Row>
+      </DangerZone>
+      <Dialog open={messages.confirm} onClose={messages.onCancel} title={t("settings-hubconnector.imessage_delete_title")} width={420}
+        footer={<>
+          <Button tone="quiet" onClick={messages.onCancel} disabled={messages.busy === "delete"}>{t("common.cancel")}</Button>
+          <Button tone="danger" busy={messages.busy === "delete"} disabled={!messages.canDelete} onClick={messages.onConfirm}>
+            {t("settings-hubconnector.delete")}
+          </Button>
+        </>}>
+        <p className="text-meta leading-relaxed text-ink-2">{t("settings-hubconnector.imessage_delete_message")}</p>
+      </Dialog>
+    </>
   );
 }

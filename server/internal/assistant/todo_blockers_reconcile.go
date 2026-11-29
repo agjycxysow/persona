@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/stagegate"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 const (
@@ -42,6 +43,14 @@ type todoBlockerStore interface {
 }
 
 var _ todoBlockerStore = (*db.DB)(nil)
+
+type todoBlockerReceiptStore interface {
+	FinishTodoBlockerWithWake(context.Context, string, *time.Time, bool, time.Time) (*db.TodoBlockerRow, error)
+	PendingTodoBlockerWakes(context.Context) ([]db.TodoBlockerRow, error)
+	AckTodoBlockerWake(context.Context, db.TodoBlockerRow) error
+}
+
+var _ todoBlockerReceiptStore = (*db.DB)(nil)
 
 func (s *Service) todoBlockerDB() todoBlockerStore {
 	if s == nil {
@@ -217,15 +226,37 @@ func parseBlockedByPRURLs(raw []string) ([]string, error) {
 	return out, nil
 }
 
-// persistExternalPRBlockers writes external_pr blocker rows for todoID strictly when todos_v2 is enabled.
-func (s *Service) persistExternalPRBlockers(ctx context.Context, todoID string, urls []string) error {
-	if s == nil || !s.settings(ctx).todosV2On() || len(urls) == 0 {
-		return nil
+type todoBlockerBindings struct {
+	prs         []string
+	unlock      todoStageUnlockSpec
+	mirrorAfter bool
+}
+
+func (s *Service) approvedTaskBlockerBindings(ctx context.Context, task PlanTask) todoBlockerBindings {
+	return todoBlockerBindings{
+		prs: task.BlockedByPR, unlock: todoStageUnlockSpec{stage: task.UnlockStage, contracts: task.UnlockContracts},
+		mirrorAfter: s.settings(ctx).todosV2On() || task.UnlockStage != "" || len(task.UnlockContracts) > 0,
 	}
-	for _, u := range urls {
-		if _, err := s.AddTodoBlocker(ctx, todoID, todoBlockerKindExternalPR, u, ""); err != nil {
-			return err
+}
+
+func (b todoBlockerBindings) needed(after []string) bool {
+	return len(b.prs) > 0 || b.mirrorAfter && len(after) > 0
+}
+
+func (b todoBlockerBindings) write(ctx context.Context, st todoBlockerWriter, todo Todo, at time.Time) error {
+	if len(b.prs) > 0 && st == nil {
+		return errors.New("to-do blocker store is unavailable")
+	}
+	for _, ref := range b.prs {
+		if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
+			ID: todoBlockerID(todo.ID, todoBlockerKindExternalPR, ref), TodoID: todo.ID,
+			Kind: todoBlockerKindExternalPR, TargetRef: ref, State: db.TodoBlockerStateActive, CreatedAt: at,
+		}); err != nil {
+			return fmt.Errorf("bind external PR blocker: %w", err)
 		}
+	}
+	if b.mirrorAfter {
+		return writeAfterBlockers(ctx, st, todo, todo.After, b.unlock.stage, b.unlock.contracts, at)
 	}
 	return nil
 }
@@ -283,32 +314,13 @@ func normalizeBlockerConditionJSON(raw string) string {
 	return s
 }
 
-// syncAfterBlockers mirrors Todo.After edges into persistent todo_blockers (todo_done or todo_stage) strictly
-// when todos_v2 is enabled. It upserts active edges for current afterIDs, skips already-resolved identical edges,
-// and cancels stale active mirrored todo_done/todo_stage edges whose target_ref was removed without touching
-// external_pr, merge_train, or other blocker kinds.
-func (s *Service) syncAfterBlockers(ctx context.Context, todoID string, afterIDs []string, unlockStage string, unlockContracts []string) {
-	if s == nil || !s.settings(ctx).todosV2On() {
-		return
-	}
-	todoID = strings.TrimSpace(todoID)
-	if todoID == "" {
-		return
-	}
-
-	todo, _ := s.todoNow(todoID)
-	todo.ID = todoID
-	if err := writeAfterBlockers(ctx, s.todoBlockerDB(), todo, afterIDs, unlockStage, unlockContracts, time.Now().UTC()); err != nil {
-		s.logf("todo %s: sync after blockers: %v", todoID, err)
-	}
-}
-
 type todoBlockerWriter interface {
 	ListTodoBlockersByTodo(context.Context, string) ([]db.TodoBlockerRow, error)
 	UpsertTodoBlocker(context.Context, db.TodoBlockerRow) (*db.TodoBlockerRow, error)
 	CancelTodoBlocker(context.Context, string, time.Time) (*db.TodoBlockerRow, error)
 }
 
+// writeAfterBlockers keeps mirrors of the current prerequisite links and cancels stale mirrors.
 func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todo Todo, afterIDs []string, unlockStage string, unlockContracts []string, now time.Time) error {
 	if st == nil {
 		return nil
@@ -329,14 +341,8 @@ func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todo Todo, af
 	}
 	normContracts := stagegate.NormalizeContracts(unlockContracts)
 	if normStage == "" && len(normContracts) == 0 {
-		if rule, hasRule := parseTodoStageUnlockRule(todo); hasRule {
-			normStage = string(rule.Stage)
-			normContracts = rule.Contracts
-		}
-	}
-	if normStage == "" && len(normContracts) == 0 {
 		for _, r := range existing {
-			if r.Kind == todoBlockerKindTodoStage && r.State == db.TodoBlockerStateActive {
+			if r.Kind == todoBlockerKindTodoStage && r.State != db.TodoBlockerStateCancelled {
 				if rule, hasRule := decodeTodoStageBlockerCondition(r.ConditionJSON); hasRule {
 					normStage = string(rule.Stage)
 					normContracts = rule.Contracts
@@ -400,6 +406,10 @@ func (s *Service) ReconcileTodoBlockers(ctx context.Context, targetRef string) (
 	return s.reconcilePersistedTodoBlockers(ctx, targetRef)
 }
 
+func blockerPRFact(ref string, status TodoPRStatus) todoBlockerPRFact {
+	return todoBlockerPRFact{URL: ref, State: status.State, Merged: strings.EqualFold(status.State, "merged"), CheckedAt: status.CheckedAt}
+}
+
 // reconcileTodoBlockersForPR runs targeted blocker reconciliation using an already-observed PR status
 // from pr_status.go, avoiding a redundant forge round-trip on the event-driven fast path (#16099).
 func (s *Service) reconcileTodoBlockersForPR(ctx context.Context, status TodoPRStatus) (todoBlockerReconcileSummary, error) {
@@ -407,14 +417,9 @@ func (s *Service) reconcileTodoBlockersForPR(ctx context.Context, status TodoPRS
 	if norm == "" {
 		return todoBlockerReconcileSummary{}, nil
 	}
-	fact := todoBlockerPRFact{
-		URL:    norm,
-		State:  status.State,
-		Merged: strings.EqualFold(status.State, "merged"),
-	}
 	now := time.Now()
-	s.blockerReconcile.prs.record(norm, fact, true, now, now)
-	return s.reconcilePersistedTodoBlockersWithPRFact(ctx, norm, &fact)
+	s.blockerReconcile.prs.record(norm, blockerPRFact(norm, status), true, now, now)
+	return s.reconcilePersistedTodoBlockers(ctx, norm)
 }
 
 // incrementTodoBlockerAttempts increments the persistent attempt counter for blocker id under todos_v2.
@@ -439,10 +444,10 @@ func (s *Service) cancelTodoBlocker(ctx context.Context, id string) (*db.TodoBlo
 		return nil, nil
 	}
 	s.blockerReconcile.mu.Lock()
-	defer s.blockerReconcile.mu.Unlock()
-	row, err := st.CancelTodoBlocker(ctx, id, time.Now().UTC())
+	row, err := finishTodoBlocker(ctx, st, id, nil, true, time.Now().UTC())
+	s.blockerReconcile.mu.Unlock()
 	if row != nil && row.Kind == todoBlockerKindMergeTrain {
-		s.clearMergeTrainBlocker(row.TodoID, row.TargetRef, row.ConditionJSON)
+		s.publishMergeTrainTurns(ctx)
 	}
 	return row, err
 }
@@ -462,12 +467,6 @@ func (s *Service) sharedActiveTodoBlockerGroups(ctx context.Context) ([]todoBloc
 		return nil, err
 	}
 	return sharedActiveTodoBlockers(dbRowsToTodoBlockers(rows)), nil
-}
-
-// reconcilePersistedTodoBlockers uses local and cached facts. With Labs off, it still
-// services previously stored external PR waits.
-func (s *Service) reconcilePersistedTodoBlockers(ctx context.Context, targetRef string) (todoBlockerReconcileSummary, error) {
-	return s.reconcilePersistedTodoBlockersWithPRFact(ctx, targetRef, nil)
 }
 
 func loadActiveBlockerRows(ctx context.Context, st todoBlockerStore, targetRef string) ([]db.TodoBlockerRow, error) {
@@ -498,23 +497,42 @@ func loadActiveBlockerRows(ctx context.Context, st todoBlockerStore, targetRef s
 	return rows, nil
 }
 
-func (s *Service) reconcilePersistedTodoBlockersWithPRFact(ctx context.Context, targetRef string, observedPR *todoBlockerPRFact) (todoBlockerReconcileSummary, error) {
+func (s *Service) reconcilePersistedTodoBlockers(ctx context.Context, targetRef string) (todoBlockerReconcileSummary, error) {
 	st := s.todoBlockerDB()
 	if st == nil {
 		return todoBlockerReconcileSummary{}, nil
 	}
 
 	s.blockerReconcile.mu.Lock()
-	summary, wakes, err := s.reconcileBlockerRows(ctx, st, normalizeTodoBlockerPRRef(targetRef), observedPR)
+	summary, wakes, err := s.reconcileBlockerRows(ctx, st, normalizeTodoBlockerPRRef(targetRef))
 	s.blockerReconcile.mu.Unlock()
-	if len(summary.ResolvedIDs) > 0 || summary.cancelledMirrors > 0 {
+	changed := len(summary.ResolvedIDs) > 0 || summary.cancelledMirrors > 0
+	if changed {
 		s.todosChanged(ctx)
+	}
+	if receipts, ok := st.(todoBlockerReceiptStore); ok {
+		if changed || targetRef == "" {
+			err = errors.Join(err, s.replayTodoBlockerWakes(ctx, receipts))
+		}
+	} else {
 		for _, wake := range wakes {
 			s.emitTodoBlockerWake(ctx, wake)
 		}
+	}
+	if changed {
 		s.sweepAdmissionQueue(ctx)
 	}
 	return summary, err
+}
+
+func finishTodoBlocker(ctx context.Context, st todoBlockerStore, id string, observedAt *time.Time, cancelled bool, at time.Time) (*db.TodoBlockerRow, error) {
+	if receipts, ok := st.(todoBlockerReceiptStore); ok {
+		return receipts.FinishTodoBlockerWithWake(ctx, id, observedAt, cancelled, at)
+	}
+	if cancelled {
+		return st.CancelTodoBlocker(ctx, id, at)
+	}
+	return st.ResolveTodoBlocker(ctx, id, at)
 }
 
 type todoBlockerWake struct {
@@ -522,21 +540,24 @@ type todoBlockerWake struct {
 	resolved []todoBlockerRecord
 }
 
-func (s *Service) reconcileBlockerRows(ctx context.Context, st todoBlockerStore, targetRef string, observedPR *todoBlockerPRFact) (todoBlockerReconcileSummary, []todoBlockerWake, error) {
+func (s *Service) reconcileBlockerRows(ctx context.Context, st todoBlockerStore, targetRef string) (todoBlockerReconcileSummary, []todoBlockerWake, error) {
 	rows, err := loadActiveBlockerRows(ctx, st, targetRef)
 	if err != nil {
 		return todoBlockerReconcileSummary{}, nil, err
 	}
 	v2 := s.settings(ctx).todosV2On()
-	if !v2 {
-		rows = s.approvedExternalPRWaits(ctx, rows)
+	if !v2 && len(rows) > 0 {
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return todoBlockerReconcileSummary{}, nil, err
+		}
+		rows = s.blockerRowsAfterLabsRollback(ctx, rows)
 	}
 	if len(rows) == 0 {
 		return todoBlockerReconcileSummary{}, nil, nil
 	}
 
 	active := dbRowsToTodoBlockers(rows)
-	facts, err := s.buildBlockerFactSnapshot(ctx, active, observedPR)
+	facts, err := s.buildBlockerFactSnapshot(ctx, active)
 	if err != nil {
 		return todoBlockerReconcileSummary{}, nil, err
 	}
@@ -570,13 +591,7 @@ func (s *Service) reconcileBlockerRows(ctx context.Context, st todoBlockerStore,
 			remaining = append(remaining, b)
 			continue
 		}
-		var row *db.TodoBlockerRow
-		var err error
-		if verdict.removed {
-			row, err = st.CancelTodoBlocker(ctx, b.ID, now)
-		} else {
-			row, err = st.ResolveTodoBlocker(ctx, b.ID, now)
-		}
+		row, err := finishTodoBlocker(ctx, st, b.ID, &b.waitSince, verdict.removed, now)
 		if err != nil {
 			writeErr = errors.Join(writeErr, err)
 			remaining = append(remaining, b)
@@ -720,7 +735,7 @@ func (s *Service) collectUpstreamPRURLs(ctx context.Context, todoID string, extr
 			addDep(depID)
 		}
 	}
-	if len(resolvedBlockers) == 0 && s.settings(ctx).todosV2On() {
+	if len(resolvedBlockers) == 0 {
 		if st := s.todoBlockerDB(); st != nil {
 			if rows, err := st.ListTodoBlockersByTodo(ctx, todoID); err == nil {
 				for _, r := range rows {
@@ -753,28 +768,85 @@ func blockerResolutionKey(row db.TodoBlockerRow) string {
 }
 
 func (s *Service) emitTodoBlockerWake(ctx context.Context, wake todoBlockerWake) {
-	todoID, last := wake.last.TodoID, wake.last
-	if !s.settings(ctx).todosV2On() {
-		return // the persisted approved queue is still woken by the ordinary admission sweep
+	if _, err := s.queueTodoBlockerWake(ctx, wake); err != nil {
+		s.logf("todo %s: queue blocker wake: %v", wake.last.TodoID, err)
 	}
-	if t, ok := s.todoNow(todoID); ok && t.DoneAt == nil && !t.Cancelled() && last.ResolvedAt != nil {
-		s.signal(superviseSignal{
-			Todo:       todoID,
+}
+
+func (s *Service) replayTodoBlockerWakes(ctx context.Context, st todoBlockerReceiptStore) error {
+	s.blockerReconcile.wakeMu.Lock()
+	defer s.blockerReconcile.wakeMu.Unlock()
+	pending, err := st.PendingTodoBlockerWakes(ctx)
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return err
+	}
+	for _, row := range pending {
+		settled, writeErr := s.queueTodoBlockerWake(ctx, todoBlockerWake{last: row})
+		if settled {
+			writeErr = st.AckTodoBlockerWake(ctx, row)
+		}
+		err = errors.Join(err, writeErr)
+	}
+	return err
+}
+
+// queueTodoBlockerWake hands off a valid receipt to the durable supervision outbox.
+// The live After path and the blocker path use the same todo_ready key when both apply.
+func (s *Service) queueTodoBlockerWake(ctx context.Context, wake todoBlockerWake) (bool, error) {
+	last := wake.last
+	todo, ok := s.todoNow(last.TodoID)
+	if !ok {
+		return false, nil // the row can be committed just before it enters the local to-do book
+	}
+	if todo.DoneAt != nil || todo.Cancelled() {
+		return true, nil
+	}
+	unblocked := superviseSignal{Todo: todo.ID, Kind: sigBlockersUnblocked, Key: blockerResolutionKey(last)}
+	ready, err := s.blockerUnblockStillHolds(ctx, unblocked)
+	if !ready || err != nil {
+		return err == nil, err // an obsolete or intermediate transition owes no wake
+	}
+	g, recorded, err := s.todoReadySignal(ctx, todo)
+	if err != nil {
+		return false, err
+	}
+	if recorded {
+		return true, nil
+	}
+	if g.Kind == "" {
+		g = superviseSignal{
+			Todo:       todo.ID,
 			Kind:       sigBlockersUnblocked,
-			Key:        blockerResolutionKey(last),
-			To:         s.todoReadySupervisor(ctx, s.settings(ctx), t),
-			BlockerPRs: s.collectUpstreamPRURLs(ctx, todoID, nil, wake.resolved, nil),
-		})
-		s.maybeEmitTodoReady(ctx, t)
+			Key:        unblocked.Key,
+			To:         s.todoReadySupervisor(ctx, s.settings(ctx), todo),
+			BlockerPRs: s.collectUpstreamPRURLs(ctx, todo.ID, nil, wake.resolved, nil),
+		}
+	}
+	if !s.supervisionAllowed(ctx, g) || s.reporterStopped(ctx, todo.Origin) {
+		return true, nil
+	}
+	if !s.signalReplacing(nil, g) && !s.supervisePendingDurably([]superviseSignal{g}) {
+		// A crash or a failed receipt ACK can leave a signal which the digest already told.
+		var history map[string]superviseFingerprint
+		if _, err := s.store().Setting(ctx, superviseDedupKey, &history); err != nil {
+			return false, err
+		}
+		slot, hash := digestFingerprint(prompts.SuperviseEntry{}, g)
+		seen := history[slot]
+		return seen.Hash == hash && seen.Key == "", nil
 	}
 	if h := s.todoBlockerHooks(false); h != nil {
 		h.mu.RLock()
 		fn := h.onUnblocked
 		h.mu.RUnlock()
 		if fn != nil {
-			fn(ctx, todoID)
+			fn(ctx, todo.ID)
 		}
 	}
+	return true, nil
 }
 
 // blockerUnblockStillHolds checks both the current wait and the persisted resolution that ended this round.
@@ -805,7 +877,7 @@ func (s *Service) blockerUnblockStillHolds(ctx context.Context, g superviseSigna
 	return err == nil && readiness.ready(), err
 }
 
-func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlockerRecord, observedPR *todoBlockerPRFact) (todoBlockerFactSnapshot, error) {
+func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlockerRecord) (todoBlockerFactSnapshot, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return todoBlockerFactSnapshot{}, err
 	}
@@ -816,68 +888,98 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 		PRs:         make(map[string]todoBlockerPRFact),
 		MergeTrains: make(map[string]todoBlockerMergeTrainFact),
 	}
+	keepPR := func(fact todoBlockerPRFact) {
+		key := externalPRObservationKey(fact.URL)
+		if key != "" && preferBlockerPRFact(fact, facts.PRs[key]) {
+			facts.PRs[key] = fact
+		}
+	}
 
+	stageTargets := make(map[string]Todo)
+	for _, blocker := range active {
+		if blocker.Kind == todoBlockerKindTodoStage {
+			stageTargets[strings.TrimSpace(blocker.TargetRef)] = Todo{}
+		}
+	}
 	s.todos.mu.RLock()
 	for id, t := range s.todos.todos {
 		cp := copyTodoLocked(t)
+		if _, needed := stageTargets[id]; needed {
+			stageTargets[id] = cp
+		}
 		cancelled := cp.Cancelled()
-		accepted := cp.DoneAt != nil && cp.DoneBy == db.DoneByReview &&
-			cp.Supervision != nil && cp.Supervision.state(cp) == reviewAccepted
-		stage, contracts := parseTodoStageAndContracts(cp)
-		if norm, ok := stagegate.NormalizeStage(cp.Stage); ok {
-			stage = maxStageGateStage(stage, norm)
-		} else {
-			switch strings.ToLower(strings.TrimSpace(cp.Stage)) {
-			case "review":
-				stage = maxStageGateStage(stage, stagegate.StagePROpen)
-			case "merge", "deploy", "verify":
-				stage = maxStageGateStage(stage, stagegate.StageMerged)
-			}
-		}
-		if cp.DoneAt != nil {
-			stage = maxStageGateStage(stage, stagegate.StageDone)
-		} else if (cp.PRStatus != nil && strings.EqualFold(cp.PRStatus.State, "merged")) ||
-			(cp.Delivery != nil && (cp.Delivery.State == deliveryMerged || cp.Delivery.State == deliveryLive)) {
-			stage = maxStageGateStage(stage, stagegate.StageMerged)
-		} else if todoHasOpenPR(cp, nil) {
-			stage = maxStageGateStage(stage, stagegate.StagePROpen)
-		} else if todoHasActiveAgent(cp) || len(cp.Agents) > 0 {
-			stage = maxStageGateStage(stage, stagegate.StageDevelop)
-		}
 		_, hasAsk := asks[id]
-		facts.Todos[id] = todoBlockerTodoFact{
+		fact := todoBlockerTodoFact{
 			ID:              id,
-			Done:            cp.DoneAt != nil,
-			Accepted:        accepted,
+			Done:            cp.DoneAt != nil && cp.StartError == "",
+			Accepted:        cp.StartError == "" && todoPrerequisiteAccepted(cp),
 			Cancelled:       cancelled,
-			Stage:           string(stage),
-			Contracts:       contracts,
 			HasActiveAgent:  todoHasActiveAgent(cp),
 			HasOpenDecision: hasAsk,
 		}
-		if cp.PRStatus != nil && strings.TrimSpace(cp.PRStatus.URL) != "" {
-			u := strings.TrimRight(strings.TrimSpace(cp.PRStatus.URL), "/")
-			facts.PRs[u] = todoBlockerPRFact{
-				URL:    u,
-				State:  cp.PRStatus.State,
-				Merged: strings.EqualFold(cp.PRStatus.State, "merged"),
-			}
+		if cp.ReopenedAt != nil {
+			fact.reopenedAt = *cp.ReopenedAt
+		}
+		facts.Todos[id] = fact
+		if cp.PRStatus != nil {
+			keepPR(blockerPRFact(cp.PRStatus.URL, *cp.PRStatus))
 		}
 		for _, other := range cp.OtherPRs {
-			if strings.TrimSpace(other.URL) == "" {
-				continue
-			}
-			u := strings.TrimRight(strings.TrimSpace(other.URL), "/")
-			facts.PRs[u] = todoBlockerPRFact{
-				URL:    u,
-				State:  other.State,
-				Merged: strings.EqualFold(other.State, "merged"),
-			}
+			keepPR(blockerPRFact(other.URL, other))
 		}
 	}
 	s.todos.mu.RUnlock()
 
-	snap := s.mergeTrainSnapshot(ctx)
+	for id, todo := range stageTargets {
+		if todo.ID == "" || todo.Cancelled() || todo.StartError != "" {
+			continue
+		}
+		var merged []string
+		if todo.DoneAt == nil {
+			var err error
+			merged, err = s.todoPrerequisiteMergedPRs(ctx, todo, true)
+			if err != nil {
+				s.logf("todo %s: read stage delivery facts: %v", id, err)
+				continue
+			}
+		}
+		fact := facts.Todos[id]
+		fact.Stage = string(todoPrerequisiteStage(todo, len(merged) > 0))
+		facts.Todos[id] = fact
+	}
+
+	var trainReconciliation bool
+	for _, row := range active {
+		if row.Kind == todoBlockerKindMergeTrain {
+			trainReconciliation = true
+			break
+		}
+	}
+	if trainReconciliation {
+		if err := s.collectMergeTrainFacts(ctx, facts.MergeTrains); err != nil {
+			return todoBlockerFactSnapshot{}, err
+		}
+	}
+
+	// Merge local and network observations by their source times. Merged is irreversible.
+	now := time.Now()
+	for _, b := range active {
+		if b.Kind != todoBlockerKindExternalPR {
+			continue
+		}
+		if fact, ok := s.blockerReconcile.prs.lookup(b.TargetRef, now); ok {
+			keepPR(fact)
+		}
+	}
+
+	return facts, nil
+}
+
+func (s *Service) collectMergeTrainFacts(ctx context.Context, facts map[string]todoBlockerMergeTrainFact) error {
+	snap, _, err := s.readMergeTrain(ctx)
+	if err != nil {
+		return err
+	}
 	for _, repo := range snap.Repos {
 		mt := todoBlockerMergeTrainFact{
 			RepoKey: repo.RepoKey,
@@ -890,33 +992,10 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 		for _, q := range repo.Queue {
 			mt.ActiveTodoIDs = append(mt.ActiveTodoIDs, q.TodoID)
 		}
-		facts.MergeTrains[repo.RepoKey] = mt
+		facts[repo.RepoKey] = mt
 	}
 
-	// Network observations are refreshed by the background worker. A committed, merged
-	// local observation is terminal and newer targeted facts take precedence for this pass.
-	now := time.Now()
-	for _, b := range active {
-		if b.Kind != todoBlockerKindExternalPR {
-			continue
-		}
-		norm := normalizeTodoBlockerPRRef(b.TargetRef)
-		if existing, ok := lookupTodoBlockerPRFact(facts.PRs, norm); ok && existing.Merged {
-			continue
-		}
-		if fact, ok := s.blockerReconcile.prs.lookup(norm, now); ok {
-			facts.PRs[norm] = fact
-		}
-	}
-	if observedPR != nil {
-		if norm := normalizeTodoBlockerPRRef(observedPR.URL); norm != "" {
-			cp := *observedPR
-			cp.URL = norm
-			facts.PRs[norm] = cp
-		}
-	}
-
-	return facts, nil
+	return nil
 }
 
 func (s *Service) fetchBlockerPRFact(ctx context.Context, targetRef string) (todoBlockerPRFact, bool) {
@@ -962,6 +1041,13 @@ func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef stri
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, externalPRBlockerFetchTimeout)
 	defer cancel()
+	observedAt := time.Now().UTC() // the earliest instant the direct forge read can observe
+	observed := func(st TodoPRStatus) (todoBlockerPRFact, bool) {
+		if st.CheckedAt.IsZero() {
+			st.CheckedAt = observedAt
+		}
+		return blockerPRFact(targetRef, st), true
+	}
 
 	if repo, number, ok := parseGitHubPRBlockerRef(targetRef); ok {
 		f, hasForge := s.forge().(prStatusForge)
@@ -973,11 +1059,7 @@ func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef stri
 			s.logf("todo_blockers: fetch external PR %s: %v", targetRef, err)
 			return todoBlockerPRFact{}, false
 		}
-		return todoBlockerPRFact{
-			URL:    targetRef,
-			State:  st.State,
-			Merged: strings.EqualFold(st.State, "merged"),
-		}, true
+		return observed(st)
 	}
 
 	if otherReviewLink(targetRef) {
@@ -990,11 +1072,7 @@ func (s *Service) fetchExternalPRBlockerFact(ctx context.Context, targetRef stri
 			s.logf("todo_blockers: fetch external PR %s: %v", targetRef, err)
 			return todoBlockerPRFact{}, false
 		}
-		return todoBlockerPRFact{
-			URL:    targetRef,
-			State:  st.State,
-			Merged: strings.EqualFold(st.State, "merged"),
-		}, true
+		return observed(st)
 	}
 
 	return todoBlockerPRFact{}, false
@@ -1011,6 +1089,7 @@ func dbRowsToTodoBlockers(rows []db.TodoBlockerRow) []todoBlockerRecord {
 			ConditionJSON: r.ConditionJSON,
 			State:         r.State,
 			Attempts:      r.Attempts,
+			waitSince:     r.UpdatedAt,
 		})
 	}
 	return out

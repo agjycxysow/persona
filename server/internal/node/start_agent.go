@@ -252,6 +252,7 @@ func (n *Node) startOtherAgent(ctx context.Context, launch host.Launcher, cwd, l
 			}
 		}
 		st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, Model: model, ModelEffort: effort, StartedAt: time.Now().UTC()}
+		st.ExternalResume = resume != "" && !n.state.ownsLaunch(id)
 		if resume != "" {
 			if previous, ok := n.state.get(id); ok {
 				if kind == traexAgent {

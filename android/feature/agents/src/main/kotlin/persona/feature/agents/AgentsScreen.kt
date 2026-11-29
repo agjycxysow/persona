@@ -271,7 +271,12 @@ internal fun AgentsScreen(
     val actionableRows = sidebarWaiting ?: waitingRows
     val needsYou = if (page.settings.query.isEmpty() && page.settings.quick in setOf(AgentQuickFilter.All, AgentQuickFilter.NeedsYou))
         actionableRows else emptyList()
-    val quickCounts = page.list.counts + (AgentQuickFilter.NeedsYou to actionableRows.size)
+    // The section's header, the summary and the Needs you filter count the rows the tab's badge counts (D6, D11 of
+    // spec/fixtures/needs-you; `view.counted`, #15397): a muted, quiet or held agent stays listed but uncounted.
+    val countedNeedsYou = remember(actionableRows, sessionsByKey) {
+        needsYouBadgeRows(actionableRows, sessionsByKey, AgentPreferences()).size
+    }
+    val quickCounts = page.list.counts + (AgentQuickFilter.NeedsYou to countedNeedsYou)
     val messagesBySession = remember(outbox) { outbox.groupBy { it.session } }
     // Each row's own card (the one that came first) and how many it has, as on the space page (#3964).
     val requestCards = remember(pending) { pending.firstBySession() }
@@ -513,7 +518,7 @@ internal fun AgentsScreen(
     val unread = page.list.counts[AgentQuickFilter.Unread] ?: 0
     val workingText = pluralStringResource(R.plurals.agents_summary_working, working, working)
     val summary = when {
-        needsYou.isNotEmpty() -> pluralStringResource(R.plurals.agents_summary_requests, needsYou.size, needsYou.size)
+        countedNeedsYou > 0 && needsYou.isNotEmpty() -> pluralStringResource(R.plurals.agents_summary_requests, countedNeedsYou, countedNeedsYou)
         working > 0 -> workingText
         else -> stringResource(R.string.agents_summary_quiet)
     }
@@ -630,7 +635,7 @@ internal fun AgentsScreen(
                 item(NeedsYouListKey) {
                     JSectionHeader(
                         stringResource(persona.core.designsystem.R.string.designsystem_core_state_needs_you),
-                        count = needsYou.size,
+                        count = countedNeedsYou,
                         countTone = Status.NeedsYou.takeIf { isGlass },
                     )
                 }
@@ -911,11 +916,9 @@ internal fun AgentsScreen(
                             val seen = if (stateCounts != null) group.heldSeen else emptyList()
                             AgentTreeHeader(groupTitle, group.folded, { model.fold(group) }, first = entry.first,
                                 icon = PhIcons.PushPin.takeIf { group.id == "pinned" }
-                                    ?: PersonaIcons.backgroundWaiting.takeIf { group.id == "state/background" }
                                     ?: PersonaIcons.recent.takeIf { group.id == RecentGroup }
                                     ?: PersonaIcons.byApp.takeIf { group.id.startsWith("app/") },
                                 counts = stateCounts ?: group.todoLooseCounts ?: group.sectionCounts,
-                                waitsInBackground = group.id == "state/background",
                                 // Pinned counts agents that only wait in the background separately.
                                 waiting = if (stateCounts == null && group.todoLooseCounts == null) group.waitingInBackground else 0,
                                 onAction = if (seen.isEmpty()) null else ({ model.clearSeen(seen.toSet()) }),
@@ -1599,6 +1602,8 @@ internal val AgentState.label: String @Composable get() = designStatus.localized
  */
 internal fun AgentSession.rowStatus(muted: Boolean): Status = when {
     seenPlace != null -> Status.Idle
+    // the fifth phase (#15397): what stopped it, in the danger colours, muted or not
+    phase == persona.core.contracts.generated.AgentPhase.Error -> Status.Error
     (asksYou || showsJustFinished) && !muted -> Status.Unread
     else -> state.designStatus
 }

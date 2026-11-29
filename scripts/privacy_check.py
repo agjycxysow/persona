@@ -302,6 +302,8 @@ def loopback(value):
 # invalid and localhost TLDs.
 RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
 RESERVED_TLDS = {"example", "test", "invalid", "localhost"}
+# Published by the installer and operational docs, so it is not an operator-private value (#18376).
+SERVICE_ACCOUNT_HOMES = frozenset({"persona"})
 
 
 def reserved(value):
@@ -348,7 +350,7 @@ def term_sources():
                and all(path and APP_ID_KEY.fullmatch(path[-1]) for path in paths)}
     found = {(AppIdentifier(v) if v in app_ids else v): where for v, where in found.items()}
     user = os.path.basename(HOME)
-    if len(user) >= 3:
+    if len(user) >= 3 and user not in SERVICE_ACCOUNT_HOMES:
         for v in ("/Users/" + user, "/home/" + user):
             found.setdefault(v, set()).add("the home directory")
     return {v: sorted(found[v]) for v in sorted(found, key=len, reverse=True)}, public, waivable

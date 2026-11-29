@@ -183,5 +183,6 @@
   "undelivered_waiting_one": "{count} 条消息等待送达",
   "undelivered_waiting_other": "{count} 条消息等待送达",
   "undelivered_expired_one": "{count} 条消息未送达，需要你处理",
-  "undelivered_expired_other": "{count} 条消息未送达，需要你处理"
+  "undelivered_expired_other": "{count} 条消息未送达，需要你处理",
+  "delete_group_title": "删除分组？"
 }

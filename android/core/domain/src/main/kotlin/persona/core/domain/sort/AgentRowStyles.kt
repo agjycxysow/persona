@@ -95,6 +95,7 @@ val AgentListDisplay.rowParts: AgentRowParts get() = when (this) {
 val AgentSession.stateLabel: CoreText get() = CoreText.of(when {
     waitsInBackground -> Key.StateBackgroundWaiting
     isBackgroundWorking -> Key.StateWorkingBackground
+    phase == persona.core.contracts.generated.AgentPhase.Error -> Key.StateError
     else -> when (state) {
         AgentState.NeedsYou -> Key.StateNeedsYou
         AgentState.Working -> Key.StateWorking
@@ -111,6 +112,7 @@ val AgentSession.stateLabel: CoreText get() = CoreText.of(when {
  */
 fun AgentSession.stateWord(muted: Boolean): CoreText = when {
     muted -> stateLabel
+    phase == persona.core.contracts.generated.AgentPhase.Error -> reasonWord ?: stateLabel
     asksYou -> CoreText.of(Key.StateAwaitingReply)
     showsJustFinished -> CoreText.of(Key.StateJustFinished)
     else -> stateLabel
@@ -122,7 +124,8 @@ fun AgentSession.stateWord(muted: Boolean): CoreText = when {
  */
 fun AgentSession.cardStateWord(muted: Boolean): CoreText? =
     if (seenPlace != null) CoreText.of(CoreText.Key.StateIdle)
-    else if (muted || state == AgentState.Idle && !asksYou && !showsJustFinished) null else stateWord(muted)
+    else if (muted || state == AgentState.Idle && phase != persona.core.contracts.generated.AgentPhase.Error && !asksYou &&
+        !showsJustFinished) null else stateWord(muted)
 
 enum class AgentSeenRows {
     Stay, Leave;

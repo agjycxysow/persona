@@ -73,6 +73,7 @@
   "err_development_external_quiesce": "当前快照包含额外数据库、额外目录或其他本地助手，hub 内置的暂停无法停止它们的写入。请在 hub.json 里同时配置备份的暂停和恢复命令。",
   "err_development_topology": "开发版更新需要 Hub 以子进程启动内置助手。",
   "err_development_platform": "开发版更新需要 Linux 或 macOS 上的 hub。",
+  "err_development_python": "开发版更新需要 hub 的 PATH 里有 Python 3.11 或更新版本（python3，或 python3.11 到 python3.14）。请安装一个，或把它加进 hub 服务的 PATH。",
   "err_development_quiesce": "hub 无法为备份暂停写入：{error}",
   "err_computer_packages": "hub 已更新，但电脑程序包准备失败。暂存文件仍保留在 hub 机器上，请检查更新日志后再部署电脑。",
   "err_development_recovery": "上次开发版更新中断，需要先恢复。请在 hub 机器上检查 update/development/adopting.json 和保留的快照，再更新或切换来源。",

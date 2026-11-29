@@ -240,6 +240,10 @@ data class Todo(
     @SerialName("wait") val wait: TodoWait? = null,
     /** Empty for an ordinary to-do or task; "concern" for one of the owner's concerns. Unknown values stay ordinary. */
     val kind: String = "",
+    /** The parent to-do id this task is a piece of (`part_of` on the wire); null or blank when top-level. */
+    @SerialName("part_of") val partOf: String? = null,
+    /** Prerequisite piece ids this task waits for (`after` on the wire); empty when none. */
+    val after: List<String> = emptyList(),
 ) {
     val isDone: Boolean get() = doneAt != null
     /** Closed by cancellation, including the legacy supervision-only representation; never counted as completed (#5732). */

@@ -133,6 +133,7 @@ fun JStatusMark(status: Status, modifier: Modifier = Modifier, animated: Boolean
                 Status.NeedsYou -> Box(Modifier.size(12.dp).clip(CircleShape).background(palette.marker).border(1.5.dp, palette.ink, CircleShape))
                 Status.Idle, Status.Unknown, Status.Muted -> JIcon(PhIcons.Check, null, size = 17.dp, tint = palette.ink3)
                 Status.Offline -> Box(Modifier.size(8.dp).clip(CircleShape).background(palette.offline.dot))
+                Status.Error -> JIcon(PhIcons.WarningCircle, null, size = 20.dp, tint = palette.danger.dot, selected = true)
             }
         }
         AppStyle.Board -> Box(modifier.size(22.dp).clip(RoundedCornerShape(4.dp)).background(tone.dot), contentAlignment = Alignment.Center) {
@@ -141,6 +142,7 @@ fun JStatusMark(status: Status, modifier: Modifier = Modifier, animated: Boolean
                     else JIcon(PhIcons.Play, null, size = 12.dp, tint = tone.onDot, selected = true)
                 Status.NeedsYou -> JIcon(PhIcons.Hand, null, size = 13.dp, tint = palette.needsYou.onDot, selected = true)
                 Status.Unread -> JIcon(PhIcons.Check, null, size = 13.dp, tint = tone.onDot)
+                Status.Error -> JIcon(PhIcons.WarningCircle, null, size = 13.dp, tint = tone.onDot, selected = true)
                 else -> JIcon(PhIcons.Checks, null, size = 13.dp, tint = tone.onDot)
             }
         }

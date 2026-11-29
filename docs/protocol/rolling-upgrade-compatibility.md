@@ -64,6 +64,20 @@
 | Projection `credentials_read_only` and `subscription_alert` | Older clients can ignore both optional fields. The existing `edit: settings` value keeps bot controls available for file-managed credentials. With an older assistant, use its reported `edit` and use the returned availability for the catalog status. |
 | Admin extension assistant selector | An absent `X-Persona-Manager` header and `manager` query parameter keep the existing default-assistant behavior. Valid selectors use the existing manager roster and header precedence. The hub rejects an invalid or unknown selected assistant before forwarding. |
 
+### Sessions started by Persona
+
+A manager sends the boolean `persona_started_sessions_only` in `node.configure` only to nodes that announce the
+capability of the same name. When true, the node filters `sessions.list`, `sessions.changed`, and `sessions.history`
+to sessions started by Persona. The full configuration resets an omitted value to false. Partial updates retain
+the current value. An older node continues to list all discovered sessions until upgraded.
+Session state carries optional `external_resume` and `launch_transcript` provenance. When the filter is enabled,
+`state.load` also returns `older_persona_starts`, a list of session and transcript IDs outside the full session-state
+window. Enabling the option on a connected node includes that list in the partial `node.configure` update.
+`GET` and `PUT /api/v1/machines/persona-session-filter` return `{on, configured}`. `PUT` accepts `{on}` from a
+full-credential device and saves one override for all of the hub's computers. The hub sends the optional
+`persona_session_filter_mode` value (`on` or `off`) to each manager in the hello and `devices.config`. Omission
+and unknown modes keep the machines' file defaults. A client hides the control when the route is absent.
+
 ### Agent tab naming (#15387)
 
 | Pair | What happens |

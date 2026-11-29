@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,6 +12,102 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestRestartRecoveryTargetsCheckpointAndPreservesSibling(t *testing.T) {
+	for _, mode := range []string{"startup", "auto-resume"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f, task, now := restartAutoResumeFixture(t, mode == "auto-resume")
+			ctx := context.Background()
+			setRestartRecoveryTodosV2(t, s, true, false)
+			const siblingMachine = "other"
+			const sessionID = "s-auto"
+			if err := s.linkTodoAgentWithSource(ctx, task.ID, siblingMachine, sessionID, "Sibling Agent", "/tmp/work", "claude", "", "assistant", ""); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.sessions["mac"][0].Status = proto.StatusIdle
+			f.sessions["mac"][0].Capabilities.Send = true
+			f.sessions[siblingMachine] = []proto.Session{{
+				MachineID: siblingMachine, SessionID: sessionID, Status: proto.StatusWorking, State: proto.StateWorking,
+			}}
+			f.devices = append(f.devices, Device{ID: siblingMachine, Online: true, Reachable: true})
+			sessions := []proto.Session{f.sessions["mac"][0], f.sessions[siblingMachine][0]}
+			f.mu.Unlock()
+			for _, session := range sessions {
+				if err := s.RecordSupervisedTaskActive(ctx, task.ID, session.MachineID, session.SessionID, "boot-previous"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			records, err := s.todoRecoveryStore().ListTodoRecoveryStates(ctx)
+			if err != nil || len(records) != 2 {
+				t.Errorf("expected one checkpoint per linked Agent, got %+v, err=%v", records, err)
+			}
+			sweep := func() []string {
+				if mode == "auto-resume" {
+					return s.runRestartAutoResumeSweep(ctx, now, machineSessions{}).RecoveredTodoIDs
+				}
+				result, _ := s.RunRestartRecoverySweep(ctx, "boot-current", sessions)
+				return result.RecoveredTodoIDs
+			}
+
+			var targets [][2]string
+			f.answerNode(DeviceSessionSend, func(machine string, raw json.RawMessage) (any, error) {
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				if err := json.Unmarshal(raw, &p); err != nil {
+					return nil, err
+				}
+				targets = append(targets, [2]string{machine, p.SessionID})
+				if len(targets) == 1 {
+					return nil, errors.New("device refused the message")
+				}
+				return map[string]any{"ok": true}, nil
+			})
+			if got := sweep(); len(got) != 0 {
+				t.Errorf("refused send reported as recovered: %v", got)
+			}
+			if got := sweep(); len(got) != 1 || got[0] != task.ID {
+				t.Errorf("retry after a refused send did not recover the target: %v", got)
+			}
+			if got := sweep(); len(got) != 0 {
+				t.Errorf("replayed an accepted recovery: %v", got)
+			}
+			want := [2]string{"mac", sessionID}
+			if len(targets) != 2 || targets[0] != want || targets[1] != want {
+				t.Errorf("attempted %v, want two sends to %v only", targets, want)
+			}
+			records, err = s.todoRecoveryStore().ListTodoRecoveryStates(ctx)
+			if err != nil || len(records) != 2 {
+				t.Fatalf("expected both checkpoints after recovery, got %+v, err=%v", records, err)
+			}
+			for _, record := range records {
+				wantAttempts := 0
+				if record.MachineID == "mac" {
+					wantAttempts = 1
+				}
+				if record.RecoveryAttempts != wantAttempts {
+					t.Errorf("checkpoint %s/%s has %d attempts, want %d", record.MachineID, record.SessionID, record.RecoveryAttempts, wantAttempts)
+				}
+			}
+		})
+	}
+}
+
+func TestRestartAutoResumeDoesNotReplayAnUnconfirmedSend(t *testing.T) {
+	s, f, task, now := restartAutoResumeFixture(t, true)
+	ctx := context.Background()
+	seedRestartAutoResumeState(t, s, task, "boot-previous", 0, nil)
+	f.answerNode(DeviceSessionStart, func(string, json.RawMessage) (any, error) {
+		return nil, context.DeadlineExceeded
+	})
+	s.runRestartAutoResumeSweep(ctx, now, machineSessions{})
+	s.runRestartAutoResumeSweep(ctx, now.Add(2*time.Hour), machineSessions{})
+	starts := startCalls(f)
+	if len(starts) != 1 || starts[0]["resume_session_id"] != "s-auto" {
+		t.Fatalf("expected one resume of the checkpointed session after an unconfirmed send: %v", starts)
+	}
+}
 
 func TestRestartAutoResumeSettingDefaultsOffAndPersists(t *testing.T) {
 	s, _ := newQuietServiceOn(t, nil)
@@ -41,7 +138,9 @@ func restartAutoResumeFixture(t *testing.T, autoResume bool) (*Service, *fakeHub
 	s, f := newQuietServiceOn(t, nil)
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	task := setupSupervisedRecoveryTask(t, s, f, "Restart auto-resume task", "s-auto", "assistant", []string{"All checks pass."})
-	now := time.Date(2026, 11, 29, 2, 0, 0, 0, time.UTC)
+	// Cap escalation uses the sweep time for its gather window. Keep that window
+	// open so the test can inspect the pending signal before it is delivered.
+	now := time.Now().UTC()
 	f.mu.Lock()
 	known := false
 	for i := range f.devices {

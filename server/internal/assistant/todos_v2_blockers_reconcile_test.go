@@ -89,6 +89,10 @@ func (m *memBlockerStore) ListTodoReadinessBlockers(_ context.Context, todoIDs [
 	}), nil
 }
 
+func (m *memBlockerStore) ListMergeTrainBlockers(context.Context) ([]db.TodoBlockerRow, error) {
+	return m.listFiltered(func(r db.TodoBlockerRow) bool { return r.Kind == todoBlockerKindMergeTrain }), nil
+}
+
 func (m *memBlockerStore) ListMergeTrainPRBlockers(_ context.Context, prURL, repoKey string) ([]db.TodoBlockerRow, error) {
 	return m.listFiltered(func(r db.TodoBlockerRow) bool {
 		return r.Kind == todoBlockerKindMergeTrain && (strings.EqualFold(r.TargetRef, prURL) || strings.EqualFold(r.TargetRef, repoKey))
@@ -331,7 +335,7 @@ func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	}
 }
 
-func TestTodosV2BlockersSurviveServiceRestartWithAttempts(t *testing.T) {
+func TestTodosV2MergeTrainLegacyAttemptsSurviveWithoutEscalation(t *testing.T) {
 	st := newMemBlockerStore()
 	s1, _ := newQuietServiceOn(t, st)
 	setBlockersTodosV2Flag(t, s1, true, false)
@@ -366,7 +370,7 @@ func TestTodosV2BlockersSurviveServiceRestartWithAttempts(t *testing.T) {
 		setBlockersTodosV2Flag(t, s2, true, false)
 	}
 
-	// Before reaching threshold, blocker remains active and unescalated.
+	// An old attempt count leaves the edge active.
 	sumBefore, err := s2.reconcilePersistedTodoBlockers(ctx, "")
 	if err != nil {
 		t.Fatalf("reconcile after restart (attempt 1): %v", err)
@@ -375,7 +379,7 @@ func TestTodosV2BlockersSurviveServiceRestartWithAttempts(t *testing.T) {
 		t.Fatalf("unexpected reconcile at attempt 1 after restart: %+v", sumBefore)
 	}
 
-	// Second attempt trips the circuit breaker (attempts == 2) without losing prior count.
+	// The counter remains readable for older data. It no longer changes the queue.
 	inc2, err := s2.incrementTodoBlockerAttempts(ctx, "blk_mt_1")
 	if err != nil || inc2 == nil || inc2.Attempts != 2 {
 		t.Fatalf("second increment after restart = (%+v, %v), want attempts=2", inc2, err)
@@ -384,7 +388,7 @@ func TestTodosV2BlockersSurviveServiceRestartWithAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconcile after restart (attempt 2): %v", err)
 	}
-	if !reflect.DeepEqual(sumEsc.EscalatedIDs, []string{"blk_mt_1"}) {
-		t.Fatalf("expected blk_mt_1 escalated after 2 persistent attempts, got %+v", sumEsc)
+	if len(sumEsc.EscalatedIDs) != 0 || len(sumEsc.ResolvedIDs) != 0 {
+		t.Fatalf("historical attempts changed a durable blocker: %+v", sumEsc)
 	}
 }

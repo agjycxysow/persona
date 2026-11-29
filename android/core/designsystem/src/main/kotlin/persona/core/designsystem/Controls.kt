@@ -118,7 +118,7 @@ fun Modifier.stableAlpha(alpha: Float): Modifier = graphicsLayer { this.alpha = 
  * the 48dp touch target Compose gives a smaller child at its own edge: a 36dp segment inside a clipped frame lost the
  * taps just above it (DS-06, `TouchTargetTest`).
  */
-internal fun Modifier.clipDrawing(shape: Shape): Modifier = drawWithCache {
+fun Modifier.clipDrawing(shape: Shape): Modifier = drawWithCache {
     val outline = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }
     onDrawWithContent { clipPath(outline) { this@onDrawWithContent.drawContent() } }
 }

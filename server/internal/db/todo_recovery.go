@@ -10,7 +10,7 @@ import (
 )
 
 // TodoRecoveryState persists the latest active supervised run checkpoint and bounded
-// restart recovery attempt counter for a to-do under todos_v2 (#15733).
+// restart recovery attempt counter for one linked session under a to-do (#18343).
 type TodoRecoveryState struct {
 	TodoID              string
 	MachineID           string
@@ -21,7 +21,22 @@ type TodoRecoveryState struct {
 	UpdatedAt           time.Time
 }
 
-// RecordTodoActiveCheckpoint upserts the active supervised run checkpoint for a to-do.
+const todoRecoveryColumns = `todo_id, machine_id, session_id, last_active_boot_epoch,
+	recovery_attempts, last_recovered_at, updated_at`
+
+// An older manager can move its single checkpoint to a session with a separate row.
+// Prefer its checkpoint for that session, and read the other sessions independently.
+const todoRecoveryCheckpoints = `(
+	SELECT ` + todoRecoveryColumns + ` FROM todo_recovery_state
+	UNION ALL
+	SELECT ` + todoRecoveryColumns + ` FROM todo_recovery_session_state s
+	WHERE NOT EXISTS (
+		SELECT 1 FROM todo_recovery_state l
+		WHERE (l.todo_id, l.machine_id, l.session_id) = (s.todo_id, s.machine_id, s.session_id)
+	)
+) AS checkpoints`
+
+// RecordTodoActiveCheckpoint upserts the active supervised run checkpoint for a linked session.
 // Existing recovery_attempts and last_recovered_at are preserved when updating an existing row.
 func (d *DB) RecordTodoActiveCheckpoint(ctx context.Context, row TodoRecoveryState) error {
 	row.TodoID = strings.TrimSpace(row.TodoID)
@@ -37,12 +52,20 @@ func (d *DB) RecordTodoActiveCheckpoint(ctx context.Context, row TodoRecoverySta
 	if row.UpdatedAt.IsZero() {
 		row.UpdatedAt = time.Now().UTC()
 	}
-	_, err := d.pool.Exec(ctx, `INSERT INTO todo_recovery_state
+	_, err := d.pool.Exec(ctx, `WITH legacy AS (
+		INSERT INTO todo_recovery_state
 			(todo_id, machine_id, session_id, last_active_boot_epoch, recovery_attempts, last_recovered_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (todo_id) DO UPDATE SET
-			machine_id = EXCLUDED.machine_id,
-			session_id = EXCLUDED.session_id,
+			last_active_boot_epoch = EXCLUDED.last_active_boot_epoch,
+			updated_at = EXCLUDED.updated_at
+		WHERE (todo_recovery_state.machine_id, todo_recovery_state.session_id) = (EXCLUDED.machine_id, EXCLUDED.session_id)
+		RETURNING 1
+	)
+	INSERT INTO todo_recovery_session_state
+		(todo_id, machine_id, session_id, last_active_boot_epoch, recovery_attempts, last_recovered_at, updated_at)
+	SELECT $1, $2, $3, $4, $5, $6, $7 WHERE NOT EXISTS (SELECT 1 FROM legacy)
+	ON CONFLICT (todo_id, machine_id, session_id) DO UPDATE SET
 			last_active_boot_epoch = EXCLUDED.last_active_boot_epoch,
 			updated_at = EXCLUDED.updated_at`,
 		row.TodoID, row.MachineID, row.SessionID, row.LastActiveBootEpoch,
@@ -50,16 +73,16 @@ func (d *DB) RecordTodoActiveCheckpoint(ctx context.Context, row TodoRecoverySta
 	return err
 }
 
-// GetTodoRecoveryState returns the persisted restart recovery state for todoID, if any.
+// GetTodoRecoveryState returns the latest checkpoint for the task's diagnostic trace.
 func (d *DB) GetTodoRecoveryState(ctx context.Context, todoID string) (TodoRecoveryState, bool, error) {
 	todoID = strings.TrimSpace(todoID)
 	if todoID == "" {
 		return TodoRecoveryState{}, false, nil
 	}
 	var row TodoRecoveryState
-	err := d.pool.QueryRow(ctx, `SELECT todo_id, machine_id, session_id, last_active_boot_epoch,
-			recovery_attempts, last_recovered_at, updated_at
-		FROM todo_recovery_state WHERE todo_id = $1`, todoID).Scan(
+	err := d.pool.QueryRow(ctx, `SELECT `+todoRecoveryColumns+`
+		FROM `+todoRecoveryCheckpoints+` WHERE todo_id = $1
+		ORDER BY updated_at DESC, machine_id DESC, session_id DESC LIMIT 1`, todoID).Scan(
 		&row.TodoID, &row.MachineID, &row.SessionID, &row.LastActiveBootEpoch,
 		&row.RecoveryAttempts, &row.LastRecoveredAt, &row.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -73,10 +96,8 @@ func (d *DB) GetTodoRecoveryState(ctx context.Context, todoID string) (TodoRecov
 
 // ListTodoRecoveryStates returns all persisted restart recovery checkpoints ordered deterministically.
 func (d *DB) ListTodoRecoveryStates(ctx context.Context) ([]TodoRecoveryState, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, last_active_boot_epoch,
-			recovery_attempts, last_recovered_at, updated_at
-		FROM todo_recovery_state
-		ORDER BY updated_at ASC, todo_id ASC`)
+	rows, err := d.pool.Query(ctx, `SELECT `+todoRecoveryColumns+` FROM `+todoRecoveryCheckpoints+`
+		ORDER BY updated_at, todo_id, machine_id, session_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -94,37 +115,29 @@ func (d *DB) ListTodoRecoveryStates(ctx context.Context) ([]TodoRecoveryState, e
 	return out, rows.Err()
 }
 
-// IncrementTodoRecoveryAttempts atomically increments recovery_attempts and updates
-// last_active_boot_epoch and last_recovered_at for todoID.
-func (d *DB) IncrementTodoRecoveryAttempts(ctx context.Context, todoID, newBootEpoch string, recoveredAt time.Time) (TodoRecoveryState, error) {
-	todoID = strings.TrimSpace(todoID)
-	newBootEpoch = strings.TrimSpace(newBootEpoch)
-	if todoID == "" || newBootEpoch == "" {
-		return TodoRecoveryState{}, errors.New("increment todo recovery attempts requires todo_id and new_boot_epoch")
-	}
-	if recoveredAt.IsZero() {
-		recoveredAt = time.Now().UTC()
-	}
-	at := recoveredAt.UTC()
-	var row TodoRecoveryState
-	err := d.pool.QueryRow(ctx, `UPDATE todo_recovery_state
-		SET recovery_attempts = recovery_attempts + 1,
-			last_active_boot_epoch = $2,
-			last_recovered_at = $3,
-			updated_at = $3
-		WHERE todo_id = $1
-		RETURNING todo_id, machine_id, session_id, last_active_boot_epoch,
-			recovery_attempts, last_recovered_at, updated_at`,
-		todoID, newBootEpoch, at).Scan(
-		&row.TodoID, &row.MachineID, &row.SessionID, &row.LastActiveBootEpoch,
-		&row.RecoveryAttempts, &row.LastRecoveredAt, &row.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return TodoRecoveryState{}, ErrTodoNotFound
-	}
-	if err != nil {
-		return TodoRecoveryState{}, err
-	}
-	return row, nil
+// UpdateTodoRecoveryState changes one checkpoint only if its boot and attempt ledger still match before.
+// A periodic checkpoint refresh in the same boot does not invalidate a reservation or its refund.
+func (d *DB) UpdateTodoRecoveryState(ctx context.Context, before, after TodoRecoveryState) (bool, error) {
+	const change = `
+		SET last_active_boot_epoch = $7, recovery_attempts = $8, last_recovered_at = $9,
+			updated_at = GREATEST(updated_at, $10)
+		WHERE (todo_id, machine_id, session_id) = ($1, $2, $3)
+			AND last_active_boot_epoch = $4 AND recovery_attempts = $5 AND last_recovered_at IS NOT DISTINCT FROM $6`
+	var updated bool
+	err := d.pool.QueryRow(ctx, `WITH legacy AS (
+		UPDATE todo_recovery_state`+change+` RETURNING 1
+	), additional AS (
+		UPDATE todo_recovery_session_state`+change+`
+		AND NOT EXISTS (
+			SELECT 1 FROM todo_recovery_state
+			WHERE (todo_id, machine_id, session_id) = ($1, $2, $3)
+		)
+		RETURNING 1
+	)
+	SELECT EXISTS (SELECT 1 FROM legacy) OR EXISTS (SELECT 1 FROM additional)`,
+		before.TodoID, before.MachineID, before.SessionID, before.LastActiveBootEpoch, before.RecoveryAttempts, before.LastRecoveredAt,
+		after.LastActiveBootEpoch, after.RecoveryAttempts, after.LastRecoveredAt, after.UpdatedAt.UTC()).Scan(&updated)
+	return updated, err
 }
 
 // ResetTodoRecoveryState resets recovery_attempts to 0 and clears last_recovered_at when a task
@@ -137,11 +150,9 @@ func (d *DB) ResetTodoRecoveryState(ctx context.Context, todoID string, at time.
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	_, err := d.pool.Exec(ctx, `UPDATE todo_recovery_state
-		SET recovery_attempts = 0,
-			last_recovered_at = NULL,
-			updated_at = $2
-		WHERE todo_id = $1`, todoID, at.UTC())
+	const reset = ` SET recovery_attempts = 0, last_recovered_at = NULL, updated_at = $2 WHERE todo_id = $1`
+	_, err := d.pool.Exec(ctx, `WITH legacy AS (UPDATE todo_recovery_state`+reset+`)
+		UPDATE todo_recovery_session_state`+reset, todoID, at.UTC())
 	return err
 }
 
@@ -151,6 +162,7 @@ func (d *DB) DeleteTodoRecoveryState(ctx context.Context, todoID string) error {
 	if todoID == "" {
 		return nil
 	}
-	_, err := d.pool.Exec(ctx, `DELETE FROM todo_recovery_state WHERE todo_id = $1`, todoID)
+	_, err := d.pool.Exec(ctx, `WITH legacy AS (DELETE FROM todo_recovery_state WHERE todo_id = $1)
+		DELETE FROM todo_recovery_session_state WHERE todo_id = $1`, todoID)
 	return err
 }

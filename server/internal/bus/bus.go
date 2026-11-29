@@ -37,14 +37,16 @@ const (
 	MaxMessage = 64 << 20
 )
 
-// Both sides ping every PingEvery and drop the connection after PingTimeout without a pong: a laptop that went to
-// sleep leaves a TCP connection that looks open for a long time. The hub drops a connection that has not completed
-// its handshake within HelloTimeout. These are settings, not measurements.
+// Both sides ping every PingEvery and allow PingTimeout per probe. The hub drops a connection that has not
+// completed its RPC handshake within HelloTimeout. These are settings, not measurements.
 const (
 	PingEvery    = 30 * time.Second
 	PingTimeout  = 20 * time.Second
 	HelloTimeout = 40 * time.Second
 )
+
+// dialTimeout bounds the HTTP upgrade when the caller and HTTP client leave it unbounded.
+const dialTimeout = 8 * time.Second
 
 // Error codes of the bus's own refusals (rpc.Error.Code).
 const (
@@ -261,9 +263,14 @@ func (c *Conn) dropLine() {
 // Close ends the connection with a normal closure (the other side reads io.EOF).
 func (c *Conn) Close() error { return c.ws.Close(websocket.StatusNormalClosure, "") }
 
-// Keepalive pings every interval and returns when a pong does not come back within timeout, or when ctx ends. The
-// connection must be being read for pongs to arrive (an rpc peer serving on it always is).
+// Keepalive pings every interval and tolerates one pong timeout. It returns after two consecutive timeouts,
+// a transport error, or cancellation. The connection must be read concurrently for pongs to arrive.
 func Keepalive(ctx context.Context, ws *websocket.Conn, every, timeout time.Duration) error {
+	return KeepaliveWithRTT(ctx, ws, every, timeout, nil)
+}
+
+// KeepaliveWithRTT runs Keepalive and reports the round trip of each successful ping. onPong must return promptly.
+func KeepaliveWithRTT(ctx context.Context, ws *websocket.Conn, every, timeout time.Duration, onPong func(time.Duration)) error {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -272,14 +279,30 @@ func Keepalive(ctx context.Context, ws *websocket.Conn, every, timeout time.Dura
 			return ctx.Err()
 		case <-t.C:
 		}
-		pctx, cancel := context.WithTimeout(ctx, timeout)
-		err := ws.Ping(pctx)
-		cancel()
-		if err != nil {
+		// Confirm a timeout right away so detecting a dead link costs only one additional pong window.
+		for attempt := range 2 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			pctx, cancel := context.WithTimeout(ctx, timeout)
+			start := time.Now()
+			err := ws.Ping(pctx)
+			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("no pong within %s: %w", timeout, err)
+			if err == nil {
+				if onPong != nil {
+					onPong(time.Since(start))
+				}
+				break
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if attempt == 1 {
+				return fmt.Errorf("no pong within %s: %w", timeout, err)
+			}
 		}
 	}
 }
@@ -296,6 +319,11 @@ func dial(ctx context.Context, hub, token string, client *http.Client, mode webs
 	u, err := Endpoint(hub)
 	if err != nil {
 		return nil, err
+	}
+	if _, bounded := ctx.Deadline(); !bounded && (client == nil || client.Timeout <= 0) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dialTimeout)
+		defer cancel()
 	}
 	ws, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{
 		HTTPClient:      client,

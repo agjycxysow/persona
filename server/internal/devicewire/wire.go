@@ -220,6 +220,8 @@ type Config struct {
 	ShareAuthorities   map[string]ShareAuthority `json:"share_authorities,omitempty"`
 	// AutoUpdateNodes is an explicit opt-in; older hubs omit it and leave nodes unchanged.
 	AutoUpdateNodes bool `json:"auto_update_nodes,omitempty"`
+	// PersonaSessionFilter is the hub-wide override of the computers' file defaults.
+	PersonaSessionFilter PersonaSessionFilter `json:"persona_session_filter_mode,omitempty"`
 	// Machines are hub.json's machines (and those the admin page added since), each the JSON hub.json has.
 	Machines []json.RawMessage `json:"machines"`
 	// MachinesOwn: the manager's own list (its manager.json) is the list, and the hub relays its edits

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 var errOffline = apierr.ErrOffline
@@ -812,7 +813,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		}
 		m.mu.Unlock()
 		// Every app, not only those watching: this is what lets them pull a session before it is opened.
-		m.hub.broadcast(map[string]any{"type": "revs", "machine_id": m.cfg.ID, "revs": p.Revs})
+		m.hub.broadcast(proto.NewRevsEvent(wireids.MachineID(m.cfg.ID), p.Revs))
 		m.hub.reindexSessions(m)
 	case "session.items":
 		var p struct {

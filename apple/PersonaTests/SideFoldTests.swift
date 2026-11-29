@@ -280,9 +280,14 @@ import PersonaWire
         model.childIndex.hold(side)
         model.refoldSides()
         model.markSeen(key("s"))
-        #expect(model.sides(of: key("p")).rollup.unread == 0, "marking a childIndex-held side seen must update the parent rollup immediately")
+        #expect(model.sides(of: key("p")).rollup.unread == 1, "no optimistic state: the held side is the hub's until it says")
+        // The hub's next answer says the side is seen: its own row, and its parent's rollup.
+        model.childIndex.hold(try row("s", state: "idle", under: "p", as: "side", updated: "2026-11-15T10:05:00Z"))
+        model.landSessionSummaries([try row("p", state: "idle", extra: ["children": ["total": 1, "sides": 1, "sides_unread": 0]])], group: "")
+        model.refoldSides()
+        #expect(model.sides(of: key("p")).rollup.unread == 0, "the parent rollup follows the hub's seen side")
         #expect(model.allSessions.first(where: { $0.sessionID == "p" })?.state == .idle, "parent leaves Unread once its held side is seen")
-        #expect(model.sessionLists.stateCounts?[.unread] == 0, "paged Unread count drops at once once the held side is seen")
+        #expect(model.sessionLists.stateCounts?[.unread] == 0, "paged Unread count drops once the held side is seen")
     }
 
     // MARK: Unread side summaries and counts (#13524)
@@ -391,7 +396,17 @@ import PersonaWire
         #expect(unreadCount() == 1)
 
         // Marking only the parent seen keeps the parent Unread, switches replacesPreview to true, keeps Unread count = 1.
+        // Each mark is followed by the hub's list saying it (no optimistic state, P5b).
+        func hubSays(seen ids: Set<String>) throws {
+            model.applySessions([ref: [
+                try row("p", state: ids.contains("p") ? "idle" : "unread", extra: ["title": "Review PR", "last_text": "Parent reply"]),
+                try row("btw", state: ids.contains("btw") ? "idle" : "unread", under: "p", as: "side", updated: "2026-11-15T10:03:00Z", extra: ["title": "btw question"]),
+                try row("chat", state: ids.contains("chat") ? "idle" : "unread", under: "p", as: "side", updated: "2026-11-15T10:05:00Z", extra: ["title": "Side chat"]),
+            ]])
+        }
         model.markSeen(key("p"))
+        #expect(model.session(key("p"))?.state == .unread, "the hub's until it says")
+        try hubSays(seen: ["p"])
         #expect(model.session(key("p"))?.state == .idle)
         #expect(model.allSessions.first?.state == .unread)
         let afterParent = try #require(model.sides(of: key("p")).unreadSummary)
@@ -400,12 +415,14 @@ import PersonaWire
 
         // Marking the newest side seen moves the line to the remaining unread side ("btw question", no +1), count still 1.
         model.markSeen(key("chat"))
+        try hubSays(seen: ["p", "chat"])
         let afterFirstSide = try #require(model.sides(of: key("p")).unreadSummary)
         #expect(afterFirstSide.latestKey == key("btw") && afterFirstSide.extraCount == 0 && afterFirstSide.replacesPreview)
         #expect(unreadCount() == 1)
 
         // Marking the last unread side seen clears the parent out of Unread and drops the summary.
         model.markSeen(key("btw"))
+        try hubSays(seen: ["p", "chat", "btw"])
         #expect(model.allSessions.first?.state == .idle)
         #expect(model.sides(of: key("p")).unreadSummary == nil)
         #expect(unreadCount() == 0)
@@ -528,9 +545,9 @@ import PersonaWire
         // Initial snapshot: counts reports 1 unread.
         #expect(model.sessionLists.stateCounts?[.unread] == 1)
 
-        // Locally mark p seen -> immediate Unread count drops to 0.
+        // Marking p seen changes no count by itself: the hub's next page says it (no optimistic state, P5b).
         model.markSeen(key("p"))
-        #expect(model.sessionLists.stateCounts?[.unread] == 0)
+        #expect(model.sessionLists.stateCounts?[.unread] == 1)
 
         // Hub page advances to r2 showing p already read, while counts is still at r1 (unread: 1).
         pageVersion = 2

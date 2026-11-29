@@ -154,7 +154,8 @@ fun ChatTopBar(
  *  [UnsentBubbleAlpha], a message that waits or did not go. */
 @Composable
 fun UserBubbleFrame(modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null, own: Boolean = true,
-    faded: Boolean = false, leading: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    faded: Boolean = false, leading: (@Composable () -> Unit)? = null, bubbleModifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
     val shape = when (style) {
@@ -171,6 +172,7 @@ fun UserBubbleFrame(modifier: Modifier = Modifier, footer: (@Composable () -> Un
                 AppStyle.Brief -> Modifier.background(if (own) palette.statusSurface else palette.surface)
                 AppStyle.Board -> Modifier.background(if (own) palette.statusSurface else palette.surface).border(1.dp, palette.line, shape)
             })
+            .then(bubbleModifier)
             .padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.m)
     }
     Column(modifier.fillMaxWidth().padding(vertical = Tokens.Space.sm), horizontalAlignment = Alignment.End) {

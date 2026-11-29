@@ -102,11 +102,14 @@ type superviseSignal struct {
 	PendingPredecessors []string
 	PRURL               string // the followed PR, revalidated before delivery
 	// GenerationKey distinguishes a concern's post-reopen PR-merge wake from the one before it.
-	GenerationKey  string              `json:"generation_key,omitempty"`
-	PREventID      string              `json:"pr_event_id,omitempty"` // names a review or comment, including during owner decisions
-	BlockerPRs     []string            `json:"blocker_prs,omitempty"`
-	MergeTrainTurn *mergeTrainTurnWake `json:"merge_train_turn,omitempty"`
-	WriteConflict  *writeConflictWake  `json:"write_conflict,omitempty"`
+	GenerationKey string `json:"generation_key,omitempty"`
+	// Closeout evidence is captured with the signal so retries render and acknowledge the same facts.
+	MergedPRs      []string               `json:"merged_prs,omitzero"`
+	ClosedChildren *concernClosedChildren `json:"closed_children,omitempty"`
+	PREventID      string                 `json:"pr_event_id,omitempty"` // names a review or comment, including during owner decisions
+	BlockerPRs     []string               `json:"blocker_prs,omitempty"`
+	MergeTrainTurn *mergeTrainTurnWake    `json:"merge_train_turn,omitempty"`
+	WriteConflict  *writeConflictWake     `json:"write_conflict,omitempty"`
 	// Unreachable: this decision exists because its assigned task leader Agent or Assistant supervisor could not be
 	// reached, not because the worker waits for the user. It stays a decision even when the worker is not needs_user.
 	// Recipient distinguishes an unreachable Assistant supervisor from the existing task-leader-Agent escalation.

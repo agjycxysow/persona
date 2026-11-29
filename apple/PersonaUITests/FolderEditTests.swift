@@ -93,10 +93,10 @@ final class FolderEditTests: XCTestCase {
         sleep(1) // the checkmark fades in
         shot("edit-select")
         app.buttons["files.select.trash"].tap()
-        let confirm = app.alerts["把「code」移到废纸篓？"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "no confirmation before the trash")
+        let question = app.staticTexts["把「code」移到废纸篓？"].firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5), "no confirmation before the trash")
         shot("edit-trash-confirm")
-        confirm.buttons["移到废纸篓"].tap()
+        app.buttons["移到废纸篓"].firstMatch.tap()
         XCTAssertTrue(app.buttons["toast-action"].waitForExistence(timeout: 10), "no Undo on the toast")
         XCTAssertTrue(app.staticTexts["code"].waitForNonExistence(timeout: 10), "code/ is still listed")
         shot("edit-trashed")

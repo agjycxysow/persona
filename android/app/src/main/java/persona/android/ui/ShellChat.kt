@@ -79,6 +79,10 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
     val assistantManagement = remember(wiring?.assistantManagement, managerId) {
         wiring?.assistantManagement?.forManager(managerId)
     }
+    val executionConfig = remember(wiring?.execution, managerId) {
+        val id = managerId?.takeIf(String::isNotBlank)
+        if (id == null) wiring?.execution else wiring?.execution?.forManager(id)
+    }
     // The hub's leader conversations drive the chat's background-round fold (#6595), scoped to this manager.
     val assistantSnapshot by session.assistant.assistant.collectAsStateWithLifecycle()
     val agentPreferences by remember(session) { session.preferences.snapshots }
@@ -145,6 +149,7 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
                     lookupRows = home.rows,
                     worktrees = wiring?.worktrees,
                     assistantManagement = assistantManagement,
+                    execution = executionConfig,
                     mainConversation = assistantSnapshot.mainSession?.sessionId,
                     leaderConversations = assistantSnapshot.leaders.toSet(),
                     onOpenSession = { navigator.navigate(ChatRoute(it.machineId, it.sessionId)) },

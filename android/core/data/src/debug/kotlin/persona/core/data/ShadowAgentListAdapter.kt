@@ -87,17 +87,26 @@ class ShadowAgentListAdapter(
         if (compared % 10 == 0) reportProgress()
     }
 
+    /**
+     * Kotlin reads the manager's view (#15397 P5c): By Status's five phase sections, the order by `view.rank` and the Needs
+     * you count by `view.counted`. The Rust core reads the view only with `settings.agent_view` (P5d, #18382), which
+     * [AgentListCoreCodec] does not send yet, so those three are not compared until it does; everything else still is.
+     */
+    private fun AgentListAdapter.Input.ordersByRank() =
+        settings.quick == AgentQuickFilter.All && settings.sort == persona.core.domain.sort.AgentSort.State
+
     private fun compareProjection(input: AgentListAdapter.Input, expected: AgentListResult, actual: CoreProjection, shape: String) {
         AgentQuickFilter.values().forEach { filter ->
+            if (filter == AgentQuickFilter.NeedsYou) return@forEach
             filter.coreKey?.let { key ->
                 if (actual.counts[key] == null || expected.counts[filter] != actual.counts.getValue(key)) report("quick-filter-counts", shape)
             }
         }
-        if (input.settings.grouping == AgentGrouping.Space) compareGroups(expected, actual, shape)
+        if (input.settings.grouping == AgentGrouping.State) Unit
+        else if (input.settings.grouping == AgentGrouping.Space) compareGroups(expected, actual, shape, input.ordersByRank())
         else if (expected.groups.map { it.id } != actual.groups.map { it.id }) report("grouping", shape)
         else expected.groups.zip(actual.groups).forEach { (kotlin, rust) ->
-            if (kotlin.rows.map { it.id } != rust.rows) report("order", shape)
-            if (kotlin.visibleRows.map { it.id } != rust.visibleRows) report("visible-rows", shape)
+            compareRows(kotlin, rust, shape, input.ordersByRank())
             if (kotlin.folded != rust.folded) report("folding", shape)
             if (CoreText.words(kotlin.title) != rust.title) report("grouping-titles", shape)
             if (kotlin.parent != rust.parent) report("quiet-folding", shape)
@@ -108,11 +117,18 @@ class ShadowAgentListAdapter(
         if (input.settings.grouping == AgentGrouping.Space && expected.quietTitle?.let { CoreText.words(it) } != actual.quietTitle) report("quiet-title", shape)
     }
 
-    private fun compareGroups(expected: AgentListResult, actual: CoreProjection, shape: String) {
+    /** Rows in order; while the order is by rank (pending P5d, [compareProjection]) only which rows. */
+    private fun compareRows(kotlin: persona.core.domain.sort.AgentListGroup, rust: CoreGroup, shape: String, byRank: Boolean) {
+        val rows = kotlin.rows.map { it.id }
+        val visible = kotlin.visibleRows.map { it.id }
+        if (if (byRank) rows.sorted() != rust.rows.sorted() else rows != rust.rows) report("order", shape)
+        if (if (byRank) visible.sorted() != rust.visibleRows.sorted() else visible != rust.visibleRows) report("visible-rows", shape)
+    }
+
+    private fun compareGroups(expected: AgentListResult, actual: CoreProjection, shape: String, byRank: Boolean) {
         if (expected.groups.map { it.id } != actual.groups.map { it.id }) { report("grouping", shape); return }
         expected.groups.zip(actual.groups).forEach { (kotlin, rust) ->
-            if (kotlin.rows.map { it.id } != rust.rows) report("order", shape)
-            if (kotlin.visibleRows.map { it.id } != rust.visibleRows) report("visible-rows", shape)
+            compareRows(kotlin, rust, shape, byRank)
             if (kotlin.folded != rust.folded) report("folding", shape)
             if (CoreText.words(kotlin.title) != rust.title) report("grouping-titles", shape)
             if (kotlin.parent != rust.parent) report("quiet-folding", shape)

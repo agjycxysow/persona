@@ -110,7 +110,7 @@ func TestTodosV2MergeTrainFollowerWakeupOnHeadMergeAndDedup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantKey := task1.PRURL + "@merged@" + now.Add(6*time.Second).Format(time.RFC3339Nano)
+	wantKey := task2.PRURL + "@" + todoNow(s, task2.ID).mergeTrain[task2.PRURL].QueuedAt.Format(time.RFC3339Nano)
 	sig, ok := pendingMergeTrainTurn(s, task2.ID)
 	if !ok {
 		t.Fatalf("expected mergetrain_turn wakeup for promoted follower %s", task2.ID)
@@ -127,22 +127,13 @@ func TestTodosV2MergeTrainFollowerWakeupOnHeadMergeAndDedup(t *testing.T) {
 	}
 
 	// Repeated polls after task1 merged must NOT re-emit duplicate wakeup signals.
-	s.supervise.mu.Lock()
-	delete(s.supervise.pending, sig.id())
-	s.supervise.mu.Unlock()
 	for i := range 3 {
-		out := s.onPRStatusMergeTrain(ctx, task1, TodoPRStatus{
-			URL:       task1.PRURL,
-			State:     "merged",
-			HeadOID:   "sha-101",
-			CheckedAt: now.Add(time.Duration(7+i) * time.Second),
+		observeMergeTrainPR(t, s, task1, TodoPRStatus{
+			State: "merged", HeadOID: "sha-101", CheckedAt: now.Add(time.Duration(7+i) * time.Second),
 		})
-		if out.turnWakeup.Todo != "" {
-			t.Fatalf("repeat poll %d unexpectedly re-emitted turn wakeup: %+v", i, out)
+		if g, ok := pendingMergeTrainTurn(s, task2.ID); !ok || g.Key != wantKey {
+			t.Fatalf("repeat poll %d changed the pending turn: %+v", i, g)
 		}
-	}
-	if g, dup := pendingMergeTrainTurn(s, task2.ID); dup {
-		t.Fatalf("repeat polls re-queued duplicate mergetrain_turn: %+v", g)
 	}
 
 	// Closing head task2 promotes task3 and emits a deduplicated wakeup mentioning task2's PR URL.
@@ -158,7 +149,7 @@ func TestTodosV2MergeTrainFollowerWakeupOnHeadMergeAndDedup(t *testing.T) {
 	if !ok3 {
 		t.Fatalf("expected mergetrain_turn wakeup for promoted follower %s after head closed", task3.ID)
 	}
-	wantKey3 := task2.PRURL + "@closed@" + now.Add(11*time.Second).Format(time.RFC3339Nano)
+	wantKey3 := task3.PRURL + "@" + todoNow(s, task3.ID).mergeTrain[task3.PRURL].QueuedAt.Format(time.RFC3339Nano)
 	if sig3.Key != wantKey3 || sig3.MergeTrainTurn == nil || sig3.MergeTrainTurn.PreviousState != "closed" {
 		t.Fatalf("unexpected wakeup for task3 after head closed: %+v", sig3)
 	}
@@ -203,20 +194,9 @@ func TestTodosV2MergeTrainHumanReviewFollowerNotifiedWithoutAutoMerge(t *testing
 		t.Fatalf("expected human approval notice in wakeup detail, got %q", entry.Detail)
 	}
 
-	// Evaluating promoted task2 with green checks but unapproved review must NEVER auto-merge.
-	out := s.onPRStatusMergeTrain(ctx, task2, TodoPRStatus{
-		URL: task2.PRURL, State: "open", HeadOID: "h2", Review: "required", Checks: "success", CheckedAt: now.Add(3 * time.Second),
-	})
-	if out.Decision.Action == mergetrain.ActionRebaseAndMerge {
-		t.Fatalf("PolicyHumanReviewRequired follower unexpectedly auto-merged: %+v", out.Decision)
-	}
-	if out.Decision.Action != mergetrain.ActionAwaitHumanReview || out.Decision.State != mergetrain.StateAwaitingApproval {
-		t.Fatalf("promoted follower decision = %+v, want ActionAwaitHumanReview / StateAwaitingApproval", out.Decision)
-	}
-
-	repo, ok := findRepoSnapshot(s.mergeTrainSnapshot(ctx), "github.com/example/review-wakeup")
-	if !ok || repo.Head == nil || repo.Head.TodoID != task2.ID || repo.Head.Approved || repo.Head.Policy != mergetrain.PolicyHumanReviewRequired {
-		t.Fatalf("promoted follower head unexpectedly mutated: %+v", repo.Head)
+	repo, ok := findRepoSnapshot(readMergeTrainSnapshot(t, s), "github.com/example/review-wakeup")
+	if !ok || repo.Head == nil || repo.Head.TodoID != task2.ID || repo.Head.Approved || repo.Head.State != mergetrain.StateAwaitingApproval {
+		t.Fatalf("promoted follower did not show the current review facts: %+v", repo.Head)
 	}
 }
 

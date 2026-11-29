@@ -113,6 +113,15 @@
     <string name="designsystem_core_state_idle">Seen</string>
     <string name="designsystem_core_state_not_running">Not running</string>
     <string name="designsystem_core_state_unknown">Unknown</string>
+    <string name="designsystem_core_state_error">Error</string>
+    <string name="designsystem_core_state_done">Done</string>
+    <string name="designsystem_core_phase_idle">Idle</string>
+    <string name="designsystem_core_reason_restarted">Computer restarted</string>
+    <string name="designsystem_core_reason_restarted_resumable">Computer restarted · Continue to resume</string>
+    <string name="designsystem_core_reason_model_error">The model returned an error</string>
+    <string name="designsystem_core_reason_usage_limit">Usage limit reached</string>
+    <string name="designsystem_core_reason_cards_held">Waiting for review</string>
+    <string name="designsystem_core_reason_terminal_dialog">Waiting for a terminal response</string>
     <string name="designsystem_core_agents_no_todo">No to-do</string>
     <string name="designsystem_core_agents_manual">Opened by hand</string>
     <string name="designsystem_core_agents_quiet_spaces">Idle spaces</string>

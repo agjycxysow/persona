@@ -145,5 +145,10 @@
   "backup_external": "A snapshot that includes another local assistant, extra databases or extra data folders requires both quiesce and resume commands in hub.json.",
   "use_recommended": "Use recommended",
   "save_backup": "Save",
-  "backup_saved": "Backup settings saved."
+  "backup_saved": "Backup settings saved.",
+  "backup_contents": "Backup contents",
+  "backup_contents_hint": "Browse what the next update backs up, what is excluded, and what saved snapshots contain.",
+  "backup_contents_browse": "Browse",
+  "backup_contents_hide": "Hide",
+  "inspect_backup_contents": "Inspect backup contents"
 }

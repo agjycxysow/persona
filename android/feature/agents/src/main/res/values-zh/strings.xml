@@ -395,7 +395,9 @@
     <string name="agents_todo_done_action">完成</string>
     <string name="agents_todo_delete_action">删除</string>
     <string name="agents_todo_done_failed">完成待办失败：%1$s</string>
-    <string name="agents_todo_delete_failed">删除待办失败：%1$s</string>
+    <string name="agents_todo_swiped_done">已标记为完成</string>
+    <string name="agents_todo_swiped_reopened">已重新打开</string>
+    <string name="agents_todo_done_undo">撤销</string>
     <string name="agents_todo_state_didnt_start">没开起来</string>
     <string name="agents_todo_start_failed">启动失败：%1$s</string>
     <string name="agents_todo_in_progress">正在进行</string>
@@ -425,7 +427,7 @@
     <string name="agents_todo_gone">待办已不存在</string>
     <string name="agents_todo_gone_hint">该待办可能已被删除。</string>
     <string name="agents_todo_delete_title">删除待办</string>
-    <string name="agents_todo_delete_text">确定要删除待办「%1$s」吗？关联的会话不会被关闭。</string>
+    <string name="agents_todo_delete_text">确定要删除待办「%1$s」吗？删除后无法恢复，关联的会话不会被关闭。</string>
     <string name="agents_todo_delete_error">删除失败：%1$s</string>
     <string name="agents_todo_actions">待办操作</string>
     <string name="agents_todo_more">更多</string>

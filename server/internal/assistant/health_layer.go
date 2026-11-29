@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/deeplink"
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/deeplink"
+	"github.com/nwverse/persona/server/internal/wireids"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -162,7 +164,8 @@ func (h healthHost) CardChanged(ctx context.Context, c assistantwire.StrengthCar
 		h.s.logf("Health card: %v", err)
 		return
 	}
-	h.s.event(ctx, map[string]any{"type": "assistant_view", "conversation": c.Conversation, "view": wire.AssistantView{ID: c.ID, Conversation: c.Conversation, Version: c.Version, View: *v, CreatedAt: c.CreatedAt, UpdatedAt: c.At}})
+	h.s.conversationEvent(ctx, c.Conversation, assistantwire.AssistantViewEvent{Conversation: wireids.ConversationID(c.Conversation),
+		Type: assistantwire.AssistantViewChanged, View: wire.AssistantView{ID: c.ID, Conversation: c.Conversation, Version: c.Version, View: *v, CreatedAt: c.CreatedAt, UpdatedAt: c.At}})
 }
 func (h healthHost) PageLink(ctx context.Context, ui, state string) string {
 	base := h.s.webBase(ctx)

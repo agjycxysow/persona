@@ -760,9 +760,9 @@ type NativeArchive struct {
 	// Archived is what the tool was asked for: archived (true) or restored.
 	Archived bool `json:"archived"`
 	// State: done (the tool has it so), pending (not yet: the machine offline, the agent working, an error; tried
-	// again), unsupported (the tool has no archive Persona can drive: the archive is Persona's alone).
+	// again), unsupported (the archive is Persona's alone because of a missing capability or a permanent refusal).
 	State string `json:"state"`
-	// Error is why the last try did not finish, while pending.
+	// Error is the reason for a failed attempt or an unavailable native archive.
 	Error string `json:"error,omitempty"`
 }
 

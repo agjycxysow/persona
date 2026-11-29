@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,54 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
+	f := newFakeHub().withMachine()
+	h := labsSeenHub{f, make(chan json.RawMessage, 8)}
+	st := &memStore{}
+	const manager = "m-0c0c0c"
+	s := New(Options{ID: manager, Hub: h, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.tpush.after = func(time.Duration, func()) {} // observe the settings event separately from the settled to-do event
+	for _, tc := range []struct {
+		body  string
+		code  int
+		event bool
+	}{
+		{`{"todos_v2":false,"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
+		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
+		{`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict, false},
+		{`{"todos_v2_pending_review_sla_hours":12,"todos_v2_can_wait_sla_hours":72}`, http.StatusOK, true},
+		{`{"todos_v2_auto_seen":"off","todos_v2_fold_children":false}`, http.StatusOK, true},
+		{`{"todos_v2_quiet_hours":"22:00-08:00"}`, http.StatusOK, true},
+		{`{"todos_v2_digest_window_minutes":60}`, http.StatusOK, true},
+		{`{"todos_v2_digest_window_minutes":60}`, http.StatusOK, false},
+		{`{"recent_task_chats":true}`, http.StatusOK, false},
+		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, true},
+		{`{"todos_v2":true}`, http.StatusInternalServerError, false},
+	} {
+		if tc.code == http.StatusInternalServerError {
+			st.setFailPut(errors.New("settings unavailable"))
+		}
+		w := putAssistantSettingsReq(s, tc.body, true)
+		if w.Code != tc.code {
+			t.Fatalf("PUT %s: %d %s, want %d", tc.body, w.Code, w.Body, tc.code)
+		}
+		events := 0
+		for len(h.events) > 0 {
+			raw := <-h.events
+			var event map[string]string
+			if json.Unmarshal(raw, &event) == nil && event["type"] == "assistant_settings" {
+				events++
+				if len(event) != 2 || event["manager"] != manager {
+					t.Errorf("unexpected settings broadcast payload: %s", raw)
+				}
+			}
+		}
+		if (events == 1) != tc.event || events > 1 {
+			t.Errorf("PUT %s: got %d settings broadcasts, want one = %v", tc.body, events, tc.event)
+		}
+	}
+}
 
 func putAssistantSettingsReq(s *Service, body string, withTarget bool) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body))
@@ -347,7 +396,7 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 	now := time.Now().UTC()
 	doneAt := now.Add(-time.Minute)
 
-	seedNeedsUser := func(id, title, prURL, partOf, dirID, reason string, done bool) {
+	seedTodo := func(id, title, prURL, partOf, dirID, reason string, done bool, ask *acceptAsk) {
 		td := &Todo{
 			ID:          id,
 			Title:       title,
@@ -370,6 +419,21 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 		s.todos.loaded = true
 		s.todos.todos[id] = td
 		s.todos.mu.Unlock()
+		if ask != nil {
+			ask.AskedAt, ask.Reason = now, reason
+			s.accept.mu.Lock()
+			defer s.accept.mu.Unlock()
+			if !s.loadAcceptLocked(ctx) {
+				t.Fatal("could not load the acceptance book")
+			}
+			s.accept.asks[id] = ask
+		}
+	}
+	seedNeedsUser := func(id, title, prURL, partOf, dirID, reason string, done bool) {
+		seedTodo(id, title, prURL, partOf, dirID, reason, done, &acceptAsk{
+			Conclusion: true, Outcome: outcomeDecide, Recommend: "Proceed",
+			Options: []DecisionOption{{Label: "Proceed"}, {Label: "Wait"}},
+		})
 	}
 
 	// Parent goal (no pending decision itself, provides label for shared_parent group).
@@ -416,6 +480,10 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 
 	// Completed item must be excluded.
 	seedNeedsUser("t_done", "Completed decision", sharedPR, "", "dir1", "Old question", true)
+	seedTodo("t_verify", "Verify deployment", sharedPR, "", "dir1", "Check the result", false, &acceptAsk{})
+	seedTodo("t_cannot", "Unavailable", sharedPR, "", "dir1", "Cannot be done", false, &acceptAsk{Conclusion: true, Outcome: outcomeCannot})
+	seedTodo("t_legacy", "Old decision", sharedPR, "", "dir1", "Old question", false, &acceptAsk{Conclusion: true, Outcome: outcomeDecide, Recommend: "Proceed"})
+	seedTodo("t_review", "Review without an ask", sharedPR, "", "dir1", "Which option?", false, nil)
 
 	w := getGroups()
 	if w.Code != http.StatusOK {

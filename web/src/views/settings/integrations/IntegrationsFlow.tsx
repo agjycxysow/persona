@@ -11,7 +11,7 @@ import { hubServes, moduleFeature } from "../../../core/module-host";
 import type { MailAccount } from "../../../lib/agent-settings";
 import { useMailboxEnabled } from "../../../lib/mail";
 import { lazyPage } from "../../../lib/lazy-page";
-import { BUILTIN_MANAGER, useKnownDefault, useShownManager } from "../../../lib/manager-choice";
+import { useShownManager } from "../../../lib/manager-choice";
 import { managerOf } from "../../../lib/managers";
 import { ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { useLarkOn, useStore } from "../../../lib/store";
@@ -48,7 +48,7 @@ export interface FlowChannelEntry {
 }
 
 export interface IntegrationsFlowProps {
-  manager?: string;
+  manager: string;
   reloadKey: number;
   onOpenSource?: (state: string) => void;
   onOpenSent?: () => void;
@@ -72,8 +72,7 @@ function providerIcon(provider: string): IconName {
 }
 
 export function IntegrationsFlow(props: IntegrationsFlowProps) {
-  const defaultId = useKnownDefault();
-  const owner = props.manager ?? (defaultId || BUILTIN_MANAGER);
+  const owner = props.manager;
   const { client, roster } = useScopedAssistant(ownedAssistant(owner), "subscriptions", "data-flow");
   const shown = useShownManager();
   const personaName = usePersona().name;

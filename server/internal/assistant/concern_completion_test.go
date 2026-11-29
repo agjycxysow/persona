@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func concernTodo(t *testing.T, s *Service, title, origin string) Todo {
@@ -299,8 +300,12 @@ func TestConcernSequentialWakesAndSameStateDedup(t *testing.T) {
 		concern := concernTodo(t, s, "Wait for child after PR merge", "conv1")
 		child := createRequestAndPiece(t, s, "conv1", "Deploy check", "", concern.ID, nil)
 		const pr = "https://github.com/example/app/pull/84"
+		const childPR = "https://github.com/example/app/pull/104"
 		st.setRepo(concern.ID, repository.TaskSet{TodoID: concern.ID, Repositories: []repository.TaskRepository{{
 			Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr, Role: repository.LinkRoleDelivery}},
+		}}})
+		st.setRepo(child.ID, repository.TaskSet{TodoID: child.ID, Repositories: []repository.TaskRepository{{
+			Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: childPR, Role: repository.LinkRoleDelivery}},
 		}}})
 		forge := &prsForge{byNumber: map[int]TodoPRStatus{84: {State: "merged", HeadOID: "h84"}}}
 		s.deploy.forge = forge
@@ -310,12 +315,28 @@ func TestConcernSequentialWakesAndSameStateDedup(t *testing.T) {
 		}
 
 		// Completing child wakes once via Path A and records the already-merged PR as covered.
+		main := proto.Session{MachineID: "server", SessionID: "conv1", Assistant: true, Status: proto.StatusWorking}
+		f.setSessions("server", main)
 		if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
 			t.Fatal(err)
 		}
 		sendPendingPRConflicts(s)
-		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigParentCloseout) {
-			t.Fatalf("expected 1 parent_closeout wake, got %q", got)
+		if got := sendsToConversation(f, "conv1"); len(got) != 0 || s.queuedFor("conv1") != 1 {
+			t.Fatalf("busy conversation should have one queued wake and no sends, got %q", got)
+		}
+		if recorded, err := s.prMergeWakeRecorded(ctx, concern.ID, pr); err != nil || recorded {
+			t.Fatalf("queued PR marker = %v, err = %v", recorded, err)
+		}
+		main.Status = proto.StatusIdle
+		f.setSessions("server", main)
+		s.drainRelays("server", []proto.Session{main})
+		waitFor(t, "queued concern closeout confirmation", func() bool {
+			recorded, _ := s.prMergeWakeRecorded(ctx, concern.ID, pr)
+			return recorded
+		})
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigParentCloseout) ||
+			!strings.Contains(got[0], child.ID) || !strings.Contains(got[0], childPR) || !strings.Contains(got[0], pr) {
+			t.Fatalf("expected one parent_closeout wake with child evidence %s and direct PR %s, got %q", childPR, pr, got)
 		}
 
 		// Re-polling the already-merged PR must not emit a duplicate pr_merged wake for the same state.
@@ -325,6 +346,44 @@ func TestConcernSequentialWakesAndSameStateDedup(t *testing.T) {
 		sendPendingPRConflicts(s)
 		if got := sendsToConversation(f, "conv1"); len(got) != 1 {
 			t.Fatalf("same-state PR poll emitted duplicate wake: %q", got)
+		}
+	})
+
+	t.Run("PR merges while parent closeout is pending without that PR", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, f := newTodoReadyService(t, st)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+		ctx, now := context.Background(), time.Now()
+
+		concern := concernTodo(t, s, "Track child and direct PR", "conv1")
+		child := createRequestAndPiece(t, s, "conv1", "Verify delivery", "", concern.ID, nil)
+		const pr = "https://github.com/example/app/pull/86"
+		const childPR = "https://github.com/example/app/pull/106"
+		st.setRepo(concern.ID, repository.TaskSet{TodoID: concern.ID, Repositories: []repository.TaskRepository{{
+			Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr, Role: repository.LinkRoleDelivery}},
+		}}})
+		st.setRepo(child.ID, repository.TaskSet{TodoID: child.ID, Repositories: []repository.TaskRepository{{
+			Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: childPR, Role: repository.LinkRoleDelivery}},
+		}}})
+		s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{86: {State: "open", HeadOID: "h86"}}}
+		s.sweepPRStatuses(ctx, now)
+		if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := pendingParentCloseout(s, concern.ID); !ok {
+			t.Fatal("expected a pending parent_closeout when the direct PR is still open")
+		}
+		if err := s.applyPRStatus(ctx, todoNow(s, concern.ID), TodoPRStatus{URL: pr, State: "merged", HeadOID: "h86", CheckedAt: now.Add(deployRecheck)}); err != nil {
+			t.Fatal(err)
+		}
+		sendPendingPRConflicts(s)
+		got := strings.Join(sendsToConversation(f, "conv1"), "\n")
+		if !strings.Contains(got, child.ID) || !strings.Contains(got, childPR) || !strings.Contains(got, pr) {
+			t.Fatalf("expected both child evidence %s and direct PR %s in delivered messages, got %q", childPR, pr, got)
+		}
+		if recorded, err := s.prMergeWakeRecorded(ctx, concern.ID, pr); err != nil || !recorded {
+			t.Fatalf("delivered PR marker = %v, err = %v", recorded, err)
 		}
 	})
 
@@ -348,8 +407,9 @@ func TestConcernSequentialWakesAndSameStateDedup(t *testing.T) {
 		s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{85: {State: "merged", HeadOID: "h85"}}}
 		s.sweepPRStatuses(ctx, now)
 		sendPendingPRConflicts(s)
-		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigPRMerged) {
-			t.Fatalf("expected 1 pr_merged wake, got %q", got)
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigPRMerged) ||
+			!strings.Contains(got[0], pr) || !strings.Contains(got[0], child.ID) {
+			t.Fatalf("expected one pr_merged wake with child %s and direct PR %s, got %q", child.ID, pr, got)
 		}
 
 		// Subsequent parent_closeout sweep must not duplicate for the same already-complete child set.

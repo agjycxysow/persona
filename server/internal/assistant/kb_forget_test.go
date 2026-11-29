@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +73,39 @@ func TestKBForgetConnectorContentAndIndex(t *testing.T) {
 	}
 	if again, _, err := s.kbRequest(ctx, assistantwire.MethodKBForget, params); err != nil || again != (assistantwire.KBForgotten{}) {
 		t.Fatalf("second deletion = %+v, %v", again, err)
+	}
+}
+
+type retryForgetIndex struct {
+	*kbStore
+	err error
+}
+
+func (s *retryForgetIndex) DeleteKBEntities(ctx context.Context, kind string, ids []string) error {
+	if s.err != nil && len(ids) != 0 {
+		return s.err
+	}
+	return s.kbStore.DeleteKBEntities(ctx, kind, ids)
+}
+
+func TestKBForgetRetryRemovesIndexWhenFirstAttemptFails(t *testing.T) {
+	st := &retryForgetIndex{kbStore: newKBStore(), err: errors.New("index unavailable")}
+	s := kbServiceOn(t, newFakeHub(), st, t.TempDir(), nil)
+	e := kbEng(t, s)
+	const id = "example-chat"
+	if err := e.Store.PutChat(&kb.Chat{ID: id, Source: "example", Name: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	st.rows[kb.KindChat+"/"+id] = "Example"
+	if _, err := s.kbForget(t.Context(), "example"); !errors.Is(err, st.err) {
+		t.Fatalf("first deletion: %v", err)
+	}
+	st.err = nil
+	if got, err := s.kbForget(t.Context(), "example"); err != nil || got.Chats != 1 {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+	if _, ok := e.Store.Chat(id); ok || len(st.rows) != 0 {
+		t.Fatalf("chat or index row survived retry: chat=%v, rows=%v", ok, st.rows)
 	}
 }
 

@@ -111,6 +111,8 @@ func (n *Node) fork(ctx context.Context, id, at string) (string, error) {
 			next.FollowsSetting = st.FollowsSetting
 		}
 		n.state.put(newID, next)
+	} else {
+		n.state.put(newID, sessionState{StartedAt: time.Now().UTC()})
 	}
 	n.forkMade(newID, dst)
 	return newID, nil
@@ -201,6 +203,12 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 		n.state.put(out.ID, sessionState{Cwd: st.Cwd, Launcher: st.Launcher, Model: st.Model,
 			ModelFingerprint: st.ModelFingerprint, ModelEffort: st.ModelEffort, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, AppEffort: st.AppEffort,
 			Origin: st.Origin, OriginKnown: true, StartedAt: time.Now().UTC()})
+	} else if !h.isDaemon() {
+		branch := out.Session
+		if branch == nil {
+			branch = &proto.Session{SessionID: out.ID}
+		}
+		n.recordRuntimeStart(h, branch, runtimeStartParams{Cwd: source.Cwd, Launcher: source.Launcher}, "")
 	}
 	if out.Session != nil {
 		if _, err := n.listStarted(h, *out.Session, ""); err != nil {

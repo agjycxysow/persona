@@ -158,13 +158,23 @@ final class AddComputerTests: XCTestCase {
         }
     }
 
-    /// Rejected: it goes from the list.
+    /// Rejected, once its confirmation is answered (HIG-058, #18014): it goes from the list.
     @MainActor func testRejectedGoesFromTheList() throws {
         try scenario("MOCK_ADD_COMPUTER=seed")
         let app = try launch(["-tab", "settings", "-openMachines", "YES"], scheme: "light")
         let reject = app.buttons["machine.reject"]
         XCTAssertTrue(reject.waitForExistence(timeout: 20), "no pending computer:\n\(app.debugDescription)")
         reject.tap()
+        // A confirmation dialog lists its buttons twice (the sheet and its accessibility copy): the one a finger reaches.
+        let confirm = app.buttons.matching(identifier: "machine.reject.confirm")
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 5), "Remove did not ask first:\n\(app.debugDescription)")
+        let cancel = app.buttons.matching(NSPredicate(format: "label == %@", "取消"))
+        XCTAssertTrue(cancel.firstMatch.exists)
+        (cancel.allElementsBoundByIndex.first(where: \.isHittable) ?? cancel.firstMatch).tap()
+        XCTAssertTrue(reject.waitForExistence(timeout: 5), "Cancel removed the pending computer")
+        reject.tap()
+        XCTAssertTrue(confirm.firstMatch.waitForExistence(timeout: 5))
+        (confirm.allElementsBoundByIndex.first(where: \.isHittable) ?? confirm.firstMatch).tap()
         XCTAssertTrue(text(app, "等你确认").waitForNonExistence(timeout: 10), "still listed")
         // Its card (the toast that says 「办公室的台式机」 was removed names it too).
         let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "办公室的台式机")).firstMatch

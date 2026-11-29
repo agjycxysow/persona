@@ -350,6 +350,11 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	// (attentionFor: pending, machines[].trust, a member's records), an empty one otherwise. A computer that has
 	// the latest gets nothing.
 	d.spreadAttention()
+	if old.PersonaSessionFilter != cfg.PersonaSessionFilter && ctx != nil {
+		for _, m := range d.machinesNow() {
+			go m.applyPersonaSessionFilter(ctx)
+		}
+	}
 	if member := cfg.Mesh != nil && cfg.Mesh.Member; member != wasMember {
 		// The hub joined a group (its computers are the center's to connect now: let them go at once) or became its
 		// center (connect them again, its own and the members').

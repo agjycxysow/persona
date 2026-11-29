@@ -602,6 +602,10 @@ fun AgentRow(
                     Spacer(Modifier.width(Tokens.Space.s))
                     SourceTag(source)
                 } else if (line.isNotEmpty()) lineText()
+            } else statusText?.let {
+                // Board's metadata row keeps its state word (#15397): under a phase section it is the reason (Awaiting
+                // reply, Usage limit reached), which the section's title no longer says.
+                Text(it, style = type.caption.copy(fontWeight = FontWeight.Medium), color = tone.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (sideUnread != null) SideUnreadLine(sideUnread, tone)
@@ -1056,6 +1060,7 @@ private fun HolderGlyph(status: Status) {
         Status.NeedsYou -> JIcon(PhIcons.Hand, null, size = Caret, tint = ink, selected = true)
         Status.Unread -> JIcon(PhIcons.Check, null, size = Caret, tint = ink)
         Status.Offline -> JIcon(PhIcons.Power, null, size = Caret, tint = ink)
+        Status.Error -> JIcon(PhIcons.WarningCircle, null, size = Caret, tint = ink, selected = true)
         else -> JIcon(PhIcons.Checks, null, size = Caret, tint = ink)
     }
 }

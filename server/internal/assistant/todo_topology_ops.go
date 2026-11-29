@@ -325,7 +325,7 @@ func (s *Service) splitTodo(ctx context.Context, sourceID string, in todoSplitRe
 		}
 		for _, i := range order {
 			row := rows[i]
-			if err := w.create(ctx, row); err != nil {
+			if err := w.create(ctx, row, nil); err != nil {
 				return err
 			}
 			if err := writeAfterBlockers(ctx, blockers, Todo{ID: row.ID, Notes: row.Notes}, row.After, "", nil, w.at); err != nil {

@@ -145,5 +145,10 @@
   "backup_external": "スナップショットに他のローカルアシスタント、追加のデータベースやデータフォルダーを含める場合は、hub.json に quiesce と resume の両方のコマンドが必要です。",
   "use_recommended": "推奨を使う",
   "save_backup": "保存",
-  "backup_saved": "バックアップ設定を保存しました。"
+  "backup_saved": "バックアップ設定を保存しました。",
+  "backup_contents": "バックアップ内容",
+  "backup_contents_hint": "次回の更新でバックアップされる項目、対象外のパス、保存済みスナップショットの中身を確認できます。",
+  "backup_contents_browse": "閲覧",
+  "backup_contents_hide": "閉じる",
+  "inspect_backup_contents": "バックアップ内容を確認"
 }

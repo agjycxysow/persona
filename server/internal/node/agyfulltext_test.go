@@ -52,8 +52,8 @@ func TestAgyPaneRefreshesWhenFullExportArrives(t *testing.T) {
 		items[0].ID != initial[0].ID || items[1].ID != initial[1].ID {
 		t.Fatal("history must restore the full export before applying page limits and keep item IDs")
 	}
-	if batch := hub.spans()[0]; batch.fromSeq != 0 || batch.history == page["history"] || batch.history != refreshed["history"] ||
-		len(hub.got()) != 2 || hub.got()[1].Text != reply {
+	if batch := hub.spans()[0]; batch.n != 0 || batch.fromSeq != 1 || batch.toSeq != 1 ||
+		batch.history == page["history"] || batch.history != refreshed["history"] {
 		t.Fatalf("the watcher did not refresh the same settled reply: %+v", batch)
 	}
 	full := agyTestCall(t, n, "session.item", agyTestRow, map[string]any{"item_id": initial[0].ID}).(proto.Item)

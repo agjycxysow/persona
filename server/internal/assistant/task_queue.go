@@ -178,7 +178,7 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 				continue
 			}
 			if len(readiness.missingPRs) > 0 {
-				s.saveApprovedPRBlockers(cctx, todo.ID, readiness.missingPRs, false)
+				s.recoverApprovedPRBlockers(cctx, todo.ID, readiness.missingPRs)
 				continue
 			}
 			if pt.RequestGate != "" {

@@ -224,6 +224,7 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 			continue
 		}
 		var todo Todo
+		createdWithBlockers := false
 		if t.ReuseTodo != "" {
 			var pred todoPredecessorInfo
 			var hasPred bool
@@ -277,10 +278,16 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 				s.tasks.reusing[t.ReservedTodoID] = true
 				s.tasks.mu.Unlock()
 			}
+			row := s.newTaskTodoRow(ctx, t.ReservedTodoID, title, t.Prompt, p.Conversation, p.ID, t.Project, t.InboxItem, t.Audience, t.DirectionID)
+			blockers := s.approvedTaskBlockerBindings(ctx, *t)
+			createdWithBlockers = blockers.needed(t.After)
+			if createdWithBlockers {
+				row.PartOf, row.After = t.PartOf, t.After
+			}
 			if t.containerWorkspace() && len(t.Workspace.Container.SelectedRepoIDs) > 0 {
-				todo, err = s.createTaskTodoWithRepositoriesAndAudience(ctx, t.ReservedTodoID, title, t.Prompt, p.Conversation, p.ID, t.Project, t.InboxItem, t.Audience, t.DirectionID, t.Workspace.Container.SelectedRepoIDs)
+				todo, err = s.insertTaskTodoWithRepositories(ctx, row, t.Workspace.Container.SelectedRepoIDs, blockers)
 			} else {
-				todo, err = s.createTaskTodoAs(ctx, t.ReservedTodoID, title, t.Prompt, p.Conversation, p.ID, t.Project, t.InboxItem, t.Audience, t.DirectionID)
+				todo, err = s.insertTaskTodo(ctx, row, nil, blockers)
 			}
 			if err != nil {
 				if t.InboxItem != "" {
@@ -310,20 +317,15 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 			}
 			continue
 		}
-		todo, err = s.startPieces(ctx, *t, todo)
-		if err != nil {
-			t.Error = err.Error()
-			s.releaseTakenTodo(t.ReuseTodo)
-			continue
-		}
-		t.TodoID = todo.ID
-		s.saveApprovedPRBlockers(ctx, todo.ID, t.BlockedByPR, true)
-		if s.settings(ctx).todosV2On() {
-			afterIDs := cleanIDs(slices.Concat(t.After, todo.After))
-			if len(afterIDs) > 0 {
-				s.syncAfterBlockers(ctx, todo.ID, afterIDs, t.UnlockStage, t.UnlockContracts)
+		if !createdWithBlockers {
+			todo, err = s.startPieces(ctx, *t, todo)
+			if err != nil {
+				t.Error = err.Error()
+				s.releaseTakenTodo(t.ReuseTodo)
+				continue
 			}
 		}
+		t.TodoID = todo.ID
 		if t.RequestGate != "" {
 			// Persist the approved edges, including edges inherited from a reused to-do.
 			t.After = cleanIDs(slices.Concat(t.After, todo.After))
@@ -400,9 +402,9 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 			return nil, err
 		}
 	} else {
-		s.rememberPlannedWriteScopes(ctx, p)
+		s.signalPlannedWriteConflicts(ctx, p)
 	}
-	s.event(ctx, map[string]any{"type": "task_plan", "plan": s.planWithSpace(ctx, p)})
+	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
 	// Pre-claim workspaces that have a later queued sibling in this same plan so deterministic FIFO order holds
 	// before goroutines reach admitTaskWorkspace.
 	for i := range p.Tasks {
@@ -2143,6 +2145,6 @@ func (s *Service) dismissPlan(ctx context.Context, id string) (*TaskPlan, error)
 	if !ok {
 		return nil, errPlanNotOpen
 	}
-	s.event(ctx, map[string]any{"type": "task_plan", "plan": s.planWithSpace(ctx, p)})
+	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
 	return p, nil
 }

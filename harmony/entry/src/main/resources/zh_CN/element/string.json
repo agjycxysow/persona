@@ -4893,6 +4893,18 @@
       "value": "已看"
     },
     {
+      "name": "agent_group_error",
+      "value": "出错"
+    },
+    {
+      "name": "agent_group_done",
+      "value": "已完成"
+    },
+    {
+      "name": "phone_session_error",
+      "value": "出错"
+    },
+    {
       "name": "agent_group_more_idle",
       "value": "个空闲"
     },

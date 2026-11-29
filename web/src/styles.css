@@ -475,17 +475,6 @@ body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; 
 /* In the base layer: unlayered, it beat every utility, so `scrollbar-none` rows kept a thin, always-on bar (#1381). */
 @layer base { * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; } }
 /* A row that scrolls sideways without a bar (still by wheel, trackpad and touch); WebKit before 18.2 needs the pseudo. */
-/* Keep the native horizontal scrollbar. Fade the trailing chips only while more can scroll into view. */
-@supports (animation-timeline: scroll(self x)) {
-  .integrations-chip-scroll {
-    animation: integrations-chip-edge auto steps(1, end);
-    animation-timeline: scroll(self x);
-  }
-  @keyframes integrations-chip-edge {
-    from { mask-image: linear-gradient(to right, black calc(100% - 1rem), transparent); }
-    to { mask-image: none; }
-  }
-}
 @utility scrollbar-none { scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
 /* Subtle thin scrollbar for sidebars and directory trees: transparent track, muted thumb. */
 @utility scrollbar-thin {
@@ -846,23 +835,32 @@ select:not([multiple], [size], .appearance-none) {
   }
 }
 
+/* Sidebar navigation typography: position secondary labels (--ink-2) evenly between primary focus (--ink) and
+   metadata/headings (--ink-3) so inactive pages and session titles stand apart from quiet chrome. */
+[data-sidebar-column] {
+  --ink-2: #383840;
+}
+.dark [data-sidebar-column] {
+  --ink-2: #c8c8d0;
+}
+
 /* ── Opt-in Frosted Glass surface style (Settings › Advanced › Appearance, #16607, #16776, #17012) ───────── */
 :root[data-surface-style="liquid-glass"] {
   --glass-t: 0.75;
   --glass-blur: calc(6px + var(--glass-t) * 20px);
   --glass-sat: calc(105% + var(--glass-t) * 35%);
-  --canvas: rgba(244, 245, 248, calc(1 - var(--glass-t)));
+  --canvas: rgba(244, 245, 248, calc(1 - var(--glass-t) * 0.62));
   --page: rgba(247, 247, 249, calc(1 - var(--glass-t) * 0.06));
   --glass-main-border: rgba(15, 23, 42, 0.08);
   --glass-main-shadow: 0 2px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.03);
-  --glass-sidebar-shadow: 0 1px 1px rgba(255, 255, 255, calc(var(--glass-t) * 0.36));
+  --glass-sidebar-shadow: 0 1px 1px rgba(255, 255, 255, calc(var(--glass-t) * 0.42));
 }
 :root.dark[data-surface-style="liquid-glass"] {
-  --canvas: rgba(14, 15, 18, calc(1 - var(--glass-t)));
+  --canvas: rgba(14, 15, 18, calc(1 - var(--glass-t) * 0.62));
   --page: rgba(17, 17, 19, calc(1 - var(--glass-t) * 0.06));
   --glass-main-border: rgba(255, 255, 255, 0.065);
   --glass-main-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
-  --glass-sidebar-shadow: 0 1px 2px rgba(0, 0, 0, calc(var(--glass-t) * 0.30));
+  --glass-sidebar-shadow: 0 1px 2px rgba(0, 0, 0, calc(var(--glass-t) * 0.48));
 }
 :root[data-surface-style="liquid-glass"][data-desktop-glass="1"],
 :root[data-surface-style="liquid-glass"][data-desktop-glass="1"] body {
@@ -894,6 +892,10 @@ select:not([multiple], [size], .appearance-none) {
 /* Flat, pure alpha-modulated tonal washes for controls on the frosted sidebar & top-left macOS bay (no bevels or drop shadows). */
 @media (width >= 64rem) and (prefers-reduced-transparency: no-preference) {
   :root[data-surface-style="liquid-glass"] :is([data-sidebar-column], [data-mac-bay-tools]) {
+    /* Pure black alpha inks adapt cleanly over frosted vibrancy instead of turning muddy like opaque mid-grays. */
+    --ink: rgba(0, 0, 0, 0.92);
+    --ink-2: rgba(0, 0, 0, 0.78);
+    --ink-3: rgba(0, 0, 0, 0.56);
     --inset: rgba(0, 0, 0, 0.05);
     --hover: rgba(0, 0, 0, 0.06);
     --field: rgba(0, 0, 0, 0.075);
@@ -906,6 +908,10 @@ select:not([multiple], [size], .appearance-none) {
     --shadow-btn: 0 0 0 1px rgba(0, 0, 0, 0.085);
   }
   :root.dark[data-surface-style="liquid-glass"] :is([data-sidebar-column], [data-mac-bay-tools]) {
+    /* Pure white alpha inks keep WCAG-grade contrast and zero chromatic muddiness over tinted macOS vibrancy. */
+    --ink: rgba(255, 255, 255, 0.98);
+    --ink-2: rgba(255, 255, 255, 0.86);
+    --ink-3: rgba(255, 255, 255, 0.64);
     --inset: rgba(255, 255, 255, 0.06);
     --hover: rgba(255, 255, 255, 0.075);
     --field: rgba(255, 255, 255, 0.095);
@@ -916,6 +922,28 @@ select:not([multiple], [size], .appearance-none) {
     --line-strong: rgba(255, 255, 255, 0.14);
     --shadow-hairline: 0 0 0 1px rgba(255, 255, 255, 0.06);
     --shadow-btn: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  /* Keep monochrome navigation icons and top bay controls optically balanced beside L2 labels on translucent glass,
+     leaving Colored sidebar icons (inline style=--hue-*) and rail hover highlights untouched. */
+  :root[data-surface-style="liquid-glass"] [data-mac-bay-tools] {
+    --ink-3: rgba(0, 0, 0, 0.68);
+  }
+  :root.dark[data-surface-style="liquid-glass"] [data-mac-bay-tools] {
+    --ink-3: rgba(255, 255, 255, 0.78);
+  }
+  :root[data-surface-style="liquid-glass"] [data-sidebar-column] a[href]:not([aria-current="page"]) > .text-ink-3:first-child:not([style*="color"]),
+  :root[data-surface-style="liquid-glass"] [data-sidebar-rail] :is(a, button):not([aria-current="page"]):not(:hover):not(:focus-visible).text-ink-3:not([style*="color"]) {
+    color: rgba(0, 0, 0, 0.66);
+  }
+  :root.dark[data-surface-style="liquid-glass"] [data-sidebar-column] a[href]:not([aria-current="page"]) > .text-ink-3:first-child:not([style*="color"]),
+  :root.dark[data-surface-style="liquid-glass"] [data-sidebar-rail] :is(a, button):not([aria-current="page"]):not(:hover):not(:focus-visible).text-ink-3:not([style*="color"]) {
+    color: rgba(255, 255, 255, 0.74);
+  }
+  :root[data-surface-style="liquid-glass"] [data-sidebar-column] kbd {
+    color: rgba(0, 0, 0, 0.68);
+  }
+  :root.dark[data-surface-style="liquid-glass"] [data-sidebar-column] kbd {
+    color: rgba(255, 255, 255, 0.76);
   }
 }
 @media (width < 64rem) {

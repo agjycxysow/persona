@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -306,6 +307,28 @@ func TestConfigureNodeSaysMachineSwitches(t *testing.T) {
 				t.Fatalf("%s in node.configure: %v", tc.key, f.configure)
 			}
 		})
+	}
+}
+
+func TestConfigureNodeSendsPersonaSessionFilterToSupportingNode(t *testing.T) {
+	_, _, m, _ := dirsHub(t)
+	f := connectDirsNode(t, m)
+	ctx := context.Background()
+	m.cfg.PersonaStartedSessionsOnly = true
+	m.configureNode(ctx, m.peer, nil, true)
+	m.mu.Lock()
+	m.info.Protocol = nodeproto.Version
+	m.info.Capabilities = []string{nodeproto.PersonaStartedSessionsOnly}
+	m.mu.Unlock()
+	m.configureNode(ctx, m.peer, nil, true)
+	m.cfg.PersonaStartedSessionsOnly = false
+	m.configureNode(ctx, m.peer, nil, true)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	const key = "persona_started_sessions_only"
+	if len(f.configure) != 3 || f.configure[0][key] != nil || string(f.configure[1][key]) != "true" ||
+		string(f.configure[2][key]) != "false" {
+		t.Fatalf("%s in node.configure to old, opted-in and default nodes: %v", key, f.configure)
 	}
 }
 

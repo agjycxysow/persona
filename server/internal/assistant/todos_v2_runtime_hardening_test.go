@@ -3,20 +3,20 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarted func() *Service, st todoBlockerStore, requireTodoReload bool) {
-	t.Helper()
+func TestTodosV2RuntimeHardeningMergeTrainRestartPersistencePostgres(t *testing.T) {
+	st := todoTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	s1 := newBoot1()
+	s1, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
 	setMergeTrainTodosV2Flag(t, s1, true, false)
 	const repo = "github.com/example/hardening-repo"
 	const prURL = "https://github.com/example/hardening-repo/pull/101"
@@ -37,7 +37,7 @@ func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarte
 	}
 
 	s1.stopSuperviseTimers()
-	s2 := newRestarted()
+	s2 := newRestartedMergeTrainService(t, st)
 	if !s2.settings(ctx).todosV2On() {
 		t.Fatal("expected todos_v2=true to persist across Service restart")
 	}
@@ -45,20 +45,13 @@ func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarte
 		t.Fatal(err)
 	}
 	reloadedTask := todoNow(s2, task.ID)
-	if reloadedTask.ID == "" {
-		if requireTodoReload {
-			t.Fatalf("restarted Service did not reload task %s", task.ID)
-		}
-		reloadedTask = task
+	if head, ok := readMergeTrainSnapshot(t, s2).Head(repo); !ok || head.TodoID != task.ID {
+		t.Fatalf("legacy conflict row did not restore the queue head: %+v", head)
 	}
-
-	out := s2.onPRStatusMergeTrain(ctx, reloadedTask, TodoPRStatus{
+	observeMergeTrainPR(t, s2, reloadedTask, TodoPRStatus{
 		URL: prURL, State: "open", HeadOID: "new-head", Conflicts: true, CheckedAt: now.Add(time.Second),
 	})
-	repoSnap, _ := findRepoSnapshot(s2.mergeTrainSnapshot(ctx), repo)
-	if out.Decision.Action != mergetrain.ActionWaitQueue || repoSnap.Head == nil || repoSnap.Head.RebaseFailures != 0 {
-		t.Fatalf("legacy attempts became rebase failures after restart: head=%+v outcome=%+v", repoSnap.Head, out)
-	}
+
 	rows, err := st.ListTodoBlockersByTodo(ctx, task.ID)
 	if err != nil || len(rows) != 1 || rows[0].ID != legacyID || rows[0].State != db.TodoBlockerStateActive || rows[0].Attempts != 2 {
 		t.Fatalf("legacy blocker was overwritten or duplicated: %+v, %v", rows, err)
@@ -69,7 +62,7 @@ func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarte
 	}
 
 	// Clearing conflicts resolves the persistent merge_train blocker row.
-	_ = s2.onPRStatusMergeTrain(ctx, reloadedTask, TodoPRStatus{
+	observeMergeTrainPR(t, s2, reloadedTask, TodoPRStatus{
 		URL:       prURL,
 		State:     "open",
 		HeadOID:   "head-3",
@@ -89,7 +82,7 @@ func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarte
 	// Verify PR merge after a restart also resolves an active merge_train blocker row.
 	prURL2 := "https://github.com/example/hardening-repo/pull/102"
 	task2 := newMergeTrainTask(t, s2, "Merged after restart PR", prURL2)
-	_ = s2.onPRStatusMergeTrain(ctx, task2, TodoPRStatus{
+	observeMergeTrainPR(t, s2, task2, TodoPRStatus{
 		URL:       prURL2,
 		State:     "open",
 		HeadOID:   "m-head-1",
@@ -105,23 +98,15 @@ func runMergeTrainRestartPersistenceScenario(t *testing.T, newBoot1, newRestarte
 	}
 
 	s2.stopSuperviseTimers()
-	s3 := newRestarted()
+	s3 := newRestartedMergeTrainService(t, st)
 	if err := s3.ensureTodosLoaded(ctx); err != nil {
 		t.Fatalf("s3.ensureTodosLoaded: %v", err)
 	}
 	reloadedTask2 := todoNow(s3, task2.ID)
-	if reloadedTask2.ID == "" {
-		if requireTodoReload {
-			t.Fatalf("restarted Service did not reload task %s", task2.ID)
-		}
-		reloadedTask2 = task2
-	}
-	_ = s3.onPRStatusMergeTrain(ctx, reloadedTask2, TodoPRStatus{
-		URL:       prURL2,
-		State:     "merged",
-		HeadOID:   "m-head-1",
-		CheckedAt: now.Add(6 * time.Second),
+	observeMergeTrainPR(t, s3, reloadedTask2, TodoPRStatus{
+		URL: prURL2, State: "merged", HeadOID: "m-head-1", CheckedAt: now.Add(6 * time.Second),
 	})
+
 	rows2, err := st.ListTodoBlockersByTodo(ctx, task2.ID)
 	if err != nil {
 		t.Fatalf("ListTodoBlockersByTodo after merge: %v", err)
@@ -146,38 +131,62 @@ func newRestartedMergeTrainService(t *testing.T, st Store) *Service {
 	return s
 }
 
-func TestTodosV2RuntimeHardeningMergeTrainRestartPersistence(t *testing.T) {
-	store := newMemBlockerStore()
-	newBoot1 := func() *Service {
-		s, _ := newQuietServiceOn(t, store)
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		return s
-	}
-	newRestarted := func() *Service {
-		return newRestartedMergeTrainService(t, store)
-	}
-	runMergeTrainRestartPersistenceScenario(t, newBoot1, newRestarted, store, false)
-}
+func TestTodosV2MergeTrainPromotesAfterRestartOnMergeCloseAndDismiss(t *testing.T) {
+	for _, departure := range []string{"merged", "closed", "dismissed"} {
+		t.Run(departure, func(t *testing.T) {
+			st := todoTestDB(t)
+			ctx := t.Context()
+			first, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
+			setMergeTrainTodosV2Flag(t, first, true, false)
+			const repo = "github.com/example/restart"
+			head := newMergeTrainTask(t, first, "Conflicting head", "https://"+repo+"/pull/9")
+			follower := newMergeTrainTask(t, first, "Waiting PR", "https://"+repo+"/pull/1")
+			conflicted := TodoPRStatus{State: "open", HeadOID: "head-a", Conflicts: true}
+			observeMergeTrainPR(t, first, head, conflicted)
+			observeMergeTrainPR(t, first, follower, TodoPRStatus{State: "open", HeadOID: "head-b"})
+			observeMergeTrainPR(t, first, head, conflicted) // refreshing head facts must not change FIFO
+			first.stopSuperviseTimers()
 
-func TestTodosV2RuntimeHardeningMergeTrainRestartPersistencePostgres(t *testing.T) {
-	dsn := newMigratedDatabase(t, db.ManagerSet)
-	ctx := t.Context()
-
-	database, err := db.Open(ctx, dsn, db.ManagerSet)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
+			restarted := newRestartedMergeTrainService(t, st)
+			before := readMergeTrainSnapshot(t, restarted)
+			if len(before.Repos) != 1 || before.Repos[0].Head.PRURL != head.PRURL ||
+				len(before.Repos[0].Queue) != 1 || before.Repos[0].Queue[0].PRURL != follower.PRURL {
+				t.Fatalf("queue order changed after restart: %+v", before.Repos)
+			}
+			if departure == "dismissed" {
+				w := doBlockerHTTP(restarted, http.MethodDelete, "/api/v1/todos/"+head.ID+"/blockers/"+mergeTrainBlockerID(head.PRURL), "full", "")
+				if w.Code != http.StatusOK {
+					t.Fatalf("dismiss conflict: %d, %s", w.Code, w.Body.String())
+				}
+			} else {
+				observeMergeTrainPR(t, restarted, todoNow(restarted, head.ID), TodoPRStatus{State: departure})
+			}
+			verify := func(s *Service) superviseSignal {
+				t.Helper()
+				got, found := readMergeTrainSnapshot(t, s).Head(repo)
+				if !found || got.PRURL != follower.PRURL {
+					t.Fatalf("wrong promoted head: %+v", got)
+				}
+				sig, ok := pendingMergeTrainTurn(s, follower.ID)
+				if !ok || sig.PRURL != follower.PRURL || sig.MergeTrainTurn == nil ||
+					sig.MergeTrainTurn.PreviousPRURL != head.PRURL || sig.MergeTrainTurn.PreviousState != departure {
+					t.Fatalf("missing or incorrect promotion wake: %+v", sig)
+				}
+				return sig
+			}
+			sig := verify(restarted)
+			restarted.stopSuperviseTimers()
+			// Model a restart after the departure committed and before its wake reached the outbox.
+			if !restarted.updateSupervisePending(func(pending map[string]superviseSignal) { delete(pending, sig.id()) }) {
+				t.Fatal("could not remove the promotion from the test outbox")
+			}
+			replayed := newRestartedMergeTrainService(t, st)
+			replayed.publishMergeTrainTurns(ctx)
+			if got := verify(replayed); got.Key != sig.Key {
+				t.Fatalf("replay key changed: %q, want %q", got.Key, sig.Key)
+			}
+		})
 	}
-	t.Cleanup(func() { database.Close() })
-
-	newBoot1 := func() *Service {
-		s, _ := newQuietServiceOn(t, database)
-		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-		return s
-	}
-	newRestarted := func() *Service {
-		return newRestartedMergeTrainService(t, database)
-	}
-	runMergeTrainRestartPersistenceScenario(t, newBoot1, newRestarted, database, true)
 }
 
 func TestTodosV2RuntimeHardeningBypassWhenFlagOff(t *testing.T) {

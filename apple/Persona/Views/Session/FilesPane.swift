@@ -243,16 +243,16 @@ struct FilesPane: View {
             Text(naming == .text ? String(localized: "In “\(FolderEdits.folderName(FilesNavigation.tilde(shown, home: home)))”. It opens once it’s made.")
                                  : String(localized: "In “\(FolderEdits.folderName(FilesNavigation.tilde(shown, home: home)))”."))
         }
-        .alert(trashTitle, isPresented: Binding(get: { !trashing.isEmpty }, set: { if !$0 { trashing = [] } })) {
+        .accessibleConfirmationDialog(trashTitle, isPresented: Binding(get: { !trashing.isEmpty }, set: { if !$0 { trashing = [] } }),
+                                      titleVisibility: .visible, hasCancel: true, presenting: trashing) { names in
             Button("Move to Trash", role: .destructive) {
-                let names = trashing
                 trashing = []
                 selecting = false
                 selection = []
                 edits.trash(names.map(full), cwd: cwd, machine: machine, model: model) { Task { await load() } }
             }
             Button("Cancel", role: .cancel) { trashing = [] }
-        } message: {
+        } message: { _ in
             Text("It goes to the computer’s Trash. You can undo right after, or put it back from the Trash there.")
         }
         .alert(String(localized: "“\(edits.conflictName)” already exists"),

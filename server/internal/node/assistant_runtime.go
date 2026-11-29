@@ -633,6 +633,9 @@ func (n *Node) assistantGateTool(ctx context.Context, g *proto.CommandGate, sess
 	if json.Unmarshal(raw, &a) != nil || len(a.Args) == 0 {
 		return proto.TextResult(`args: the words after `+g.Command+`, e.g. ["GET", "/me"]`, true)
 	}
+	if gateUsageRequested(a.Args) {
+		return proto.TextResult(gateUsage(g.Command), true)
+	}
 	st, _ := n.state.get(session)
 	cwd := st.Cwd
 	if cwd == "" {

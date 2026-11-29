@@ -131,6 +131,8 @@ data class PersonaPalette(
         Status.Unread -> done
         Status.Idle -> idle
         Status.Offline -> offline
+        // Error, the fifth phase (docs/protocol/agent-states.md "Five phases"): the danger colours, as the web's red
+        Status.Error -> danger
         Status.Unknown, Status.Muted -> idle
         Status.Waiting -> working.copy(dot = working.dot.copy(alpha = 0.55f))
     }
@@ -340,7 +342,7 @@ fun PersonaPalette.tone(tone: Tone): StatusColors = when (tone) {
 
 /** An agent's state (docs/protocol/agent-states.md). Pages show [localizedLabel] (or [labelRes] outside composition). */
 enum class Status {
-    NeedsYou, Working, Unread, Idle, Offline, Unknown, Waiting, Muted;
+    NeedsYou, Working, Unread, Idle, Offline, Unknown, Waiting, Muted, Error;
 
     @get:StringRes val labelRes: Int get() = when (this) {
         NeedsYou -> R.string.designsystem_status_needs_you
@@ -351,6 +353,7 @@ enum class Status {
         Unknown -> R.string.designsystem_status_unknown
         Waiting -> R.string.designsystem_status_waiting
         Muted -> R.string.designsystem_status_muted
+        Error -> R.string.designsystem_status_error
     }
 
     /** The name in the page's language. */

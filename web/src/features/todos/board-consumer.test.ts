@@ -82,6 +82,53 @@ describe("board-consumer", () => {
     expect(result.goalFold.goals.get("todo")?.children[0].section).toBe("cancelled");
   });
 
+  it("uses full goal progress in both consumers and recomputes only filtered progress", () => {
+    const summary = { done: 60, total: 61, open: 1, needs_you: 0, working: 1 };
+    const goal = makeTodo("goal", "Goal");
+    const child = makeTodo("child", "Visible child", { part_of: goal.id });
+    const entry = { todo_id: goal.id, folded_child_ids: [child.id], folded_count: 61, child_summary: summary };
+    const board: TodoBoardProjection = {
+      status_groups: [{ key: "in_progress", total_count: 2, visible_count: 1, entries: [entry] }],
+      direction_groups: [],
+      counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 1 },
+      sidebar_tree: [{
+        todo_id: goal.id, item_type: "task", section: "in_progress", child_ids: [child.id],
+        folded_count: 61, active_count: 1, needs_you_count: 0, child_summary: summary,
+      }],
+    };
+    const todos = [goal, child];
+    expect(consumeBoardStatusGroups(todos, board).goalFold.goals.get(goal.id)).toMatchObject({ done: 60, total: 61 });
+    expect(consumeBoardStatusGroups(todos, board, () => true).goalFold.goals.get(goal.id)).toMatchObject({ done: 0, total: 1 });
+    const session = makeSession("worker", "working", { todo: { id: child.id, title: child.title } });
+    expect(consumeBoardSidebarTree([session], machines, todos, board).todos[0].goalProgress).toEqual({ done: 60, total: 61 });
+  });
+
+  it("keeps projected children separate when the server leaves them unfolded", () => {
+    const summary = { done: 60, total: 61, open: 1, needs_you: 0, working: 1 };
+    const parent = makeTodo("parent", "Goal", { child_summary: summary });
+    const child = makeTodo("child", "Subtask", { part_of: parent.id });
+    const board: TodoBoardProjection = {
+      status_groups: [{
+        key: "in_progress", total_count: 2, visible_count: 2,
+        entries: [{ todo_id: parent.id, child_summary: summary }, { todo_id: child.id }],
+      }],
+      direction_groups: [],
+      counts: { needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 2 },
+      sidebar_tree: [parent, child].map((todo) => ({
+        todo_id: todo.id, item_type: "task", section: "in_progress", folded_count: 0,
+        active_count: 1, needs_you_count: 0, child_summary: todo.child_summary,
+      })),
+    };
+    const todos = [parent, child];
+    const { goalFold } = consumeBoardStatusGroups(todos, board);
+    expect(goalFold.triaged.sections.working.map((row) => row.key)).toEqual([parent.id, child.id]);
+    const sessions = todos.map((todo) => makeSession(todo.id, "working", { todo: { id: todo.id, title: todo.title } }));
+    const tree = consumeBoardSidebarTree(sessions, machines, todos, board);
+    expect(tree.todos.map((node) => node.todoId)).toEqual([parent.id, child.id]);
+    expect(goalFold.goals.size).toBe(0);
+    expect(tree.todos[0].goalProgress).toBeUndefined();
+  });
+
   it("strictly preserves server status_groups order, entry order, folding, surfacing, and counts without re-triaging", () => {
     // Deliberately give item_b an older timestamp and no client needs_you signals;
     // the server board puts item_b BEFORE item_a in needs_you, proving the client does not re-sort or re-bucket.

@@ -2,5 +2,8 @@
   "remove_confirm": "「{title}」を削除しますか？\nタスクはこのチャットから外れます。エージェントとチャット履歴はAgentsページに残ります。",
   "draft_blank": "下書きにまだ入力していない「{blank}」があります",
   "today": "今日 · {day}",
-  "yesterday": "昨日 · {day}"
+  "yesterday": "昨日 · {day}",
+  "remove_title": "タスクを削除しますか？",
+  "remove_action": "削除",
+  "remove_confirm_unstarted": "「{title}」を削除しますか？\nタスクはこのチャットから外れます。元に戻すことはできません。"
 }

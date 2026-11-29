@@ -165,5 +165,14 @@ describe("TodosV2AttentionPrefs quiet hours & digest window (#16433)", () => {
         json: { todos_v2_digest_window_minutes: 60 },
       }),
     );
+
+    const fieldsets = [...host.querySelectorAll<HTMLFieldSetElement>("fieldset")];
+    expect(fieldsets.length).toBe(4);
+    for (const fs of fieldsets) {
+      expect(fs.className).toContain("min-w-0");
+      expect(fs.className).toContain("max-w-full");
+      expect(fs.className).not.toContain("shrink-0");
+      expect(fs.parentElement?.className).toContain("flex-wrap");
+    }
   });
 });

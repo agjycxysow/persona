@@ -68,6 +68,22 @@ func (s *botStore) PutSetting(_ context.Context, key string, v any) error {
 	return nil
 }
 
+func (s *botStore) UpdateSetting(_ context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.vals[key]
+	next, err := edit(current)
+	switch {
+	case err != nil:
+		return nil, err
+	case next == nil:
+		return current, nil
+	default:
+		s.vals[key] = next
+		return next, nil
+	}
+}
+
 func (s *botStore) ClaimSend(_ context.Context, id, _, _ string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -187,7 +187,7 @@ class AgentsHeldInListTest {
     private suspend fun awaitIdle(vararg ids: String) {
         val matched = withTimeoutOrNull(10_000) {
             model!!.page.first { page ->
-                val group = page.list.groups.singleOrNull { it.id == "state/idle" }
+                val group = page.list.place("state/idle")
                 group?.visibleRows?.isEmpty() == true && group.rows.map { it.id } == ids.toList()
             }
         }
@@ -200,7 +200,7 @@ class AgentsHeldInListTest {
         val expected = ids.toList()
         val matched = withTimeoutOrNull(10_000) {
             model!!.page.first { page ->
-                page.list.groups.singleOrNull { it.id == section }?.visibleRows?.map { it.id } == expected
+                page.list.place(section)?.visibleRows?.map { it.id } == expected
             }
         }
         assertTrue("$section expected $expected; actual " + model!!.page.value.list.groups.map {

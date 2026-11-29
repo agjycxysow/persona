@@ -511,6 +511,9 @@ const (
 	ModelRecoveryReasonUnavailable = "model_unavailable"
 )
 
+// TaskResultTurnID is the receipt identity of a specific task's completed Agent turn.
+type TaskResultTurnID string
+
 // MessageSource preserves an input's provenance without changing the model's role.
 // ConversationID is a stable session id, never a peer's display name (Item.From).
 type MessageSource struct {
@@ -522,6 +525,8 @@ type MessageSource struct {
 	Push string `json:"push,omitempty"`
 	// ScheduleRunID correlates a reference-only prompt with the run that sent it.
 	ScheduleRunID string `json:"schedule_run_id,omitempty"`
+	// TaskResultTurnID is present on a dedicated result wake in its originating conversation.
+	TaskResultTurnID TaskResultTurnID `json:"task_result_turn_id,omitempty"`
 }
 
 const (

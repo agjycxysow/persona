@@ -55,6 +55,8 @@ type extensionNodes struct {
 type nodePackage struct {
 	file, digest string
 	size         int64
+	source       *extension.Manifest
+	epoch        uint64 // development reloads can keep the same manifest and version
 }
 
 type pkgLockEntry struct {
@@ -119,7 +121,7 @@ func (ps *extensions) keepNodeState(id, version, machine string, st proto.Plugin
 // installedAt says whether extension id is installed, in version unless that is "". Asked with nodes.mu held: the
 // registry never takes that lock.
 func (ps *extensions) installedAt(id, version string) bool {
-	p := ps.reg.GetExact(id)
+	p := ps.reg.SnapshotExact(id)
 	return p != nil && (version == "" || p.Record.Version == version)
 }
 
@@ -153,8 +155,14 @@ func (ps *extensions) forgetNodeState(pluginID, machine string) {
 // keepVersion's (cached and on disk under root/node-packages), and, when id is gone (keepVersion ""), its machine
 // states. Package files are matched as exactly <id>-<version>-<platform>.tgz, so an id that this one prefixes keeps
 // its own.
-func (pn *extensionNodes) drop(root, id, keepVersion string) {
+func (ps *extensions) dropNodePackages(id string) {
+	pn := &ps.nodes
 	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	var keepVersion string
+	if p := ps.reg.SnapshotExact(id); p != nil {
+		keepVersion = p.Record.Version
+	}
 	if keepVersion == "" {
 		delete(pn.states, id)
 	}
@@ -168,9 +176,8 @@ func (pn *extensionNodes) drop(root, id, keepVersion string) {
 			_ = os.Remove(pkg.file)
 		}
 	}
-	pn.mu.Unlock()
 	// Files made before the hub last started are not in the cache.
-	dir := filepath.Join(root, "node-packages")
+	dir := filepath.Join(ps.root, "node-packages")
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if version, ok := nodePackageVersion(e.Name(), id); ok && version != keepVersion {
@@ -300,28 +307,37 @@ func (ps *extensions) nodeRunsOn(ctx context.Context, p *extension.Extension, m 
 	return p.Manifest.NodeRuns(goos, goarch)
 }
 
-// nodePackage is p's package for platform, made once per version (the same bytes each time: NodePackage).
+// nodePackageEpoch checks the package source independently of runtime settings.
+func (ps *extensions) nodePackageEpoch(p *extension.Extension) (uint64, bool) {
+	live, epoch := ps.reg.SnapshotExactWithSettingsEpoch(p.Record.ID)
+	if live == nil || live.Full != p.Full || live.Dir != p.Dir || live.Record.Version != p.Record.Version {
+		return 0, false
+	}
+	if p.Record.Source == extension.SourceDev {
+		return epoch, epoch&1 == 0
+	}
+	return 0, true
+}
+
+// nodePackage is p's package for platform, shared by syncs of the same installed package.
 func (ps *extensions) nodePackage(p *extension.Extension, platform string) (nodePackage, error) {
 	key := p.Record.ID + "/" + p.Record.Version + "/" + platform
 	pn := &ps.nodes
-	pn.mu.Lock()
-	pkg, ok := pn.packages[key]
-	pn.mu.Unlock()
-	if ok {
-		if _, err := os.Stat(pkg.file); err == nil {
-			return pkg, nil
-		}
-	}
 	unlockBuild := pn.lockPkgBuild(key)
 	defer unlockBuild()
 	pn.mu.Lock()
-	pkg, ok = pn.packages[key]
-	pn.mu.Unlock()
-	if ok {
+	epoch, current := ps.nodePackageEpoch(p)
+	if !current {
+		pn.mu.Unlock()
+		return nodePackage{}, errNodeVersionGone
+	}
+	if pkg, ok := pn.packages[key]; ok && pkg.source == p.Full && pkg.epoch == epoch {
 		if _, err := os.Stat(pkg.file); err == nil {
+			pn.mu.Unlock()
 			return pkg, nil
 		}
 	}
+	pn.mu.Unlock()
 	dir := filepath.Join(ps.root, "node-packages")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nodePackage{}, err
@@ -332,30 +348,42 @@ func (ps *extensions) nodePackage(p *extension.Extension, platform string) (node
 		return nodePackage{}, err
 	}
 	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
 	_ = tmpFile.Close()
 	digest, size, err := extension.NodePackageFile(p.Manifest, p.Dir, platform, tmpPath)
 	if err != nil {
-		_ = os.Remove(tmpPath)
+		if now, current := ps.nodePackageEpoch(p); !current || now != epoch {
+			return nodePackage{}, errNodeVersionGone
+		}
 		return nodePackage{}, err
 	}
-	if err := os.Rename(tmpPath, file); err != nil {
-		_ = os.Remove(tmpPath)
-		return nodePackage{}, err
-	}
-	pkg = nodePackage{file: file, digest: digest, size: size}
 	pn.mu.Lock()
 	defer pn.mu.Unlock()
-	// Kept only while this version is installed, decided under the lock drop takes (keepNodeState): a sync that read
-	// the registry before an upgrade or an uninstall leaves no package of the version that is gone.
-	if !ps.installedAt(p.Record.ID, p.Record.Version) {
-		_ = os.Remove(file)
+	// Check ownership before rename while cleanup is excluded. A retired builder must never overwrite a live file.
+	if now, current := ps.nodePackageEpoch(p); !current || now != epoch {
 		return nodePackage{}, errNodeVersionGone
 	}
+	if err := os.Rename(tmpPath, file); err != nil {
+		return nodePackage{}, err
+	}
+	pkg := nodePackage{file: file, digest: digest, size: size, source: p.Full, epoch: epoch}
 	if pn.packages == nil {
 		pn.packages = map[string]nodePackage{}
 	}
 	pn.packages[key] = pkg
 	return pkg, nil
+}
+
+// openNodePackage pins the bytes that produced pkg.digest, even if a reload replaces the path during upload.
+func (ps *extensions) openNodePackage(p *extension.Extension, platform string, pkg nodePackage) (*os.File, error) {
+	pn := &ps.nodes
+	pn.mu.Lock()
+	defer pn.mu.Unlock()
+	key := p.Record.ID + "/" + p.Record.Version + "/" + platform
+	if epoch, current := ps.nodePackageEpoch(p); !current || epoch != pkg.epoch || pn.packages[key] != pkg {
+		return nil, errNodeVersionGone
+	}
+	return os.Open(pkg.file)
 }
 
 const nodePackageChunkBytes = 32 << 10
@@ -379,7 +407,7 @@ func (m *Machine) nodePackageRetryDue() bool {
 }
 
 // putNodePackage sends pkg to m unless it has it.
-func putNodePackage(ctx context.Context, m *Machine, prog proto.PluginNodeProgram, pkg nodePackage) (retErr error) {
+func putNodePackage(ctx context.Context, m *Machine, prog proto.PluginNodeProgram, pkg nodePackage, open func() (*os.File, error)) (retErr error) {
 	var have proto.PluginNodeHave
 	if err := m.call(ctx, "plugin.node.have", prog, &have); err != nil {
 		return err
@@ -401,7 +429,7 @@ func putNodePackage(ctx context.Context, m *Machine, prog proto.PluginNodeProgra
 	if delayed {
 		return failure.err
 	}
-	f, err := os.Open(pkg.file)
+	f, err := open()
 	if err != nil {
 		return err
 	}
@@ -572,7 +600,7 @@ func (ps *extensions) nodeSnapshotCurrent(all []*extension.Extension) bool {
 	}
 	for _, p := range all {
 		cur := ps.reg.SnapshotExact(p.Record.ID)
-		if cur == nil || cur.Record.Version != p.Record.Version || cur.Record.StorageKey() != p.Record.StorageKey() || !cur.Record.UpdatedAt.Equal(p.Record.UpdatedAt) || !cur.Record.InstalledAt.Equal(p.Record.InstalledAt) {
+		if !sameExtensionRevision(cur, p) || cur.Record.StorageKey() != p.Record.StorageKey() {
 			return false
 		}
 	}
@@ -711,14 +739,16 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 		return fail(err)
 	}
 	prog := proto.PluginNodeProgram{ID: id, Version: p.Record.Version, Digest: pkg.digest, StorageID: p.Record.StorageID, Revision: extensionNodeRevision(p)}
-	if err := putNodePackage(ctx, m, prog, pkg); err != nil {
+	if err := putNodePackage(ctx, m, prog, pkg, func() (*os.File, error) {
+		return ps.openNodePackage(p, platform, pkg)
+	}); err != nil {
 		return fail(err)
 	}
 	init, err := ps.nodeInit(ctx, p)
 	if err != nil {
 		return fail(err)
 	}
-	if current := ps.reg.SnapshotExact(id); current == nil || current.Record.Version != p.Record.Version || !current.Record.UpdatedAt.Equal(p.Record.UpdatedAt) {
+	if epoch, current := ps.nodePackageEpoch(p); !current || epoch != pkg.epoch || !sameExtensionRevision(ps.reg.SnapshotExact(id), p) {
 		return fail(errNodeVersionGone)
 	}
 	n := p.Manifest.Node

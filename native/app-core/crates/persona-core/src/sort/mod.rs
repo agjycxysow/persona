@@ -12,7 +12,8 @@ mod session;
 
 pub use session::Session;
 
-use crate::state::{AgentState, utc_timestamp};
+use crate::agent_view_wire::{AgentPhase, AgentReason, AgentView};
+use crate::state::{AgentState, LegacyCard, LegacySession, legacy_views_with, utc_timestamp};
 
 /// The sessions, registry and preferences from which one Agents list is drawn.
 #[derive(Clone, Debug, Deserialize)]
@@ -28,6 +29,9 @@ pub struct Input {
     /// Manager-scoped preferences, applied only to the matching group + manager. Hub preferences remain the fallback.
     #[serde(default)]
     pub manager_preferences: Option<StdHashMap<String, HubPreferences>>,
+    /// The pending cards, read only by the old-hub AgentView fallback (`Settings::agent_view`).
+    #[serde(default)]
+    pub interactions: Vec<LegacyCard>,
     pub settings: Settings,
 }
 
@@ -214,6 +218,11 @@ pub struct Settings {
     /// out of the idle folds until its chat is left (#2213).
     #[serde(default)]
     pub held: Option<String>,
+    /// Read the five-phase `Session.view` (#15397, P5d): By Status groups by phase, every list orders by `rank`, and
+    /// Needs you counts `counted`. A session without one, from an older manager, gets the core's fallback
+    /// (`state::legacy_views_with`). Without this the list keeps the nine legacy sections of `spec/fixtures/sort`.
+    #[serde(default)]
+    pub agent_view: bool,
     /// The caller's current time as an ISO 8601 string, used only by the `since:` / `after:` query token.
     /// The projection itself never reads a clock; without this field `since:` matches nothing.
     #[serde(default)]
@@ -326,6 +335,14 @@ pub struct StateCounts {
     pub unread: usize,
     pub idle: usize,
     pub unknown: usize,
+    /// Agents stopped on an error; only the five-phase list has them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub error: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference.
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug)]
@@ -360,10 +377,12 @@ struct Row {
     space_name: String,
     slot_index: Option<i64>,
     slot_id: String,
+    /// The five-phase view, present only with `Settings::agent_view`.
+    view: Option<AgentView>,
 }
 
 impl Row {
-    fn new(session: Session, input: &Input) -> Self {
+    fn new(session: Session, input: &Input, view: Option<AgentView>) -> Self {
         let state = AgentState::from_client(session.state.as_deref(), session.status.as_deref());
         let short_id = format!("{}/{}", session.machine_id, session.session_id);
         let pinned = input.pinned(&session);
@@ -392,6 +411,8 @@ impl Row {
         } else {
             session.updated_at.as_deref()
         };
+        let counted = view.as_ref().is_some_and(|view| view.counted == Some(true));
+        let view_waits = view.as_ref().is_some_and(background_waits);
         Self {
             id: row_id,
             short_id,
@@ -401,7 +422,7 @@ impl Row {
             group: group.to_owned(),
             manager: session.manager.clone(),
             state,
-            listed: state.is_live() || (input.settings.history && session.archived),
+            listed: state.is_live() || counted || (input.settings.history && session.archived),
             archived: session.archived,
             sort_date: sort_date.and_then(utc_timestamp),
             is_waiting: state.is_quiet()
@@ -410,12 +431,16 @@ impl Row {
                         .children
                         .as_ref()
                         .is_some_and(|children| children.working > 0 || children.needs_you > 0 || children.sides > 0)),
-            background_waiting: state == AgentState::Working
-                && session.background_waiting
-                && session
-                    .children
-                    .as_ref()
-                    .is_none_or(|children| children.working == 0 && children.needs_you == 0),
+            background_waiting: if view.is_some() {
+                view_waits
+            } else {
+                state == AgentState::Working
+                    && session.background_waiting
+                    && session
+                        .children
+                        .as_ref()
+                        .is_none_or(|children| children.working == 0 && children.needs_you == 0)
+            },
             nested_subtask: session.nested_subtask,
             space_kind: session.space_kind.clone().unwrap_or_default(),
             pane_id: session.pane_id.clone(),
@@ -429,10 +454,51 @@ impl Row {
             space_name,
             slot_index: session.slot_index,
             slot_id: session.slot_id.clone().unwrap_or_default(),
+            view,
         }
     }
 
+    fn phase(&self) -> Option<&AgentPhase> {
+        self.view.as_ref().map(|view| &view.phase)
+    }
+
+    /// Idle, or a phase this app does not know.
+    fn view_idle(&self) -> bool {
+        !matches!(
+            self.phase(),
+            Some(AgentPhase::NeedsYou | AgentPhase::Error | AgentPhase::Working | AgentPhase::Done)
+        )
+    }
+
+    fn is_error(&self) -> bool {
+        self.phase() == Some(&AgentPhase::Error)
+    }
+
+    /// The By Status section key and title of the five-phase list. An open agent held in the list keeps the Done
+    /// place it was shown in until its chat is left (#2213).
+    fn phase_section(&self) -> usize {
+        match self.phase() {
+            Some(AgentPhase::NeedsYou) => 0,
+            Some(AgentPhase::Error) => 1,
+            Some(AgentPhase::Working) => 2,
+            Some(AgentPhase::Done) => 3,
+            _ if self.held => 3,
+            _ => 4,
+        }
+    }
+
+    /// The order every list sorts by: the manager's `rank` in the five-phase list, else the nine legacy sections.
+    fn order(&self) -> i64 {
+        self.view.as_ref().map_or_else(
+            || i64::try_from(self.rank()).unwrap_or(i64::MAX),
+            |view| if self.held && self.view_idle() { 30 } else { view.rank },
+        )
+    }
+
     fn stays(&self) -> bool {
+        if self.view.is_some() {
+            return !self.view_idle() || self.pinned || self.held || self.is_waiting || self.archived;
+        }
         !self.state.is_quiet()
             || self.pinned
             || self.held
@@ -452,9 +518,29 @@ impl Row {
 
     fn counted_state(&self) -> AgentState {
         if self.background_waiting {
-            AgentState::Idle
-        } else {
-            self.state
+            return AgentState::Idle;
+        }
+        match self.view.as_ref().map(|view| (&view.phase, &view.reason)) {
+            None => self.state,
+            Some((AgentPhase::NeedsYou, _)) => AgentState::NeedsYou,
+            Some((AgentPhase::Working, _)) => AgentState::Working,
+            Some((AgentPhase::Done, _)) => AgentState::Unread,
+            Some((AgentPhase::Error, _)) => AgentState::Unknown,
+            Some((_, Some(AgentReason::NotRunning(_)))) => AgentState::Offline,
+            Some((_, Some(AgentReason::HostUnknown(_)))) => AgentState::Unknown,
+            Some(_) => AgentState::Idle,
+        }
+    }
+
+    /// Shown as unseen: the Unread rows the list notes for this visit.
+    fn unseen(&self) -> bool {
+        match &self.view {
+            None => self.state == AgentState::Unread,
+            Some(view) => match &view.reason {
+                Some(AgentReason::Unseen(_)) => true,
+                Some(AgentReason::Asks(asks)) => asks.unseen == Some(true),
+                _ => false,
+            },
         }
     }
 
@@ -785,6 +871,10 @@ fn has_error(session: &Session) -> bool {
     .any(|text| !text.is_empty())
         || session.work.as_ref().is_some_and(|work| work.phase == "blocked")
         || AgentState::from_client(session.state.as_deref(), session.status.as_deref()) == AgentState::NeedsYou
+        || session
+            .view
+            .as_ref()
+            .is_some_and(|view| view.phase == AgentPhase::Error)
 }
 
 /// Build one immutable Agents list. The expected fixture objects are compared as complete JSON values by its test.
@@ -794,12 +884,16 @@ pub fn project(input: &Input) -> Projection {
 
 fn project_impl(input: &Input, oldest_first: bool) -> Projection {
     let query = Query::compile(&input.settings);
+    let mut views = input.settings.agent_view.then(|| agent_views(input));
     let base: Vec<Row> = input
         .sessions
         .iter()
-        .filter(|session| query.matches(session, input))
-        .cloned()
-        .map(|session| Row::new(session, input))
+        .enumerate()
+        .filter(|(_, session)| query.matches(session, input))
+        .map(|(index, session)| {
+            let view = views.as_mut().and_then(|views| views[index].take());
+            Row::new(session.clone(), input, view)
+        })
         .collect();
     let counts = counts(&base);
     let quick = input.settings.quick;
@@ -822,7 +916,7 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
         .then(|| filtered.iter().map(|row| row.id.clone()).collect());
     let unread_shown = filtered
         .iter()
-        .filter(|row| row.state == AgentState::Unread)
+        .filter(|row| row.unseen())
         .map(|row| row.id.clone())
         .collect();
     let mut groups = Vec::new();
@@ -881,6 +975,48 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
     }
 }
 
+/// Every session's view, in input order: the manager's, else the old-hub fallback, decided per hub group and manager
+/// with that owner's cards and the owner's mutes, as the manager decides one snapshot.
+fn agent_views(input: &Input) -> Vec<Option<AgentView>> {
+    let owner = |group: &Option<String>, manager: &Option<String>| {
+        (group.clone().unwrap_or_default(), manager.clone().unwrap_or_default())
+    };
+    let mut views: Vec<Option<AgentView>> = input.sessions.iter().map(|session| session.view.clone()).collect();
+    let mut owners: Vec<(String, String)> = Vec::new();
+    for session in input.sessions.iter().filter(|session| session.view.is_none()) {
+        let key = owner(&session.app_hub_group, &session.manager);
+        if !owners.contains(&key) {
+            owners.push(key);
+        }
+    }
+    for key in owners {
+        let indices: Vec<usize> = (0..input.sessions.len())
+            .filter(|&index| {
+                let session = &input.sessions[index];
+                owner(&session.app_hub_group, &session.manager) == key
+            })
+            .collect();
+        let sessions: Vec<LegacySession> = indices.iter().map(|&index| input.sessions[index].legacy()).collect();
+        let cards: Vec<LegacyCard> = input
+            .interactions
+            .iter()
+            .filter(|card| owner(&card.app_hub_group, &card.manager) == key)
+            .cloned()
+            .collect();
+        let fallback = legacy_views_with(&sessions, &cards, |at| input.muted(&input.sessions[indices[at]]));
+        let by_key: StdHashMap<String, AgentView> = fallback.into_iter().map(|keyed| (keyed.id, keyed.view)).collect();
+        for (at, &index) in indices.iter().enumerate() {
+            if views[index].is_none() {
+                views[index] = by_key.get(&sessions[at].key()).cloned().or_else(|| {
+                    // A session with no machine or session id is no snapshot member: read it alone.
+                    Some(crate::state::infer_view(&sessions[at]))
+                });
+            }
+        }
+    }
+    views
+}
+
 /// Mutation-probe entry point used by the integration test, not by the normal projection.
 #[doc(hidden)]
 pub fn project_with_order(input: &Input) -> Projection {
@@ -891,6 +1027,10 @@ fn counts(base: &[Row]) -> Counts {
     let mut counts = Counts::default();
     for row in base.iter().filter(|row| !row.nested_subtask) {
         match row.counted_state() {
+            // The five-phase list counts the manager's `counted`, which leaves muted, quiet and held rows out.
+            AgentState::NeedsYou if row.view.is_some() => {
+                counts.needs_you += usize::from(row.view.as_ref().is_some_and(|view| view.counted == Some(true)));
+            }
             // ChatsView.count(_:) counts by countedState without excluding mutes (the filter bar's
             // `filterCounts` is a separate predicate, AgentFilter.matches, which does exclude them).
             AgentState::NeedsYou => counts.needs_you += 1,
@@ -908,6 +1048,7 @@ fn counts(base: &[Row]) -> Counts {
 fn quick_matches(row: &Row, quick: Quick) -> bool {
     match quick {
         Quick::All => true,
+        Quick::NeedsYou if row.view.is_some() => row.counted_state() == AgentState::NeedsYou,
         Quick::NeedsYou => row.state == AgentState::NeedsYou,
         Quick::Unread => row.counted_state() == AgentState::Unread && !row.muted,
         Quick::Working => row.counted_state() == AgentState::Working && !row.muted,
@@ -935,7 +1076,7 @@ fn ordered_with<'a>(rows: impl IntoIterator<Item = &'a Row>, by_rank: bool, olde
     let mut rows: Vec<&Row> = rows.into_iter().collect();
     rows.sort_by(|a, b| {
         let rank = if by_rank {
-            a.rank().cmp(&b.rank())
+            a.order().cmp(&b.order())
         } else {
             Ordering::Equal
         };
@@ -975,8 +1116,39 @@ const STATE_SECTIONS: [(&str, &str); 9] = [
     ("idle", "已看"),                // i18n-ignore
 ];
 
+/// Working, and all that still runs only waits (#6045).
+fn background_waits(view: &AgentView) -> bool {
+    matches!(&view.reason, Some(AgentReason::Background(background)) if background.waiting == Some(true))
+}
+
+/// The five-phase By Status sections, in phase order (`docs/protocol/agent-states.md`, "Rank").
+const PHASE_SECTIONS: [(&str, &str); 5] = [
+    ("needs", "需要你"),   // i18n-ignore
+    ("error", "出错"),     // i18n-ignore
+    ("working", "工作中"), // i18n-ignore
+    ("done", "已完成"),    // i18n-ignore
+    ("idle", "已看"),      // i18n-ignore
+];
+
 fn state_groups(rows: &[&Row], quick: Quick, settings: &Settings, by_rank: bool, oldest_first: bool) -> Vec<Group> {
     let live: Vec<&Row> = rows.iter().copied().filter(|row| row.listed).collect();
+    if settings.agent_view {
+        return PHASE_SECTIONS
+            .iter()
+            .enumerate()
+            .filter(|(section, _)| live.iter().any(|row| row.phase_section() == *section))
+            .map(|(section, (key, title))| {
+                let id = format!("state/{key}");
+                let members = ordered_with(
+                    live.iter().copied().filter(|row| row.phase_section() == section),
+                    by_rank,
+                    oldest_first,
+                );
+                let folded = is_folded(&id, settings);
+                plain_group(id, (*title).to_owned(), members, folded, quick, settings, None)
+            })
+            .collect();
+    }
     STATE_SECTIONS
         .iter()
         .enumerate()
@@ -1113,10 +1285,17 @@ fn space_groups(rows: &[&Row], input: &Input, quick: Quick, recent_sort: bool) -
                 pinned: false,
                 muted: false,
             });
-        space.priority = space.priority.min(priority(row.counted_state()));
+        let row_priority = row.view.as_ref().map_or_else(
+            || priority(row.counted_state()),
+            |view| u8::try_from(view.rank.clamp(0, 2_550) / 10).unwrap_or(u8::MAX),
+        );
+        space.priority = space.priority.min(row_priority);
         space.sort_date = space.sort_date.max(row.sort_date);
-        space.quiet &=
-            row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held;
+        space.quiet &= if row.view.is_some() {
+            row.view_idle() && !row.is_waiting && !row.held
+        } else {
+            row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held
+        };
         space.members.push(row);
     }
     let mut spaces: Vec<Space> = spaces.into_values().collect();
@@ -1266,6 +1445,9 @@ fn make_space(space: Space, quiet: bool, input: &Input, quick: Quick, by_time: b
             unknown: aggregate
                 .and_then(|counts| counts.state.get("unknown").copied())
                 .unwrap_or(0),
+            error: aggregate
+                .and_then(|counts| counts.state.get("error").copied())
+                .unwrap_or(0),
         };
         // Hub state totals cover background waiting as working; the immutable rows carry the finer-grained flag.
         (
@@ -1295,6 +1477,7 @@ fn make_space(space: Space, quiet: bool, input: &Input, quick: Quick, by_time: b
                     unread: aggregate.state.get("unread").copied().unwrap_or(0),
                     idle: aggregate.state.get("idle").copied().unwrap_or(0),
                     unknown: aggregate.state.get("unknown").copied().unwrap_or(0),
+                    error: aggregate.state.get("error").copied().unwrap_or(0),
                 };
                 // The hub supplies state totals only. Waiting remains a property of the immutable session rows.
                 (
@@ -1500,6 +1683,10 @@ fn pane_number(row: &Row) -> Option<i64> {
 fn state_counts(rows: &[&Row]) -> StateCounts {
     let mut counts = StateCounts::default();
     for row in rows.iter().filter(|row| !row.nested_subtask) {
+        if row.is_error() {
+            counts.error += 1;
+            continue;
+        }
         match row.counted_state() {
             AgentState::NeedsYou => counts.needs_you += 1,
             AgentState::Working => counts.working += 1,
@@ -1516,6 +1703,7 @@ fn spoken(counts: &StateCounts, background_waiting: usize) -> String {
     let mut phrases = Vec::new();
     for (count, label) in [
         (counts.needs_you, "需要你"),       // i18n-ignore
+        (counts.error, "出错"),             // i18n-ignore
         (counts.working, "工作中"),         // i18n-ignore
         (counts.unread, "完成未看"),        // i18n-ignore
         (background_waiting, "后台等待中"), // i18n-ignore

@@ -111,7 +111,7 @@ describe("信息's page", () => {
 // Settings › Extensions › GitHub (persona#3178): the connector's own "Add to Inbox" switch, and the way to its page.
 describe("an extension's connector group", () => {
   const github = (inbox: boolean) => ({ id: "github", name: "GitHub", inbox }) as HubConnector;
-  const client: ScopedAssistantClient = { managerId: "assistant", key: "test", request: vi.fn(), subscribe: vi.fn() };
+  const client: ScopedAssistantClient = { managerId: "assistant", key: "test", adminUrl: vi.fn(), settingsUrl: vi.fn(), read: vi.fn(), request: vi.fn(), subscribe: vi.fn() };
   const draw = (c: HubConnector, onOpen?: (id: string) => void) =>
     renderToStaticMarkup(<ExtensionConnectorGroup c={c} client={client} reload={async () => {}} onOpen={onOpen} />);
 

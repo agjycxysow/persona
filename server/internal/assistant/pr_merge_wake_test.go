@@ -66,6 +66,9 @@ func TestGoldenPRMergedWakeLanguages(t *testing.T) {
 			PRURL:    pr1,
 			OtherPRs: []string{pr2},
 			Concern:  true,
+			Children: []prompts.ParentCloseoutChild{{
+				ID: "todo_child_1", Title: "Verify the API", PRs: []string{"https://github.com/example/app/pull/43"},
+			}},
 		})
 		if !strings.Contains(concernMulti, pr1) || !strings.Contains(concernMulti, pr2) || !strings.Contains(concernMulti, "concern_report") {
 			t.Fatalf("%s concern multi PR wake lost PR URLs or concern_report: %s", locale, concernMulti)

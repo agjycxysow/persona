@@ -55,6 +55,8 @@ type MachineConfig struct {
 	HerdrAutostart   *bool    `json:"herdr_autostart,omitempty"`
 	HerdrAutoinstall bool     `json:"herdr_autoinstall,omitempty"`
 	ClaudeStartDir   string   `json:"claude_start_dir,omitempty"`
+
+	PersonaStartedSessionsOnly bool `json:"persona_started_sessions_only,omitempty"`
 	// InboxDir is the receive folder transfers put files in (hub/config.go, docs/protocol/file-transfer.md).
 	InboxDir string `json:"inbox_dir,omitempty"`
 	// ClaudeGlobalHooks: the node puts report-only hooks into its default claude config directory (hub/config.go).
@@ -144,6 +146,7 @@ type Machine struct {
 	stateWriter     *nodeStateWriter
 	stateWriterMu   sync.Mutex // guards stateWriter for state.load, which reads it off the read loop
 	engineMu        sync.Mutex
+	personaFilterMu sync.Mutex // orders live node.configure updates with full handoffs
 	// eventRetire admits an ordinary event callback or retires its connection; never lets a retired event follow the replacement.
 	eventRetire sync.Mutex
 	link        *mgrLink      // kind link: the link Persona Link keeps open, nil while there is none
@@ -566,6 +569,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	m.mu.Lock()
 	p := m.peer
 	info := m.info
+	ready := m.sessionsReady
 	handoff := m.updateHandoff
 	m.mu.Unlock()
 	if handoff && (method == "assistant.send" || method == "assistant.warm") {
@@ -580,7 +584,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	if p == nil && ctx.Err() == nil && (m.waitWarm(ctx) || m.waitFirst(ctx)) {
 		m.mu.Lock()
-		p, info = m.peer, m.info
+		p, info, ready = m.peer, m.info, m.sessionsReady
 		m.mu.Unlock()
 	}
 	if info.Version != "" && info.EngineHosts == nil && devicewire.IsSessionStart(method) && proto.StartHost(params) != "" {
@@ -593,6 +597,16 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 			key = "hub-machine.node_protocol_new"
 		}
 		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: i18n.T(i18n.From(ctx), key)}
+	}
+	if method == "sessions.history" && p != nil && ready != nil {
+		// A warm snapshot is already visible while the node is still receiving its policy.
+		select {
+		case <-ready:
+		case <-p.Done():
+			return rpc.ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if (method == "session.skills" || method == "session.send") && !nodeHas(info, nodeproto.SessionSkills) {
 		var fields struct {
@@ -1187,7 +1201,15 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 				return nil, err
 			}
 		}
-		return map[string]any{"sessions": out}, nil
+		answer := map[string]any{"sessions": out}
+		if m.personaSessionFilter() {
+			ids, err := m.olderPersonaStarts(ctx)
+			if err != nil {
+				return nil, err
+			}
+			answer["older_persona_starts"] = ids
+		}
+		return answer, nil
 	case "usage.features": // what this manager keeps of the usage a node meters (usage_projects.go)
 		// temp_dirs: a temporary folder by its path, resolved like any directory (#16827), not only as :temp.
 		return map[string]any{"dirs": true, "temp_dirs": true}, nil

@@ -38,7 +38,9 @@ import persona.core.contracts.api.AssistantLaunchers
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.ChatAction
 import persona.core.contracts.api.ConversationSwitchRequest
+import persona.core.contracts.api.ExecutionConfig
 import persona.core.contracts.api.LauncherModels
+import persona.core.domain.models.ExecutionRules
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.isTraeCliId
 import persona.core.contracts.unknownAgentName
@@ -552,12 +554,15 @@ fun PersonaModelPill(
     leaderConversations: Set<String> = emptySet(),
     /** Called after a confirmed cross-engine conversation switch so the page can refresh authoritative state. */
     onSwitched: () -> Unit = {},
+    /** Four-dimension execution catalog & validation API; null or 404 falls back directly to JModelPanel. */
+    execution: ExecutionConfig? = null,
 ) {
     val res = LocalResources.current
     val features = LocalHubFeatures.current
     val scope = rememberCoroutineScope()
     val lists = remember(management) { ModelLists(scope) { operationFeedback(it).text.resolve(res) } }
     var open by remember { mutableStateOf(false) }
+    var forceClassicPanel by remember { mutableStateOf(false) }
     var prefs by rememberPanelPrefs(PanelScope.Assistant)
     var config by remember(management) { mutableStateOf<persona.core.contracts.api.AssistantConfig?>(null) }
     var configLoaded by remember(management) { mutableStateOf(false) }
@@ -569,7 +574,7 @@ fun PersonaModelPill(
     var switchError by remember(session?.key) { mutableStateOf<String?>(null) }
     var switching by remember(session?.key) { mutableStateOf(false) }
     var switchUncertain by remember(session?.key) { mutableStateOf(false) }
-    LaunchedEffect(open) { onOverlay(open) }
+    LaunchedEffect(open) { onOverlay(open); if (!open) forceClassicPanel = false }
     LaunchedEffect(openRequested) {
         if (openRequested) { open = true; onOpenHandled() }
     }
@@ -659,6 +664,8 @@ fun PersonaModelPill(
     LaunchedEffect(clearRequested) {
         if (clearRequested) { keep(null); onClearHandled() }
     }
+    val executionCatalog = rememberExecutionCatalog(execution, machineId, enabled = open && execution != null)
+    val recommended = remember(executionCatalog) { ExecutionRules.recommendedPicks(executionCatalog) }
     if (!open) return
     val running = session?.agent?.isNotBlank() == true
     val panel = PersonaModelPanel.panel(
@@ -734,6 +741,77 @@ fun PersonaModelPill(
                 switching = false
             }
         }
+    }
+    if (executionCatalog != null && recommended.isNotEmpty() && !forceClassicPanel && switchPick == null) {
+        SimpleModelSheet(
+            catalog = executionCatalog,
+            picks = recommended,
+            machine = machineId,
+            current = shownSession?.modelPick ?: ModelPick(
+                launcher = setup.provider,
+                model = panel.state.current?.model ?: setup.model,
+                effort = panel.state.current?.effort ?: setup.effort ?: shownSession?.effort,
+            ),
+            keptSession = if (kept) session else null,
+            management = management,
+            execution = execution,
+            header = {
+                PickStrip(chat, setup, named) {
+                    keep(null) { open = false }
+                }
+            },
+            onApply = { pick ->
+                if (needsExplicitSwitch(pick)) {
+                    switchPick = pick
+                    switchConfig = PanelConfig(pick.launcher, pick.model.orEmpty(), pick.effort)
+                    switchRequest = null
+                    switchError = null
+                    switchUncertain = false
+                    forceClassicPanel = true
+                    false
+                } else {
+                    val recent = if (pick.launcher.isNotBlank() && !pick.model.isNullOrBlank()) {
+                        PanelConfig(pick.launcher, pick.model.orEmpty(), pick.effort)
+                    } else null
+                    val s = session
+                    if (s == null || !kept) {
+                        recent?.let { prefs = prefs.pushRecent(it) }
+                        onPagePick(pick)
+                        if (pick.effort != null && pick.effort != session?.effort) onEffort?.invoke(pick.effort!!)
+                        true
+                    } else {
+                        val before = drawn
+                        drawn = DrawnPick(pick, s.rev)
+                        try {
+                            management?.setModelPick(s.key, pick)
+                            recent?.let { prefs = prefs.pushRecent(it) }
+                            onSwitched()
+                            true
+                        } catch (cancelled: CancellationException) {
+                            drawn = before
+                            throw cancelled
+                        } catch (error: Exception) {
+                            drawn = before
+                            onNotice(operationFeedback(error).text.resolve(res))
+                            false
+                        }
+                    }
+                }
+            },
+            onRestored = { restored ->
+                val s = session
+                if (s != null && kept) {
+                    drawn = DrawnPick(restored, s.rev)
+                    onSwitched()
+                } else {
+                    onPagePick(restored)
+                }
+            },
+            onNotice = onNotice,
+            onMore = { forceClassicPanel = true },
+            onDismiss = { open = false },
+        )
+        return
     }
     JModelPanel(panel.providers, panel.state, prefs, { prefs = it }, remember(res) { panelWords(res) },
         onPick = { picked ->

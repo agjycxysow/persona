@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A planned stop (systemctl restart, a deploy, an update: SIGTERM) that the apps should not notice
@@ -21,7 +23,7 @@ func (h *Hub) beginStop() {
 	if h.stopping.Swap(true) {
 		return
 	}
-	b, _ := json.Marshal(map[string]any{"type": "hub_restarting", "back_in_ms": restartBackIn.Milliseconds()})
+	b, _ := json.Marshal(proto.NewHubRestartingEvent(restartBackIn))
 	h.mu.Lock()
 	clients := make([]*client, 0, len(h.clients))
 	for c := range h.clients {
