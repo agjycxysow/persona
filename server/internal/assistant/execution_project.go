@@ -175,6 +175,10 @@ func (s *Service) withExecTurn(ctx context.Context, p map[string]any, pick model
 	}
 	p["exec"] = out.turn
 	p["launcher"], pick.Launcher = out.launcher, out.launcher
+	if spec.Model == "default" && out.turn.Spec.Model == "" {
+		pick.Model = ""
+		delete(p, "model") // also clean a placeholder saved before normalization existed
+	}
 	if out.turn.WireModel != "" {
 		pick.Model = out.turn.WireModel
 	}
@@ -208,6 +212,9 @@ func (s *Service) withBindingTurn(ctx context.Context, p map[string]any, launche
 		return
 	}
 	p["exec"] = out.turn
+	if model == "default" && out.turn.Spec.Model == "" {
+		delete(p, "model")
+	}
 	if out.folded && out.turn.WireModel != "" {
 		p["model"] = out.turn.WireModel
 		delete(p, "effort")

@@ -429,3 +429,20 @@ func TestDiscoveryBoundsExpandedEffortMetadata(t *testing.T) {
 		t.Fatal("effort metadata was not bounded")
 	}
 }
+
+func TestSavedDefaultPlaceholderDoesNotReachExecutionWire(t *testing.T) {
+	s, mux := launcherTestService(t)
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
+		t.Fatal(code, raw)
+	}
+	params := map[string]any{"model": "default"}
+	pick := s.withExecTurn(t.Context(), params, modelPick{Launcher: "gw-codex", Runtime: "codex", Channel: "gw", Model: "default"})
+	if pick.Model != "" || params["model"] != nil {
+		t.Fatalf("saved placeholder reached send: %+v %+v", pick, params)
+	}
+	params = map[string]any{"model": "default"}
+	s.withBindingTurn(t.Context(), params, "gw-codex", "default", "")
+	if params["model"] != nil {
+		t.Fatal("legacy binding forwarded a placeholder")
+	}
+}
