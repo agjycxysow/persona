@@ -138,7 +138,9 @@ and the preceding page's `last_id` as `after_id`; a missing, repeated or cycling
 
 Standard `{data: [{id}]}` lists work without additional metadata. Optional `display_name`, `family`, `protocols`,
 `max_input_tokens`, `max_tokens`, `capabilities` and `effort` enrich the existing channel `models` list. Unknown fields
-are ignored; missing capabilities and edges remain unknown and use the channel/runtime defaults. `bridged` protocols
+are ignored; missing capabilities and edges remain unknown and use the channel/runtime defaults. Effort metadata
+is capped at 16 distinct levels and model-ID-sized suffix templates, so expanding optional metadata cannot bypass
+the response-size bound. `bridged` protocols
 are experimental bridges. Effort suffixes expand `{id}` and `{level}`. Models remain in `ChannelConfig.models` and
 `ChannelSupply.models`; `ModelPolicy` describes how this one list is used, rather than duplicating the list.
 
