@@ -5173,3 +5173,10 @@ plus an adjacent optional custom model ID field; typing an ID keeps the executio
 Fixed connections retain their list-only choice. Connection details offer Refresh models with immediate busy state,
 a disabled duplicate action while pending, localized success/failure feedback and the saved list kept on failure.
 The refresh is explicit and never adds work to a conversation send. No new style or token is introduced.
+
+| Surface | Discovery and selection parity for this change |
+| --- | --- |
+| Hub | One explicit discovery operation updates the shared recommendations; manual overrides and process isolation are preserved. |
+| Web | Connections has manual refresh; passthrough model fields combine recommendations and a custom ID. |
+| Android | Existing catalog-alias readers keep their read-only compatibility projection; no native refresh or model-input UI changes. |
+| Apple | No execution-catalog reader or native UI changes in this change. |
