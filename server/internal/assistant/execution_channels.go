@@ -817,12 +817,25 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 	c := storedChannel{Name: in.Name, DisplayName: in.DisplayName, BaseURL: in.BaseURL, Auth: in.Auth, Proxy: in.Proxy,
 		NoProxy: in.NoProxy, Share: in.Share, ScopeMachines: in.ScopeMachines, Delivery: in.Delivery,
 		Endpoints: in.Endpoints, Models: in.Models, ModelPolicy: in.ModelPolicy, Quota: in.Quota, Created: now, Updated: now}
+	if c.ModelPolicy != nil {
+		policy := *c.ModelPolicy
+		policy.DiscoveredAt = time.Time{}
+		c.ModelPolicy = &policy
+	}
 	if i >= 0 {
 		old := r.catalog[i].upgradeLegacy(caps)
 		c.Created, c.KeySealed, c.HeadersSealed = old.Created, old.KeySealed, old.HeadersSealed
 		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
 		c.DiscoveredModels = old.DiscoveredModels
 		c.DiscoveryManual = old.DiscoveryManual
+		if c.ModelPolicy != nil {
+			policy := *c.ModelPolicy
+			policy.DiscoveredAt = time.Time{} // read-only: a client cannot forge a successful discovery
+			if old.ModelPolicy != nil {
+				policy.DiscoveredAt = old.ModelPolicy.DiscoveredAt
+			}
+			c.ModelPolicy = &policy
+		}
 		c.AliasNames = slices.Clone(old.AliasNames) // the names it had stay its names
 	}
 	// An older client's bindings say only names and Base URLs.
