@@ -12,6 +12,8 @@ registerHooks({
       return { url: 'persona-todo:repository', shortCircuit: true };
     if (specifier === '../platform/HubTransport' && context.parentURL?.endsWith('/TodoWorkspace.ets'))
       return { url: 'persona-todo:transport', shortCircuit: true };
+    if (specifier === '../core/ModelSpeed')
+      return { url: new URL('../core/ModelSpeed.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);

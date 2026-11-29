@@ -10,6 +10,7 @@ registerHooks({
       if (specifier === './ClientModel') return { url: 'persona-session:client', shortCircuit: true };
       if (specifier === './HubRepository') return { url: 'persona-session:repository', shortCircuit: true };
       if (specifier === '../platform/HubTransport') return { url: 'persona-session:transport', shortCircuit: true };
+      if (specifier === '../core/FilePermissions') return { url: new URL('../core/FilePermissions.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };

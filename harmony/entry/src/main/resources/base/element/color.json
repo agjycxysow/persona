@@ -443,6 +443,62 @@
     {
       "name": "persona_knowledge_neutral_wash",
       "value": "#0F000000"
+    },
+    {
+      "name": "export_card_light_bg",
+      "value": "#F5F6FA"
+    },
+    {
+      "name": "export_card_light_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "export_card_light_ink",
+      "value": "#111827"
+    },
+    {
+      "name": "export_card_light_secondary",
+      "value": "#6B7280"
+    },
+    {
+      "name": "export_card_light_bubble",
+      "value": "#007AFF"
+    },
+    {
+      "name": "export_card_light_on_bubble",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "export_card_light_border",
+      "value": "#14000000"
+    },
+    {
+      "name": "export_card_dark_bg",
+      "value": "#101012"
+    },
+    {
+      "name": "export_card_dark_surface",
+      "value": "#1C1C1E"
+    },
+    {
+      "name": "export_card_dark_ink",
+      "value": "#F5F5F7"
+    },
+    {
+      "name": "export_card_dark_secondary",
+      "value": "#A1A1AA"
+    },
+    {
+      "name": "export_card_dark_bubble",
+      "value": "#0A84FF"
+    },
+    {
+      "name": "export_card_dark_on_bubble",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "export_card_dark_border",
+      "value": "#28FFFFFF"
     }
   ]
 }

@@ -10839,6 +10839,346 @@
     {
       "name": "storage_map_error_failed",
       "value": "Couldn’t load disk storage usage."
+    },
+    {
+      "name": "connector_thread_open",
+      "value": "Open Thread"
+    },
+    {
+      "name": "connector_thread_title",
+      "value": "Thread"
+    },
+    {
+      "name": "connector_thread_show_earlier",
+      "value": "Show Earlier Messages"
+    },
+    {
+      "name": "connector_thread_quote_reply",
+      "value": "Quote Reply"
+    },
+    {
+      "name": "connector_thread_quoting",
+      "value": "Quoting {name}"
+    },
+    {
+      "name": "connector_thread_cancel_quote",
+      "value": "Cancel Reply"
+    },
+    {
+      "name": "connector_thread_reply_placeholder",
+      "value": "Reply in thread…"
+    },
+    {
+      "name": "connector_thread_comment_placeholder",
+      "value": "Comment on thread…"
+    },
+    {
+      "name": "connector_thread_edited",
+      "value": "Edited"
+    },
+    {
+      "name": "connector_thread_open_github",
+      "value": "Open in GitHub"
+    },
+    {
+      "name": "connector_thread_description",
+      "value": "Description"
+    },
+    {
+      "name": "connector_thread_no_description",
+      "value": "No description"
+    },
+    {
+      "name": "connector_thread_state_open",
+      "value": "Open"
+    },
+    {
+      "name": "connector_thread_state_merged",
+      "value": "Merged"
+    },
+    {
+      "name": "connector_thread_state_closed",
+      "value": "Closed"
+    },
+    {
+      "name": "connector_thread_state_draft",
+      "value": "Draft"
+    },
+    {
+      "name": "connector_thread_group",
+      "value": "{source} group"
+    },
+    {
+      "name": "connector_thread_group_members",
+      "value": "{source} group · {count} members"
+    },
+    {
+      "name": "connector_thread_channel",
+      "value": "{source} channel"
+    },
+    {
+      "name": "connector_thread_channel_members",
+      "value": "{source} channel · {count} subscribers"
+    },
+    {
+      "name": "connector_thread_unavailable",
+      "value": "This item has no conversation thread to load."
+    },
+    {
+      "name": "connector_thread_reply_failed",
+      "value": "Could not send reply"
+    },
+    {
+      "name": "connector_thread_checks",
+      "value": "{count} checks"
+    },
+    {
+      "name": "connector_thread_review_approved",
+      "value": "approved"
+    },
+    {
+      "name": "connector_thread_review_changes_requested",
+      "value": "requested changes"
+    },
+    {
+      "name": "connector_thread_review_dismissed",
+      "value": "review dismissed"
+    },
+    {
+      "name": "connector_thread_review_reviewed",
+      "value": "reviewed"
+    },
+    {
+      "name": "session_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "session_speed_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "session_speed_standard_detail",
+      "value": "Default inference speed and standard quota"
+    },
+    {
+      "name": "session_speed_fast",
+      "value": "Fast"
+    },
+    {
+      "name": "session_speed_fast_detail",
+      "value": "Uses more quota"
+    },
+    {
+      "name": "session_speed_applies_next_turn",
+      "value": "Applies next turn"
+    },
+    {
+      "name": "session_speed_changing",
+      "value": "Changing Speed…"
+    },
+    {
+      "name": "session_starting",
+      "value": "Starting"
+    },
+    {
+      "name": "session_view_only",
+      "value": "This session is view-only"
+    },
+    {
+      "name": "file_info",
+      "value": "Info"
+    },
+    {
+      "name": "file_info_folder",
+      "value": "Folder"
+    },
+    {
+      "name": "file_info_broken_link",
+      "value": "Broken Link"
+    },
+    {
+      "name": "file_info_symlink_to",
+      "value": "Link to {kind}"
+    },
+    {
+      "name": "file_info_size",
+      "value": "Size"
+    },
+    {
+      "name": "file_info_contents",
+      "value": "Contents"
+    },
+    {
+      "name": "file_info_items_count",
+      "value": "{count} items"
+    },
+    {
+      "name": "file_info_items_more",
+      "value": "More than {count} items"
+    },
+    {
+      "name": "file_info_created",
+      "value": "Created"
+    },
+    {
+      "name": "file_info_modified",
+      "value": "Modified"
+    },
+    {
+      "name": "file_info_ctime",
+      "value": "Attributes Changed"
+    },
+    {
+      "name": "file_info_link_section",
+      "value": "Link"
+    },
+    {
+      "name": "file_info_link_says",
+      "value": "Link Says"
+    },
+    {
+      "name": "file_info_link_real",
+      "value": "Real Location"
+    },
+    {
+      "name": "file_info_link_missing",
+      "value": "What it points to is not there"
+    },
+    {
+      "name": "file_info_go_real",
+      "value": "Go to Real Location"
+    },
+    {
+      "name": "file_info_missing",
+      "value": "It is not there anymore, or it cannot be read right now."
+    },
+    {
+      "name": "file_info_path_copied",
+      "value": "Path copied"
+    },
+    {
+      "name": "file_permissions",
+      "value": "Permissions"
+    },
+    {
+      "name": "file_perm_who",
+      "value": "Who Can Do What"
+    },
+    {
+      "name": "file_perm_code",
+      "value": "Permission Code"
+    },
+    {
+      "name": "file_perm_change",
+      "value": "Change Permissions…"
+    },
+    {
+      "name": "file_perm_owner",
+      "value": "Owner"
+    },
+    {
+      "name": "file_perm_group",
+      "value": "Group"
+    },
+    {
+      "name": "file_perm_others",
+      "value": "Everyone else"
+    },
+    {
+      "name": "file_perm_col_read",
+      "value": "Read"
+    },
+    {
+      "name": "file_perm_col_write",
+      "value": "Write"
+    },
+    {
+      "name": "file_perm_col_run",
+      "value": "Run"
+    },
+    {
+      "name": "file_perm_run_hint",
+      "value": "Run lets a script run; for a folder, it lets people open it."
+    },
+    {
+      "name": "file_perm_before",
+      "value": "Before"
+    },
+    {
+      "name": "file_perm_confirm_title",
+      "value": "Change permissions of {name}?"
+    },
+    {
+      "name": "file_perm_confirm_action",
+      "value": "Change"
+    },
+    {
+      "name": "file_perm_changed_toast",
+      "value": "Permissions changed"
+    },
+    {
+      "name": "file_perm_access_7",
+      "value": "Read, Write & Run"
+    },
+    {
+      "name": "file_perm_access_6",
+      "value": "Read & Write"
+    },
+    {
+      "name": "file_perm_access_5",
+      "value": "Read & Run"
+    },
+    {
+      "name": "file_perm_access_4",
+      "value": "Read Only"
+    },
+    {
+      "name": "file_perm_access_3",
+      "value": "Write & Run"
+    },
+    {
+      "name": "file_perm_access_2",
+      "value": "Write Only"
+    },
+    {
+      "name": "file_perm_access_1",
+      "value": "Run Only"
+    },
+    {
+      "name": "file_perm_access_0",
+      "value": "No Access"
+    },
+    {
+      "name": "export_mode_markdown",
+      "value": "Markdown"
+    },
+    {
+      "name": "export_mode_card",
+      "value": "Image Card"
+    },
+    {
+      "name": "export_card_theme_light",
+      "value": "Light"
+    },
+    {
+      "name": "export_card_theme_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "export_card_save_share",
+      "value": "Save / Share Image"
+    },
+    {
+      "name": "export_card_saved_fallback",
+      "value": "Image preview saved locally; share sheet unavailable here"
+    },
+    {
+      "name": "export_card_snapshot_fallback",
+      "value": "Snapshot unavailable in this environment; copied Markdown instead"
+    },
+    {
+      "name": "export_card_omitted_notice",
+      "value": "Showing latest {count} messages on card"
     }
   ]
 }

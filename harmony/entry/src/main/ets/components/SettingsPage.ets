@@ -16,6 +16,7 @@ import { nativeNotifications, NativeNotifications } from '../platform/NativeNoti
 import { listScheduleTemplates } from '../core/ScheduleTemplates';
 import type { ScheduleTemplate } from '../core/ScheduleTemplates';
 import { DeviceLook, deviceLook } from '../models/DeviceLook';
+import { SpeedOption, speedOptionsForSession } from '../core/ModelSpeed';
 import { AgentWorkspace } from '../models/AgentWorkspace';
 import { Colors } from '../design/Colors';
 import { PhoneAppearanceSettings } from './PhoneAppearanceSettings';
@@ -75,6 +76,7 @@ export struct SettingsPage {
   @Local permissionMode: string = '';
   @Local effortMode: string = '';
   @Local sessionModel: string = '';
+  @Local serviceTier: string = '';
   @Local scheduleEditOpen: boolean = false;
   @Local extensionPreviewOpen: boolean = false;
   @Local licenseNoticesOpen: boolean = false;
@@ -157,9 +159,10 @@ export struct SettingsPage {
     else if (page === 'extension_catalog') await this.management.loadExtensionCatalog(owner);
     if (!current()) return;
     this.purposeIndex = Math.max(0, this.management.catalogPurposes.findIndex((item: Record<string, Object>) => Wire.text(item, 'id') === this.management.selectedId));
-    if (['session_permissions', 'session_effort', 'session_model'].includes(page) && owner.target() !== sessionTarget) return;
+    if (['session_permissions', 'session_effort', 'session_model', 'session_speed'].includes(page) && owner.target() !== sessionTarget) return;
     this.permissionMode = Wire.text(owner.selected.data(), 'permission_mode'); this.effortMode = Wire.text(owner.selected.data(), 'effort');
     this.sessionModel = Wire.text(owner.selected.data(), 'model');
+    this.serviceTier = Wire.text(owner.selected.data(), 'service_tier');
   }
   private openDetail(page: string, item?: ManagementRow): void {
     if (!this.mounted || !this.active) return;
@@ -172,7 +175,7 @@ export struct SettingsPage {
   @Monitor('active') machineVisibilityChanged(): void { this.appearanceRevision++; if (!this.active) { this.machineRevision++; if (this.page === 'appearance') this.look.bind(undefined); } else if (this.mounted) { this.loadSettingsPage(); this.loadLook(); } }
   @Monitor('model.connected') settingsConnectionChanged(): void { if (this.mounted && this.active) { if (this.model.connected) this.loadSettingsPage(); this.loadLook(); } }
   @Monitor('model.profile', 'model.forgottenEpoch', 'model.connected') scheduleOwnerChanged(): void { this.appearanceRevision++; this.syncCatalogRows(); this.syncManagementRows(); this.management.scheduleReceiptChat(this.model); this.loadLook(); }
-  @Monitor('page') settingsPageChanged(): void { this.appearanceRevision++; if (this.mounted && this.active && ['session_model', 'session_effort', 'session_permissions'].includes(this.page)) this.loadSettingsPage(); }
+  @Monitor('page') settingsPageChanged(): void { this.appearanceRevision++; if (this.mounted && this.active && ['session_model', 'session_effort', 'session_permissions', 'session_speed'].includes(this.page)) this.loadSettingsPage(); }
   @Monitor('management.catalogRows') catalogRowsChanged(): void { this.syncCatalogRows(); }
 
   @Monitor('management.rows', 'management.scheduleRuns', 'management.channelDetail', 'management.selectedId', 'page', 'model.profile', 'machineOwner')
@@ -297,10 +300,16 @@ export struct SettingsPage {
     return values;
   }
   private modeOptionsFor(field: string): string[] {
+    if (field === 'service_tier') return speedOptionsForSession(this.model.selected.data()).map((opt: SpeedOption) => opt.id);
     if (field === 'model') return this.management.providerModels.map((item: Record<string, Object>) => Wire.text(item, 'id'));
     return field === 'permission_mode' ? this.modeOptions() : Wire.strings(this.model.selected.data(), 'efforts');
   }
   private modeName(field: string, value: string): string {
+    if (field === 'service_tier') {
+      if (value === 'default') return tr('session_speed_standard');
+      if (value === 'priority') return tr('session_speed_fast');
+      return value;
+    }
     if (field === 'permission_mode') {
       return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(value)
         ? tr('assistant_feed_permission_' + value) : value;
@@ -313,9 +322,11 @@ export struct SettingsPage {
     return tr(value);
   }
   private modeLabel(field: string): string {
+    if (field === 'service_tier') return tr('session_speed');
     return tr(field === 'model' ? 'model' : field === 'effort' ? 'reasoning_effort' : 'permission_mode');
   }
   private modeDraft(field: string): string {
+    if (field === 'service_tier') return this.serviceTier;
     return field === 'model' ? this.sessionModel : field === 'effort' ? this.effortMode : this.permissionMode;
   }
   private currentModeName(field: string): string {
@@ -747,9 +758,28 @@ export struct SettingsPage {
                 if (!value) return;
                 if (field === 'permission_mode') this.permissionMode = value;
                 else if (field === 'effort') this.effortMode = value;
+                else if (field === 'service_tier') this.serviceTier = value;
                 else this.sessionModel = value;
               })
           } }
+          if (field === 'service_tier') {
+            ForEach(speedOptionsForSession(this.model.selected.data()), (opt: SpeedOption) => {
+              ListItem() {
+                ComposeListItemV2({
+                  contentItemV2: new ContentItemV2({
+                    primaryText: tr(opt.titleKey),
+                    secondaryText: tr(opt.detailKey)
+                  })
+                })
+              }
+            }, (opt: SpeedOption) => opt.id)
+            ListItem() {
+              Text(tr('session_speed_applies_next_turn'))
+                .fontSize(Tokens.typeCaption)
+                .fontColor(Colors.secondary)
+                .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
+            }
+          }
           ListItem() { Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('save')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('save', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('save')).bindTips(tr('save')).enabled(!this.management.saving &&
             !this.management.loading && this.modeOptionsFor(field).includes(this.modeDraft(field)) && this.modeDraft(field) !== Wire.text(this.model.selected.data(), field))
             .onClick(() => this.saveMode(field)) }
@@ -1693,6 +1723,7 @@ export struct SettingsPage {
       else if (this.page === 'session_permissions') this.sessionModePage('permission_mode')
       else if (this.page === 'session_effort') this.sessionModePage('effort')
       else if (this.page === 'session_model') this.sessionModePage('model')
+      else if (this.page === 'session_speed') this.sessionModePage('service_tier')
       else if (this.page === 'machines') this.machinesPage()
       else if (this.page === 'schedules') this.schedulesPage()
       else if (this.page === 'triage') this.triagePage()
@@ -1709,7 +1740,7 @@ export struct SettingsPage {
       else if (this.page === 'privacy') this.privacyPage()
       else if (this.page === 'diagnostics') this.diagnosticsPage()
       else this.delegatedPage()
-      if (this.management.error && !['models', 'session_permissions', 'session_effort', 'session_model', 'machines', 'schedules', 'triage', 'extensions', 'connectors', 'channels', 'ledger', 'extension_detail', 'connector_detail', 'channel_detail', 'extension_catalog'].includes(this.page))
+      if (this.management.error && !['models', 'session_permissions', 'session_effort', 'session_model', 'session_speed', 'machines', 'schedules', 'triage', 'extensions', 'connectors', 'channels', 'ledger', 'extension_detail', 'connector_detail', 'channel_detail', 'extension_catalog'].includes(this.page))
         Text(trError(this.management.error)).fontColor($r('app.color.persona_danger')).padding(Tokens.inset)
     }.width('100%').height('100%')
       .bindSheet($$this.extensionPreviewOpen, this.extensionPreviewForm(), { title: { title: tr(Wire.bool(this.management.preview, 'upgrade') ? 'upgrade' : 'install') + ' · ' + tr('permissions') }, height: SheetSize.LARGE, showClose: true })

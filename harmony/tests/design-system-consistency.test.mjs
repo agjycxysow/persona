@@ -126,6 +126,9 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'components/PushInterceptsSheet.ets',
     'components/OwnerApprovalSheet.ets',
     'components/StorageUsageSheet.ets',
+    'components/ConnectorThreadSheet.ets',
+    'components/FileInfoSheet.ets',
+    'components/SessionComposerModeChip.ets',
     'models/KnowledgeListPresentation.ets'
   ];
 

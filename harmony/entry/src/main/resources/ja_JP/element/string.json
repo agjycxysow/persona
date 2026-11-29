@@ -10839,6 +10839,346 @@
     {
       "name": "storage_map_error_failed",
       "value": "ディスク使用状況を読み込めませんでした。"
+    },
+    {
+      "name": "connector_thread_open",
+      "value": "スレッドを開く"
+    },
+    {
+      "name": "connector_thread_title",
+      "value": "スレッド"
+    },
+    {
+      "name": "connector_thread_show_earlier",
+      "value": "以前のメッセージを表示"
+    },
+    {
+      "name": "connector_thread_quote_reply",
+      "value": "引用返信"
+    },
+    {
+      "name": "connector_thread_quoting",
+      "value": "{name} を引用"
+    },
+    {
+      "name": "connector_thread_cancel_quote",
+      "value": "引用をキャンセル"
+    },
+    {
+      "name": "connector_thread_reply_placeholder",
+      "value": "スレッドに返信…"
+    },
+    {
+      "name": "connector_thread_comment_placeholder",
+      "value": "コメントを入力…"
+    },
+    {
+      "name": "connector_thread_edited",
+      "value": "編集済み"
+    },
+    {
+      "name": "connector_thread_open_github",
+      "value": "GitHub で開く"
+    },
+    {
+      "name": "connector_thread_description",
+      "value": "説明"
+    },
+    {
+      "name": "connector_thread_no_description",
+      "value": "説明なし"
+    },
+    {
+      "name": "connector_thread_state_open",
+      "value": "オープン"
+    },
+    {
+      "name": "connector_thread_state_merged",
+      "value": "マージ済み"
+    },
+    {
+      "name": "connector_thread_state_closed",
+      "value": "クローズ"
+    },
+    {
+      "name": "connector_thread_state_draft",
+      "value": "下書き"
+    },
+    {
+      "name": "connector_thread_group",
+      "value": "{source} グループ"
+    },
+    {
+      "name": "connector_thread_group_members",
+      "value": "{source} グループ · {count} 人"
+    },
+    {
+      "name": "connector_thread_channel",
+      "value": "{source} チャンネル"
+    },
+    {
+      "name": "connector_thread_channel_members",
+      "value": "{source} チャンネル · {count} 登録者"
+    },
+    {
+      "name": "connector_thread_unavailable",
+      "value": "この項目には読み込めるスレッドがありません。"
+    },
+    {
+      "name": "connector_thread_reply_failed",
+      "value": "返信を送信できませんでした"
+    },
+    {
+      "name": "connector_thread_checks",
+      "value": "{count} 件のチェック"
+    },
+    {
+      "name": "connector_thread_review_approved",
+      "value": "承認"
+    },
+    {
+      "name": "connector_thread_review_changes_requested",
+      "value": "変更を要求"
+    },
+    {
+      "name": "connector_thread_review_dismissed",
+      "value": "レビュー却下"
+    },
+    {
+      "name": "connector_thread_review_reviewed",
+      "value": "レビュー済み"
+    },
+    {
+      "name": "session_speed",
+      "value": "速度"
+    },
+    {
+      "name": "session_speed_standard",
+      "value": "標準"
+    },
+    {
+      "name": "session_speed_standard_detail",
+      "value": "通常の推論速度と標準クォータ"
+    },
+    {
+      "name": "session_speed_fast",
+      "value": "高速"
+    },
+    {
+      "name": "session_speed_fast_detail",
+      "value": "クォータ消費が増加します"
+    },
+    {
+      "name": "session_speed_applies_next_turn",
+      "value": "次のターンから適用されます"
+    },
+    {
+      "name": "session_speed_changing",
+      "value": "速度を変更中…"
+    },
+    {
+      "name": "session_starting",
+      "value": "起動中"
+    },
+    {
+      "name": "session_view_only",
+      "value": "このセッションは閲覧専用です"
+    },
+    {
+      "name": "file_info",
+      "value": "情報"
+    },
+    {
+      "name": "file_info_folder",
+      "value": "フォルダ"
+    },
+    {
+      "name": "file_info_broken_link",
+      "value": "壊れたリンク"
+    },
+    {
+      "name": "file_info_symlink_to",
+      "value": "{kind} へのリンク"
+    },
+    {
+      "name": "file_info_size",
+      "value": "サイズ"
+    },
+    {
+      "name": "file_info_contents",
+      "value": "内容"
+    },
+    {
+      "name": "file_info_items_count",
+      "value": "{count} 項目"
+    },
+    {
+      "name": "file_info_items_more",
+      "value": "{count} 項目以上"
+    },
+    {
+      "name": "file_info_created",
+      "value": "作成日時"
+    },
+    {
+      "name": "file_info_modified",
+      "value": "変更日時"
+    },
+    {
+      "name": "file_info_ctime",
+      "value": "属性変更日時"
+    },
+    {
+      "name": "file_info_link_section",
+      "value": "リンク"
+    },
+    {
+      "name": "file_info_link_says",
+      "value": "リンク先"
+    },
+    {
+      "name": "file_info_link_real",
+      "value": "実際の場所"
+    },
+    {
+      "name": "file_info_link_missing",
+      "value": "リンク先が見つかりません"
+    },
+    {
+      "name": "file_info_go_real",
+      "value": "実際の場所へ移動"
+    },
+    {
+      "name": "file_info_missing",
+      "value": "ファイルが存在しないか、現在読み取れません。"
+    },
+    {
+      "name": "file_info_path_copied",
+      "value": "パスをコピーしました"
+    },
+    {
+      "name": "file_permissions",
+      "value": "アクセス権"
+    },
+    {
+      "name": "file_perm_who",
+      "value": "アクセス権限"
+    },
+    {
+      "name": "file_perm_code",
+      "value": "パーミッションコード"
+    },
+    {
+      "name": "file_perm_change",
+      "value": "アクセス権を変更…"
+    },
+    {
+      "name": "file_perm_owner",
+      "value": "オーナー"
+    },
+    {
+      "name": "file_perm_group",
+      "value": "グループ"
+    },
+    {
+      "name": "file_perm_others",
+      "value": "その他"
+    },
+    {
+      "name": "file_perm_col_read",
+      "value": "読取"
+    },
+    {
+      "name": "file_perm_col_write",
+      "value": "書込"
+    },
+    {
+      "name": "file_perm_col_run",
+      "value": "実行"
+    },
+    {
+      "name": "file_perm_run_hint",
+      "value": "実行権限によりスクリプト実行やフォルダの参照が可能になります。"
+    },
+    {
+      "name": "file_perm_before",
+      "value": "変更前"
+    },
+    {
+      "name": "file_perm_confirm_title",
+      "value": "「{name}」のアクセス権を変更しますか？"
+    },
+    {
+      "name": "file_perm_confirm_action",
+      "value": "変更"
+    },
+    {
+      "name": "file_perm_changed_toast",
+      "value": "アクセス権を変更しました"
+    },
+    {
+      "name": "file_perm_access_7",
+      "value": "読取・書込・実行"
+    },
+    {
+      "name": "file_perm_access_6",
+      "value": "読取・書込"
+    },
+    {
+      "name": "file_perm_access_5",
+      "value": "読取・実行"
+    },
+    {
+      "name": "file_perm_access_4",
+      "value": "読取専用"
+    },
+    {
+      "name": "file_perm_access_3",
+      "value": "書込・実行"
+    },
+    {
+      "name": "file_perm_access_2",
+      "value": "書込専用"
+    },
+    {
+      "name": "file_perm_access_1",
+      "value": "実行専用"
+    },
+    {
+      "name": "file_perm_access_0",
+      "value": "アクセス不可"
+    },
+    {
+      "name": "export_mode_markdown",
+      "value": "Markdown"
+    },
+    {
+      "name": "export_mode_card",
+      "value": "画像カード"
+    },
+    {
+      "name": "export_card_theme_light",
+      "value": "ライト"
+    },
+    {
+      "name": "export_card_theme_dark",
+      "value": "ダーク"
+    },
+    {
+      "name": "export_card_save_share",
+      "value": "画像を保存 / 共有"
+    },
+    {
+      "name": "export_card_saved_fallback",
+      "value": "画像はローカルに保存されました（共有シートは利用できません）"
+    },
+    {
+      "name": "export_card_snapshot_fallback",
+      "value": "この環境ではスナップショットが利用できないため、Markdown をコピーしました"
+    },
+    {
+      "name": "export_card_omitted_notice",
+      "value": "画像カードには最新 {count} 件のメッセージを表示しています"
     }
   ]
 }

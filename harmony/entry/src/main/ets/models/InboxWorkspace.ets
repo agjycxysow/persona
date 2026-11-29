@@ -4,6 +4,18 @@ import { HubRepository, segment } from './HubRepository';
 import { MutationRecord } from './MutationStore';
 import { ResourceRow, Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
+import type { ThreadChat, ThreadMessage } from '../core/ConnectorThread';
+import {
+  buildConnectorThreadPath,
+  buildConnectorThreadReplyBody,
+  buildConnectorThreadReplyPath,
+  CONNECTOR_THREAD_DEFAULT_LIMIT,
+  formatGitHubQuoteReply,
+  isGitHubThreadKind,
+  mergeOlderThreadMessages,
+  mergeRefreshedThreadMessages,
+  parseThreadPage
+} from '../core/ConnectorThread';
 
 const MAX_MESSAGE_PAGE: number = 50;
 const MAX_UPLOAD_BYTES: number = 32 * 1024 * 1024;
@@ -368,6 +380,15 @@ export class InboxWorkspace {
   @Trace referenceMode: boolean = false;
   @Trace referenceThreadId: string = '';
   @Trace referenceThreadTitle: string = '';
+  @Trace connectorThreadChat: ThreadChat | undefined = undefined;
+  @Trace connectorThreadMessages: ThreadMessage[] = [];
+  @Trace connectorThreadBefore: string = '';
+  @Trace connectorThreadLoaded: boolean = false;
+  @Trace connectorThreadLoading: boolean = false;
+  @Trace connectorThreadLoadingOlder: boolean = false;
+  @Trace connectorThreadSending: boolean = false;
+  @Trace connectorThreadError: string = '';
+  @Trace connectorThreadUnavailable: boolean = false;
 
   private client: ClientModel | undefined;
   private boundRepo: HubRepository | undefined;
@@ -809,6 +830,9 @@ export class InboxWorkspace {
     this.referenceMode = false; this.referenceThreadId = ''; this.referenceThreadTitle = '';
     this.currentThreadRootMessage = ''; this.currentThreadCanReply = false; this.referenceThreadLoaded = false;
     this.kbChat = {};
+    this.connectorThreadChat = undefined; this.connectorThreadMessages = []; this.connectorThreadBefore = '';
+    this.connectorThreadLoaded = false; this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false;
+    this.connectorThreadSending = false; this.connectorThreadError = ''; this.connectorThreadUnavailable = false;
   }
 
   private capture(row: ResourceRow | undefined = this.selected): OwnerSnapshot {
@@ -825,6 +849,10 @@ export class InboxWorkspace {
     if (!this.active || !client || client !== owner.client) return false;
     if (client.profile.id !== owner.groupId || client.connectionGeneration() !== owner.generation || client.scope() !== owner.scope) return false;
     try { return client.repo() === owner.repo && this.boundRepo === owner.repo; } catch (_) { return false; }
+  }
+
+  private ownsConnector(owner: OwnerSnapshot): boolean {
+    return this.owns(owner) && owner.client.owns(owner.generation, owner.scope);
   }
 
   private owns(owner: OwnerSnapshot, rowRequired: boolean = true): boolean {
@@ -1818,6 +1846,118 @@ export class InboxWorkspace {
       if (error.status === 401 || error.status === 403) return 'permission_denied';
     }
     return error.message || 'failed';
+  }
+
+  connectorThreadId(): string {
+    const connector = Wire.object(this.detail, 'connector');
+    return Wire.text(connector, 'thread');
+  }
+
+  connectorSourceId(): string {
+    return Wire.text(this.detail, 'source', Wire.text(this.selected.data(), 'source'));
+  }
+
+  hasConnectorThread(): boolean {
+    return !!this.connectorThreadId() && !!this.connectorSourceId();
+  }
+
+  async loadConnectorThread(): Promise<void> {
+    const connector = this.connectorSourceId();
+    const thread = this.connectorThreadId();
+    if (!connector || !thread) return;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (error) {
+      this.connectorThreadError = error instanceof Error ? error.message : 'offline';
+      this.connectorThreadLoaded = true;
+      return;
+    }
+    this.connectorThreadLoading = true;
+    this.connectorThreadError = '';
+    try {
+      const path = buildConnectorThreadPath(connector, thread, '', CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const raw = await owner.repo.call(path);
+      if (!this.ownsConnector(owner)) return;
+      const page = parseThreadPage(raw);
+      this.connectorThreadChat = page.chat;
+      this.connectorThreadMessages = page.messages;
+      this.connectorThreadBefore = page.before;
+      this.connectorThreadUnavailable = false;
+    } catch (error) {
+      if (!this.ownsConnector(owner)) return;
+      const httpError = error as HttpFailure;
+      const noConv = httpError instanceof HttpFailure && (httpError.status === 404 || (httpError.status === 409 && httpError.code !== 'unavailable'));
+      this.connectorThreadError = noConv ? '' : this.errorCode(error as Error);
+      this.connectorThreadUnavailable = this.connectorThreadMessages.length === 0;
+    } finally {
+      if (this.ownsConnector(owner)) {
+        this.connectorThreadLoading = false;
+        this.connectorThreadLoaded = true;
+      }
+    }
+  }
+
+  async loadOlderConnectorThread(): Promise<boolean> {
+    const connector = this.connectorSourceId();
+    const thread = this.connectorThreadId();
+    const before = this.connectorThreadBefore;
+    if (!connector || !thread || !before || this.connectorThreadLoadingOlder) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (_) { return false; }
+    this.connectorThreadLoadingOlder = true;
+    try {
+      const path = buildConnectorThreadPath(connector, thread, before, CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const raw = await owner.repo.call(path);
+      if (!this.ownsConnector(owner)) return false;
+      const page = parseThreadPage(raw);
+      this.connectorThreadMessages = mergeOlderThreadMessages(this.connectorThreadMessages, page.messages);
+      this.connectorThreadBefore = page.before;
+      this.connectorThreadError = '';
+      return true;
+    } catch (error) {
+      if (this.ownsConnector(owner)) this.connectorThreadError = this.errorCode(error as Error);
+      return false;
+    } finally {
+      if (this.ownsConnector(owner)) this.connectorThreadLoadingOlder = false;
+    }
+  }
+
+  async replyConnectorThread(text: string, quote?: ThreadMessage): Promise<boolean> {
+    const connector = this.connectorSourceId();
+    const thread = this.connectorThreadId();
+    const action = this.connectorThreadChat?.reply || '';
+    const trimmed = text.trim();
+    if (!connector || !thread || !action || !trimmed || this.connectorThreadSending) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (error) {
+      this.connectorThreadError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const isGitHub = this.connectorThreadChat ? isGitHubThreadKind(this.connectorThreadChat.kind) : false;
+    const outboundText = isGitHub ? formatGitHubQuoteReply(quote, trimmed) : trimmed;
+    const replyToId = isGitHub ? '' : (quote?.id || '');
+    this.connectorThreadSending = true;
+    this.connectorThreadError = '';
+    try {
+      const replyPath = buildConnectorThreadReplyPath(connector, owner.managerId);
+      const body = buildConnectorThreadReplyBody(thread, action, outboundText, replyToId);
+      await owner.repo.call(replyPath, 'POST', body);
+      if (!this.ownsConnector(owner)) return false;
+    } catch (error) {
+      if (this.ownsConnector(owner)) this.connectorThreadError = this.errorCode(error as Error);
+      return false;
+    } finally {
+      if (this.ownsConnector(owner)) this.connectorThreadSending = false;
+    }
+    try {
+      const refreshPath = buildConnectorThreadPath(connector, thread, '', CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const refreshedRaw = await owner.repo.call(refreshPath);
+      if (!this.ownsConnector(owner)) return false;
+      const refreshed = parseThreadPage(refreshedRaw);
+      this.connectorThreadMessages = mergeRefreshedThreadMessages(this.connectorThreadMessages, refreshed.messages);
+      this.connectorThreadChat = refreshed.chat;
+      this.connectorThreadBefore = refreshed.before || this.connectorThreadBefore;
+    } catch (_) { /* Keep reply success even if follow-up refresh fails. */ }
+    return true;
   }
 }
 

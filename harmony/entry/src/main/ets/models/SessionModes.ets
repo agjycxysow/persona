@@ -1,4 +1,5 @@
 import { ResourceRow, Wire } from './Wire';
+import { speedOptionsForSession, speedUnavailableReason } from '../core/ModelSpeed';
 
 export function sessionModelLauncher(data: Record<string, Object>): string {
   const named = Wire.text(data, 'launcher');
@@ -14,6 +15,12 @@ export function sessionModelLauncher(data: Record<string, Object>): string {
 }
 
 export function sessionModeAvailable(row: ResourceRow, field: string): boolean {
+  const sid = row.session || row.id;
+  if (field === 'service_tier') {
+    if (!['session', 'conversation'].includes(row.kind) || !row.machine || !sid) return false;
+    const data = row.data();
+    return speedOptionsForSession(data).length > 0 && !speedUnavailableReason(data);
+  }
   if (row.kind !== 'session' || !row.machine || !row.session) return false;
   const data = row.data(), caps = Wire.object(data, 'capabilities');
   if (['offline', 'unknown'].includes(row.state) || ['offline', 'unknown'].includes(Wire.text(data, 'state')) ||
@@ -31,5 +38,6 @@ export function sessionModeAvailable(row: ResourceRow, field: string): boolean {
 export function sessionModeSettingsPage(field: string): string {
   if (field === 'permission_mode') return 'session_permissions';
   if (field === 'effort') return 'session_effort';
+  if (field === 'service_tier') return 'session_speed';
   return field === 'model' ? 'session_model' : '';
 }

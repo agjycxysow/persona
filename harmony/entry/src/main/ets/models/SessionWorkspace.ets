@@ -4,6 +4,8 @@ import { ResourceRow, Wire } from './Wire';
 import { segment } from './HubRepository';
 import { HubTransport, HttpFailure } from '../platform/HubTransport';
 import { FileTransfer, transferMachineTrustedOnline } from './FileTransfer';
+import type { FileInfoData } from '../core/FilePermissions';
+import { parseFileInfoResponse } from '../core/FilePermissions';
 
 const TRANSFER_LIMIT: number = 32 * 1024 * 1024;
 const TERMINAL_COLS_MIN: number = 10;
@@ -898,6 +900,24 @@ export class SessionWorkspace {
     if (revision !== this.revision || !this.current() || this.selectedFile !== path) throw new Error('scope_changed');
     if (result.data.byteLength > TRANSFER_LIMIT) throw new Error('transfer_limit');
     return { data: result.data, name: this.selectedFileName || path.split('/').pop() || 'download', contentType: result.contentType };
+  }
+
+  async statFileInfo(path: string): Promise<FileInfoData | undefined> {
+    if (!this.current() || !path) throw new Error('offline');
+    const target = this.ownerTarget, generation = this.ownerGeneration;
+    const url = this.requestPath('/stat?' + query(['path=' + segment(path), 'cwd=' + segment(this.cwd), 'detail=1']));
+    const result = await this.request(url);
+    if (!this.sameOwner(target, generation)) throw new Error('scope_changed');
+    return parseFileInfoResponse(result);
+  }
+
+  async chmodFile(path: string, mode: number): Promise<number> {
+    if (!this.current() || !path) throw new Error('write_unavailable');
+    const target = this.ownerTarget, generation = this.ownerGeneration;
+    const cleanMode = mode & 0o777;
+    const result = await this.request(this.requestPath('/files/chmod'), 'POST', Wire.payload(['path', 'cwd', 'mode'], [path, this.cwd, cleanMode]));
+    if (!this.sameOwner(target, generation)) throw new Error('scope_changed');
+    return Wire.number(result, 'mode', cleanMode);
   }
 
   private applyGitStatus(result:Record<string,Object>, forcePr:boolean):void {

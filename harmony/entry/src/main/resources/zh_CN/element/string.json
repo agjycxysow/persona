@@ -10839,6 +10839,346 @@
     {
       "name": "storage_map_error_failed",
       "value": "无法加载磁盘空间分布。"
+    },
+    {
+      "name": "connector_thread_open",
+      "value": "打开会话"
+    },
+    {
+      "name": "connector_thread_title",
+      "value": "会话详情"
+    },
+    {
+      "name": "connector_thread_show_earlier",
+      "value": "加载更早消息"
+    },
+    {
+      "name": "connector_thread_quote_reply",
+      "value": "引用回复"
+    },
+    {
+      "name": "connector_thread_quoting",
+      "value": "引用 {name}"
+    },
+    {
+      "name": "connector_thread_cancel_quote",
+      "value": "取消引用"
+    },
+    {
+      "name": "connector_thread_reply_placeholder",
+      "value": "回复此会话…"
+    },
+    {
+      "name": "connector_thread_comment_placeholder",
+      "value": "发表评论…"
+    },
+    {
+      "name": "connector_thread_edited",
+      "value": "已编辑"
+    },
+    {
+      "name": "connector_thread_open_github",
+      "value": "在 GitHub 中打开"
+    },
+    {
+      "name": "connector_thread_description",
+      "value": "描述"
+    },
+    {
+      "name": "connector_thread_no_description",
+      "value": "暂无描述"
+    },
+    {
+      "name": "connector_thread_state_open",
+      "value": "进行中"
+    },
+    {
+      "name": "connector_thread_state_merged",
+      "value": "已合并"
+    },
+    {
+      "name": "connector_thread_state_closed",
+      "value": "已关闭"
+    },
+    {
+      "name": "connector_thread_state_draft",
+      "value": "草稿"
+    },
+    {
+      "name": "connector_thread_group",
+      "value": "{source} 群聊"
+    },
+    {
+      "name": "connector_thread_group_members",
+      "value": "{source} 群聊 · {count} 位成员"
+    },
+    {
+      "name": "connector_thread_channel",
+      "value": "{source} 频道"
+    },
+    {
+      "name": "connector_thread_channel_members",
+      "value": "{source} 频道 · {count} 位订阅者"
+    },
+    {
+      "name": "connector_thread_unavailable",
+      "value": "此条目暂无可加载的会话记录。"
+    },
+    {
+      "name": "connector_thread_reply_failed",
+      "value": "回复未能发出"
+    },
+    {
+      "name": "connector_thread_checks",
+      "value": "{count} 项检查"
+    },
+    {
+      "name": "connector_thread_review_approved",
+      "value": "已批准"
+    },
+    {
+      "name": "connector_thread_review_changes_requested",
+      "value": "请求修改"
+    },
+    {
+      "name": "connector_thread_review_dismissed",
+      "value": "已驳回审查"
+    },
+    {
+      "name": "connector_thread_review_reviewed",
+      "value": "已审查"
+    },
+    {
+      "name": "session_speed",
+      "value": "速度"
+    },
+    {
+      "name": "session_speed_standard",
+      "value": "标准"
+    },
+    {
+      "name": "session_speed_standard_detail",
+      "value": "默认推理速度与标准配额消耗"
+    },
+    {
+      "name": "session_speed_fast",
+      "value": "快速"
+    },
+    {
+      "name": "session_speed_fast_detail",
+      "value": "消耗更多配额"
+    },
+    {
+      "name": "session_speed_applies_next_turn",
+      "value": "下一轮对话生效"
+    },
+    {
+      "name": "session_speed_changing",
+      "value": "正在切换速度…"
+    },
+    {
+      "name": "session_starting",
+      "value": "正在启动"
+    },
+    {
+      "name": "session_view_only",
+      "value": "此会话为只读模式"
+    },
+    {
+      "name": "file_info",
+      "value": "文件详情"
+    },
+    {
+      "name": "file_info_folder",
+      "value": "文件夹"
+    },
+    {
+      "name": "file_info_broken_link",
+      "value": "失效链接"
+    },
+    {
+      "name": "file_info_symlink_to",
+      "value": "指向{kind}的符号链接"
+    },
+    {
+      "name": "file_info_size",
+      "value": "大小"
+    },
+    {
+      "name": "file_info_contents",
+      "value": "包含项目"
+    },
+    {
+      "name": "file_info_items_count",
+      "value": "{count} 项"
+    },
+    {
+      "name": "file_info_items_more",
+      "value": "超过 {count} 项"
+    },
+    {
+      "name": "file_info_created",
+      "value": "创建时间"
+    },
+    {
+      "name": "file_info_modified",
+      "value": "修改时间"
+    },
+    {
+      "name": "file_info_ctime",
+      "value": "属性变更时间"
+    },
+    {
+      "name": "file_info_link_section",
+      "value": "符号链接"
+    },
+    {
+      "name": "file_info_link_says",
+      "value": "链接指向"
+    },
+    {
+      "name": "file_info_link_real",
+      "value": "真实路径"
+    },
+    {
+      "name": "file_info_link_missing",
+      "value": "目标路径已不存在"
+    },
+    {
+      "name": "file_info_go_real",
+      "value": "前往真实路径"
+    },
+    {
+      "name": "file_info_missing",
+      "value": "文件已不存在，或当前无法读取。"
+    },
+    {
+      "name": "file_info_path_copied",
+      "value": "已复制路径"
+    },
+    {
+      "name": "file_permissions",
+      "value": "权限"
+    },
+    {
+      "name": "file_perm_who",
+      "value": "访问权限摘要"
+    },
+    {
+      "name": "file_perm_code",
+      "value": "权限码"
+    },
+    {
+      "name": "file_perm_change",
+      "value": "修改权限…"
+    },
+    {
+      "name": "file_perm_owner",
+      "value": "所有者"
+    },
+    {
+      "name": "file_perm_group",
+      "value": "用户组"
+    },
+    {
+      "name": "file_perm_others",
+      "value": "其他人"
+    },
+    {
+      "name": "file_perm_col_read",
+      "value": "读取"
+    },
+    {
+      "name": "file_perm_col_write",
+      "value": "写入"
+    },
+    {
+      "name": "file_perm_col_run",
+      "value": "执行"
+    },
+    {
+      "name": "file_perm_run_hint",
+      "value": "执行权限允许运行脚本；对文件夹而言允许进入浏览。"
+    },
+    {
+      "name": "file_perm_before",
+      "value": "修改前"
+    },
+    {
+      "name": "file_perm_confirm_title",
+      "value": "确定修改“{name}”的权限？"
+    },
+    {
+      "name": "file_perm_confirm_action",
+      "value": "修改"
+    },
+    {
+      "name": "file_perm_changed_toast",
+      "value": "权限已更新"
+    },
+    {
+      "name": "file_perm_access_7",
+      "value": "读、写与执行"
+    },
+    {
+      "name": "file_perm_access_6",
+      "value": "读写"
+    },
+    {
+      "name": "file_perm_access_5",
+      "value": "读与执行"
+    },
+    {
+      "name": "file_perm_access_4",
+      "value": "只读"
+    },
+    {
+      "name": "file_perm_access_3",
+      "value": "写与执行"
+    },
+    {
+      "name": "file_perm_access_2",
+      "value": "只写"
+    },
+    {
+      "name": "file_perm_access_1",
+      "value": "仅执行"
+    },
+    {
+      "name": "file_perm_access_0",
+      "value": "无权限"
+    },
+    {
+      "name": "export_mode_markdown",
+      "value": "Markdown"
+    },
+    {
+      "name": "export_mode_card",
+      "value": "分享图片"
+    },
+    {
+      "name": "export_card_theme_light",
+      "value": "浅色卡片"
+    },
+    {
+      "name": "export_card_theme_dark",
+      "value": "深色卡片"
+    },
+    {
+      "name": "export_card_save_share",
+      "value": "保存 / 分享图片"
+    },
+    {
+      "name": "export_card_saved_fallback",
+      "value": "图片已保存，当前环境暂不支持系统分享弹窗"
+    },
+    {
+      "name": "export_card_snapshot_fallback",
+      "value": "当前环境不支持截图渲染，已改为复制 Markdown"
+    },
+    {
+      "name": "export_card_omitted_notice",
+      "value": "图片卡片展示最近 {count} 条消息"
     }
   ]
 }

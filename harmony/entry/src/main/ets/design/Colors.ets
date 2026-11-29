@@ -106,6 +106,20 @@ class NativeColors {
   readonly knowledgeWorkingWash: ResourceColor = $r('app.color.persona_knowledge_working_wash');
   readonly knowledgeBlueWash: ResourceColor = $r('app.color.persona_knowledge_blue_wash');
   readonly knowledgeNeutralWash: ResourceColor = $r('app.color.persona_knowledge_neutral_wash');
+  readonly exportCardLightBg: ResourceColor = $r('app.color.export_card_light_bg');
+  readonly exportCardLightSurface: ResourceColor = $r('app.color.export_card_light_surface');
+  readonly exportCardLightInk: ResourceColor = $r('app.color.export_card_light_ink');
+  readonly exportCardLightSecondary: ResourceColor = $r('app.color.export_card_light_secondary');
+  readonly exportCardLightBubble: ResourceColor = $r('app.color.export_card_light_bubble');
+  readonly exportCardLightOnBubble: ResourceColor = $r('app.color.export_card_light_on_bubble');
+  readonly exportCardLightBorder: ResourceColor = $r('app.color.export_card_light_border');
+  readonly exportCardDarkBg: ResourceColor = $r('app.color.export_card_dark_bg');
+  readonly exportCardDarkSurface: ResourceColor = $r('app.color.export_card_dark_surface');
+  readonly exportCardDarkInk: ResourceColor = $r('app.color.export_card_dark_ink');
+  readonly exportCardDarkSecondary: ResourceColor = $r('app.color.export_card_dark_secondary');
+  readonly exportCardDarkBubble: ResourceColor = $r('app.color.export_card_dark_bubble');
+  readonly exportCardDarkOnBubble: ResourceColor = $r('app.color.export_card_dark_on_bubble');
+  readonly exportCardDarkBorder: ResourceColor = $r('app.color.export_card_dark_border');
 }
 
 export const Colors: NativeColors = new NativeColors();

@@ -188,6 +188,8 @@ export class DemoRepository extends HubRepository {
   private inboxData: DemoRecord[] = [];
   private mailData: DemoRecord[] = [];
   private larkMessages: DemoRecord[] = [];
+  private connectorThreads: Map<string, DemoRecord> = new Map();
+  private fileModes: Map<string, number> = new Map();
   private starredData: DemoRecord[] = [];
   private standingRevision: number = 0;
   private standingData: DemoRecord[] = [];
@@ -230,6 +232,19 @@ export class DemoRepository extends HubRepository {
     this.defaultChatPermission='default';this.inboxModelBinding={};this.inboxModelRevision=0;
     this.nextSuggestionsEnabled = true; this.settledRuleSuggestions = new Set(); this.todoDecisionsData = new Map();
     this.counter = 0; this.messageSequence = 0; this.transcripts = new Map(); this.operationResults = new Map(); this.operationOrder = [];
+    this.connectorThreads = new Map(); this.fileModes = new Map();
+    this.fileModes.set('/demo/ReleaseDesk', 0o755);
+    this.fileModes.set('/demo/ReleaseDesk/src', 0o755);
+    this.fileModes.set('/demo/ReleaseDesk/tests', 0o755);
+    this.fileModes.set('/demo/ReleaseDesk/CHANGELOG.md', 0o644);
+    this.fileModes.set('/demo/ReleaseDesk/README.md', 0o644);
+    this.fileModes.set('/demo/ReleaseDesk/package.json', 0o644);
+    this.fileModes.set('/demo/ReleaseDesk/src/release.ts', 0o750);
+    this.fileModes.set('/demo/ReleaseDesk/src/index.ts', 0o644);
+    this.fileModes.set('/demo/ReleaseDesk/tests/release.test.ts', 0o644);
+    this.fileModes.set('/demo/Notes', 0o755);
+    this.fileModes.set('/demo/Notes/architecture.md', 0o644);
+    this.fileModes.set('/demo/Notes/release-checklist.md', 0o644);
     this.starredData = [];
     this.leaderIds = [];
     this.standingRevision = 1;
@@ -263,7 +278,15 @@ export class DemoRepository extends HubRepository {
     const changelog = session('demo-agent-changelog', 'Prepare the changelog', 'working', 'working', '/demo/ReleaseDesk', 'docs', 'codex', 'gpt-5.3-codex', 'Drafting v2.4 changelog & verifying diffs...');
     const changelogCaps = Wire.object(changelog, 'capabilities');
     changelogCaps['queue_send_now'] = true;
+    changelogCaps['modes'] = true;
     changelog['capabilities'] = changelogCaps;
+    changelog['effort'] = 'medium';
+    changelog['efforts'] = ['low', 'medium', 'high', 'xhigh'];
+    changelog['service_tiers'] = [
+      demoRecord(['id', 'name'], ['default', 'Standard']),
+      demoRecord(['id', 'name', 'description'], ['priority', 'Fast', 'Uses more quota'])
+    ];
+    changelog['service_tier'] = 'default';
     changelog['queued'] = ['Include Mate XT 2 tri-fold notes', 'Double-check zh_CN strings'];
     changelog['queued_relayed'] = 0;
     const archivedAgent = session('demo-agent-archived', 'Audit Q4 release tags', 'idle', 'offline', '/demo/ReleaseDesk', 'release/q4', 'claude', 'claude-sonnet-4-6', 'Archived release audit session from last week.');
@@ -280,9 +303,14 @@ export class DemoRepository extends HubRepository {
       demoRecord(['text', 'risky'], ['Show recent token usage', false]),
       demoRecord(['text', 'risky'], ['Run git push origin main', true])
     ];
+    const mainServiceTiers: DemoRecord[] = [
+      demoRecord(['id', 'name'], ['default', 'Standard']),
+      demoRecord(['id', 'name', 'description'], ['priority', 'Fast', 'Uses more quota'])
+    ];
+    const mainCaps = demoRecord(['read', 'send', 'modes'], [true, true, true]);
     this.conversationsData = [
-      demoRecord(['id', 'session_id', 'machine_id', 'manager', 'title', 'main', 'kind', 'origin', 'archived', 'can_fork', 'suggestions', 'updated_at', 'last_text'],
-        [this.mainId, this.mainId, DEMO_MACHINE, DEMO_MANAGER, 'Main conversation', true, 'main', 'user', false, false, mainSuggestions, '2026-11-27T09:00:00Z', 'Ready to explore the local Persona demo.']),
+      demoRecord(['id', 'session_id', 'machine_id', 'manager', 'title', 'main', 'kind', 'origin', 'archived', 'can_fork', 'assistant', 'launcher', 'model', 'effort', 'efforts', 'service_tiers', 'service_tier', 'capabilities', 'suggestions', 'updated_at', 'last_text'],
+        [this.mainId, this.mainId, DEMO_MACHINE, DEMO_MANAGER, 'Main conversation', true, 'main', 'user', false, false, true, 'codex', 'gpt-5.3-codex', 'medium', ['low', 'medium', 'high', 'xhigh'], mainServiceTiers, 'default', mainCaps, mainSuggestions, '2026-11-27T09:00:00Z', 'Ready to explore the local Persona demo.']),
       demoRecord(['id', 'session_id', 'machine_id', 'manager', 'title', 'main', 'kind', 'origin', 'archived', 'can_fork', 'updated_at', 'last_text'],
         ['demo-recent-review', 'demo-recent-review', DEMO_MACHINE, DEMO_MANAGER, 'Release checklist', false, 'recent', 'user', false, true, '2026-11-27T08:40:00Z', 'Start with the release checks, then confirm the changelog and open issues.']),
       demoRecord(['id', 'session_id', 'machine_id', 'manager', 'title', 'main', 'kind', 'origin', 'automatic', 'archived', 'can_fork', 'updated_at', 'last_text'],
@@ -583,8 +611,51 @@ export class DemoRepository extends HubRepository {
         'Could you review the sample release notes?', 'unread', true, 'demo-mail-v1', '2026-11-11T08:30:00Z',
         demoRecord(['account_id', 'mailbox', 'uids', 'account_name', 'from'], [DEMO_MAIL_ACCOUNT, 'INBOX', [42], 'Demo Mailbox',
           demoRecord(['name', 'email'], ['Alex Example', 'alex@example.test'])]),
-        demoRecord(['uid', 'version'], [42, 'demo-mail-target-v1']), []])
+        demoRecord(['uid', 'version'], [42, 'demo-mail-target-v1']), []]),
+      demoRecord(['id', 'manager', 'kind', 'source', 'account', 'account_name', 'title', 'sender', 'summary', 'state', 'tier', 'unread', 'version', 'received_at', 'connector', 'handoffs'], [
+        'demo-inbox-github', DEMO_MANAGER, 'inbox', 'github', 'github', 'GitHub', 'ReleaseDesk #142: Developer parity pack', 'Alex Example',
+        'Review requested on PR #142 (feat/harmony-dev-rich-parity -> main)', 'unread', 'action', true, 'demo-gh-v1', '2026-11-27T08:45:00Z',
+        demoRecord(['thread', 'reference', 'label', 'url', 'reply_to', 'can_reply'], [
+          'example-org/releasedesk#142', '#142', 'Review requested',
+          'https://github.com/example-org/releasedesk/pull/142', 'example-org/releasedesk#142', true
+        ]), []])
     ];
+    this.connectorThreads.set('github:example-org/releasedesk#142', demoRecord(['chat', 'messages'], [
+      demoRecord(['id', 'name', 'kind', 'url', 'reply', 'state', 'author', 'branch', 'labels', 'body', 'body_format'], [
+        'example-org/releasedesk#142', 'Developer & Rich Interaction Parity', 'pr',
+        'https://github.com/example-org/releasedesk/pull/142', 'github_comment', 'open',
+        demoRecord(['id', 'name'], ['alex-example', 'Alex Example']),
+        demoRecord(['head', 'base'], ['feat/harmony-dev-rich-parity', 'main']),
+        [
+          demoRecord(['name', 'color'], ['harmony', '0055FF']),
+          demoRecord(['name', 'color'], ['parity', '1D7A4C'])
+        ],
+        'Adds inbox connector threads, model speed control, file info & POSIX permissions, and chat share card PNG export.',
+        'markdown'
+      ]),
+      [
+        demoRecord(['id', 'at', 'sender', 'mine', 'event', 'text'], [
+          'gh-1', '2026-11-27T08:00:00Z', demoRecord(['id', 'name'], ['alex-example', 'Alex Example']), false, true, 'Alex Example requested review from Release Team'
+        ]),
+        demoRecord(['id', 'at', 'sender', 'mine', 'event', 'kind', 'review', 'text'], [
+          'gh-2', '2026-11-27T08:12:00Z', demoRecord(['id', 'name'], ['mina-example', 'Mina Example']), false, false, 'review', 'approved',
+          'Verified 44vp touch targets and zero hardcoded hex literals across the new sheets.'
+        ]),
+        demoRecord(['id', 'at', 'sender', 'mine', 'event', 'kind', 'code', 'text'], [
+          'gh-3', '2026-11-27T08:25:00Z', demoRecord(['id', 'name'], ['sam-example', 'Sam Example']), false, false, 'code',
+          demoRecord(['path', 'line', 'hunk'], ['Core/ModelSpeed.ts', 42, '@@ -40,2 +40,3 @@\n+  return { service_tier: tier };']),
+          'Confirmed `service_tier` is always dispatched alone.'
+        ]),
+        demoRecord(['id', 'at', 'sender', 'mine', 'event', 'kind', 'check'], [
+          'gh-4', '2026-11-27T08:32:00Z', demoRecord(['id', 'name'], ['ci-bot', 'CI Runner']), false, false, 'check',
+          demoRecord(['name', 'state', 'url'], ['HarmonyOS Host & HAP Build', 'success', 'https://github.com/example-org/releasedesk/actions/runs/142'])
+        ]),
+        demoRecord(['id', 'at', 'sender', 'mine', 'event', 'text'], [
+          'gh-5', '2026-11-27T08:45:00Z', demoRecord(['id', 'name'], ['demo-you', 'Demo user']), true, false,
+          'Thanks! Preparing the final PNG share card verification now.'
+        ])
+      ]
+    ]));
     this.larkMessages = [
       demoRecord(['id', 'position', 'sender', 'sender_name', 'text', 'mine', 'state', 'can_reply', 'thread_kind', 'reactions'], [
         'demo-lark-message-1', '1001', demoRecord(['id', 'name'], ['demo-mina', 'Mina Example']), 'Mina Example',
@@ -655,7 +726,8 @@ export class DemoRepository extends HubRepository {
     if (resource === 'assistant') return this.assistant(parts, query, verb, input, operationId);
     if (resource === 'push') return this.pushRoute(parts, verb, input);
     if (resource === 'managers') return this.managers(parts, verb);
-    if (resource === 'machines') return this.machinesRoute(parts, query, verb);
+    if (resource === 'machines') return this.machinesRoute(parts, query, verb, input);
+    if (resource === 'connectors') return this.connectorsRoute(parts, query, verb, input);
     if (resource === 'metrics') return this.allMetricsRoute(verb);
     if (resource === 'usage') return this.usageRoute(parts, query, verb);
     if (resource === 'agents') return this.agentsRoute(parts, verb);
@@ -1161,7 +1233,7 @@ export class DemoRepository extends HubRepository {
     return demoRecord(['default', 'managers'], [DEMO_MANAGER, rows]);
   }
 
-  private machinesRoute(parts: string[], query: Record<string, string>, method: string): DemoRecord {
+  private machinesRoute(parts: string[], query: Record<string, string>, method: string, body: DemoRecord): DemoRecord {
     if (parts.length === 1 && method === 'GET') return demoRecord(['machines'], [[this.machineData()]]);
     if (parts.length >= 2 && parts[1] === DEMO_MACHINE && method === 'GET') {
       if (parts.length === 2) return demoRecord(['machine'], [this.machineData()]);
@@ -1171,9 +1243,20 @@ export class DemoRepository extends HubRepository {
         return demoRecord(['files', 'truncated'], [['README.md', 'CHANGELOG.md', 'package.json', 'src/release.ts', 'tests/release.test.ts'], false]);
       }
       if (parts.length === 3 && parts[2] === 'file') return this.demoFileRead(query['path'] || '');
+      if (parts.length === 3 && parts[2] === 'stat') return this.demoFileStat(query['path'] || '');
       if (parts.length === 4 && parts[2] === 'git' && parts[3] === 'status') return this.demoGitStatus();
       if (parts.length === 4 && parts[2] === 'git' && parts[3] === 'diff') return this.demoGitDiff(query['path'] || '');
       if (parts.length === 4 && parts[2] === 'storage' && parts[3] === 'usage') return this.demoStorageUsage(query['path'] || '', query['rescan'] === '1');
+    }
+    if (parts.length === 4 && parts[1] === DEMO_MACHINE && parts[2] === 'files' && parts[3] === 'chmod' && method === 'POST') {
+      const targetPath = Wire.text(body, 'path');
+      const nextMode = Wire.number(body, 'mode', -1);
+      if (!targetPath || !safePath(targetPath) || !Number.isInteger(nextMode) || nextMode < 0 || nextMode > 0o777) {
+        throw new HttpFailure(400, 'demo_invalid_input');
+      }
+      const cleanMode = nextMode & 0o777;
+      this.fileModes.set(targetPath, cleanMode);
+      return demoRecord(['path', 'mode'], [targetPath, cleanMode]);
     }
     throw new HttpFailure(404, 'demo_unsupported');
   }
@@ -1255,6 +1338,25 @@ export class DemoRepository extends HubRepository {
       ['machine_id', 'at', 'os', 'path', 'state', 'partial', 'cached', 'scanned_at', 'duration_ms', 'home', 'volume', 'node'],
       [DEMO_MACHINE, nowSec, 'darwin', clean, 'ready', false, !rescan, nowSec, rescan ? 180 : 12, home, volume, selected]
     );
+  }
+
+  private demoFileStat(requestedPath: string): DemoRecord {
+    const clean = safePath(requestedPath) ? requestedPath : '/demo/ReleaseDesk/README.md';
+    const isDir = ['/demo/ReleaseDesk', '/demo/ReleaseDesk/src', '/demo/ReleaseDesk/tests', '/demo/Notes'].includes(clean);
+    const defaultMode = isDir ? 0o755 : 0o644;
+    const mode = this.fileModes.get(clean) ?? defaultMode;
+    const size = isDir ? 0 : (clean.endsWith('CHANGELOG.md') ? 1840 : clean.endsWith('release.ts') ? 1420 : 1290);
+    const stat = demoRecord(
+      ['path', 'kind', 'size', 'mode', 'owner', 'group', 'mtime', 'ctime', 'birthtime', 'symlink', 'mime'],
+      [clean, isDir ? 'dir' : 'file', size, mode, 'demo', 'staff',
+        '2026-11-27T08:50:00Z', '2026-11-27T08:45:00Z', '2026-11-20T10:00:00Z', false,
+        isDir ? '' : clean.endsWith('.ts') ? 'text/typescript' : 'text/markdown']
+    );
+    if (isDir) {
+      stat['items'] = clean === '/demo/ReleaseDesk' ? 5 : 2;
+      stat['items_more'] = false;
+    }
+    return demoRecord(['stats'], [[stat]]);
   }
 
   private allMetricsRoute(method: string): DemoRecord {
@@ -1655,6 +1757,22 @@ export class DemoRepository extends HubRepository {
       }
       this.transcripts.set(this.transcriptKey(DEMO_MACHINE, newId), copiedItems);
       return demoRecord(['session_id'], [newId]);
+    }
+    if (action === 'modes' && method === 'POST') {
+      const keys = Object.keys(body);
+      if (keys.length === 0) throw new HttpFailure(400, 'demo_invalid_input');
+      if (Wire.has(body, 'service_tier')) {
+        if (keys.length !== 1) throw new HttpFailure(400, 'demo_invalid_input');
+        const tier = Wire.text(body, 'service_tier');
+        const tiers = Wire.rows(record, 'service_tiers').map((t: DemoRecord) => Wire.text(t, 'id'));
+        if (!tier || !tiers.includes(tier)) throw new HttpFailure(409, 'speed_unsupported');
+        record['service_tier'] = tier;
+        return demoRecord(['ok', 'service_tier'], [true, tier]);
+      }
+      if (Wire.has(body, 'effort')) record['effort'] = Wire.text(body, 'effort');
+      if (Wire.has(body, 'permission_mode')) record['permission_mode'] = Wire.text(body, 'permission_mode');
+      if (Wire.has(body, 'model')) record['model'] = Wire.text(body, 'model');
+      return demoRecord(['ok'], [true]);
     }
     if (action === 'interrupt' && method === 'POST') {
       record['status'] = 'interrupted';
@@ -2158,5 +2276,71 @@ export class DemoRepository extends HubRepository {
       return demoRecord(['message'], [cloneRecord(message)]);
     }
     throw new HttpFailure(501, 'demo_unsupported');
+  }
+
+  private connectorsRoute(parts: string[], query: Record<string, string>, method: string, body: DemoRecord): DemoRecord {
+    if (parts.length < 3 || parts[2] !== 'thread') throw new HttpFailure(404, 'demo_unsupported');
+    const connector = parts[1];
+    if (parts.length === 3 && method === 'GET') {
+      const threadId = query['thread'] || '';
+      if (!threadId) throw new HttpFailure(400, 'demo_invalid_input');
+      const entry = this.connectorThreads.get(connector + ':' + threadId);
+      if (!entry) throw new HttpFailure(404, 'demo_thread_not_found');
+      const all = Wire.rows(entry, 'messages');
+      const limitRaw = Number(query['limit'] || '30');
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(100, Math.floor(limitRaw)) : 30;
+      const before = query['before'] || '';
+      let end = all.length;
+      if (before) {
+        const idx = all.findIndex((m: DemoRecord) => Wire.text(m, 'id') === before);
+        end = idx >= 0 ? idx : all.length;
+      }
+      // Demo slices at most 3 items on initial load so Show Earlier Messages pagination is testable in Demo.
+      const pageSize = before ? limit : Math.min(limit, 3);
+      const start = Math.max(0, end - pageSize);
+      const slice = cloneRecords(all.slice(start, end));
+      const nextBefore = start > 0 && slice.length > 0 ? Wire.text(slice[0], 'id') : '';
+      const reply = demoRecord(['chat', 'messages'], [cloneRecord(Wire.object(entry, 'chat')), slice]);
+      if (nextBefore) reply['before'] = nextBefore;
+      return reply;
+    }
+    if (parts.length === 4 && parts[3] === 'reply' && method === 'POST') {
+      const threadId = Wire.text(body, 'thread');
+      const action = Wire.text(body, 'action');
+      const text = nonEmpty(Wire.text(body, 'text'), MAX_TEXT_BYTES);
+      const replyTo = Wire.text(body, 'reply_to');
+      const entry = this.connectorThreads.get(connector + ':' + threadId);
+      if (!entry) throw new HttpFailure(404, 'demo_thread_not_found');
+      const chat = Wire.object(entry, 'chat');
+      if (!Wire.text(chat, 'reply') || Wire.text(chat, 'reply') !== action) {
+        throw new HttpFailure(403, 'declined');
+      }
+      const msgs = Wire.rows(entry, 'messages');
+      const msg = demoRecord(['id', 'at', 'sender', 'mine', 'event', 'text'], [
+        'gh-reply-' + (++this.messageSequence),
+        '2026-11-27T09:00:00Z',
+        demoRecord(['id', 'name'], ['demo-you', 'Demo user']),
+        true,
+        false,
+        text
+      ]);
+      if (replyTo) {
+        const target = msgs.find((m: DemoRecord) => Wire.text(m, 'id') === replyTo);
+        msg['reply_to'] = demoRecord(['id', 'from', 'text'], [
+          replyTo,
+          target ? Wire.text(Wire.object(target, 'sender'), 'name') : '',
+          target ? Wire.text(target, 'text') : ''
+        ]);
+      }
+      msgs.push(msg);
+      entry['messages'] = msgs;
+      const inboxItem = this.inboxData.find((it: DemoRecord) => Wire.text(Wire.object(it, 'connector'), 'thread') === threadId);
+      if (inboxItem) {
+        inboxItem['summary'] = 'Demo reply: ' + text.slice(0, 120);
+        inboxItem['unread'] = false;
+      }
+      return demoRecord(['ok'], [true]);
+    }
+    throw new HttpFailure(404, 'demo_unsupported');
   }
 }
