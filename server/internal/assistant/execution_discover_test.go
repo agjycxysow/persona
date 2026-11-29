@@ -361,3 +361,23 @@ func TestDiscoveryTimestampIsReadOnly(t *testing.T) {
 		t.Fatal("client overwrote the successful timestamp")
 	}
 }
+
+func TestDiscoveryKeepsImplicitPassthrough(t *testing.T) {
+	s, _ := launcherTestService(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"recommended"}]}`) }))
+	defer gateway.Close()
+	cfg := proto.ChannelConfig{Name: "gw", BaseURL: gateway.URL, Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}}
+	if err := s.saveChannel(t.Context(), cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshChannelModels(t.Context(), "gw", nil); err != nil {
+		t.Fatal(err)
+	}
+	c := storedChannelNamed(t, s, "gw")
+	if len(c.Models) != 1 || c.ModelPolicy.Mode != proto.ModelPolicyPassthrough {
+		t.Fatalf("discovery changed channel policy: %+v", c)
+	}
+	if v := s.execDecl(t.Context()).judge(proto.ExecutionSpec{Runtime: "codex", Channel: "gw", Model: "custom-unlisted"}, ""); v.blocked() {
+		t.Fatal("discovery blocked custom models")
+	}
+}

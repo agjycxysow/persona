@@ -227,6 +227,7 @@ func mergeDiscoveredModels(current, previous, next []proto.ChannelModel) []proto
 }
 
 func (s *Service) discoverChannel(ctx context.Context, c *storedChannel) error {
+	mode := proto.EffectiveModelPolicy(c.ModelPolicy, c.Models)
 	d := proto.ModelDiscover{Path: "/v1/models"}
 	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil {
 		d = *c.ModelPolicy.Discover
@@ -285,7 +286,7 @@ func (s *Service) discoverChannel(ctx context.Context, c *storedChannel) error {
 		return errModelDiscovery
 	}
 	c.Models, c.DiscoveredModels, c.DiscoveryManual = merged, models, manual
-	p := proto.ModelPolicy{Mode: proto.EffectiveModelPolicy(c.ModelPolicy, c.Models)}
+	p := proto.ModelPolicy{Mode: mode}
 	if c.ModelPolicy != nil {
 		p = *c.ModelPolicy
 	}
