@@ -125,8 +125,12 @@ internal fun ShellChat(route: ChatRoute, session: ShellSession, navigator: Navig
         insertionFocused = composer.focused; focus.clearFocus(); openedPath = path; openedLine = line; pane = p
     }
     if (editor != null && storedComposer == null) return
+    val hostAbilities by session.hostAbilities.collectAsStateWithLifecycle()
     // ultracode's quota line (#582) reads this chat's hub
-    androidx.compose.runtime.CompositionLocalProvider(persona.feature.chat.LocalUsageRead provides wiring?.usage) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        persona.feature.chat.LocalUsageRead provides wiring?.usage,
+        persona.feature.chat.LocalHostAbilities provides hostAbilities,
+    ) {
         Box(Modifier.fillMaxSize()) {
             // Keep the composer and conversation mounted while browsing the session directory.
             ChatScreen(key, session.chats, session.sender, session.interactions, session.sessions, { if (!closed) navigator.back() },

@@ -44,6 +44,9 @@ type Check struct {
 	Program string `json:"program,omitempty"`
 	// ResidentHandover says this image can consume a same-PID listener/run-lock descriptor ticket after exec.
 	ResidentHandover bool `json:"resident_handover,omitempty"`
+	// SocketHandover says this image also adopts node.sock's and runtime.sock's listeners from such an exec
+	// (PERSONA_NODE_HANDOVER_SOCKETS, node/sockkeep.go). An image without it is never handed them: it binds both anew.
+	SocketHandover bool `json:"socket_handover,omitempty"`
 	// AdoptionMarker says startup understands a confirmation record for an executable installed externally.
 	AdoptionMarker bool `json:"adoption_marker,omitempty"`
 }

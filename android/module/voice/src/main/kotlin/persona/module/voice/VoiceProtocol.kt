@@ -13,7 +13,7 @@ import kotlinx.serialization.json.put
 /** What the extension says on the voice socket (docs/extensions/extensions.md "Voice"), its JSON frames decoded. */
 internal sealed interface VoiceEvent {
     /** The session is set up: record at [inputRate], play at [outputRate] (the extension's, never assumed). */
-    data class Ready(val inputRate: Int, val outputRate: Int) : VoiceEvent
+    data class Ready(val inputRate: Int, val outputRate: Int, val streamingTts: Boolean = false) : VoiceEvent
 
     /** Drop what has not been played yet: the user talked over it, or the answer was cancelled. */
     data object Clear : VoiceEvent
@@ -37,7 +37,7 @@ internal sealed interface VoiceEvent {
             fun flag(key: String) = (frame[key] as? JsonPrimitive)?.booleanOrNull ?: false
             fun rate(key: String, default: Int) = (frame[key] as? JsonPrimitive)?.intOrNull?.takeIf { it in SampleRates } ?: default
             return when (string("type")) {
-                "ready" -> Ready(rate("input_rate", 16_000), rate("output_rate", 24_000))
+                "ready" -> Ready(rate("input_rate", 16_000), rate("output_rate", 24_000), flag("streaming_tts"))
                 "clear" -> Clear
                 "transcript" -> Transcript(string("id") ?: return null, string("role") == "user", string("text").orEmpty(), flag("final"))
                 "tool" -> Tool(string("id") ?: return null, string("label")?.takeIf { it.isNotBlank() }, flag("done"))

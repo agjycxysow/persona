@@ -98,6 +98,8 @@ class ReportTests(unittest.TestCase):
                 return json.loads(out.getvalue())
 
             unique = run(first, second)
+            (root / "directory.jsonl").mkdir()
+            (root / "dangling.jsonl").symlink_to("absent.jsonl")
             self.assertEqual((unique["files"], unique["total"]["model_calls"], unique["total"]["output_tokens"]),
                              (2, 2, 34))
             self.assertEqual(run(first, root, nested, alias), unique)
@@ -356,8 +358,16 @@ class ReportTests(unittest.TestCase):
             expected = write("rollout-assistant.jsonl", home / ".persona" / "assistant")
             write("rollout-other.jsonl", home / "other")
             (sessions / "rollout-invalid-cwd.jsonl").write_text('{"type":"session_meta","payload":{"cwd":true}}\n')
-            with patch.dict("os.environ", {"HOME": d, "CODEX_HOME": str(codex)}):
+            directory = sessions / "rollout-directory.jsonl"
+            directory.mkdir()
+            dangling = sessions / "rollout-dangling.jsonl"
+            dangling.symlink_to("absent.jsonl")
+            with patch.dict("os.environ", {"HOME": d, "CODEX_HOME": str(codex)}), \
+                    patch.object(report, "open", wraps=open, create=True) as opened:
                 self.assertEqual(list(report.default_codex_files()), [expected])
+            paths = {Path(call.args[0]) for call in opened.call_args_list}
+            self.assertNotIn(directory, paths)
+            self.assertNotIn(dangling, paths)
 
 
 if __name__ == "__main__":

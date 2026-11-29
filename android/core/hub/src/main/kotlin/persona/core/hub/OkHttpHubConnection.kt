@@ -848,15 +848,30 @@ class OkHttpHubConnection(
                     reconnect()
                     break
                 }
-                // Only a candidate listed above the one in use can take over; the list's order is the order tried. Each
-                // gets the step it has alone in the race: one that answers later would lose the race to the one in use
-                // again, and the connection would start over at every recheck for nothing.
-                val candidates = usableEndpoints()
-                val position = candidates.indexOfFirst { endpointKey(it.url) == endpointKey(selected.endpoint.url) }
+                val currentRoutes = routes()
+                val candidates = currentRoutes.map { it.first }
+                val selectedKey = endpointKey(selected.endpoint.url)
+                val position = candidates.indexOfFirst { endpointKey(it.url) == selectedKey }
                 if (position < 0) {
                     messages.send(Signal.Failed(HubFailure(HubError.Transport)))
                     break
                 }
+                val centerCandidates = currentRoutes.filter { it.second.center }.map { it.first }
+                if (centerCandidates.isNotEmpty()) {
+                    val centerEndpoints = centerCandidates.map { endpointKey(it.url) }.toSet()
+                    // selectDirect() races center endpoints concurrently without list-order preference among them:
+                    // once directly connected to a healthy center endpoint, probing an earlier center candidate
+                    // would tear down a healthy WebSocket only for the concurrent race to pick the same one again.
+                    if (selectedKey in centerEndpoints) continue
+                    try { probeRoutes(centerCandidates, HubRouteSelector.STEP_MILLIS, centerEndpoints = centerEndpoints) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { continue }
+                    reconnect()
+                    break
+                }
+                // Only a candidate listed above the one in use can take over; the list's order is the order tried. Each
+                // gets the step it has alone in the race: one that answers later would lose the race to the one in use
+                // again, and the connection would start over at every recheck for nothing.
                 if (position == 0) continue
                 try { probeRoutes(candidates.take(position), HubRouteSelector.STEP_MILLIS) }
                 catch (cancelled: CancellationException) { throw cancelled }

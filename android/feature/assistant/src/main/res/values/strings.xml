@@ -35,6 +35,8 @@
     <string name="assistant_compact">Compact context</string>
     <string name="assistant_new_main">New main chat</string>
     <string name="assistant_clear_context">Clear context</string>
+    <string name="assistant_clear_confirm_body">This chat is still working, has a card waiting for you, or has unsent attachments. Clearing archives it and starts a fresh context. You can open the archived chat from the next notice.</string>
+    <string name="assistant_context_cleared">Context cleared</string>
     <string name="assistant_clear_context_failed">Couldn\'t clear the context: %1$s</string>
     <string name="assistant_archive">Archive</string>
     <string name="assistant_archived">Archived</string>

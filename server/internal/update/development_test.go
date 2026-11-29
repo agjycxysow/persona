@@ -1,9 +1,12 @@
 package update
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/operations/backup"
 )
 
 func TestDevelopmentProgressAcceptsOnlySafeFields(t *testing.T) {
@@ -71,6 +76,21 @@ while not pathlib.Path(os.environ["FIXTURE_DUMP_CONTINUE"]).exists():
 	if err := os.WriteFile(filepath.Join(home, "hub.json"), []byte(`{"database_url":"fixture-db"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Settings can save a folder under uploads. The helper must collect the
+	// ordinary uploads while pruning that store and every earlier backup.
+	store, err := backup.ValidateOutputDirectory(home, filepath.Join(home, "uploads", "snapshots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(store, "earlier-backup"), filepath.Join(home, "uploads", "attachment"),
+		filepath.Join(home, "task-workspaces", "worktree"), filepath.Join(home, "future-feature", "file")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	binary := filepath.Join(dir, "personad")
 	if err := os.WriteFile(binary, []byte("pinned binary"), 0700); err != nil {
 		t.Fatal(err)
@@ -84,7 +104,7 @@ while not pathlib.Path(os.environ["FIXTURE_DUMP_CONTINUE"]).exists():
 		// Packaging must finish from the pinned file after its live name goes away.
 		resumeErr = os.Remove(binary)
 	}
-	err = DevelopmentRequest(ctx, &DevelopmentConfig{Backup: DevelopmentBackupConfig{Builtin: true}}, dir, "backup",
+	err = DevelopmentRequest(ctx, &DevelopmentConfig{Backup: DevelopmentBackupConfig{Builtin: true, Directory: store}}, dir, "backup",
 		map[string]any{"runtime": home, "candidate": DevelopmentCandidate{Commit: strings.Repeat("a", 40)},
 			"platform": "linux-amd64", "executables": map[string]string{"personad": binary}},
 		&saved, resume, func(p DevelopmentProgress) {
@@ -100,6 +120,8 @@ while not pathlib.Path(os.environ["FIXTURE_DUMP_CONTINUE"]).exists():
 	if err != nil || gateErr != nil || saved.ID == "" || saved.Retained != 1 {
 		t.Fatalf("backup result %+v, helper %v, gate %v", saved, err, gateErr)
 	}
+	assertDevelopmentArchiveMembers(t, filepath.Join(store, saved.ID, "files.tar.gz"),
+		[]string{"root-0", "root-0/hub.json", "root-0/uploads", "root-0/uploads/attachment"})
 	var steps []string
 	for _, p := range events {
 		steps = append(steps, p.Step)
@@ -122,6 +144,53 @@ while not pathlib.Path(os.environ["FIXTURE_DUMP_CONTINUE"]).exists():
 	log, logErr := os.ReadFile(filepath.Join(dir, "backup.log"))
 	if err != nil || logErr != nil || !strings.Contains(string(log), private) {
 		t.Fatalf("missing private diagnostics: %v, %v", err, logErr)
+	}
+
+	t.Run("inspect without writing to the runtime or snapshot store", func(t *testing.T) {
+		work := filepath.Join(home, "browse-work")
+		cfg := &DevelopmentConfig{Backup: DevelopmentBackupConfig{Directory: store}}
+		for _, operation := range []string{"backup_scope", "backup_entries"} {
+			var result json.RawMessage
+			if err := DevelopmentRequest(ctx, cfg, work, operation,
+				map[string]any{"runtime": home, "path": "uploads", "backup_id": saved.ID}, &result, nil, nil); err != nil {
+				t.Fatalf("%s: %v", operation, err)
+			}
+			if !strings.Contains(string(result), `"name": "attachment"`) || strings.Contains(string(result), "fixture-db") {
+				t.Fatalf("%s returned unexpected metadata", operation)
+			}
+		}
+		if _, err := os.Lstat(work); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("inspection created persistent helper state: %v", err)
+		}
+	})
+}
+
+func assertDevelopmentArchiveMembers(t *testing.T, archive string, want []string) {
+	t.Helper()
+	file, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	compressed, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compressed.Close()
+	reader := tar.NewReader(compressed)
+	var got []string
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, strings.TrimSuffix(header.Name, "/"))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("archive members = %v, want %v", got, want)
 	}
 }
 

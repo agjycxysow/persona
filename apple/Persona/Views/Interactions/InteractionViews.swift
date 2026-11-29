@@ -9,7 +9,7 @@ extension InteractionKind {
         case .question: String(localized: "Claude Has a Question")
         case .plan: String(localized: "Plan Awaiting Approval")
         case .permission: String(localized: "Waiting for Your Approval")
-        case .screen: String(localized: "Terminal Needs You")
+        case .screen: String(localized: "Needs Your Answer")
         case .elicitation: String(localized: "MCP Request")
         }
     }
@@ -551,12 +551,6 @@ struct InteractionPanel: View {
                     QuestionSkipButton(inHeader: true) { skip.action() }
                         .fixedSize()
                         .disabled(skip.sending)
-                } else if !collapsed, noSkip != nil {
-                    // In the pager a card that can't be skipped says so: Skip greyed, the reason under the title (#12831).
-                    QuestionSkipButton(inHeader: true) {}
-                        .fixedSize()
-                        .disabled(true)
-                        .accessibilityIdentifier("question-skip-unavailable")
                 }
                 if interaction.kind == .plan && !collapsed {
                     Button { showFullPlan = true } label: {
@@ -635,9 +629,9 @@ struct InteractionPanel: View {
 
     static func noSkipReason(_ reason: QuestionDockLogic.NoSkip) -> String {
         switch reason {
-        case .terminal: String(localized: "This question was read off the terminal and can't be skipped yet. To leave it, tap Reply in Chat Instead.")
-        case .permission: String(localized: "This is a permission request and can't be skipped. To stop it running, tap Deny.")
-        case .plan: String(localized: "This is a plan approval and can't be skipped. To not go ahead, send it back.")
+        case .terminal: String(localized: "This request can't be skipped here. Choose Reply in Chat to answer it.")
+        case .permission: String(localized: "This request can't be skipped. Choose Deny to stop it.")
+        case .plan: String(localized: "This is a plan approval. Send it back to stop it from going ahead.")
         }
     }
 

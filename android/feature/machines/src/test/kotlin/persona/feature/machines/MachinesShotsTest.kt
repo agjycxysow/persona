@@ -62,19 +62,19 @@ class MachinesShotsTest {
     @Config(sdk = [35], qualifiers = "zh-w400dp-h5200dp-xhdpi")
     @Test fun simplifiedChinese() {
         assertEquals("2026年11月2日 08:30", MetricFormat.boot(1_793_579_400.0, Locale.SIMPLIFIED_CHINESE, ZoneOffset.ofHours(8)))
-        shots("zh", listTitle = "机器监控", detail = "引擎与连接", botmux = "同时显示 botmux 会话", load = "每核 1.6",
+        shots("zh", listTitle = "机器监控", detail = "引擎与连接", botmux = "同时显示聊天应用会话（BotMux）", load = "每核 1.6",
             offline = "连不上这台电脑。确认它开着、网络通、node 在运行，然后重新连接")
     }
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h5200dp-xhdpi")
     @Test fun english() {
         assertTrue(MetricFormat.boot(1_793_579_400.0, Locale.ENGLISH, ZoneOffset.ofHours(8))!!.startsWith("Nov 2, 2026"))
-        shots("en", listTitle = "Machines", detail = "Engine and connection", botmux = "Also show botmux sessions", load = "1.6 per core",
+        shots("en", listTitle = "Machines", detail = "Engine and connection", botmux = "Also show chat app sessions (BotMux)", load = "1.6 per core",
             offline = "Can't reach this computer. Make sure it's on, the network is up and the node is running, then reconnect")
     }
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h5200dp-xhdpi")
-    @Test fun japanese() = shots("ja", listTitle = "マシン", detail = "エンジンと接続", botmux = "botmux のセッションも表示", load = "コアあたり 1.6",
+    @Test fun japanese() = shots("ja", listTitle = "マシン", detail = "エンジンと接続", botmux = "チャットアプリセッション（BotMux）も表示", load = "コアあたり 1.6",
         offline = "このコンピューターに接続できません。電源が入っていて、ネットワークがつながり、ノードが動作していることを確認してから、再接続してください")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h5200dp-xhdpi", fontScale = 2f)

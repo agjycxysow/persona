@@ -314,6 +314,7 @@ nonisolated struct DetectedEngine: Codable, Hashable, Identifiable, Sendable {
     var available: Bool
     var version: String?
     var note: String?
+    var state: String? = nil
 }
 
 /// What a Mac can do for the live-screen hardware video channel (#3954, docs/extensions/computer-use.md "Live screen
@@ -1290,6 +1291,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// `context_window`, #2430); nil while the node cannot tell (no reply yet, a window it does not know, an older node).
     var contextTokens: Int? = nil
     var contextWindow: Int? = nil
+    /// When this Claude Code Agent's prompt cache most likely expires and how many tokens the next message then writes
+    /// to it again (#18249, `prompt_cache`, `PromptCacheText`); nil for a smaller context, other agents, an older node.
+    var promptCache: PromptCache? = nil
     /// Claude Code's session-only ultracode switch (#3427, docs/protocol/protocol.md "Claude Code ultracode"): what the
     /// node last saw, nil while unknown (no evidence yet, an older node, not Claude); never what was asked for.
     var ultracode: Bool? = nil
@@ -1733,7 +1737,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case agentLabelHint = "agent_label"
         case agentSurface = "agent_surface"
         case permissionMode = "permission_mode", bypassAvailable = "bypass_available", bypassPending = "bypass_pending"
-        case contextTokens = "context_tokens", contextWindow = "context_window"
+        case contextTokens = "context_tokens", contextWindow = "context_window", promptCache = "prompt_cache"
         case ultracode, ultracodeNote = "ultracode_note", ultracodePending = "ultracode_pending", ultracodeLostAt = "ultracode_lost_at"
         case repoRoot = "repo_root", worktree, branch
         case machineID = "machine_id", sessionID = "session_id", paneID = "pane_id", tabID = "tab_id",
@@ -1811,6 +1815,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         modelPick = (try? c.decodeIfPresent(ModelPick.self, forKey: .modelPick)).flatMap { $0 }
         contextTokens = try? c.decodeIfPresent(Int.self, forKey: .contextTokens) // an odd one never drops the session
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+        promptCache = (try? c.decodeIfPresent(PromptCache.self, forKey: .promptCache)).flatMap { $0 }
         // An odd ultracode field never drops the session; omitted is unknown (an older hub or node), not off.
         ultracode = (try? c.decodeIfPresent(Bool.self, forKey: .ultracode)).flatMap { $0 }
         ultracodeNote = (try? c.decodeIfPresent(String.self, forKey: .ultracodeNote)).flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }

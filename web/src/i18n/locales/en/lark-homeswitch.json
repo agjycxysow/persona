@@ -1,8 +1,5 @@
 {
-  "label": "Show messages on home",
-  "hint": "Adds Messages to the sidebar to browse all direct and group chats. Shares the account and chat history with Inbox. Applies to this browser only.",
-  "mix_label": "Show AI assistants in Messages",
-  "mix_hint": "List your personal AI assistants with your Lark chats, newest message first. Only affects this browser.",
-  "coding_mix_label": "Show coding Agents in Messages",
-  "coding_mix_hint": "List your active coding Agents with your Lark chats, newest activity first. Off by default; only affects this browser."
+  "moved_label": "Messages tab settings",
+  "moved_hint": "Manage the Messages sidebar entry, messaging sources, AI assistants, and coding Agents in Settings › Messages.",
+  "open_settings": "Messages settings"
 }

@@ -154,6 +154,19 @@ func (s *standby) tryListen() {
 		return
 	}
 	path := nodeclient.SocketPath()
+	if ln, fi, ok := keptView(path); ok {
+		// This process keeps the socket (sockkeep.go): whatever waits in it is this node's, so standby takes it
+		// without asking (a ping would only wait in the same backlog).
+		s.mu.Lock()
+		if !s.wanted || s.ln != nil {
+			s.mu.Unlock()
+			ln.Close()
+			return
+		}
+		s.serveOn(ln, fi)
+		s.mu.Unlock()
+		return
+	}
 	asked, _ := os.Lstat(path) // nil: nothing there
 	if answers(path) {
 		return // a live node serves it
@@ -189,7 +202,13 @@ func (s *standby) tryListen() {
 		s.logf("standby: %v", err)
 		return
 	}
+	s.serveOn(keepListener(path, ln, fi), fi)
+}
+
+// serveOn makes ln (listening on the socket file fi) standby's and serves it; under s.mu.
+func (s *standby) serveOn(ln net.Listener, fi os.FileInfo) {
 	s.ln, s.lnFile = ln, fi
+	clearRestartMark()
 	// Ends when closeLocked closes ln; a transient Accept error does not end it (acceptloop.Run).
 	go acceptloop.Run(context.Background(), ln, s.logf, func(c net.Conn) {
 		s.mu.Lock()

@@ -55,16 +55,42 @@ def main(path):
           % (changes, mins, len(sessions), working_changes, pulls))
 
 
+def invalid_record(number):
+    return SystemExit(f"invalid push recording at line {number}")
+
+
+def parse_record(line, number):
+    try:
+        record = json.loads(line)
+        if not isinstance(record, dict) or type(record.get("t")) is not int or not isinstance(record.get("msg"), dict):
+            raise invalid_record(number)
+        return record["t"] / 1000, record["msg"]
+    except (ValueError, OverflowError, RecursionError):
+        raise invalid_record(number) from None
+
+
 def replay_events(path):
     """Yield transcript changes and transitions that could release a held pull."""
     rev, working = {}, {}
     with open(path) as recording:
-        for line in recording:
-            r = json.loads(line)
-            t, m = r["t"] / 1000, r["msg"]
-            if m.get("type") == "sessions":
-                for s in m.get("sessions") or []:
-                    k = (m["machine_id"], s["session_id"])
+        for number, line in enumerate(recording, 1):
+            t, m = parse_record(line, number)
+            kind = m.get("type")
+            if kind not in ("sessions", "revs"):
+                continue
+            machine = m.get("machine_id")
+            if not isinstance(machine, str) or not machine:
+                raise invalid_record(number)
+            payload = m.get(kind)
+            if payload is None:
+                continue
+            if kind == "sessions":
+                if not isinstance(payload, list):
+                    raise invalid_record(number)
+                for s in payload:
+                    if not isinstance(s, dict) or not isinstance(s.get("session_id"), str) or not s["session_id"]:
+                        raise invalid_record(number)
+                    k = (machine, s["session_id"])
                     # AgentSync plans with state; older recordings only carry status.
                     active = s.get("state", s.get("status")) == "working"
                     stopped = working.get(k, False) and not active
@@ -75,9 +101,11 @@ def replay_events(path):
                         rev[k] = current
                     if changed or stopped:
                         yield t, k, active, changed
-            elif m.get("type") == "revs":
-                for sid, current in (m.get("revs") or {}).items():
-                    k = (m["machine_id"], sid)
+            else:
+                if not isinstance(payload, dict):
+                    raise invalid_record(number)
+                for sid, current in payload.items():
+                    k = (machine, sid)
                     if k in rev and rev[k] != current:
                         yield t, k, working.get(k, False), True
                     rev[k] = current

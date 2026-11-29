@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -467,9 +468,12 @@ func (s *Service) logicalSweep(ctx context.Context) {
 }
 
 // logicalSwitchPrepareLimit bounds a switch that has not activated its target yet: past it, counted from the
-// switch's start and so kept across retries and restarts, the switch is rejected and its conversation stays on
-// its source (#15317). A variable so tests can shorten it.
-var logicalSwitchPrepareLimit = 30 * time.Minute
+// switch's start (conversation_switches.created_at, so kept across retries and restarts), the switch is rejected,
+// its conversation goes back to its source and takes messages again (#15317), and the main conversation is told
+// (logicalSwitchExpiredNotice). A healthy preparation takes seconds and its summary is bounded by
+// logicalSummaryTimeout; thirty minutes, the earlier limit, let a stuck switch keep a conversation unreachable with
+// nobody told. A variable so tests can shorten it.
+var logicalSwitchPrepareLimit = 5 * time.Minute
 
 // logicalSwitchErrorLimit caps the error kept on a switch, which a batch item may show as its reason.
 const logicalSwitchErrorLimit = 512
@@ -531,7 +535,46 @@ func (s *Service) expireLogicalSwitch(ctx context.Context, st logicalSwitchStore
 	}
 	s.logf("assistant: switch %s of %s/%s ended: %s", op.OperationID, c.MachineID, short(c.SessionID), reason)
 	s.afterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
+	s.logicalSwitchExpiredNotice(ctx, c, op)
+	s.logicalChanged()
+	s.publishSoon()
+	s.historyWake() // messages queued during the switch go to the source now
 	return true
+}
+
+// logicalSwitchExpiredNotice tells the owner that c's switch ran out of time and was rolled back: in the main
+// conversation, so a conversation that could not take messages is never left unnoticed, and in c itself when that
+// is another conversation. Each notice is written once per operation, however often the sweep comes back.
+func (s *Service) logicalSwitchExpiredNotice(ctx context.Context, c *db.LogicalConversation, op *db.ConversationSwitch) {
+	var p logicalSwitchRequest
+	_ = json.Unmarshal(op.Request, &p)
+	l := s.lang(ctx)
+	title := ""
+	if row, ok := s.session(ctx, c.MachineID, c.SessionID); ok {
+		title = strings.TrimSpace(row.Title)
+	}
+	if title == "" {
+		title = i18n.T(l, "assistant-conversation_segments.switch_expired_untitled")
+	}
+	source := ""
+	if a, ok := c.Active(); ok {
+		source = a.Launcher
+	}
+	text := i18n.T(l, "assistant-conversation_segments.switch_expired_notice", i18n.Args{
+		"title": title, "target": cmp.Or(p.Launcher, "?"), "source": cmp.Or(source, "?"), "limit": logicalSwitchPrepareLimit.Round(time.Second).String()})
+	targets := []string{}
+	if main := s.settings(ctx).Main; main != "" {
+		targets = append(targets, main)
+	}
+	if !slices.Contains(targets, c.SessionID) {
+		targets = append(targets, c.SessionID)
+	}
+	for _, conversation := range targets {
+		id := "switch-expired-" + op.OperationID + "-" + conversation
+		if _, err := s.appendFeedOnce(ctx, id, conversation, feedNotice, "", noticeBody{Text: text}); err != nil {
+			s.logf("assistant: switch %s past its limit: notice in %s: %v", op.OperationID, short(conversation), err)
+		}
+	}
 }
 
 // afterLogicalSwitchCancel rebinds a conversation whose switch was cancelled before activation: it stops following
@@ -1213,62 +1256,79 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	if err != nil {
 		return h, err
 	}
-	h, fellBack, err := summarizeLogicalHandoff(ctx, h, previousSummary, func() (assistantwire.ModelCompleteResult, error) {
+	h, fallback, err := summarizeLogicalHandoff(ctx, h, previousSummary, func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
 		return s.runModelCall(ctx, "kb", "conversation handoff", "conversation handoff", call)
 	})
 	if err != nil {
 		return h, err
 	}
-	if fellBack {
-		s.logf("assistant: conversation handoff for %s/%s continues without a new summary: the knowledge-processing model is unavailable", c.MachineID, c.SessionID)
+	if fallback != "" {
+		s.logf("assistant: conversation handoff for %s/%s continues without a new summary: %s", c.MachineID, short(c.SessionID), fallback)
 	}
 	return h, nil
 }
 
-// summarizeLogicalHandoff asks run for the handoff's summary. A paused model is waited out (waitLogicalSummary).
-// A model that is not set up (model_unavailable) does not recover by retrying: the sweep would retry the switch
-// every few seconds and leave it preparing until someone changed Settings. The switch goes ahead with the recent
-// turns already in h, the earlier summary if there was one, and Partial set so the new session is told some
-// history is missing; fellBack reports that. Any other failure is returned for the sweep to retry.
-func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary string, run func() (assistantwire.ModelCompleteResult, error)) (mainHandoff, bool, error) {
+// logicalSummaryTimeout bounds the one attempt a switch makes at a new handoff summary. The summary is a nicety: a
+// switch never waits on the knowledge-processing model past it. A variable so tests can shorten it.
+var logicalSummaryTimeout = 20 * time.Second
+
+// summarizeLogicalHandoff asks run once, within logicalSummaryTimeout, for the handoff's summary. The switch never
+// depends on that model: when it is paused, not set up, fails, answers nothing or does not answer in time, the
+// switch goes ahead at once with the recent turns already in h, the earlier summary if there was one, and Partial
+// set so the new session is told some history is missing. Waiting out a pause or retrying a failure used to leave
+// the switch preparing for hours while the model stayed paused, and its conversation refused every message.
+// fallback names why it went ahead without a new summary ("" when it has one); only the end of ctx itself is
+// returned as an error.
+func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary string, run func(context.Context) (assistantwire.ModelCompleteResult, error)) (mainHandoff, string, error) {
 	result, err := waitLogicalSummary(ctx, run)
-	if err != nil {
-		var re *rpc.Error
-		if errors.As(err, &re) && re.Code == assistantwire.CodeModelUnavailable {
-			h.Summary = previousSummary
-			h.Partial = true
-			return h, true, nil
-		}
-		return h, false, err
+	if err == nil && strings.TrimSpace(result.Text) != "" {
+		h.Summary = result.Text
+		return h, "", nil
 	}
-	h.Summary = result.Text
-	return h, false, nil
+	if ctx.Err() != nil {
+		return h, "", ctx.Err()
+	}
+	h.Summary = previousSummary
+	h.Partial = true
+	return h, logicalSummaryFallback(err), nil
 }
 
-func waitLogicalSummary(ctx context.Context, run func() (assistantwire.ModelCompleteResult, error)) (assistantwire.ModelCompleteResult, error) {
-	for {
-		out, err := run()
-		if err == nil {
-			return out, nil
-		}
-		var re *rpc.Error
-		if !errors.As(err, &re) || re.Code != assistantwire.CodeModelPaused {
-			return out, err
-		}
-		var pause assistantwire.ModelPause
-		_ = json.Unmarshal(re.Data, &pause)
-		until, _ := time.Parse(time.RFC3339, pause.Until)
-		wait := time.Until(until)
-		if wait < time.Second {
-			wait = time.Second
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return out, ctx.Err()
-		case <-timer.C:
-		}
+// logicalSummaryFallback says, for the log, why a handoff went without a new summary.
+func logicalSummaryFallback(err error) string {
+	var re *rpc.Error
+	switch {
+	case err == nil:
+		return "the model returned no summary"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the model did not answer within " + logicalSummaryTimeout.String()
+	case errors.As(err, &re) && re.Code == assistantwire.CodeModelPaused:
+		return "the knowledge-processing model is paused"
+	case errors.As(err, &re) && re.Code == assistantwire.CodeModelUnavailable:
+		return "the knowledge-processing model is unavailable"
+	default:
+		return "the summary call failed: " + logicalSwitchErrorText(err)
+	}
+}
+
+// waitLogicalSummary makes the one bounded summary call: it never waits out a pause or retries, and it stops waiting
+// at logicalSummaryTimeout even when run does not honour its context.
+func waitLogicalSummary(ctx context.Context, run func(context.Context) (assistantwire.ModelCompleteResult, error)) (assistantwire.ModelCompleteResult, error) {
+	call, cancel := context.WithTimeout(ctx, logicalSummaryTimeout)
+	defer cancel()
+	type answer struct {
+		out assistantwire.ModelCompleteResult
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		out, err := run(call)
+		done <- answer{out, err}
+	}()
+	select {
+	case a := <-done:
+		return a.out, a.err
+	case <-call.Done():
+		return assistantwire.ModelCompleteResult{}, call.Err()
 	}
 }
 

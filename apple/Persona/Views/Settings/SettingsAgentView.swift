@@ -41,7 +41,7 @@ struct SettingsAgentView: View {
     }
 }
 
-/// Settings › Agent › "Use the herdr tab name as the session name" (#13899): mirrors Web `AgentsDisplayRow` and
+/// Settings › Agent › "Use the tab name as the session name" (#13899): mirrors Web `AgentsDisplayRow` and
 /// Android `AgentHerdrTabNameSetting`. Hidden on older hubs (when `use_herdr_tab_name` is absent) and in Demo Mode.
 struct AgentHerdrTabNameSection: View {
     @Environment(AppModel.self) private var model
@@ -56,7 +56,7 @@ struct AgentHerdrTabNameSection: View {
             if let store, let enabled = store.useHerdrTabName {
                 Section {
                     SettingsSwitchRow(
-                        title: String(localized: "Use the herdr tab name as the session name"),
+                        title: String(localized: "Use the tab name as the session name"),
                         symbol: Theme.Icon.terminal,
                         tint: Theme.accent,
                         accessibilityID: "settings-use-herdr-tab-name",
@@ -88,7 +88,7 @@ struct AgentHerdrTabNameSection: View {
                         .accessibilityIdentifier("settings-herdr-tab-name-retry")
                     }
                 } footer: {
-                    Text("Shows the tab name first and syncs this preference across devices on this hub.")
+                    Text("Shows the name of the tab the agent runs in. Syncs across your devices.")
                 }
             }
         }

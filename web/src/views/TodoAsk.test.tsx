@@ -328,24 +328,38 @@ describe("a to-do's page", () => {
     expect(host.querySelector("header")?.textContent).toContain("暂无进展 0");
   });
 
-  it("shows the ask in full with its button and the conversation to answer it in", async () => {
+  it("submits an Other answer on the to-do's own page with immediate feedback and no navigation", async () => {
     await drawList([todo()], "t1");
     const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
     expect(panel.textContent).toContain("需要你"); // the state name (lib/state-labels.ts)
     expect(panel.textContent).toContain("推荐：先发预发环境");
     const buttons = [...panel.querySelectorAll("button")].map((b) => b.textContent);
-    expect(buttons).toEqual(["采用推荐", "前往对话回答"]);
+    expect(buttons).toEqual(["采用推荐", t("assistant-decisionrow.another")]);
+    let finish!: (value: object) => void;
+    const route = new Promise<object>((resolve) => { finish = resolve; });
+    listed = [todo()];
+    api.mockImplementation(async (path: string) => path.endsWith("/route") ? route : path === "/todos" ? { todos: listed } : {});
     act(() => [...panel.querySelectorAll("button")][1].click());
-    expect(navigate).toHaveBeenCalledWith({ name: "persona", sid: "conv1" });
-    expect(getFeedState().routes.conv1).toEqual({ todoId: "t1", askedAt: ASKED });
-    setRoute("conv1", null);
+    const field = panel.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "先发给测试组。");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => panel.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(panel.querySelector("[role=status]")?.textContent).toBe(t("assistant-decisionrow.reply_sending"));
+    expect(api).toHaveBeenCalledWith("/assistant/conversations/conv1/route", expect.objectContaining({
+      method: "POST", json: { todo_id: "t1", asked_at: ASKED, text: "先发给测试组。" },
+    }));
+    await act(async () => finish({}));
+    expect(panel.querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.answer_recorded"));
+    expect(navigate).not.toHaveBeenCalled();
+    expect(getFeedState().routes.conv1).toBeUndefined();
   });
 
-  it("a decision with nothing recommended says where to answer it", async () => {
+  it("a decision with nothing recommended still offers an inline answer", async () => {
     await drawList([todo({ ask: { ...decide, recommend: undefined } })], "t1");
     const panel = host.querySelector<HTMLElement>("[data-testid=todo-ask-panel]")!;
-    expect(panel.textContent).toContain("暂无推荐方案");
-    expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["前往对话回答"]);
+    expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual([t("assistant-decisionrow.another")]);
   });
 
   it("shows nothing while the to-do waits on nothing", async () => {
@@ -477,7 +491,7 @@ describe("controlled to-do ask callbacks", () => {
 });
 
 describe("default to-do ask compatibility", () => {
-  it("falls back to acceptBrief, setRoute, navigate, refreshTodos, and toast without callbacks", async () => {
+  it("falls back to acceptBrief, refreshTodos, and toast for the recommendation", async () => {
     const accept = vi.spyOn(feed, "acceptBrief").mockResolvedValue("handled");
     const route = vi.spyOn(feed, "setRoute").mockImplementation(() => {});
     const refresh = vi.spyOn(store, "refreshTodos").mockResolvedValue();
@@ -490,9 +504,7 @@ describe("default to-do ask compatibility", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenCalledWith("已处理过", "ok");
 
-    const conversation = [...panel.querySelectorAll("button")].find((button) => button.textContent === "前往对话回答")!;
-    act(() => conversation.click());
-    expect(route).toHaveBeenCalledWith("conv1", "t1", ASKED);
-    expect(navigate).toHaveBeenCalledWith({ name: "persona", sid: "conv1" });
+    expect(route).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
   });
 });

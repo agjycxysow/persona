@@ -67,10 +67,19 @@ const (
 	gateSeverityBlockedCI       = 6
 )
 
+func projectRepoGate(t Todo, bound []repository.TaskRepository) *repoGate {
+	gate := aggregateRepoGate(buildRepoGateInputs(t, bound))
+	if gate != nil && gate.State == repoGateMissingPR {
+		// Keep the target count and missing_pr state. Without a delivery PR there is no blocker to name.
+		gate.BlockingRepo = ""
+	}
+	return gate
+}
+
 // snapshotRepoGate keeps same-repository observations in the legacy task snapshot when todos_v2 is off.
 func snapshotRepoGate(t Todo, bound []repository.TaskRepository, todosV2 bool) *repoGate {
 	if todosV2 {
-		return aggregateRepoGate(buildRepoGateInputs(t, bound))
+		return projectRepoGate(t, bound)
 	}
 
 	prByURL := repoGatePRObservations(t)

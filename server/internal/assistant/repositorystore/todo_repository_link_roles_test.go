@@ -126,7 +126,7 @@ func TestSetTodoRepositoryLinkRoleBindsMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 	url := identity.CanonicalURL + "/pull/3"
-	imported, changed, err := d.ImportTodoRepositoryLinks(ctx, row.ID, []string{url}, "report")
+	imported, changed, err := d.ImportTodoRepositoryLinks(ctx, row.ID, []string{url}, VerifiedReportSource)
 	if err != nil || !changed {
 		t.Fatal(imported, changed, err)
 	}

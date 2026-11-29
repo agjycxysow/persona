@@ -46,7 +46,7 @@ type MachineFileRoot struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	Path   string `json:"path"`
-	Kind   string `json:"kind"` // home, workspace, config
+	Kind   string `json:"kind"` // home, drive, workspace, config
 	Exists bool   `json:"exists"`
 }
 

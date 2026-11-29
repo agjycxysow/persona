@@ -352,6 +352,9 @@ type ScheduleRun struct {
 	// of is when the scheduler started this run (the task's LastRun then; "Run now"'s tap): a run that finishes after a
 	// newer one started is history only, it does not overwrite the newer one's status (recordRun).
 	of time.Time
+	// noticeOrigin is the task's source conversation before runTask changes the task's destination.
+	noticeOrigin    failureNoticeOrigin
+	noticeOriginSet bool
 }
 
 const (
@@ -370,6 +373,7 @@ const (
 	runsKey      = "assistant.runs"
 	// briefFallbacksKey is durable idempotency for model-failure facts cards, independent of the bounded run history.
 	briefFallbacksKey = "assistant.brief_fallbacks"
+	failureNoticesKey = "assistant.failure_notices"
 )
 
 type schedule struct {
@@ -379,7 +383,11 @@ type schedule struct {
 	runs   []ScheduleRun // newest last
 	// briefFallbacks: routine+due receipts persisted before a fallback is sent, so retries and restarts cannot repeat it.
 	briefFallbacks map[string]time.Time
-	wake           chan struct{} // the list changed: scheduleLoop recomputes when to wake up
+	failureNotices failureNoticeBook
+	// failureNoticeMu serializes failure-notice settlement and delivery, so an out-of-order outcome cannot race a
+	// delivery for the same sequence. sc.mu is always taken after it.
+	failureNoticeMu sync.Mutex
+	wake            chan struct{} // the list changed: scheduleLoop recomputes when to wake up
 	// sending: tasks whose run is being sent right now (runTask), so two can't go into one conversation at once.
 	sending     map[string]bool
 	stateDrafts map[string]taskStateDraft
@@ -478,6 +486,7 @@ func (s *Service) loadSchedule(ctx context.Context) *schedule {
 		sc.loaded = true
 		sc.tasks = tasksFrom(defaultRoutines(s.lang(ctx)), nil)
 		sc.briefFallbacks = map[string]time.Time{}
+		sc.failureNotices.init()
 		return sc
 	}
 	var tasks []Task
@@ -529,7 +538,12 @@ func (s *Service) loadSchedule(ctx context.Context) *schedule {
 	if briefFallbacks == nil {
 		briefFallbacks = map[string]time.Time{}
 	}
-	sc.tasks, sc.runs, sc.briefFallbacks, sc.loaded = tasks, runs, briefFallbacks, true
+	var failureNotices failureNoticeBook
+	if _, err := st.Setting(ctx, failureNoticesKey, &failureNotices); err != nil {
+		s.logf("load schedule failure notices: %v", err)
+	}
+	failureNotices.init()
+	sc.tasks, sc.runs, sc.briefFallbacks, sc.failureNotices, sc.loaded = tasks, runs, briefFallbacks, failureNotices, true
 	upgraded := slices.Clone(sc.tasks)
 	if upgradeDefaultRoutines(upgraded) {
 		if err := s.saveLocked(sc, upgraded); err == nil {
@@ -1803,6 +1817,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.undeliveredLoop(ctx)    // the owner's messages that could not go in (undelivered.go)
 	go s.captureLoop(ctx)        // sorting and filing quick captures (capture_sort.go)
 	go s.healthTellLoop(ctx)
+	go s.failureNoticeLoop(ctx) // retrying scheduled failure/recovery notices (schedule_failure_notices.go)
 	s.scheduleLoop(ctx)
 	s.todoViewsStop() // the To-dos view's timers (todo_view_push.go)
 	s.stopIdleArchiveAuditRetry()
@@ -2066,6 +2081,13 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 // (r.of before the task's LastRun): runs record when they end, and a slow one — an assistant that takes a minute to
 // give up — must not overwrite the status of the run or skip that came after it (#556).
 func (s *Service) recordRun(r ScheduleRun) string {
+	id, _ := s.recordRunResult(r)
+	return id
+}
+
+// recordRunResult is recordRun with whether this run's own streak notice was handled. A caller that already told the
+// user through the streak must not queue a second generic failure notice for the same run (#17289).
+func (s *Service) recordRunResult(r ScheduleRun) (string, bool) {
 	if r.TodoProgress != nil && (r.Status == runSkipped || r.Status == runFailed && r.SessionID == "") {
 		r.TodoProgress = &ScheduleTodoAssessment{TodoID: r.TodoProgress.TodoID, State: "not_run", Reason: r.Error}
 	}
@@ -2075,7 +2097,7 @@ func (s *Service) recordRun(r ScheduleRun) string {
 	sc, err := s.lockedSchedule(context.Background())
 	if err != nil {
 		s.logf("schedule run %s %s not recorded: %v", r.Kind, r.RefID, err)
-		return ""
+		return "", false
 	}
 	sc.runs = append(sc.runs, r)
 	if len(sc.runs) > maxRuns {
@@ -2110,10 +2132,11 @@ func (s *Service) recordRun(r ScheduleRun) string {
 	sc.mu.Unlock()
 	s.snapshotOld() // the routines' last outcomes in it changed
 	s.broadcastSchedule()
+	handled := false
 	if streak {
-		s.pushStreak(streakTask, streakN, r)
+		handled = s.pushStreak(streakTask, streakN, r)
 	}
-	return r.ID
+	return r.ID, handled
 }
 
 // updateRun rewrites a recorded run's outcome (a run that was sent but whose turn ended in an API error) and the
@@ -2210,6 +2233,8 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		return proto.Session{}, s.skipRun(run, errTaskBusy)
 	}
 	defer s.sched.end(t.ID)
+	run.noticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+	run.noticeOriginSet = true
 	t, model, err := s.taskRunSnapshot(ctx, t)
 	run.Kind, run.Title = t.kind(), t.label()
 	if t.TodoID != "" && t.Repeat != repeatOnce {
@@ -2491,39 +2516,68 @@ func (s *Service) notifyScheduleFailed(ctx context.Context, t Task, run Schedule
 	}
 	l := s.lang(ctx)
 	name := t.labelIn(l)
+	title := i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
+	src := cardScheduleFailed
+	if t.Facts || t.Report {
+		src = cardBriefFallback
+	}
+	s.deliverScheduleFailure(ctx, t, run, m, title, body, src)
+}
+
+// deliverScheduleFailure delivers one scheduled-run notice and reports whether it was covered by a durable relay or
+// an accepted hub push. It is the shared delivery primitive for the immediate one-off/manual path and the durable
+// failure-notice book (schedule_failure_notices.go). A page routine has no push; that is handled before this call.
+func (s *Service) deliverScheduleFailure(ctx context.Context, t Task, run ScheduleRun, m *Device, title, body, src string) (bool, error) {
+	if t.PageID != "" {
+		s.pageChanged(t.PageID, pageStatus)
+		return true, nil
+	}
+	if title == "" {
+		title = i18n.T(s.lang(ctx), "assistant-schedule.run_failed", i18n.Args{"name": t.labelIn(s.lang(ctx))})
+	}
+	if src == "" {
+		src = cardScheduleFailed
+	}
+	l := s.lang(ctx)
+	name := t.labelIn(l)
 	if !t.Facts && !t.Report {
 		if to, ok := s.scheduleFailureTarget(ctx, t); ok {
-			title := i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
 			text := fmt.Sprintf("%s (task=%s run=%s)\n%s", title, t.ID, run.ID, body)
 			if _, kept := s.keepRelayLater(to, relayMsg{
-				From:      cardScheduleFailed,
+				From:      src,
 				FromTitle: title,
-				Tool:      cardScheduleFailed,
+				Tool:      src,
 				Text:      text,
 				At:        time.Now().UTC(),
 			}); kept {
 				s.publish(ctx)
+				return true, nil
 			}
-			return
+			return false, errors.New("the failure notice could not be kept for its supervisor")
 		}
 	}
 	// the lock screen does not name a task whose push says something sensitive (usage.go, scene 4)
 	if s.exitPolicy(ctx, name+"\n"+body, run.SessionID, t.Space).Redact {
 		name, _ = s.redactedNotice(ctx, l, t.Space)
+		title = i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name})
 	}
 	n := Notification{
 		SessionID: run.SessionID,
-		Title:     i18n.T(l, "assistant-schedule.run_failed", i18n.Args{"name": name}),
 		Body:      body,
 	}
 	if m != nil {
 		n.Subtitle, n.DeviceID = m.Name, m.ID
 	}
-	src := cardScheduleFailed
-	if t.Facts || t.Report {
-		src = cardBriefFallback
+	switch src {
+	case cardScheduleFailed:
+		n.Title = title
+	case cardScheduleRecovered:
+		n.Title = i18n.T(l, "assistant-schedule.run_recovered", i18n.Args{"name": name})
+	default:
+		n.Title = title
 	}
-	s.push(withCard(ctx, src), n)
+	_, err := s.pushResult(withCard(ctx, src), n)
+	return err == nil, err
 }
 
 // oneOffFailed keeps the failure notice even when delivery is unknown and retrying is unsafe.
@@ -2676,17 +2730,20 @@ func (s *Service) startScheduledRun(run ScheduleRun, t Task, m *Device) {
 		s.takeTaskStateDraft(t.stateRunKey)
 		return
 	}
+	s.registerFailureNoticeRun(t, run) // before the watcher: an earlier pending run orders a later outcome
 	go s.watchScheduledRun(run, t, *m)
 }
 
 func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	defer s.takeTaskStateDraft(t.stateRunKey)
+	s.registerFailureNoticeRun(t, run) // a directly watched run (tests, an older path) is ordered too
 	ctx, cancel := context.WithTimeout(context.Background(), runWatchTimeout)
 	defer cancel()
 	ended, ran := s.waitTurnEnd(ctx, m.ID, run.SessionID)
 	// Its turn ended (or is no longer followed): a later turn there is not its round, and a retry below notes its own.
 	s.endRound(m.ID, run.SessionID, t.ID)
 	if !ended {
+		s.abandonFailureNoticeRun(t, run) // the existing 30-minute bound is not a success
 		return
 	}
 	text := s.lastTurnAPIError(ctx, m.ID, run.SessionID)
@@ -2715,6 +2772,14 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 			s.finishTaskStateRun(ctx, t, run, m.ID, failedSession) // may wait for the run's background work
 		}
 		s.finishScheduledTodo(ctx, t, run)
+		if failureNoticeTracked(t, run) {
+			// NeedsYou and a session that can no longer be read are not completed successes.
+			if hasSession && failedSession.State != proto.StateNeedsYou {
+				s.settleFailureNoticeSuccess(ctx, t, run)
+			} else {
+				s.settleFailureNoticeNeutral(t, run)
+			}
+		}
 		return
 	}
 	full := text
@@ -2724,11 +2789,15 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	streak := s.updateRun(run, runFailed, text, briefing || t.PageID != "")
 	run.Status, run.Error = runFailed, text
 	s.finishScheduledTodo(ctx, t, run)
-	if t.PageID != "" {
+	switch {
+	case t.PageID != "":
 		s.pageChanged(t.PageID, pageStatus)
-	} else if briefing {
+	case briefing:
 		s.briefFallback(ctx, run, t, m)
-	} else if !streak { // the streak notice already said it failed, with this reason
+	case failureNoticeTracked(t, run):
+		// A streak notice that already went out covers this run too; otherwise this is the first, or a changed, error.
+		s.settleFailureNoticeFailure(ctx, t, run, text, streak)
+	case !streak: // the streak notice already said it failed, with this reason
 		s.notifyScheduleFailed(ctx, t, run, &m, text)
 	}
 	if run.Retried {

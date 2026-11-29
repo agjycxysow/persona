@@ -270,7 +270,7 @@ export interface PlaceInput {
   key: string;
   title: string;
   icon: IconName;
-  iconUrl?: string;
+  navIconUrl?: string;
   to: Route;
   /** More words that find it, space-separated (inbox mail lark…). */
   words?: string;

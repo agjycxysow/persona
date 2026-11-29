@@ -374,6 +374,14 @@ func PhysicalHomePath(path, home, physicalHome string) string {
 // workspace path before checking its length and freezing the plan. The original
 // context and rules stay in the snapshot, including for previously valid plans.
 func ResolveWithPhysicalHome(s Source, n NodeContext, physicalHome string) Preview {
+	return ResolveWithPhysicalBase(s, n, func(base string) string { return PhysicalHomePath(base, n.Home, physicalHome) })
+}
+
+// ResolveWithPhysicalBase is ResolveWithPhysicalHome with the node's whole
+// mapping from the expanded base directory to the path it freezes into the plan.
+// A node uses it to spell existing components the way its file system stores
+// them, so that the paths Git reports compare equal to the planned ones.
+func ResolveWithPhysicalBase(s Source, n NodeContext, physicalBase func(string) string) Preview {
 	p := Preview{Status: "complete", Diagnostics: []Problem{}}
 	p.Describe(s)
 	rules := s.Rules
@@ -434,7 +442,7 @@ func ResolveWithPhysicalHome(s Source, n NodeContext, physicalHome string) Previ
 		p.add("base_scope_denied", "base_directory", "", "error")
 		return p
 	}
-	base = PhysicalHomePath(base, n.Home, physicalHome)
+	base = physicalBase(base)
 	rel, err := expand(s.Rules.TaskDirectoryTemplate, "task_directory_template", values, false)
 	if err != nil {
 		e := err.(Problem)

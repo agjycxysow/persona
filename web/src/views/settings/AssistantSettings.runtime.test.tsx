@@ -39,7 +39,7 @@ beforeEach(async () => {
     if (url === "/assistant?view=main-runtime") return execution ? execution() : json({ error: "not found" }, 404);
     if (url === "/assistant") return json({ manager: "assistant", notes: "", machine_id: "server", main: "main-1", main_machine_id: "server" });
     if (url === "/assistant/tasks") return json({ tasks: [] });
-    if (url === "/assistant/memory") return json({ files: [] });
+    if (url === "/assistant/memory?view=cards") return json({ files: [] });
     throw new Error(`Unexpected path: ${url}`);
   }));
 });

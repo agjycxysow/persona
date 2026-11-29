@@ -1,14 +1,20 @@
-// Clearing the main conversation's context in place (#5095), as Cindy's /clear: POST /assistant/main/clear stops a turn
+// Clearing the main conversation's context in place (#5095, guarded by #18013): POST /assistant/main/clear stops a turn
 // it is on, archives it as "Old main chat · to <date>" and carries nothing over, so the next message starts a new
-// conversation with a fresh context. No confirmation: nothing is deleted (docs/design/DESIGN_SYSTEM.md 4.4, the
-// reversible rung). The page stays where it is: the chat empties and the composer stays at the bottom
-// (PersonaAssistant's Starter, `cleared`), where the first message starts the new one.
+// conversation with a fresh context. A running turn, waiting cards or unsent attachments first ask in the app's own
+// dialog. The page stays where it is: the chat empties and the composer stays at the bottom (PersonaAssistant's Starter,
+// `cleared`), where the first message starts the new one.
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, credentialOwner, errorText } from "./api";
+import { getComposerFiles } from "./composer-files";
+import { getComposerImages } from "./composer-images";
+import { hasImageDraft } from "./composer-images-index";
+import { conversationPage } from "./conversation-page";
 import type { ComposerCommand } from "./extension-prompts";
+import { activityOf } from "./format";
 import { chosenManager, onDefaultManager, onManagerChoice } from "./manager-choice";
+import { askConfirm } from "./node-ask";
 import { navigate, subscribeRoute } from "./router";
 import { getState, refreshAssistant, subscribe } from "./store";
 
@@ -89,7 +95,9 @@ export interface ClearDeps {
   refresh: () => Promise<unknown>;
   /** To the main conversation's page (a conversation's own address showed the old one). */
   home: (changedElsewhere?: boolean) => void;
-  toast: (text: string, tone: "error" | "info") => void;
+  toast: (text: string, tone: "error" | "info" | "ok", action?: { label: string; run: () => void; durationMs?: number }) => void;
+  confirm: (title: string, body: string, label: string) => Promise<boolean>;
+  risk: (sid: string) => MainClearRisk;
   /** Optional hook invoked right after `home()` (e.g. closing the mobile sidebar drawer). */
   afterHome?: () => void;
   /** Optional scope check for tests or controlled callers; defaults to tracking manager & credential scope. */
@@ -100,8 +108,48 @@ const defaultDeps: ClearDeps = {
   post: (expect) => api(CLEAR_MAIN_PATH, { method: "POST", json: { expect } }),
   refresh: () => refreshAssistant(),
   home: () => navigate({ name: "persona" }),
-  toast: (text, tone) => toast(text, tone),
+  toast: (text, tone, action) => toast(text, tone, action),
+  confirm: (title, body, label) => askConfirm(title, body, label),
+  risk: currentMainClearRisk,
 };
+
+export interface MainClearRisk {
+  running: boolean;
+  pending: boolean;
+  attachments: boolean;
+}
+
+/** A main-chat clear is safe without a question only when none of these could be lost from view. */
+export function mainClearNeedsConfirmation(risk: MainClearRisk): boolean {
+  return risk.running || risk.pending || risk.attachments;
+}
+
+function currentMainClearRisk(sid: string): MainClearRisk {
+  const state = getState();
+  const mid = state.assistant?.machine_id ?? Object.values(state.sessions).flat().find((row) => row.session_id === sid)?.machine_id;
+  const row = mid ? state.sessions[mid]?.find((session) => session.session_id === sid) : undefined;
+  const key = mid ? `${mid}/${sid}` : "";
+  return {
+    running: Boolean(row && activityOf(row) === "working"),
+    pending: (row?.pending_interactions ?? 0) > 0 ||
+      state.interactions.some((ix) => ix.session_id === sid && (!mid || ix.machine_id === mid)),
+    // Images survive a reload on the disk, but their live attachments hydrate only with the composer. The synchronous
+    // presence marker keeps a menu clear from bypassing the confirmation before that hydration starts.
+    attachments: Boolean(mid && (
+      hasImageDraft(key) ||
+      getComposerImages(key).length > 0 ||
+      getComposerFiles(key).length > 0
+    )),
+  };
+}
+
+function archivedConversation(answer: unknown, fallback: string): string {
+  if (answer && typeof answer === "object" && "archived" in answer) {
+    const archived = (answer as { archived?: unknown }).archived;
+    if (typeof archived === "string" && archived) return archived;
+  }
+  return fallback;
+}
 
 const inFlight = new Set<string>();
 const busyListeners = new Set<() => void>();
@@ -177,6 +225,16 @@ export async function clearMainContext(sid: string, overrides: Partial<ClearDeps
   const scope = mainActionScope();
   try {
     const startedManager = currentManager();
+    if (mainClearNeedsConfirmation(deps.risk(sid))) {
+      const confirmed = await deps.confirm(
+        t("assistant-assistantchat.clear_confirm_title"),
+        t("assistant-assistantchat.clear_confirm_body"),
+        t("assistant-assistantchat.clear"),
+      );
+      if (!confirmed) return false;
+    }
+    const started = getState();
+    const mid = started.assistant?.machine_id ?? Object.values(started.sessions).flat().find((row) => row.session_id === sid)?.machine_id ?? "";
     const stillCurrent = () => scope.current() && (deps.isScopeCurrent?.() ?? true);
     const clearOwnMarked = () => {
       forgetMainClearedIf(sid, startedManager);
@@ -185,8 +243,9 @@ export async function clearMainContext(sid: string, overrides: Partial<ClearDeps
     // centered start page in between
     setCleared({ manager: startedManager, sid });
     let changedElsewhere = false;
+    let archived = sid;
     try {
-      await deps.post(sid);
+      archived = archivedConversation(await deps.post(sid), sid);
     } catch (e) {
       clearOwnMarked();
       if (!stillCurrent()) return false;
@@ -196,6 +255,11 @@ export async function clearMainContext(sid: string, overrides: Partial<ClearDeps
       }
       changedElsewhere = true;
     }
+    const openArchived = {
+      label: t("assistant-assistantchat.open_archived"),
+      run: () => navigate(conversationPage(archived, mid, startedManager)),
+      durationMs: 8000,
+    };
     if (!stillCurrent()) {
       clearOwnMarked();
       return true;
@@ -205,6 +269,7 @@ export async function clearMainContext(sid: string, overrides: Partial<ClearDeps
       if (updated === false && getState().assistant?.main === sid) throw new Error(t("chat-chatview.refresh_failed"));
     } catch (e) {
       if (stillCurrent() && scope.samePage()) deps.toast(t("personaassistant.load_failed", { error: errorText(e) }), "error");
+      if (stillCurrent() && !changedElsewhere) deps.toast(t("assistant-assistantchat.clear_done"), "ok", openArchived);
       // The mutation is settled. Do not put a destructive command back in the composer on a failed read.
       return true;
     }
@@ -212,6 +277,7 @@ export async function clearMainContext(sid: string, overrides: Partial<ClearDeps
       deps.home(changedElsewhere);
       deps.afterHome?.();
       if (changedElsewhere) deps.toast(t("assistant-assistantchat.new_main_elsewhere"), "info");
+      else deps.toast(t("assistant-assistantchat.clear_done"), "ok", openArchived);
     }
     return true;
   } finally {

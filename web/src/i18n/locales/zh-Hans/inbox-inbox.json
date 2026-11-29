@@ -8,5 +8,8 @@
   "list": "收件箱列表",
   "detail": "详情",
   "select": "选择",
-  "select_done": "完成"
+  "select_done": "完成",
+  "source_problem": "无法读取「{name}」",
+  "reconnect_source": "重新连接",
+  "dismiss_source_problem": "关闭来源提示"
 }

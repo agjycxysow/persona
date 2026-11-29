@@ -219,13 +219,12 @@ WEB = {
     },
     "lark": {
         "entries": [
-            # the "Show messages on home" row in the Lark section (a hub with feature `lark`: the mock hub); the Messages
-            # page's own address answers like a removed page while off
+            # the Settings › Connectors › Lark shortcut row pointing to Settings › Messages (Messages itself is a
+            # first-class surface independent of module.lark)
             {"name": "Settings › Connectors › Lark row", "hubs": ["mock"], "page": "/settings?tab=connectors",
-             "ready": {"selector": "main"}, "text": r"^Show messages on home$",
-             "off_page": {"path": "/messages", "text": NOT_FOUND}},
+             "ready": {"selector": "main"}, "text": r"^Messages tab settings$"},
         ],
-        "chunks": [r"/assets/(lark-code|Messages|LarkHomeSwitch|lark-chats)-[\w-]+\.js", r"/src/modules/lark/"],
+        "chunks": [r"/assets/(lark-code|LarkHomeSwitch)-[\w-]+\.js", r"/src/modules/lark/"],
         "chunk_when_on": ["mock"],  # the row is the module's code, loaded when the section draws
     },
     "recording": {

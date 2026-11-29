@@ -49,6 +49,7 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 		Reason    string  `json:"reason"`
 		Stop      bool    `json:"stop"`
 		Cron      string  `json:"cron"`
+		ID        string  `json:"id"`
 		Recurring *bool   `json:"recurring"`
 		// Workflow
 		WorkflowName string `json:"name"`
@@ -59,24 +60,29 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 	switch name {
 	case "ScheduleWakeup":
 		if in.Stop {
-			m.Loop = nil
+			m.setLoop(nil, "")
 			return
 		}
-		if m.loopPending == nil {
-			m.loopPending = map[string]proto.LoopInfo{}
-		}
 		delay := min(time.Duration(in.Delay)*time.Second, time.Hour)
-		m.loopPending[toolUseID] = proto.LoopInfo{Kind: "wakeup", Prompt: in.Prompt, Reason: in.Reason,
-			IntervalSeconds: int(in.Delay), NextAt: ts.Add(delay)}
+		m.pendLoop(toolUseID, proto.LoopInfo{Kind: "wakeup", Prompt: in.Prompt, Reason: in.Reason,
+			IntervalSeconds: int(in.Delay), NextAt: ts.Add(delay)})
 	case "CronCreate":
 		if (in.Recurring != nil && !*in.Recurring) || onceCron(in.Cron) {
-			return // a one-off reminder, not a loop
+			// A one-shot cron is a finite wake, not a recurring loop. Its exact time arrives with the formal result.
+			m.pendLoop(toolUseID, proto.LoopInfo{Kind: "wakeup", Prompt: in.Prompt, Cron: in.Cron})
+			return
 		}
-		m.Loop = &proto.LoopInfo{Kind: "cron", Prompt: in.Prompt, Cron: in.Cron}
+		m.setLoop(&proto.LoopInfo{Kind: "cron", Prompt: in.Prompt, Cron: in.Cron}, "")
+		m.loopCronCall = toolUseID
+		m.pendLoop(toolUseID, *m.Loop)
 	case "CronDelete":
-		if m.Loop != nil && m.Loop.Kind == "cron" {
-			m.Loop = nil
+		if m.Loop == nil || m.Loop.Kind != "cron" && (m.Loop.Kind != "wakeup" || m.Loop.Cron == "") {
+			return // a regular ScheduleWakeup is not a cron job
 		}
+		if m.loopCronID != "" && in.ID != "" && m.loopCronID != in.ID {
+			return // an older job's deletion must not clear the schedule that replaced it
+		}
+		m.setLoop(nil, "")
 	case "Bash":
 		if !in.Background {
 			if m.fgBash == nil {
@@ -143,6 +149,35 @@ func onceCron(expr string) bool {
 	return errDay == nil && errMonth == nil
 }
 
+// setLoop replaces the single reported schedule and clears the identities of calls that could restore an older one.
+func (m *Meta) setLoop(l *proto.LoopInfo, cronID string) {
+	m.Loop, m.loopCronID, m.loopCronCall, m.loopCall = l, cronID, "", ""
+}
+
+func (m *Meta) pendLoop(toolUseID string, l proto.LoopInfo) {
+	if m.loopPending == nil {
+		m.loopPending = map[string]proto.LoopInfo{}
+	}
+	m.loopPending[toolUseID], m.loopCall = l, toolUseID
+	m.noteBackgroundPending()
+}
+
+// cronFired clears only the one-shot cron that actually fired. Recurring crons and ordinary wakeups stay reported.
+func (m *Meta) cronFired(id, cron string) {
+	l := m.Loop
+	if l == nil || l.Kind != "wakeup" || l.Cron == "" {
+		return
+	}
+	if m.loopCronID != "" && id != "" {
+		if m.loopCronID != id {
+			return
+		}
+	} else if l.Cron != cron {
+		return
+	}
+	m.setLoop(nil, "")
+}
+
 func (m *Meta) pend(toolUseID string, t proto.BackgroundTask) {
 	if m.bgPending == nil {
 		m.bgPending = map[string]proto.BackgroundTask{}
@@ -151,8 +186,8 @@ func (m *Meta) pend(toolUseID string, t proto.BackgroundTask) {
 	m.noteBackgroundPending()
 }
 
-// BackgroundPending is the ids of background tool calls still waiting for their result, for readers that skip lines:
-// a Stop result names only its call's id, not the tool. Callers must not change it.
+// BackgroundPending is the ids of background or scheduled-wake tool calls still waiting for their result, for readers
+// that skip lines. Callers must not change it.
 func (m *Meta) BackgroundPending() [][]byte { return m.bgPendingIDs }
 
 func (m *Meta) noteBackgroundPending() {
@@ -160,24 +195,58 @@ func (m *Meta) noteBackgroundPending() {
 	for id := range m.bgPending {
 		m.bgPendingIDs = append(m.bgPendingIDs, []byte(id))
 	}
+	for id := range m.loopPending {
+		m.bgPendingIDs = append(m.bgPendingIDs, []byte(id))
+	}
 }
 
-func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time.Time) {
+func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time.Time, record *claudeToolResult) {
 	if l, ok := m.loopPending[toolUseID]; ok {
 		delete(m.loopPending, toolUseID)
-		if !isError {
-			if mm := wakeInRe.FindStringSubmatch(result); mm != nil { // "Next wakeup scheduled for 11:57:00 (in 1859s)"
-				if n, err := strconv.Atoi(mm[1]); err == nil {
-					l.NextAt = ts.Add(time.Duration(n) * time.Second)
+		m.noteBackgroundPending()
+		latest := m.loopCall == toolUseID
+		if l.Kind == "cron" {
+			// Recurring creation keeps its historical tool_use behavior; only its native id waits for the result.
+			if m.loopCronCall == toolUseID {
+				m.loopCronCall = ""
+				if !isError && m.Loop != nil && m.Loop.Kind == "cron" && record != nil {
+					m.loopCronID = record.ID
 				}
 			}
-			if m.Loop != nil && m.Loop.Kind == "wakeup" {
-				l.Ticks = m.Loop.Ticks
+			if latest {
+				m.loopCall = ""
 			}
-			l.Ticks++
-			loop := l
-			m.Loop = &loop
+			return
 		}
+		if !latest {
+			return // a newer create owns the single Loop slot; this old result must not restore its schedule
+		}
+		m.loopCall = ""
+		if isError {
+			return
+		}
+		cronID := ""
+		if l.Cron != "" {
+			// A one-shot has no reliable text or timezone fallback: only its formal structured result proves a future fire.
+			if record == nil || record.NextFireAt <= 0 {
+				return
+			}
+			next := time.UnixMilli(record.NextFireAt)
+			if !next.After(ts) {
+				return
+			}
+			l.NextAt, cronID = next, record.ID
+		} else if mm := wakeInRe.FindStringSubmatch(result); mm != nil { // "Next wakeup scheduled for 11:57:00 (in 1859s)"
+			if n, err := strconv.Atoi(mm[1]); err == nil {
+				l.NextAt = ts.Add(time.Duration(n) * time.Second)
+			}
+		}
+		if m.Loop != nil && m.Loop.Kind == "wakeup" {
+			l.Ticks = m.Loop.Ticks
+		}
+		l.Ticks++
+		loop := l
+		m.setLoop(&loop, cronID)
 		return
 	}
 	if mm := manualBackground(result); mm != nil && !isError {

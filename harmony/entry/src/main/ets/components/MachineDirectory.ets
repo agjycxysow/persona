@@ -155,6 +155,7 @@ export struct MachineDirectory {
   @Event onMachine: (row: ResourceRow) => void = () => {};
   @Event onDetails: (row: ResourceRow) => void = () => {};
   @Event onSession: (row: ResourceRow) => void = () => {};
+  @Event onStorageMap: (row: ResourceRow) => void = () => {};
   @Local private readings: Map<string,MachineReading> = new Map();
   @Local private subscriptionUsage: MachineSubscriptionUsage = new MachineSubscriptionUsage();
   @Local private detailSample: MachineReading | undefined = undefined;
@@ -396,6 +397,17 @@ export struct MachineDirectory {
       if (Wire.bool(c.raw,'node_mismatch') || Wire.bool(c.raw,'deploying')) Text(tr(Wire.bool(c.raw,'deploying') ? 'admin_node_deploying' : 'machine_update_needed'))
         .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.working)
       if (!selected && c.online && c.sample && Object.keys(c.sample.latest).length) this.metrics(c.sample,Wire.number(c.system,'cores'))
+      if (!selected) {
+        Button({type:ButtonType.Normal}) {
+          Row({space:Tokens.spaceS}) {
+            SymbolGlyph($r('sys.symbol.externaldrive')).fontSize('15vp').fontColor([Colors.link])
+            Text(tr('storage_map_title')).fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+              .fontWeight(FontWeight.Medium).fontColor(Colors.link).layoutWeight(1)
+            SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
+          }.width('100%').constraintSize({minHeight:Tokens.controlBar}).padding({left:Tokens.spaceS,right:Tokens.spaceS})
+        }.width('100%').padding(0).backgroundColor(Colors.control).borderRadius(Tokens.radiusControl)
+          .onClick(() => { Haptics.tap(); this.onStorageMap(c.row); }).id('machines.storage_map.'+c.row.id)
+      }
     }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(Colors.card(this.selected !== undefined)).borderRadius(PhoneStyle.cardRadius)
       .border({width:c.alerts.length ? 0.8 : PhoneStyle.surfaceEdgeWidth(0.5),
         color:c.alerts.length ? (c.alerts[0]?.severity === 2 ? Colors.danger : Colors.working) : PhoneStyle.cardBorder(nativeEnvironment.dark),
@@ -829,7 +841,9 @@ export struct MachineDirectory {
       if (Wire.text(c.raw,'hostname')) this.property('machine_hostname',Wire.text(c.raw,'hostname'))
       if (this.detailSample && Wire.number(this.detailSample.latest,'disk_total')) this.property('machine_disk',
         machineBytes(Wire.number(this.detailSample.latest,'disk_used',-1))+' / '+machineBytes(Wire.number(this.detailSample.latest,'disk_total')))
-      Button(tr('phone_machine_manage'),{buttonStyle:ButtonStyleMode.TEXTUAL}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).width('100%')
+      Button(tr('storage_map_title'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).width('100%')
+        .onClick(() => { Haptics.tap(); this.onStorageMap(c.row); }).id('machines.storage_map')
+      Button(tr('phone_machine_manage'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).width('100%')
         .onClick(() => { Haptics.tap(); this.onDetails(c.row); }).id('machines.management')
     }.width('100%').padding({left:14,right:14,top:4,bottom:4}).backgroundColor(Colors.card(this.selected !== undefined)).borderRadius(PhoneStyle.cardRadius)
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:PhoneStyle.cardRadius})

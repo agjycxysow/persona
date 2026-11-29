@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { foldRows } from "../lib/folded-rows";
 import { resolveTab } from "../lib/herdr-tree";
 import { useInboxBadge } from "../lib/inbox";
+import { useMessagesHome } from "../lib/messages-home";
 import { agentKey } from "../lib/pins";
 import { enabledNavItems, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
@@ -91,8 +92,8 @@ export function useGo(onNavigate?: () => void): GoFn {
 /** One entry of the pages under Persona ("Overview", "Inbox" … "Settings", and the extensions' pages). `badgeLabel`:
  *  what a screen reader hears for the badge in place of its digits, when the number alone does not say what it counts.
  *  `color`: its icon's, only with Settings › Appearance › Sidebar icons on Colored (#10822, lib/sidebar-icons.ts).
- *  `iconUrl`: optional versioned brand icon URL for an extension nav_page (#17983). */
-export type NavPage = { k: string; to: Route; icon: IconName; iconUrl?: string; label: string; short?: string; badge?: number | string; badgeTone?: keyof typeof BADGE_CLASS; badgeLabel?: string; hint?: string; title?: string; group?: { id: string; title: string }; color?: UIColor };
+ *  `navIconUrl`: optional versioned monochrome template icon URL for an extension nav_page (#18267). */
+export type NavPage = { k: string; to: Route; icon: IconName; navIconUrl?: string; label: string; short?: string; badge?: number | string; badgeTone?: keyof typeof BADGE_CLASS; badgeLabel?: string; hint?: string; title?: string; group?: { id: string; title: string }; color?: UIColor };
 
 /** A page's icon in its color (#10822), unless it is the open page, whose icon keeps the open row's ink; none without a
  *  color, so Monochrome draws what it always drew. */
@@ -135,6 +136,7 @@ export function useNavPages() {
   const board = useWorkspaceBoardSetting().enabled;
   const boardOn = board === true;
   const stars = useStarredCount(useStore((s) => s.features.includes("starred_messages")));
+  const messagesHome = useMessagesHome();
 
   const main = assistant?.main ? assistant.conversations.find((c) => c.session_id === assistant.main) : undefined;
   const page: Record<(typeof NAV_PAGES)[number], NavPage | false> = {
@@ -142,6 +144,7 @@ export function useNavPages() {
     // `home` is the main chat's, as on iOS and Android (#16282)
     home: { k: "home", to: { name: "home" }, icon: "grid", label: t("sidebar.nav_home"), short: t("sidebar.nav_home_short"), badge: counts.badge || undefined, badgeTone: "attention" },
     inbox: { k: "inbox", to: { name: "inbox" }, icon: "inbox", label: t("sidebar.nav_inbox"), short: t("sidebar.nav_inbox_short"), badge: inbox || undefined, badgeTone: "attention", title: inbox ? t("sidebar.inbox_badge_title", { count: inbox }) : undefined },
+    messages: messagesHome && { k: "messages", to: { name: "messages", path: [] }, icon: "chat", label: t("sidebar.nav_messages"), short: t("sidebar.nav_messages_short") },
     starred: stars != null && { k: "starred", to: { name: "starred" }, icon: "star", label: t("starred.title"), badge: stars || undefined, badgeLabel: t("starred.count", { count: stars }) },
     "workspace-board": boardOn && { k: "workspace-board", to: { name: "workspace-board" }, icon: "layers", label: t("sidebar.nav_board"), short: t("sidebar.nav_board_short") },
     todos: todosSupported !== false && { k: "todos", to: { name: "todos" }, icon: "todo", label: t("sidebar.nav_todos"), badge: todosBadge || undefined, badgeLabel: todosBadgeLabel, title: todosBadgeLabel },
@@ -160,7 +163,7 @@ export function useNavPages() {
     ...(k === "settings"
       ? extensionPages.map((u) => {
           const key = extensionNavKey(u.extension, u.id);
-          return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.icon_url ? { iconUrl: u.icon_url } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
+          return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
         })
       : []),
     ...(page[k] ? [tint(page[k], k === "terminal" || k === "starred" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
@@ -189,17 +192,12 @@ export function morePagesMenu(more: NavPage[], activeKey: string, onNavigate?: (
     ...more.map((p): MenuItem => ({
       key: p.k,
       label: p.label,
-      ...(p.iconUrl
+      ...(p.navIconUrl
         ? {
             lead: (
-              <NavPageIcon
-                icon={p.icon}
-                iconUrl={p.iconUrl}
-                size={14}
-                logoClassName="size-4 rounded-[4px]"
-                fallbackClassName="text-ink-3"
-                fallbackStyle={pageIconStyle(p.color, p.k === activeKey)}
-              />
+              <span className={p.k === activeKey ? "text-ink" : "text-ink-3"} style={pageIconStyle(p.color, p.k === activeKey)}>
+                <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} size={14} templateSize={15} />
+              </span>
             ),
           }
         : { icon: p.icon }),

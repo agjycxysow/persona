@@ -531,11 +531,12 @@ type BriefSnapshot struct {
 
 // BriefRun is one retained routine snapshot, kept until its turn is mirrored and pushed.
 type BriefRun struct {
-	Facts        *BriefSnapshot
-	Label        string
-	FallbackOnly bool
-	MirrorTurn   string
-	Pushed       bool
+	Facts         *BriefSnapshot
+	Label         string
+	FallbackLabel string // safe label for a model-failure fallback; Label stays the normal display label
+	FallbackOnly  bool
+	MirrorTurn    string
+	Pushed        bool
 }
 
 // BriefTaskInfo is the narrow slice of a scheduled Task the briefing needs.
@@ -543,6 +544,7 @@ type BriefTaskInfo struct {
 	Contributions []RoutineContribution
 	ID            string
 	Label         string
+	FallbackLabel string // safe label for a model-failure fallback
 	Facts         bool
 	Report        bool
 	SessionID     string
@@ -572,7 +574,7 @@ type BriefFallbackSend struct {
 	Run    BriefScheduleRun
 	Task   BriefTaskInfo
 	Device BriefDevice
-	Label  string
+	Label  string // safe label for this fallback's feed, card, Lark and notification
 	Header string
 	ID     string
 	Facts  *BriefSnapshot

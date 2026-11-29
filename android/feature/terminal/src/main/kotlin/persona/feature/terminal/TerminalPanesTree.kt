@@ -8,6 +8,7 @@ import persona.core.contracts.api.PaneSpace
 import persona.core.contracts.api.PaneTab
 import persona.core.contracts.api.PanesResponse
 import persona.core.contracts.api.TerminalAddress
+import persona.core.domain.engines.HostAbilities
 
 // The terminal browser's tree (docs/integrations/terminal.md "Standalone terminal"), as the web builds it (web/src/lib/terminals.ts): what a
 // machine's `GET /machines/{mid}/panes` lists turned into workspaces → tabs → panes, each pane with the key its
@@ -27,12 +28,26 @@ data class TermPane(
     /** The host's own id for the pane ("w1:p2"). */
     val pane: String,
     val kind: TermPaneKind = TermPaneKind.Plain,
+    /** Host capabilities governing pane actions (resolved via [HostAbilities.of]). */
+    val abilities: HostAbilities = HostAbilities.ALL,
 ) {
     val finished: Boolean get() = kind == TermPaneKind.Finished
-    val canClose: Boolean get() = kind != TermPaneKind.Agent
+    val canClose: Boolean get() = kind != TermPaneKind.Agent && abilities.closePane
+    val canSplit: Boolean get() = abilities.split
+    val canGit: Boolean get() = abilities.git
+    val canRunHere: Boolean get() = kind != TermPaneKind.Agent && abilities.runHere
 }
 
-data class TermTab(val id: String, val label: String, val panes: List<TermPane>)
+data class TermTab(
+    val id: String,
+    val label: String,
+    val panes: List<TermPane>,
+    /** Host capabilities governing tab actions (resolved via [HostAbilities.of]). */
+    val abilities: HostAbilities = HostAbilities.NONE,
+) {
+    val canRename: Boolean get() = abilities.rename
+    val canClose: Boolean get() = abilities.closeTab
+}
 
 data class TermSpace(
     val id: String,
@@ -43,7 +58,13 @@ data class TermSpace(
     /** A shell tab can be opened here ("New tab"). */
     val canOpen: Boolean,
     val tabs: List<TermTab>,
+    /** Host capabilities governing workspace actions (resolved via [HostAbilities.of]). */
+    val abilities: HostAbilities = HostAbilities.fallback(host),
+    /** A Git worktree can be created from this workspace (`PaneHost.worktree`). */
+    val canWorktree: Boolean = false,
 ) {
+    val canRename: Boolean get() = abilities.rename
+    val canGit: Boolean get() = abilities.git
     /** Workspace ids are the host's own: a machine with two hosts can list the same one twice, so the page keys by both. */
     val key: String get() = "$host/$id"
 }
@@ -68,6 +89,7 @@ fun terminalTree(machineId: String, response: PanesResponse?, sessions: List<Ses
     val bySession = sessions.filter { it.machineId == machineId }.associateBy { it.sessionId }
     val out = mutableListOf<TermSpace>()
     for (host in response?.hosts.orEmpty()) {
+        val abilities = HostAbilities.of(host)
         val tabsOf = host.tabs.groupBy { it.workspaceId }
         // A pane goes under its own workspace and tab, so a tab id repeated in two workspaces (or empty) lists each pane once.
         val panesOf = host.panes.groupBy { it.workspaceId to it.tabId }
@@ -81,17 +103,24 @@ fun terminalTree(machineId: String, response: PanesResponse?, sessions: List<Ses
             val tabs = (listed + strays).map { tab ->
                 TermTab(tab.id, tab.label.ifEmpty { tab.id }, panesOf[space.id to tab.id].orEmpty()
                     .sortedWith(compareBy<PaneItem> { paneNumber(it.pane) }.thenBy { it.pane })
-                    .map { pane(machineId, it, (it.sessionId?.takeIf(String::isNotEmpty) ?: it.agentSession)?.let(bySession::get), home) })
+                    .map { pane(machineId, it, (it.sessionId?.takeIf(String::isNotEmpty) ?: it.agentSession)?.let(bySession::get), home, abilities) },
+                    abilities)
             }.filter { it.panes.isNotEmpty() }
             if (tabs.isEmpty() && !host.newTab) continue
-            out += TermSpace(space.id, host.kind, space.label.ifEmpty { space.id }, space.branch.orEmpty(), host.newTab, tabs)
+            out += TermSpace(space.id, host.kind, space.label.ifEmpty { space.id }, space.branch.orEmpty(), host.newTab, tabs, abilities, host.worktree)
         }
     }
     return out
 }
 
 /** An Agent keeps its title; a plain terminal puts its program and folder under the localized "Terminal" label. */
-internal fun pane(machineId: String, item: PaneItem, session: Session?, home: String?): TermPane {
+internal fun pane(
+    machineId: String,
+    item: PaneItem,
+    session: Session?,
+    home: String?,
+    abilities: HostAbilities = HostAbilities.ALL,
+): TermPane {
     val folder = shortPath(item.cwd, home)
     val agent = item.agent.orEmpty()
     val previous = item.agentSession
@@ -103,15 +132,15 @@ internal fun pane(machineId: String, item: PaneItem, session: Session?, home: St
         agent.isEmpty() && item.sessionId.isNullOrEmpty() && !previous.isNullOrEmpty() -> {
             val title = finishedTitle(session, previous)
             TermPane(key, title, plainDetails(title, item.foreground, terminalFolder(item.cwd)),
-                null, item.pane, TermPaneKind.Finished)
+                null, item.pane, TermPaneKind.Finished, abilities)
         }
         session != null -> TermPane(key, session.displayTitle, listOf(agent, folder).filter(String::isNotEmpty).joinToString(" · "),
-            session.agentState, item.pane, TermPaneKind.Agent)
+            session.agentState, item.pane, TermPaneKind.Agent, abilities)
         agent.isNotEmpty() || !item.sessionId.isNullOrEmpty() -> TermPane(key, item.title?.trim().orEmpty().ifEmpty { agent },
-            listOf(agent, folder).filter(String::isNotEmpty).joinToString(" · "), AgentState.of(null, item.status), item.pane, TermPaneKind.Agent)
+            listOf(agent, folder).filter(String::isNotEmpty).joinToString(" · "), AgentState.of(null, item.status), item.pane, TermPaneKind.Agent, abilities)
         else -> {
             val program = item.foreground?.trim().orEmpty().ifEmpty { item.title?.trim().orEmpty() }
-            TermPane(key, "", listOf(program, folder).filter(String::isNotEmpty).joinToString(" · "), null, item.pane)
+            TermPane(key, "", listOf(program, folder).filter(String::isNotEmpty).joinToString(" · "), null, item.pane, abilities = abilities)
         }
     }
 }
@@ -129,9 +158,9 @@ internal fun terminalFolder(cwd: String?): String {
     return if (path.isEmpty() && !cwd.isNullOrEmpty()) "/" else path.substringAfterLast('/')
 }
 
-/** The cleanup action is offered only when the hub lists a retained Agent terminal, as on iOS. */
+/** The cleanup action is offered only when a host that can close panes lists a retained Agent terminal. */
 internal fun hasFinished(response: PanesResponse?): Boolean = response?.hosts.orEmpty().any { host ->
-    host.panes.any { !it.agentSession.isNullOrEmpty() }
+    HostAbilities.of(host).closePane && host.panes.any { !it.agentSession.isNullOrEmpty() }
 }
 
 /** The pane's place, for the terminal's title: space › tab › title (a tab named like its workspace, or a pane like its tab, once). */

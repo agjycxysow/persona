@@ -1,0 +1,7 @@
+This concern's real part_of child to-dos are now done.
+   Independently verify the outcome and tell the owner. In the same turn, call concern_report with the report. Never close it through ordinary to-do completion before reporting it.
+   Completed children:
+   - "Implement API" (todo_child_1; PRs: https://github.com/example/app/pull/101)
+   - "Add UI tests" (todo_child_2; PRs: https://github.com/example/app/pull/102)
+   Concern notes:
+   Owner asked whether API + UI rollout is live

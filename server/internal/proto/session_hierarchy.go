@@ -125,6 +125,11 @@ type SessionHierarchy struct {
 	// Owner Union ID is set (proto.BotmuxTriggerOwnerUnset). Empty from an older node; encoded as top-level
 	// "botmux_external_trigger_reason".
 	BotmuxExternalTriggerReason BotmuxExternalTriggerReason `json:"botmux_external_trigger_reason,omitempty"`
+	// PromptCache is when the agent's prompt cache most likely expires and how much the next message writes to it
+	// again (#18249, NewPromptCache): set by the node on a Claude Code session whose context is at least
+	// PromptCacheMinTokens. Here so ordinary Session rows stay inside their 1,536-byte allocation size class; encoded as
+	// top-level "prompt_cache". Use Session.PromptCache / SetPromptCache.
+	PromptCache *PromptCache `json:"prompt_cache,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -240,7 +245,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == ""
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.

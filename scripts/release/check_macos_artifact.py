@@ -4,9 +4,12 @@
 Usage: python3 scripts/release/check_macos_artifact.py path/to/Persona.app [path/to/Persona.dmg]
 """
 
+import json
 from pathlib import Path
 import plistlib
+import posixpath
 import re
+import struct
 import subprocess
 import sys
 
@@ -52,6 +55,69 @@ def build_versions(path, run=None):
     return versions
 
 
+def _asar_entry(header, rel_path):
+    """Walk the nested ASAR `files` index for a normalized relative POSIX path."""
+    node = header
+    parts = [part for part in posixpath.normpath(rel_path).split("/") if part and part != "."]
+    if not parts or parts[0] == "..":
+        return None
+    for part in parts:
+        files = node.get("files") if isinstance(node, dict) else None
+        if not isinstance(files, dict) or part not in files:
+            return None
+        node = files[part]
+    return node if isinstance(node, dict) else None
+
+
+def check_asar(bundle, info):
+    """Verify Electron app.asar is non-empty and carries package.json plus its main entrypoint."""
+    asar_path = bundle / "Contents" / "Resources" / "app.asar"
+    expects_asar = isinstance(info.get("ElectronAsarIntegrity"), dict)
+    if not expects_asar and not asar_path.exists():
+        return []
+    name = bundle.name
+    if not asar_path.is_file():
+        return [f"{name}: missing Contents/Resources/app.asar"]
+    try:
+        data = asar_path.read_bytes()
+    except OSError as error:
+        raise CheckError(f"cannot read {asar_path}: {error}") from error
+    if len(data) < 16:
+        return [f"{name}: app.asar is truncated ({len(data)} bytes)"]
+    _, header_size, _, header_len = struct.unpack("<IIII", data[:16])
+    data_offset = 8 + header_size
+    if len(data) < 16 + header_len or len(data) < data_offset:
+        return [f"{name}: app.asar header exceeds archive size ({len(data)} bytes)"]
+    try:
+        header = json.loads(data[16 : 16 + header_len].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return [f"{name}: app.asar header is not valid JSON"]
+    files = header.get("files") if isinstance(header, dict) else None
+    if not isinstance(files, dict) or not files:
+        return [f"{name}: app.asar archive is empty"]
+    pkg_entry = _asar_entry(header, "package.json")
+    if not pkg_entry or not isinstance(pkg_entry.get("size"), int) or pkg_entry["size"] <= 0:
+        return [f"{name}: app.asar is missing package.json"]
+    try:
+        pkg_start = data_offset + int(pkg_entry["offset"])
+    except (KeyError, TypeError, ValueError):
+        return [f"{name}: app.asar has invalid package.json offset"]
+    pkg_end = pkg_start + pkg_entry["size"]
+    if pkg_start < data_offset or pkg_end > len(data):
+        return [f"{name}: app.asar package.json bytes are out of bounds"]
+    try:
+        pkg = json.loads(data[pkg_start:pkg_end].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return [f"{name}: app.asar package.json is not valid JSON"]
+    main_rel = pkg.get("main") if isinstance(pkg, dict) else None
+    if not isinstance(main_rel, str) or not main_rel.strip():
+        return [f"{name}: app.asar package.json has no main entrypoint"]
+    main_entry = _asar_entry(header, main_rel)
+    if not main_entry or not isinstance(main_entry.get("size"), int) or main_entry["size"] <= 0:
+        return [f"{name}: app.asar is missing main entrypoint {main_rel}"]
+    return []
+
+
 def check_bundle(bundle, run):
     name = bundle.name
     info_path = bundle / "Contents" / "Info.plist"
@@ -74,6 +140,7 @@ def check_bundle(bundle, run):
     if not binary.is_file():
         raise CheckError(f"{name}: executable does not exist: {binary}")
 
+    failures.extend(check_asar(bundle, info))
     versions = build_versions(binary, run)
     for architecture in EXPECTED_ARCHITECTURES:
         slices = [minimum for actual, minimum in versions if actual == architecture]

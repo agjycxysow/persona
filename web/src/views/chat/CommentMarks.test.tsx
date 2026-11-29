@@ -6,6 +6,7 @@ import { anchorOf, jumpToComment } from "../../lib/comment-marks";
 import { textQuote } from "../../lib/comments";
 import { addQuote, removeQuote, setQuotes } from "../../lib/drafts";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
+import { preloadCommentBar } from "./CommentBarOverlay";
 import { CommentMarks } from "./CommentMarks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -376,5 +377,55 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
     unmountPane(entry);
     expect(highlightsMap.has("persona-comment")).toBe(false);
     expect(highlightsMap.has("persona-comment-flash")).toBe(false);
+  });
+
+  it("tracks scroller bounds only while a comment bar is open and pane-docks an off-screen pin edit", async () => {
+    await preloadCommentBar();
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(any-pointer: fine)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+
+    try {
+      const key = "test-pane-dock-bounds";
+      const entry = mountPane(<ChatPane draftKey={key} itemId="m1" text="Scroll away pin target." />);
+      const scroller = entry.host.firstElementChild as HTMLDivElement;
+      scroller.getBoundingClientRect = () => new DOMRect(260, 48, 1020, 612);
+      seedComment(key, "m1", "Scroll away pin target.", "target");
+      expect(resizeObserverCount).toBe(1);
+
+      const pin = entry.host.querySelector<HTMLButtonElement>('[data-comment-pin="1"]')!;
+      let pinTop = 180;
+      pin.getBoundingClientRect = () => new DOMRect(360, pinTop, 16, 16);
+
+      act(() => pin.click());
+      const bar = () => document.querySelector<HTMLElement>("[data-comment-bar]")!;
+      expect(bar().dataset.docked).toBeUndefined();
+      expect(parseInt(bar().style.left, 10)).toBeGreaterThanOrEqual(268);
+
+      act(() => {
+        pinTop = -40;
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(bar().dataset.docked).toBe("true");
+      expect(bar().dataset.dockMode).toBe("pane");
+      expect(parseInt(bar().style.left, 10)).toBeGreaterThanOrEqual(260);
+      expect(bar().style.bottom).toBe("148px");
+      expect(bar().querySelector("[data-comment-jump]")).not.toBeNull();
+    } finally {
+      window.requestAnimationFrame = origRaf;
+    }
   });
 });

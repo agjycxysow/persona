@@ -1,8 +1,9 @@
-// Floating one-line comment bar (#11585): anchored at selected transcript words, a clicked pin, or a picked code line.
-// On narrow/touch viewports (~390px or coarse pointer) it docks cleanly above the bottom viewport / soft keyboard while
-// keeping the comment's number and context visible. Enter or ✓ saves (empty note allowed), Esc cancels, and editing an
-// existing pin offers an in-place delete button.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+// Floating one-line comment bar (#11585, #18301): anchored at selected transcript words, a clicked pin, or a picked
+// code line, clamped strictly inside its owning pane's bounds. On desktop, when the anchor scrolls out of view, it
+// docks neatly inside the bottom of that pane (directly above the composer) with a jump-to-source action; on
+// narrow/touch viewports (~390px or coarse pointer) it docks above the visual viewport / soft keyboard. Enter or ✓
+// saves (empty note allowed), Esc cancels, and editing an existing pin offers an in-place delete button.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { base64File } from "../../lib/attachments";
 import { MAX_COMMENT_CHARS } from "../../lib/comments";
@@ -24,12 +25,25 @@ export interface CommentBarAnchor {
   bottom: number;
 }
 
+export interface CommentBarBounds {
+  /** Left edge of the owning pane in viewport pixels. */
+  left: number;
+  /** Top edge of the owning pane in viewport pixels. */
+  top: number;
+  /** Right edge of the owning pane in viewport pixels. */
+  right: number;
+  /** Bottom edge of the owning pane in viewport pixels. */
+  bottom: number;
+}
+
 export interface CommentBarProps {
-  /** Viewport anchor for desktop floating placement; null/omitted docks cleanly at the bottom. */
+  /** Viewport anchor for desktop floating placement; null/omitted docks cleanly inside the owning pane (or mobile viewport). */
   anchor?: CommentBarAnchor | null;
-  /** Comment number badge (shown when editing a pin, or on narrow dock to keep context clear). */
+  /** Owning pane viewport bounds (e.g. chat scroller or file viewer rect); clamps floating bars and scopes desktop docking. */
+  bounds?: CommentBarBounds | null;
+  /** Comment number badge (shown when editing a pin, or on narrow/pane dock to keep context clear). */
   number?: number;
-  /** Short context preview (selected words or `file:line` location). Shown on narrow dock and for code lines. */
+  /** Short context preview (selected words or `file:line` location). Shown on dock and for code lines. */
   context?: string;
   /** Always show the context label even on desktop (e.g. code line `src/app.ts:12-14`). */
   showContextOnDesktop?: boolean;
@@ -41,6 +55,10 @@ export interface CommentBarProps {
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   /** Called when the user focuses the input (e.g. so selectionchange does not dismiss a new selection bar). */
   onInputFocus?: () => void;
+  /** Called when focus leaves the comment bar completely. */
+  onInputBlur?: () => void;
+  /** Called when the user clicks the "Back to quote" action to scroll the source anchor back into view. */
+  onJumpToSource?: () => void;
   /** Called on every edit so callers can flush dirty notes before switching pins or toggling popovers. */
   onDraftChange?: (body: string) => void;
   /** Called on Enter or ✓ click with the trimmed note (empty string allowed). */
@@ -70,6 +88,8 @@ export interface CommentBarProps {
 }
 
 const BAR_MAX_W = 340;
+const DOCK_MAX_W = 680;
+const FALLBACK_DOCK_MAX_W = 520;
 const EDGE = 8;
 const GAP = 8;
 
@@ -90,18 +110,72 @@ function getViewportHeight() {
   return typeof window === "undefined" ? 800 : window.innerHeight;
 }
 
-/** Computes clamped viewport coordinates for the floating bar, flipping above the anchor if near the bottom. */
-export function placeCommentBar(anchor: CommentBarAnchor, width: number, height: number, vw: number, vh: number): { left: number; top: number } {
-  const w = Math.min(width, Math.max(160, vw - EDGE * 2));
-  const left = Math.min(Math.max(anchor.x - w / 2, EDGE), Math.max(EDGE, vw - w - EDGE));
+function effectiveBounds(vw: number, vh: number, bounds?: CommentBarBounds | null): CommentBarBounds | null {
+  if (!bounds) return null;
+  const left = Math.max(0, Math.min(vw, bounds.left));
+  const right = Math.max(left, Math.min(vw, bounds.right));
+  const top = Math.max(0, Math.min(vh, bounds.top));
+  const bottom = Math.max(top, Math.min(vh, bounds.bottom));
+  if (right - left < 1 || bottom - top < 1) return null;
+  return { left, top, right, bottom };
+}
+
+/** Computes clamped viewport coordinates for the floating bar inside the owning pane bounds, flipping above when near the bottom. */
+export function placeCommentBar(
+  anchor: CommentBarAnchor,
+  width: number,
+  height: number,
+  vw: number,
+  vh: number,
+  bounds?: CommentBarBounds | null,
+): { left: number; top: number } {
+  const box = effectiveBounds(vw, vh, bounds) ?? { left: 0, top: 0, right: vw, bottom: vh };
+  const boxWidth = box.right - box.left;
+  const w = Math.min(width, Math.max(160, boxWidth - EDGE * 2));
+  const minLeft = box.left + EDGE;
+  const maxLeft = Math.max(minLeft, box.right - w - EDGE);
+  const left = Math.min(Math.max(anchor.x - w / 2, minLeft), maxLeft);
+  const minTop = box.top + EDGE;
+  const maxTop = Math.max(minTop, box.bottom - height - EDGE);
   const below = anchor.bottom + GAP;
   const above = anchor.top - height - GAP;
-  const top = below + height <= vh - EDGE ? below : above >= EDGE ? above : Math.max(EDGE, vh - height - EDGE);
+  const top =
+    below >= minTop && below <= maxTop
+      ? below
+      : above >= minTop && above <= maxTop
+        ? above
+        : Math.min(Math.max(below, minTop), maxTop);
   return { left: Math.round(left), top: Math.round(top) };
+}
+
+/** Computes pane-scoped fixed coordinates for desktop docking when the anchor has scrolled out of view. */
+export function placePaneDockedBar(
+  vw: number,
+  vh: number,
+  bounds?: CommentBarBounds | null,
+): { left: number; width: number; bottom: number; maxHeight: number } {
+  const box = effectiveBounds(vw, vh, bounds);
+  if (!box) {
+    const width = Math.round(Math.min(FALLBACK_DOCK_MAX_W, Math.max(160, vw - EDGE * 2)));
+    const left = Math.round(Math.max(EDGE, (vw - width) / 2));
+    const maxHeight = Math.round(Math.max(96, Math.min(260, vh - EDGE * 2)));
+    return { left, width, bottom: EDGE, maxHeight };
+  }
+  const boxWidth = box.right - box.left;
+  const boxHeight = box.bottom - box.top;
+  const pad = boxWidth >= 480 ? 16 : 12;
+  const paddedWidth = Math.max(0, boxWidth - pad * 2);
+  const edgeWidth = Math.max(0, boxWidth - EDGE * 2);
+  const width = Math.round(Math.min(DOCK_MAX_W, paddedWidth >= 160 ? paddedWidth : edgeWidth > 0 ? edgeWidth : boxWidth));
+  const left = Math.round(box.left + Math.max(0, (boxWidth - width) / 2));
+  const bottom = Math.round(Math.max(EDGE, vh - box.bottom + EDGE));
+  const maxHeight = Math.round(Math.max(96, Math.min(260, boxHeight - EDGE * 2)));
+  return { left, width, bottom, maxHeight };
 }
 
 export function CommentBar({
   anchor,
+  bounds,
   number,
   context,
   showContextOnDesktop = false,
@@ -109,6 +183,8 @@ export function CommentBar({
   autoFocus = false,
   inputRef,
   onInputFocus,
+  onInputBlur,
+  onJumpToSource,
   onDraftChange,
   onSave,
   onCancel,
@@ -175,10 +251,10 @@ export function CommentBar({
       if (!signal.aborted) setPreparing((n) => n - 1);
     }
   };
-  const cancel = () => {
+  const cancel = useCallback(() => {
     reads.current?.abort();
-    onCancel();
-  };
+    onCancelRef.current();
+  }, []);
   const [focused, setFocused] = useState(autoFocus);
   const active = focused || captureEscape;
   // Keep a mounted dirty bar registered across blur until it is saved, cancelled, or yielded to another bar.
@@ -191,10 +267,15 @@ export function CommentBar({
   const viewportWidth = useSyncExternalStore(subscribeResize, getViewportWidth, () => 1024);
   const viewportHeight = useSyncExternalStore(subscribeResize, getViewportHeight, () => 800);
   const narrow = isPhone || isTouch || viewportWidth <= 639;
-  const docked = narrow || !anchor;
+  const mobileDocked = narrow;
+  const paneDocked = !narrow && !anchor;
+  const docked = mobileDocked || paneDocked;
+  const clampBox = effectiveBounds(viewportWidth, viewportHeight, bounds);
+  const floatingMaxW = clampBox ? Math.round(Math.max(160, clampBox.right - clampBox.left - EDGE * 2)) : undefined;
+  const paneDock = paneDocked ? placePaneDockedBar(viewportWidth, viewportHeight, bounds) : null;
 
   const [pos, setPos] = useState<{ left: number; top: number }>(() =>
-    anchor ? placeCommentBar(anchor, BAR_MAX_W, 44, viewportWidth, viewportHeight) : { left: EDGE, top: EDGE },
+    anchor ? placeCommentBar(anchor, BAR_MAX_W, 44, viewportWidth, viewportHeight, bounds) : { left: EDGE, top: EDGE },
   );
 
   useEffect(() => {
@@ -235,13 +316,23 @@ export function CommentBar({
     if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
   }, [body, field]);
 
+  const boundsLeft = bounds?.left;
+  const boundsTop = bounds?.top;
+  const boundsRight = bounds?.right;
+  const boundsBottom = bounds?.bottom;
+
   useLayoutEffect(() => {
     if (docked || !anchor || !barRef.current || typeof window === "undefined") return;
     // Use unscaled layout dimensions so CSS pop-in scale transforms do not under-measure width/height.
-    const w = barRef.current.offsetWidth || BAR_MAX_W;
+    const rawW = barRef.current.offsetWidth || BAR_MAX_W;
+    const w = floatingMaxW ? Math.min(rawW, floatingMaxW) : rawW;
     const h = barRef.current.offsetHeight || 44;
-    setPos(placeCommentBar(anchor, w, h, viewportWidth, viewportHeight));
-  }, [anchor, docked, showContextOnDesktop, context, viewportWidth, viewportHeight, body, preparing, previews.length]);
+    const nextBounds =
+      boundsLeft !== undefined && boundsTop !== undefined && boundsRight !== undefined && boundsBottom !== undefined
+        ? { left: boundsLeft, top: boundsTop, right: boundsRight, bottom: boundsBottom }
+        : null;
+    setPos(placeCommentBar(anchor, w, h, viewportWidth, viewportHeight, nextBounds));
+  }, [anchor, docked, floatingMaxW, boundsLeft, boundsTop, boundsRight, boundsBottom, showContextOnDesktop, context, viewportWidth, viewportHeight, body, preparing, previews.length]);
 
   // Dismiss on outside click only when the note is unchanged from initialValue (raw comparison so whitespace edits are kept).
   useEffect(() => {
@@ -269,8 +360,8 @@ export function CommentBar({
   }, [cancel, ignoreOutside, captureEscape, ime, preparing]);
 
   const submit = () => onSave(body.trim());
-  const showContext = Boolean(context) && (docked || showContextOnDesktop);
   const cleanContext = context ? context.replace(/\s+/g, " ").trim() : "";
+  const showContext = (Boolean(cleanContext) && (docked || showContextOnDesktop)) || Boolean(onJumpToSource);
 
   const node = (
     <div
@@ -280,6 +371,7 @@ export function CommentBar({
       data-comment-bar
       data-focused={focused ? "true" : "false"}
       data-docked={docked ? "true" : undefined}
+      data-dock-mode={mobileDocked ? "mobile" : paneDocked ? "pane" : undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         if (e.target instanceof Element && e.target.closest("button, textarea, input")) return;
@@ -289,29 +381,55 @@ export function CommentBar({
         "fixed z-40 flex flex-col gap-1 rounded-[12px] border p-1.5 text-ink transition-[border-color,box-shadow,background-color] duration-150",
         focused
           ? "border-accent bg-surface shadow-[0_0_0_1.5px_var(--accent),var(--shadow-overlay)]"
-          : "border-line bg-surface/95 shadow-raised hover:border-line-strong",
-        docked ? "inset-x-2 max-w-[calc(100vw-16px)]" : "w-[min(340px,calc(100vw-16px))]",
+          : paneDocked
+            ? "border-line bg-surface/95 shadow-overlay backdrop-blur-sm hover:border-line-strong"
+            : "border-line bg-surface/95 shadow-raised hover:border-line-strong",
+        mobileDocked ? "inset-x-2 max-w-[calc(100vw-16px)]" : paneDocked ? "overflow-y-auto" : "w-[min(340px,calc(100vw-16px))]",
       )}
       style={
-        docked
+        mobileDocked
           ? {
               // Ride above the visual viewport bottom (soft keyboard on iOS/Android) with safe-area padding.
               bottom: "calc(100dvh - var(--kb-top, 0px) - var(--kb-h, 100dvh) + env(safe-area-inset-bottom, 0px) + 8px)",
               animation: `pop-in 140ms ${EASE} both`,
             }
-          : {
-              left: pos.left,
-              top: pos.top,
-              animation: `pop-in 140ms ${EASE} both`,
-            }
+          : paneDock
+            ? {
+                left: paneDock.left,
+                width: paneDock.width,
+                bottom: paneDock.bottom,
+                maxHeight: paneDock.maxHeight,
+                animation: `pop-in 140ms ${EASE} both`,
+              }
+            : {
+                left: pos.left,
+                top: pos.top,
+                maxWidth: floatingMaxW,
+                animation: `pop-in 140ms ${EASE} both`,
+              }
       }
     >
       {showContext && (
         <div className="flex min-w-0 items-center gap-1.5 px-1 text-submeta text-ink-3" data-comment-bar-context>
           {number !== undefined && <NumberDot n={number} />}
-          <span className={cx("min-w-0 flex-1 truncate", showContextOnDesktop && !docked && "font-mono")} title={cleanContext}>
+          <span className={cx("min-w-0 flex-1 truncate", showContextOnDesktop && !docked && "font-mono")} title={cleanContext || undefined}>
             {cleanContext}
           </span>
+          {onJumpToSource && (
+            <button
+              type="button"
+              data-comment-jump
+              aria-label={t("chat-comments.jump_to_source")}
+              title={t("chat-comments.jump_to_source")}
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onJumpToSource}
+              className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 text-submeta font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover-2"
+            >
+              <Icon name="cornerUpLeft" size={11} stroke={2.2} className="shrink-0" />
+              <span>{t("chat-comments.jump_to_source")}</span>
+            </button>
+          )}
           {docked && (
             <button
               type="button"
@@ -341,9 +459,10 @@ export function CommentBar({
             setFocused(true);
             onInputFocus?.();
           }}
-          onBlur={() => {
+          onBlur={(e) => {
             ime.onBlur();
             setFocused(false);
+            if (!barRef.current?.contains(e.relatedTarget)) onInputBlur?.();
           }}
           onChange={(e) => {
             setBody(e.target.value);

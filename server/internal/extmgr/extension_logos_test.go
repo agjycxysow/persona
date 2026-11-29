@@ -3,8 +3,10 @@ package extmgr
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -20,8 +22,20 @@ import (
 
 func testLogoPNG(t *testing.T) []byte {
 	t.Helper()
+	return encodeLogoPNG(t, image.NewNRGBA(image.Rect(0, 0, 512, 512)))
+}
+
+func testNavIconPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 128, 128))
+	img.SetNRGBA(64, 64, color.NRGBA{A: 0xff})
+	return encodeLogoPNG(t, img)
+}
+
+func encodeLogoPNG(t *testing.T, img image.Image) []byte {
+	t.Helper()
 	var out bytes.Buffer
-	if err := png.Encode(&out, image.NewNRGBA(image.Rect(0, 0, 512, 512))); err != nil {
+	if err := png.Encode(&out, img); err != nil {
 		t.Fatal(err)
 	}
 	return out.Bytes()
@@ -34,6 +48,78 @@ func logoRequest(handler http.Handler, path, token, etag string) *httptest.Respo
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	return w
+}
+
+func TestInstalledNavIcon(t *testing.T) {
+	h, phone, reader := marketHub(t)
+	root := t.TempDir()
+	const id = "example-nav"
+	const basePath = "/api/v1/extensions/" + id + "/-/nav-icon"
+	const path = basePath + "?v=1.0.0%2Bbuild"
+	const cacheControl = "private, max-age=31536000, immutable"
+	manifest := &extension.Manifest{ID: id, Name: "Example Nav", Version: "1.0.0+build"}
+	if got := installedNavIconURL(id, manifest.Version); got != path {
+		t.Fatalf("navigation icon URL = %q, want %q", got, path)
+	}
+	if err := h.extensions.reg.AddBuiltin(manifest, root, true); err != nil {
+		t.Fatal(err)
+	}
+	data := testNavIconPNG(t)
+	file := filepath.Join(root, extension.NavIconPath)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mux := h.routes()
+	if got := logoRequest(mux, path, "", ""); got.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated request = %d, want 401", got.Code)
+	}
+	if got := logoRequest(mux, path, reader, ""); got.Code != http.StatusForbidden {
+		t.Errorf("answer-only request = %d, want 403", got.Code)
+	}
+	direct := http.NewServeMux()
+	h.extensionLogoRoutes(direct)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req = req.WithContext(withPrincipal(req.Context(), principal{Role: roleFull, Extension: id}))
+	denied := httptest.NewRecorder()
+	direct.ServeHTTP(denied, req)
+	if denied.Code != http.StatusForbidden {
+		t.Errorf("extension request = %d, want 403", denied.Code)
+	}
+
+	w := logoRequest(mux, path, phone, "")
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), data) {
+		t.Fatalf("navigation icon response = %d, %d bytes", w.Code, w.Body.Len())
+	}
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+	if w.Header().Get("Content-Type") != "image/png" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		w.Header().Get("Cache-Control") != cacheControl || w.Header().Get("ETag") != etag {
+		t.Errorf("navigation icon headers: %v", w.Header())
+	}
+	if got := logoRequest(mux, path, phone, etag); got.Code != http.StatusNotModified || got.Body.Len() != 0 ||
+		got.Header().Get("ETag") != etag || got.Header().Get("Cache-Control") != cacheControl {
+		t.Errorf("conditional request = %d, %d bytes, headers %v", got.Code, got.Body.Len(), got.Header())
+	}
+	checkMissing := func(path string) {
+		t.Helper()
+		if got := logoRequest(mux, path, phone, etag); got.Code != http.StatusNotFound || got.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s = %d, headers %v, want 404 no-store", path, got.Code, got.Header())
+		}
+	}
+	checkMissing(basePath)
+	checkMissing(basePath + "?v=1.0.0")
+	checkMissing("/api/v1/extensions/missing/-/nav-icon?v=1.0.0")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing(path)
+	opaque := encodeLogoPNG(t, image.NewGray(image.Rect(0, 0, 128, 128)))
+	if err := os.WriteFile(file, opaque, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing(path)
 }
 
 func TestBundledLogosCatalogInstalledAndAuthentication(t *testing.T) {
@@ -109,7 +195,7 @@ func TestBundledLogosCatalogInstalledAndAuthentication(t *testing.T) {
 		t.Fatal("package downloaded more than once", downloads.Load())
 	}
 	w := logoRequest(mux, path, phone, "")
-	if w.Header().Get("Content-Type") != "image/png" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Cache-Control"), "private,") {
+	if w.Header().Get("Content-Type") != "image/png" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Cache-Control") != "private, max-age=300" {
 		t.Fatal(w.Header())
 	}
 	if cached := logoRequest(mux, path, phone, w.Header().Get("ETag")); cached.Code != 304 || cached.Body.Len() != 0 {
@@ -130,8 +216,9 @@ func TestBundledLogosCatalogInstalledAndAuthentication(t *testing.T) {
 	if !ok || !strings.HasPrefix(installedPath, "/api/v1/extensions/example-ui/-/icon?v=") {
 		t.Fatal("installed logo", installed)
 	}
-	if got := logoRequest(mux, installedPath, phone, ""); got.Code != 200 || !bytes.Equal(got.Body.Bytes(), data) {
-		t.Fatal("installed bytes", got.Code)
+	if got := logoRequest(mux, installedPath, phone, ""); got.Code != 200 || !bytes.Equal(got.Body.Bytes(), data) ||
+		got.Header().Get("Cache-Control") != "private, max-age=300" {
+		t.Fatal("installed logo", got.Code, got.Header())
 	}
 	if stale := logoRequest(mux, strings.Replace(installedPath, "v=1.0.0", "v=9.0.0", 1), phone, ""); stale.Code != 404 {
 		t.Fatal("stale installed identity", stale.Code)

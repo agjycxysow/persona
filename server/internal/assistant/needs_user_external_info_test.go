@@ -186,6 +186,8 @@ func TestNeedsUserExternalInfoDraftPRFeedbackKeepsDecision(t *testing.T) {
 		key:   relayKey,
 	}
 	s, hub, task, posts, updates := setupNeedsUserTaskWithLark(t, st)
+	// The setup turn queued its own Lark report. Drain it before taking the card snapshot for PR feedback.
+	s.sendReports()
 	holdDigest(s)
 	turnPREventsRouteOn(t, s)
 	feedbackTestSendReceipt(hub, agentSendReply{OK: true})
@@ -288,9 +290,11 @@ func TestNeedsUserExternalInfoDraftPRFeedbackKeepsDecision(t *testing.T) {
 	if n := strings.Count(digest, "signal=needs_user_external_info"); n != 1 {
 		t.Errorf("digest rendered %d external-info events, want 1", n)
 	}
-	if after := todoNow(s, task.ID); !reflect.DeepEqual(after.Supervision, before.Supervision) ||
-		!reflect.DeepEqual(askOf(s, task.ID), beforeAsk) || !reflect.DeepEqual(posts(), beforePosts) || !reflect.DeepEqual(updates(), beforeUpdates) {
-		t.Fatal("PR feedback changed the owner's decision card or supervision round")
+	if after := todoNow(s, task.ID); !reflect.DeepEqual(after.Supervision, before.Supervision) || !reflect.DeepEqual(askOf(s, task.ID), beforeAsk) {
+		t.Fatal("PR feedback changed the owner's decision or supervision round")
+	}
+	if afterPosts, afterUpdates := posts(), updates(); !reflect.DeepEqual(afterPosts, beforePosts) || !reflect.DeepEqual(afterUpdates, beforeUpdates) {
+		t.Fatalf("PR feedback changed Lark cards: posts %d to %d, updates %d to %d", len(beforePosts), len(afterPosts), len(beforeUpdates), len(afterUpdates))
 	}
 	if _, ok := s.todoAsks(ctx)[task.ID]; !ok {
 		t.Fatal("the original decision card is missing from Needs you")

@@ -102,12 +102,13 @@ extension RuntimeCLI {
             guard let k = key(a["session"] as? String) else { return fail("chat needs session <machine>/<id>") }
             chat = k
         case "inbox": tab = .mail
+        case "messages": tab = .messages
         case "settings": tab = .settings
         case "machines":
             tab = .settings
             path.append(MachineListRoute())
             if let id = a["machine"] as? String { path.append(MachineDetailRoute(id: id)) }
-        default: return fail("unknown scene \(scene) (home|assistant|agents|chat|inbox|settings|machines)")
+        default: return fail("unknown scene \(scene) (home|assistant|agents|chat|inbox|messages|settings|machines)")
         }
         if let flags = a["defaults"] as? Args { UserDefaults.standard.register(defaults: flags) }
         let route = {

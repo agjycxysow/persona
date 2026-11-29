@@ -1,5 +1,5 @@
 #!/bin/bash
-# Merge a PR only after the privacy scan passes on what it changes (CLAUDE.md "Development workflow"):
+# Merge a PR only after the privacy scan passes on what it changes (docs/operations/development-workflow.md "Development workflow"):
 #   scripts/hooks/merge-pr.sh <PR number>
 # Reads the PR once, scans its commits on top of its base and the squash commit's message (`<title> (#N)` and the body)
 # with this machine's private values (docs/operations/testing.md "Privacy scan"), then squash-merges exactly the head

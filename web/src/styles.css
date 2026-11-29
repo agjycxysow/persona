@@ -159,6 +159,16 @@
      (a Lark group's mark is Lark's own) */
   --source-terminal: #6340b8;
   --source-desktop: #0a6b7d;
+  --brand-trae: #00914c;
+  --engine-orca: #1d68f0;
+  --engine-herdr: #4338ca;
+  --engine-herdr-core: #3730a3;
+  --engine-paseo: #20744a;
+  --engine-t3code: #18181b;
+  --engine-cindy: #be185d;
+  --engine-tern: #0369a1;
+  --engine-rex: #b45309;
+  --engine-botmux: #0e7490;
   --engine-custom: #52525b;
   --tooltip-bg: #25272b;
   --tooltip-fg: #f6f7f8;
@@ -219,7 +229,17 @@
   --ai-tint: #9c94ff24;
   --source-terminal: #bea3ff;
   --source-desktop: #64cad9;
-  --engine-custom: #63636e;
+  --brand-trae: #32f08c;
+  --engine-orca: #3898ff;
+  --engine-herdr: #818cf8;
+  --engine-herdr-core: #818cf8;
+  --engine-paseo: #34d399;
+  --engine-t3code: #f3f4f6;
+  --engine-cindy: #f472b6;
+  --engine-tern: #38bdf8;
+  --engine-rex: #fbbf24;
+  --engine-botmux: #22d3ee;
+  --engine-custom: #a1a1aa;
   --tooltip-bg: #111214;
   --tooltip-fg: #f2f3f4;
   --tooltip-muted: #a5a8ad;

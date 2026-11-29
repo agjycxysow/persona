@@ -299,8 +299,8 @@ struct RootView: View {
         // Add Computer / Confirm Computer from anywhere (the readiness card's add_computer / confirm_computer, the Agents list).
         .addComputerPresentation()
         .loadsChannels() // the names under a message that came in from a channel (「来自 微信」)
-        .onChange(of: LarkHomePreference.shared.shows) { _, enabled in
-            if !enabled, model.selectedTab == .feishu { model.selectedTab = .assistant }
+        .onChange(of: MessagesPreference.shared.shows) { _, enabled in
+            if !enabled, model.selectedTab == .messages { model.selectedTab = .assistant }
         }
     }
 }
@@ -329,7 +329,7 @@ struct RootView: View {
             AssistantRootTab()
             AgentsRootTab()
             #endif
-            if LarkHomePreference.shared.shows { FeishuRootTab() }
+            if MessagesPreference.shared.shows { MessagesRootTab() }
             #if !os(iOS)
             InboxRootTab()
             SettingsRootTab()
@@ -413,7 +413,7 @@ struct RootView: View {
         case .assistant where unified:
             front = t
             show(.conversation)
-        case .feishu where unified:
+        case .messages where unified:
             show(.messages)
             front = .assistant
             setTab(.assistant, in: model)
@@ -636,13 +636,12 @@ nonisolated struct ConnectionShown: Encodable, Equatable {
 }
 #endif
 
-@MainActor private struct FeishuRootTab: TabContent {
+@MainActor private struct MessagesRootTab: TabContent {
     var body: some TabContent<AppTab> {
-        Tab(String(localized: "Messages [Quote Views 4da199]"), systemImage: Theme.Icon.feishuChats, value: AppTab.feishu) {
+        Tab(String(localized: "Messages [Quote Views 4da199]"), systemImage: Theme.Icon.messages, value: AppTab.messages) {
             TabPage {
-                // No Assistant | Agents switch drawn on the pages: the system's tab bar switches the tabs, on the iPad and
-                // on the open iPhone Duo alike.
-                LarkConversationsView().modifier(TabActivityScope(tab: .feishu))
+                // First-class Messages surface alongside Persona and Agents (the system's tab bar switches tabs on iPad / open iPhone Duo).
+                MessagesView().modifier(TabActivityScope(tab: .messages))
             }
             .equatable()
         }

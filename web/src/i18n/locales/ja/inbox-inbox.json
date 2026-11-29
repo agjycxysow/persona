@@ -8,5 +8,8 @@
   "list": "受信トレイの一覧",
   "detail": "詳細",
   "select": "選択",
-  "select_done": "完了"
+  "select_done": "完了",
+  "source_problem": "{name} を読み込めません",
+  "reconnect_source": "再接続",
+  "dismiss_source_problem": "ソースの警告を閉じる"
 }

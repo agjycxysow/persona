@@ -12,14 +12,39 @@ class AgentSyncReplayTests(unittest.TestCase):
                                       for time, revisions in updates))
 
     def replay_messages(self, *updates):
+        return self.replay_lines("".join(
+            json.dumps({"t": time, "msg": message}) + "\n" for time, message in updates
+        ))
+
+    def replay_lines(self, recording_text):
         script = Path(__file__).with_name("agentsync_replay.py")
         with tempfile.TemporaryDirectory() as directory:
             recording = Path(directory) / "push.jsonl"
-            recording.write_text("".join(
-                json.dumps({"t": time, "msg": message}) + "\n" for time, message in updates
-            ))
+            recording.write_text(recording_text)
             return subprocess.run([sys.executable, "-B", str(script), str(recording)], capture_output=True,
                                   text=True, timeout=10)
+
+    def test_bad_recording_reports_physical_line_without_a_partial_summary(self):
+        prefix = (
+            '{"t":0,"msg":{"type":"hello"}}\n'
+            '{"t":1000,"msg":{"type":"revs","machine_id":"fixture","revs":{"a":1}}}\n'
+            '{"t":2000,"msg":{"type":"revs","machine_id":"fixture","revs":{"a":2}}}\n'
+        )
+        for broken in ('{"t":3000,"msg":"fixture-private', 'null', '{"t":"later","msg":{}}',
+                       '{"t":3000,"msg":[]}', '{"t":3000,"msg":{"type":"sessions","machine_id":"fixture","sessions":[null]}}',
+                       '{"t":3000,"msg":{"type":"revs","machine_id":"fixture","revs":[1]}}'):
+            with self.subTest(broken=broken):
+                result = self.replay_lines(prefix + broken)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, "invalid push recording at line 4\n")
+
+    def test_other_pushes_do_not_need_session_fields(self):
+        result = self.replay_messages((0, {"type": "hello"}),
+                                      (1000, {"type": "revs", "machine_id": "fixture", "revs": {"a": 1}}),
+                                      (2000, {"type": "revs", "machine_id": "fixture", "revs": {"a": 2}}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("1 transcript changes", result.stdout)
 
     def test_zero_span_keeps_counts_without_rates(self):
         for initial, changed in [({"a": 1}, {"a": 2}), ({"a": 1, "b": 1}, {"a": 2, "b": 2})]:

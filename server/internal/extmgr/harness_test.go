@@ -376,6 +376,11 @@ func (h *Manager) routes() http.Handler {
 		}
 		set(extwire.HeaderLang, string(i18n.FromRequest(r).Or(h.userLang())))
 		set(extwire.HeaderRemote, remoteIP(r).String())
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/-/auth/loopback") && remoteIP(r).IsLoopback() && r.TLS == nil {
+			if origin, ok := extwire.LoopbackOriginFromHost(r.Host); ok {
+				set(extwire.HeaderLoopbackOrigin, origin)
+			}
+		}
 		r.Header.Del("Authorization") // the hub's credentials stay with the hub (relayToManager)
 		r.Header.Del("Cookie")
 		q := r.URL.Query()

@@ -38,6 +38,8 @@ type claudeToolResult struct {
 	Interrupted              bool     `json:"interrupted"`
 	TimedOutAfterMs          *float64 `json:"timedOutAfterMs"`
 	BackgroundTaskID         string   `json:"backgroundTaskId"`
+	ID                       string   `json:"id"`                       // CronCreate / CronDelete's native job id
+	NextFireAt               int64    `json:"nextFireAt"`               // CronCreate: Unix milliseconds
 	ReturnCodeInterpretation string   `json:"returnCodeInterpretation"` // "No matches found", "Files differ"…
 	PersistedOutputPath      string   `json:"persistedOutputPath"`
 	PersistedOutputSize      int64    `json:"persistedOutputSize"`

@@ -80,6 +80,7 @@
   "more": "更多预览选项",
   "mode_stream": "通过电脑查看",
   "mode_direct": "直接查看",
+  "return_direct": "切回直接查看",
   "direct_fallback": "无法直接显示这个页面，已改为通过电脑显示。",
   "direct_connecting": "正在打开页面…",
   "switched_for_pick": "已切换到通过电脑查看，以便选择页面元素。",

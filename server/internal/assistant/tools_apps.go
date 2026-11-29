@@ -402,6 +402,9 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 	if !res.OK {
 		return "", interactionEnded(ix.ID, res.Status)
 	}
+	if res.Status == proto.AnswerQueued {
+		return "The answer is queued and will be delivered when the Agent can receive it.", nil
+	}
 	if routed {
 		s.askAnswered(ctx, todo, self, ix, answers, a.Reason)
 	}

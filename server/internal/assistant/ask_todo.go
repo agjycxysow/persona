@@ -133,6 +133,10 @@ func (s *Service) ownQuestionExpired(ix proto.Interaction) bool {
 
 // askExpired opens the to-do ask_user ix becomes now that its card expired (or finds the one it became already).
 func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, error) {
+	return s.questionTodo(ctx, ix, s.askTodoNotes(ctx, ix))
+}
+
+func (s *Service) questionTodo(ctx context.Context, ix proto.Interaction, notes string) (Todo, error) {
 	b := &s.askTodos
 	b.making.Lock()
 	defer b.making.Unlock()
@@ -156,7 +160,7 @@ func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, e
 		return t, nil
 	}
 	title := clip(oneLine(questions[0]), askTitleRunes)
-	t, err := s.newTodoAs(ctx, id, title, s.askTodoNotes(ctx, ix), "", "", false) // no origin: it is no task
+	t, err := s.newTodoAs(ctx, id, title, notes, "", "", false) // no origin: it is no task
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" { // another assistant on the store made it a moment ago
 		return Todo{ID: id, Title: title}, nil
@@ -167,7 +171,7 @@ func (s *Service) askExpired(ctx context.Context, ix proto.Interaction) (Todo, e
 	if _, queued, _ := s.laterQueue(ctx, id, ix.MachineID, ix.SessionID, questionLine(ix), time.Now()); !queued {
 		s.logf("ask_user %s: to-do %s is not in the briefing's queue (it is full or can't be written)", ix.ID, id)
 	}
-	s.logf("ask_user %s: expired unanswered, now to-do %s", ix.ID, id)
+	s.logf("ask_user %s: now to-do %s", ix.ID, id)
 	return t, nil
 }
 

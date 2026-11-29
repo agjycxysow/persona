@@ -1048,53 +1048,12 @@
         "badge": 1,
         "header": 1
       },
-      "known_differences": {
-        "android": {
-          "decision": "D1",
-          "why": "Android reads no hidden_by_directory: the hidden session and its card are a row, and the badge and the header count it.",
-          "source": [
-            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouCards, needsYouWaiting",
-            "android/app/src/main/java/persona/android/ui/ShellCounts.kt agentRows",
-            "docs/plans/plan-derived-counts.md section 2, Android Agents tab"
-          ],
-          "replace": {
-            "rows": [
-              {
-                "id": "agent:studio/h",
-                "cards": [
-                  "ix-hidden"
-                ]
-              },
-              {
-                "id": "agent:studio/v",
-                "cards": [
-                  "ix-visible"
-                ]
-              }
-            ],
-            "badge_rows": [
-              {
-                "id": "agent:studio/h",
-                "cards": [
-                  "ix-hidden"
-                ]
-              },
-              {
-                "id": "agent:studio/v",
-                "cards": [
-                  "ix-visible"
-                ]
-              }
-            ],
-            "badge": 2,
-            "header": 2
-          }
-        }
-      },
       "source": [
         "apple/Persona/Views/Chats/AgentsNeedsYouRows.swift AgentsNeedsYou.rows",
         "apple/Persona/App/AppModel.swift directoryVisibleInteractions",
         "apple/Persona/App/AppModel.swift countBadges",
+        "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt needsYouCards, needsYouWaiting",
+        "android/app/src/main/java/persona/android/ui/ShellCounts.kt agentRows",
         "docs/protocol/protocol.md \"Agent directory visibility\"",
         "docs/plans/plan-derived-counts.md step 3"
       ]

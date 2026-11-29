@@ -34,7 +34,8 @@ type CodexScreen struct {
 	Approval *CodexApprovalDialog
 	Question *CodexQuestionDialog
 	// Queued are the messages waiting to go in once the running step ends ("↳ …" under the input preview).
-	Queued []string
+	Queued  []string
+	Working bool // the active turn or compaction indicator near the composer
 }
 
 // CodexApprovalDialog is "Would you like to …?" with the command, edits or permissions it is about and its options.
@@ -177,6 +178,15 @@ func ReadCodex(screen string) CodexScreen {
 	}
 	if i := codexBox(plain); i >= 0 {
 		s := CodexScreen{View: CodexComposer, Draft: codexDraft(raw, plain, i, colorless(screen))}
+		for _, l := range plain[max(0, i-30):] {
+			t := strings.TrimSpace(l)
+			if strings.HasPrefix(t, "• ") && (strings.Contains(t, "esc to interrupt") ||
+				strings.HasPrefix(t, "• Compacting context")) {
+				s.Working = true
+			} else if strings.Contains(t, "tab to queue message") && codexStatusRE.MatchString(l) {
+				s.Working = true
+			}
+		}
 		for _, l := range plain[max(0, i-30):i] {
 			if t := strings.TrimSpace(l); strings.HasPrefix(t, "↳ ") {
 				s.Queued = append(s.Queued, strings.TrimPrefix(t, "↳ "))

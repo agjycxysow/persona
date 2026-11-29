@@ -47,6 +47,7 @@
     <string name="chat_tray_cancelled">キャンセル済み</string>
     <string name="chat_tray_stopped_state">停止中</string>
     <string name="chat_tray_supervisor_review">監督の確認待ち</string>
+    <string name="chat_tray_supervisor_handling">監督が対応中</string>
     <string name="chat_tray_stopped">止まったまま未完了</string>
     <string name="chat_tray_stopped_reason">止まったまま未完了 · %1$s</string>
     <string name="chat_tray_pr_number">PR #%1$s</string>

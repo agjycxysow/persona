@@ -332,9 +332,13 @@ class HttpExtensionManagement internal constructor(
     override suspend fun auth(id: String): ExtensionAuth = read(call(path(id, "-", "auth"), "GET"), ExtensionAuth.serializer())
 
     override suspend fun authStep(id: String, step: String, values: Map<String, String>): BindPrompt =
+        authStep(id, step, values, null)
+
+    override suspend fun authStep(id: String, step: String, values: Map<String, String>, callbackUrl: String?): BindPrompt =
         read(call(path(id, "-", "auth", "step"), "POST", buildJsonObject {
             put("step", step)
             put("values", buildJsonObject { values.forEach { (k, v) -> put(k, v) } })
+            callbackUrl?.takeIf { it.isNotBlank() }?.let { put("callback_url", it) }
         }), BindPrompt.serializer())
 
     override suspend fun authLogout(id: String): ExtensionAuth =

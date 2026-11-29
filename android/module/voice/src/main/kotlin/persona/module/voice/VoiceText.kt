@@ -60,6 +60,8 @@ internal data class VoiceState(
     val tool: String? = null,
     /** Persona's voice is playing. */
     val speaking: Boolean = false,
+    /** Streaming speech on this version of the call can be interrupted with the button. */
+    val mustTapToInterrupt: Boolean = false,
     val muted: Boolean = false,
     /** What went wrong, under the status; a fatal one also ended the conversation. */
     val error: String? = null,

@@ -162,7 +162,7 @@ function markSnippetParts(snippet: string, ranges: readonly [number, number][]):
   return out.length ? out : [[snippet, false]];
 }
 
-export type PaletteNavPage = Pick<NavPage, "k" | "label" | "icon" | "iconUrl" | "to">;
+export type PaletteNavPage = Pick<NavPage, "k" | "label" | "icon" | "navIconUrl" | "to">;
 export type PaletteRecentChats = { entries: string[]; current: string };
 export type PaletteSavedSearches = ReturnType<typeof useSavedSearches>;
 export type PaletteRuntimeSearch = ReturnType<typeof useRuntimeSearch>;
@@ -673,11 +673,11 @@ function PaletteView({
   const applyAgentListFilter = onFilterAgentList ?? filterAgentList;
   // the pages come anew each render: kept by what they are, so the list (and the highlight under it) stays put
   const hasAssistant = Boolean(assistant);
-  const pagesKey = pages.map((p) => [p.k, p.label, p.icon, p.iconUrl ?? "", formatHref(p.to)].join("\u0001")).join("\n");
+  const pagesKey = pages.map((p) => [p.k, p.label, p.icon, p.navIconUrl ?? "", formatHref(p.to)].join("\u0001")).join("\n");
   const places = useMemo<PlaceInput[]>(
     () => [
       ...(hasAssistant ? [{ key: "persona", title: t("palette.place_persona"), icon: "home" as const, to: { name: "persona" } as Route }, { key: "history", title: t("sidebar.all_chats"), icon: "list" as const, to: { name: "history" } as Route }] : []),
-      ...pages.map((p) => ({ key: p.k, title: p.label, icon: p.icon, ...(p.iconUrl ? { iconUrl: p.iconUrl } : {}), to: p.to })),
+      ...pages.map((p) => ({ key: p.k, title: p.label, icon: p.icon, ...(p.navIconUrl ? { navIconUrl: p.navIconUrl } : {}), to: p.to })),
       // the Sessions and Terminal page's Terminals list (#4754): every plain terminal, to open one and type
       ...(panesOn ? [{ key: "terminals", title: t("palette.place_terminals"), icon: "terminal" as const, to: { name: "terminal", view: "terminals" } as Route }] : []),
     ].map((p) => ({ ...p, words: agentSearch?.placeWords(p.key) ?? "" })),
@@ -1013,13 +1013,12 @@ function PaletteView({
                   </>
                 ) : (
                   <>
-                    <span className="flex size-5 shrink-0 items-center justify-center">
+                    <span className="flex size-5 shrink-0 items-center justify-center text-ink-3">
                       <NavPageIcon
                         icon={r.hit.place.icon}
-                        iconUrl={r.hit.place.iconUrl}
+                        navIconUrl={r.hit.place.navIconUrl}
                         size={13}
-                        logoClassName="size-4 rounded-[4px]"
-                        fallbackClassName="text-ink-3"
+                        templateSize={15}
                       />
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{r.hit.place.title}</span>

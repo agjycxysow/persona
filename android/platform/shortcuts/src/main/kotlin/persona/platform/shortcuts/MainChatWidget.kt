@@ -2,6 +2,7 @@ package persona.platform.shortcuts
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import android.content.res.Configuration
 import android.os.Build
@@ -10,6 +11,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight as ComposeWeight
 import androidx.compose.ui.unit.Dp
 import androidx.glance.ColorFilter
@@ -57,12 +59,13 @@ import persona.core.designsystem.PersonaPalette
 import persona.core.designsystem.SystemSurfaces
 import persona.core.designsystem.ThemeColor
 import persona.core.designsystem.Tokens
-import persona.core.designsystem.personaFaceBitmap
+import persona.core.designsystem.PersonaState
+import persona.core.designsystem.renderPersonaFaceBitmap
 import kotlin.math.roundToInt
 
 /**
  * Functional home-screen card for the Persona main conversation (`2×2` / `4×2` / `4×3`, default `4×2`):
- * shows the live [personaFaceBitmap] expression, restrained status, prioritized waiting approval/question/plan
+ * shows the live [renderPersonaFaceBitmap] expression, restrained status, prioritized waiting approval/question/plan
  * banner, sanitized latest main-chat summary, urgent open to-dos on large cards, and a bottom quick action bar
  * ("Ask Persona…" + "New to-do") sized strictly against container height and `fontScale`.
  */
@@ -98,7 +101,8 @@ class MainChatWidget : GlanceAppWidget() {
                 runCatching { GlanceAppWidgetManager(context).getAppWidgetId(id) }
                     .getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
             }
-            val binding = remember(activePairing, appWidgetId, revision) {
+            val bindingRevision by ConversationWidgetPrefs.revision.collectAsState()
+            val binding = remember(activePairing, appWidgetId, bindingRevision) {
                 ConversationWidgetPrefs.read(context, appWidgetId, activePairing)
             }
             val conversationKey = binding?.conversationKey ?: ConversationWidgetPrefs.MAIN_CONVERSATION_KEY
@@ -118,7 +122,7 @@ class MainChatWidget : GlanceAppWidget() {
                 sessions = sessionList,
                 interactions = pendingList,
             )
-            val persisted = remember(paired, activePairing, conversationKey, liveSettled, revision) {
+            val persisted = remember(paired, activePairing, conversationKey, liveSettled) {
                 if (paired && !liveSettled) MainChatWidgetStore.read(context, activePairing, conversationKey) else null
             }
             val snapshot = MainChatWidgetState.selectSnapshot(
@@ -166,14 +170,18 @@ class MainChatWidget : GlanceAppWidget() {
         val isDark = look.isDark(context)
         val faceDp = if (plan.compactHeader) Tokens.Size.icon else Tokens.Size.wellXS
         val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-        val faceBitmap = personaFaceBitmap(
-            state = phase.personaState,
-            sizePx = (faceDp.value * density).roundToInt(),
-            dark = isDark,
-            needsYouRing = look.needsYouRingColor(isDark),
-            density = density,
-            compact = true,
-        )
+        val faceSizePx = (faceDp.value * density).roundToInt().coerceAtLeast(1)
+        val needsYouRing = look.needsYouRingColor(isDark)
+        val faceBitmap = remember(phase.personaState, faceSizePx, isDark, needsYouRing.toArgb(), density) {
+            MainChatWidgetFaceBitmapCache.get(
+                state = phase.personaState,
+                sizePx = faceSizePx,
+                dark = isDark,
+                needsYouRing = needsYouRing,
+                density = density,
+                compact = true,
+            )
+        }
 
         Column(
             modifier = GlanceModifier
@@ -480,13 +488,75 @@ class MainChatWidget : GlanceAppWidget() {
         }
 
     companion object {
+        private const val TAG = "MainChatWidget"
         private val lookRevision = MutableStateFlow(0L)
 
-        /** Redraws every placed [MainChatWidget] instance (no-op when none is placed). */
-        suspend fun refresh(context: Context) {
-            lookRevision.update { it + 1L }
-            val _ = runCatching { MainChatWidget().updateAll(context.applicationContext) }
+        internal fun currentLookRevision(): Long = lookRevision.value
+
+        /**
+         * Redraws a specific [MainChatWidget] instance by [appWidgetId], bypassing [hasPlacedAppWidgets]
+         * so newly configured widgets render even before the launcher finalizes placement.
+         */
+        suspend fun updateWidget(context: Context, appWidgetId: Int) {
+            updateWidgetInternal(context, appWidgetId)
         }
+
+        internal suspend fun updateWidgetInternal(
+            context: Context,
+            appWidgetId: Int,
+            resolveGlanceId: suspend (Context, Int) -> GlanceId = { ctx, id ->
+                GlanceAppWidgetManager(ctx).getGlanceIdBy(id)
+            },
+            updateById: suspend (Context, GlanceId) -> Unit = { ctx, glanceId ->
+                MainChatWidget().update(ctx, glanceId)
+            },
+            updateAll: suspend (Context) -> Unit = { ctx ->
+                MainChatWidget().updateAll(ctx)
+            },
+        ) {
+            updateGlanceWidgetById(
+                context = context,
+                appWidgetId = appWidgetId,
+                tag = TAG,
+                resolveGlanceId = resolveGlanceId,
+                updateById = updateById,
+                updateAll = updateAll,
+            )
+        }
+
+        /** Redraws placed [MainChatWidget] instances for data changes without invalidating appearance tokens. */
+        suspend fun refreshData(context: Context) {
+            refreshDataInternal(context)
+        }
+
+        internal suspend fun refreshDataInternal(
+            context: Context,
+            hasPlaced: (Context) -> Boolean = { hasPlacedAppWidgets(it, MainChatWidgetReceiver::class.java) },
+            updateAll: suspend (Context) -> Unit = { MainChatWidget().updateAll(it) },
+        ) {
+            if (!hasPlaced(context)) return
+            val appContext = context.applicationContext ?: context
+            runWidgetUpdateSafely(TAG) { updateAll(appContext) }
+        }
+
+        /** Invalidates appearance tokens and redraws placed [MainChatWidget] instances on style/color/scheme changes. */
+        suspend fun refreshAppearance(context: Context) {
+            refreshAppearanceInternal(context)
+        }
+
+        internal suspend fun refreshAppearanceInternal(
+            context: Context,
+            hasPlaced: (Context) -> Boolean = { hasPlacedAppWidgets(it, MainChatWidgetReceiver::class.java) },
+            updateAll: suspend (Context) -> Unit = { MainChatWidget().updateAll(it) },
+        ) {
+            lookRevision.update { it + 1L }
+            if (!hasPlaced(context)) return
+            val appContext = context.applicationContext ?: context
+            runWidgetUpdateSafely(TAG) { updateAll(appContext) }
+        }
+
+        /** Redraws every placed [MainChatWidget] instance (no-op when none is placed). */
+        suspend fun refresh(context: Context) = refreshData(context)
     }
 }
 
@@ -580,4 +650,99 @@ internal class MainChatWidgetLook private constructor(
             scheme = scheme,
         )
     }
+}
+
+/** Complete render key for cached [MainChatWidget] face bitmaps. */
+internal data class MainChatFaceBitmapKey(
+    val state: PersonaState,
+    val sizePx: Int,
+    val dark: Boolean,
+    val ringColorArgb: Int,
+    val densityDeci: Int,
+    val compact: Boolean,
+)
+
+/**
+ * Thread-safe bounded LRU cache for widget face bitmaps so repeated Glance recompositions reuse small
+ * bitmaps instead of allocating a new bitmap per pass. Never returns a recycled bitmap and never recycles
+ * evicted bitmaps that RemoteViews may still reference.
+ */
+internal class MainChatFaceBitmapCache(
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val renderer: (PersonaState, Int, Boolean, Color, Float, Boolean) -> Bitmap = ::renderPersonaFaceBitmap,
+) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+    }
+
+    private val lock = Any()
+    private val entries = object : LinkedHashMap<MainChatFaceBitmapKey, Bitmap>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MainChatFaceBitmapKey, Bitmap>?): Boolean =
+            size > maxEntries
+    }
+
+    fun get(
+        state: PersonaState,
+        sizePx: Int,
+        dark: Boolean,
+        needsYouRing: Color,
+        density: Float = 3f,
+        compact: Boolean = true,
+    ): Bitmap {
+        val safeSize = sizePx.coerceAtLeast(1)
+        val safeDensity = density.coerceAtLeast(1f)
+        val key = MainChatFaceBitmapKey(
+            state = state,
+            sizePx = safeSize,
+            dark = dark,
+            ringColorArgb = needsYouRing.toArgb(),
+            densityDeci = (safeDensity * 10f).roundToInt(),
+            compact = compact,
+        )
+        synchronized(lock) {
+            val cached = entries[key]
+            if (cached != null && !cached.isRecycled) return cached
+            if (cached != null) entries.remove(key)
+        }
+        val rendered = renderer(state, safeSize, dark, needsYouRing, safeDensity, compact)
+        synchronized(lock) {
+            val existing = entries[key]
+            if (existing != null && !existing.isRecycled) return existing
+            entries[key] = rendered
+            return rendered
+        }
+    }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+
+    fun clear() {
+        synchronized(lock) { entries.clear() }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES = 12
+    }
+}
+
+/** Process-wide bounded face bitmap cache shared across [MainChatWidget] instances. */
+internal object MainChatWidgetFaceBitmapCache {
+    private val cache = MainChatFaceBitmapCache()
+
+    fun get(
+        state: PersonaState,
+        sizePx: Int,
+        dark: Boolean,
+        needsYouRing: Color,
+        density: Float = 3f,
+        compact: Boolean = true,
+    ): Bitmap = cache.get(
+        state = state,
+        sizePx = sizePx,
+        dark = dark,
+        needsYouRing = needsYouRing,
+        density = density,
+        compact = compact,
+    )
+
+    internal fun clear() = cache.clear()
 }

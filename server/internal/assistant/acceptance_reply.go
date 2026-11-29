@@ -141,6 +141,25 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 		}
 		return true
 	}
+	if decideAsk(&ask) && ask.Check != "" {
+		if option := exactDecisionOption(text, ask.Options); option != "" {
+			result, err := s.chooseOption(ctx, id, ask.AskedAt.UTC().Format(timeKeyLayout), option)
+			switch {
+			case errors.Is(err, errAcceptStore):
+				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "http-status.unavailable"))
+			case err != nil:
+				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-reports.accept_not_taken", i18n.Args{"error": clip(oneLine(i18n.Localize(err, l)), 120)}))
+			case !result.taken:
+				s.chat().Note(ctx, larkhost.Target{}, messageID, i18n.T(l, "assistant-feishu_cards.already_handled"))
+			default:
+				if option != ask.Recommend {
+					ask.Chosen, ask.OptionTaken = option, true
+				}
+				s.chat().Note(ctx, larkhost.Target{}, messageID, withMediaDropped(l, acceptedNote(l, &ask), media))
+			}
+			return true
+		}
+	}
 	// Outside decision replies take the task's action lock in answerDecisionText.
 	if decideAsk(&ask) && ask.OutsideID != "" {
 		result, err := s.answerDecisionText(ctx, id, ask.AskedAt.UTC().Format(timeKeyLayout), text)

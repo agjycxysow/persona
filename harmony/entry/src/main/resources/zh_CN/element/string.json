@@ -10243,6 +10243,602 @@
     {
       "name": "assistant_session",
       "value": "不能在此自动重命名助手对话"
+    },
+    {
+      "name": "spaces_title",
+      "value": "空间"
+    },
+    {
+      "name": "spaces_unsupported_title",
+      "value": "当前助手暂不支持空间"
+    },
+    {
+      "name": "spaces_unsupported_message",
+      "value": "更新 Hub 后即可按空间管理对话与笔记。"
+    },
+    {
+      "name": "spaces_failed_title",
+      "value": "无法加载空间"
+    },
+    {
+      "name": "spaces_empty_title",
+      "value": "暂无空间"
+    },
+    {
+      "name": "spaces_empty_message",
+      "value": "创建一个空间，把某类主题的对话、笔记与隐私设置放在一起。"
+    },
+    {
+      "name": "spaces_conversations_title",
+      "value": "对话"
+    },
+    {
+      "name": "spaces_conversations_empty",
+      "value": "该空间下暂无对话。"
+    },
+    {
+      "name": "space_new_title",
+      "value": "新建空间"
+    },
+    {
+      "name": "space_new_action",
+      "value": "新建"
+    },
+    {
+      "name": "space_new_intro",
+      "value": "空间将同一主题的对话、SPACE.md 笔记与记忆归集到一处。"
+    },
+    {
+      "name": "space_new_name_label",
+      "value": "名称"
+    },
+    {
+      "name": "space_new_name_placeholder",
+      "value": "例如：家庭、财务、居家"
+    },
+    {
+      "name": "space_new_about_label",
+      "value": "一句话简介"
+    },
+    {
+      "name": "space_new_about_placeholder",
+      "value": "可选"
+    },
+    {
+      "name": "space_new_icon_label",
+      "value": "图标"
+    },
+    {
+      "name": "space_new_kind_label",
+      "value": "类型"
+    },
+    {
+      "name": "space_create_action",
+      "value": "创建"
+    },
+    {
+      "name": "space_creating",
+      "value": "正在创建…"
+    },
+    {
+      "name": "space_create_name_taken",
+      "value": "已有其他空间使用此名称，请换一个。"
+    },
+    {
+      "name": "space_about_title",
+      "value": "关于此空间"
+    },
+    {
+      "name": "space_md_unavailable",
+      "value": "暂时无法读取 SPACE.md，助手所在的电脑可能离线。"
+    },
+    {
+      "name": "space_md_empty",
+      "value": "暂未编写内容。"
+    },
+    {
+      "name": "space_md_state_prefix",
+      "value": "当前进展：{state}"
+    },
+    {
+      "name": "space_md_editor_hint",
+      "value": "向助手说明该空间的用途和协作方式。Persona 自动维护的区块将保持只读。"
+    },
+    {
+      "name": "space_md_editor_placeholder",
+      "value": "例如：涉及哪些人、需要跟进什么、偏好怎样的回复风格。"
+    },
+    {
+      "name": "space_md_managed_header",
+      "value": "由 Persona 自动更新"
+    },
+    {
+      "name": "space_md_managed_empty",
+      "value": "暂无内容"
+    },
+    {
+      "name": "space_md_load_latest",
+      "value": "加载最新版本"
+    },
+    {
+      "name": "space_md_saved_toast",
+      "value": "SPACE.md 已保存"
+    },
+    {
+      "name": "space_md_error_stale",
+      "value": "你在编辑期间该文件已被修改，请加载最新版本后重试。"
+    },
+    {
+      "name": "space_md_error_managed",
+      "value": "Persona 自动维护的区块不可在此修改，请仅编辑你的内容。"
+    },
+    {
+      "name": "space_md_error_missing",
+      "value": "该空间尚未创建可编辑的 SPACE.md。"
+    },
+    {
+      "name": "space_md_error_offline",
+      "value": "助手所在的电脑离线或需要更新，请稍后再试。"
+    },
+    {
+      "name": "space_md_error_other",
+      "value": "无法保存 SPACE.md。"
+    },
+    {
+      "name": "space_categories_title",
+      "value": "包含的个人信息"
+    },
+    {
+      "name": "space_categories_none",
+      "value": "未选择"
+    },
+    {
+      "name": "space_archive_action",
+      "value": "归档空间"
+    },
+    {
+      "name": "space_archive_confirm_title",
+      "value": "归档“{name}”？"
+    },
+    {
+      "name": "space_archive_confirm_message",
+      "value": "归档后将从列表隐藏，对话与文件仍保留在助手电脑上。"
+    },
+    {
+      "name": "space_archived_toast",
+      "value": "{name} 已归档"
+    },
+    {
+      "name": "space_category_health",
+      "value": "健康"
+    },
+    {
+      "name": "space_category_finance",
+      "value": "财务"
+    },
+    {
+      "name": "space_category_relationships",
+      "value": "人际关系"
+    },
+    {
+      "name": "space_category_emotion",
+      "value": "情绪感受"
+    },
+    {
+      "name": "space_category_legal_id",
+      "value": "证件与法律"
+    },
+    {
+      "name": "space_icon_layers",
+      "value": "图层"
+    },
+    {
+      "name": "space_icon_book",
+      "value": "书本"
+    },
+    {
+      "name": "space_icon_wallet",
+      "value": "钱包"
+    },
+    {
+      "name": "space_icon_home",
+      "value": "主页"
+    },
+    {
+      "name": "space_icon_leaf",
+      "value": "树叶"
+    },
+    {
+      "name": "space_icon_car",
+      "value": "汽车"
+    },
+    {
+      "name": "space_icon_calendar",
+      "value": "日历"
+    },
+    {
+      "name": "space_icon_star",
+      "value": "星标"
+    },
+    {
+      "name": "space_icon_flag",
+      "value": "旗帜"
+    },
+    {
+      "name": "space_icon_users",
+      "value": "人员"
+    },
+    {
+      "name": "space_icon_music",
+      "value": "音乐"
+    },
+    {
+      "name": "space_icon_camera",
+      "value": "相机"
+    },
+    {
+      "name": "space_icon_chart",
+      "value": "图表"
+    },
+    {
+      "name": "space_icon_target",
+      "value": "目标"
+    },
+    {
+      "name": "space_icon_smile",
+      "value": "笑脸"
+    },
+    {
+      "name": "space_icon_sun",
+      "value": "太阳"
+    },
+    {
+      "name": "directions_title",
+      "value": "方向"
+    },
+    {
+      "name": "directions_unsupported_title",
+      "value": "当前不支持方向视图"
+    },
+    {
+      "name": "directions_unsupported_message",
+      "value": "当 Hub 支持方向树时，默认助手将显示各常驻方向。"
+    },
+    {
+      "name": "directions_failed_title",
+      "value": "无法加载方向"
+    },
+    {
+      "name": "directions_empty_title",
+      "value": "暂无方向"
+    },
+    {
+      "name": "directions_empty_message",
+      "value": "将对话常驻为方向后，可在此查看其任务与归入的会话。"
+    },
+    {
+      "name": "directions_secretary",
+      "value": "秘书组"
+    },
+    {
+      "name": "directions_count_needs_you",
+      "value": "{count} 项待处理"
+    },
+    {
+      "name": "directions_count_active",
+      "value": "{count} 进行中"
+    },
+    {
+      "name": "directions_count_done",
+      "value": "{count} 已完成"
+    },
+    {
+      "name": "directions_gone_title",
+      "value": "已不可用"
+    },
+    {
+      "name": "directions_gone_message",
+      "value": "该方向已不存在或已移除。"
+    },
+    {
+      "name": "directions_ended_banner",
+      "value": "该方向已结束。你可以查看记录，但无法移动条目。"
+    },
+    {
+      "name": "directions_in_progress_title",
+      "value": "进行中"
+    },
+    {
+      "name": "directions_untitled_todo",
+      "value": "未命名待办"
+    },
+    {
+      "name": "directions_added_here_title",
+      "value": "归入会话"
+    },
+    {
+      "name": "directions_collapse_all",
+      "value": "全部收起"
+    },
+    {
+      "name": "directions_expand_all",
+      "value": "全部展开"
+    },
+    {
+      "name": "directions_sessions_unavailable",
+      "value": "暂时无法读取归入会话。"
+    },
+    {
+      "name": "directions_filed_empty",
+      "value": "该方向下暂无归入会话。"
+    },
+    {
+      "name": "directions_show_first",
+      "value": "仅显示前 {count} 项"
+    },
+    {
+      "name": "directions_show_all",
+      "value": "显示全部 {count} 项"
+    },
+    {
+      "name": "directions_added_by_you",
+      "value": "由你归入"
+    },
+    {
+      "name": "directions_added_by_leader",
+      "value": "由此方向发起"
+    },
+    {
+      "name": "directions_standing_not_known",
+      "value": "状态未知"
+    },
+    {
+      "name": "directions_standing_added",
+      "value": "之前已添加"
+    },
+    {
+      "name": "directions_standing_computer_removed",
+      "value": "电脑已移除"
+    },
+    {
+      "name": "directions_task_review",
+      "value": "待确认"
+    },
+    {
+      "name": "directions_task_stuck",
+      "value": "受阻"
+    },
+    {
+      "name": "directions_task_planned",
+      "value": "未开始"
+    },
+    {
+      "name": "push_intercepts_title",
+      "value": "推送拦截 (/ln-mode)"
+    },
+    {
+      "name": "push_intercepts_unsupported_title",
+      "value": "暂不支持推送拦截"
+    },
+    {
+      "name": "push_intercepts_unsupported_message",
+      "value": "更新 Hub 后即可使用低打扰模式并查看被拦截的通知。"
+    },
+    {
+      "name": "push_ln_mode_title",
+      "value": "低打扰模式 (/ln-mode)"
+    },
+    {
+      "name": "push_ln_mode_subtitle",
+      "value": "暂存低优先级与重复推送，仅保留需要你处理的高优提醒。"
+    },
+    {
+      "name": "push_ln_mode_off_note",
+      "value": "低打扰模式已关闭，所有通知将正常推送。"
+    },
+    {
+      "name": "push_intercepts_failed",
+      "value": "无法加载今日拦截记录，请检查连接后重试。"
+    },
+    {
+      "name": "push_intercepts_empty",
+      "value": "今天暂无被拦截的推送。"
+    },
+    {
+      "name": "push_intercepts_no_summary",
+      "value": "无摘要"
+    },
+    {
+      "name": "push_intercepts_p1_header",
+      "value": "P1 · 需要你关注"
+    },
+    {
+      "name": "push_intercepts_p2_header",
+      "value": "P2 · 静默暂存"
+    },
+    {
+      "name": "push_intercept_reason_dedup",
+      "value": "12 小时内已有同类推送提醒"
+    },
+    {
+      "name": "push_intercept_reason_silent",
+      "value": "静默保留"
+    },
+    {
+      "name": "push_intercept_reason_briefing",
+      "value": "已暂存至简报"
+    },
+    {
+      "name": "owner_approval_title",
+      "value": "精确回复审批"
+    },
+    {
+      "name": "owner_approval_unsupported_title",
+      "value": "暂不支持精确回复审批"
+    },
+    {
+      "name": "owner_approval_unsupported_message",
+      "value": "更新 Hub 后即可配置精确短语回复审批与操作卡片保留。"
+    },
+    {
+      "name": "owner_approval_reply_toggle",
+      "value": "允许用精确短语回复批准批量操作"
+    },
+    {
+      "name": "owner_approval_persistent_toggle",
+      "value": "保留未处理的待确认卡片直到回复"
+    },
+    {
+      "name": "owner_approval_toggle_footer",
+      "value": "默认关闭。精确回复仅一次性批准当前展示的原文、接收者与动作，绝不会创建“总是允许”规则。"
+    },
+    {
+      "name": "owner_approval_phrases_header",
+      "value": "批准短语"
+    },
+    {
+      "name": "owner_approval_phrases_placeholder",
+      "value": "每行一个精确短语"
+    },
+    {
+      "name": "owner_approval_phrases_footer",
+      "value": "每行一个短语（最多 8 个唯一短语，每个 1–32 个字符）。留空将禁用回复审批，不影响常规允许/拒绝按钮。"
+    },
+    {
+      "name": "owner_approval_save_phrases",
+      "value": "保存短语"
+    },
+    {
+      "name": "owner_approval_saved_toast",
+      "value": "审批短语已保存"
+    },
+    {
+      "name": "owner_approval_error_too_many",
+      "value": "最多只能设置 8 个批准短语。"
+    },
+    {
+      "name": "owner_approval_error_length",
+      "value": "每个短语需为 1–32 个非空字符。"
+    },
+    {
+      "name": "owner_approval_error_duplicate",
+      "value": "批准短语不能重复。"
+    },
+    {
+      "name": "owner_approval_not_confirmed",
+      "value": "Hub 未确认该审批设置，已恢复原状态。"
+    },
+    {
+      "name": "owner_approval_phrases_not_confirmed",
+      "value": "Hub 未确认这些审批短语，已恢复原列表。"
+    },
+    {
+      "name": "phone_search_alias_push_intercepts",
+      "value": "push intercepts ln-mode quiet notifications 推送拦截 低打扰 通知制御"
+    },
+    {
+      "name": "phone_search_alias_owner_approval",
+      "value": "owner approval exact reply phrases 精确回复 审批短语"
+    },
+    {
+      "name": "storage_map_title",
+      "value": "磁盘空间分布"
+    },
+    {
+      "name": "storage_map_rescan",
+      "value": "重新扫描"
+    },
+    {
+      "name": "storage_map_root",
+      "value": "电脑"
+    },
+    {
+      "name": "storage_map_no_machine",
+      "value": "暂无可查看磁盘空间的电脑。"
+    },
+    {
+      "name": "storage_map_scanning",
+      "value": "正在扫描该电脑的文件夹大小…"
+    },
+    {
+      "name": "storage_map_volume_used",
+      "value": "已用 {used} / 共 {total}"
+    },
+    {
+      "name": "storage_map_volume_free",
+      "value": "可用 {free}"
+    },
+    {
+      "name": "storage_map_empty_folder",
+      "value": "此目录暂无可展示的子项。"
+    },
+    {
+      "name": "storage_map_box_apps",
+      "value": "应用"
+    },
+    {
+      "name": "storage_map_box_personal",
+      "value": "个人文件"
+    },
+    {
+      "name": "storage_map_box_appdata",
+      "value": "应用数据"
+    },
+    {
+      "name": "storage_map_box_system",
+      "value": "系统"
+    },
+    {
+      "name": "storage_map_box_free",
+      "value": "可用空间"
+    },
+    {
+      "name": "storage_map_box_other",
+      "value": "其他"
+    },
+    {
+      "name": "storage_map_box_unmeasured",
+      "value": "未分项"
+    },
+    {
+      "name": "storage_map_box_bundle",
+      "value": "应用本体"
+    },
+    {
+      "name": "storage_map_box_cache",
+      "value": "缓存"
+    },
+    {
+      "name": "storage_map_box_data",
+      "value": "数据"
+    },
+    {
+      "name": "storage_map_cat_cache",
+      "value": "缓存"
+    },
+    {
+      "name": "storage_map_error_node_outdated",
+      "value": "请更新该电脑上的 Persona 客户端以查看磁盘空间分布。"
+    },
+    {
+      "name": "storage_map_error_offline",
+      "value": "该电脑已离线，重新连接后即可查看磁盘空间。"
+    },
+    {
+      "name": "storage_map_error_read_only",
+      "value": "仅完全信任的设备可查看此电脑的磁盘空间。"
+    },
+    {
+      "name": "storage_map_error_unsupported",
+      "value": "请更新 Hub 以查看设备磁盘空间分布。"
+    },
+    {
+      "name": "storage_map_error_deadline",
+      "value": "电脑响应超时，请重试。"
+    },
+    {
+      "name": "storage_map_error_failed",
+      "value": "无法加载磁盘空间分布。"
     }
   ]
 }

@@ -33,7 +33,7 @@ func TestInboxTaskRepositoryLinksOverrideProse(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := supervisedTodo(t, s, "Follow example/project PR #12")
-	refOnly := supervisedTodo(t, s, "Follow example/project PRs #18 and #19")
+	refOnly := supervisedTodo(t, s, "Follow example/project PR #18 and issue #19")
 	if _, _, err := st.ImportTodoRepositoryLinkDetails(ctx, refOnly.ID, []repository.LinkInput{
 		{URL: base + "/pull/18", Role: repository.LinkRoleReference},
 	}, "explicit"); err != nil {
@@ -51,7 +51,7 @@ func TestInboxTaskRepositoryLinksOverrideProse(t *testing.T) {
 	issueRef.Context = "Also see " + base + "/issues/13"
 	unbound := githubItem("github:unbound", "pull", "16")
 	bareRef := githubItem("github:bare-ref", "pull", "18")
-	legacyBare := githubItem("github:legacy-bare", "pull", "19")
+	legacyBare := githubItem("github:legacy-bare", "issues", "19")
 	release := githubItem("github:release", "pull", "20")
 	prRef.Agent = &InboxAgent{TodoID: task.ID} // a link created before the reference role was enforced
 	putItems(s, delivery, issue, prRef, issueRef, unbound, bareRef, legacyBare, release)
@@ -79,13 +79,14 @@ func TestInboxTaskURLRouting(t *testing.T) {
 		enabled, noMatch, done, ambiguous, existing, signalsOff bool
 	}{
 		{name: "PR URL with twin off", field: "pr_url", link: pr + "#issuecomment-456"},
-		{name: "title", field: "title", link: pr + "?notification_referrer_id=1#discussion_r456"},
-		{name: "notes", field: "notes", link: pr + "/"},
+		{name: "PR from title only", field: "title", link: pr + "?notification_referrer_id=1#discussion_r456", noMatch: true},
+		{name: "PR from notes only", field: "notes", link: pr + "/", noMatch: true},
 		{name: "issue", field: "issue", link: "https://github.com/example/project/issues/456#issuecomment-789"},
 		{name: "context", field: "context", link: pr},
 		{name: "preview", field: "preview", link: pr},
 		{name: "item title", field: "item title", link: pr},
-		{name: "markdown punctuation", field: "notes", link: pr + "#discussion_r456)."},
+		{name: "delivery with markdown punctuation", field: "pr_url", link: pr + "#discussion_r456)."},
+		{name: "stale link from PR notes", field: "notes", link: pr, existing: true, noMatch: true},
 		{name: "twin on skips judge", field: "pr_url", link: pr, enabled: true},
 		{name: "completed", field: "pr_url", link: pr, done: true, noMatch: true},
 		{name: "different repository", field: "pr_url", link: "https://github.com/other/project/pull/123", noMatch: true},

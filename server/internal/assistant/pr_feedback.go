@@ -231,13 +231,13 @@ func pendingPRFeedback(stream string, items []prFeedbackItem, cursor prFeedbackC
 	return pending
 }
 
-func (s *Service) prFeedbackTarget(todoID, url, head string, checkedAt time.Time) (Todo, bool) {
+func (s *Service) prFeedbackTarget(ctx context.Context, todoID, url, head string, checkedAt time.Time) (Todo, bool) {
 	t, ok := s.todoNow(todoID)
 	if !ok {
 		return t, false
 	}
 	p := s.prFeedbackBinding(t, url)
-	return t, p != nil && p.HeadOID == head && p.CheckedAt.Equal(checkedAt)
+	return t, p != nil && p.HeadOID == head && p.CheckedAt.Equal(checkedAt) && s.stagePRDelivers(ctx, todoID, url)
 }
 
 func (s *Service) prFeedbackBinding(t Todo, url string) *TodoPRStatus {
@@ -262,7 +262,7 @@ func (s *Service) routePRFeedbackAt(ctx context.Context, todoID string, status T
 	if ctx.Err() != nil || !s.prEventsRouteToAgentOn(ctx) {
 		return ctx.Err()
 	}
-	if _, ok := s.prFeedbackTarget(todoID, status.URL, status.HeadOID, status.CheckedAt); !ok {
+	if _, ok := s.prFeedbackTarget(ctx, todoID, status.URL, status.HeadOID, status.CheckedAt); !ok {
 		return nil
 	}
 	st := s.store()
@@ -330,7 +330,7 @@ func (s *Service) routePRFeedbackAt(ctx context.Context, todoID string, status T
 			return errors.Join(inputErr, err)
 		}
 	}
-	if _, ok := s.prFeedbackTarget(todoID, status.URL, status.HeadOID, status.CheckedAt); !ok {
+	if _, ok := s.prFeedbackTarget(ctx, todoID, status.URL, status.HeadOID, status.CheckedAt); !ok {
 		return inputErr
 	}
 	for _, u := range updates {
@@ -363,7 +363,7 @@ func (s *Service) routePRFeedbackAt(ctx context.Context, todoID string, status T
 		if q.Delivering == nil {
 			break
 		}
-		t, ok := s.prFeedbackTarget(todoID, status.URL, status.HeadOID, status.CheckedAt)
+		t, ok := s.prFeedbackTarget(ctx, todoID, status.URL, status.HeadOID, status.CheckedAt)
 		if !ok {
 			return inputErr
 		}
@@ -531,7 +531,7 @@ func (s *Service) refreshPRFeedback(ctx context.Context, todoID, url, head strin
 	}
 	status := s.prFeedbackBinding(t, url)
 	match := ciPRURL.FindStringSubmatch(url)
-	if status == nil || status.HeadOID != head || match == nil {
+	if status == nil || status.HeadOID != head || match == nil || !s.stagePRDelivers(ctx, todoID, url) {
 		return nil
 	}
 	number, _ := strconv.Atoi(match[2])

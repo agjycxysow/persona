@@ -3,6 +3,10 @@ package persona.platform.shortcuts
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import persona.core.contracts.SessionKey
 
@@ -58,6 +62,8 @@ internal object ConversationWidgetPrefs {
     const val PREFS_NAME = "conversation_widget_bindings"
     const val MAIN_CONVERSATION_KEY = "main"
     private const val KEY_PREFIX = "widget_"
+    private val changes = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = changes.asStateFlow()
 
     fun read(
         context: Context,
@@ -79,6 +85,7 @@ internal object ConversationWidgetPrefs {
         prefs.edit {
             val _ = putString(keyFor(appWidgetId), encode(binding))
         }
+        changes.update { it + 1L }
     }
 
     fun delete(context: Context, appWidgetIds: IntArray) {
@@ -91,6 +98,7 @@ internal object ConversationWidgetPrefs {
                 }
             }
         }
+        changes.update { it + 1L }
     }
 
     fun restore(context: Context, oldWidgetIds: IntArray?, newWidgetIds: IntArray?) {
@@ -117,6 +125,7 @@ internal object ConversationWidgetPrefs {
                 val _ = putString(keyFor(newId), raw)
             }
         }
+        changes.update { it + 1L }
     }
 
     fun allBindings(context: Context, activePairing: String? = null): Map<Int, ConversationWidgetBinding> {
@@ -137,6 +146,7 @@ internal object ConversationWidgetPrefs {
     fun clearAll(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit { val _ = clear() }
+        changes.update { it + 1L }
     }
 
     internal fun encode(binding: ConversationWidgetBinding): String = JSONObject().apply {

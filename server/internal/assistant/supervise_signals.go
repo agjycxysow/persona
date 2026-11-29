@@ -100,11 +100,13 @@ type superviseSignal struct {
 	// PendingPredecessors: keys of earlier stretches of this id replaced before their delivery or queue acknowledgment.
 	// An ACK removes exactly its own Key; a still-present predecessor's dedup reservation is not delivery proof.
 	PendingPredecessors []string
-	PRURL               string              // the followed PR, revalidated before delivery
-	PREventID           string              `json:"pr_event_id,omitempty"` // names a review or comment, including during owner decisions
-	BlockerPRs          []string            `json:"blocker_prs,omitempty"`
-	MergeTrainTurn      *mergeTrainTurnWake `json:"merge_train_turn,omitempty"`
-	WriteConflict       *writeConflictWake  `json:"write_conflict,omitempty"`
+	PRURL               string // the followed PR, revalidated before delivery
+	// GenerationKey distinguishes a concern's post-reopen PR-merge wake from the one before it.
+	GenerationKey  string              `json:"generation_key,omitempty"`
+	PREventID      string              `json:"pr_event_id,omitempty"` // names a review or comment, including during owner decisions
+	BlockerPRs     []string            `json:"blocker_prs,omitempty"`
+	MergeTrainTurn *mergeTrainTurnWake `json:"merge_train_turn,omitempty"`
+	WriteConflict  *writeConflictWake  `json:"write_conflict,omitempty"`
 	// Unreachable: this decision exists because its assigned task leader Agent or Assistant supervisor could not be
 	// reached, not because the worker waits for the user. It stays a decision even when the worker is not needs_user.
 	// Recipient distinguishes an unreachable Assistant supervisor from the existing task-leader-Agent escalation.
@@ -250,7 +252,11 @@ func (g superviseSignal) id() string {
 		return g.Todo + "|" + g.Kind + "@" + g.PRURL
 	}
 	if g.Kind == sigPRMerged {
-		return g.Todo + "|" + g.Kind + "@" + normalizePRKey(g.PRURL)
+		id := g.Todo + "|" + g.Kind + "@" + normalizePRKey(g.PRURL)
+		if g.GenerationKey != "" {
+			id += "@" + g.GenerationKey
+		}
+		return id
 	}
 	if g.Kind == sigPREvent {
 		id := g.Todo + "|" + g.Kind + "@" + g.PRURL + ":" + g.Report
@@ -1444,9 +1450,15 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 	history := s.planHistoryOnce() // and the plans read once, when a task's start needs them (start_remedy.go)
 	s.backfillBriefs(ctx, tasks)   // tasks from before briefs get one from what they still have (task_brief.go)
 	groups := allStoppedTaskGroups(tasks)
-	todosV2 := s.settings(ctx).todosV2On()
-	if todosV2 {
+	cfg := s.settings(ctx)
+	todosV2 := cfg.todosV2On()
+	autoResume := cfg.restartAutoResumeOn()
+	recoveryOn := todosV2 || autoResume
+	if todosV2 && !autoResume {
 		s.maybeRunStartupRestartRecovery(ctx, lists)
+	}
+	if autoResume {
+		s.runRestartAutoResumeSweep(ctx, now, lists)
 	}
 	backfilled := 0
 	for _, t := range tasks {
@@ -1486,17 +1498,17 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		agents := s.taskAgentsIn(ctx, t, lists)
 		for _, c := range agents {
 			if c.State == proto.StateWorking {
-				s.observeProgress(c, now)
+				s.observeProgressForTask(t, c, now)
 			}
-			if todosV2 && (c.State == proto.StateWorking || strings.EqualFold(strings.TrimSpace(c.Status), proto.StatusWorking)) {
+			if recoveryOn && (c.State == proto.StateWorking || strings.EqualFold(strings.TrimSpace(c.Status), proto.StatusWorking)) {
 				if err := s.RecordSupervisedTaskActive(ctx, t.ID, c.MachineID, c.SessionID, s.runtimeBootEpoch()); err != nil {
-					s.logf("todos_v2 restart recovery checkpoint %s: %v", t.ID, err)
+					s.logf("restart recovery checkpoint %s: %v", t.ID, err)
 				}
 			}
 		}
-		if todosV2 && ((t.Check != nil && t.Check.Verdict == verdictDone) || (t.Supervision != nil && t.Supervision.Progress != nil && t.Supervision.Progress.Kind == "done")) {
+		if recoveryOn && ((t.Check != nil && t.Check.Verdict == verdictDone) || (t.Supervision != nil && t.Supervision.Progress != nil && t.Supervision.Progress.Kind == "done")) {
 			if err := s.ResetSupervisedTaskRecovery(ctx, t.ID); err != nil {
-				s.logf("todos_v2 restart recovery reset %s: %v", t.ID, err)
+				s.logf("restart recovery reset %s: %v", t.ID, err)
 			}
 		}
 		s.closeStalledTask(ctx, t, agents, now)

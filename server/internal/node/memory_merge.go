@@ -690,7 +690,14 @@ func memoryIndexLinks(line, name string) bool {
 		if i < 0 {
 			return false
 		}
+		escapeStart := i
+		for escapeStart > 0 && rest[escapeStart-1] == '\\' {
+			escapeStart--
+		}
 		rest = rest[i+2:]
+		if (i-escapeStart)%2 != 0 {
+			continue // A renamed label can itself contain a literal "](".
+		}
 		end := strings.IndexByte(rest, ')')
 		if end < 0 {
 			return false

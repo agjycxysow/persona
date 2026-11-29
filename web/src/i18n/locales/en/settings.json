@@ -194,12 +194,12 @@
   "device_tokens": "Device tokens",
   "pi_too": "pi too",
   "pi_too_title": "pi on the computers in its scope can use this provider too, without a models.json",
-  "show_botmux": "Show botmux sessions in Agents",
+  "show_botmux": "Show chat app sessions (BotMux) in Agents",
   "show_botmux_hint": "Syncs across devices on this hub. Hiding sessions here keeps them available for tasks.",
-  "use_herdr_tab_name": "Use the herdr tab name as the session name",
-  "use_herdr_tab_name_hint": "Shows the tab name first and syncs this preference across devices on this hub.",
+  "use_herdr_tab_name": "Use the tab name as the session name",
+  "use_herdr_tab_name_hint": "Shows the name of the tab the agent runs in. Syncs across your devices.",
   "herdr_tab_name_saving": "Saving session naming preference…",
-  "show_botmux_inventory": "A computer’s “Also show botmux sessions” switch controls which sessions reach the hub.",
+  "show_botmux_inventory": "Choose which computers share BotMux sessions in Computers.",
   "show_botmux_computers": "Open Computers",
   "botmux_saving": "Saving…",
   "botmux_owner": "BotMux Owner Union ID",
@@ -207,7 +207,7 @@
   "botmux_owner_save": "Save",
   "botmux_owner_clear": "Clear",
   "botmux_owner_fill": "Use suggestion",
-  "botmux_owner_saving": "Saving BotMux Owner Union ID…",
+  "botmux_owner_saving": "Saving message identity…",
   "botmux_owner_invalid": "A Union ID starts with on_ and has only letters, digits, _ and -.",
   "botmux_owner_found": "Found {id} in BotMux’s bots.json on your computers. Use suggestion fills it in; Save makes it take effect.",
   "botmux_owner_unset": "Not set: messages to BotMux go the usual way.",
@@ -216,5 +216,6 @@
   "sort_by_activity": "Sort Agents by recent activity",
   "sort_by_activity_hint": "Off keeps the stable order. On orders by latest activity, moving only while the pointer is off the sidebar.",
   "show_agents_filter": "Show the Filter on the Agents list",
-  "show_agents_filter_hint": "Adds a Filter button and chips to the Agents list. Off hides them and clears any filter."
+  "show_agents_filter_hint": "Adds a Filter button and chips to the Agents list. Off hides them and clears any filter.",
+  "botmux_owner_details": "Message as the bot owner"
 }

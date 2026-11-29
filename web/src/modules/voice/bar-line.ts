@@ -84,6 +84,7 @@ export function barLine(o: BarLineInput): BarLine {
   const last = live.at(-1);
   if (last && NOT_SENT.has(last.state)) return notSent(last, cards, label, (o.resendable ?? []).includes(last.id));
   if (o.notice?.code === "machine_offline") return { kind: "offline", text: t("voice.line_offline"), actions: [] };
+  if (o.notice?.code === "text_not_sent") return { kind: "notSent", text: t("voice.text_not_sent"), actions: [] };
   if (o.asking && cards.some((c) => c.id === o.asking)) return { kind: "asking", text: t("voice.line_asking", { name: label }), actions: [] };
   if (cards.length) return { kind: "needsTap", text: t("voice.line_needs_tap"), actions: [] };
   const working = session?.status === "working" || session?.state === "working";

@@ -23,6 +23,27 @@ function normalizeKey(path: string): string {
   return trimmed.replace(/[\\/]+$/, "");
 }
 
+/** Whether path is a Windows logical-drive root, `C:\` or `C:/`. */
+export function isWindowsDriveRoot(path: string): boolean {
+  return /^[A-Za-z]:[\\/]$/.test(path.trim());
+}
+
+/** Normalize a path selected in a Windows browser: uppercase its drive, use backslashes, and trim non-root slashes. */
+export function normalizeWindowsFolder(path: string): string {
+  const raw = path.trim();
+  const drive = /^([A-Za-z]):(.*)$/.exec(raw);
+  if (drive) {
+    const letter = drive[1].toUpperCase();
+    const rest = drive[2].replace(/\//g, "\\").replace(/\\+/g, "\\");
+    if (!rest || rest === "\\") return `${letter}:\\`;
+    return `${letter}:${rest}`.replace(/\\+$/, "");
+  }
+  const unc = /^[\\/]{2}/.test(raw);
+  let slashed = raw.replace(/\//g, "\\").replace(/\\+/g, "\\");
+  if (unc && !slashed.startsWith("\\\\")) slashed = `\\${slashed}`;
+  return slashed.length > 1 ? slashed.replace(/\\+$/, "") : slashed;
+}
+
 /** Splits a directory path into clickable ancestor breadcrumb segments.
  *  Home paths (/Users/alice/Code/app, /home/alice/app, /data00/home/alice/app) start at `~`.
  *  Non-home POSIX paths start at `/`; Windows paths start at `C:\`. */
@@ -50,6 +71,23 @@ export function pathBreadcrumbs(dirPath: string): BreadcrumbSegment[] {
     let acc = base;
     for (const part of rest) {
       acc = `${acc}/${part}`;
+      out.push({ label: part, path: acc });
+    }
+    return out;
+  }
+
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)(.*)$/.exec(raw);
+  if (unc) {
+    const [, server, share, tail] = unc;
+    const root = `\\\\${server}\\${share}`;
+    const rest = (tail ?? "").replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean);
+    const out: BreadcrumbSegment[] = [
+      { label: server, path: root },
+      { label: share, path: root },
+    ];
+    let acc = root;
+    for (const part of rest) {
+      acc = `${acc}\\${part}`;
       out.push({ label: part, path: acc });
     }
     return out;

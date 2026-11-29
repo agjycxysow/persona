@@ -9,7 +9,7 @@ import SwiftUI
 // there rebuilds the whole tree (`AppModel.look`); the settings path lives in AppModel, so the
 // rebuilt app is back on the same page.
 
-/// The Appearance section of Settings: one row per scene with what it is set to now.
+/// Settings › Appearance: unified appearance choices (theme color, interface style, light/dark, and Agent icon style).
 struct AppearanceSection: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
@@ -17,10 +17,19 @@ struct AppearanceSection: View {
     @StoredValue(NavigationLayout.key) private var navigation = ""
     #endif
     @StoredValue(ComposerGlowPrefs.enabledKey) private var composerGlow = false
+    @StoredValue(AgentIconPrefs.backdropKey) private var agentBackdropRaw = AgentIconPrefs.Backdrop.none.rawValue
+    @StoredValue(AgentIconPrefs.showEngineBadgeKey) private var agentEngineBadge = true
     #if os(iOS)
     @StoredValue(ReturnSends.enabledKey) private var returnSends = false
     #endif
     @StoredValue(ScreenshotBannerPrefs.enabledKey) private var screenshotBanner = ScreenshotBannerPrefs.enabledByDefault
+
+    private var agentBackdropBinding: Binding<AgentIconPrefs.Backdrop> {
+        Binding(
+            get: { AgentIconPrefs.Backdrop(rawValue: agentBackdropRaw) ?? .none },
+            set: { agentBackdropRaw = $0.rawValue }
+        )
+    }
 
     var body: some View {
         Section {
@@ -59,6 +68,34 @@ struct AppearanceSection: View {
                 }
                 .settingsListRow(SettingsPage.colorScheme)
                 .accessibilityIdentifier("settings-scheme")
+                if AppStyle.current.usesBeautifulUI {
+                    BUIListRow(String(localized: "Agent Icon Backdrop")) {
+                        IconTile(Theme.Icon.agents, tint: Theme.Hue.teal)
+                    } trailing: {
+                        BUISegmented(AgentIconPrefs.Backdrop.allCases.map { .init($0, $0.title) }, selection: agentBackdropBinding)
+                            .fixedSize()
+                    }
+                    .accessibilityIdentifier("settings-agent-icon-backdrop")
+                } else {
+                    LabeledContent {
+                        Picker(String(localized: "Agent Icon Backdrop"), selection: agentBackdropBinding) {
+                            ForEach(AgentIconPrefs.Backdrop.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                    } label: {
+                        Label {
+                            Text(String(localized: "Agent Icon Backdrop"))
+                        } icon: {
+                            ThemedIcon(Theme.Icon.agents)
+                        }
+                    }
+                    .accessibilityIdentifier("settings-agent-icon-backdrop")
+                }
+                SettingsSwitchRow(title: String(localized: "Hosting Engine Corner Badge"),
+                                  detail: String(localized: "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom corner of Agent icons"),
+                                  symbol: Theme.Icon.byApp, tint: Theme.Hue.blue,
+                                  accessibilityID: "settings-agent-engine-badge", isOn: $agentEngineBadge)
                 if ComposerGlowPrefs.isAvailable {
                     SettingsSwitchRow(title: String(localized: "Glow While Replying"),
                                       detail: String(localized: "Light up the input box while Persona writes a reply"),

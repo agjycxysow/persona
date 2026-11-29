@@ -3,9 +3,13 @@ package persona.feature.assistant.settings
 import persona.core.contracts.Machine
 import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantConfigUpdate
+import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.contracts.api.AgentSkill
 import persona.core.contracts.api.AssistantRefused
 import persona.core.contracts.api.AssistantSkills
+import persona.core.contracts.api.MemoryCard
+import persona.core.contracts.api.MemoryEdit
 import persona.core.contracts.api.MemoryFile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,7 +44,7 @@ class AssistantSettingsStateTest {
                 "2026-10-30T08:00:00Z"),
             MemoryFile("weekly.md", "---\nname: weekly\ntype: \"user\"\n---\n周报先给草稿。", "2026-10-31T09:00:00Z"),
         )
-        val saved = mutableListOf<Pair<String, String>>()
+        val saved = mutableListOf<Pair<String, MemoryEdit>>()
         val deleted = mutableListOf<String>()
         var fail = false
         var updateAnswer: ((AssistantConfigUpdate) -> AssistantConfig)? = null
@@ -73,14 +77,27 @@ class AssistantSettingsStateTest {
                 persistentOwnerActionCards = update.persistentOwnerActionCards ?: config.persistentOwnerActionCards,
                 ownerReplyApprovalPhrases = update.ownerReplyApprovalPhrases ?: config.ownerReplyApprovalPhrases,
                 dashboards = update.dashboards ?: config.dashboards,
+                autoSupervisionMode = update.autoSupervisionMode ?: config.autoSupervisionMode,
+                autoSupervisionMessages = when {
+                    update.autoSupervisionMode != null -> update.autoSupervisionMode != AutoSupervisionMode.Off
+                    update.autoSupervisionMessages != null -> update.autoSupervisionMessages
+                    else -> config.autoSupervisionMessages
+                },
+                memoryExtensionStandingBytes = update.memoryExtensionStandingBytes ?: config.memoryExtensionStandingBytes,
             )
             return updateAnswer?.invoke(update) ?: config
         }
         override suspend fun memory(): List<MemoryFile> { check(!fail) { "assistant machine is offline" }; return memory }
-        override suspend fun saveMemory(name: String, content: String) {
+        override suspend fun editMemory(name: String, edit: MemoryEdit): MemoryFile {
             check(!fail) { "write failed" }
-            saved += name to content
-            memory = memory.map { if (it.name == name) it.copy(content = content) else it }
+            saved += name to edit
+            val original = memory.first { it.name == name }
+            val entry = requireNotNull(original.card)
+            val revised = original.copy(card = entry.copy(
+                title = edit.title ?: entry.title, category = edit.category ?: entry.category, body = edit.body ?: entry.body,
+            ))
+            memory = memory.map { if (it.name == name) revised else it }
+            return revised
         }
         override suspend fun deleteMemory(name: String) {
             check(!fail) { "delete failed" }
@@ -543,7 +560,6 @@ class AssistantSettingsStateTest {
         // Newest first, titled from the index, the index itself kept apart.
         assertEquals(listOf("weekly.md", "morning.md"), memory.entries?.map { it.file.name })
         assertEquals(listOf("周报", "早报格式"), memory.entries?.map { it.title })
-        assertEquals("MEMORY.md", memory.index?.name)
         val morning = memory.entries!!.last()
         assertEquals("早报一屏以内", morning.description)
         assertEquals("反馈", morning.typeLabel)
@@ -552,16 +568,27 @@ class AssistantSettingsStateTest {
         assertEquals("from the index line when the front matter has none", "先给草稿", weekly.description)
         assertEquals("用户", weekly.typeLabel)
 
-        val edited = morning.file.content.replace("结论先行", "先说结论")
-        assertTrue(state.saveMemory("morning.md", edited))
-        assertEquals(listOf("morning.md" to edited), api.saved)
-        assertEquals("早报一屏以内，先说结论。", state.state.value.memory.entries!!.first { it.file.name == "morning.md" }.body)
+        assertNull(morning.file.card?.revision)
+        api.memory = api.memory.map { file ->
+            if (file.name == "morning.md") file.copy(content = "", card = MemoryCard(
+                title = morning.title, body = morning.body, category = morning.type, description = morning.description,
+                revision = "before", editMetadata = true,
+            )) else file
+        }
+        state.loadMemory()
+        val edit = MemoryEdit(revision = "before", title = "新的早报格式", body = "早报一屏以内，先说结论。")
+        assertTrue(state.saveMemory("morning.md", edit))
+        assertEquals(listOf("morning.md" to edit), api.saved)
+        val changed = state.state.value.memory.entries!!.first { it.file.name == "morning.md" }
+        assertEquals(edit.body, changed.body)
+        assertEquals(edit.title, changed.title)
+        assertEquals("feedback", changed.type)
         assertEquals("记忆已更新", state.state.value.notice?.shown)
         assertFalse(state.state.value.notice!!.error)
 
         api.fail = true
-        assertFalse(state.saveMemory("morning.md", "won't land"))
-        assertEquals("没保存上，修改的内容还在，请重试。", state.state.value.notice?.shown)
+        assertFalse(state.saveMemory("morning.md", MemoryEdit("before", body = "won't land")))
+        assertEquals("write failed", state.state.value.notice?.shown)
         assertFalse(state.deleteMemory("weekly.md"))
         assertEquals(2, state.state.value.memory.entries?.size)
 
@@ -587,9 +614,9 @@ class AssistantSettingsStateTest {
 
     @Test fun memoryFilesParseWithAndWithoutFrontMatter() {
         val plain = parseMemory(MemoryFile("plain-note.md", "只有正文\n第二行"))
-        assertEquals("plain-note", plain.title)
+        assertEquals("plain note", plain.title)
         assertNull(plain.description)
-        assertNull(plain.typeLabel)
+        assertEquals("未分类", plain.typeLabel)
         assertEquals("只有正文\n第二行", plain.body)
         val unterminated = parseMemory(MemoryFile("open.md", "---\nname: open\n正文"))
         assertEquals("open", unterminated.title)
@@ -718,5 +745,104 @@ class AssistantSettingsStateTest {
         api.updateAnswer = null
         state.setOwnerApprovalPhrases(listOf("发", "Agree"))
         assertEquals(listOf("发", "Agree"), state.state.value.config?.ownerReplyApprovalPhrases)
+    }
+
+    @Test fun autoSupervisionModeWritesOnlyModeAndRejectsUnconfirmedEcho() = runTest {
+        val api = FakeApi().apply {
+            config = config.copy(
+                manager = "assistant",
+                autoSupervisionMode = AutoSupervisionMode.All,
+                autoSupervisionMessages = true,
+            )
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+        assertEquals(AutoSupervisionMode.All, state.state.value.config?.effectiveSupervisionMode)
+
+        state.setAutoSupervisionMode(AutoSupervisionMode.Outcomes)
+        assertEquals(listOf(AssistantConfigUpdate(autoSupervisionMode = AutoSupervisionMode.Outcomes)), api.updates)
+        assertEquals(AutoSupervisionMode.Outcomes, state.state.value.config?.effectiveSupervisionMode)
+        assertNull(state.state.value.notice)
+
+        // Unconfirmed echo keeps the confirmed value and reports the unconfirmed notice.
+        api.updateAnswer = { api.config.copy(autoSupervisionMode = AutoSupervisionMode.Outcomes) }
+        state.setAutoSupervisionMode(AutoSupervisionMode.Off)
+        assertEquals(AutoSupervisionMode.Outcomes, state.state.value.config?.effectiveSupervisionMode)
+        assertTrue(state.state.value.notice?.error == true)
+        assertEquals(res.getString(persona.feature.assistant.R.string.assistant_settings_auto_supervision_mode_unconfirmed),
+            state.state.value.notice?.shown)
+
+        // Manager mismatch also fails confirmation without mutating the confirmed value.
+        api.updateAnswer = { api.config.copy(manager = "other", autoSupervisionMode = AutoSupervisionMode.Off) }
+        state.setAutoSupervisionMode(AutoSupervisionMode.Off)
+        assertEquals(AutoSupervisionMode.Outcomes, state.state.value.config?.effectiveSupervisionMode)
+        assertTrue(state.state.value.notice?.error == true)
+
+        // Hub refusal keeps the confirmed value and surfaces the error.
+        api.updateAnswer = null
+        api.fail = true
+        state.setAutoSupervisionMode(AutoSupervisionMode.Off)
+        assertEquals(AutoSupervisionMode.Outcomes, state.state.value.config?.effectiveSupervisionMode)
+        assertTrue(state.state.value.notice?.error == true)
+    }
+
+    @Test fun autoSupervisionModeFallsBackToLegacyBooleanOnOlderHubAndIsNoOpWhenAbsent() = runTest {
+        val absentApi = FakeApi()
+        val absentState = AssistantSettingsState(absentApi, Zone())
+        absentState.load()
+        absentState.setAutoSupervisionMode(AutoSupervisionMode.Off)
+        assertTrue(absentApi.updates.isEmpty())
+
+        val legacyApi = FakeApi().apply {
+            config = config.copy(autoSupervisionMessages = true)
+        }
+        val legacyState = AssistantSettingsState(legacyApi, Zone())
+        legacyState.load()
+        // Outcomes is not supported by a legacy boolean-only hub.
+        legacyState.setAutoSupervisionMode(AutoSupervisionMode.Outcomes)
+        assertTrue(legacyApi.updates.isEmpty())
+
+        legacyState.setAutoSupervisionMode(AutoSupervisionMode.Off)
+        assertEquals(listOf(AssistantConfigUpdate(autoSupervisionMessages = false)), legacyApi.updates)
+        assertEquals(AutoSupervisionMode.Off, legacyState.state.value.config?.effectiveSupervisionMode)
+    }
+
+    @Test fun standingMemoryBytesWritesBytesConfirmsEchoAndRejectsUnconfirmedOrAbsent() = runTest {
+        val absentApi = FakeApi()
+        val absentState = AssistantSettingsState(absentApi, Zone())
+        absentState.load()
+        absentState.setStandingMemoryBytes(StandingMemoryBytes.Kb8)
+        assertTrue(absentApi.updates.isEmpty())
+
+        val api = FakeApi().apply {
+            config = config.copy(manager = "assistant", memoryExtensionStandingBytes = StandingMemoryBytes.Kb4)
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+        assertEquals(StandingMemoryBytes.Kb4, state.state.value.config?.memoryExtensionStandingBytes)
+
+        // Unknown choice is refused client-side before hitting the hub.
+        state.setStandingMemoryBytes(StandingMemoryBytes.Unknown(32768))
+        assertTrue(api.updates.isEmpty())
+
+        state.setStandingMemoryBytes(StandingMemoryBytes.Kb8)
+        assertEquals(listOf(AssistantConfigUpdate(memoryExtensionStandingBytes = StandingMemoryBytes.Kb8)), api.updates)
+        assertEquals(StandingMemoryBytes.Kb8, state.state.value.config?.memoryExtensionStandingBytes)
+        assertNull(state.state.value.notice)
+
+        // Unconfirmed echo keeps 8 KB and sets error notice.
+        api.updateAnswer = { api.config.copy(memoryExtensionStandingBytes = StandingMemoryBytes.Kb8) }
+        state.setStandingMemoryBytes(StandingMemoryBytes.Kb16)
+        assertEquals(StandingMemoryBytes.Kb8, state.state.value.config?.memoryExtensionStandingBytes)
+        assertTrue(state.state.value.notice?.error == true)
+        assertEquals(res.getString(persona.feature.assistant.R.string.assistant_settings_standing_memory_unconfirmed),
+            state.state.value.notice?.shown)
+
+        // Refusal leaves 8 KB unchanged.
+        api.updateAnswer = null
+        api.fail = true
+        state.setStandingMemoryBytes(StandingMemoryBytes.Kb16)
+        assertEquals(StandingMemoryBytes.Kb8, state.state.value.config?.memoryExtensionStandingBytes)
+        assertTrue(state.state.value.notice?.error == true)
     }
 }

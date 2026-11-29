@@ -1,8 +1,8 @@
 """Review screenshots belong in the PR, not in the repository (#9030).
 
 A screenshot taken to show a change (light / dark, before / after, a UI test's capture) is evidence for the review: once the
-PR merges nothing reads it again, yet every checkout carries it. So screenshots are attached to the PR (CLAUDE.md,
-"Workflow"), and this guard keeps new ones out of the tree.
+PR merges nothing reads it again, yet every checkout carries it. So screenshots are attached to the PR
+(docs/operations/development-workflow.md, "Workflow"), and this guard keeps new ones out of the tree.
 
 What counts as a screenshot here: an image or video under docs/ (outside docs/assets/, the generated README and store
 images), or anywhere under a directory whose name says screenshots or shots. App resources, website images, test fixtures
@@ -46,7 +46,7 @@ class NoCommittedScreenshotsTest(unittest.TestCase):
     def test_no_new_screenshots(self):
         allowed = baseline()
         new = sorted(p for p in tracked_files() if is_screenshot(p) and p not in allowed)
-        self.assertEqual(new, [], "screenshots go in the PR, not the repository (CLAUDE.md, \"Workflow\"); remove:\n"
+        self.assertEqual(new, [], "screenshots go in the PR, not the repository (docs/operations/development-workflow.md, \"Workflow\"); remove:\n"
                          + "\n".join(new))
 
     def test_baseline_only_lists_existing_files(self):

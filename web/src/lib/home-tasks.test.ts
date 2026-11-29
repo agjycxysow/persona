@@ -6,6 +6,8 @@ import type { Session } from "./types";
 const todo = (id: string, o: Partial<Todo> = {}): Todo => ({ id, title: id, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", ...o });
 const on = (sid: string) => ({ machine_id: "mac", session_id: sid, linked_at: "x" });
 const agent = (sid: string, state: Session["state"]): Session => ({ machine_id: "mac", session_id: sid, title: sid, cwd: "/c", status: "idle", state }) as Session;
+const activeChildren = { done: 0, total: 1, working: 1, open: 1, needs_you: 0 };
+const workingView: Todo["view"] = { phase: "working", section: "working", reason: "agent_running", rank: 0, steps: { done: 0, total: 1 } };
 
 describe("homeTasks", () => {
   it("lists open tasks only, manual ones too, and counts the agents not released", () => {
@@ -52,5 +54,62 @@ describe("homeTasks", () => {
   it("reads an agent on an offline computer as the Tasks page does", () => {
     const { rows } = homeTasks([todo("t", { agents: [on("gone")] })], makeSessionLookup([]));
     expect(rows[0]).toMatchObject({ status: "follow_up", agents: 1 });
+  });
+
+  it.each<[string, Partial<Todo>]>([
+    ["the v2 child summary", { child_summary: activeChildren }],
+    ["the rolled-up view without v2", { view: workingView }],
+  ])("ranks a stopped parent with work in %s before ordinary follow-up, within the existing cap", (_source, projection) => {
+    const tasks = [
+      todo("parent", { ...projection, agents: [on("idle")] }),
+      todo("newer", { created_at: "2026-11-02T00:00:00Z", agents: [on("idle")] }),
+      todo("due", { due_date: "2026-11-05", agents: [on("idle")] }),
+      todo("ask", { agents: [on("ask")] }),
+    ];
+    const lookup = makeSessionLookup([agent("idle", "idle"), agent("ask", "needs_you")]);
+    const { rows, total } = homeTasks(tasks, lookup, 3);
+    expect(total).toBe(4);
+    expect(rows.map((r) => r.todo.id)).toEqual(["ask", "due", "parent"]);
+    expect(rows[2]).toMatchObject({ status: "follow_up", subtasksWorking: true, subtasks: { done: 0, total: 1 } });
+  });
+
+  it.each([false, true])("counts only direct children in legacy data, including background work (%s)", (background_working) => {
+    const parent = todo("parent", { agents: [on("parent-agent")] });
+    const child = todo("child", { part_of: parent.id, agents: [on("child-agent")] });
+    const tasks = [
+      parent, child,
+      todo("finished", { part_of: parent.id, done_at: "2026-11-02T00:00:00Z" }),
+      todo("unstarted", { part_of: parent.id }),
+      todo("grandchild", { part_of: child.id, done_at: "2026-11-02T00:00:00Z" }),
+    ];
+    const lookup = makeSessionLookup([agent("parent-agent", "idle"), { ...agent("child-agent", "working"), background_working }]);
+    expect(homeTasks(tasks, lookup).rows.find((r) => r.todo === parent))
+      .toMatchObject({ status: "follow_up", subtasksWorking: true, subtasks: { done: 1, total: 3 } });
+  });
+
+  it.each<[string, Partial<Todo>]>([
+    ["the v2 child summary", { child_summary: { ...activeChildren, done: 1, working: 0, open: 0 }, view: workingView }],
+    ["the rolled-up view without v2", { view: { ...workingView, steps: { done: 1, total: 1 } } }],
+    ["legacy data", {}],
+  ])("restores follow-up when the last child completes in %s", (_source, projection) => {
+    const parent = todo("parent", { ...projection, agents: [on("parent-agent")] });
+    const child = todo("child", { part_of: parent.id, agents: [on("child-agent")], done_at: "2026-11-02T00:00:00Z" });
+    const lookup = makeSessionLookup([agent("parent-agent", "idle"), agent("child-agent", "working")]);
+    expect(homeTasks([parent, child], lookup).rows[0])
+      .toMatchObject({ status: "follow_up", subtasksWorking: false, subtasks: { done: 1, total: 1 } });
+  });
+
+  it("uses a projected count with no active children even if a cached child Agent still looks busy", () => {
+    const parent = todo("parent", { child_summary: { ...activeChildren, done: 1, total: 2, working: 0 } });
+    const child = todo("child", { part_of: parent.id, agents: [on("child-agent")] });
+    const lookup = makeSessionLookup([agent("child-agent", "working")]);
+    expect(homeTasks([parent, child], lookup).rows.find((r) => r.todo === parent))
+      .toMatchObject({ status: "not_started", subtasksWorking: false, subtasks: { done: 1, total: 2 } });
+  });
+
+  it.each(["needs_you", "working", "unread"] as const)("preserves a parent Agent's %s status", (state) => {
+    const parent = todo("parent", { agents: [on("parent-agent")], child_summary: activeChildren });
+    expect(homeTasks([parent], makeSessionLookup([agent("parent-agent", state)])).rows[0])
+      .toMatchObject({ status: state, subtasksWorking: false });
   });
 });

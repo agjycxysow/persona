@@ -138,10 +138,14 @@ extension AppModel {
         return roster.installed.first { $0.id == id }
     }
 
-    /// Whether the shared sidebar header shows the assistant switcher. This display gate includes a single installed
-    /// assistant; no roster or no installed current assistant keeps the old Persona header. Behavior gates (filtering,
-    /// badges, extra requests, and manager request parameters) remain controlled by `ManagerRoster.isMulti`.
-    var showsAssistantSwitcher: Bool { managerRoster != nil && currentAssistant != nil }
+    /// Whether the shared sidebar header names the current assistant, including a single installed one (a static title).
+    /// No roster or no installed current assistant keeps the old Persona header.
+    var showsAssistantHeader: Bool { managerRoster != nil && currentAssistant != nil }
+
+    /// Whether that header opens the assistant list. One installed assistant is a static title; a second installed one
+    /// reveals the switcher. Adding another stays in Settings › Assistants. Behavior gates (filtering, badges, extra
+    /// requests, and manager request parameters) also remain controlled by `ManagerRoster.isMulti`.
+    var showsAssistantSwitcher: Bool { showsAssistantHeader && managerRoster?.isMulti == true }
 
     /// `assistantManagerID` for group's Persona page.
     func assistantPick(in group: String) -> String? {

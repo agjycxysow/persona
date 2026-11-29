@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "an_hour_cache_with_a_price",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T10:00:00Z", "ttl": "one_hour", "rewrite_tokens": 300000},
+        "now": "2026-11-29T10:30:00Z",
+        "price": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+      },
+      "expected": {"expired": true, "extra_usd": 2.34}
+    },
+    {
+      "name": "a_five_minute_cache_writes_at_the_five_minute_price",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T10:05:00Z", "ttl": "five_minutes", "rewrite_tokens": 150000},
+        "now": "2026-11-29T10:05:00Z",
+        "price": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+      },
+      "expected": {"expired": true, "extra_usd": 0.72}
+    },
+    {
+      "name": "an_unreported_lifetime_is_priced_as_the_cheaper_five_minute_write",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T11:00:00Z", "ttl": "unreported", "rewrite_tokens": 200000},
+        "now": "2026-11-29T12:00:00Z",
+        "price": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+      },
+      "expected": {"expired": true, "extra_usd": 0.96}
+    },
+    {
+      "name": "a_model_the_catalog_has_no_price_for_says_only_tokens",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T10:00:00Z", "ttl": "one_hour", "rewrite_tokens": 420000},
+        "now": "2026-11-29T11:00:00Z",
+        "price": null
+      },
+      "expected": {"expired": true, "extra_usd": null}
+    },
+    {
+      "name": "a_price_without_cache_prices_says_only_tokens",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T10:00:00Z", "ttl": "one_hour", "rewrite_tokens": 180000},
+        "now": "2026-11-29T11:00:00Z",
+        "price": {"input": 3, "output": 15}
+      },
+      "expected": {"expired": true, "extra_usd": null}
+    },
+    {
+      "name": "a_cache_that_has_not_expired_yet_shows_nothing",
+      "input": {
+        "prompt_cache": {"expires_at": "2026-11-29T10:00:00Z", "ttl": "one_hour", "rewrite_tokens": 300000},
+        "now": "2026-11-29T09:59:59Z",
+        "price": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5, "cache_write_1h": 8}
+      },
+      "expected": {"expired": false, "extra_usd": 2.34}
+    }
+  ]
+}

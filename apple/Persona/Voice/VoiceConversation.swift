@@ -338,6 +338,7 @@ struct VoiceDeps {
     /// The voice is playing: changes only as it starts or stops, so a page can offer Stop Speaking without being drawn
     /// again on every phase (#3862 phase 4).
     private(set) var speaking = false
+    private(set) var mustTapToInterrupt = false
     /// The owner said something and the voice has not begun to answer it yet (the call screen's Thinking, #9887): from the
     /// owner's caption turning final until the voice plays or says anything, the owner speaks again, the connection
     /// changes, or `thinkingAtMost` passed (an answer that never comes). Changes only as it starts or stops.
@@ -372,6 +373,8 @@ struct VoiceDeps {
     @ObservationIgnored private(set) var generation = 0
     @ObservationIgnored private(set) var attempt = 0
     @ObservationIgnored private var ready = false
+    @ObservationIgnored private var streamingTTS: Bool?
+    @ObservationIgnored private var sentEchoCancellation: Bool?
     /// Some connection of this start said `ready`: the extension is there, so a 404 after that is passing.
     @ObservationIgnored private var everReady = false
     /// The connection that last reported each run: only that one knows it (see `canResend`).
@@ -523,6 +526,7 @@ struct VoiceDeps {
         }
         ready = false
         if connected { connected = false }
+        if mustTapToInterrupt { mustTapToInterrupt = false }
         playing = false
         hearing = false
         if talking { talking = false }
@@ -569,6 +573,7 @@ struct VoiceDeps {
     func say(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, ready, let socket else { return }
+        if notice?.code == .textNotSent { notice = nil }
         socket.send(text: VoiceMessage.text(text))
         lastActivity = deps.clock.now
     }
@@ -741,7 +746,9 @@ struct VoiceDeps {
         let socket = deps.socket(VoiceEndpoint.request(api, extensionID: extensionID), api)
         self.socket = socket
         socket.open { [weak self] event in self?.received(event, generation: generation) }
-        socket.send(text: VoiceMessage.start(startFrame))
+        let start = startFrame
+        sentEchoCancellation = start.echoCancellation
+        socket.send(text: VoiceMessage.start(start))
         after(Self.readyTimeout, "ready") { me in
             guard me.generation == generation, !me.ready, !me.phase.isEnded else { return }
             me.socket?.close()
@@ -761,6 +768,7 @@ struct VoiceDeps {
         socket = nil
         ready = false
         if connected { connected = false }
+        if mustTapToInterrupt { mustTapToInterrupt = false }
         uplink.hold()
         if talking { talking = false }
         dropSpeech()
@@ -791,6 +799,7 @@ struct VoiceDeps {
         timers["ready"]?.cancel()
         ready = false
         if connected { connected = false }
+        if mustTapToInterrupt { mustTapToInterrupt = false }
         tools = []
         uplink.hold()
         // The span went with the socket; the extension ends it with the connection.
@@ -928,6 +937,8 @@ struct VoiceDeps {
         readyAt = now
         droppedAt = nil
         ready = true
+        streamingTTS = r.streamingTTS
+        updateEchoCancellation(audio?.cancelsEcho)
         if !connected { connected = true }
         everReady = true
         attempt = 0
@@ -1033,6 +1044,15 @@ struct VoiceDeps {
 
     // MARK: Audio and timers
 
+    private func updateEchoCancellation(_ on: Bool?) {
+        guard ready, let streamingTTS, let on else { return }
+        let needsTap = streamingTTS && !on
+        if mustTapToInterrupt != needsTap { mustTapToInterrupt = needsTap }
+        guard sentEchoCancellation != on else { return }
+        sentEchoCancellation = on
+        socket?.send(text: VoiceMessage.echoCancellation(on))
+    }
+
     private func audioEvent(_ event: VoiceAudioEvent, epoch: Int) {
         guard isCurrent(epoch) else { return }
         switch event {
@@ -1045,6 +1065,8 @@ struct VoiceDeps {
             refreshPhase()
         case .outputLevel(let level):
             if levelsShown { levels.set(output: level) }
+        case .echoCancellation(let on):
+            updateEchoCancellation(on)
         case .interrupted:
             if surface == .call {
                 // A system call holds instead: its manager hears it (#9290).

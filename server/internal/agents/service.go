@@ -380,6 +380,35 @@ func (s *Service) Avatar(ctx context.Context, id string) (*Avatar, error) {
 	return a, nil
 }
 
+// AccountAvatar decodes an account's avatar from source's status (404 when the source, account or avatar is absent).
+func (s *Service) AccountAvatar(ctx context.Context, source, accountID string) (*Avatar, error) {
+	if source == "" || accountID == "" {
+		return nil, fail(http.StatusBadRequest, "agents: source and accountId are required")
+	}
+	src := s.Get(source)
+	if src == nil {
+		return nil, fail(http.StatusNotFound, "agents: unknown source %q", source)
+	}
+	st, err := src.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, acct := range st.Accounts {
+		if acct.AccountID != accountID {
+			continue
+		}
+		if acct.AvatarURL == "" {
+			return nil, fail(http.StatusNotFound, "agents: account %s:%s has no avatar", source, accountID)
+		}
+		a, err := decodeAvatar(ctx, acct.AvatarURL)
+		if err != nil {
+			return nil, fail(http.StatusBadGateway, "%v", err)
+		}
+		return a, nil
+	}
+	return nil, fail(http.StatusNotFound, "agents: no account %s:%s", source, accountID)
+}
+
 // SendResult is the outcome of a send: its outbox row, and whether it was already sent (nothing new went out).
 type SendResult struct {
 	Entry     OutboxEntry     `json:"outbox"`

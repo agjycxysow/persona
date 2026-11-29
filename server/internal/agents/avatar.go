@@ -48,6 +48,15 @@ func withAvatar(s Session, avatarURL string) Session {
 	return s
 }
 
+// WithAccountAvatar attaches a source-supplied account avatar without exposing its raw URL in JSON.
+func WithAccountAvatar(a AgentAccount, avatarURL string) AgentAccount {
+	if avatarURL == "" {
+		return a
+	}
+	a.AvatarURL, a.HasAvatar, a.AvatarVersion = avatarURL, true, avatarVersion(avatarURL)
+	return a
+}
+
 var avatarHTTP = &http.Client{Timeout: 10 * time.Second}
 
 // decodeAvatar turns an avatar URL into image bytes: data: URLs are decoded, https URLs fetched (size-limited), and

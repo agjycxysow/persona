@@ -174,9 +174,9 @@ func ReviewDoneTodoTx(ctx context.Context, tx pgx.Tx, id, reason string, accepte
 	return reviewDoneTodo(ctx, tx, id, reason, accepted, at)
 }
 
-// ReviewTodo commits a review's ledger and closure together. The final guard runs after the tentative writes;
-// a refusal rolls them both back, including activity that arrived while the database was busy.
-func (d *DB) ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *TodoSupervisionRow, guard func() error) (*TodoRow, bool, error) {
+// ReviewTodo commits the ledger, closure and any result notice together. The final guard runs after
+// the tentative writes, so a refusal also rolls back the notice.
+func (d *DB) ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *TodoSupervisionRow, notice *FeedRow, guard func() error) (*TodoRow, bool, error) {
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -188,6 +188,11 @@ func (d *DB) ReviewTodo(ctx context.Context, id, reason string, accepted bool, a
 	}
 	if ledger != nil {
 		if err := putTodoSupervision(ctx, tx, *ledger); err != nil {
+			return nil, false, err
+		}
+	}
+	if closed && notice != nil {
+		if err := insertFeed(ctx, tx, *notice); err != nil {
 			return nil, false, err
 		}
 	}

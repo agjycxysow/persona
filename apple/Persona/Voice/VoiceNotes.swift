@@ -199,6 +199,8 @@ nonisolated struct VoiceEndNote: Equatable, Sendable {
                 return note(String(localized: "The chosen voice model can’t be used"), .retry, settings: .model(extensionID), details: message)
             case .machineOffline?:
                 return note(String(localized: "This computer is offline [Voice Notes 7fefa8]"), .retry, details: message)
+            case .textNotSent?:
+                return note(String(localized: "The voice connection dropped. Your message wasn't sent."), .retry, details: message)
             case .other?, nil:
                 return note(String(localized: "Something went wrong with voice"), .retry, details: message)
             }

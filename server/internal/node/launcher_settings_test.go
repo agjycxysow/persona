@@ -2,15 +2,23 @@ package node
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestModelAliasSettingsArePrivateAndIsolated(t *testing.T) {
@@ -36,8 +44,97 @@ func TestModelAliasSettingsArePrivateAndIsolated(t *testing.T) {
 		}
 		return path
 	}
-	if start("vendor/one") == start("vendor/two") || readSettings(t, base)["env"].(map[string]any)["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "original" {
+	first := start("vendor/one")
+	assertModelSettingsHMAC(t, n.dir, "model-aliases", first)
+	if first != start("vendor/one") {
+		t.Error("identical alias settings did not reuse their path")
+	}
+	if first == start("vendor/two") || readSettings(t, base)["env"].(map[string]any)["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "original" {
 		t.Fatal("a start overwrote shared settings")
+	}
+}
+
+func assertModelSettingsHMAC(t *testing.T, dir, kind, path string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) == fmt.Sprintf("%s-%x.json", kind, sha256.Sum256(raw)) {
+		t.Fatal("settings filename exposes an unkeyed digest")
+	}
+	keyPath := filepath.Join(dir, "model-settings.key")
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("settings key mode = %04o, want 0600", info.Mode().Perm())
+	}
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(raw)
+	if filepath.Base(path) != fmt.Sprintf("%s-%x.json", kind, mac.Sum(nil)) {
+		t.Fatal("settings filename does not match the digest from the persisted key")
+	}
+}
+
+func TestWriteModelSettingsReusesKeyAcrossProcesses(t *testing.T) {
+	const dirEnv = "NODE_TEST_MODEL_SETTINGS_DIR"
+	const pathEnv = "NODE_TEST_MODEL_SETTINGS_PATH"
+	settings := []byte(`{"env":{"EXAMPLE_AUTH":"fixture-value"}}`)
+	if dir := os.Getenv(dirEnv); dir != "" {
+		path, err := writeModelSettings(dir, "fixture", settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path != os.Getenv(pathEnv) {
+			t.Fatal("the child process used a different settings path")
+		}
+		return
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	path, err := writeModelSettings(dir, "fixture", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertModelSettingsHMAC(t, dir, "fixture", path)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWriteModelSettingsReusesKeyAcrossProcesses$")
+	cmd.Env = append(os.Environ(), dirEnv+"="+dir, pathEnv+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("settings writer subprocess: %v\n%s", err, out)
+	}
+	otherDir := t.TempDir()
+	otherPath, err := writeModelSettings(otherDir, "fixture", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) == filepath.Base(otherPath) {
+		t.Fatal("different node directories used the same settings digest")
+	}
+}
+
+func TestWriteModelSettingsUsesKeyWhenItCannotPersistOne(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "model-settings.key"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := []byte(`{"env":{"EXAMPLE_AUTH":"fixture-value"}}`)
+	first, err := writeModelSettings(dir, "fixture", settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(first) == fmt.Sprintf("fixture-%x.json", sha256.Sum256(settings)) {
+		t.Fatal("an unavailable key file exposed an unkeyed digest")
+	}
+	second, err := writeModelSettings(dir, "fixture", settings)
+	if err != nil || first != second {
+		t.Fatalf("unavailable key file should permit reuse within this process: %v", err)
 	}
 }
 
@@ -50,7 +147,7 @@ func TestDispatchClaudeEnvNeverInheritsNativeAliases(t *testing.T) {
 		"CLAUDE_CODE_SUBAGENT_MODEL":           "claude-haiku-4-5",
 		"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "0",
 	}
-	if model := dispatchClaudeEnv(env, proto.ModelAliases{"opus_model": "claude-opus-5-5"}, "vendor/main"); model != "vendor/main" {
+	if model := dispatchClaudeEnv(env, proto.ModelAliases{"opus_model": "claude-opus-5-5"}, "vendor/main", nil); model != "vendor/main" {
 		t.Fatal("dispatch inherited a native default")
 	}
 	for _, key := range []string{"ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"} {
@@ -297,6 +394,486 @@ func TestModelAliasSettingsForAManagedLauncher(t *testing.T) {
 	for name, path := range map[string]string{"the shared settings": shared, "the first start": provided} {
 		if env, _ := readSettings(t, path)["env"].(map[string]any); env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "vendor/sonnet" {
 			t.Errorf("a per-start alias reached %s: %v", name, env)
+		}
+	}
+}
+
+func TestClaudeOverrideRebindsLauncherModelDefaults(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com",
+		Model: "provider/default-model", SonnetModel: "provider/standard", TimeoutMS: 65000,
+		Env: "EXAMPLE_SETTING=preserve-me"}
+	n.setManaged([]proto.ManagedLauncher{launcher})
+	shared, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, model, wantModel, wantSubagent string
+		aliases                              proto.ModelAliases
+	}{
+		{name: "default", wantModel: launcher.Model, wantSubagent: launcher.Model},
+		{name: "first override", model: "provider/first", wantModel: "provider/first", wantSubagent: "provider/first"},
+		{name: "second override", model: "provider/second", wantModel: "provider/second", wantSubagent: "provider/second"},
+		{name: "explicit subagent", model: "provider/third", wantModel: "provider/third", wantSubagent: launcher.Model,
+			aliases: proto.ModelAliases{"subagent_model": launcher.Model}},
+	}
+	paths := make(chan string, len(cases))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path, selected, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, home, shared, tc.aliases, tc.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selected != tc.wantModel || path == shared {
+				t.Fatalf("selected %q, private settings = %t", selected, path != shared)
+			}
+			paths <- path
+			env := readSettings(t, path)["env"].(map[string]any)
+			for key, want := range map[string]string{
+				"ANTHROPIC_MODEL": tc.wantModel, "ANTHROPIC_DEFAULT_OPUS_MODEL": tc.wantModel,
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL": tc.wantModel, "ANTHROPIC_DEFAULT_SONNET_MODEL": launcher.SonnetModel,
+				"CLAUDE_CODE_SUBAGENT_MODEL": tc.wantSubagent, "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL": tc.wantSubagent,
+				"ANTHROPIC_BASE_URL": launcher.BaseURL, "API_TIMEOUT_MS": "65000", "EXAMPLE_SETTING": "preserve-me",
+			} {
+				if got := env[key]; got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+	t.Cleanup(func() {
+		close(paths)
+		seen := map[string]bool{}
+		for path := range paths {
+			if seen[path] {
+				t.Error("two concurrent starts used the same settings file")
+			}
+			seen[path] = true
+		}
+		env := readSettings(t, shared)["env"].(map[string]any)
+		if env["ANTHROPIC_MODEL"] != launcher.Model || env["CLAUDE_CODE_SUBAGENT_MODEL"] != launcher.Model {
+			t.Fatal("a per-session model changed the shared settings")
+		}
+	})
+}
+
+func TestManagedClaudeLaunchOverridePreservesLastGeneratedSettings(t *testing.T) {
+	launcher := proto.ManagedLauncher{Name: "test-launcher", Model: "provider/default-model", SonnetModel: "provider/standard"}
+	base, err := writeSettings(t.TempDir(), "base.json", []byte(`{"env":{"ANTHROPIC_MODEL":"provider/default-model",`+
+		`"CLAUDE_CODE_SUBAGENT_MODEL":"provider/default-model","EXAMPLE_SETTING":"keep"},"fastMode":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--settings", `{"fastMode":false}`, "--settings=" + base, "--model", "provider/override", "--", "--settings=prompt"}
+	gotArgs, gotEnv, err := managedClaudeLaunchOverride(args, managedEnv(launcher), launcher.Model, nil, filepath.Dir(filepath.Dir(base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := settingsArg(gotArgs)
+	if path == base || gotArgs[6] != "--settings=prompt" || settingsArg(args) != base {
+		t.Fatal("an override must replace only the effective settings in its own argument vector")
+	}
+	settings := readSettings(t, path)
+	env := settings["env"].(map[string]any)
+	if settings["fastMode"] != true || env["EXAMPLE_SETTING"] != "keep" {
+		t.Fatal("overriding the model lost unrelated settings")
+	}
+	for key, want := range map[string]string{
+		"ANTHROPIC_MODEL": "provider/override", "CLAUDE_CODE_SUBAGENT_MODEL": "provider/override",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL": "provider/override", "ANTHROPIC_DEFAULT_SONNET_MODEL": launcher.SonnetModel,
+	} {
+		if got := envValue(gotEnv, key); got != want {
+			t.Errorf("child %s = %q, want %q", key, got, want)
+		}
+	}
+	if env["ANTHROPIC_MODEL"] != "provider/override" || env["CLAUDE_CODE_SUBAGENT_MODEL"] != "provider/override" ||
+		readSettings(t, base)["env"].(map[string]any)["ANTHROPIC_MODEL"] != launcher.Model {
+		t.Fatal("per-session settings and shared settings must retain their respective models")
+	}
+}
+
+func TestClaudeAliasSettingsPreserveExplicitModelRoutes(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com",
+		Model: "provider/default", SubagentModel: "provider/default", SonnetModel: "provider/default", HaikuModel: "anthropic/claude-haiku-4-5",
+		Env: "ANTHROPIC_MODEL=provider/env-main\nANTHROPIC_SMALL_FAST_MODEL=provider/default\nCLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL=provider/workflow"}
+	n.setManaged([]proto.ManagedLauncher{launcher})
+	base, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, home, base, nil, "provider/selected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := readSettings(t, path)["env"].(map[string]any)
+	for key, want := range map[string]string{
+		"ANTHROPIC_MODEL": "provider/selected", "ANTHROPIC_DEFAULT_OPUS_MODEL": "provider/selected",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": launcher.Model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": launcher.HaikuModel,
+		"ANTHROPIC_SMALL_FAST_MODEL": launcher.Model,
+		"CLAUDE_CODE_SUBAGENT_MODEL": launcher.Model, workflowSubagentModelEnv: "provider/workflow",
+	} {
+		if got := env[key]; got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestManagedClaudeLaunchOverrideRepairsLegacyResume(t *testing.T) {
+	launcher := proto.ManagedLauncher{Model: "provider/default", Env: "ANTHROPIC_MODEL=provider/env-main"}
+	dir := t.TempDir()
+	base, err := writeSettings(dir, "legacy.json", []byte(`{"model":"provider/selected","env":{`+
+		`"ANTHROPIC_MODEL":"provider/selected","CLAUDE_CODE_SUBAGENT_MODEL":"provider/default",`+
+		`"CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL":"provider/default","ANTHROPIC_DEFAULT_OPUS_MODEL":"provider/default",`+
+		`"ANTHROPIC_DEFAULT_SONNET_MODEL":"provider/standard"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, env, err := managedClaudeLaunchOverride([]string{"--resume", "fixture", "--settings", base, "--model=provider/selected"}, managedEnv(launcher), launcher.Model, nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsEnv := readSettings(t, settingsArg(args))["env"].(map[string]any)
+	for key, want := range map[string]string{
+		"ANTHROPIC_MODEL": "provider/selected", "CLAUDE_CODE_SUBAGENT_MODEL": "provider/selected",
+		workflowSubagentModelEnv: "provider/selected", "ANTHROPIC_DEFAULT_OPUS_MODEL": "provider/selected",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": "provider/standard",
+	} {
+		if settingsEnv[key] != want || envValue(env, key) != want {
+			t.Errorf("%s: settings = %q, child = %q, want %q", key, settingsEnv[key], envValue(env, key), want)
+		}
+	}
+}
+
+func TestManagedClaudeLaunchOverrideWithEmptyDefault(t *testing.T) {
+	dir := t.TempDir()
+	base, err := writeSettings(dir, "base.json", []byte(`{"env":{"CLAUDE_CODE_SUBAGENT_MODEL":""}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := proto.ManagedLauncher{}
+	launchEnv := managedEnv(launcher)
+	args, env, err := managedClaudeLaunchOverride([]string{"--settings", base, "-m", "provider/selected"}, launchEnv, "", managedClaudeModelDefaults(launcher, launchEnv), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsEnv := readSettings(t, settingsArg(args))["env"].(map[string]any)
+	for _, key := range []string{"ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"} {
+		if settingsEnv[key] != "provider/selected" || envValue(env, key) != "provider/selected" {
+			t.Errorf("%s: settings = %q, child = %q", key, settingsEnv[key], envValue(env, key))
+		}
+	}
+}
+
+func TestClaudeOverrideRebindsLegacySettingsWithLauncherDefaults(t *testing.T) {
+	const selected = "provider/selected"
+	const earlierOverride = "provider/earlier-override"
+	for _, tc := range []struct {
+		name, current, route, settingsModel, settingsEnvModel string
+	}{
+		{name: "dispatch fallback", current: "provider/default-model", route: "deepseek-chat", settingsModel: "deepseek-chat"},
+		{name: "implicit dispatch fallback", route: "deepseek-chat"},
+		{name: "empty default after override", route: "deepseek-chat", settingsModel: earlierOverride, settingsEnvModel: earlierOverride},
+		{name: "native default after override", current: "claude-opus-4-5", route: "deepseek-chat", settingsModel: earlierOverride, settingsEnvModel: earlierOverride},
+		{name: "older settings model", current: "provider/default-model", route: "provider/old-default", settingsModel: "provider/old-default[1m]", settingsEnvModel: "provider/old-main"},
+		{name: "older settings environment", route: "provider/old-default", settingsEnvModel: "provider/old-default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			n := &Node{home: dir, dir: dir}
+			launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com", Model: tc.current, SonnetModel: tc.route}
+			n.setManaged([]proto.ManagedLauncher{launcher})
+			legacy := map[string]any{
+				"env": map[string]string{
+					"ANTHROPIC_MODEL":                tc.settingsEnvModel,
+					"ANTHROPIC_DEFAULT_OPUS_MODEL":   tc.route,
+					"ANTHROPIC_DEFAULT_SONNET_MODEL": tc.route,
+					"ANTHROPIC_DEFAULT_FABLE_MODEL":  tc.route,
+					"ANTHROPIC_DEFAULT_HAIKU_MODEL":  "provider/legacy-explicit",
+					"ANTHROPIC_SMALL_FAST_MODEL":     tc.route,
+					"CLAUDE_CODE_SUBAGENT_MODEL":     tc.route,
+					workflowSubagentModelEnv:         tc.route,
+				},
+			}
+			if tc.settingsModel != "" {
+				legacy["model"] = tc.settingsModel
+			}
+			raw, err := json.Marshal(legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, err := writeSettings(dir, "legacy.json", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aliasPath, _, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, dir, base, nil, selected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launchEnv := managedEnv(launcher)
+			args, env, err := managedClaudeLaunchOverride([]string{"--resume", "fixture", "--settings", base, "--model=" + selected},
+				launchEnv, launcher.Model, managedClaudeModelDefaults(launcher, launchEnv), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aliasSettings := readSettings(t, aliasPath)
+			resumeSettings := readSettings(t, settingsArg(args))
+			if aliasSettings["model"] != selected || tc.settingsModel != "" && resumeSettings["model"] != selected {
+				t.Errorf("settings model: alias = %q, resume = %q, want %q", aliasSettings["model"], resumeSettings["model"], selected)
+			}
+			aliasEnv := aliasSettings["env"].(map[string]any)
+			resumeEnv := resumeSettings["env"].(map[string]any)
+			for key, want := range map[string]string{
+				"ANTHROPIC_MODEL":                selected,
+				"ANTHROPIC_DEFAULT_OPUS_MODEL":   selected,
+				"ANTHROPIC_DEFAULT_SONNET_MODEL": tc.route,
+				// The legacy file pinned Fable to its old default. Without provenance it is inferred to inherit.
+				"ANTHROPIC_DEFAULT_FABLE_MODEL": selected,
+				"ANTHROPIC_DEFAULT_HAIKU_MODEL": "provider/legacy-explicit",
+				"ANTHROPIC_SMALL_FAST_MODEL":    selected,
+				"CLAUDE_CODE_SUBAGENT_MODEL":    selected,
+				workflowSubagentModelEnv:        selected,
+			} {
+				if aliasEnv[key] != want || resumeEnv[key] != want || envValue(env, key) != want {
+					t.Errorf("%s: alias = %q, resume = %q, child = %q, want %q", key, aliasEnv[key], resumeEnv[key], envValue(env, key), want)
+				}
+			}
+		})
+	}
+}
+
+func TestManagedClaudeLaunchOverridePreservesNativeTierDefinitions(t *testing.T) {
+	for _, baseURL := range []string{"", "https://api.anthropic.com"} {
+		t.Run(baseURL, func(t *testing.T) {
+			launcher := proto.ManagedLauncher{BaseURL: baseURL, Model: "claude-opus-4-5", SonnetModel: "claude-sonnet-4-5", HaikuModel: "haiku"}
+			launchEnv := managedEnv(launcher)
+			_, env, err := managedClaudeLaunchOverride([]string{"--model=sonnet"}, launchEnv, launcher.Model, managedClaudeModelDefaults(launcher, launchEnv), t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]string{
+				"ANTHROPIC_MODEL": launcher.SonnetModel, "ANTHROPIC_DEFAULT_OPUS_MODEL": launcher.Model,
+				"ANTHROPIC_DEFAULT_SONNET_MODEL": launcher.SonnetModel, "ANTHROPIC_DEFAULT_HAIKU_MODEL": "haiku",
+				"CLAUDE_CODE_SUBAGENT_MODEL": "inherit",
+			} {
+				if got := envValue(env, key); got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestManagedClaudeLaunchOverrideReusesPrivateSettings(t *testing.T) {
+	launchEnv := managedEnv(proto.ManagedLauncher{Model: "provider/default"})
+	dir := t.TempDir()
+	base, err := writeSettings(dir, "base.json", []byte(`{"env":{"ANTHROPIC_MODEL":"provider/default","EXAMPLE_AUTH":"fixture-value"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := make(chan string, 4)
+	t.Run("concurrent launches", func(t *testing.T) {
+		for _, model := range []string{"provider/one", "provider/one", "provider/two", "provider/two"} {
+			t.Run(model, func(t *testing.T) {
+				t.Parallel()
+				args, _, err := managedClaudeLaunchOverride([]string{"--settings", base, "--model=" + model}, launchEnv, "", nil, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := settingsArg(args)
+				paths <- path
+				assertModelSettingsHMAC(t, dir, "model-override", path)
+				info, err := os.Stat(path)
+				if err != nil || info.Mode().Perm() != 0600 {
+					t.Fatalf("override settings must be private: %v", err)
+				}
+				env := readSettings(t, path)["env"].(map[string]any)
+				if env["ANTHROPIC_MODEL"] != model || env["EXAMPLE_AUTH"] != "fixture-value" {
+					t.Error("concurrent override changed the model or unrelated settings")
+				}
+			})
+		}
+	})
+	close(paths)
+	counts := map[string]int{}
+	for path := range paths {
+		counts[path]++
+	}
+	args, _, err := managedClaudeLaunchOverride([]string{"--settings", base, "--model=provider/one"}, launchEnv, "", nil, dir)
+	if err != nil || counts[settingsArg(args)] != 2 {
+		t.Fatalf("a later launch must reuse the same settings path: %v", err)
+	}
+	files, err := os.ReadDir(filepath.Dir(base))
+	if err != nil || len(counts) != 2 || len(files) != 3 {
+		t.Fatalf("want two reusable overrides and the base file, got %d paths and %d files: %v", len(counts), len(files), err)
+	}
+	for path, count := range counts {
+		if path == base || count != 2 {
+			t.Error("each distinct model must reuse its own settings path")
+		}
+	}
+}
+
+func TestManagedClaudeLauncherArgsModelPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	n := &Node{home: dir, dir: dir}
+	launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com",
+		Model: "provider/default", SubagentModel: "provider/default", SonnetModel: "provider/default",
+		Env: "ANTHROPIC_MODEL=provider/env-main\nANTHROPIC_DEFAULT_HAIKU_MODEL=provider/default"}
+	base, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher.Args = []string{"--settings", base, "--model=provider/from-launcher"}
+	n.setManaged([]proto.ManagedLauncher{launcher})
+	alwaysFable, _, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, dir, base, proto.ModelAliases{"fable_model": launcher.Model}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, model, fable string
+		args               []string
+	}{
+		{name: "launcher argument", model: "provider/from-launcher", fable: "provider/from-launcher"},
+		{name: "caller argument", model: "provider/from-caller", fable: "provider/from-caller", args: []string{"-m", "provider/from-caller"}},
+		{name: "caller settings with an explicit alias", model: "provider/from-launcher", fable: launcher.Model, args: []string{"--settings=" + alwaysFable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(n.launcherEnv(launcher.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var resp launcherEnvResponse
+			if err := json.Unmarshal(raw, &resp); err != nil {
+				t.Fatal(err)
+			}
+			argv, err := resp.claudeArgs(tc.args, dir, func(msg string) { t.Fatal(msg) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if modelArg(argv) != tc.model || tc.model != "provider/from-launcher" && slices.Contains(argv, "--model=provider/from-launcher") {
+				t.Fatal("the effective model flag must come from the caller when it sets one")
+			}
+			env := readSettings(t, settingsArg(argv))["env"].(map[string]any)
+			for key, want := range map[string]string{
+				"ANTHROPIC_MODEL": tc.model, "ANTHROPIC_DEFAULT_OPUS_MODEL": tc.model,
+				"ANTHROPIC_DEFAULT_FABLE_MODEL": tc.fable, "ANTHROPIC_DEFAULT_HAIKU_MODEL": launcher.Model,
+				"ANTHROPIC_DEFAULT_SONNET_MODEL": launcher.Model, "CLAUDE_CODE_SUBAGENT_MODEL": launcher.Model,
+			} {
+				if env[key] != want || envValue(resp.Env, key) != want {
+					t.Errorf("%s: settings = %q, child = %q, want %q", key, env[key], envValue(resp.Env, key), want)
+				}
+			}
+		})
+	}
+}
+
+func TestManagedClaudeLaunchOverrideRebindsDispatchFallbackModel(t *testing.T) {
+	dir := t.TempDir()
+	n := &Node{home: dir, dir: dir}
+	launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com"}
+	n.setManaged([]proto.ManagedLauncher{launcher})
+	base, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _, err := n.claudeModelAliasSettings(t.Context(), launcher.Name, dir, base, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchEnv := managedEnv(launcher)
+	args, env, err := managedClaudeLaunchOverride([]string{"--settings", path, "--model=provider/selected"}, launchEnv,
+		launcher.Model, managedClaudeModelDefaults(launcher, launchEnv), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsEnv := readSettings(t, settingsArg(args))["env"].(map[string]any)
+	for _, key := range []string{"ANTHROPIC_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", workflowSubagentModelEnv} {
+		if settingsEnv[key] != "provider/selected" || envValue(env, key) != "provider/selected" {
+			t.Errorf("%s: settings = %q, child = %q", key, settingsEnv[key], envValue(env, key))
+		}
+	}
+}
+
+func TestManagedClaudeLaunchUsesOverrideInSettingsAndChildEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX Claude executable")
+	}
+	home := launchKeyHome(t)
+	n := &Node{home: home, dir: filepath.Dir(nodeclient.SocketPath()), bin: os.Args[0]}
+	launcher := proto.ManagedLauncher{Name: "test-launcher", BaseURL: "https://gateway.example.com",
+		Model: "provider/default-model", APIKey: "fixture-auth", Auth: "bearer", TimeoutMS: 65000,
+		Env: "EXAMPLE_SETTING=preserve-me"}
+	shared, err := n.mergeManagedSettings(launcher.Name, launcher, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withArgs := launcher
+	withArgs.Name = "test-launcher-with-args"
+	withArgs.Args = []string{"--settings", shared, "--model=provider/launcher-arg"}
+	n.setManaged([]proto.ManagedLauncher{launcher, withArgs})
+	claude := filepath.Join(home, "bin", "claude")
+	writeExecutable(t, claude, `#!/bin/sh
+test "$ANTHROPIC_AUTH_TOKEN" = fixture-auth || exit 1
+test "$ANTHROPIC_BASE_URL" = https://gateway.example.com || exit 2
+test "$API_TIMEOUT_MS" = 65000 && test "$EXAMPLE_SETTING" = preserve-me || exit 3
+printf '%s\n' "$ANTHROPIC_MODEL" "$CLAUDE_CODE_SUBAGENT_MODEL"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --settings) shift; settings=$1 ;;
+    --settings=*) settings=${1#--settings=} ;;
+  esac
+  shift
+done
+printf '%s\n' "$settings"
+`)
+	t.Setenv("PATH", filepath.Dir(claude))
+	t.Setenv("NODE_TEST_LAUNCH", "1")
+	t.Setenv("ANTHROPIC_MODEL", "inherited-model")
+	t.Setenv("CLAUDE_CODE_SUBAGENT_MODEL", "inherited-subagent")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := n.listenOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		launcher string
+		args     []string
+		want     string
+	}{
+		{launcher.Name, []string{"--settings", shared}, launcher.Model},
+		{launcher.Name, []string{"--settings", shared, "--model", "provider/override"}, "provider/override"},
+		{withArgs.Name, nil, "provider/launcher-arg"},
+		{withArgs.Name, []string{"-m", "provider/override"}, "provider/override"},
+	} {
+		args := append([]string{"launch", tc.launcher}, tc.args...)
+		want := tc.want
+		out, err := exec.CommandContext(ctx, n.bin, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("managed launch failed: %v\n%s", err, out)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("unexpected child output: %q", out)
+		}
+		if lines[0] != want || lines[1] != want {
+			t.Errorf("child models = %q, want %q", lines[:2], want)
+		}
+		if (lines[2] == shared) != (want == launcher.Model) {
+			t.Error("only an override should need its own settings file")
+		}
+		env := readSettings(t, lines[2])["env"].(map[string]any)
+		if env["ANTHROPIC_MODEL"] != want || env["CLAUDE_CODE_SUBAGENT_MODEL"] != want {
+			t.Errorf("settings models do not match %q", want)
+		}
+		if env["ANTHROPIC_AUTH_TOKEN"] != launcher.APIKey || env["ANTHROPIC_BASE_URL"] != launcher.BaseURL ||
+			env["API_TIMEOUT_MS"] != "65000" || env["EXAMPLE_SETTING"] != "preserve-me" {
+			t.Error("settings lost launcher's connection settings or custom environment")
 		}
 	}
 }

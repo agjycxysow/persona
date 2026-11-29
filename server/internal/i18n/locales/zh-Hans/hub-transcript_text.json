@@ -77,6 +77,8 @@
   "act_simulator": "在用模拟器",
   "act_search_code": "在搜代码",
   "act_read_files": "在读文件",
+  "act_github_read": "在查",
+  "act_github_read_what": "在查 {what}",
   "act_command": "在跑命令",
   "act_read": "在读",
   "act_read_what": "在读 {what}",

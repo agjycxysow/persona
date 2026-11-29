@@ -18,11 +18,9 @@ import persona.core.contracts.SessionKey
 import persona.core.designsystem.PersonaTheme
 
 /**
- * The main conversation's `/clear` in its composer (#5100, the web's #5095): offered in the "/" list and sent alone it
- * clears through [LocalMainChatClear] instead of going to Persona, with no confirmation; a failure puts `/clear` back;
- * anything more is a message. Its + sheet offers no Agent quick messages, while an Agent's sheet keeps them. Without the
- * local on an Assistant chat (a hub without `assistant_main_clear`) no command is offered and sending is unchanged; Agent
- * composers leave [ChatComposer]'s `assistantChat` flag false.
+ * The main conversation's `/clear` in its composer (#5100, guarded by #18013): offered in the "/" list and sent alone it
+ * clears through [LocalMainChatClear] instead of going to Persona; a risky clear asks first and a failure puts `/clear`
+ * back. Its + sheet offers no main clear. Without the local on an Assistant chat no command is offered.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
@@ -54,7 +52,7 @@ class MainChatClearTest {
             assertEquals(0, sent)
             assertEquals("", state.value.text)
         }
-        // No confirmation, unlike a pane's /clear.
+        // The idle composer is the safe rung: no confirmation.
         rule.onAllNodesWithText("Clear context?").assertCountEquals(0)
     }
 
@@ -67,27 +65,30 @@ class MainChatClearTest {
     }
 
     @Test fun theSlashListOffersItWhileTheConversationWorksToo() {
-        mount(working = true)
+        var accepted: (() -> Unit)? = null
+        mount(clear = MainChatClear(
+            needsHostConfirmation = { true },
+            askConfirmation = { accepted = it },
+            clear = { onFailed -> clears += onFailed },
+        ), working = true)
         type("/cl")
         rule.onNodeWithText("Clear the chat and start over").assertExists()
         rule.onNodeWithText("/clear").performClick()
+        assertTrue(clears.isEmpty())
+        assertEquals("/cl", state.value.text)
+        rule.runOnIdle { accepted!!.invoke() }
         rule.runOnIdle {
             assertEquals(1, clears.size)
             assertEquals("", state.value.text)
         }
-        rule.onAllNodesWithText("Clear context?").assertCountEquals(0)
     }
 
-    @Test fun thePlusSheetOffersOnlyTheMainClear() {
+    @Test fun thePlusSheetDoesNotOfferTheMainClear() {
         mount()
         rule.onNodeWithContentDescription("Add attachments and quick messages").performClick()
         for (title in listOf("Continue", "Compact context /compact", "View context /context", "Commit and push", "Report progress"))
             rule.onNodeWithText(title).assertDoesNotExist()
-        rule.onNodeWithText("Clear context /clear").performClick()
-        rule.runOnIdle {
-            assertEquals(1, clears.size)
-            assertEquals(0, sent)
-        }
+        rule.onNodeWithText("Clear context /clear").assertDoesNotExist()
     }
 
     @Test fun anAgentPlusSheetKeepsItsQuickMessages() {
@@ -128,5 +129,11 @@ class MainChatClearTest {
         assertFalse(isMainClearCommand("/clear", attachments = 1, extraContent = false))
         assertFalse(isMainClearCommand("/clear", attachments = 0, extraContent = true))
         assertFalse(isMainClearCommand("/clear now", attachments = 0, extraContent = false))
+    }
+
+    @Test fun onlyRunningOrStagedAttachmentsNeedTheQuestion() {
+        assertFalse(mainClearNeedsConfirmation(hostRisk = false, stagedAttachments = false))
+        assertTrue(mainClearNeedsConfirmation(hostRisk = true, stagedAttachments = false))
+        assertTrue(mainClearNeedsConfirmation(hostRisk = false, stagedAttachments = true))
     }
 }

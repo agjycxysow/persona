@@ -7,6 +7,7 @@ package extwire
 // the push switches' PUTs do beside their GETs under notify.
 func init() {
 	addRouteScopes(map[string]string{
-		"GET /api/v1/agents/triage": ScopeAgentsRead,
+		"GET /api/v1/agents/accounts/{source}/{accountId}/avatar": ScopeAgentsRead,
+		"GET /api/v1/agents/triage":                               ScopeAgentsRead,
 	})
 }

@@ -76,7 +76,7 @@ nonisolated enum QuestionDockLogic {
         return start..<start + most
     }
 
-    /// Why a card's Skip is greyed in the pager (the owner's call, #12831: Skip is not unified across kinds yet).
+    /// Why a card has no Skip in the pager (the owner's call, #12831: Skip is not unified across kinds yet).
     enum NoSkip: Equatable, Sendable {
         /// A question read off the terminal: no runtime can release it without an answer yet.
         case terminal
@@ -86,7 +86,7 @@ nonisolated enum QuestionDockLogic {
         case plan
     }
 
-    /// Skip greyed with its reason, or nil where the card keeps today's behavior (Skip where the request can be cancelled).
+    /// A plain reason, or nil where the card keeps today's behavior (Skip where the request can be cancelled).
     static func noSkip(kind: InteractionKind, command: Bool, canSkip: Bool) -> NoSkip? {
         guard !canSkip else { return nil }
         switch kind {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,6 +195,10 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 		c.inboxMu.Unlock()
 	}
 
+	// The apps whose messages are Persona's own bot talking: the app bound to lark-cli and the bot of Persona's
+	// channel config, which are different apps when the user picked another lark-cli profile.
+	ownApps := c.ownAppIDs(ctx, auth.AppID)
+
 	var found []adapter.Message
 	pageToken := state.PageToken
 	nextPageToken := ""
@@ -216,10 +221,11 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 					c.markSeen(message.MessageID)
 					continue
 				}
-				if !conversationMessage(message) || isBoundAppMessage(message, auth.AppID) {
-					// The app bound to lark-cli is Persona's own bot in the
-					// recommended setup. Consume its messages and non-conversation
-					// events without waking Inbox, but keep cursor/seen progress.
+				if !conversationMessage(message) || isOwnAppMessage(message, ownApps) {
+					// Persona's own bot (the app bound to lark-cli in the
+					// recommended setup, and the channel config's bot). Consume its
+					// messages and non-conversation events without waking Inbox,
+					// but keep cursor/seen progress.
 					c.markSeen(message.MessageID)
 					continue
 				}
@@ -245,7 +251,7 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 			c.markSeen(message.MessageID)
 			continue
 		}
-		if !conversationMessage(message) || isBoundAppMessage(message, auth.AppID) {
+		if !conversationMessage(message) || isOwnAppMessage(message, ownApps) {
 			c.markSeen(message.MessageID)
 			continue
 		}
@@ -1025,12 +1031,37 @@ func latestSenderTag(messages []adapter.Message, me string) (connectorwire.Tag, 
 	return connectorwire.Tag{}, false
 }
 
-func isBoundAppMessage(message adapter.Message, appID string) bool {
-	appID = strings.TrimSpace(appID)
-	if appID == "" || strings.TrimSpace(message.Sender.ID) != appID {
+// ownAppIDs are the apps whose messages are Persona's own bot speaking: the app bound to lark-cli and, when the
+// host knows it, the bot of Persona's channel config. They are the same app in the recommended setup; a user who
+// picks another lark-cli profile makes them differ, and the bot's replies in the owner's chat then arrive through
+// the user's own search as a message from a foreign app.
+func (c *Connector) ownAppIDs(ctx context.Context, boundAppID string) []string {
+	var ids []string
+	if id := strings.TrimSpace(boundAppID); id != "" {
+		ids = append(ids, id)
+	}
+	if c.ownBotAppID != nil {
+		if id := strings.TrimSpace(c.ownBotAppID(ctx)); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// isOwnAppMessage reports a message sent by one of Persona's own apps (ownAppIDs). Other apps' bots stay: their
+// messages are real notifications.
+func isOwnAppMessage(message adapter.Message, appIDs []string) bool {
+	if !senderIsBot(message.Sender) {
 		return false
 	}
-	return senderIsBot(message.Sender)
+	id := strings.TrimSpace(message.Sender.ID)
+	appID := strings.TrimSpace(message.Sender.AppID)
+	for _, own := range appIDs {
+		if own != "" && (id == own || appID == own) {
+			return true
+		}
+	}
+	return false
 }
 
 // System events are not new conversation requests. Keep real attachments and bot

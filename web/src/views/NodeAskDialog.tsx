@@ -1,6 +1,5 @@
-// The two small dialogs the palette's node commands ask with (lib/node-palette.ts): a name for a rename, a yes for a
-// close. A chunk of its own (#17142): views/NodePrompt.tsx, on every first screen with the sidebar, loads it when a
-// command first asks.
+// The small dialogs the interface asks with: a name for a rename, a yes for a close, or two safe destinations. A chunk
+// of its own (#17142): views/NodePrompt.tsx, mounted once by the app shell, loads it when something first asks.
 import { useState } from "react";
 import { answerAsk, type NodeAsk } from "../lib/node-ask";
 import { Button, Dialog } from "../ui/atoms";
@@ -8,7 +7,8 @@ import { t } from "../i18n";
 
 export function NodeAskDialog({ ask }: { ask: NodeAsk; onClose: () => void }) {
   // a new question starts over (its own text)
-  return ask.kind === "text" ? <TextAsk key={ask.title + ask.value} ask={ask} /> : <ConfirmAsk ask={ask} />;
+  if (ask.kind === "text") return <TextAsk key={ask.title + ask.value} ask={ask} />;
+  return ask.kind === "confirm" ? <ConfirmAsk ask={ask} /> : <ChoiceAsk ask={ask} />;
 }
 
 function TextAsk({ ask }: { ask: Extract<NodeAsk, { kind: "text" }> }) {
@@ -76,6 +76,33 @@ function ConfirmAsk({ ask }: { ask: Extract<NodeAsk, { kind: "confirm" }> }) {
           </Button>
           <Button tone="danger" onClick={() => done(true)}>
             {ask.label}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm leading-relaxed text-ink-2">{ask.body}</p>
+    </Dialog>
+  );
+}
+
+function ChoiceAsk({ ask }: { ask: Extract<NodeAsk, { kind: "choice" }> }) {
+  const done = (choice: "primary" | "secondary" | null) => {
+    answerAsk();
+    ask.resolve(choice);
+  };
+  return (
+    <Dialog
+      open
+      onClose={() => done(null)}
+      title={ask.title}
+      width={400}
+      footer={
+        <>
+          <Button tone="secondary" onClick={() => done("secondary")}>
+            {ask.secondaryLabel}
+          </Button>
+          <Button tone="primary" onClick={() => done("primary")}>
+            {ask.primaryLabel}
           </Button>
         </>
       }

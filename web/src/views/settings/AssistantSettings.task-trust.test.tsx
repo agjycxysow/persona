@@ -55,7 +55,7 @@ beforeEach(async () => {
     });
     if (path === "/assistant") return Promise.resolve(json({ manager: new Headers(init.headers).get("X-Persona-Manager"), notes: "" }));
     if (path === "/assistant/tasks") return Promise.resolve(json({ tasks: [] }));
-    if (path === "/assistant/memory") return Promise.resolve(json({ files: [] }));
+    if (path === "/assistant/memory?view=cards") return Promise.resolve(json({ files: [] }));
     throw new Error(`Unexpected path: ${path}`);
   }));
 });

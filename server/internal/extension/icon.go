@@ -18,11 +18,18 @@ const (
 	IconMost = 2 << 20
 	IconMin  = 256
 	IconMax  = 4096
+
+	NavIconPath = "assets/nav-icon.png"
+	NavIconMost = 256 << 10
+	NavIconMin  = 32
+	NavIconMax  = 1024
 )
 
 var ErrIconUnavailable = errors.New("extension artwork unavailable")
 
 func ValidIconPath(path string) bool { return path == IconPath }
+
+func ValidNavIconPath(path string) bool { return path == NavIconPath }
 
 func CheckIcon(data []byte) error {
 	if len(data) == 0 || len(data) > IconMost {
@@ -38,7 +45,34 @@ func CheckIcon(data []byte) error {
 	return nil
 }
 
-func iconRoot(dir string) (*os.Root, error) {
+// CheckNavIcon requires a PNG whose alpha channel can be used as a visible mask.
+func CheckNavIcon(data []byte) error {
+	if len(data) == 0 || len(data) > NavIconMost {
+		return ErrIconUnavailable
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width != cfg.Height || cfg.Width < NavIconMin || cfg.Width > NavIconMax {
+		return ErrIconUnavailable
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return ErrIconUnavailable
+	}
+	var hasTransparency, hasVisiblePixel bool
+	for y := range cfg.Height {
+		for x := range cfg.Width {
+			_, _, _, alpha := img.At(x, y).RGBA()
+			hasTransparency = hasTransparency || alpha < 0xffff
+			hasVisiblePixel = hasVisiblePixel || alpha > 0
+			if hasTransparency && hasVisiblePixel {
+				return nil
+			}
+		}
+	}
+	return ErrIconUnavailable
+}
+
+func iconRoot(dir, path string, most int) (*os.Root, error) {
 	if dir == "" {
 		return nil, ErrIconUnavailable
 	}
@@ -51,8 +85,8 @@ func iconRoot(dir string) (*os.Root, error) {
 		r.Close()
 		return nil, ErrIconUnavailable
 	}
-	fi, err := r.Lstat(IconPath)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > IconMost {
+	fi, err := r.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > int64(most) {
 		r.Close()
 		return nil, ErrIconUnavailable
 	}
@@ -60,7 +94,7 @@ func iconRoot(dir string) (*os.Root, error) {
 }
 
 func HasIcon(dir string) bool {
-	r, err := iconRoot(dir)
+	r, err := iconRoot(dir, IconPath, IconMost)
 	if err != nil {
 		return false
 	}
@@ -69,12 +103,26 @@ func HasIcon(dir string) bool {
 }
 
 func ReadIcon(dir string) ([]byte, error) {
-	r, err := iconRoot(dir)
+	return readIcon(dir, IconPath, IconMost, CheckIcon)
+}
+
+// HasNavIcon validates the bounded mask so discovery only advertises usable artwork.
+func HasNavIcon(dir string) bool {
+	_, err := ReadNavIcon(dir)
+	return err == nil
+}
+
+func ReadNavIcon(dir string) ([]byte, error) {
+	return readIcon(dir, NavIconPath, NavIconMost, CheckNavIcon)
+}
+
+func readIcon(dir, path string, most int, check func([]byte) error) ([]byte, error) {
+	r, err := iconRoot(dir, path, most)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	f, err := r.Open(IconPath)
+	f, err := r.Open(path)
 	if err != nil {
 		return nil, ErrIconUnavailable
 	}
@@ -83,8 +131,8 @@ func ReadIcon(dir string) ([]byte, error) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, ErrIconUnavailable
 	}
-	data, err := io.ReadAll(io.LimitReader(f, IconMost+1))
-	if err != nil || CheckIcon(data) != nil {
+	data, err := io.ReadAll(io.LimitReader(f, int64(most)+1))
+	if err != nil || check(data) != nil {
 		return nil, ErrIconUnavailable
 	}
 	return data, nil

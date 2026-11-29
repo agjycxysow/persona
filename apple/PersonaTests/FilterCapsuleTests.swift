@@ -16,7 +16,7 @@ import Testing
     /// The catalog key of each filter's name (`AgentFilter.title`).
     private static let keys: [AgentFilter: String] = [
         .all: "All", .needsYou: "Needs You [State Names]", .unread: "Unread [State Names]", .working: "Working [State Names]",
-        .backgroundWaiting: "Waiting in the background", .feishu: "Lark Group [Models e86099]", .terminal: "Terminal",
+        .backgroundWaiting: "Waiting in the background", .feishu: "Lark Group [Models e86099]", .terminal: "In a Tab",
     ]
 
     /// The catalog's value of every key in one language.

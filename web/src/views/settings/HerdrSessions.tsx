@@ -105,8 +105,9 @@ export function HerdrSessions() {
   const looseBlocked = (state?.blocked ?? []).filter((name) => !detectedNames.has(name));
 
   return (
-    <section id="settings-herdr-sessions" className="scroll-mt-4">
-      <Group title={t("herdr-sessions.title")} footer={t("herdr-sessions.footer")}>
+    <details id="settings-herdr-sessions" className="scroll-mt-4">
+      <summary className="touch-hit cursor-pointer px-1 py-2 text-meta font-medium text-ink">{t("herdr-sessions.title")}</summary>
+      <Group footer={t("herdr-sessions.footer")}>
         <Row label={t("herdr-sessions.machine")}>
           <select aria-label={t("herdr-sessions.machine")} value={machine} onChange={(e) => setMid(e.target.value)} disabled={busy} className={settingsInputClass}>
             {machines.map((m) => <option key={m.id} value={m.id}>{machineWithHub(m.id, machines)}</option>)}
@@ -151,6 +152,6 @@ export function HerdrSessions() {
           </Row>
         </>}
       </Group>
-    </section>
+    </details>
   );
 }

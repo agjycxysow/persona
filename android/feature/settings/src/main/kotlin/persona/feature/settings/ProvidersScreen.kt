@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -128,7 +129,7 @@ internal fun ProvidersPage(
         JAction(stringResource(R.string.settings_providers_add), PhIcons.Plus) { onAdd() },
         JAction(stringResource(R.string.settings_providers_import), PhIcons.TerminalWindow) { onImport() },
     ), { adding = false })
-    menu?.let { l ->
+    menu?.takeUnless { it.isChannelAlias }?.let { l ->
         JActionSheet(listOf(when {
             l.managed -> JAction(stringResource(R.string.settings_providers_delete), PhIcons.Trash, destructive = true) { deleting = l }
             l.hidden -> JAction(stringResource(R.string.settings_providers_restore), PhIcons.Eye) { scope.launch { model.setHidden(l, false) } }
@@ -165,6 +166,9 @@ private fun LauncherRow(l: HubLauncher, machineName: (String) -> String, selecte
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (l.managed) JTag("Persona", status = Status.Working)
                 if (l.isApi) JTag(stringResource(R.string.settings_providers_api_tag))
+                l.channel?.takeIf(String::isNotBlank)?.let { channelName ->
+                    JTag(stringResource(R.string.settings_execution_alias_readonly, channelName))
+                }
             }
             val detail = listOfNotNull(l.model?.takeIf { it.isNotBlank() }, providerHost(l.baseUrl)).joinToString(" · ")
             if (detail.isNotEmpty()) Text(detail, style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -178,7 +182,13 @@ private fun LauncherRow(l: HubLauncher, machineName: (String) -> String, selecte
  * and a direct API on the hub's), a ~/.zshrc one's function on each machine (keys masked), and hide / restore / delete.
  */
 @Composable
-internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machines: List<Machine>, onBack: () -> Unit) {
+internal fun ProviderDetailPage(
+    providers: ProviderSetup?,
+    name: String,
+    machines: List<Machine>,
+    onBack: () -> Unit,
+    onEditInChannels: ((String) -> Unit)? = null,
+) {
     val fallbackTitle = if (isTraeCliId(name)) TraeCliDisplayName else name
     if (providers == null) {
         JListPage(title = fallbackTitle, onBack = onBack) { item { JNotice(stringResource(R.string.settings_providers_demo)) } }
@@ -194,7 +204,7 @@ internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machine
     LaunchedEffect(state.gone) { if (state.gone) onBack() }
     val label = { id: String -> machineLabel(machines, id) }
     val stored = state.launcher
-    if (editing != null && stored != null && stored.managed) {
+    if (editing != null && stored != null && stored.managed && !stored.isChannelAlias) {
         NewProviderPage(providers, onBack = { editing = null }, onSaved = { editing = null; scope.launch { model.load() } },
             existing = stored, machines = machines, startAtComputers = editing == "computers")
         return
@@ -202,7 +212,9 @@ internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machine
     val facts = state.launcher?.let { providerFacts(it, label) }.orEmpty()
     val title = stored?.settingsTitle ?: fallbackTitle
     JListPage(title = title, onBack = onBack, actions = {
-        if (stored?.managed == true) JIconButton(PhIcons.PencilSimple, stringResource(R.string.settings_pedit_edit), { editing = "form" })
+        if (stored?.managed == true && !stored.isChannelAlias) {
+            JIconButton(PhIcons.PencilSimple, stringResource(R.string.settings_pedit_edit), { editing = "form" })
+        }
     }) {
         val l = state.launcher
         when {
@@ -231,7 +243,7 @@ internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machine
                     item("scope") {
                         JGroupItem(GroupPosition.of(0, rows)) {
                             JRow(stringResource(R.string.settings_pscope_share), leadingIcon = PhIcons.Laptop, subtitle = scopeSummaryText(l, machines),
-                                subtitleLines = 3, onClick = { editing = "computers" })
+                                subtitleLines = 3, chevron = !l.isChannelAlias, onClick = if (l.isChannelAlias) null else ({ editing = "computers" }))
                         }
                     }
                     if (keyed.isNotEmpty()) item("scope-keys") {
@@ -239,11 +251,21 @@ internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machine
                             JRow(stringResource(R.string.settings_pscope_machine_keys), leadingIcon = PhIcons.Key,
                                 subtitle = keyed.joinToString(stringResource(R.string.settings_providers_list_sep), transform = label),
                                 value = pluralStringResource(R.plurals.settings_pscope_machine_keys_count, keyed.size, keyed.size),
-                                onClick = { editing = "computers" })
+                                chevron = !l.isChannelAlias, onClick = if (l.isChannelAlias) null else ({ editing = "computers" }))
                         }
                     }
                 }
-                if (l.managed) item("managed-note") {
+                l.channel?.takeIf(String::isNotBlank)?.let { channelName ->
+                    item("channel-alias-note") {
+                        JNotice(
+                            stringResource(R.string.settings_execution_alias_readonly_detail, channelName),
+                            Modifier.padding(top = Tokens.Space.m).testTag("provider-channel-alias-note"),
+                            actionLabel = onEditInChannels?.let { stringResource(R.string.settings_execution_alias_edit_in_channels) },
+                            onAction = onEditInChannels?.let { openChannel -> { openChannel(channelName) } },
+                        )
+                    }
+                }
+                if (l.managed && !l.isChannelAlias) item("managed-note") {
                     SettingsCaption(if (l.isApi) stringResource(R.string.settings_providers_api_note) else stringResource(R.string.settings_providers_launch_note, l.name),
                         Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s))
                 }
@@ -279,7 +301,7 @@ internal fun ProviderDetailPage(providers: ProviderSetup?, name: String, machine
                     item("defs-note") { SettingsCaption(stringResource(R.string.settings_providers_definition_note), Modifier.padding(horizontal = Tokens.Space.xs)) }
                 }
                 state.notice?.let { notice -> item("notice") { JNotice(notice.text(), Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou) } }
-                item("action") {
+                if (!l.isChannelAlias) item("action") {
                     Box(Modifier.padding(top = Tokens.Space.section)) {
                         if (l.hidden) JButton(stringResource(R.string.settings_providers_restore), { scope.launch { model.restore() } }, Modifier.fillMaxWidth(),
                             kind = JButtonKind.Secondary, enabled = !state.busy, loading = state.busy)

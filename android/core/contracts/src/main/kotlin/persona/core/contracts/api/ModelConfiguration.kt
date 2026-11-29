@@ -38,6 +38,12 @@ interface ModelConfiguration {
             override suspend fun rollbackProfile() = kotlinx.coroutines.withContext(owner) { source.rollbackProfile() }
             override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) =
                 kotlinx.coroutines.withContext(owner) { source.saveProfile(id, input) }
+            override suspend fun deactivateProfile() =
+                kotlinx.coroutines.withContext(owner) { source.deactivateProfile() }
+            override suspend fun deleteProfile(id: String, revision: Long?) =
+                kotlinx.coroutines.withContext(owner) { source.deleteProfile(id, revision) }
+            override suspend fun clearProfiles(revision: Long?) =
+                kotlinx.coroutines.withContext(owner) { source.clearProfiles(revision) }
         }
     }
 
@@ -69,6 +75,15 @@ interface ModelConfiguration {
 
     /** `PUT /api/v1/model-profiles/{id}` with revision; 409 returns [ModelProfileSave.Conflict]. */
     suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave = throw ModelConfigurationUnsupported()
+
+    /** `POST /api/v1/model-profiles/deactivate`: turns off the active profile without altering live model settings. */
+    suspend fun deactivateProfile(): ModelProfilesView = throw ModelConfigurationUnsupported()
+
+    /** `DELETE /api/v1/model-profiles/{id}?revision=`: deletes one profile; 409 returns [ModelProfileSave.Conflict]. */
+    suspend fun deleteProfile(id: String, revision: Long? = null): ModelProfileSave = throw ModelConfigurationUnsupported()
+
+    /** `DELETE /api/v1/model-profiles?revision=`: clears all saved profiles and rollback history; 409 returns Conflict. */
+    suspend fun clearProfiles(revision: Long? = null): ModelProfileSave = throw ModelConfigurationUnsupported()
 }
 
 /** [LauncherModels] for model configuration, and the machine whose CLI answered. */

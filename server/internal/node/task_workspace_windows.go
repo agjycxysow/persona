@@ -32,8 +32,19 @@ func workspaceFileID(path string) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(h)
+	return workspaceHandleID(h)
+}
+func workspaceRootID(root *os.Root) (string, error) {
+	dir, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	return workspaceHandleID(windows.Handle(dir.Fd()))
+}
+func workspaceHandleID(h windows.Handle) (string, error) {
 	var info windows.ByHandleFileInformation
-	if err = windows.GetFileInformationByHandle(h, &info); err != nil {
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%d:%d:%d", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil

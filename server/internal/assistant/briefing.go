@@ -19,10 +19,16 @@ type (
 	briefRun   = modapi.BriefRun
 )
 
-func briefTaskInfo(t Task) modapi.BriefTaskInfo {
+func (s *Service) briefTaskInfo(ctx context.Context, t Task) modapi.BriefTaskInfo {
+	label := t.label()
+	fallbackLabel := label
+	if s.exitPolicy(ctx, label, t.SessionID, t.Space).Redact {
+		fallbackLabel, _ = s.redactedNotice(ctx, s.lang(ctx), t.Space)
+	}
 	return modapi.BriefTaskInfo{
 		ID:            t.ID,
-		Label:         t.label(),
+		Label:         label,
+		FallbackLabel: fallbackLabel,
 		Contributions: t.routineContributions,
 		Facts:         t.Facts,
 		Report:        t.Report,
@@ -49,7 +55,7 @@ func (s *Service) briefStart(ctx context.Context, t Task, now time.Time) string 
 	if !ok {
 		return ""
 	}
-	return r.Start(ctx, briefTaskInfo(t), now)
+	return r.Start(ctx, s.briefTaskInfo(ctx, t), now)
 }
 
 func (s *Service) briefReportStart(ctx context.Context, t Task, now time.Time) string {
@@ -57,7 +63,7 @@ func (s *Service) briefReportStart(ctx context.Context, t Task, now time.Time) s
 	if !ok {
 		return ""
 	}
-	return r.StartReport(ctx, briefTaskInfo(t), now)
+	return r.StartReport(ctx, s.briefTaskInfo(ctx, t), now)
 }
 
 func (s *Service) briefSent(run ScheduleRun) {
@@ -92,14 +98,25 @@ func (s *Service) briefFailure(session, asked string, cut bool) bool {
 
 func (s *Service) briefFallback(ctx context.Context, scheduled ScheduleRun, t Task, m Device) {
 	if r, ok := s.briefingRunner(); ok {
-		r.Fallback(ctx, briefScheduleRun(scheduled), briefTaskInfo(t), modapi.BriefDevice{ID: m.ID, Name: m.Name})
+		t = taskWithNoticeOrigin(t, scheduled)
+		r.Fallback(ctx, briefScheduleRun(scheduled), s.briefTaskInfo(ctx, t), modapi.BriefDevice{ID: m.ID, Name: m.Name})
 	}
 }
 
 func (s *Service) briefNotStarted(ctx context.Context, t Task, failed ScheduleRun, retry bool) {
 	if r, ok := s.briefingRunner(); ok {
-		r.NotStarted(ctx, briefTaskInfo(t), briefScheduleRun(failed), retry)
+		t = taskWithNoticeOrigin(t, failed)
+		r.NotStarted(ctx, s.briefTaskInfo(ctx, t), briefScheduleRun(failed), retry)
 	}
+}
+
+// taskWithNoticeOrigin restores the source conversation captured before runTask changed its destination. Briefing
+// fallbacks need it for the same Space/session redaction decision as failure routing.
+func taskWithNoticeOrigin(t Task, run ScheduleRun) Task {
+	if run.noticeOriginSet {
+		t.MachineID, t.SessionID = run.noticeOrigin.MachineID, run.noticeOrigin.SessionID
+	}
+	return t
 }
 
 func (s *Service) briefPush(session string, l i18n.Lang, report bool) string {

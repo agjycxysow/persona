@@ -51,6 +51,10 @@ interface AssistantManagement {
         throw UnsupportedOperationException("Model pick unavailable")
     /** The conversation follows the default again (`DELETE …/conversations/{id}/model`): Follow default, Undo pick. */
     suspend fun clearModelPick(session: SessionKey): Unit = throw UnsupportedOperationException("Model pick unavailable")
+    /** `GET /api/v1/assistant/conversations/{id}/model/last-good`: last turn that ended without an error; null when none or 404. */
+    suspend fun lastGoodModel(session: SessionKey): LastGoodSpec? = null
+    /** `POST /api/v1/assistant/conversations/{id}/model/restore`: restores the last working setup; null on 404. */
+    suspend fun restoreLastGoodModel(session: SessionKey): LastGoodRestore? = null
     /**
      * Logical-conversation segment state for explicit cross-engine / runtime switching
      * (`GET /api/v1/assistant/conversations/{id}/segments?machine_id=...`, feature `assistant_segments`).
@@ -139,6 +143,8 @@ interface AssistantManagement {
     suspend fun setNotes(text: String)
     suspend fun memory(): List<MemoryFile>
     suspend fun saveMemory(name: String, content: String)
+    suspend fun memoryCards(): List<MemoryFile> = memory()
+    suspend fun editMemory(name: String, edit: MemoryEdit): MemoryFile = throw UnsupportedOperationException("Memory editing unavailable")
     suspend fun deleteMemory(name: String)
     /**
      * Saved places (GET /api/v1/assistant/places, #1598 / #9293): home, the office, and other spots reminders use.
@@ -364,7 +370,24 @@ data class AssistantNotes(
 )
 
 @Serializable
-data class MemoryFile(val name: String = "", val content: String = "", @SerialName("updated_at") val updatedAt: String? = null)
+data class MemoryFile(
+    val name: String = "",
+    val content: String = "",
+    @SerialName("updated_at") val updatedAt: String? = null,
+    val card: MemoryCard? = null,
+)
+
+@Serializable
+data class MemoryCard(
+    val title: String,
+    val body: String,
+    val category: String? = null,
+    val description: String? = null,
+    val revision: String? = null,
+    @SerialName("edit_metadata") val editMetadata: Boolean = false,
+)
+
+data class MemoryEdit(val revision: String, val title: String? = null, val category: String? = null, val body: String? = null)
 
 /** What "New main chat" did: the conversation put away ([archived], empty when there was none) and whether any of it carries over. */
 data class NewMainResult(val archived: String = "", val carried: Boolean = false)

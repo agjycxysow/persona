@@ -1,0 +1,20 @@
+{
+  "intro": "Choose whether to show the Messages entry in this browser's sidebar, and which messaging sources and Agents appear in the list.",
+  "entry_group": "Messages tab",
+  "show_label": "Show Messages in sidebar",
+  "show_hint": "Adds a Messages entry to this browser's sidebar. Works with any installed messaging source, personal AI assistants, or coding Agents. Applies to this browser only.",
+  "sources_group": "Messaging sources",
+  "sources_footer": "Installed extensions that contribute messaging sources appear here automatically. Turning a source off hides its conversations from Messages without disconnecting the extension.",
+  "sources_empty": "No messaging sources installed on this hub yet.",
+  "sources_empty_hint": "Install a messaging extension to list its conversations here, or use Messages with your AI assistants and coding Agents.",
+  "sources_loading": "Checking messaging sources…",
+  "source_read_only": "Read-only",
+  "source_interactive": "Read & send",
+  "source_toggle_hint": "Show conversations from {name} in Messages",
+  "agents_group": "Agents in Messages",
+  "agents_footer": "Mix personal AI assistants and active coding Agents into the same Messages list, ordered by latest activity.",
+  "mix_label": "Show AI assistants in Messages",
+  "mix_hint": "List your personal AI assistants alongside conversations, newest message first. Only affects this browser.",
+  "coding_mix_label": "Show coding Agents in Messages",
+  "coding_mix_hint": "List your active coding Agents alongside conversations, newest activity first. Off by default; only affects this browser."
+}

@@ -400,8 +400,9 @@ fun ChatComposer(
     }
     LaunchedEffect(state.focusRequest) { if (state.focusRequest > 0) focusRequester.requestFocus() }
     // A read-only session (enabled = false) offers nothing to type with: no +, no mic, no "/" list, no send.
-    // The main conversation's /clear (#5100): offered while it works too (the hub stops the turn), and it never asks first.
+    // The main conversation's /clear (#5100, guarded by #18013): offered while it works too; risky clears ask first.
     val mainClear = LocalMainChatClear.current?.takeIf { enabled }
+    SideEffect { mainClear?.stagedAttachments = state.attachments.isNotEmpty() }
     // Both the "/" list and the + sheet offer only what an Assistant conversation runs, never an Agent's quick messages.
     val useMainCommands = assistantChat || mainClear != null
     val slashDraft = state.value.text.takeIf { enabled && !state.hasPickedSavedPrompt }.orEmpty()
@@ -475,11 +476,16 @@ fun ChatComposer(
         saved.map { ComposerSuggestion("/${it.name}", it.text.lineSequence().first(), key = "saved:${it.id}",
             flexible = true, section = savedSection) } +
         quick.map { ComposerSuggestion(it.title, it.extensionName, key = "extension:${it.extension}/${it.id}", flexible = true) }
-    // The main conversation's /clear: the box empties and the hub clears it; /clear goes back into the box if it did not.
+    // The main conversation's /clear: any risky state asks first, then the box empties and the hub clears it; /clear goes
+    // back into the box if it did not.
     fun clearMain(clear: MainChatClear) {
-        state.beginEdit()
-        state.value = TextFieldValue()
-        clear.clear { state.value = TextFieldValue(SlashCommand.CLEAR, TextRange(SlashCommand.CLEAR.length)) }
+        clear.request(
+            onStart = {
+                state.beginEdit()
+                state.value = TextFieldValue()
+            },
+            onFailed = { state.value = TextFieldValue(SlashCommand.CLEAR, TextRange(SlashCommand.CLEAR.length)) },
+        )
     }
     // /clear sent alone in the main conversation clears it instead of going to Persona (web `isClearCommand`);
     // /permissions typed out opens the mode picker (shared with LargeWindowComposer's hardware send path).
@@ -679,12 +685,13 @@ fun ChatComposer(
         add(JAction(stringResource(R.string.chat_composer_files), enabled = service != null) { launchPicker { files.launch(arrayOf("*/*")) } })
         // iOS's Mention a File or Session, after the attachments (`AttachMoreSection.common`): where the composer has an @ list.
         if (mentions != null) add(JAction(stringResource(R.string.chat_mention)) { menu = false; startMention() })
-        // An Agent's quick messages go out at once and /clear asks first; the main sheet has only its in-place clear.
+        // An Agent's quick messages go out at once and /clear asks first. The main sheet offers neither /clear nor its
+        // quick messages: the command stays in the "/" list and the title menu (#18013).
         extensionPrompts.forEach { prompt -> add(JAction(prompt.title) { menu = false; state.fillQuickPrompt(prompt) }) }
         if (!useMainCommands) {
             SlashCommand.all(resources).forEach { command -> add(JAction(command.title) { menu = false; onCommand(command.text) }) }
             if (canClear && !working) add(JAction(SlashCommand.clearCommand(resources).title, destructive = true) { menu = false; confirmClear = true })
-        } else if (mainClear != null) add(JAction(SlashCommand.mainClearCommand(resources).title) { menu = false; clearMain(mainClear) })
+        }
         addAll(moduleActions.asMenuActions { menu = false })
     })
     if (confirmClear) JDialog(onDismiss = { confirmClear = false }, title = stringResource(R.string.chat_composer_clear_title),
@@ -743,11 +750,14 @@ internal fun dispatchComposerSend(
     onSend: () -> Unit,
 ) {
     when {
-        mainClear != null && !state.hasPickedSavedPrompt && isMainClearCommand(state.value.text, state.attachments.size, extraContent) -> {
-            state.beginEdit()
-            state.value = TextFieldValue()
-            mainClear.clear { state.value = TextFieldValue(SlashCommand.CLEAR, TextRange(SlashCommand.CLEAR.length)) }
-        }
+        mainClear != null && !state.hasPickedSavedPrompt && isMainClearCommand(state.value.text, state.attachments.size, extraContent) ->
+            mainClear.request(
+                onStart = {
+                    state.beginEdit()
+                    state.value = TextFieldValue()
+                },
+                onFailed = { state.value = TextFieldValue(SlashCommand.CLEAR, TextRange(SlashCommand.CLEAR.length)) },
+            )
         isPermissionsCommand(state, extraContent, onPermissions) -> {
             state.beginEdit()
             state.value = TextFieldValue()

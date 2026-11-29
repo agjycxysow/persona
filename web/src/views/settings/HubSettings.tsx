@@ -19,6 +19,7 @@ import { onHubEvent, useStore } from "../../lib/store";
 import { Button, copyText, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Group, Pill, Row, Switch, SettingsHint, settingsInputClass } from "./SettingsParts";
+import { SettingsChapter } from "./SettingsToc";
 import { ExtensionDownloadMirrors } from "./ExtensionDownloadMirrors";
 import { RecoveryEntry } from "./RecoverySettings";
 import { HubUpdatePipeline, observeHubUpdate } from "./HubUpdatePipeline";
@@ -44,7 +45,15 @@ function datedCommit(commit?: string, date?: string): string {
 }
 
 export function HubSettings({ onOpenRecovery }: { onOpenRecovery?: () => void }) {
-  return <><HubUpdates /><RecoveryEntry onOpen={onOpenRecovery} /><ExtensionDownloadMirrors /></>;
+  return (
+    <>
+      <HubUpdates />
+      <SettingsChapter id="hub-recovery-mirrors" title={t("settings-toc.hub_recovery_mirrors")}>
+        <RecoveryEntry onOpen={onOpenRecovery} />
+        <ExtensionDownloadMirrors />
+      </SettingsChapter>
+    </>
+  );
 }
 
 function HubUpdates() {
@@ -288,6 +297,7 @@ function HubUpdates() {
 
   return (
     <>
+      <SettingsChapter id="hub-updates" title={t("settings-toc.hub_updates")}>
       {status.auto_notice && (
         <div className="mb-6 flex items-center gap-3 rounded-card bg-accent-tint px-4 py-2.5 text-[12.5px] text-accent-ink">
           <Icon name="info" size={14} className="shrink-0" />
@@ -407,8 +417,6 @@ function HubUpdates() {
         {status.error && !working && <p role={status.state === "rolled_back" ? "status" : "alert"} className={cx("px-4 py-2.5 text-label break-words", status.state === "rolled_back" ? "text-orange" : "text-red")}>{status.error}</p>}
       </Group>
 
-      {status.source === "web-dev" && status.development && <DevelopmentBackup s={status} onSaved={apply} />}
-
       {status.can_update && (
         <Group footer={t(status.source === "web-dev" ? "settings-hubsettings.dev_auto_footer" : "settings-hubsettings.auto_footer")} anchor="hub-auto-update">
           <Row label={t("settings-hubsettings.auto_update")}>
@@ -422,6 +430,13 @@ function HubUpdates() {
             onChange={(on) => void setAuto(on, true)} />
         </Row>
       </Group>}
+      </SettingsChapter>
+
+      {status.source === "web-dev" && status.development && (
+        <SettingsChapter id="hub-dev-backup" title={t("settings-hubsettings.dev_backup")} showHeading={false}>
+          <DevelopmentBackup s={status} onSaved={apply} />
+        </SettingsChapter>
+      )}
 
       <Nodes development={status.source === "web-dev"} />
 
@@ -488,6 +503,7 @@ function UpdateHistory({ records }: { records: HubUpdateRecord[] }) {
   const start = (currentPage - 1) * HISTORY_PAGE_SIZE;
   const title = t("settings-hubsettings.history");
   return (
+    <SettingsChapter id="hub-history" title={title} showHeading={false}>
     <Group title={title}>
       {records.slice(start, start + HISTORY_PAGE_SIZE).map((record, index) => {
         const time = record.ended || record.started;
@@ -533,6 +549,7 @@ function UpdateHistory({ records }: { records: HubUpdateRecord[] }) {
         </nav>
       )}
     </Group>
+    </SettingsChapter>
   );
 }
 
@@ -686,6 +703,7 @@ function Nodes({ development }: { development: boolean }) {
   if (!machines.length) return null;
   const showOwners = multiManager(roster);
   return (
+    <SettingsChapter id="hub-nodes" title={t("settings-hubsettings.nodes")} showHeading={false}>
     <Group title={t("settings-hubsettings.nodes")} anchor="hub-nodes"
       footer={t(development ? "settings-hubsettings.dev_nodes_footer" : "settings-hubsettings.nodes_footer")}>
       {machines.map((m) => {
@@ -715,5 +733,6 @@ function Nodes({ development }: { development: boolean }) {
         );
       })}
     </Group>
+    </SettingsChapter>
   );
 }

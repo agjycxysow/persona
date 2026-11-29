@@ -127,7 +127,7 @@ TABLE_DELIMITER = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?)?\s*$")
 HEADING_LINE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
 
-# The files whose "## Docs index" section is the index: CLAUDE.md now, docs/README.md once it moves (#10613).
+# The files whose "## Docs index" section is the index: CLAUDE.md and docs/README.md; the maintained index lives in the latter (#18166).
 INDEX_HOMES = ("CLAUDE.md", "docs/README.md")
 
 # <!-- moved-from: <old doc> --> or <!-- moved-from: <old doc> "<H2 that moved whole>" -->, on a line of its own.

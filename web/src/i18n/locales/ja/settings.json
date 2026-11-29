@@ -191,12 +191,12 @@
   "device_tokens": "デバイスのトークン",
   "pi_too": "pi でも使用可",
   "pi_too_title": "対象のコンピュータの pi も models.json なしでこのプロバイダを使えます",
-  "show_botmux": "Agents に botmux セッションを表示",
+  "show_botmux": "Agentsにチャットアプリセッション（BotMux）を表示",
   "show_botmux_hint": "このハブのデバイス間で同期します。非表示にしてもタスクには利用できます。",
-  "use_herdr_tab_name": "herdr のタブ名をセッション名として使う",
-  "use_herdr_tab_name_hint": "タブ名を優先して表示します。この設定は同じハブのデバイス間で同期されます。",
+  "use_herdr_tab_name": "タブ名をセッション名として使う",
+  "use_herdr_tab_name_hint": "エージェントが動いているタブの名前を表示します。この設定はデバイス間で同期されます。",
   "herdr_tab_name_saving": "セッション名の設定を保存中…",
-  "show_botmux_inventory": "コンピュータの「botmux セッションも表示」スイッチで、ハブに届くセッションを設定します。",
+  "show_botmux_inventory": "「コンピューター」で、BotMuxのセッションを共有するコンピューターを選びます。",
   "show_botmux_computers": "コンピュータを開く",
   "botmux_saving": "保存中…",
   "botmux_owner": "BotMux Owner Union ID",
@@ -204,7 +204,7 @@
   "botmux_owner_save": "保存",
   "botmux_owner_clear": "クリア",
   "botmux_owner_fill": "候補を入力",
-  "botmux_owner_saving": "BotMux Owner Union ID を保存中…",
+  "botmux_owner_saving": "送信者の設定を保存中…",
   "botmux_owner_invalid": "Union ID は on_ で始まり、英数字、_、- だけを含みます。",
   "botmux_owner_found": "コンピューターの BotMux の bots.json に {id} が見つかりました。「候補を入力」で入力欄に入れ、「保存」で反映されます。",
   "botmux_owner_unset": "未設定：BotMux へのメッセージは通常どおり送信されます。",
@@ -213,5 +213,6 @@
   "sort_by_activity": "Agents を最近の更新順に並べる",
   "sort_by_activity_hint": "オフでは固定の順序。オンでは最新のアクティビティ順で、ポインターがサイドバーの外にあるときだけ並べ替えます。",
   "show_agents_filter": "Agents リストにフィルターを表示",
-  "show_agents_filter_hint": "Agents リストに「フィルター」ボタンと条件を表示します。オフにすると非表示になり、適用中のフィルターも解除されます。"
+  "show_agents_filter_hint": "Agents リストに「フィルター」ボタンと条件を表示します。オフにすると非表示になり、適用中のフィルターも解除されます。",
+  "botmux_owner_details": "ボットの所有者としてメッセージを送る"
 }

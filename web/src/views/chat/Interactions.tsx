@@ -215,8 +215,8 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-ink-2" data-decision-actions>
             {decision.navigation}
             {decisionHandBack && handBack}
-            {(skip || noSkip) && <button type="button" data-card-answer={noSkip ? undefined : ""} disabled={busy || Boolean(noSkip)}
-              onClick={skip?.run} className="touch-hit enabled:hover:text-ink disabled:opacity-45">{t(skip?.error ? "assistant-tasks.retry" : "chat-interactions.decision_skip_label")}</button>}
+            {skip && <button type="button" data-card-answer="" disabled={busy}
+              onClick={skip.run} className="touch-hit enabled:hover:text-ink disabled:opacity-45">{t(skip.error ? "assistant-tasks.retry" : "chat-interactions.decision_skip_label")}</button>}
             {noSkip && <span className="basis-full text-ink-3">{noSkip}</span>}
             {skip?.error && <span role="alert" className="basis-full text-attention">{skip.error}</span>}
           </div>

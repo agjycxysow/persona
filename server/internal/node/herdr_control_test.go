@@ -119,7 +119,8 @@ func mkdir(t *testing.T, p string) string {
 
 // session.start (async, the app's path): the workspace named after the directory is reused, a new tab in it (named
 // agent-<n> past the taken ones), the launcher typed with the session id, mode and effort flags, the trust dialog
-// accepted, then the agent renamed and the first message prompted. The pane is bound to the session from then on.
+// accepted, then the agent renamed and the first message prompted. The pane is bound to the session from then on, and
+// herdr resumes it in the mode it started in (#18250).
 func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -158,8 +159,8 @@ func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 		readVisible("w1:p2"), agentGet("w1:p2"), // ready once…
 		readVisible("w1:p2"), agentGet("w1:p2"), // …and twice
 		call("agent.rename", map[string]any{"target": "w1:p2", "name": "j-0e0000"}),
-		resumeHeld("w1:p2", startID, resumeCmd("claude", "--resume "+startID+" --effort high", personaDir(home)))[0],
-		resumeHeld("w1:p2", startID, resumeCmd("claude", "--resume "+startID+" --effort high", personaDir(home)))[1],
+		resumeHeld("w1:p2", startID, resumeCmd("claude", "--resume "+startID+" --permission-mode plan --effort high", personaDir(home)))[0],
+		resumeHeld("w1:p2", startID, resumeCmd("claude", "--resume "+startID+" --permission-mode plan --effort high", personaDir(home)))[1],
 		call("agent.prompt", map[string]any{"target": "w1:p2", "text": "fix the build"}),
 		call("session.snapshot", nil), // sessionFor
 	})

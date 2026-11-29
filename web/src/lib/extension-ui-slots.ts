@@ -27,8 +27,8 @@ export interface UIPlace {
   group?: { id: string; title: string };
   /** A nav_page's icon color (a named Color), drawn only with Colored sidebar icons (#10822); colorOf reads it. */
   icon_color?: string;
-  /** Optional versioned URL of the installed extension's bundled brand icon (`assets/icon.png`), when present (#17983). */
-  icon_url?: string;
+  /** Optional versioned URL of the installed extension's monochrome template nav icon (`assets/nav-icon.png`), when present (#18267). */
+  nav_icon_url?: string;
 }
 
 export interface UIBadge {
@@ -55,10 +55,16 @@ export function uiPlaces(placement: string, launcher?: string, machine?: string,
 }
 
 /** A place as either kind of hub lists it: the extension's id and name under the new keys (an older hub says plugin,
- *  plugin_name). */
-export function placeOf(u: UIPlace & { plugin?: string; plugin_name?: string }): UIPlace {
-  const { plugin, plugin_name, ...rest } = u;
-  return { ...rest, extension: u.extension ?? plugin ?? "", ...((u.extension_name ?? plugin_name) ? { extension_name: u.extension_name ?? plugin_name } : {}) };
+ *  plugin_name). Strips any legacy full-color `icon_url` field so navigation chrome never renders it (#18267). */
+export function placeOf(u: UIPlace & { plugin?: string; plugin_name?: string; icon_url?: unknown }): UIPlace {
+  const out: UIPlace & { plugin?: string; plugin_name?: string; icon_url?: unknown } = { ...u };
+  const ext = out.extension ?? out.plugin ?? "";
+  const extName = out.extension_name ?? out.plugin_name;
+  delete out.plugin;
+  delete out.plugin_name;
+  delete out.icon_url;
+  if (typeof out.nav_icon_url !== "string") delete out.nav_icon_url;
+  return { ...out, extension: ext, ...(extName ? { extension_name: extName } : {}) };
 }
 
 /** The icons UI version 6 adds (docs/extensions/extensions.md "UI version 6"), on a row, a metric, a tile, a row action and a nav_page. */

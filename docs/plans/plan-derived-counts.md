@@ -34,7 +34,7 @@ Section 6 and the lines it changes were re-checked on `origin/main` at 81361c1dd
   | --- | --- | --- | --- | --- |
   | A muted agent | 0 (on a hub with bounded lists, 1 for a card in a muted space whose row is not loaded) | 1 | 1 | 0 |
   | A quiet task's agent, hub with bounded lists | 0 (iPhone: on the Persona tab if it has a card; Android: 1 if it has a card and its row is not loaded) | 1 | 0 | 0 |
-  | A directory-hidden session (an Agent-folder hide rule) | iPhone 0; Android 1 with a card on any hub, and with no card on a hub without bounded lists | 0 | 0 | 0 |
+  | A directory-hidden session (an Agent-folder hide rule) | iPhone 0. Android 0 for a loaded session and 1 for a card whose session row is missing | 0 | 0 | 0 |
   | A card on no session (`personad ask` outside herdr) | 1 | 0 | 0 | 0 |
   | A Persona conversation with a card | 0 (iPhone Persona tab 1) | 0 | 0 | 1 |
 
@@ -82,9 +82,9 @@ Paths in the server rows are under `server/internal`. Every row was checked at e
 | iOS switcher | `AssistantBadges.waiting` + `counts` | sessions, cards, roster | switcher, avatar dot | With several assistants: sessions once, each card on the session it names (`sessionKey`, not `requestHome`), so a waiting child counts apart from its parent; Persona conversations by their cards (`.assistant` counts); quiet, muted and directory-hidden out; a card on no session 1; plus `inbox_needs_you`. Where a bounded list is a window, it reads the hub's sessions in Needs you (readNeedsYou) |
 | iOS app icon | `AppIconBadge.count` | TabBadges, unreadCount | home screen | Persona + Agents + Inbox unread; set by the app only (`setBadgeCount`), so it goes stale while the app is not running |
 | Watch, Siri, visionOS | `WatchPet.status`; `IntentPicker.waiting`; `VisionShell` ornament | phone summary or own reads | frog and complication; Siri; ornament | Watch: card sessions plus needs_you sessions, muted and Persona included, unscoped. Siri: cards, one each. Ornament: Persona plus Agents |
-| Android Agents tab | `ShellCounts.agentRows` | cards, sessions | Agents badge | The iOS rule (`spec/fixtures/needs-you`) over the rows the app holds, except that Android reads no `hidden_by_directory`: a directory-hidden session's cards count on every hub (`fleet.interactions` carries every pending card, and HubInteractionCenter keeps them all), and its wait with no card counts on a hub without bounded lists, whose inventory keeps the marked rows (bounded lists leave them out). On a hub with bounded lists, until the Agents page is shown in a run, those are the 50 most recently updated (`HubSessionsRepository` firstPage, Mode.Paged; the cold-start snapshot is cut to 50 too): only that page asks for the complete list (`requiresCompleteMembership`, set while it is observed). Outside them, a session that waits with no card is not counted, and a card counts even if its task is quiet or its space muted, both read from the row |
+| Android Agents tab | `ShellCounts.agentRows` | cards, sessions | Agents badge | The iOS rule (`spec/fixtures/needs-you`) over the rows the app holds, including the hub's directory visibility mark. On a hub with bounded lists, until the Agents page is shown in a run, those are the 50 most recently updated (`HubSessionsRepository` firstPage, Mode.Paged. The cold-start snapshot is cut to 50 too). Only that page asks for the complete list (`requiresCompleteMembership`, set while it is observed). Outside the loaded rows, a terminal-only wait is absent and the app counts a pending card without knowing whether its session is directory-hidden, quiet, or muted |
 | Android Persona tab | `Root.kt` assistantRequests.size | cards | not drawn on Glass | Cards on Persona conversations only; a quiet task's card is on no tab |
-| Android page and others | `agentNeedsYouRows`; `inboxUnreadCount`; `ShellCounts.todos`; `ManagerRoster.waiting` | | Agents header; sidebar Inbox and To-dos; switcher | Muted and quiet kept; unread action items, minus read Lark rows; open and not quiet; with several assistants, sessions once, Persona conversations counted (no `assistant` check, for cards or for sessions in Needs you), quiet and muted out as the tab reads them, a card of a session the app does not hold 1 each (outside the 50-row window, one per card), plus `inbox_needs_you`. The header and the switcher keep directory-hidden sessions, as the tab does |
+| Android page and others | `agentNeedsYouRows`; `inboxUnreadCount`; `ShellCounts.todos`; `ManagerRoster.waiting` | | Agents header; sidebar Inbox and To-dos; switcher | Muted and quiet kept; unread action items, minus read Lark rows; open and not quiet; with several assistants, sessions once, Persona conversations counted (no `assistant` check, for cards or for sessions in Needs you), quiet and muted out as the tab reads them, a card of a session the app does not hold 1 each (outside the 50-row window, one per card), plus `inbox_needs_you`. The header and the switcher exclude sessions the hub marks directory-hidden, as the tab does |
 | Web Agents badge | `web/src/lib/sessions.ts` stateCounts / useCounts; `web/src/lib/current-assistant.ts` useScopedCounts | rows, or the hub's `state.needs_you` | tab title, favicon, Electron Dock (unscoped); sidebar Home, ShellSwitch (scoped) | Without bounded lists: quiet out, muted in, no sessionless cards. With them (the default): the hub's number, quiet and muted in (`quietCounted: true`) |
 | Web Inbox, To-dos, switcher | `web/src/lib/inbox.ts` badgeCount; `web/src/lib/todo-triage.ts` ownerBadge; `web/src/lib/manager-attention.ts` | items, to-dos, rows | sidebar rows, switcher | Unread action items; what waits on the owner; with several assistants, sessions once from the complete list (useFullAgentSessions), children folded, Persona conversations by their cards, a card on no session 1, quiet, muted and directory-hidden out, plus `inbox_needs_you` |
 | Desktop | `desktop/src/badge.ts`; `web/src/lib/desktop-island.ts` | the web's numbers | Dock and taskbar; notch island | The Dock shows the web's unscoped Agents number, and nothing resets it on sign-out. The island counts quiet and muted agents and background waits as working |
@@ -104,8 +104,8 @@ Paths in the server rows are under `server/internal`. Every row was checked at e
   *Revised 2026-11-22 in #10613:* a core with an adapter and a visitor in place of a package returning records.
 - **Each count has an id and a one-line definition** in a new doc, docs/protocol/counts.md (principle 3). An id starts
   with the rule of the client it replaces, so no number changes before its decision.
-- **The pilot is the Agents count.** `agents_needs_you` is `spec/fixtures/needs-you`'s badge rule as iOS computes it
-  (Android keeps directory-hidden sessions, section 2): one row per waiting session, folded to its parent; Persona
+- **The pilot is the Agents count.** `agents_needs_you` is `spec/fixtures/needs-you`'s badge rule as iOS computes it:
+  one row per waiting session, folded to its parent; Persona
   conversations, quiet tasks' agents, muted agents and directory-hidden sessions (`docs/protocol/protocol.md`, "Agent
   directory visibility") left out; a card on no session counts 1. Its unit, one per session, is the one
   `docs/design/DESIGN_SYSTEM.md` ("One count, per session") takes from `docs/assistant/managers.md` ("Counts"). That
@@ -257,9 +257,8 @@ Android replays assert `badge_rows`. A replay that skips a filter its client's b
 which changes no number: iOS's replay counts the badge from every pending card, while countBadges first drops
 directory-hidden ones. A client whose own counting fails a case is not fixed here, since that would change what it
 draws: the case is marked as that client's known difference, asserted at today's value and naming D1. The replay
-becomes the frozen fallback's (section 3.5), so the mark stays until step 13 deletes the fallback; the client's step (8
-or 9) adds a view-path case that asserts the fixture value instead. Android fails the directory-hidden card this way
-(it reads no `hidden_by_directory`).
+becomes the frozen fallback's (section 3.5). The client's step (8 or 9) adds a view-path case that asserts the fixture
+value. The Android directory-hidden case was a known difference until #18016 began decoding the hub's mark.
 *Conflict:* the fixture and both replays have 0 open PRs. *Gate:* none. *Rollback:* revert. *Done:* Android
 `:core:domain:test --tests '*AgentsNeedsYouFixtureTest*'` (`--max-workers=4`) and iOS AgentsNeedsYouFixtureTests pass,
 each marked case at today's value, iOS on the implementer's own simulator.

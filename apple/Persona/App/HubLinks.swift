@@ -84,7 +84,7 @@ final class HubLink: Identifiable {
         let hub = config.url
         guard features.contains("messaging") else {
             messagingSources = []
-            if MessagingSources.set(nil, for: hub) { await sourceChanged() }
+            if MessagingSources.setSources([], for: hub) { await sourceChanged() }
             live.followsMessaging = false
             return
         }
@@ -98,7 +98,7 @@ final class HubLink: Identifiable {
             return
         }
         messagingSources = list.sources
-        if MessagingSources.set(list.sources.first?.id, for: hub) { await sourceChanged() }
+        if MessagingSources.setSources(list.sources, for: hub) { await sourceChanged() }
         // The legacy `lark` event is dropped while a source is used (`AppModel.handle`): the hub need not send it (#9591).
         live.followsMessaging = api.messagingSource != nil
     }

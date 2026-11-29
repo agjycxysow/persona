@@ -275,7 +275,9 @@ func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
 				continue
 			}
 			waiting = waiting || !ask.Async
-			out = append(out, codexCard{ix: askCard(id, a, title, ask), pane: a.pane, ask: &ask})
+			ix := askCard(id, a, title, ask)
+			ix.CanQueueAnswer = ask.Async && a.kind == "codex"
+			out = append(out, codexCard{ix: ix, pane: a.pane, ask: &ask})
 		}
 		if waiting || a.joined || a.status != proto.StatusBlocked {
 			// Only clear the cached approval bit without reading the screen when the host is no longer blocked or
@@ -460,6 +462,8 @@ func (c *codexCards) asks(id, path string) []transcript.CodexAsk {
 	defer t.mu.Unlock()
 	t.read()
 	open := t.asks.Open()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	now := time.Now().UTC()
 	seen := map[[2]string]bool{}
 	for i := range open {
@@ -754,6 +758,10 @@ func (n *Node) codexAnswer(ctx context.Context, session, id string, r proto.Reso
 // codexAnswerAt additionally pins a newer manager's answer to the occurrence it
 // saw. A zero timestamp is the legacy ID-only contract for older peers.
 func (n *Node) codexAnswerAt(ctx context.Context, session, id string, createdAt time.Time, r proto.Resolution) error {
+	return n.codexAnswerAtMode(ctx, session, id, createdAt, r, false)
+}
+
+func (n *Node) codexAnswerAtMode(ctx context.Context, session, id string, createdAt time.Time, r proto.Resolution, waitUntilIdle bool) error {
 	if strings.HasPrefix(id, outsideAskPrefix) {
 		if !createdAt.IsZero() {
 			found := false
@@ -778,7 +786,15 @@ func (n *Node) codexAnswerAt(ctx context.Context, session, id string, createdAt 
 	if r.Cancel {
 		return fmt.Errorf("question cancellation is unavailable for terminal-only questions")
 	}
-	defer n.typing.lock(session)()
+	if waitUntilIdle {
+		unlock, ok := n.typing.tryLock(session)
+		if !ok {
+			return refusal(proto.CodexAnswerBusy, "The Agent is busy.", nil)
+		}
+		defer unlock()
+	} else {
+		defer n.typing.lock(session)()
+	}
 	var card *codexCard
 	if !createdAt.IsZero() {
 		for _, c := range n.codexCardsNow(ctx, session) {
@@ -790,6 +806,9 @@ func (n *Node) codexAnswerAt(ctx context.Context, session, id string, createdAt 
 			}
 		}
 		if card == nil {
+			if waitUntilIdle {
+				return refusal(proto.CodexAnswerGone, "The Agent has ended or the question is no longer open.", nil)
+			}
 			return refusal(screen.PromptChanged, "Codex 已经不在等这个回答了（可能在电脑上答过了，或者这一轮被中断了），这次什么都没输入。", nil)
 		}
 	}
@@ -820,6 +839,8 @@ func (n *Node) codexAnswerAt(ctx context.Context, session, id string, createdAt 
 			return refusal("codex_busy", "Codex is already processing this answer.", nil)
 		}
 		err = n.codexReplyDesktop(ctx, session, card, r)
+	case card.ix.CanQueueAnswer && waitUntilIdle:
+		err = n.deliverCodexQuestion(ctx, session, card, r)
 	case card.ask.Async && n.codexJoined(session):
 		err = n.codexReplyRemote(ctx, session, card, r)
 	case card.ask.Async:

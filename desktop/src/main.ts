@@ -8,6 +8,7 @@ import { parseConnectInput } from "./connect-input.js";
 import { classifyConnectError } from "./connect-errors.js";
 import { allowPinnedSessionRequest, isValidPin, verifyPinnedCertificate } from "./tls-pin.js";
 import type { HubPin } from "./tls-pin.js";
+import { setBadge } from "./badge.js";
 import { installDesktopIPC, DesktopNotifications } from "./ipc.js";
 import { applyDesktopThemeSource, parseDesktopThemeSource } from "./theme-source.js";
 import { applyMacSurfaceStyle, liquidGlassVibrancy, seedMacSurfaceState } from "./surface-style.js";
@@ -26,7 +27,7 @@ import type { UpdateMenuItem } from "./update-state.js";
 import { hubPartition } from "./sessions.js";
 import { installSmokeCapture } from "./smoke.js";
 import { installAutoUpdate } from "./updater.js";
-import { HubWindowLifecycle } from "./hub-window-lifecycle.js";
+import { HubWindowLifecycle, installHubBadgeReset } from "./hub-window-lifecycle.js";
 import { desktopPresence } from "./presence.js";
 import { NotchIsland, installIslandProtocol } from "./island.js";
 import { ISLAND_SCHEME } from "./island-page.js";
@@ -260,6 +261,7 @@ async function showMain(): Promise<BrowserWindow | undefined> {
     },
   });
   mainWindow = current;
+  installHubBadgeReset(current, () => mainWindow, setBadge);
   let surfaceStyle: DesktopSurfaceStyle = initialStyle;
   if (process.platform === "darwin") {
     seedMacSurfaceState(current, {
@@ -393,8 +395,9 @@ async function showMain(): Promise<BrowserWindow | undefined> {
 
 async function showSetup(): Promise<void> {
   if (quitting) return;
-  if (setupWindow && !setupWindow.isDestroyed()) { setupWindow.show(); setupWindow.focus(); return; }
   const isSettings = Boolean(mainWindow && !mainWindow.isDestroyed());
+  if (!isSettings) setBadge(undefined, 0);
+  if (setupWindow && !setupWindow.isDestroyed()) { setupWindow.show(); setupWindow.focus(); return; }
   const isRecovery = !isSettings && connectionFailed && Boolean(hub);
   const bounds = isSettings
     ? { width: 760, height: 560, minWidth: 640, minHeight: 480 }

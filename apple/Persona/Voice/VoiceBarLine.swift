@@ -110,6 +110,9 @@ nonisolated struct VoiceBarLine: Equatable, Sendable {
         if notice?.code == .machineOffline {
             return VoiceBarLine(kind: .offline, text: String(localized: "This computer is offline; what you say can’t be sent"), since: nil, actions: [])
         }
+        if notice?.code == .textNotSent {
+            return VoiceBarLine(kind: .notSent, text: String(localized: "The voice connection dropped. Your message wasn't sent."), since: nil, actions: [])
+        }
         let working = session?.status == .working || session?.state == .working
         if held {
             // Not the paused, listening, muted or asking line: speaking does nothing until the call is off hold. Stop Claude

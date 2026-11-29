@@ -81,6 +81,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    DELETE /api/v1/connectors/{id}/data
 -                    DELETE /api/v1/execution/channels/{name}
 -                    DELETE /api/v1/extensions/-/operations/{op}
+-                    DELETE /api/v1/extensions/{id}/-/auth/loopback/{token}
 -                    DELETE /api/v1/extensions/{id}/-/dev
 -                    DELETE /api/v1/extensions/{id}/-/handoff-rules/{rule}
 -                    DELETE /api/v1/extensions/{id}/-/offload/{cid}/jobs/{job}
@@ -149,6 +150,7 @@ todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    GET /api/v1/agent-shares/{share_id}
 -                    GET /api/v1/agent-shares/{share_id}/messages
 agents.read          GET /api/v1/agents
+agents.read          GET /api/v1/agents/accounts/{source}/{accountId}/avatar
 -                    GET /api/v1/agents/botmux-owner-candidates
 -                    GET /api/v1/agents/display-settings
 -                    GET /api/v1/agents/hidden
@@ -191,6 +193,11 @@ assistant.entries.read GET /api/v1/assistant/entries
 -                    GET /api/v1/assistant/external-source-policies/effective
 -                    GET /api/v1/assistant/feishu/notices
 -                    GET /api/v1/assistant/followups
+health.archive.read  GET /api/v1/assistant/health/archive/batches/{id}
+health.archive.read  GET /api/v1/assistant/health/archive/changes
+health.archive.read  GET /api/v1/assistant/health/archive/samples
+health.archive.read  GET /api/v1/assistant/health/archive/settings
+health.archive.read  GET /api/v1/assistant/health/archive/status
 -                    GET /api/v1/assistant/health/intake
 -                    GET /api/v1/assistant/health/intake/changes
 -                    GET /api/v1/assistant/health/items
@@ -224,6 +231,7 @@ assistant.ask        GET /api/v1/assistant/reporters
 assistant.start_defaults GET /api/v1/assistant/start-defaults
 -                    GET /api/v1/assistant/tasks
 -                    GET /api/v1/assistant/tasks/cron
+-                    GET /api/v1/assistant/tool-visibility
 spaces               GET /api/v1/assistant/track-kinds
 spaces               GET /api/v1/assistant/tracks
 spaces               GET /api/v1/assistant/tracks/launchers
@@ -231,6 +239,7 @@ spaces               GET /api/v1/assistant/tracks/{slug}/conversations
 spaces               GET /api/v1/assistant/tracks/{slug}/space-md
 -                    GET /api/v1/assistant/urgent-call
 assistant.start_defaults GET /api/v1/assistant/worker-presets
+-                    GET /api/v1/auth/extension-loopback/{token}
 -                    GET /api/v1/auth/password/state
 -                    GET /api/v1/auth/readonly-sessions
 -                    GET /api/v1/auth/tokens
@@ -271,9 +280,11 @@ decisions.raise      GET /api/v1/decisions/{id}
 -                    GET /api/v1/extensions/-/widgets
 -                    GET /api/v1/extensions/{id}/-/assistant-data
 -                    GET /api/v1/extensions/{id}/-/auth
+-                    GET /api/v1/extensions/{id}/-/auth/loopback/{token}
 -                    GET /api/v1/extensions/{id}/-/dev/logs
 -                    GET /api/v1/extensions/{id}/-/icon
 -                    GET /api/v1/extensions/{id}/-/image/{token}
+-                    GET /api/v1/extensions/{id}/-/nav-icon
 -                    GET /api/v1/extensions/{id}/-/offload/{cid}/inventory
 -                    GET /api/v1/extensions/{id}/-/offload/{cid}/jobs/{job}
 -                    GET /api/v1/extensions/{id}/-/storage/retained
@@ -282,7 +293,9 @@ decisions.raise      GET /api/v1/decisions/{id}
 -                    GET /api/v1/health
 -                    GET /api/v1/hub/recovery
 -                    GET /api/v1/hub/update
+-                    GET /api/v1/hub/update/backup-scope
 -                    GET /api/v1/hub/update/backups
+-                    GET /api/v1/hub/update/backups/{id}/entries
 -                    GET /api/v1/hub/update/history
 -                    GET /api/v1/imessage
 -                    GET /api/v1/imessage/chats
@@ -489,6 +502,7 @@ agents.read          GET /api/v1/workspaces
 -                    GET {link.StreamPath}
 -                    GET {peerPath}
 -                    PATCH /api/v1/agent-shares/{share_id}
+-                    PATCH /api/v1/assistant/memory/{name}
 inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/looks/uploads/{id}
 -                    PATCH /api/v1/machines/{mid}/files/entry
@@ -559,6 +573,7 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/feishu/notices/action
 -                    POST /api/v1/assistant/feishu/workbench
 -                    POST /api/v1/assistant/followups/{id}/run
+-                    POST /api/v1/assistant/health/archive/batches
 -                    POST /api/v1/assistant/health/intake
 -                    POST /api/v1/assistant/health/intake/import
 -                    POST /api/v1/assistant/health/intake/ui
@@ -624,6 +639,7 @@ decisions.raise      POST /api/v1/decisions/{id}/withdraw
 -                    POST /api/v1/devices/{id}/lock-tests/{test_id}/receipt
 -                    POST /api/v1/error-reports
 -                    POST /api/v1/execution/channels/rollback
+-                    POST /api/v1/execution/channels/{name}/rotate-key
 -                    POST /api/v1/execution/validate
 -                    POST /api/v1/extensions/-/dev
 -                    POST /api/v1/extensions/-/install
@@ -633,6 +649,7 @@ market.refresh_own   POST /api/v1/extensions/-/self/market/refresh
 -                    POST /api/v1/extensions/{id}/-/assistant-data/apply
 -                    POST /api/v1/extensions/{id}/-/attach
 -                    POST /api/v1/extensions/{id}/-/auth/logout
+-                    POST /api/v1/extensions/{id}/-/auth/loopback
 -                    POST /api/v1/extensions/{id}/-/auth/step
 -                    POST /api/v1/extensions/{id}/-/detach
 -                    POST /api/v1/extensions/{id}/-/dev/restart
@@ -880,6 +897,7 @@ assistant.dispatch_policy PUT /api/v1/assistant/dispatch-policy
 -                    PUT /api/v1/assistant/external-source-bindings/{id}
 -                    PUT /api/v1/assistant/external-source-policies
 -                    PUT /api/v1/assistant/feishu/companions
+-                    PUT /api/v1/assistant/health/archive/settings
 -                    PUT /api/v1/assistant/health/items
 -                    PUT /api/v1/assistant/history
 -                    PUT /api/v1/assistant/memory/{name}
@@ -893,6 +911,7 @@ assistant.dispatch_policy PUT /api/v1/assistant/dispatch-policy
 -                    PUT /api/v1/assistant/sessions/{mid}/{sid}/direction
 assistant.start_defaults PUT /api/v1/assistant/start-defaults
 -                    PUT /api/v1/assistant/tasks/{id}
+-                    PUT /api/v1/assistant/tool-visibility
 -                    PUT /api/v1/assistant/track-kinds/{slug}
 spaces               PUT /api/v1/assistant/tracks/{slug}
 spaces               PUT /api/v1/assistant/tracks/{slug}/space-md

@@ -11,6 +11,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Profile tools expose the same operations as settings, without copying credentials into model context.
@@ -208,8 +209,13 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	if tier == "" {
 		return nil
 	}
+	launcher, _ := params["launcher"].(string)
+	model, _ := params["model"].(string)
+	effort, _ := params["effort"].(string)
+	speed, _ := params["speed"].(string)
+	mode, _ := params["permission_mode"].(string)
 	slot := tierStartOf(ctx)
-	facts := tierFacts{}
+	facts := tierFacts{Launcher: launcher, Model: model}
 	if slot != nil {
 		facts.Machine, facts.Keep = slot.machine, slot.keep
 	}
@@ -217,14 +223,17 @@ func (s *Service) applyStartTier(ctx context.Context, params map[string]any) err
 	if err != nil {
 		return err
 	}
+	if pick.Bypass {
+		return nil
+	}
 	t := pick.Tier
-	launcher, _ := params["launcher"].(string)
-	model, _ := params["model"].(string)
-	effort, _ := params["effort"].(string)
-	speed, _ := params["speed"].(string)
-	mode, _ := params["permission_mode"].(string)
-	if layTier(t, &launcher, &model, &effort) {
-		if speed == "" && (model == "" || model == t.Model) {
+	layModel := model
+	if facts.Model != "" && pick.ResolvedModel != "" {
+		layModel = pick.ResolvedModel
+	}
+	if layTier(t, &launcher, &layModel, &effort) {
+		model = layModel
+		if speed == "" && (model == "" || proto.SameLauncherModel(model, t.Model)) {
 			speed = t.Speed
 		}
 		if mode == "" && t.PermissionMode != "" {
@@ -251,7 +260,7 @@ func layTier(t ModelTier, launcher, model, effort *string) bool {
 	if *launcher != "" && *launcher != t.Launcher {
 		return false
 	}
-	if *model != "" && *model != t.Model {
+	if *model != "" && !proto.SameLauncherModel(*model, t.Model) {
 		t.Effort = ""
 	}
 	withTier(t, launcher, model, effort)

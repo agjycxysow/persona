@@ -16,7 +16,7 @@ vi.mock("../../lib/ops", () => ({
 }));
 import { InteractionCard } from "./Interactions";
 import { PENDING_LINE_MS } from "../../lib/card-answer";
-import { getState, reset, upsertSession } from "../../lib/store";
+import { getState, reset, upsertSession, useStore } from "../../lib/store";
 import { t } from "../../i18n";
 import type { Interaction, Session } from "../../lib/types";
 import { loadPages } from "../../lib/lazy-page";
@@ -85,6 +85,27 @@ describe("an answer on its way", () => {
     vi.useRealTimers();
     await act(async () => sent.finish(Promise.reject(new Error("Synthetic refusal"))));
     await flush();
+  });
+
+  it("keeps a queued terminal answer visible and locked until the hub closes the card", async () => {
+    const question = {
+      id: "cxq_queue", machine_id: "m", session_id: "s", kind: "question", tool_name: "request_user_input_async", can_queue_answer: true,
+      created_at: "2026-01-01T00:00:00Z",
+      questions: [{ question: "Color?", multi_select: false, options: [{ label: "Green" }, { label: "Blue" }] }],
+    } as Interaction;
+    Object.assign(getState(), { interactions: [question], answered: {} });
+    function CardFromStore() {
+      const ix = useStore((state) => state.interactions.find((card) => card.id === question.id));
+      return ix ? <InteractionCard ix={ix} /> : null;
+    }
+    act(() => root.render(<CardFromStore />));
+    act(() => host.querySelector<HTMLButtonElement>("button[aria-pressed]")!.click());
+    await act(async () => sent.finish({ ok: true, status: "queued" }));
+    await flush();
+    expect(sent.calls).toEqual([{ answers: { "Color?": "Green" } }]);
+    expect(getState().interactions[0]?.answer_delivery).toBe("queued");
+    expect(host.querySelector("[data-card-pending]")?.textContent).toBe(t("chat-interactions.answer_queued"));
+    expect(host.querySelector("fieldset[disabled]")).toBeTruthy();
   });
 
   it("blocks QuestionCard global digit shortcuts across a remount while an offline answer is pending", async () => {

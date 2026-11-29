@@ -334,6 +334,57 @@ func TestInboxP2PTitleUsesOtherSender(t *testing.T) {
 	}
 }
 
+// The bot of Persona's channel config can be a different app from the one bound to lark-cli (the user picked another
+// lark-cli profile). Its replies in the owner's chat must not come back through Inbox as new conversations, which
+// would wake a reply to its own message and loop; an ordinary user message still lands.
+func TestInboxDropsChannelBotMessagesWhenLarkCLIIsBoundToAnotherApp(t *testing.T) {
+	c := inboxTestConnector(t, "inbox_bot_loop")
+	c.ownBotAppID = func(context.Context) string { return "cli_other" } // the channel bot; lark-cli is bound to cli_example
+	if _, err := c.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	items := inboxThings(t, c)
+	if _, ok := items["larkcli:chat:oc_example_other_dm"]; ok {
+		t.Fatalf("channel bot message entered Inbox: %#v", items)
+	}
+	if _, ok := items["larkcli:chat:oc_example_bound_dm"]; ok {
+		t.Fatalf("bound app message entered Inbox: %#v", items)
+	}
+	user, ok := items["larkcli:chat:oc_example_user_dm"]
+	if !ok || user.Kind != "dm" {
+		t.Fatalf("ordinary user message did not land: %#v", items)
+	}
+	c.inboxMu.Lock()
+	_, seen := c.inboxSeen["om_example_other_app"]
+	c.inboxMu.Unlock()
+	if !seen {
+		t.Fatal("channel bot message was not marked seen")
+	}
+}
+
+func TestIsOwnAppMessage(t *testing.T) {
+	bot := func(id, appID string) adapter.Message {
+		return adapter.Message{Sender: adapter.Sender{ID: id, AppID: appID, IDType: "app_id", SenderType: "app"}}
+	}
+	user := adapter.Message{Sender: adapter.Sender{ID: "cli_bot", SenderType: "user", IDType: "open_id"}}
+	for name, tc := range map[string]struct {
+		msg  adapter.Message
+		apps []string
+		want bool
+	}{
+		"bound app":            {bot("cli_a", ""), []string{"cli_a", "cli_b"}, true},
+		"channel bot":          {bot("cli_b", ""), []string{"cli_a", "cli_b"}, true},
+		"channel bot by appid": {bot("", "cli_b"), []string{"cli_a", "cli_b"}, true},
+		"foreign bot":          {bot("cli_c", ""), []string{"cli_a", "cli_b"}, false},
+		"no own apps":          {bot("cli_a", ""), nil, false},
+		"user with same id":    {user, []string{"cli_bot"}, false},
+	} {
+		if got := isOwnAppMessage(tc.msg, tc.apps); got != tc.want {
+			t.Errorf("%s: isOwnAppMessage = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestInboxDropsBoundAppMessagesButKeepsOtherBots(t *testing.T) {
 	c := inboxTestConnector(t, "inbox_bot_loop")
 	moved, err := c.Poll(context.Background())

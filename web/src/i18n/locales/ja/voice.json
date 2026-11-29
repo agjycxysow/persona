@@ -99,5 +99,7 @@
   "end_target": "このチャットでは音声を使えません",
   "end_target_forbidden": "このブラウザーはこのチャットで音声を使えません",
   "end_machine_offline": "このコンピューターはオフラインです",
-  "end_failed": "音声で問題が発生しました"
+  "end_failed": "音声で問題が発生しました",
+  "speaker_interrupt_hint": "スピーカーモードでは、ボタンをタップして発話を止められます。",
+  "text_not_sent": "音声接続が切れたため、メッセージを送信できませんでした。"
 }

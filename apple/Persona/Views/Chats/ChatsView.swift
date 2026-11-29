@@ -1065,7 +1065,7 @@ private struct AgentsList: View {
 
     private func machine(_ ref: MachineRef) -> Machine? { lookup.machines[ref] }
 
-    private var showsHerdrNotices: Bool { query.isEmpty && model.connection.shown == .online && !herdrStopped.isEmpty }
+    private var showsHerdrNotices: Bool { query.isEmpty && model.connection.shown == .online && (!herdrStopped.isEmpty || !orcaStopped.isEmpty) }
 
     /// Beside the split (the Mac): the 「herdr 没在运行」 rows under the filter bar, not as the list's first section, which
     /// a grouped list pads above for a header (an empty band between the bar and the row; `docs/lessons/macos.md`).
@@ -1077,6 +1077,19 @@ private struct AgentsList: View {
                     .padding(.vertical, Theme.Space.s)
                 Divider().padding(.leading, Theme.Space.page)
             }
+            ForEach(orcaStopped) { machine in
+                OrcaNoticeRow(machine: machine)
+                    .padding(.horizontal, Theme.Space.page)
+                    .padding(.vertical, Theme.Space.s)
+                Divider().padding(.leading, Theme.Space.page)
+            }
+        }
+    }
+
+    private var orcaStopped: [Machine] {
+        machines.filter { machine in
+            OrcaNoticeRow.stopped(machine) && (machineFilter.isEmpty || machine.ref.path == machineFilter) &&
+                (!model.isMultiHub || HubFilter.matches(hubFilter, machine.group))
         }
     }
 
@@ -1372,6 +1385,9 @@ private struct AgentsList: View {
                 // "MacBook's herdr is not running" with Start (#1916); beside the split they are under the filter bar (`herdrNoticesAbove`).
                 ForEach(herdrStopped) { m in
                     Section { HerdrNoticeRow(machine: m, watch: herdr) }
+                }
+                ForEach(orcaStopped) { m in
+                    Section { OrcaNoticeRow(machine: m) }
                 }
             }
             if !needsYou.isEmpty && query.isEmpty {

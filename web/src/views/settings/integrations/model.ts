@@ -9,7 +9,7 @@ import {
   checkUpdate, CONFIGURATION_VERSION, ConfigurationError,
   type ConfigurationDocument, type ConfigurationSource,
 } from "../../../lib/configuration/contract";
-import { fieldPath, type ExtensionField } from "../../../lib/extensions";
+import { fieldPath, type ExtensionField, type ExtensionSecret } from "../../../lib/extensions";
 import { sameManager } from "../../../lib/manager-choice";
 import type { ResourceConfiguration } from "./resourceConfiguration";
 
@@ -118,6 +118,56 @@ export function partitionExtensionFields(fields: readonly ExtensionField[] | und
   return out;
 }
 
+/** Auto-tiers top-level extension secrets (zero schema change, §2.3):
+ *  - Required or unset secrets float up to L2 Connection ("Credentials & required keys")
+ *  - Already-set optional secrets stay in L3 ("More configuration & advanced settings"). */
+export function partitionExtensionSecrets(secrets: readonly ExtensionSecret[] | undefined): {
+  required: ExtensionSecret[];
+  optional: ExtensionSecret[];
+} {
+  const required: ExtensionSecret[] = [];
+  const optional: ExtensionSecret[] = [];
+  if (!secrets?.length) return { required, optional };
+  for (const s of secrets) {
+    if (s.list) continue;
+    if (s.required === false) optional.push(s);
+    else if (s.required || !s.set) required.push(s);
+    else optional.push(s);
+  }
+  return { required, optional };
+}
+
+function fieldHasRequired(f: ExtensionField): boolean {
+  if (f.required) return true;
+  if (f.type === "object" && f.fields?.length) return f.fields.some(fieldHasRequired);
+  return false;
+}
+
+/** Auto-tiers unsectioned legacy extension config fields (zero schema change, §2.3):
+ *  - `<= 6` fields remain in L2 Core settings
+ *  - `> 6` fields keep required fields, boolean toggles, priority fields (e.g. `node_machines`),
+ *    and the first object group in L2 Core settings; all other optional fields/groups fold into L3. */
+export function tierGeneralExtensionFields(
+  fields: readonly ExtensionField[],
+  priorityNames?: readonly string[],
+): { core: ExtensionField[]; overflow: ExtensionField[] } {
+  if (fields.length <= 6) return { core: [...fields], overflow: [] };
+  const priority = new Set(priorityNames ?? []);
+  const core: ExtensionField[] = [];
+  const overflow: ExtensionField[] = [];
+  let keptFirstObject = false;
+  for (const f of fields) {
+    const isFirstObject = f.type === "object" && !keptFirstObject;
+    if (isFirstObject) keptFirstObject = true;
+    if (fieldHasRequired(f) || f.type === "boolean" || priority.has(f.name) || isFirstObject) {
+      core.push(f);
+    } else {
+      overflow.push(f);
+    }
+  }
+  return { core, overflow };
+}
+
 /** Whether any field (or nested object field) in `fields` currently carries a validation error. */
 export function fieldsHaveError(
   fields: readonly ExtensionField[],
@@ -179,6 +229,7 @@ export function channelRoutingDocument(d: ChannelDetail, saved = false): Configu
   const idleHours = typeof d.thread_idle_hours === "number" && Number.isFinite(d.thread_idle_hours)
     ? Math.max(0, Math.trunc(d.thread_idle_hours))
     : 0;
+  const showIdleHours = mode !== "channel_default";
   return {
     schema_version: CONFIGURATION_VERSION,
     id: `channel-routing-${d.id}`,
@@ -218,9 +269,9 @@ export function channelRoutingDocument(d: ChannelDetail, saved = false): Configu
               ],
             },
           },
-          {
+          ...(showIdleHours ? [{
             id: "thread_idle_hours",
-            kind: "number",
+            kind: "number" as const,
             default: 0,
             title: t("settings-integrations.thread_idle_hours_title"),
             description: t("settings-integrations.thread_idle_hours_description"),
@@ -242,13 +293,13 @@ export function channelRoutingDocument(d: ChannelDetail, saved = false): Configu
                 description: t("settings-integrations.thread_idle_examples_value"),
               },
             ],
-          },
+          }] : []),
         ],
       },
     ],
     values: {
       thread_mode: mode,
-      thread_idle_hours: idleHours,
+      ...(showIdleHours && { thread_idle_hours: idleHours }),
     },
     ...(saved && {
       notices: {

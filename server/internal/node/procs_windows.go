@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,6 +12,11 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// errIncompleteWinProcRead marks a process whose PEB or command line could not be read whole. It remains incomplete
+// even if the process exits while the snapshot is being walked: the caller cannot tell whether it used a temporary
+// Claude root, so a complete-scan-only decision must keep that root.
+var errIncompleteWinProcRead = errors.New("incomplete Windows process read")
 
 // winProc is one process as Windows reports it: what /proc gives on Linux. Read from the process's PEB (its
 // RTL_USER_PROCESS_PARAMETERS), which a process of the same user may read.
@@ -21,7 +27,8 @@ type winProc struct {
 	cwd       string
 	start     time.Time
 	// env holds only the variables asked for (upper-case names): the rest of it (tokens among them) is never kept.
-	env map[string]string
+	env         map[string]string
+	envComplete bool // the whole environment block, not a failed or truncated read
 }
 
 // maxProcEnv caps the environment block read from one process.
@@ -31,11 +38,21 @@ const maxProcEnv = 1 << 20
 // line, working directory, start time and the environment variables named in keys, and the parent of every process
 // (by pid). Processes this user may not read (another user's, protected ones) are left out of procs.
 func listWinProcs(want func(name string) bool, keys ...string) (procs []winProc, parents map[int]int, err error) {
+	procs, parents, _, err = listWinProcsChecked(want, keys...)
+	return procs, parents, err
+}
+
+// listWinProcsChecked is listWinProcs and whether every wanted process this user can still see was read completely.
+// A wanted process that exited before being opened is complete knowledge; a short or unparseable PEB/command-line read
+// remains incomplete even if it exits during the walk. One that still runs but cannot be read may be a claude, so its
+// caller must fail closed.
+func listWinProcsChecked(want func(name string) bool, keys ...string) (procs []winProc, parents map[int]int, complete bool, err error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer windows.CloseHandle(snap)
+	complete = true
 	parents = map[int]int{}
 	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
@@ -46,15 +63,21 @@ func listWinProcs(want func(name string) bool, keys ...string) (procs []winProc,
 		}
 		p, err := readWinProc(e.ProcessID, keys)
 		if err != nil {
+			if errors.Is(err, errIncompleteWinProcRead) || unreadableHere(int(e.ProcessID)) {
+				complete = false
+			}
 			continue
+		}
+		if len(keys) > 0 && !p.envComplete {
+			complete = false
 		}
 		p.pid, p.ppid, p.name = int(e.ProcessID), int(e.ParentProcessID), name
 		procs = append(procs, p)
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return procs, parents, nil
+	return procs, parents, complete, nil
 }
 
 // progName is a command line's program as the scans compare it (isClaudeCmd, agentOfCmd): base name, lower case,
@@ -100,33 +123,61 @@ func readWinProc(pid uint32, keys []string) (winProc, error) {
 	if err != nil {
 		return winProc{}, err
 	}
-	if p.argv, err = windows.DecomposeCommandLine(cmdline); err != nil {
-		p.argv = strings.Fields(cmdline)
+	if p.argv, err = parseWinCommandLine(cmdline); err != nil {
+		return winProc{}, err
 	}
-	if cwd, err := readUnicodeString(h, params, unsafe.Offsetof(rp.CurrentDirectory)+unsafe.Offsetof(rp.CurrentDirectory.DosPath)); err == nil {
-		p.cwd = trimDirSep(cwd)
+	cwd, err := readUnicodeString(h, params, unsafe.Offsetof(rp.CurrentDirectory)+unsafe.Offsetof(rp.CurrentDirectory.DosPath))
+	if err != nil {
+		return winProc{}, err
 	}
+	p.cwd = trimDirSep(cwd)
 	if len(keys) > 0 {
 		size := word(params, unsafe.Offsetof(rp.EnvironmentSize))
 		if size > maxProcEnv {
+			p.envComplete = false
 			size = maxProcEnv
 		}
-		if block, err := readMem(h, word(params, unsafe.Offsetof(rp.Environment)), size); err == nil {
+		if size == 0 {
+			p.envComplete = false
+		} else if block, err := readMem(h, word(params, unsafe.Offsetof(rp.Environment)), size); err == nil && uintptr(len(block)) == size {
 			p.env = pickEnv(utf16Bytes(block), keys)
+			p.envComplete = true
 		}
 	}
 	return p, nil
 }
 
+func parseWinCommandLine(commandLine string) ([]string, error) {
+	if commandLine == "" {
+		return nil, fmt.Errorf("%w: empty command line", errIncompleteWinProcRead)
+	}
+	argv, err := windows.DecomposeCommandLine(commandLine)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errIncompleteWinProcRead, err)
+	}
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("%w: empty command line", errIncompleteWinProcRead)
+	}
+	return argv, nil
+}
+
 // readMem reads n bytes at addr in the process h.
 func readMem(h windows.Handle, addr, n uintptr) ([]byte, error) {
+	return readMemWith(windows.ReadProcessMemory, h, addr, n)
+}
+
+func readMemWith(read func(windows.Handle, uintptr, *byte, uintptr, *uintptr) error,
+	h windows.Handle, addr, n uintptr) ([]byte, error) {
 	if addr == 0 || n == 0 {
-		return nil, errors.New("nothing to read")
+		return nil, fmt.Errorf("%w: nothing to read", errIncompleteWinProcRead)
 	}
 	buf := make([]byte, n)
 	var got uintptr
-	if err := windows.ReadProcessMemory(h, addr, &buf[0], n, &got); err != nil && got == 0 {
-		return nil, err
+	if err := read(h, addr, &buf[0], n, &got); err != nil {
+		return nil, fmt.Errorf("%w: %v", errIncompleteWinProcRead, err)
+	}
+	if got != n {
+		return nil, fmt.Errorf("%w: read %d of %d bytes", errIncompleteWinProcRead, got, n)
 	}
 	return buf[:got], nil
 }
@@ -145,17 +196,26 @@ func word(b []byte, off uintptr) uintptr {
 
 // readUnicodeString reads the UNICODE_STRING at off in b (bytes of a struct read from h): its text, from h.
 func readUnicodeString(h windows.Handle, b []byte, off uintptr) (string, error) {
+	return readUnicodeStringWith(func(addr, n uintptr) ([]byte, error) {
+		return readMem(h, addr, n)
+	}, b, off)
+}
+
+func readUnicodeStringWith(read func(uintptr, uintptr) ([]byte, error), b []byte, off uintptr) (string, error) {
 	var us windows.NTUnicodeString
 	if uintptr(len(b)) < off+unsafe.Sizeof(us) {
-		return "", errors.New("short read")
+		return "", fmt.Errorf("%w: short UNICODE_STRING", errIncompleteWinProcRead)
 	}
 	n := uintptr(binary.LittleEndian.Uint16(b[off:]))
 	if n == 0 {
 		return "", nil
 	}
-	text, err := readMem(h, word(b, off+unsafe.Offsetof(us.Buffer)), n)
+	text, err := read(word(b, off+unsafe.Offsetof(us.Buffer)), n)
 	if err != nil {
 		return "", err
+	}
+	if uintptr(len(text)) != n || n%2 != 0 {
+		return "", fmt.Errorf("%w: read %d of %d Unicode bytes", errIncompleteWinProcRead, len(text), n)
 	}
 	return utf16Bytes(text), nil
 }

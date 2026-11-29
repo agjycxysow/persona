@@ -49,6 +49,7 @@ struct LarkReactionPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.larkManager) private var manager
     @Environment(\.larkGroup) private var group
+    @Environment(\.messagingSource) private var messagingSource
 
     var body: some View {
         let catalog = LarkMedia.shared.catalog(manager)
@@ -76,7 +77,7 @@ struct LarkReactionPicker: View {
             .navigationTitle("Add Reaction")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose { dismiss() } }
-            .onAppear { LarkMedia.shared.loadEmojiCatalog(manager: manager, using: AppModel.shared.larkAPI(group: group)) }
+            .onAppear { LarkMedia.shared.loadEmojiCatalog(manager: manager, using: AppModel.shared.larkAPI(group: group, source: messagingSource)) }
         }
         .presentationDetents([.medium, .large])
     }
@@ -111,6 +112,7 @@ struct LarkMomentsCard: View {
     var part: LarkPart
     @Environment(\.larkContext) private var context
     @Environment(\.larkAccount) private var larkAccount
+    @Environment(\.messagingSource) private var messagingSource
     @Environment(\.larkManager) private var larkManager
     @Environment(\.larkGroup) private var larkGroup
     @State private var preview: LarkURLPreview?
@@ -148,7 +150,7 @@ struct LarkMomentsCard: View {
         }
         .buttonStyle(.plain)
         .task(id: part.url) {
-            guard let mid = context.messageID, let url = part.url, let api = AppModel.shared.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount) else { return }
+            guard let mid = context.messageID, let url = part.url, let api = AppModel.shared.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount, source: messagingSource) else { return }
             preview = try? await api.larkURLPreview(message: mid, url: url)
         }
         .sheet(isPresented: $reading) { if let id = LarkMoments.postID(part.url) { LarkMomentsPostView(postID: id, link: part.url, manager: larkManager) } }
@@ -161,6 +163,7 @@ struct LarkMomentsPostView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.larkAccount) private var larkAccount
+    @Environment(\.messagingSource) private var messagingSource
     @Environment(\.larkGroup) private var larkGroup
     var postID: String
     var link: String?
@@ -231,8 +234,8 @@ struct LarkMomentsPostView: View {
             }
             .task {
                 await model.readMessagingSource(group: larkGroup, manager: manager)
-                guard let api = model.larkAPI(group: larkGroup, manager: manager, account: larkAccount) else { return }
-                LarkMedia.shared.loadEmojiCatalog(manager: manager, using: model.larkAPI(group: larkGroup))
+                guard let api = model.larkAPI(group: larkGroup, manager: manager, account: larkAccount, source: messagingSource) else { return }
+                LarkMedia.shared.loadEmojiCatalog(manager: manager, using: model.larkAPI(group: larkGroup, source: messagingSource))
                 async let c = api.larkMomentsComments(postID)
                 do { post = try await api.larkMomentsPost(postID) } catch { self.error = error.localizedDescription }
                 comments = (try? await c) ?? []

@@ -50,6 +50,32 @@ struct VoiceConversationTests {
         #expect(try #require(socket.start)["echo_cancellation"] as? Bool == false)
     }
 
+    @Test func streamingVoiceExplainsTapToInterruptAfterEchoCancellationFallsBack() async throws {
+        let rig = VoiceRig()
+        let (call, socket) = await started(rig)
+        rig.audio.cancelsEcho = false // system audio finishes setting up after the start frame
+        socket.deliver(#"{"type":"ready","protocol":2,"streaming_tts":true}"#)
+        #expect(call.mustTapToInterrupt)
+        #expect(socket.texts.contains(VoiceMessage.echoCancellation(false)))
+
+        call.interruptSpeech()
+        #expect(socket.texts.last == VoiceMessage.interrupt)
+        rig.audio.cancelsEcho = true
+        rig.audio.emit(.echoCancellation(true))
+        #expect(!call.mustTapToInterrupt)
+        #expect(socket.texts.last == VoiceMessage.echoCancellation(true))
+        call.end(.user)
+    }
+
+    @Test func olderVoiceServiceDoesNotShowTheStreamingHint() async {
+        let rig = VoiceRig()
+        rig.audio.cancelsEcho = false
+        let (call, socket) = await live(rig)
+        #expect(!call.mustTapToInterrupt)
+        #expect(socket.texts.count == 1)
+        call.end(.user)
+    }
+
     /// #5904: Only Send What I Just Said turned off on this device (its preference, per group and extension) goes in
     /// `start` as speech_gate false; on, the default, as true: always said, it tells the extension this app has Send
     /// Anyway (an app from before it says nothing, and the hub then offers none; an older extension ignores it).

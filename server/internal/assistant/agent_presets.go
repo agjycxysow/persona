@@ -60,7 +60,7 @@ func (s *Service) agentStartTier(ctx context.Context, m Device, tier, launcher s
 	if tier == "" {
 		return a2aRun{}, nil
 	}
-	pick, err := s.pickTierCandidate(ctx, tier, tierFacts{Machine: m.ID}) // the tier's candidate for the computer it starts on
+	pick, err := s.pickTierCandidate(ctx, tier, tierFacts{Machine: m.ID, Launcher: launcher}) // the tier's candidate for the computer it starts on
 	if err != nil {
 		return a2aRun{}, err
 	}

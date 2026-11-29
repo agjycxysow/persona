@@ -10243,6 +10243,602 @@
     {
       "name": "assistant",
       "value": "Assistant"
+    },
+    {
+      "name": "spaces_title",
+      "value": "Spaces"
+    },
+    {
+      "name": "spaces_unsupported_title",
+      "value": "Spaces not available"
+    },
+    {
+      "name": "spaces_unsupported_message",
+      "value": "Update the Hub to organize conversations and notes into dedicated Spaces."
+    },
+    {
+      "name": "spaces_failed_title",
+      "value": "Couldn’t load Spaces"
+    },
+    {
+      "name": "spaces_empty_title",
+      "value": "No Spaces yet"
+    },
+    {
+      "name": "spaces_empty_message",
+      "value": "Create a Space to keep one part of your life—conversations, notes, and privacy settings—together."
+    },
+    {
+      "name": "spaces_conversations_title",
+      "value": "Conversations"
+    },
+    {
+      "name": "spaces_conversations_empty",
+      "value": "No conversations in this Space yet."
+    },
+    {
+      "name": "space_new_title",
+      "value": "New Space"
+    },
+    {
+      "name": "space_new_action",
+      "value": "New"
+    },
+    {
+      "name": "space_new_intro",
+      "value": "A Space keeps one part of your life together: its own conversations, its own SPACE.md notes, and its own memory."
+    },
+    {
+      "name": "space_new_name_label",
+      "value": "Name"
+    },
+    {
+      "name": "space_new_name_placeholder",
+      "value": "For example: Family, Money, Home"
+    },
+    {
+      "name": "space_new_about_label",
+      "value": "One line about it"
+    },
+    {
+      "name": "space_new_about_placeholder",
+      "value": "Optional"
+    },
+    {
+      "name": "space_new_icon_label",
+      "value": "Icon"
+    },
+    {
+      "name": "space_new_kind_label",
+      "value": "Type"
+    },
+    {
+      "name": "space_create_action",
+      "value": "Create"
+    },
+    {
+      "name": "space_creating",
+      "value": "Creating…"
+    },
+    {
+      "name": "space_create_name_taken",
+      "value": "Another Space already uses this name. Try another one."
+    },
+    {
+      "name": "space_about_title",
+      "value": "About this Space"
+    },
+    {
+      "name": "space_md_unavailable",
+      "value": "Can’t read SPACE.md right now. The assistant’s computer may be offline."
+    },
+    {
+      "name": "space_md_empty",
+      "value": "Nothing written yet."
+    },
+    {
+      "name": "space_md_state_prefix",
+      "value": "Where things stand: {state}"
+    },
+    {
+      "name": "space_md_editor_hint",
+      "value": "Tell the assistant what this Space is for and how to help here. Managed blocks kept by Persona stay read-only."
+    },
+    {
+      "name": "space_md_editor_placeholder",
+      "value": "For example: who is involved, what to keep track of, how you like answers."
+    },
+    {
+      "name": "space_md_managed_header",
+      "value": "Kept up to date by Persona"
+    },
+    {
+      "name": "space_md_managed_empty",
+      "value": "Nothing yet"
+    },
+    {
+      "name": "space_md_load_latest",
+      "value": "Load latest"
+    },
+    {
+      "name": "space_md_saved_toast",
+      "value": "SPACE.md saved"
+    },
+    {
+      "name": "space_md_error_stale",
+      "value": "This was changed somewhere else while you were editing. Load the latest version and try again."
+    },
+    {
+      "name": "space_md_error_managed",
+      "value": "The part Persona keeps up to date can’t be changed here. Edit only your own text."
+    },
+    {
+      "name": "space_md_error_missing",
+      "value": "This Space has no SPACE.md page to edit yet."
+    },
+    {
+      "name": "space_md_error_offline",
+      "value": "The assistant’s computer is offline or needs an update. Try again later."
+    },
+    {
+      "name": "space_md_error_other",
+      "value": "Couldn’t save SPACE.md."
+    },
+    {
+      "name": "space_categories_title",
+      "value": "Personal information here"
+    },
+    {
+      "name": "space_categories_none",
+      "value": "None chosen"
+    },
+    {
+      "name": "space_archive_action",
+      "value": "Archive Space"
+    },
+    {
+      "name": "space_archive_confirm_title",
+      "value": "Archive {name}?"
+    },
+    {
+      "name": "space_archive_confirm_message",
+      "value": "The Space leaves the list. Its conversations and files stay on the assistant’s computer."
+    },
+    {
+      "name": "space_archived_toast",
+      "value": "{name} archived"
+    },
+    {
+      "name": "space_category_health",
+      "value": "Health"
+    },
+    {
+      "name": "space_category_finance",
+      "value": "Money"
+    },
+    {
+      "name": "space_category_relationships",
+      "value": "Relationships"
+    },
+    {
+      "name": "space_category_emotion",
+      "value": "Feelings"
+    },
+    {
+      "name": "space_category_legal_id",
+      "value": "IDs & legal"
+    },
+    {
+      "name": "space_icon_layers",
+      "value": "Layers"
+    },
+    {
+      "name": "space_icon_book",
+      "value": "Book"
+    },
+    {
+      "name": "space_icon_wallet",
+      "value": "Wallet"
+    },
+    {
+      "name": "space_icon_home",
+      "value": "Home"
+    },
+    {
+      "name": "space_icon_leaf",
+      "value": "Leaf"
+    },
+    {
+      "name": "space_icon_car",
+      "value": "Car"
+    },
+    {
+      "name": "space_icon_calendar",
+      "value": "Calendar"
+    },
+    {
+      "name": "space_icon_star",
+      "value": "Star"
+    },
+    {
+      "name": "space_icon_flag",
+      "value": "Flag"
+    },
+    {
+      "name": "space_icon_users",
+      "value": "People"
+    },
+    {
+      "name": "space_icon_music",
+      "value": "Music"
+    },
+    {
+      "name": "space_icon_camera",
+      "value": "Camera"
+    },
+    {
+      "name": "space_icon_chart",
+      "value": "Chart"
+    },
+    {
+      "name": "space_icon_target",
+      "value": "Target"
+    },
+    {
+      "name": "space_icon_smile",
+      "value": "Smile"
+    },
+    {
+      "name": "space_icon_sun",
+      "value": "Sun"
+    },
+    {
+      "name": "directions_title",
+      "value": "Directions"
+    },
+    {
+      "name": "directions_unsupported_title",
+      "value": "Directions not available"
+    },
+    {
+      "name": "directions_unsupported_message",
+      "value": "Directions appear on the default assistant when the Hub supports the direction tree."
+    },
+    {
+      "name": "directions_failed_title",
+      "value": "Couldn’t load Directions"
+    },
+    {
+      "name": "directions_empty_title",
+      "value": "No Directions yet"
+    },
+    {
+      "name": "directions_empty_message",
+      "value": "Pin a conversation as a direction to supervise its tasks and filed sessions here."
+    },
+    {
+      "name": "directions_secretary",
+      "value": "Secretary"
+    },
+    {
+      "name": "directions_count_needs_you",
+      "value": "{count} need you"
+    },
+    {
+      "name": "directions_count_active",
+      "value": "{count} active"
+    },
+    {
+      "name": "directions_count_done",
+      "value": "{count} done"
+    },
+    {
+      "name": "directions_gone_title",
+      "value": "Not Available"
+    },
+    {
+      "name": "directions_gone_message",
+      "value": "This direction is no longer available."
+    },
+    {
+      "name": "directions_ended_banner",
+      "value": "This direction has ended. You can inspect its history, but nothing can be moved."
+    },
+    {
+      "name": "directions_in_progress_title",
+      "value": "In Progress"
+    },
+    {
+      "name": "directions_untitled_todo",
+      "value": "Untitled To-do"
+    },
+    {
+      "name": "directions_added_here_title",
+      "value": "Added Here"
+    },
+    {
+      "name": "directions_collapse_all",
+      "value": "Collapse All"
+    },
+    {
+      "name": "directions_expand_all",
+      "value": "Expand All"
+    },
+    {
+      "name": "directions_sessions_unavailable",
+      "value": "Couldn’t read filed sessions right now."
+    },
+    {
+      "name": "directions_filed_empty",
+      "value": "No sessions filed under this direction yet."
+    },
+    {
+      "name": "directions_show_first",
+      "value": "Show First {count}"
+    },
+    {
+      "name": "directions_show_all",
+      "value": "Show All {count}"
+    },
+    {
+      "name": "directions_added_by_you",
+      "value": "Added by you"
+    },
+    {
+      "name": "directions_added_by_leader",
+      "value": "Opened from this chat"
+    },
+    {
+      "name": "directions_standing_not_known",
+      "value": "Not known yet"
+    },
+    {
+      "name": "directions_standing_added",
+      "value": "Added earlier"
+    },
+    {
+      "name": "directions_standing_computer_removed",
+      "value": "Computer removed"
+    },
+    {
+      "name": "directions_task_review",
+      "value": "To verify"
+    },
+    {
+      "name": "directions_task_stuck",
+      "value": "Stuck"
+    },
+    {
+      "name": "directions_task_planned",
+      "value": "Not started"
+    },
+    {
+      "name": "push_intercepts_title",
+      "value": "Push Intercepts"
+    },
+    {
+      "name": "push_intercepts_unsupported_title",
+      "value": "Push Intercepts unavailable"
+    },
+    {
+      "name": "push_intercepts_unsupported_message",
+      "value": "Update the Hub to use Low-Distraction Mode and inspect held notifications."
+    },
+    {
+      "name": "push_ln_mode_title",
+      "value": "Low-Distraction Mode"
+    },
+    {
+      "name": "push_ln_mode_subtitle",
+      "value": "Hold quiet updates and duplicate pushes for your briefing."
+    },
+    {
+      "name": "push_ln_mode_off_note",
+      "value": "Low-Distraction Mode is off. Notifications are delivered normally without holding."
+    },
+    {
+      "name": "push_intercepts_failed",
+      "value": "Couldn’t load held pushes. Check the connection and retry."
+    },
+    {
+      "name": "push_intercepts_empty",
+      "value": "No pushes were held today."
+    },
+    {
+      "name": "push_intercepts_no_summary",
+      "value": "No summary"
+    },
+    {
+      "name": "push_intercepts_p1_header",
+      "value": "P1 · Needs Your Review"
+    },
+    {
+      "name": "push_intercepts_p2_header",
+      "value": "P2 · Quiet"
+    },
+    {
+      "name": "push_intercept_reason_dedup",
+      "value": "A related push already alerted in the last 12 hours"
+    },
+    {
+      "name": "push_intercept_reason_silent",
+      "value": "Kept silent"
+    },
+    {
+      "name": "push_intercept_reason_briefing",
+      "value": "Held for the briefing"
+    },
+    {
+      "name": "owner_approval_title",
+      "value": "Exact Approval Replies"
+    },
+    {
+      "name": "owner_approval_unsupported_title",
+      "value": "Approval settings unavailable"
+    },
+    {
+      "name": "owner_approval_unsupported_message",
+      "value": "Update the Hub to configure exact-reply approvals and action card persistence."
+    },
+    {
+      "name": "owner_approval_reply_toggle",
+      "value": "Approve a Batch with an Exact Reply"
+    },
+    {
+      "name": "owner_approval_persistent_toggle",
+      "value": "Keep Unanswered Proposals Until Answered"
+    },
+    {
+      "name": "owner_approval_toggle_footer",
+      "value": "Off by default. An exact reply approves only the displayed original text, recipients, and actions once. Never creates an Always rule."
+    },
+    {
+      "name": "owner_approval_phrases_header",
+      "value": "Approval Phrases"
+    },
+    {
+      "name": "owner_approval_phrases_placeholder",
+      "value": "One exact phrase per line"
+    },
+    {
+      "name": "owner_approval_phrases_footer",
+      "value": "One trimmed phrase per line (up to 8 unique phrases, 1–32 chars each). An empty list disables reply approval."
+    },
+    {
+      "name": "owner_approval_save_phrases",
+      "value": "Save Phrases"
+    },
+    {
+      "name": "owner_approval_saved_toast",
+      "value": "Approval phrases saved"
+    },
+    {
+      "name": "owner_approval_error_too_many",
+      "value": "At most 8 approval phrases are allowed."
+    },
+    {
+      "name": "owner_approval_error_length",
+      "value": "Each phrase must be 1–32 non-empty characters."
+    },
+    {
+      "name": "owner_approval_error_duplicate",
+      "value": "Approval phrases must be unique."
+    },
+    {
+      "name": "owner_approval_not_confirmed",
+      "value": "The Hub did not confirm this approval setting."
+    },
+    {
+      "name": "owner_approval_phrases_not_confirmed",
+      "value": "The Hub did not confirm these approval phrases."
+    },
+    {
+      "name": "phone_search_alias_push_intercepts",
+      "value": "push intercepts ln-mode quiet notifications low distraction 推送拦截 低打扰 通知"
+    },
+    {
+      "name": "phone_search_alias_owner_approval",
+      "value": "owner approval exact reply phrases persistent action cards 精确回复 审批短语 确认"
+    },
+    {
+      "name": "storage_map_title",
+      "value": "Disk Storage Map"
+    },
+    {
+      "name": "storage_map_rescan",
+      "value": "Rescan"
+    },
+    {
+      "name": "storage_map_root",
+      "value": "Computer"
+    },
+    {
+      "name": "storage_map_no_machine",
+      "value": "No computer available to inspect storage."
+    },
+    {
+      "name": "storage_map_scanning",
+      "value": "Scanning folders on this computer…"
+    },
+    {
+      "name": "storage_map_volume_used",
+      "value": "{used} used of {total}"
+    },
+    {
+      "name": "storage_map_volume_free",
+      "value": "{free} free"
+    },
+    {
+      "name": "storage_map_empty_folder",
+      "value": "No subfolders or itemized entries here."
+    },
+    {
+      "name": "storage_map_box_apps",
+      "value": "Apps"
+    },
+    {
+      "name": "storage_map_box_personal",
+      "value": "Personal Files"
+    },
+    {
+      "name": "storage_map_box_appdata",
+      "value": "App Data"
+    },
+    {
+      "name": "storage_map_box_system",
+      "value": "System"
+    },
+    {
+      "name": "storage_map_box_free",
+      "value": "Free Space"
+    },
+    {
+      "name": "storage_map_box_other",
+      "value": "Other"
+    },
+    {
+      "name": "storage_map_box_unmeasured",
+      "value": "Not Itemized"
+    },
+    {
+      "name": "storage_map_box_bundle",
+      "value": "App Itself"
+    },
+    {
+      "name": "storage_map_box_cache",
+      "value": "Cache"
+    },
+    {
+      "name": "storage_map_box_data",
+      "value": "Data"
+    },
+    {
+      "name": "storage_map_cat_cache",
+      "value": "Caches"
+    },
+    {
+      "name": "storage_map_error_node_outdated",
+      "value": "Update Persona on this computer to view its disk storage map."
+    },
+    {
+      "name": "storage_map_error_offline",
+      "value": "This computer is offline. Reconnect it to inspect disk storage."
+    },
+    {
+      "name": "storage_map_error_read_only",
+      "value": "Only a fully trusted device can inspect this computer’s disk storage."
+    },
+    {
+      "name": "storage_map_error_unsupported",
+      "value": "Update the Hub to inspect machine disk storage."
+    },
+    {
+      "name": "storage_map_error_deadline",
+      "value": "The computer didn’t answer in time. Try again."
+    },
+    {
+      "name": "storage_map_error_failed",
+      "value": "Couldn’t load disk storage usage."
     }
   ]
 }

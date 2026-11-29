@@ -274,8 +274,12 @@ internal data class NewAgentState(
             else list.models.firstOrNull { it.id == configuredModel }
         return running?.efforts
     }
-    /** The efforts a start on a launcher that lists its modes takes (#8261): only those its model lists, none while not known. */
-    val providerEfforts: List<String> get() = if (providerModes == null) emptyList() else modelEfforts.orEmpty()
+    /** Codex and TRAE take the efforts their model lists even when they do not also list permission modes (#13764). */
+    private val listedEffortLauncher: Boolean get() = providerModes != null || agentType == "codex" || agentType == "traex"
+    /** No permission-mode menu, but a model effort menu as on the web. */
+    val listedEffortControl: Boolean get() = providerModes == null && listedEffortLauncher
+    /** The efforts a listed-effort launcher takes (#8261): only those its model lists, none while not known. */
+    val providerEfforts: List<String> get() = if (!listedEffortLauncher) emptyList() else modelEfforts.orEmpty()
     /** The effort a start sends under the existing Claude Code / provider rules; an unsupported preset effort is omitted. */
     val sentEffort: String? get() {
         val efforts = modelEfforts

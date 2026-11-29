@@ -19,6 +19,10 @@ Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.
   fetching, so whichever fetch runs second wins and the other reports a moved base or head for an unchanged PR
   (#16759). Fetch into a per-PR ref (`+pull/<n>/head:<ref>`) and compare that ref.
 
+- A pack writer can outlive a failed Git fetch even after closing its output pipes (#18269). It may still hold an
+  inherited workspace lock after its parent exits. Confirm the inherited descriptors have closed before
+  reaping temporary receive files. On restart, acquiring the workspace lock gives the same evidence.
+
 - Privacy hooks must resolve the tracked default branch, not assume `origin/master` (#733). A new remote branch has an all-zero old SHA, so falling back to that SHA and skipping an unavailable range silently lets its first push through. Test real first pushes to an isolated bare repository, retain existing-ref and deletion controls, and refuse a new branch when no scan base is available.
 
 - PR merges and progress comments must be checked serially (#2024): `gh pr merge` can fail on a new conflict; if a compound shell command does not stop, the "merged" comment after it still goes out. Exit when the merge command fails, and read the PR's `state` again before posting a completion comment; mark it done only on `MERGED`. `mergeable: UNKNOWN` is not confirmation that it can merge, nor proof of a conflict; read back a definite state before acting. On a false report, edit the original comment first, keeping the verified results and the unfinished items; never leave two contradicting progress comments.

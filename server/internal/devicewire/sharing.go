@@ -44,6 +44,12 @@ func IsOwnerAnswer(ctx context.Context) bool {
 	return ok
 }
 
+// WithoutOwnerAnswer prevents a delegated answer or derived message from
+// inheriting the authenticated owner's card provenance.
+func WithoutOwnerAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownerAnswerKey{}, false)
+}
+
 func WithShareAuthority(ctx context.Context, a ShareAuthority) context.Context {
 	return context.WithValue(ctx, shareAuthorityKey{}, a)
 }

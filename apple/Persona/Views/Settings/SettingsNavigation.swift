@@ -113,6 +113,8 @@ enum SettingsCatalog {
                   aliases: String(localized: "settings.search.appearance")),
             .init(id: "language", title: String(localized: "Language & Dictation"), symbol: Theme.Icon.language, group: .device, page: .language,
                   aliases: String(localized: "settings.search.language")),
+            .init(id: "messages", title: String(localized: "Messages [Settings Entry]", defaultValue: "Messages", comment: "Settings › Messages category"), symbol: Theme.Icon.messages, group: .device, page: .messages,
+                  aliases: String(localized: "settings.search.messages", defaultValue: "messages tab sources ai assistants coding agents", comment: "Settings search aliases for Messages")),
             .init(id: "notifications", title: String(localized: "Notifications"), symbol: Theme.Icon.notifications, group: .device, page: .notifications,
                   aliases: String(localized: "settings.search.notifications")),
             .init(id: "translation", title: String(localized: "Translation"), symbol: Theme.Icon.translate, group: .device, page: .translation,
@@ -179,7 +181,7 @@ enum SettingsCatalog {
                        "notifications", "about", "hubs"]
     /// Settings › Advanced: every other row Settings home had, in the order it had them.
     static let advanced = ["knowledgeSelection", "meetings", "agents",
-                           "appearance", "language", "live-screen", "translation", "storage", "health", "alarms", "phoneData",
+                           "messages", "appearance", "language", "live-screen", "translation", "storage", "health", "alarms", "phoneData",
                            "hub", "managers", "persona", "devices"]
     static let coreLimit = 10
 

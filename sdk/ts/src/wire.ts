@@ -127,6 +127,28 @@ export interface ToolNPM {
 }
 
 /**
+ * A sign-in flow the extension supports: steps (fields, device_code, qr) or loopback_oauth (client-owned localhost
+ * HTTP callback).
+ */
+export type AuthMode = "steps" | "loopback_oauth";
+export const AUTH_MODES: readonly AuthMode[] = ["steps", "loopback_oauth"];
+
+/** A AuthMode this app does not know, kept as it came. */
+export interface UnknownAuthMode {
+  unknown: string;
+}
+
+/** A raw AuthMode: one this app knows, or UnknownAuthMode with the raw value. */
+export function parseAuthMode(raw: string): AuthMode | UnknownAuthMode {
+  const known = AUTH_MODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAuthMode = { unknown: raw };
+  return unknown;
+}
+
+/**
  * The extension signs in: its program answers auth.status, auth.step and auth.logout (docs "Sign-in (auth)").
  */
 export interface AuthSpec {
@@ -137,6 +159,8 @@ export interface AuthSpec {
    * do leave it out of its pages.
    */
   page?: string;
+  /** Sign-in flows the extension supports; absent means ["steps"]. */
+  flows?: AuthMode[];
 }
 
 /**
@@ -282,6 +306,7 @@ export interface SecretSpec {
  * A closed vocabulary: a permission the hub does not know fails the install.
  */
 export interface Permissions {
+  browser?: BrowserPermission;
   network?: string[];
   /** The old way: the hub's full token. With hub scopes, the scopes win. */
   hub_api?: boolean;
@@ -320,6 +345,15 @@ export interface Permissions {
    * contributes.auth_relay.
    */
   auth_relay?: boolean;
+}
+
+/**
+ * Sites the extension may open with browser.run. Exact HTTPS origins only: no user information, path, query, fragment
+ * or host wildcard. Hubs normalize the scheme and host to lowercase, drop a trailing slash and the default port 443.
+ * This does not grant network access to the extension's own program.
+ */
+export interface BrowserPermission {
+  sites: string[];
 }
 
 /**
@@ -1104,8 +1138,8 @@ export interface RPCError {
   data?: unknown;
 }
 
-export type ErrorCode = "not_initialized" | "unknown_method" | "wrong_protocol" | "no_capability" | "no_contribution" | "permission_denied" | "timeout" | "unsupported" | (string & {});
-export const ERROR_CODES = ["not_initialized", "unknown_method", "wrong_protocol", "no_capability", "no_contribution", "permission_denied", "timeout", "unsupported"] as const;
+export type ErrorCode = "not_initialized" | "unknown_method" | "wrong_protocol" | "no_capability" | "no_contribution" | "permission_denied" | "browser_site_denied" | "browser_site_guard_unavailable" | "timeout" | "unsupported" | (string & {});
+export const ERROR_CODES = ["not_initialized", "unknown_method", "wrong_protocol", "no_capability", "no_contribution", "permission_denied", "browser_site_denied", "browser_site_guard_unavailable", "timeout", "unsupported"] as const;
 
 /**
  * Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.
@@ -1128,11 +1162,44 @@ export interface AuthStatus {
 }
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before.
+ * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ */
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+
+/** A AuthPromptKind this app does not know, kept as it came. */
+export interface UnknownAuthPromptKind {
+  unknown: string;
+}
+
+/** A raw AuthPromptKind: one this app knows, or UnknownAuthPromptKind with the raw value. */
+export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPromptKind {
+  const known = AUTH_PROMPT_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAuthPromptKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
+ * closed set.
+ */
+export type AuthPromptState = string;
+
+/**
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
+ * callback URL offered by a client that supports loopback_oauth.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
+  /**
+   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
+   * http://[::1]:<port>/...) for loopback_oauth.
+   */
+  callback_url?: string;
 }
 
 export interface AuthField {
@@ -1143,16 +1210,21 @@ export interface AuthField {
 }
 
 /**
- * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter) or a QR
- * code (url, scanned with another app), or done. For device_code and qr the app asks the same step again (no values)
- * every interval seconds.
+ * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
+ * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
+ * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Empty: fields to fill; device_code; qr. */
-  kind?: string;
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  kind?: AuthPromptKind;
   url?: string;
+  /**
+   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
+   * code.
+   */
+  state?: AuthPromptState;
   user_code?: string;
   interval?: number;
   hint?: string;
@@ -3361,8 +3433,8 @@ export interface CardPart {
 /**
  * What a source supports (docs "3. Capabilities"). The apps show only what is supported; an unknown one is ignored.
  */
-export type MessagingCapability = "accounts" | "pinned" | "mentions" | "attachments" | "attachment_replies" | "threads" | "topics" | "reactions" | "read_receipts" | "chat_pins" | "profiles" | "url_previews" | "documents" | "doc_comments" | "posts" | "edit_history" | "translation" | (string & {});
-export const MESSAGING_CAPABILITIES = ["accounts", "pinned", "mentions", "attachments", "attachment_replies", "threads", "topics", "reactions", "read_receipts", "chat_pins", "profiles", "url_previews", "documents", "doc_comments", "posts", "edit_history", "translation"] as const;
+export type MessagingCapability = "send" | "read" | "read_only" | "accounts" | "pinned" | "mentions" | "attachments" | "attachment_replies" | "threads" | "topics" | "reactions" | "read_receipts" | "chat_pins" | "profiles" | "url_previews" | "documents" | "doc_comments" | "posts" | "edit_history" | "translation" | (string & {});
+export const MESSAGING_CAPABILITIES = ["send", "read", "read_only", "accounts", "pinned", "mentions", "attachments", "attachment_replies", "threads", "topics", "reactions", "read_receipts", "chat_pins", "profiles", "url_previews", "documents", "doc_comments", "posts", "edit_history", "translation"] as const;
 
 /**
  * A message box mode besides plain (docs "7. Composer modes"): what is sent is handled by the extension (encoded,

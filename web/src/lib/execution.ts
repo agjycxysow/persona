@@ -46,7 +46,24 @@ export interface ChannelModel {
   context_window?: number;
   max_output_tokens?: number;
   quota_pool?: string;
+  family?: string;
+  caps?: { tools?: boolean; thinking?: boolean; thinking_text?: boolean; images?: boolean };
+  effort_wire?: { via: "param" | "model_suffix" | "none" | string; map?: Record<string, string> };
   edges?: ChannelEdge[];
+}
+
+export type ModelPolicyMode = "fixed" | "passthrough";
+
+export interface ModelPolicy {
+  mode: ModelPolicyMode;
+  discover?: { path: string; protocol?: string; refresh?: string };
+}
+
+/** One protocol a managed channel serves, where, and whether direct API calls may use it. */
+export interface ChannelEndpoint {
+  protocol: string;
+  base_url?: string;
+  api?: boolean;
 }
 
 export interface ChannelQuota {
@@ -58,11 +75,14 @@ export interface ChannelSupply {
   name: string;
   display_name?: string;
   kind: ChannelKind;
+  /** The one runtime of a native sign-in, a shell launcher or a launcher of its own. */
+  runtime?: string;
+  /** The runtimes that run on it, computed by the hub from the protocols. */
   runtimes?: string[];
   endpoints?: string[];
   models?: ChannelModel[];
+  model_policy?: ModelPolicy;
   quota?: ChannelQuota;
-  aliases?: string[];
   rev?: string;
 }
 
@@ -107,15 +127,6 @@ export interface ExecutionCatalog {
   combinations?: CombinationVerdict[];
 }
 
-export interface ChannelBinding {
-  runtime: string;
-  alias: string;
-  api?: string;
-  base_url?: string;
-  model?: string;
-  effort?: string;
-}
-
 /** ChannelConfig as Settings reads it: the key and headers are write-only, a view says only has_key / has_headers. */
 export interface ChannelConfig {
   name: string;
@@ -131,10 +142,12 @@ export interface ChannelConfig {
   share?: string;
   scope_machines?: string[];
   delivery?: string;
-  endpoints: string[];
+  endpoints: ChannelEndpoint[];
   models?: ChannelModel[];
+  model_policy?: ModelPolicy;
   quota?: ChannelQuota;
-  bindings: ChannelBinding[];
+  /** Read-only: the launcher names the hub gives the channel's runtimes and direct APIs. */
+  aliases?: LauncherAlias[];
   replace_launchers?: string[];
   rev?: string;
   updated?: string;
@@ -232,8 +245,8 @@ export const sameSpec = (a: ExecutionSpec, b: ExecutionSpec) => JSON.stringify(c
 /** What a PUT writes: never the read-only fields (has_key, has_headers, rev, updated); empty secrets are left out so the
  *  hub keeps the stored ones. */
 export function writableChannel(c: ChannelConfig): ChannelConfig {
-  const { has_key: _k, has_headers: _h, rev: _r, updated: _u, api_key, headers, ...rest } = c;
-  void _k; void _h; void _r; void _u;
+  const { has_key: _k, has_headers: _h, rev: _r, updated: _u, aliases: _a, api_key, headers, ...rest } = c;
+  void _k; void _h; void _r; void _u; void _a;
   return { ...rest, ...(api_key?.trim() ? { api_key: api_key.trim() } : {}), ...(headers?.trim() ? { headers: headers.trim() } : {}) };
 }
 

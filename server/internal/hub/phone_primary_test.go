@@ -598,4 +598,6 @@ func TestGoldenPhonePrimaryPrompts(t *testing.T) {
 	golden(t, "phone_stand_in", prompts.RenderPhoneStandIn(prompts.PhoneStandIn{Device: "iPad", Primary: "iPhone"}))
 	golden(t, "phone_stand_in.unnamed", prompts.RenderPhoneStandIn(prompts.PhoneStandIn{}))
 	golden(t, "phone_primary_offline", prompts.RenderPhonePrimaryOffline(prompts.PhonePrimaryOffline{Primary: "iPhone"}))
+	golden(t, "phone_tool_not_offered", prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: "iPhone", Tool: "phone_health_summary"}))
+	golden(t, "phone_tool_not_offered.unnamed", prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Tool: "phone_health_summary"}))
 }

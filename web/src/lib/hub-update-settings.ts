@@ -1,13 +1,17 @@
 // Hub settings loads its reads and presentation on demand. The first screen needs only the Hub notice.
 import { t } from "../i18n";
 import { api } from "./api";
-import { workingUpdateTitle, type HubUpdateBackup, type HubUpdateRecord, type HubUpdateStatus } from "./hub-update";
+import { workingUpdateTitle, type HubBackupEntriesResponse, type HubBackupScopeResponse, type HubUpdateBackup, type HubUpdateRecord, type HubUpdateStatus } from "./hub-update";
 
 export const checkHubUpdate = (preview = false) => api<HubUpdateStatus>("/hub/update/check", { method: "POST", json: preview ? { preview: true } : undefined });
 export const startLatestHubUpdate = () => api<HubUpdateStatus>("/hub/update", { method: "POST", json: { target: "latest" } });
 export const cancelHubUpdate = () => api<HubUpdateStatus>("/hub/update/cancel", { method: "POST" });
 export const hubUpdateHistory = () => api<{ history: HubUpdateRecord[] | null }>("/hub/update/history").then(r => r.history ?? []);
 export const hubUpdateBackups = () => api<{ backups: HubUpdateBackup[] }>("/hub/update/backups").then(r => r.backups);
+export const hubUpdateBackupScope = (path?: string) =>
+  api<HubBackupScopeResponse>("/hub/update/backup-scope", { query: path ? { path } : undefined });
+export const hubUpdateBackupEntries = (id: string, path?: string) =>
+  api<HubBackupEntriesResponse>(`/hub/update/backups/${encodeURIComponent(id)}/entries`, { query: path ? { path } : undefined });
 export const applyHubUpdateBackup = (id: string) => api<HubUpdateStatus>(`/hub/update/backups/${encodeURIComponent(id)}/apply`, { method: "POST" });
 
 /** An update is under way (the progress row, no buttons). */

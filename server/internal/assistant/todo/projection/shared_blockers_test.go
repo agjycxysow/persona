@@ -5,6 +5,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func parkedFact(id string, todosV2 bool, ev *ParkEvidence) Facts {
@@ -61,12 +64,12 @@ func TestSharedBlockersGatedByTodosV2(t *testing.T) {
 	}
 	viewsV2 := Views(list, testNow)
 	got := SharedBlockers(list, viewsV2)
-	want := []SharedBlocker{{
+	want := []assistantwire.TodoSharedBlocker{{
 		Key:     "pull_request:https://github.com/acme/app/pull/42",
-		Kind:    SharedBlockerKindPullRequest,
+		Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
 		Label:   "acme/app#42",
 		URL:     "https://github.com/acme/app/pull/42",
-		TodoIDs: []string{"todo_a", "todo_b"},
+		TodoIDs: []wireids.TodoID{"todo_a", "todo_b"},
 		Count:   2,
 	}}
 	if !reflect.DeepEqual(got, want) {
@@ -152,28 +155,28 @@ func TestSharedBlockersNormalizationFilteringAndDeterministicOrder(t *testing.T)
 	got := SharedBlockers(list, views)
 
 	// Expected order: Count desc (3 -> 2 -> 2), then Key asc ("issue:..." < "target:...").
-	want := []SharedBlocker{
+	want := []assistantwire.TodoSharedBlocker{
 		{
 			Key:     "pull_request:https://github.com/nwverse/persona/pull/100",
-			Kind:    SharedBlockerKindPullRequest,
+			Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
 			Label:   "nwverse/persona#100",
 			URL:     "https://github.com/nwverse/persona/pull/100",
-			TodoIDs: []string{"todo_pr_1", "todo_pr_2", "todo_pr_3"},
+			TodoIDs: []wireids.TodoID{"todo_pr_1", "todo_pr_2", "todo_pr_3"},
 			Count:   3,
 		},
 		{
 			Key:     "issue:https://github.com/org/service/issues/77",
-			Kind:    SharedBlockerKindIssue,
+			Kind:    assistantwire.TodoSharedBlockerKindIssue,
 			Label:   "org/service#77",
 			URL:     "https://github.com/org/service/issues/77",
-			TodoIDs: []string{"todo_iss_a", "todo_iss_b"},
+			TodoIDs: []wireids.TodoID{"todo_iss_a", "todo_iss_b"},
 			Count:   2,
 		},
 		{
 			Key:     "target:alice chen",
-			Kind:    SharedBlockerKindExternalTarget,
+			Kind:    assistantwire.TodoSharedBlockerKindExternalTarget,
 			Label:   "Alice Chen",
-			TodoIDs: []string{"todo_tgt_1", "todo_tgt_2"},
+			TodoIDs: []wireids.TodoID{"todo_tgt_1", "todo_tgt_2"},
 			Count:   2,
 		},
 	}

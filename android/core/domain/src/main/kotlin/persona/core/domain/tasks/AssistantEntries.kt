@@ -54,7 +54,8 @@ sealed interface RunningEntry {
      * [supervisorReview]: it is here because its supervisor's review is under way, and its row says so.
      */
     data class Task(val todo: Todo, val status: TriageStatus, val activity: BackgroundWork? = null, val waiting: Boolean = false,
-                    val hasAgentsElsewhere: Boolean = false, val supervisorReview: Boolean = false) : RunningEntry {
+                    val hasAgentsElsewhere: Boolean = false, val supervisorReview: Boolean = false,
+                    val supervisorHandling: Boolean = false) : RunningEntry {
         override val key get() = "task:${todo.id}"
     }
 
@@ -161,7 +162,9 @@ fun assistantEntries(
     val isMain = !main.isNullOrBlank() && main == conversation
     val bySession = persona.core.domain.sort.foldedSessions(sessions, hierarchy).associateBy { GroupKeys.rawKey(it.key) }
     val lookup = { key: SessionKey -> bySession[GroupKeys.rawKey(key)] }
-    val asksOf = interactions.sortedWith(compareBy<Interaction> { parseTime(it.createdAt) ?: Instant.MIN }.thenBy { it.id })
+    val pendingCards = indexPendingCards(interactions)
+    val asksOf = interactions.ownerPendingCards()
+        .sortedWith(compareBy<Interaction> { parseTime(it.createdAt) ?: Instant.MIN }.thenBy { it.id })
         .groupBy { GroupKeys.rawKey(it.homeKey) }
     val time = { at: String? -> parseTime(at) ?: Instant.MIN }
 
@@ -186,15 +189,17 @@ fun assistantEntries(
         val active = if (todo.isDone) emptyList() else todo.activeAgents
         val own = active.filter { homes[it.key] == todo.id }
         val hasAgentsElsewhere = own.size < active.size
-        val allStatus = todo.triageStatus(lookup, now)
+        val allStatus = todo.triageStatus(lookup, now, pendingCards)
+        val ownTodo = if (hasAgentsElsewhere) todo.copy(agents = own) else todo
         val status = if (hasAgentsElsewhere && allStatus == TriageStatus.NeedsYou) {
-            when (val ownStatus = todo.copy(agents = own).triageStatus(lookup, now)) {
+            when (val ownStatus = ownTodo.triageStatus(lookup, now, pendingCards)) {
                 TriageStatus.NotStarted -> TriageStatus.Working
                 else -> ownStatus
             }
         } else allStatus
         val asks = own.flatMap { asksOf[GroupKeys.rawKey(it.key)].orEmpty() }
-        val placed = todo.triage(lookup, now, restored[todo.id] ?: 0L, superseded = todo.id in superseded)
+        val placed = todo.triage(lookup, now, restored[todo.id] ?: 0L, superseded = todo.id in superseded, pendingCards = pendingCards)
+        val supervisorHandling = ownTodo.isSupervisorHandling(status, pendingCards)
         val bucket = when {
             todo.countsAsOpen(placed) -> TodoBucket.Open
             placed.section == TriageSection.Shelved -> TodoBucket.Shelved
@@ -218,7 +223,8 @@ fun assistantEntries(
                 val activity = todo.backgroundWork(lookup)
                 val waiting = activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground }
                 open += RunningEntry.Task(todo, status, activity, waiting, hasAgentsElsewhere,
-                    supervisorReview = reviewing && status in RESTING) to todo.entryRank(status)
+                    supervisorReview = reviewing && status in RESTING,
+                    supervisorHandling = supervisorHandling) to todo.entryRank(status)
             }
             bucket == TodoBucket.Shelved -> shelved += RunningEntry.Task(todo, status, hasAgentsElsewhere = hasAgentsElsewhere)
             else -> {

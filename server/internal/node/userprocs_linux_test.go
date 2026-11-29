@@ -51,12 +51,18 @@ func TestReadProcArgv(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("readProcArgv = %v, want %v", got, want)
 	}
+	if got, complete := readProcArgvChecked(root, uid); !complete || !reflect.DeepEqual(got, want) {
+		t.Fatalf("readProcArgvChecked = %v, %v, want %v, true", got, complete, want)
+	}
 	// Every entry above belongs to the test's user; asked for another user, none is read.
 	if got := readProcArgv(root, uid+1); len(got) != 0 {
 		t.Fatalf("readProcArgv for another uid = %v, want none", got)
 	}
 	if got := readProcArgv(filepath.Join(root, "missing"), uid); len(got) != 0 {
 		t.Fatalf("readProcArgv of a missing root = %v, want none", got)
+	}
+	if _, complete := readProcArgvChecked(filepath.Join(root, "missing"), uid); complete {
+		t.Fatal("readProcArgvChecked of a missing root claimed a complete process table")
 	}
 }
 

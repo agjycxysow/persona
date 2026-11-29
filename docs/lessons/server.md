@@ -1,5 +1,16 @@
 # Lessons: hub / node and networking
 
+## Reds only Postgres or a later hour shows: NUL map keys, fixture times near today (2026-11-29, #18274, #18276)
+
+- A map key joined with NUL came back in the failure-notice book (#18174): every save of `assistant.failure_notices`
+  failed with `22P05` and only the Postgres test showed it, as in #9755 below. Keys of anything saved as JSON use a
+  printable separator (`todo:<id>`) or the JSON tuple encoding; a Postgres-free test can marshal the saved value and
+  look for `\u0000`.
+- A fixture time near today, fed to code that reads the real clock, is a time bomb: an echo test pinned its send to
+  01:00 UTC on the day it merged, and `echoWithin` (2 h of `time.Since`) dropped the echo from 03:00 UTC on every
+  commit. Build such times from `time.Now()`, or hand the code a fixed now when it takes one (`docs/lessons/android.md`
+  has the same pitfall).
+
 ## A stale write gives way only to a newer one already written (2026-11-28, #17826)
 
 #17817 ordered the node's host refreshes so an older snapshot cannot replace a newer one (#2133): each refresh numbers
@@ -2739,6 +2750,8 @@ staged fixture from the package directory, check refreshed contents, and reject 
 ## A node error without a code reads as "the hub is down" (2026-11-10, #1888)
 
 A node method that answers a refusal with a plain `errors.New` / `fmt.Errorf` has no code, so `apierr.Call` treats it as `internal` and the hub answers 502 with the generic `rpc-errors.failed` summary; the real reason survives only in `detail`, which no client shows. Web words every 502 as "the hub can't respond right now", iOS and Android show "The request could not be completed": a dirty worktree or a missing upstream looked like a broken hub. A refusal the user can act on goes out as `refusal(code, english message, data)`, its code goes into `rpcFailureKeys` with a summary in every `rpc-errors` locale (name `{reason}` there to keep git's or the program's own words), and the hub then answers a 409 in the client's language. Success texts follow the same rule: answer a code (`outcome`) the clients put into their own strings, and keep an English `message` for older clients.
+
+An `os` error is no different (2026-11-29, #18227): the file reads (`file.read`, `file.chunk`, thumbnails, `fs.list`, `fs.find`, `machine.files.*`) handed back `lstat …: no such file or directory` as it was, so a file a conversation linked and someone since deleted opened as "The service couldn't complete this request. Try again later. (HTTP 502)". A read of a path that is not there, or under a folder that is not, goes out as `not_found` (`readMissing`, node/files.go), which the hub answers 404 and the apps word as a file that is gone. Tag it where the asked path is looked up, not around a whole method that also runs other programs (thumbnails, conversions): their own missing temp folder or tool is not the user's file.
 
 ## Hot paths: a list encoded whole for each of its readers, a handler built for each request (2026-11-10, #2997)
 

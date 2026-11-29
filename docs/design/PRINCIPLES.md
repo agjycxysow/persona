@@ -60,8 +60,10 @@ Reuse the existing interaction, visual and data patterns; a new pattern needs a 
 - Pages use design-system components and tokens only (`DESIGN_SYSTEM.md` sections 2 and 3); the same action looks and sits the same on every screen and, where the platform allows, on iOS, Android and web (section 7).
 - One label, one definition: a number or state shown under the same name ("Not done", "Needs you") is computed by the same rule on every screen and platform, ideally by one shared function.
 - Moving or adding an entry point follows the place similar entries already use; a new component, pattern or definition goes into `DESIGN_SYSTEM.md` (or the module doc) with why the existing one did not fit.
+- Follow platform and industry conventions (HIG, Material, standard web patterns) and the user's mental model, never internal implementation structure. If a visual choice needs explanation to avoid confusion, redesign it.
+- Keep controls of the same conceptual domain in one predictable home rather than scattering or duplicating them across screens, and align sibling visuals by optical weight and baseline rather than nominal box size alone.
 
-**How to check**: the PR lists the components, patterns and definitions it reused; anything new links its reason in the updated doc. For counts: the same data shows the same number in every place that names it (test or side-by-side screenshots).
+**How to check**: the PR lists the components, patterns and definitions it reused; anything new links its reason in the updated doc. For counts: the same data shows the same number in every place that names it (test or side-by-side screenshots). Verify no unexplained departure from platform or industry conventions and that related controls live in one home.
 
 ## 5. Model and product are separate
 
@@ -70,6 +72,7 @@ Speed, model, persona and features are four separate settings; changing one neve
 - Model choice and speed live in model settings and profiles; product features never hard-code a model or rely on one model's quirks.
 - The avatar, theme color and interface style are independent (`docs/apple/persona.md`); the avatar does not pick a model, and switching models does not change the avatar or the UI.
 - Feature switches decide what Persona can do, not which model does it; switching profiles does not turn features on or off.
+- Keep primary visual identity stable and decoupled from mutable attributes: a main icon, title or visual anchor represents what the entity is, never its mutable configuration, underlying parameter or transient state. Express secondary attributes through subordinate metadata so switching settings never disguises the entity.
 
 **How to check**: the PR names which of the four it touches; a test or manual check shows that switching any other one leaves the change's behavior unchanged.
 

@@ -10,10 +10,19 @@ export interface MemoryFile {
   name: string;
   content: string;
   updated_at?: string;
+  card?: {
+    title: string;
+    category?: string;
+    description?: string;
+    body: string;
+    revision?: string;
+    edit_metadata?: boolean;
+  };
 }
 
 export interface ParsedMemory {
   name?: string;
+  title?: string;
   description?: string;
   type?: string;
   /** The text after the frontmatter (the whole file when there is none). */
@@ -23,9 +32,9 @@ export interface ParsedMemory {
 /** Splits a memory file into its frontmatter and body. `type` may sit under `metadata:` (indented); older files have it
  *  at the top level. Quoted values lose their quotes; empty ones are left out. */
 export function parseMemory(content: string): ParsedMemory {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  if (lines[0]?.trim() !== "---") return { body: content.trim() };
-  const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
+  const lines = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.trimEnd() !== "---") return { body: content.trim() };
+  const end = lines.findIndex((l, i) => i > 0 && (l.trimEnd() === "---" || l.trimEnd() === "..."));
   if (end < 0) return { body: content.trim() };
   const out: ParsedMemory = { body: lines.slice(end + 1).join("\n").trim() };
   for (const line of lines.slice(1, end)) {
@@ -35,7 +44,7 @@ export function parseMemory(content: string): ParsedMemory {
     let value = line.slice(colon + 1).trim();
     if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) value = value.slice(1, -1);
     if (!value) continue;
-    if (key === "name" || key === "description" || key === "type") out[key] = value;
+    if (key === "name" || key === "title" || key === "description" || key === "type") out[key] = value;
   }
   return out;
 }
@@ -54,7 +63,7 @@ export function indexTitles(index: string): Record<string, { title: string; hook
 
 export interface MemoryEntry extends ParsedMemory {
   file: MemoryFile;
-  /** The index's title, else the frontmatter's name, else the file name. */
+  /** The card's title; older hubs derive it for display from the index or note. */
   title: string;
   /** The frontmatter's description, else the index line's hook. */
   detail?: string;
@@ -69,9 +78,13 @@ export function memoryEntries(files: MemoryFile[]): MemoryEntry[] {
     .filter((f) => f.name !== MEMORY_INDEX)
     .sort((a, b) => time(b) - time(a) || a.name.localeCompare(b.name))
     .map((file) => {
+      if (file.card) {
+        const { title, description, category, body } = file.card;
+        return { file, title, body, detail: description, description, type: category };
+      }
       const p = parseMemory(file.content);
       const t = titles[file.name];
-      return { ...p, file, title: t?.title || p.name || file.name, detail: p.description || t?.hook };
+      return { ...p, file, title: t?.title || p.title || p.name || file.name.replace(/\.md$/, "").replace(/[-_]+/g, " "), detail: p.description || t?.hook };
     });
 }
 

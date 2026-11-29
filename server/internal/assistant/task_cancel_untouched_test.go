@@ -41,6 +41,9 @@ func TestSupervisorCancelsUntouchedViewedDispatch(t *testing.T) {
 	}
 }
 
+// Since #18305 an open page alone does not hold a cancellation from the supervising conversation, so only what the
+// owner did recently (a message) still holds it; an Agent that worked, delivered or whose history is unknown no
+// longer turns the open page into a hold. Its conversation and files stay: closing does not stop or remove them.
 func TestViewedDispatchCancellationPreservesWorkAndOwnerInput(t *testing.T) {
 	for _, tc := range []string{"owner event", "owner transcript", "assistant answer", "done report", "delivered file", "unknown history"} {
 		t.Run(tc, func(t *testing.T) {
@@ -66,8 +69,14 @@ func TestViewedDispatchCancellationPreservesWorkAndOwnerInput(t *testing.T) {
 			}
 			f.setItems(items...)
 			_, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "cancelled"})
+			if tc != "owner event" {
+				if err != nil || todoNow(s, todo.ID).DoneAt == nil || len(f.retires()) != 0 {
+					t.Fatalf("an open page held the cancellation, or closing it retired the Agent: %v", err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), "cannot be closed") || todoNow(s, todo.ID).DoneAt != nil {
-				t.Fatalf("viewer protection was lost: %v", err)
+				t.Fatalf("the owner's message did not hold the cancellation: %v", err)
 			}
 		})
 	}

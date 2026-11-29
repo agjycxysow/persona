@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -115,9 +117,9 @@ private val Dot = 7.dp
 private val Holder = 26.dp
 private val None = 0.dp
 
-/** Glass's leading well (iOS `Theme.Size.wellL`), the agent's mark in it (`markL`) and the rim around its corner (`rule`). */
-private val AvatarWell = Tokens.Space.Standard.xxl + Tokens.Space.Standard.xs
-private val AvatarMark = Tokens.Space.Standard.l + Tokens.Space.Standard.xxs / 2
+/** Bare coding Agent avatar slot on Glass rows (28.dp = iOS `Theme.Size.wellXS`), plus rim around its status corner. */
+private val AvatarWell = Tokens.Size.wellXS
+private val AvatarMark = Tokens.Size.icon + Tokens.Space.Standard.xxs
 private val AvatarRim = Tokens.Space.Standard.xxs
 /** Between the well and the row's words (iOS's Avatar row: `Theme.Space.m`). */
 private val AvatarGap get() = Tokens.Space.m
@@ -646,13 +648,13 @@ fun AgentRow(
             Modifier.padding(start = start, top = Tokens.Space.s, bottom = if ((hasMetadata || hasSubagent || placeLine) && !compact) None else Tokens.Space.s),
             verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Top,
         ) {
-            if (avatar) AgentAvatar(requireNotNull(agentMark), shown, waiting) else {
+            if (avatar) AgentAvatar(requireNotNull(agentMark), shown, waiting, Modifier.padding(top = Tokens.Space.xs)) else {
                 // The agent's mark before its state (#6390): what runs there, then how it is doing.
                 agentMark?.let { Box(Modifier.height(mark), contentAlignment = Alignment.Center) { JAgentMark(it) }; Spacer(Modifier.width(Tokens.Space.xs)) }
                 Box(Modifier.size(mark), contentAlignment = Alignment.Center) { JStatusMark(shown) }
             }
             Spacer(Modifier.width(gap))
-            Column(Modifier.weight(1f).padding(top = if (compact) None else Tokens.Space.xxs), content = text)
+            Column(Modifier.weight(1f).padding(top = if (compact || avatar) None else Tokens.Space.xxs), content = text)
             end?.let { Box(Modifier.align(Alignment.CenterVertically)) { it() } }
         }
         val metaIndent = (if (agentMark != null && !avatar) Caret + Tokens.Space.xs else None) + mark + gap
@@ -1059,28 +1061,42 @@ private fun HolderGlyph(status: Status) {
 }
 
 /**
- * Glass's leading mark on an Agents row (iOS `AgentAvatar`, #4338 A9): the agent's mark in a round well, its state on the
- * well's corner, the clock for one that only waits in the background ([waiting]). The corner is rimmed by a ring cut out of
- * the well, so it reads apart from the well on whatever the row sits on (the page, a repository's card, a selected row's
- * plate), as iOS rims it in the row's own background. TalkBack hears the mark's agent; the row says the state.
+ * Glass's leading mark on an Agents row (iOS `AgentAvatar`, #4338 A9): bare colored Agent mark (no circular well),
+ * its bottom-end hosting engine badge inside [JAgentMark], and its live state (`JStatusDot` or background-waiting
+ * clock) at the top-end corner cut out via `BlendMode.Clear` so neither badge overlaps.
  */
 @Composable
-private fun AgentAvatar(mark: AgentMarkSpec, status: Status, waiting: Boolean) {
+private fun AgentAvatar(mark: AgentMarkSpec, status: Status, waiting: Boolean, modifier: Modifier = Modifier) {
     val palette = PersonaTheme.palette
+    val styleStore = LocalAppStyleStore.current
+    val backdrop by styleStore?.agentIconBackdrop?.collectAsState() ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(AgentIconBackdrop.None) }
+    val showEngineBadge by styleStore?.agentEngineBadge?.collectAsState() ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val corner = Tokens.Size.dotXL + AvatarRim * 2
-    Box(Modifier.size(AvatarWell)) {
+    Box(modifier.size(AvatarWell), contentAlignment = Alignment.Center) {
         Box(
             Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
                     val radius = corner.toPx() / 2
-                    val center = Offset(size.width - radius + AvatarRim.toPx(), size.height - radius + AvatarRim.toPx())
+                    val cx = if (rtl) radius - AvatarRim.toPx() else size.width - radius + AvatarRim.toPx()
+                    val center = Offset(cx, radius - AvatarRim.toPx())
                     drawCircle(palette.ink, radius, center, blendMode = BlendMode.Clear)
-                }
-                .clip(CircleShape).background(palette.sunken),
+                },
             contentAlignment = Alignment.Center,
-        ) { JAgentMark(mark, size = AvatarMark) }
-        Box(Modifier.align(Alignment.BottomEnd).offset(AvatarRim, AvatarRim).size(corner), contentAlignment = Alignment.Center) {
+        ) {
+            if (backdrop == AgentIconBackdrop.Circle) {
+                Box(
+                    Modifier.matchParentSize().clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(palette.surfaceStrong)
+                        .border(Hairline, palette.line, androidx.compose.foundation.shape.CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { JAgentMark(mark, size = Tokens.Size.iconXS, showEngineBadge = showEngineBadge) }
+            } else {
+                JAgentMark(mark, size = AvatarMark, showEngineBadge = showEngineBadge)
+            }
+        }
+        Box(Modifier.align(Alignment.TopEnd).offset(AvatarRim, -AvatarRim).size(corner), contentAlignment = Alignment.Center) {
             if (waiting) JIcon(persona.core.designsystem.icons.PersonaIcons.backgroundWaiting, null, size = corner,
                 tint = palette.backgroundWaiting.dot, decorative = true)
             else JStatusDot(status, size = Tokens.Size.dotXL)

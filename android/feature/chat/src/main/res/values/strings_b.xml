@@ -353,6 +353,9 @@
     <string name="chat_modes_launcher_default">Follow launcher</string>
     <string name="chat_modes_launcher_default_detail">Its own approval settings decide what it asks, and may already allow everything</string>
     <string name="chat_modes_bypass_listed_detail">Approves everything without asking; can be switched back in the chat</string>
+    <string name="chat_modes_auto_degraded_bypass">Auto-review is unavailable on this agent; using Full access instead.</string>
+    <string name="chat_modes_auto_unavailable">Auto-review is unavailable on this agent and has been hidden.</string>
+    <string name="chat_modes_auto_degraded_dismiss">Dismiss Auto-review notice</string>
     <string name="chat_modes_effort_hint">Thinking: %1$s</string>
     <string name="chat_modes_hint_separator">", "</string>
     <string name="chat_modes_button_bypass">Mode: Full access</string>

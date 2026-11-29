@@ -67,20 +67,39 @@ func TestTaskRepositoryOwnershipDeploymentReportCannotClaimOthersPRs(t *testing.
 			s.linkInboxTaskURLs(t.Context())
 			set, saved := savedArtifactURLs(t, st, todo.ID)
 			current := todoNow(s, todo.ID)
-			if entry == "model artifacts" && (set.Revision != 0 || len(saved) != 0) {
-				t.Fatalf("unowned model artifacts polluted repository links: links=%v", saved)
-			}
-			for _, row := range set.Repositories {
-				for _, link := range row.Links {
-					if link.Role != repository.LinkRoleReference {
-						t.Fatalf("referenced PRs claimed delivery role: %+v", row.Links)
-					}
-				}
+			if set.Revision != 0 || len(saved) != 0 {
+				t.Fatalf("unowned PRs changed repository links: %v", saved)
 			}
 			if current.PRURL != "" || len(current.PRs) != 0 || it.Agent != nil && it.Agent.TodoID == todo.ID {
 				t.Fatalf("referenced PRs polluted delivery or Inbox routing: links=%v, task=%+v, inbox=%+v", saved, current, it.Agent)
 			}
 		})
+	}
+}
+
+func TestTaskRepositoryOwnershipPreservesExplicitReference(t *testing.T) {
+	ctx := t.Context()
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	todo := agentTask(t, s, f)
+	const explicitPR = "https://github.com/example/project/pull/9"
+	if _, _, err := st.ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
+		{URL: artifactPR, Role: repository.LinkRoleReference},
+		{URL: explicitPR, Role: repository.LinkRoleDelivery},
+	}, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	reply := artifactReportProof(f, todo, "<closeout status=\"done\">\nartifact: pr "+artifactPR+"\n</closeout>", artifactPR)
+	a := todo.Agents[0]
+	s.advanceTaskReplyAt(ctx, todo, a.MachineID, a.SessionID, reply.Text, reply.TS)
+	if role := linkRoles(t, s, todo.ID)[artifactPR]; role != repository.LinkRoleReference {
+		t.Errorf("verified report replaced saved reference role with %q", role)
+	}
+	if current := todoNow(s, todo.ID); current.PRURL != "" || len(current.PRs) != 0 {
+		t.Errorf("verified report reused a saved reference as delivery: %q, %v", current.PRURL, current.PRs)
+	}
+	if pr, err := s.reportedRuntimeDeliveryPR(ctx, todo, a.MachineID, a.SessionID, explicitPR); err != nil || pr != explicitPR {
+		t.Errorf("explicit delivery binding was not accepted: PR=%q err=%v", pr, err)
 	}
 }
 

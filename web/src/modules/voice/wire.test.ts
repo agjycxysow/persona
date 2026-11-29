@@ -7,9 +7,9 @@ const item = (seq: number, role: Item["role"], text: string, kind: Item["kind"] 
 
 describe("voice frames from the extension", () => {
   it("reads ready with its rates, features and target", () => {
-    const f = parseFrame(JSON.stringify({ type: "ready", protocol: 2, features: ["target", "runs", 3], input_rate: 24000, output_rate: 24000, model: "m1",
+    const f = parseFrame(JSON.stringify({ type: "ready", protocol: 2, features: ["target", "runs", 3], input_rate: 24000, output_rate: 24000, model: "m1", streaming_tts: true,
       target: { machine_id: "m", session_id: "s", kind: "agent", agent_label: "Claude Code", machine_name: "Workstation" } }));
-    expect(f).toEqual({ type: "ready", ready: { protocol: 2, features: ["target", "runs"], inputRate: 24000, outputRate: 24000, model: "m1", voice: undefined,
+    expect(f).toEqual({ type: "ready", ready: { protocol: 2, features: ["target", "runs"], inputRate: 24000, outputRate: 24000, model: "m1", voice: undefined, streamingTTS: true,
       target: { machineID: "m", sessionID: "s", kind: "agent", title: undefined, agentLabel: "Claude Code", machineName: "Workstation" } } });
   });
 

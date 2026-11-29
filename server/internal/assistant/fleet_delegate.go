@@ -269,7 +269,7 @@ func (s *Service) delegateNow(ix proto.Interaction, forget func(), since time.Ti
 		} else if err == nil {
 			forget() // no longer pending: no answer from the assistant
 		}
-		if ok || err == nil {
+		if ok || err == nil || errors.Is(err, errCodexAnswerQueued) {
 			s.delegateMark(ix, "delegate_end")
 			return // answered, or no longer pending (the user answered it meanwhile)
 		}

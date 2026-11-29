@@ -1,6 +1,7 @@
-// The two small dialogs the palette's node commands ask with (lib/node-palette.ts): a name for a rename, a yes for a
-// close. Mounted once, with the sidebar, so it is on every first screen: only this watch of lib/node-ask.ts is; the
-// dialogs (views/NodeAskDialog.tsx) load when a command first asks (#17142).
+// The small dialogs commands and safety checks ask with: a name for a rename, a yes for a close, or two safe
+// destinations. Mounted once by the app shell, independent of whether the sidebar is full, folded or absent: only this
+// watch of lib/node-ask.ts is on every first screen; the dialogs (views/NodeAskDialog.tsx) load when a command first asks
+// (#17142).
 import { useSyncExternalStore } from "react";
 import { answerAsk, getAsk, subscribeAsk, type NodeAsk } from "../lib/node-ask";
 import { lazyOverlay } from "./LazyOverlay";
@@ -11,7 +12,8 @@ const NodeAskDialog = lazyOverlay(() => import("./NodeAskDialog").then((m) => m.
 function cancel(ask: NodeAsk) {
   answerAsk();
   if (ask.kind === "text") ask.resolve(null);
-  else ask.resolve(false);
+  else if (ask.kind === "confirm") ask.resolve(false);
+  else ask.resolve(null);
 }
 
 export function NodePrompt() {

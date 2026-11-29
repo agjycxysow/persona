@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// "Also show botmux sessions" in a machine page's header (#2575, #2842): shows the hub's value, a flip PUTs it, a failed save flips back, and an older hub
+// The BotMux switch on a computer's page (#2575, #2842): shows the hub's value, a flip PUTs it, a failed save flips back, and an older hub
 // without the route shows no switch.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -62,10 +62,11 @@ describe("BotmuxSwitch", () => {
     act(() => root.render(<BotmuxSwitch machineID="mac" />));
     await flush();
     expect(sw()?.getAttribute("aria-checked")).toBe("true");
-    expect(sw()?.textContent).toContain("botmux");
+    expect(sw()?.textContent).toContain("同时显示聊天应用会话（BotMux）");
+    expect(sw()?.getAttribute("aria-label")).toBe("同时显示聊天应用会话（BotMux）");
     expect(sw()?.textContent).toContain("开");
     // what it does, for a screen reader too (the hover title is not read out)
-    expect(document.getElementById(sw()!.getAttribute("aria-describedby")!)?.textContent).toContain("botmux");
+    expect(document.getElementById(sw()!.getAttribute("aria-describedby")!)?.textContent).toContain("BotMux");
     act(() => sw()!.click());
     await flush();
     expect(puts).toEqual([{ on: false }]);

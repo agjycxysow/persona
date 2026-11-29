@@ -20,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -28,6 +30,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
 /**
@@ -69,6 +72,8 @@ data class ModelPillContent(
     val failed: Boolean = false,
     /** On an engine handoff the target's mark stays visible in the compact Agent composer. */
     val pendingEngine: Boolean = false,
+    /** Non-standard acknowledged live speed (`fast`, `ultrafast`); null for Standard or unreported (#14495). */
+    val speed: String? = null,
 )
 
 /** A provider's letter tile (the web's `ProviderMark`): its first letter in a small framed square, in the secondary ink. */
@@ -131,9 +136,12 @@ fun JModelPill(
         if (!agentComposer || content.model == null && content.loading == null) JProviderTile(content.provider, size = mark)
         when {
             width == ModelPillWidth.Compact -> {
-                // only the tile: a spinner or the warning stays inside the compact pill
+                // only the tile: a spinner, warning, or active speed mark stays inside the compact pill
                 if (content.loading != null) JSpinner(Modifier.size(mark))
                 else if (content.failed) JIcon(PhIcons.Warning, null, size = mark, tint = palette.danger.dot)
+                else if (!content.pending) content.speed?.let { speed ->
+                    JSpeedMark(speed, size = mark, tint = palette.ink2, modifier = Modifier.testTag("pill-speed-$speed"))
+                }
             }
             content.loading != null -> {
                 JSpinner(Modifier.size(mark))
@@ -151,11 +159,26 @@ fun JModelPill(
                 }
                 if (!agentComposer || content.pendingEngine) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
                 content.effort?.let { Text(it, style = text, color = if (agentComposer) palette.ink2 else palette.ink, maxLines = 1, softWrap = false) }
+                if (!content.pending) content.speed?.let { speed ->
+                    JSpeedMark(speed, size = Tokens.Size.markXS, tint = palette.ink2, modifier = Modifier.testTag("pill-speed-$speed"))
+                }
                 if (content.ultracode) JIcon(PhIcons.Stack, null, size = Tokens.Size.markXS, tint = palette.ink2)
             }
         }
         if (!agentComposer || content.model == null && content.loading == null)
             JIcon(PhIcons.CaretDown, null, size = chevron, tint = palette.ink2)
+    }
+}
+
+/** Single bolt for Fast, paired bolts for Ultrafast (web `SpeedMark.tsx`, #14495). */
+@Composable
+internal fun JSpeedMark(speed: String?, size: Dp, tint: Color, modifier: Modifier = Modifier) {
+    when (speed) {
+        "fast" -> JIcon(PersonaIcons.speed, null, modifier = modifier, size = size, tint = tint)
+        "ultrafast" -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            JIcon(PersonaIcons.speed, null, size = size, tint = tint)
+            JIcon(PersonaIcons.speed, null, size = size, tint = tint)
+        }
     }
 }
 

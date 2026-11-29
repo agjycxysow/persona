@@ -634,8 +634,12 @@ extension Theme {
         static let autoConversations = "sparkles.rectangle.stack"
         static let mail = "envelope"
         static let mailFilled = "envelope.fill"
-        /// Feishu's chats as a source (the inbox's Lark filter, the knowledge base's Session).
-        static let feishuChats = "bubble.left.and.bubble.right"
+        /// First-class Messages surface (multi-source messaging conversations, personal AI assistants, and coding Agents).
+        static let messages = "bubble.left.and.bubble.right"
+        /// Backward-compatible alias for connector-specific callers (the inbox's Lark filter, knowledge base's Session).
+        static let feishuChats = messages
+        /// Live Agent speed / service tier icon (synced with spec/icons/meanings.json and Android PersonaIcons.speed).
+        static let speed = "bolt.fill"
         /// The mail accounts (Manage Accounts).
         static let mailAccounts = "envelope.badge"
         /// A chat app's bot the user talks to Persona through (Settings › Connectors › Lark Bot).
@@ -897,7 +901,7 @@ extension Theme {
     nonisolated enum Brand {
         static let claude = "brand-claude"
         static let openAI = "brand-openai"
-        /// TRAE's mark (Simple Icons' trae.svg), a template image: it takes the foreground color.
+        /// TRAE's mark (Simple Icons' trae.svg), paired light/dark green original artwork.
         static let trae = "brand-trae"
         static let opencode = "brand-opencode"
         static let pi = "brand-pi"

@@ -24,6 +24,16 @@ const captured = vi.hoisted(() => ({
   /** The manager a link tapped in the chat opens what it opens as (useLinkManager under ChatView). */
   linkManager: undefined as string | undefined,
 }));
+const routing = vi.hoisted(() => ({ askChoice: vi.fn(), openTask: vi.fn() }));
+
+vi.mock("../../lib/node-ask", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/node-ask")>(),
+  askChoice: routing.askChoice,
+}));
+vi.mock("../../lib/handoff", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/handoff")>(),
+  openTask: routing.openTask,
+}));
 
 vi.mock("./Composer", async (importOriginal) => {
   const { useLinkManager } = await import("../../lib/manager-choice");
@@ -119,6 +129,9 @@ beforeEach(() => {
   delete captured.session.source_kind;
   delete captured.session.capabilities;
   vi.mocked(toast).mockClear();
+  routing.askChoice.mockReset();
+  routing.askChoice.mockResolvedValue("primary");
+  routing.openTask.mockReset();
   vi.stubGlobal("localStorage", { getItem: () => "", setItem: vi.fn(), removeItem: vi.fn() });
   fetcher = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => "{}" });
   vi.stubGlobal("fetch", fetcher);
@@ -138,14 +151,33 @@ describe("ChatView composer task routing", () => {
     expect(JSON.parse(fetcher.mock.calls[0][1].body).text).toContain('ref="opaque-session-skill"');
     expect(JSON.parse(fetcher.mock.calls[0][1].body).text).toContain("Review this");
   });
-  it.each(["Look at this", ""])("rejects a routed image with text %j without delivering to Persona or dropping the route", async (text) => {
+  it.each(["Look at this", ""])("asks before a routed image with text %j and sends it through Persona when chosen", async (text) => {
     setRoute("c1", "task1");
     const out = { text, images: [image] };
-    expect(await sender()(out)).toBe(false);
+    expect(await sender()(out)).toBe(true);
+    expect(routing.askChoice).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe("/api/v1/sessions/hub/c1/messages");
+    expect(JSON.parse(init.body)).toMatchObject({ text, images: [image] });
+    expect(getFeedState().routes.c1).toBeUndefined();
+  });
+
+  it("opens the task chat instead, without sending or dropping the route, when that choice is picked", async () => {
+    setRoute("c1", "task1");
+    routing.askChoice.mockResolvedValueOnce("secondary");
+    expect(await sender()({ text: "Look at this", images: [image] })).toBe(false);
+    expect(routing.openTask).toHaveBeenCalledWith("task1");
     expect(fetcher).not.toHaveBeenCalled();
     expect(getFeedState().routes.c1).toBe("task1");
-    expect(out).toEqual({ text, images: [image] });
-    expect(toast).toHaveBeenCalledWith(t("chat-chatview.route_no_images"), "error");
+  });
+
+  it("treats an uploaded file tag like an image while a task route is selected", async () => {
+    setRoute("c1", "task1");
+    const text = 'Review this\n\n<persona-file kind="file" path="/uploads/a.pdf" name="a.pdf" size="42"/>';
+    expect(await sender()({ text, images: [] })).toBe(true);
+    expect(routing.askChoice).toHaveBeenCalledOnce();
+    expect(fetcher.mock.calls[0][0]).toBe("/api/v1/sessions/hub/c1/messages");
   });
 
   it("sends a text-only message to the selected task", async () => {

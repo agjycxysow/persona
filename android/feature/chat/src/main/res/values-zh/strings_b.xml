@@ -346,6 +346,9 @@
     <string name="chat_modes_launcher_default">跟随启动器</string>
     <string name="chat_modes_launcher_default_detail">问不问你由它自己的审批设置决定，可能本来就全部放行</string>
     <string name="chat_modes_bypass_listed_detail">什么都不问直接放行；在对话里可以切回来</string>
+    <string name="chat_modes_auto_degraded_bypass">当前 Agent 不支持自动审批，已降级为完全访问。</string>
+    <string name="chat_modes_auto_unavailable">当前 Agent 不支持自动审批，已隐藏该选项。</string>
+    <string name="chat_modes_auto_degraded_dismiss">关闭自动审批降级提示</string>
     <string name="chat_modes_effort_hint">思考%1$s</string>
     <string name="chat_modes_hint_separator">，</string>
     <string name="chat_modes_button_bypass">模式：完全访问</string>

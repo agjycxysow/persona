@@ -186,13 +186,13 @@ describe("an all-day recording's recap in Knowledge detail", () => {
     expect(requests.at(-1)!.url).toBe(detailPath);
     await reply(requests.at(-1)!, next);
     expect(button("Add to to-dos")).toBeUndefined();
-    expect(button("Add all")).toBeUndefined();
+    expect(button("Add all to to-dos")).toBeUndefined();
     expect(saved).toHaveBeenCalledOnce();
   });
 
   it("adds all the remaining suggested to-dos in their order", async () => {
     const data = fixture(); data.detail.recap!.actions!.push({ id: "a3", what: "Book the retro.", at: 37000 });
-    await load(data); click("Add all");
+    await load(data); click("Add all to to-dos");
     expect(JSON.parse(writes()[0].init.body as string)).toEqual({ version: 3, actions: ["a1", "a3"] });
   });
 
@@ -400,7 +400,7 @@ describe("a day in two parts", () => {
     expect(section().querySelector("[data-recap-gaps]")!.textContent).toBe("Not recorded: 10:20–10:45 (interrupted), 11:36–11:53, and 16:36–16:40 (paused)");
     // Suggested to-dos of both parts in time order.
     const todos = [...section().querySelectorAll("h3")].find((h) => h.textContent === "Suggested to-dos")!.closest("div")!.parentElement!;
-    expect([...todos.querySelectorAll("ul > li")].map((li) => li.querySelector("p")!.textContent))
+    expect([...todos.querySelectorAll("ul > li")].map((li) => li.querySelector("label, p")!.textContent))
       .toEqual(["Share the review notes.", "Cy · Fix the upload before the beta.", "Bo · Look at the flaky upload test. · tomorrow · Due 2026-11-12"]);
   });
 
@@ -439,7 +439,7 @@ describe("a day in two parts", () => {
 
   it("adds all that are left, part by part, and reads back what was written when a later part fails", async () => {
     await loadDay();
-    click("Add all");
+    click("Add all to to-dos");
     expect(writes().map((w) => [w.url, JSON.parse(w.init.body as string)])).toEqual([[`/api/v1/recordings/${part2}/minutes/todos`, { version: 2, actions: ["a1"] }]]);
     await reply(writes()[0], { todos: [{ id: "todo-cy" }] });
     expect(writes().map((w) => [w.url, JSON.parse(w.init.body as string)]).at(-1)).toEqual([`${minutesPath}/todos`, { version: 3, actions: ["a1"] }]);
@@ -614,7 +614,7 @@ describe("a day in two parts", () => {
 
   it.each(["route", "credential", "manager", "unmount"])("sends no other part's to-dos once the page is retired (%s) while the first part's were on their way", async (change) => {
     await loadDay();
-    click("Add all");
+    click("Add all to to-dos");
     expect(writes()).toHaveLength(1);
     act(() => {
       if (change === "route") render("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");

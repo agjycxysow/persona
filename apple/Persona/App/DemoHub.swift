@@ -326,6 +326,7 @@ final class DemoHub {
             return ["runs": .array(q["ref"].map { ref in runs.filter { $0["ref_id"]?.string == ref } } ?? runs)]
         case ["assistant", "memory"]:
             if q["space"] == "health" { return ["files": .array([]), "dir": "/home/me/.persona/health/memory"] }
+            if q["view"] == "cards" { return ["files": .array(memoryCards())] }
             return ["files": .array(memory), "dir": "/home/me/.persona/assistant/memory"]
         case ["inbox"]: return ["items": .array(inbox)]
         case ["todos"]: return ["todos": .array(todos)]
@@ -596,6 +597,18 @@ final class DemoHub {
             if edit["enabled"]?.bool == false { t["next_run"] = .null } else if t["repeat"]?.string != "daily" { t["next_run"] = t["at"] ?? .null }
             tasks[i] = .object(t)
             return ["task": .object(t)]
+        case ("assistant", 3) where p[1] == "memory" && method == "PATCH":
+            guard let i = memory.firstIndex(where: { $0["name"]?.string == p[2] }),
+                  var file = memoryCards().first(where: { $0["name"]?.string == p[2] })?.object,
+                  var card = file["card"]?.object, card["revision"]?.string == body["revision"]?.string else { throw refuse() }
+            for key in ["title", "category", "body"] {
+                if let value = body[key] { card[key] = value }
+            }
+            card["revision"] = .string(UUID().uuidString)
+            file["card"] = .object(card)
+            file["updated_at"] = .string(Self.iso(.now))
+            memory[i] = .object(file)
+            return memory[i]
         case ("assistant", 3) where p[1] == "memory":
             memory.removeAll { $0["name"]?.string == p[2] }
             if method != "DELETE" {
@@ -657,6 +670,22 @@ final class DemoHub {
     }
 
     // MARK: State
+
+    private func memoryCards() -> [JSONValue] {
+        guard let raw = try? JSON.encoder.encode(memory),
+              let files = try? JSON.decoder.decode([APIClient.MemoryFile].self, from: raw) else { return [] }
+        let entries = Dictionary(uniqueKeysWithValues: AssistantMemoryEntry.list(files).map { ($0.id, $0) })
+        return memory.compactMap { value in
+            guard var file = value.object, let name = file["name"]?.string, let entry = entries[name] else { return nil }
+            if file["card"] == nil {
+                file["card"] = ["title": .string(entry.title), "category": .string(entry.type ?? ""),
+                                "description": entry.description.map(JSONValue.string) ?? .null, "body": .string(entry.body),
+                                "revision": "demo", "edit_metadata": true]
+            }
+            file["content"] = ""
+            return .object(file)
+        }
+    }
 
     private func session(_ k: SessionKey) -> JSONValue? {
         sessions.first { $0["session_id"]?.string == k.sessionID && $0["machine_id"]?.string == k.machineID }

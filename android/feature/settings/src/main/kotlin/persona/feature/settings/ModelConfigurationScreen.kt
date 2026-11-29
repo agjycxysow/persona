@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import android.content.res.Resources
 import persona.core.contracts.Machine
+import persona.core.contracts.api.ExecutionConfig
 import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.api.ProviderSetup
@@ -32,18 +33,21 @@ internal fun ModelConfigurationPage(
     models: ModelConfiguration?, onBack: () -> Unit, onPurpose: (String, String) -> Unit,
     providers: ProviderSetup? = null, onProviders: (() -> Unit)? = null,
     machines: List<Machine> = emptyList(),
+    execution: ExecutionConfig? = null,
 ) {
     val owner = currentAssistant().id
     val default = LocalManagerRoster.current?.defaultManagerId
     key(models, owner) {
         ModelConfigurationDetails(models, onBack, { onPurpose(it, owner) },
-            remember(providers, owner, default) { providers?.namingOwner(owner, default) }, owner, onProviders, machines)
+            remember(providers, owner, default) { providers?.namingOwner(owner, default) }, owner, onProviders, machines,
+            remember(execution, owner, default) { execution?.namingOwner(owner, default) })
     }
 }
 
 @Composable
 private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () -> Unit, onPurpose: (String) -> Unit,
-    providers: ProviderSetup?, owner: String, onProviders: (() -> Unit)?, machines: List<Machine>) {
+    providers: ProviderSetup?, owner: String, onProviders: (() -> Unit)?, machines: List<Machine>,
+    execution: ExecutionConfig? = null) {
     if (models == null) {
         JListPage(title = stringResource(R.string.settings_home_models), onBack = onBack) {
             item { JNotice(stringResource(R.string.settings_src_model_demo)) }
@@ -72,9 +76,33 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     var editSyncKey by rememberSaveable(owner) { mutableIntStateOf(0) }
     // "New model provider" opens over this page (`debug.newProvider` opens it for captures).
     var adding by remember { mutableStateOf<String?>(if (providers != null) NewProviderPreview.take() else null) }
+    var executionSubpage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
+    var pendingChannel by remember(owner) { mutableStateOf<String?>(null) }
+    LaunchedEffect(execution, owner) {
+        val requested = ExecutionChannelNavigation.take()
+        if (requested != null && execution != null) {
+            pendingChannel = requested
+            executionSubpage = "channels"
+        }
+    }
     LaunchedEffect(model, profilesModel) {
         val _ = launch { model.load() }
         val _ = launch { val _ = profilesModel.load() }
+    }
+    if (executionSubpage == "runtimes" && execution != null) {
+        RuntimesPage(execution = execution, onBack = { executionSubpage = null }, owner = owner)
+        return
+    }
+    if (executionSubpage == "channels" && execution != null) {
+        ExecutionChannelsScreen(
+            execution = execution,
+            machines = machines,
+            onBack = { executionSubpage = null; pendingChannel = null },
+            owner = owner,
+            initialChannel = pendingChannel,
+            onInitialChannelConsumed = { pendingChannel = null },
+        )
+        return
     }
     if (adding != null && providers != null) {
         NewProviderPage(providers, onBack = { adding = null }, onSaved = { adding = null; val _ = scope.launch { model.load() } },
@@ -325,6 +353,8 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             val entries = listOfNotNull(
                 onProviders?.let { R.string.settings_providers_title to it },
                 providers?.let { R.string.settings_model_add_provider to { adding = "manual" } },
+                execution?.let { R.string.settings_execution_runtimes_title to { executionSubpage = "runtimes" } },
+                execution?.let { R.string.settings_execution_channels_title to { executionSubpage = "channels" } },
             )
             itemsIndexed(entries, key = { _, entry -> "advanced-${entry.first}" }) { index, (title, action) ->
                 JGroupItem(GroupPosition.of(index, entries.size)) {

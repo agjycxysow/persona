@@ -390,6 +390,10 @@ private fun LazyListScope.newAgentItems(
         val efforts = state.providerEfforts
         if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), editable, model::providerEffort)
     } }
+    if (state.listedEffortControl) item("listed-effort") {
+        val efforts = state.providerEfforts
+        if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), editable, model::providerEffort)
+    }
     if (state.claudeModes) item("claude-options") {
         ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.selection.mode, permissionModes, editable) { model.selection(state.selection.copy(mode = it)) }
         if (state.selection.mode == "bypassPermissions") Text(stringResource(R.string.agents_new_bypass_warning), color = PersonaTheme.palette.cautionText, style = PersonaTheme.type.caption)

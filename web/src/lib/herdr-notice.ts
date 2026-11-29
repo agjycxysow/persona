@@ -1,4 +1,4 @@
-// The Agents list's "herdr isn't running on <computer>" rows with "Start" (#1916, docs/integrations/engines.md "When herdr is not running"), as on iOS
+// The Agents list's recovery rows with Restart (#1916, docs/integrations/engines.md "When herdr is not running"), as on iOS
 // (HerdrNotice.swift) and Android (#2066): told before a message to an agent there fails, not after. Only classic herdr in the
 // machine's engine set (engine_hosts): Herdr App's herdr-core has no server for the node to start.
 
@@ -33,39 +33,29 @@ export function herdrWatched(m: Pick<Machine, "online" | "engine" | "engine_host
 }
 
 /** The node's and the hub's known failures of herdr.server.start (server/internal/node/herdrstart.go) in words;
- *  anything else as it came. */
+ *  unknown failures use the general recovery message. */
 export function herdrFailureText(message: string): string {
   const m = message.trim();
-  const after = m.indexOf("herdr server stopped right after starting");
-  if (after >= 0) {
-    const why = m.slice(after);
-    const code = /exit status (-?\d+)/.exec(why)?.[1];
-    if (code) return t("herdr-notice.exited_code", { code });
-    const sig = /signal: ([\w ]+)/.exec(why)?.[1];
-    if (sig) return t("herdr-notice.killed", { signal: sig.trim() });
-    return t("herdr-notice.exited");
-  }
+  if (m.includes("herdr server stopped right after starting")) return t("herdr-notice.exited");
   if (m.includes("herdr is not installed")) return t("herdr-notice.not_installed");
-  if (m.includes("herdr did not answer on")) {
-    const s = /within (\d+)s/.exec(m)?.[1];
-    return s ? t("herdr-notice.no_answer_within", { seconds: s }) : t("herdr-notice.no_answer");
-  }
+  if (m.includes("herdr did not answer on")) return t("herdr-notice.no_answer");
   if (m.includes("start herdr server:")) return t("herdr-notice.cannot_run");
   if (m.includes("unknown method herdr.server.start")) return t("herdr-notice.node_too_old");
   if (m.includes("machine is offline")) return t("herdr-notice.offline");
   const low = m.toLowerCase();
   if (low.includes("deadline exceeded") || low.includes("timed out") || low.includes("timeout")) return t("herdr-notice.timeout");
-  return m;
+  return t("herdr-notice.cannot_run");
 }
 
 export function herdrFailure(error: unknown): HerdrFailure {
   if (error instanceof ApiError) {
-    const lines = [error.message, `HTTP ${error.status}`];
+    const original = typeof error.body.detail === "string" ? error.body.detail : error.message;
+    const lines = [original, `HTTP ${error.status}`];
     if (error.requestId) lines.push(`Request ${error.requestId}`);
-    return { text: herdrFailureText(error.message), detail: lines.join("\n") };
+    return { text: herdrFailureText(original), detail: lines.join("\n") };
   }
   const text = error instanceof Error ? error.message : String(error);
-  return { text, detail: text };
+  return { text: herdrFailureText(text), detail: text };
 }
 
 export interface HerdrApi {

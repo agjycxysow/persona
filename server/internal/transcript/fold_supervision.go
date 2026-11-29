@@ -68,22 +68,12 @@ func CompletedSilentSupervisionRound(items []proto.Item) bool {
 		return false
 	}
 	uses := pairedToolUses(items)
-	if supervisionUserAction(items, uses) {
+	if promotedSupervisionRound(items, uses) {
 		return false
 	}
 	silent := false
 	for _, it := range items {
 		if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
-			return false
-		}
-		if it.SupervisionUser || it.Fold != nil && it.Fold.SupervisionUser {
-			return false
-		}
-		in := it.Injected
-		if in == nil {
-			in = prompts.ParseInjected(it.Text)
-		}
-		if in != nil && in.State == "supervise" && in.Level == "user" {
 			return false
 		}
 		if it.Kind != proto.KindToolResult || it.IsError || it.ToolUseID == "" {
@@ -95,6 +85,25 @@ func CompletedSilentSupervisionRound(items []proto.Item) bool {
 		}
 	}
 	return silent
+}
+
+func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bool {
+	if supervisionUserAction(items, uses) {
+		return true
+	}
+	for _, it := range items {
+		if it.SupervisionUser || it.Fold != nil && it.Fold.SupervisionUser {
+			return true
+		}
+		in := it.Injected
+		if in == nil {
+			in = prompts.ParseInjected(it.Text)
+		}
+		if in != nil && in.State == "supervise" && in.Level == "user" {
+			return true
+		}
+	}
+	return false
 }
 
 var supervisionMCPTools = compat.MCPToolNames([]string{"notify_user", "ask_user", "supervision_finish", "task_review"})

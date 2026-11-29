@@ -1,8 +1,8 @@
 // A comment on picked words or on lines of code (#2437, #11585): a single compact chip above the composer
 // (`CommentsChip`, opening a popover list to jump to any pin or remove one) and a card in a sent bubble (`CommentBlock`).
 // The number is the one the spot carries in the transcript (`CommentMarks.tsx`) and the one the agent reads.
-import { useEffect, useRef, useState } from "react";
-import { jumpToComment } from "../../lib/comment-marks";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { jumpToComment, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { codePreview, diffLabel, openSpot, rangeLabel, type CodeSpot, type ElementSpot } from "../../lib/comments";
 import { openPanel, type Panel } from "../../lib/panel";
 import { getSession } from "../../lib/store";
@@ -11,7 +11,7 @@ import { addressOf } from "../../lib/preview";
 import { cancelNote, setCommentImages, setNote, type CommentImage, type CommentImagePicker, type DraftQuote } from "../../lib/drafts";
 import { cx, EASE, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import type { CommentBarAnchor } from "./CommentBar";
+import type { CommentBarAnchor, CommentBarBounds } from "./CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "./CommentBarOverlay";
 import { lazyOverlay } from "../LazyOverlay";
 import { t } from "../../i18n";
@@ -166,6 +166,24 @@ export function goToComment(q: DraftQuote, handlers?: CommentNavigationHandlers)
 const CommentsPopover = lazyOverlay(() => import("./CommentsPopover").then((m) => m.CommentsPopover));
 export const preloadCommentsPopover = CommentsPopover.preload;
 
+function readChipPaneBounds(chip: HTMLElement | null): CommentBarBounds | null {
+  if (!chip) return null;
+  const pane = chip.closest("[data-chat-pane]");
+  const scroller = pane?.querySelector("[data-chat-scroll]");
+  const scrollBounds = readElementBounds(scroller);
+  if (scrollBounds) return scrollBounds;
+  const paneBounds = readElementBounds(pane);
+  if (paneBounds) return paneBounds;
+  const dock = chip.closest("[data-chat-dock]");
+  const dockBounds = readElementBounds(dock);
+  if (dockBounds) {
+    const chipRect = chip.getBoundingClientRect();
+    const bottom = chipRect.top > 0 ? chipRect.top : dockBounds.bottom;
+    return { left: dockBounds.left, top: 0, right: dockBounds.right, bottom };
+  }
+  return null;
+}
+
 /** Single compact `"N comments"` chip above the composer; clicking opens a popover list to jump to a pin, edit a note, or remove one. */
 export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
   draftKey?: string; comments: readonly DraftQuote[]; onRemove: (id: string) => void; onAddImages?: CommentImagePicker;
@@ -174,13 +192,35 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
   const [editing, setEditing] = useState<{
     id: string; n: number; context: string; originalBody: string; originalImages?: readonly CommentImage[]; anchor: CommentBarAnchor | null;
   } | null>(null);
+  const [paneBounds, setPaneBounds] = useState<CommentBarBounds | null>(null);
   const editedQuote = editing && comments.find((q) => q.id === editing.id);
   const chipRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
+  const syncPaneBounds = useCallback(() => {
+    const next = readChipPaneBounds(chipRef.current);
+    setPaneBounds((prev) => (sameBounds(prev, next) ? prev : next));
+  }, []);
+
   useEffect(() => {
     if (editing && !editedQuote) setEditing(null);
   }, [editing, editedQuote]);
+
+  useEffect(() => {
+    if (!editing) return;
+    syncPaneBounds();
+    const chip = chipRef.current;
+    const container = chip?.closest("[data-chat-pane]") ?? chip?.closest("[data-chat-dock]") ?? null;
+    const scroller = container?.querySelector("[data-chat-scroll]") ?? null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncPaneBounds) : null;
+    if (ro && container) ro.observe(container);
+    if (ro && scroller) ro.observe(scroller);
+    window.addEventListener("resize", syncPaneBounds);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncPaneBounds);
+    };
+  }, [editing, syncPaneBounds]);
 
   const dismissCleanup = useRef<(() => void) | null>(null);
   const close = () => {
@@ -226,13 +266,14 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
         const r = chipRef.current?.getBoundingClientRect();
         const c = q.comment!;
         close();
+        syncPaneBounds();
         setEditing({
           id: q.id!,
           n,
           context,
           originalBody: c.body,
           originalImages: q.images,
-          anchor: r ? { x: (r.left + r.right) / 2, top: r.top, bottom: r.bottom } : null,
+          anchor: r && (r.width > 0 || r.height > 0) ? { x: (r.left + r.right) / 2, top: r.top, bottom: r.bottom } : null,
         });
       }}
     />
@@ -268,6 +309,7 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
         <CommentBarOverlay
           key={editing.id}
           anchor={editing.anchor}
+          bounds={paneBounds}
           number={editing.n}
           context={editing.context}
           showContextOnDesktop
@@ -278,6 +320,14 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
           onRemoveImage={(id) => setCommentImages(draftKey, editing.id, (images) => images.filter((image) => image.id !== id))}
           autoFocus
           captureEscape
+          onJumpToSource={
+            editedQuote.comment?.anchor || editedQuote.comment?.file || editedQuote.comment?.spot || editedQuote.comment?.element
+              ? () => {
+                  const [mid, ...sid] = draftKey.split("/");
+                  goToComment(editedQuote, { mid, sid: sid.join("/") });
+                }
+              : undefined
+          }
           onDraftChange={(next) => {
             setNote(draftKey, editing.id, next, true);
           }}

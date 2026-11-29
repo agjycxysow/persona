@@ -58,6 +58,9 @@ interface AgentsDependencies {
     fun heldChat(): kotlinx.coroutines.flow.StateFlow<persona.core.contracts.SessionKey?> = kotlinx.coroutines.flow.MutableStateFlow(null)
     /** The id the shell captured as Just finished on entry (#9786): its row keeps that place until the chat is left. */
     fun finishedChat(): kotlinx.coroutines.flow.StateFlow<persona.core.contracts.SessionKey?> = kotlinx.coroutines.flow.MutableStateFlow(null)
+    /** Latest reported host abilities from `GET /machines/{mid}/panes` (#17053). */
+    fun hostAbilities(): kotlinx.coroutines.flow.StateFlow<persona.core.domain.engines.HostAbilitiesSnapshot> =
+        kotlinx.coroutines.flow.MutableStateFlow(persona.core.domain.engines.HostAbilitiesSnapshot.EMPTY)
 }
 
 /** Supply one immutable pairing scope; close callbacks synchronize navigation and notifications. */
@@ -253,10 +256,12 @@ fun AgentsListHost(
             EntryPointAccessors.fromApplication(context, AgentsRenameDependencies::class.java).renamer()
         else null
     }
+    val hostAbilities by dependencies.hostAbilities().collectAsStateWithLifecycle()
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
         LocalAgentsDraftSource provides (wiring.drafts ?: LocalAgentsDraftSource.current),
+        persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
         val tasksStore = dependencies.tasks() ?: wiring.tasks

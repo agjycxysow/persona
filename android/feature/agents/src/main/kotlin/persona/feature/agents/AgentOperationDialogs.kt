@@ -15,6 +15,10 @@ import androidx.compose.ui.unit.dp
 import persona.core.contracts.Session
 import persona.core.contracts.api.AgentWorkspace
 import persona.core.domain.engines.Engines
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canRenameSpace
+import persona.core.domain.engines.canRenameTab
+import persona.feature.chat.LocalHostAbilities
 import persona.core.domain.sort.SessionRename
 import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.closeConfirmation
@@ -45,6 +49,7 @@ internal fun AgentOperationDialog(
     /** Worktree status and removal (#4532); null: no keep/remove choice. */
     worktrees: persona.core.contracts.api.AgentCreationService? = null, machine: persona.core.contracts.Machine? = null,
     preferHerdrTabName: Boolean = false,
+    hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current,
     dismiss: () -> Unit,
 ) {
     val session = dialog.session
@@ -86,23 +91,24 @@ internal fun AgentOperationDialog(
         }
         else -> {
             val space = dialog is AgentOperationDialog.RenameSpace
-            val unified = !space && session.usesUnifiedHerdrRename(preferHerdrTabName)
+            val canRenameTab = !space && session.canRenameTab(hostAbilities)
+            val unified = canRenameTab && session.usesUnifiedHerdrRename(preferHerdrTabName)
             var name by rememberSaveable(session.key.path, space, unified) { mutableStateOf(if (space) session.spaceName.orEmpty() else session.title) }
             var tab by rememberSaveable(session.key.path, unified) { mutableStateOf(session.slotName.orEmpty()) }
-            val hasTab = !space && !session.paneId.isNullOrBlank()
+            val hasTab = canRenameTab
             val newName = name.trim().takeIf { it.isNotBlank() && it != (if (space) session.spaceName else session.title) }
-            val newTab = SessionRename.changes(session, name, tab).tabName
-            val unifiedEdit = if (unified) SessionRename.unifiedChanges(session, tab) else SessionRename()
+            val newTab = SessionRename.changes(session, name, tab, canRenameTab = hasTab).tabName
+            val unifiedEdit = if (unified) SessionRename.unifiedChanges(session, tab, canRenameTab = hasTab) else SessionRename()
             JDialog(
                 onDismiss = dismiss, title = stringResource(if (space) R.string.agents_dialog_rename_space else R.string.agents_action_rename),
                 // the engine the tab or workspace is in, by name (#17054): herdr, Orca, Herdr App
-                text = renameNote(session, space, unified)?.let { stringResource(it, Engines.sessionEngineName(session)) },
+                text = renameNote(session, space, unified, canRenameTab = hasTab)?.let { stringResource(it, Engines.sessionEngineName(session)) },
                 confirmEnabled = if (unified) unifiedEdit.changed else newName != null || newTab != null,
                 confirm = stringResource(R.string.agents_dialog_save) to {
                     when {
                         space -> model.renameSpace(session, requireNotNull(newName))
-                        unified -> model.renameUnified(session, tab)
-                        else -> model.rename(session, newName, newTab)
+                        unified -> model.renameUnified(session, tab, canRenameTab = hasTab)
+                        else -> model.rename(session, newName, newTab, canRenameTab = hasTab)
                     }
                     dismiss()
                 }, content = {
@@ -127,13 +133,18 @@ internal fun AgentOperationDialog(
  * None for a session without a terminal (a runtime's, #6294): it has no tab, and no Claude's /rename.
  */
 @StringRes
-internal fun renameNote(session: Session, space: Boolean, unified: Boolean = false): Int? = when {
+internal fun renameNote(
+    session: Session,
+    space: Boolean,
+    unified: Boolean = false,
+    canRenameTab: Boolean = session.canRenameTab(),
+): Int? = when {
     space -> when (session.spaceKind) {
         "tern" -> R.string.agents_dialog_rename_space_text_tern
         "rex" -> R.string.agents_dialog_rename_space_text_rex
         else -> R.string.agents_dialog_rename_space_text
     }
-    !session.canTerminal -> null
+    !session.canTerminal || !canRenameTab -> null
     unified -> R.string.agents_dialog_rename_text_unified
     session.isTern -> R.string.agents_dialog_rename_text_tern
     session.isRex -> R.string.agents_dialog_rename_text_rex
@@ -163,14 +174,15 @@ internal val Session.todoSpaceName: String?
 @Composable
 internal fun AgentSpaceMenu(session: Session, pinned: Boolean, muted: Boolean, busy: Boolean,
     onPin: () -> Unit, onMute: () -> Unit, onRename: () -> Unit, onMarkRead: (() -> Unit)? = null,
-    onOpen: (() -> Unit)? = null, compact: Boolean = false, todo: SpaceTodoActions? = null, extra: List<JAction> = emptyList()) {
+    onOpen: (() -> Unit)? = null, compact: Boolean = false, todo: SpaceTodoActions? = null, extra: List<JAction> = emptyList(),
+    hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current) {
     val named = !session.spaceName.isNullOrBlank()
     if (!named && onOpen == null && onMarkRead == null && todo == null && extra.isEmpty()) return
     var menu by remember { mutableStateOf(false) }
     val actions = stringResource(R.string.agents_space_actions)
     if (compact) HeadingAction(PersonaIcons.more, actions, onClick = { menu = true })
     else JIconButton(PersonaIcons.more, actions, { menu = true })
-    if (menu) JActionSheet(agentSpaceActions(session, pinned, muted, busy, onPin, onMute, onRename, onMarkRead, onOpen, todo) + extra,
+    if (menu) JActionSheet(agentSpaceActions(session, pinned, muted, busy, onPin, onMute, onRename, onMarkRead, onOpen, todo, hostAbilities) + extra,
         { menu = false }, title = session.spaceName?.takeIf { it.isNotBlank() } ?: actions)
 }
 
@@ -181,13 +193,16 @@ internal fun AgentSpaceMenu(session: Session, pinned: Boolean, muted: Boolean, b
 @Composable
 internal fun agentSpaceActions(session: Session, pinned: Boolean, muted: Boolean, busy: Boolean,
     onPin: () -> Unit, onMute: () -> Unit, onRename: () -> Unit, onMarkRead: (() -> Unit)? = null,
-    onOpen: (() -> Unit)? = null, todo: SpaceTodoActions? = null): List<JAction> = buildList {
+    onOpen: (() -> Unit)? = null, todo: SpaceTodoActions? = null,
+    hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current): List<JAction> = buildList {
     if (onOpen != null) add(JAction(stringResource(R.string.agents_space_open), PersonaIcons.allMachines, onClick = onOpen))
     if (onMarkRead != null) add(JAction(stringResource(R.string.agents_mark_all_read), PersonaIcons.done, onClick = onMarkRead))
     if (!session.spaceName.isNullOrBlank()) {
         add(JAction(stringResource(if (pinned) R.string.agents_space_unpin else R.string.agents_space_pin), PersonaIcons.highPriority, enabled = !busy, onClick = onPin))
         add(JAction(stringResource(if (muted) R.string.agents_space_unmute else R.string.agents_space_mute), PersonaIcons.interrupt, enabled = !busy, onClick = onMute))
-        add(JAction(stringResource(R.string.agents_dialog_rename_space), PersonaIcons.compose, enabled = !busy && session.operationWorkspaceId != null, onClick = onRename))
+        if (session.canRenameSpace(hostAbilities)) {
+            add(JAction(stringResource(R.string.agents_dialog_rename_space), PersonaIcons.compose, enabled = !busy && session.operationWorkspaceId != null, onClick = onRename))
+        }
     }
     if (todo != null) {
         add(JAction(stringResource(if (todo.linked) R.string.agents_space_todo_move else R.string.agents_space_todo_link), PersonaIcons.backgroundTasks,

@@ -196,10 +196,11 @@ func TestSettingsAndMemoryRequireFullRole(t *testing.T) {
 	}{
 		{http.MethodPut, "/api/v1/assistant", `{}`},
 		{http.MethodPut, "/api/v1/assistant/memory/note-1", `{"content":"x"}`},
+		{http.MethodPatch, "/api/v1/assistant/memory/note-1", `{"revision":"rev","title":"Travel"}`},
 		{http.MethodDelete, "/api/v1/assistant/memory/note-1", ``},
 	} {
 		// Read-only devices and extensions are stopped by the role; full devices go through (the fake services all
-		// three, so they answer 200 rather than failing somewhere past the gate).
+		// requests, so they answer 200 rather than failing somewhere past the gate).
 		for _, role := range []string{"answer", roleExtension} {
 			if code := do(tc.method, tc.path, role, tc.body); code != http.StatusForbidden {
 				t.Fatalf("%s %s as %s: %d, want 403", tc.method, tc.path, role, code)

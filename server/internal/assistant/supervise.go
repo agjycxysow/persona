@@ -354,7 +354,7 @@ func (t *Todo) resetReopenedUserCheck() {
 type supervisionStore interface {
 	ListTodoSupervision(ctx context.Context) ([]db.TodoSupervisionRow, error)
 	PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error
-	ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *db.TodoSupervisionRow, guard func() error) (*db.TodoRow, bool, error)
+	ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *db.TodoSupervisionRow, notice *db.FeedRow, guard func() error) (*db.TodoRow, bool, error)
 	LinkTodoReviewer(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, via string, at time.Time) error
 }
 
@@ -566,12 +566,13 @@ func (s *Service) updateSupervision(ctx context.Context, id string, change func(
 }
 
 type taskReviewClose struct {
-	reason    string
-	accepted  bool
-	untouched SessionRef
-	closed    bool
-	row       *db.TodoRow
-	after     func()
+	reason        string
+	accepted      bool
+	exempt        taskCloseExempt
+	ownerDelivery *ownerResultDelivery
+	closed        bool
+	row           *db.TodoRow
+	after         func()
 }
 
 // updateSupervisionWithClose validates on a private ledger, then commits it with a terminal review's closure before
@@ -673,7 +674,7 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 	}
 	if closing != nil && !t.isConcern() {
 		var err error
-		closing.row, closing.after, err = s.reviewDoneTodoLocked(ctx, id, closing.reason, closing.accepted, v, false, closing.untouched)
+		closing.row, closing.after, err = s.reviewDoneTodoLocked(ctx, id, closing, v, false)
 		closing.closed = closing.row != nil
 		if err != nil {
 			return Supervision{}, false, err

@@ -1155,6 +1155,12 @@ describe("provider cards and single unified reset timeline (V2)", () => {
     expect(stripHtml).toContain("Cooldown · resumes in 30m");
     expect(stripHtml).not.toContain('role="progressbar"');
 
+    const healthy = account("healthy", 42, 42);
+    const mixedStrip = renderToStaticMarkup(<UsageBars accounts={[healthy, noticeOnly]} now={NOW} />);
+    expect(mixedStrip).toContain('role="progressbar"');
+    expect(mixedStrip).toContain('data-usage-notice-strip="cool-1"');
+    expect(mixedStrip).toContain("Cooldown · resumes in 30m");
+
     const popOnly = renderToStaticMarkup(<UsagePopover accounts={[noticeOnly]} now={NOW} />);
     expect(popOnly).toContain("data-usage-notice");
     expect(popOnly).toContain("Cooldown · resumes in 30m");

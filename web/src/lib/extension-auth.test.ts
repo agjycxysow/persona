@@ -21,7 +21,7 @@ vi.mock("./api", async (original) => ({
 }));
 
 import {
-  askSignIn, authLogout, authStateText, authStep, authStepView, authTone, canSignOut, isPolled, listAuthNote, needsSignIn, onAuthChange, pollAuth,
+  askSignIn, authLogout, authStateText, authStep, authStepView, authTone, cancelLoopbackAuth, canSignOut, isLoopbackOrigin, isPolled, listAuthNote, needsSignIn, onAuthChange, pollAuth, pollLoopbackAuth, startLoopbackAuth, supportsLoopbackOAuth,
   pollDelay, safeLink, shownPages, signInAsked, signInLabel, takeSignIn, toolText, withAuth, type AuthPrompt, type ExtensionAuth,
 } from "./extension-auth";
 
@@ -82,7 +82,11 @@ describe("extension sign-in steps", () => {
     expect(authStepView({ step: "a", kind: "qr", url: "https://example.com/q", qr })).toBe("qr");
     expect(authStepView({ step: "a", kind: "qr", url: "https://example.com/q" })).toBe("qr_link");
     expect(authStepView({ step: "a", kind: "qr", url: "http://example.com/q" })).toBe("unsupported");
-    expect(authStepView({ step: "a", kind: "voice" })).toBe("unsupported");
+    expect(authStepView({ step: "a", kind: "loopback_oauth", url: "https://example.com/oauth", state: "s1" })).toBe("loopback_oauth");
+    expect(authStepView({ step: "a", kind: "loopback_oauth", url: "https://example.com/oauth" })).toBe("unsupported");
+    expect(authStepView({ step: "a", kind: "loopback_oauth", url: "http://example.com/oauth", state: "s1" })).toBe("unsupported");
+    expect(isPolled({ step: "a", kind: "loopback_oauth", url: "https://example.com/oauth", state: "s1" })).toBe(false);
+    expect(authStepView({ step: "a", kind: "voice" as AuthPrompt["kind"] })).toBe("unsupported");
   });
 
   it("opens https and loopback http links only", () => {
@@ -212,5 +216,34 @@ describe("extension sign-in with the hub", () => {
     expect(takeSignIn("cis")).toBe(true);
     expect(signInAsked("cis")).toBe(false);
     expect(takeSignIn("cis")).toBe(false);
+  });
+
+  it("detects loopback_oauth flow support and loopback browser origins", () => {
+    expect(supportsLoopbackOAuth(undefined)).toBe(false);
+    expect(supportsLoopbackOAuth({ flows: ["steps"] })).toBe(false);
+    expect(supportsLoopbackOAuth({ flows: ["loopback_oauth", "steps"] })).toBe(true);
+
+    expect(isLoopbackOrigin({ protocol: "http:", hostname: "127.0.0.1" })).toBe(true);
+    expect(isLoopbackOrigin({ protocol: "http:", hostname: "localhost" })).toBe(true);
+    expect(isLoopbackOrigin({ protocol: "http:", hostname: "[::1]" })).toBe(true);
+    expect(isLoopbackOrigin({ protocol: "http:", hostname: "::1" })).toBe(true);
+    expect(isLoopbackOrigin({ protocol: "https:", hostname: "localhost" })).toBe(false);
+    expect(isLoopbackOrigin({ protocol: "https:", hostname: "hub.example.com" })).toBe(false);
+    expect(isLoopbackOrigin({ protocol: "http:", hostname: "192.0.2.1" })).toBe(false);
+  });
+
+  it("sends optional callback_url and hub loopback lifecycle routes", async () => {
+    calls.length = 0;
+    await authStep("cis", "", {}, undefined, "http://127.0.0.1:43210/callback");
+    await startLoopbackAuth("cis");
+    await pollLoopbackAuth("cis", "tok_123");
+    await cancelLoopbackAuth("cis", "tok_123");
+    expect(calls[0]).toEqual({
+      path: "/extensions/cis/-/auth/step",
+      init: { method: "POST", json: { step: "", values: {}, callback_url: "http://127.0.0.1:43210/callback" } },
+    });
+    expect(calls[1]).toEqual({ path: "/extensions/cis/-/auth/loopback", init: { method: "POST", json: {} } });
+    expect(calls[2]).toEqual({ path: "/extensions/cis/-/auth/loopback/tok_123", init: undefined });
+    expect(calls[3]).toEqual({ path: "/extensions/cis/-/auth/loopback/tok_123", init: { method: "DELETE" } });
   });
 });

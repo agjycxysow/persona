@@ -3,7 +3,7 @@ import { BASE } from "./base";
 import { defaultManager, MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 import { boundedBlobReader } from "./bounded-blob";
 
-const installed = /^\/api\/v1\/extensions\/[A-Za-z0-9_-]{1,64}\/-\/icon\?v=[A-Za-z0-9_.~%+\-]+$/;
+const installed = /^\/api\/v1\/extensions\/[A-Za-z0-9_-]{1,64}\/-\/(?:icon|nav-icon)\?v=[A-Za-z0-9_.~%+\-]+$/;
 const catalog = /^\/api\/v1\/extensions\/-\/catalog\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/icon\?sha256=[a-fA-F0-9]{64}$/;
 const iconPath = (value: string) => installed.test(value) || catalog.test(value);
 

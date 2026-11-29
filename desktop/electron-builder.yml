@@ -35,6 +35,9 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   hardenedRuntime: true
   notarize: true
+  # Pure JS desktop bundle (npmRebuild: false, no native addons): keep the intact arch app.asar
+  # instead of repacking via @electron/universal -> @electron/asar (whose glob@7 breaks under minimatch@11).
+  mergeASARs: false
   target:
     - target: dmg
       arch: [universal]

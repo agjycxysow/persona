@@ -669,6 +669,8 @@ struct MeetingThreadView: View {
             ChatThumbnail(payload: image)
                 .scaledFrame(width: Theme.Recording.photoSide, height: Theme.Recording.photoSide)
                 .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                // Its square only: the photo filling it is laid out past it, over the rows beside it (`SentPhotos`).
+                .contentShape([.interaction, .accessibility], .rect)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Photo"))
         } else {

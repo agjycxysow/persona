@@ -264,7 +264,7 @@ func (d *Store) SetTodoRepositoryLinkRole(ctx context.Context, id, canonicalURL,
 	if perr != "" {
 		return repository.TaskSet{}, perr
 	}
-	// NormalizeLink stores the default delivery role as an empty string.
+	// Delivery keeps the historical empty storage representation.
 	storedRole, provenance := "", repository.LinkProvenanceExplicit
 	if normalized == repository.LinkRoleReference {
 		storedRole, provenance = normalized, repository.LinkProvenanceUnbound
@@ -355,17 +355,24 @@ func (d *Store) ImportTodoRepositoryLinkDetails(ctx context.Context, id string, 
 	return out, changed && err == nil, err
 }
 
+// VerifiedReportSource is for reports whose PR ownership the assistant has checked against the active task.
+const VerifiedReportSource = "verified_report"
+
 // ImportTodoRepositoryLinkDetailsTx imports saved links and their receipts in a caller's transaction.
 func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string, input []repository.LinkInput, source string) (repository.TaskSet, bool, error) {
 	var out repository.TaskSet
 	var changed bool
-	if source != "legacy" && source != "report" && source != "explicit" {
+	verified := source == VerifiedReportSource
+	report := verified || source == "report"
+	if source != "legacy" && !report && source != "explicit" {
 		return out, false, repository.Problem("invalid")
 	}
 	if len(input) > repository.MaxTaskRepositories*repository.MaxRepositoryLinks {
 		return out, false, repository.Problem("limit")
 	}
-	if source == "report" {
+	if report && slices.ContainsFunc(input, func(in repository.LinkInput) bool {
+		return in.Role == repository.LinkRoleDelivery || verified && in.Role == ""
+	}) {
 		// Serialize automatic claims across to-dos (and manager instances), not
 		// just writes to one row. Explicit user associations remain deliberate.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('persona.todo_repository_reports'))`); err != nil {
@@ -377,7 +384,7 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 		return out, false, err
 	}
 	out = cur
-	if source == "report" {
+	if report {
 		var open bool
 		if err := tx.QueryRow(ctx, `SELECT done_at IS NULL AND done_by <> $2 FROM todos WHERE id=$1`,
 			id, db.DoneByCancelled).Scan(&open); err != nil {
@@ -405,16 +412,17 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 		if err != nil {
 			return out, false, err
 		}
-		if source == "report" && link.Kind == "pull_request" {
-			match, err := json.Marshal([]any{map[string]any{"links": []any{map[string]string{"canonical_url": link.CanonicalURL}}}})
-			if err != nil {
-				return out, false, err
+		alreadySaved := slices.Contains(saved, link.CanonicalURL)
+		if link.Kind == "pull_request" && in.Role == "" && !verified && source != "explicit" {
+			if alreadySaved {
+				canonical = append(canonical, link.CanonicalURL)
+				continue // an import without proof leaves existing roles and metadata alone
 			}
-			var claimed bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (
-				SELECT 1 FROM todo_repository_sets r JOIN todos t ON t.id=r.todo_id
-				WHERE r.todo_id<>$1 AND t.done_at IS NULL AND t.done_by<>$3 AND r.repositories @> $2::jsonb
-			)`, id, match, db.DoneByCancelled).Scan(&claimed); err != nil {
+			in.Role = repository.LinkRoleReference
+		}
+		if report && link.Kind == "pull_request" && in.Role != repository.LinkRoleReference {
+			claimed, err := reportedDeliveryPRClaimed(ctx, tx, id, link.CanonicalURL)
+			if err != nil {
 				return out, false, err
 			}
 			if claimed {
@@ -422,7 +430,7 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 				// Fail closed without deleting deliberate associations.
 				for _, row := range cur.Repositories {
 					for _, existing := range row.Links {
-						if existing.CanonicalURL == link.CanonicalURL {
+						if role, _ := repository.NormalizeLinkRole(existing.Role); existing.CanonicalURL == link.CanonicalURL && role == repository.LinkRoleDelivery {
 							return out, false, errors.New("reported PR is already linked to multiple open to-dos")
 						}
 					}
@@ -433,7 +441,7 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 		canonical = append(canonical, link.CanonicalURL)
 		// A delivery role can promote a saved mirror even when its URL has already been seen.
 		// Keep the receipt's protection for deleted links.
-		bindSaved := in.Role == repository.LinkRoleDelivery && slices.Contains(saved, link.CanonicalURL)
+		bindSaved := in.Role == repository.LinkRoleDelivery && alreadySaved
 		if source == "explicit" || bindSaved || !legacyReplay && !slices.Contains(seen, link.CanonicalURL) {
 			pending = append(pending, repository.LinkInput{URL: link.CanonicalURL, Title: link.Title, Role: in.Role, Resolved: in.Resolved})
 		}
@@ -470,4 +478,25 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 	out = cur
 	err = rememberTodoRepositoryLinksTx(ctx, tx, id, canonical, source == "legacy")
 	return out, changed && err == nil, err
+}
+
+func reportedDeliveryPRClaimed(ctx context.Context, tx pgx.Tx, id, canonicalURL string) (bool, error) {
+	match, err := json.Marshal([]any{map[string]any{"links": []any{map[string]string{"canonical_url": canonicalURL}}}})
+	if err != nil {
+		return false, err
+	}
+	var claimed bool
+	// Use the GIN index for URL candidates, then require the delivery role on the same link.
+	// Old records omit role for delivery. Older empty repository rows can have null links.
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM todo_repository_sets r JOIN todos t ON t.id=r.todo_id
+		WHERE r.todo_id<>$1 AND t.done_at IS NULL AND t.done_by<>$3 AND r.repositories @> $2::jsonb
+		AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(r.repositories) AS repo
+			CROSS JOIN LATERAL jsonb_array_elements(NULLIF(repo->'links', 'null'::jsonb)) AS link
+			WHERE link->>'canonical_url'=$4 AND link->>'kind'='pull_request'
+			AND COALESCE(link->>'role', '') IN ('', 'delivery')
+		)
+	)`, id, match, db.DoneByCancelled, canonicalURL).Scan(&claimed)
+	return claimed, err
 }

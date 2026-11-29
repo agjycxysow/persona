@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { accountGroup, addSection, agentPath, arrangeSessions, assignSection, blockView, dateBucket, emptyPrefs, isDefaultView, mergeMessages, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, resetView, setView, setupHints, toggleProvider, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { accountAvatar, accountGroup, addSection, agentPath, arrangeSessions, assignSection, blockView, dateBucket, emptyPrefs, isDefaultView, mergeMessages, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, resetView, setView, setupHints, toggleProvider, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
 import { agentLetter, markId } from "./agent-kind";
 
 const s = (id: string, provider: string, rank: number, unread = 0, title = id): AgentSession => ({ id, source: "lark-bridge", sessionKey: id, provider, title, canSend: true, unreadCount: unread, rankTimeMs: rank });
@@ -199,5 +199,20 @@ describe("account groups (#16248)", () => {
       expect(mark(p)).not.toMatch(/^(claude|codex|opencode|pi|gemini|cursor|trae|grok|agy|dsh|kimi|copilot)$/);
       expect(agentLetter(providerMarkAgent(p))).toBe(letter);
     }
+  });
+
+  it("picks an account's hub-proxied avatar, falling back to a loaded session's avatar (main first)", () => {
+    const withAvatar: AgentSourceStatus[] = [
+      { source: "pac", enabled: true, accounts: [{ accountId: "acct-grok", provider: "grok_bot", displayName: "Grok Bot · example", hasAvatar: true, avatarVersion: "v1" }] },
+      { source: "pac", enabled: true, accounts: [{ accountId: "acct-legacy", provider: "grok_bot", displayName: "Grok Bot" }] },
+    ];
+    const sessions = [
+      { id: "pac:side", accountId: "acct-legacy", kind: "side", hasAvatar: true, avatarVersion: "s1" },
+      { id: "pac:main", accountId: "acct-legacy", kind: "main", hasAvatar: true, avatarVersion: "m1" },
+      { id: "pac:plain", accountId: "acct-none", kind: "main", hasAvatar: false },
+    ];
+    expect(accountAvatar("acct-grok", withAvatar, sessions)).toEqual({ kind: "account", source: "pac", accountId: "acct-grok", avatarVersion: "v1" });
+    expect(accountAvatar("acct-legacy", withAvatar, sessions)).toEqual({ kind: "session", id: "pac:main", avatarVersion: "m1" });
+    expect(accountAvatar("acct-none", withAvatar, sessions)).toBeNull();
   });
 });

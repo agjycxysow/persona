@@ -8,9 +8,53 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.Session
+import persona.core.contracts.UndeliveredMessage
+import persona.core.contracts.api.ComposerDelivery
+import persona.core.contracts.api.DeliveryState
+import persona.core.contracts.api.MessageSendReceipt
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.resultUnknown
 import persona.core.designsystem.*
+
+/**
+ * Whether an outbox bubble in [ChatPageReaderContent] already renders its own sending indicator: Glass's [OutboxBubble]
+ * clock mark for [DeliveryState.Sending], or Brief / Board's [OutboxStatus] [PendingStatus.Sending] badge.
+ */
+internal fun outboxShowsSendingIndicator(
+    deliveryState: DeliveryState,
+    receipt: MessageSendReceipt?,
+    glass: Boolean,
+): Boolean = if (glass && drawsAsPendingBubble(deliveryState)) {
+    outboxMark(deliveryState) == OutboxMark.Sending
+} else {
+    deliveryState.pendingStatus == PendingStatus.Sending ||
+        (deliveryState.pendingStatus == null && receipt?.state == "sending")
+}
+
+/**
+ * Status line shown above an Assistant conversation's composer: suppresses [StatusLineState.submitting] once a visible
+ * outbox bubble already renders a sending indicator, while keeping [StatusLineState.processing],
+ * [StatusLineState.unconfirmed] receipts, and the no-bubble fallback before the message enters the outbox.
+ */
+internal fun assistantChatFooterStatus(
+    status: StatusLineState,
+    messages: List<OutboxMessage>,
+    composerDeliveries: Map<String, ComposerDelivery>,
+    sendReceipts: List<MessageSendReceipt>,
+    keptMessages: List<UndeliveredMessage>,
+    glass: Boolean,
+): StatusLineState? {
+    val hasSendingBubble = messages.any { message ->
+        val deliveryState = effectiveOutboxState(message.state, composerDeliveries[message.clientMessageId]?.state)
+        val receipt = sendReceipts.lastOrNull { it.clientMessageId == message.clientMessageId }
+        outboxShowsSendingIndicator(deliveryState, receipt, glass)
+    }
+    val effective = if (hasSendingBubble) status.copy(submitting = false) else status
+    val show = effective.submitting ||
+        (effective.processing && keptMessages.none { it.hasDeliveryReason }) ||
+        (effective.unconfirmed && sendReceipts.isNotEmpty())
+    return effective.takeIf { show }
+}
 
 @Composable
 internal fun OutboxStatus(

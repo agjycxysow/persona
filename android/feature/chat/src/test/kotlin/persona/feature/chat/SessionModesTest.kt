@@ -165,4 +165,63 @@ class SessionModesTest {
         assertFalse("turning it off waits", Ultracode.quotaWarnShown(turningOff, Ultracode.Ask(false, sending = false, answered = turningOff), enabled = true))
         assertFalse("under the node's reason", Ultracode.quotaWarnShown(off.copy(ultracodeNote = "模型不支持"), null, enabled = true))
     }
+
+    @Test fun restrictedAgyOmitsAutoAndSignalsDegradationNotice() {
+        val noAuto = listOf("default", "acceptEdits", "plan", "bypassPermissions")
+        val agyCaps = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = true, permissionModes = noAuto)
+        val degradedAgent = Session(
+            machineId = "box", sessionId = "s-agy", agent = "agy", status = "idle", state = "idle",
+            sourceKind = "runtime", permissionMode = SessionModes.BYPASS, capabilities = agyCaps,
+        )
+        val degradedAssistant = degradedAgent.copy(assistant = true)
+
+        for (s in listOf(degradedAgent, degradedAssistant)) {
+            val options = SessionModes.switchable(s)
+            assertEquals(noAuto, options.map { it.id })
+            assertEquals("默认权限", options.first().title(res))
+            assertTrue(SessionModes.autoModeDegraded(s))
+            assertEquals(R.string.chat_modes_auto_degraded_bypass, SessionModes.autoDegradedNote(s))
+            assertTrue(SessionModes.autoDegradedBannerShown(s))
+        }
+
+        // Switching away from bypass clears the chat banner while keeping the unavailable menu note.
+        val onDefault = degradedAgent.copy(permissionMode = "default")
+        assertTrue(SessionModes.autoModeDegraded(onDefault))
+        assertEquals(R.string.chat_modes_auto_unavailable, SessionModes.autoDegradedNote(onDefault))
+        assertFalse(SessionModes.autoDegradedBannerShown(onDefault))
+
+        // Older hub (permission_modes absent) or machine supporting auto: no degradation notice, Auto remains listed.
+        val unrestricted = degradedAgent.copy(capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = true))
+        assertTrue(SessionModes.switchable(unrestricted).any { it.id == "auto" })
+        assertFalse(SessionModes.autoModeDegraded(unrestricted))
+        assertNull(SessionModes.autoDegradedNote(unrestricted))
+        assertFalse(SessionModes.autoDegradedBannerShown(unrestricted))
+
+        // Listed-mode providers (Paseo/Codex) do not trigger Auto degradation notices.
+        val paseo = Session(
+            machineId = "box", sessionId = "s-paseo", agent = "paseo", status = "idle", sourceKind = "runtime",
+            permissionMode = SessionModes.BYPASS,
+            capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = false, permissionModes = listOf("default", "bypassPermissions")),
+        )
+        assertFalse(SessionModes.autoModeDegraded(paseo))
+        assertNull(SessionModes.autoDegradedNote(paseo))
+    }
+
+    @Test fun modeHintAndModeSheetReflectLiveSpeed() {
+        val tiers = listOf(
+            persona.core.contracts.ServiceTier("default", "Standard"),
+            persona.core.contracts.ServiceTier("priority", "Fast"),
+            persona.core.contracts.ServiceTier("ultrafast", "Ultrafast"),
+        )
+        val codex = Session(
+            machineId = "box", sessionId = "s-speed", agent = "codex", status = "idle", state = "idle",
+            capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = false),
+            serviceTiers = tiers,
+        )
+        assertTrue(SessionModes.hasModeSheet(codex, hasWorktrees = false))
+        assertFalse(SessionModes.hasModeSheet(codex.copy(serviceTiers = emptyList()), hasWorktrees = false))
+        assertNull(chatModeHint(codex.copy(serviceTier = "default"), res))
+        assertEquals("Fast", chatModeHint(codex.copy(serviceTier = "priority"), res))
+        assertEquals("超快", chatModeHint(codex.copy(serviceTier = "ultrafast"), res))
+    }
 }

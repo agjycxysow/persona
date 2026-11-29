@@ -49,12 +49,24 @@ func normalizePRKey(u string) string {
 	return strings.ToLower(strings.TrimRight(u, "/"))
 }
 
+func nonDeliveryPRKeys(rows []repository.TaskRepository) map[string]bool {
+	keys := map[string]bool{}
+	for _, row := range rows {
+		for _, link := range row.Links {
+			if role, _ := repository.NormalizeLinkRole(link.Role); link.Kind == "pull_request" && role != repository.LinkRoleDelivery {
+				keys[normalizePRKey(link.CanonicalURL)] = true
+			}
+		}
+	}
+	return keys
+}
+
 // todoDeliveryPRs returns the deduplicated set of bound delivery PR URLs for to-do t using local state only (no
 // network calls). Saved repository links with role "reference" are excluded even if they also appeared in t.PRURL or
 // t.PRs. Any repository read error other than genuine not-found (including store_unavailable) is returned so callers
 // fail closed rather than falsely satisfying a merge prerequisite.
 func (s *Service) todoDeliveryPRs(ctx context.Context, t Todo) ([]string, error) {
-	refPRs := map[string]bool{}
+	var refPRs map[string]bool
 	seen := map[string]bool{}
 	var out []string
 	add := func(u string) {
@@ -67,8 +79,8 @@ func (s *Service) todoDeliveryPRs(ctx context.Context, t Todo) ([]string, error)
 		out = append(out, u)
 	}
 
-	if _, hasRepoStore := s.store().(todoRepositoryStore); hasRepoStore {
-		set, err := s.savedTodoRepositories(ctx, t.ID)
+	if st, hasRepoStore := s.store().(todoRepositoryStore); hasRepoStore {
+		set, err := st.TodoRepositories(ctx, t.ID)
 		if err != nil {
 			var problem repository.Problem
 			if !errors.Is(err, db.ErrTodoNotFound) && (!errors.As(err, &problem) || problem != "not_found") {
@@ -76,24 +88,12 @@ func (s *Service) todoDeliveryPRs(ctx context.Context, t Todo) ([]string, error)
 				return nil, err
 			}
 		} else {
+			refPRs = nonDeliveryPRKeys(set.Repositories)
 			for _, row := range set.Repositories {
 				for _, l := range row.Links {
-					if l.Kind != "pull_request" {
-						continue
+					if l.Kind == "pull_request" {
+						add(l.CanonicalURL)
 					}
-					u := strings.TrimSpace(l.CanonicalURL)
-					if u == "" {
-						continue
-					}
-					role := l.Role
-					if role == "" {
-						role = repository.LinkRoleDelivery
-					}
-					if role == repository.LinkRoleReference {
-						refPRs[normalizePRKey(u)] = true
-						continue
-					}
-					add(u)
 				}
 			}
 		}

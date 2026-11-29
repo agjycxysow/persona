@@ -39,6 +39,7 @@ import persona.core.contracts.api.PhoneToolCall
 import persona.core.contracts.api.PhoneToolResult
 import persona.core.contracts.api.PhoneToolSpec
 import persona.core.contracts.api.PhoneToolsTransport
+import persona.core.contracts.api.SocketHello
 import persona.core.contracts.HubScope
 
 /**
@@ -74,6 +75,7 @@ class PhoneToolsRuntimeConcurrencyTest {
 
     private class FakeConnection(initial: ConnectionState = ConnectionState.Online) : HubConnection {
         override val state = MutableStateFlow(initial)
+        override val currentHello = MutableStateFlow(if (initial == ConnectionState.Online) SocketHello(1L, Hello()) else null)
         override val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
         override fun reconnect() {}
         override fun send(message: JsonObject): Boolean = true
@@ -194,8 +196,10 @@ class PhoneToolsRuntimeConcurrencyTest {
         // Reconnect: the runtime flushes the outbox in FIFO order, without re-executing the tool.
         transport.sendSucceeds = true
         connection.state.value = ConnectionState.Connecting
+        connection.currentHello.value = null
         runCurrent()
         connection.state.value = ConnectionState.Online
+        connection.currentHello.value = SocketHello(2L, Hello())
         advanceUntilIdle()
         // The held result has now been delivered. The hub matches it by call_id; no second execute happened.
         assertTrue(transport.sent.any { it.first == "w1" })
@@ -319,8 +323,10 @@ class PhoneToolsRuntimeConcurrencyTest {
         assertNull(rt.confirmations.pending.value)
         // Drop the connection: the collector's pending acquire is cancelled, discarding the queued write.
         connection.state.value = ConnectionState.Connecting
+        connection.currentHello.value = null
         runCurrent()
         connection.state.value = ConnectionState.Online
+        connection.currentHello.value = SocketHello(2L, Hello())
         advanceUntilIdle()
         // The queued write never showed a card and never executed, even though permits are about to free up.
         assertNull(rt.confirmations.pending.value)

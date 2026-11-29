@@ -11,5 +11,8 @@
   "merge_report_kept_copy": "Kept: the other copy's version, modified {copy_time}. It replaced this memory's version, modified {memory_time}.",
   "merge_report_kept_memory": "Kept: this memory's version, modified {memory_time}. The other copy's version, modified {copy_time}, was not used.",
   "merge_report_other": "The version that was not kept:",
-  "merge_report_truncated": "The text above is cut short; the whole file is in the backup."
+  "merge_report_truncated": "The text above is cut short; the whole file is in the backup.",
+  "invalid": "Check the title, category and text, then try saving again.",
+  "changed": "This memory changed while you were editing. Copy your changes, then reopen it.",
+  "unavailable": "Persona couldn't safely make that change to this memory."
 }

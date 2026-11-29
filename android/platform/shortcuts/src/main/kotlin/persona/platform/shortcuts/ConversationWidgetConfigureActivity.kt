@@ -1,5 +1,6 @@
 package persona.platform.shortcuts
 
+import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
@@ -44,7 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantSnapshot
@@ -243,6 +247,7 @@ class ConversationWidgetConfigureActivity : ComponentActivity() {
         val feed = dependencies.fleet()
         val assistant = dependencies.assistant()
         val sessions = dependencies.sessions()
+        val surfaces = dependencies.surfaces()
         val appearance = AppStyleStore(this)
 
         lifecycleScope.launch { feed.settled() }
@@ -260,6 +265,7 @@ class ConversationWidgetConfigureActivity : ComponentActivity() {
                 ConversationWidgetPrefs.read(this, appWidgetId, activePairing)
             }
             var query by remember { mutableStateOf("") }
+            var saving by remember { mutableStateOf(false) }
 
             PersonaTheme(darkTheme = scheme.dark ?: persona.core.designsystem.appDarkTheme(), style = style) {
                 ConversationWidgetConfigureScreen(
@@ -275,17 +281,18 @@ class ConversationWidgetConfigureActivity : ComponentActivity() {
                         finish()
                     },
                     onSelect = { option ->
-                        val binding = option.toBinding(activePairing.orEmpty())
-                        ConversationWidgetPrefs.save(this@ConversationWidgetConfigureActivity, appWidgetId, binding)
-                        lifecycleScope.launch {
-                            MainChatWidget.refresh(this@ConversationWidgetConfigureActivity)
-                            AskPersonaWidget.refresh(this@ConversationWidgetConfigureActivity)
+                        if (saving) return@ConversationWidgetConfigureScreen
+                        saving = true
+                        commitWidgetConfiguration(
+                            context = this@ConversationWidgetConfigureActivity,
+                            appWidgetId = appWidgetId,
+                            binding = option.toBinding(activePairing.orEmpty()),
+                            activityScope = lifecycleScope,
+                            refreshConfiguredWidget = surfaces::refreshConfiguredWidget,
+                        ) { resultCode, resultData ->
+                            setResult(resultCode, resultData)
+                            finish()
                         }
-                        setResult(
-                            RESULT_OK,
-                            Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId),
-                        )
-                        finish()
                     },
                 )
             }
@@ -293,6 +300,8 @@ class ConversationWidgetConfigureActivity : ComponentActivity() {
     }
 
     companion object {
+        internal const val CONFIGURE_REFRESH_AWAIT_MILLIS = 2_500L
+
         /** Direct reconfiguration intent used when tapping a widget whose bound conversation was archived/deleted. */
         fun reconfigureIntent(context: Context, appWidgetId: Int): Intent =
             Intent(context, ConversationWidgetConfigureActivity::class.java).apply {
@@ -300,6 +309,34 @@ class ConversationWidgetConfigureActivity : ComponentActivity() {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
+    }
+}
+
+/**
+ * Persists [binding] for [appWidgetId], launches the initial Glance refresh on the application-scoped
+ * [refreshConfiguredWidget] entry point, waits up to [awaitTimeoutMillis] in [activityScope] so the widget
+ * renders before returning to the launcher, and completes with [Activity.RESULT_OK] + [AppWidgetManager.EXTRA_APPWIDGET_ID].
+ * If the timeout elapses or [activityScope] is cancelled early, the background refresh job keeps running.
+ */
+internal fun commitWidgetConfiguration(
+    context: Context,
+    appWidgetId: Int,
+    binding: ConversationWidgetBinding,
+    activityScope: CoroutineScope,
+    refreshConfiguredWidget: (Int) -> Job,
+    awaitTimeoutMillis: Long = ConversationWidgetConfigureActivity.CONFIGURE_REFRESH_AWAIT_MILLIS,
+    onComplete: (resultCode: Int, resultData: Intent) -> Unit,
+): Job {
+    ConversationWidgetPrefs.save(context, appWidgetId, binding)
+    val refreshJob = refreshConfiguredWidget(appWidgetId)
+    return activityScope.launch {
+        withTimeoutOrNull(awaitTimeoutMillis) {
+            refreshJob.join()
+        }
+        onComplete(
+            Activity.RESULT_OK,
+            Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId),
+        )
     }
 }
 

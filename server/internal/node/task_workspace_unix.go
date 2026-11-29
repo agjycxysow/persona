@@ -15,7 +15,12 @@ func workspaceInheritLocks(cmd *exec.Cmd, locks []*os.File) {
 	cmd.ExtraFiles = append(cmd.ExtraFiles, locks...)
 }
 func workspaceFileID(path string) (string, error) {
-	st, err := os.Lstat(path)
+	return workspaceDirID(os.Lstat(path))
+}
+func workspaceRootID(root *os.Root) (string, error) {
+	return workspaceDirID(root.Stat("."))
+}
+func workspaceDirID(st os.FileInfo, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}

@@ -20,7 +20,8 @@ import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
 import { applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
+import { AgentIconStyleRows, FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
+import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // preload() waits on <img> loads, which jsdom never fires
@@ -250,5 +251,42 @@ describe("Window style & glass translucency controls", () => {
     const defaultBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.surface_default"))!;
     await act(async () => defaultBtn.click());
     expect(host.querySelector('input[type="range"]')).toBeNull();
+  });
+});
+
+describe("Agent icon presentation controls", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setAgentIconBackdrop("none");
+    setAgentEngineBadgeShown(true);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<AgentIconStyleRows />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  });
+
+  it("toggles circular backdrop and hosting engine badge preferences", async () => {
+    const circleBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.agent_icon_backdrop_circle"))!;
+    await act(async () => circleBtn.click());
+    expect(localStorage.getItem("persona.agent-icon-backdrop")).toBe("circle");
+
+    const badgeSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="agent-engine-badge"] [role="switch"]')!;
+    expect(badgeSwitch.getAttribute("aria-checked")).toBe("true");
+    await act(async () => badgeSwitch.click());
+    expect(badgeSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem("persona.agent-engine-badge")).toBe("0");
+
+    const bareBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.agent_icon_backdrop_none"))!;
+    await act(async () => bareBtn.click());
+    expect(localStorage.getItem("persona.agent-icon-backdrop")).toBeNull();
   });
 });

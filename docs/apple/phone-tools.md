@@ -45,6 +45,13 @@ Each call goes to one of them (`callPhoneWithWait` in `server/internal/hub/hub.g
   result gets the note as a text block of its own.
 - Revoking the primary device's credential ends the choice: Settings › Devices shows Automatic again, and calls follow
   the automatic order.
+- **Connected without the tool** (#18121): when a phone is connected but its app does not offer the tool called (the
+  data source is off or not allowed there, for instance Apple Health never turned on since a reinstall), the hub
+  answers at once that the phone is connected and the source is off (`tools/phone_tool_not_offered.md`), never that
+  it is not connected. A connected device is not woken: its app is already there. A device's newer registration
+  replaces the older ones under the same credential (a reinstall keeps the credential and starts a new push id), so
+  tools no app offers any more are not listed to the model or woken for (`dropReplacedPhoneToolsLocked`,
+  `ReplacePhoneTools`).
 
 The health AI write tool's per-sample confirmation and no-deletion rule apply to `phone_health_write_sample` only.
 It never writes water or protein. Separately, explicit opt-in intake sync in Settings › Health writes and removes
@@ -65,6 +72,11 @@ no longer appear in `enabledSpecs()`, so the model cannot see their tools, and c
 The iPhone integrations act outside Persona, so they start **off** (`PhoneDataSource.iPhoneOnly`): the user turns each one on; the older sources start on.
 A source that is on but refused is not offered either. One that iOS hasn't asked about yet is offered when its first use asks
 (see "Permissions"), so the switch in Settings shows it on: the switch always says what the hub is offered.
+Health is the exception: iOS never says whether read access was given, so Persona remembers that it asked (the
+`phoneAuth.health.asked` flag) and offers the Health tools only then. That flag lives in UserDefaults, which a reinstall
+or a restore can empty; with it missing, `HealthAccess.cachedStatus` asks HealthKit whether the user answered Persona's
+Health sheet (any write type's status is no longer `.notDetermined`), restores the flag and offers the tools again, so a
+lost flag no longer drops them silently (#18121).
 
 The table above is for iOS (Mac uses the same code). **Android** uses `PhoneToolRegistry.kt` in `android/platform/phonetools/`, also with `all`, `enabledSpecs()`, and `call(…)`; all calls pass through this single gate:
 

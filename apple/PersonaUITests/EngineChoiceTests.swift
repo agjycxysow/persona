@@ -117,7 +117,7 @@ final class EngineChoiceTests: XCTestCase {
         XCTAssertTrue(row.label.contains("Herdr App"), row.label)
         XCTAssertEqual(try current("server"), "herdr-core")
     }
-    /// Also Show botmux Sessions (#2575): on by default under the engine picker, saved at once when flipped.
+    /// Also show chat app sessions (BotMux) (#2575): on by default under the engine picker, saved at once when flipped.
     @MainActor func testBotmuxSwitchUnderEngine() throws {
         app = XCUIApplication()
         app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-openMachines", "YES", "-openMachineDetail", "server"]
@@ -131,6 +131,7 @@ final class EngineChoiceTests: XCTestCase {
         row.tap()
         let toggle = app.switches["engine.botmux"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(toggle.label.contains("BotMux"))
         if !toggle.isHittable { app.swipeUp() }
         XCTAssertEqual(toggle.value as? String, "1", "on by default")
         try shot("botmux")

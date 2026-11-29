@@ -231,6 +231,9 @@ fun ExtensionPage(
     val signIn = remember(api, extensionId) {
         ConnectorSignInModel({ step, values -> api.authStep(extensionId, step, values) }, { model.setAuth(api.authLogout(extensionId)) })
     }
+    val authController = rememberExtensionAuthController(extensionId, scope, signIn) { step, values, callbackUrl ->
+        api.authStep(extensionId, step, values, callbackUrl)
+    }
     val signInState by signIn.state.collectAsState()
     var signOutError by remember { mutableStateOf<String?>(null) }
     var confirmingSignOut by remember { mutableStateOf(false) }
@@ -279,7 +282,7 @@ fun ExtensionPage(
     LaunchedEffect(startSignIn, auth != null) {
         if (!startSignIn || autoStarted || auth == null) return@LaunchedEffect
         autoStarted = true
-        if (!auth.signedIn && detail.extension.enabled != false) signIn.start()
+        if (!auth.signedIn && detail.extension.enabled != false) authController.start(auth)
     }
     val contributed = detail?.takeIf { it.extension.enabled ?: true }?.extension?.contributes.orEmpty()["connectors"].orEmpty()
     val roster = LocalManagerRoster.current
@@ -311,7 +314,7 @@ fun ExtensionPage(
             if (detail != null) {
                 if (auth != null) extensionSignIn(auth, enabled = !state.loadFailed, starting = signInState.bind.sending && signInState.bind.prompt == null,
                     error = signInState.bind.error?.resolve(res)?.takeIf { signInState.bind.prompt == null } ?: signOutError, busy = state.busy,
-                    onSignIn = { signOutError = null; scope.launch { signIn.start() } }, onSignOut = { confirmingSignOut = true })
+                    onSignIn = { signOutError = null; authController.start(auth) }, onSignOut = { confirmingSignOut = true })
                 if (onChannel != null) channelLink(detail, onChannel)
                 val pages = detail.ui.filter { auth?.page.isNullOrBlank() || it.id != auth.page }
                 if (onPage != null) extensionPages(pages, onPage)
@@ -356,7 +359,7 @@ fun ExtensionPage(
                     editable = !detail.readOnly && detail.extension.source !in listOf("dev", "hub.json"))
             }
         })
-    if (auth != null) ExtensionSignInSheet(auth, detail.extension.name.ifBlank { extensionId }, signInState.bind, signIn)
+    if (auth != null) ExtensionSignInSheet(auth, detail.extension.name.ifBlank { extensionId }, signInState.bind, signIn, onCancel = authController::cancel)
     if (confirmingSignOut && auth != null) {
         JDialog({ confirmingSignOut = false }, title = res.getString(R.string.settings_ext_auth_sign_out_title, ExtensionAuthText.title(res, auth)),
             text = stringResource(R.string.settings_ext_auth_sign_out_text), destructive = true,

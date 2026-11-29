@@ -15,7 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/peerwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -64,7 +63,7 @@ type peerLink struct {
 	rtt     atomic.Int64 // the last ping round trip, ns
 	every   time.Duration
 	timeout time.Duration
-	info    peerwire.Hello // what the other hub said about itself
+	info    peerHello // what the other hub said about itself
 
 	streamN   atomic.Int64
 	transport *http.Transport
@@ -77,12 +76,12 @@ type peerOut struct {
 	params any
 }
 
-func (h *Hub) peerHello() peerwire.Hello {
+func (h *Hub) peerHello() peerHello {
 	ms := &h.mesh
 	ms.mu.Lock()
 	epoch := ms.epoch
 	ms.mu.Unlock()
-	return peerwire.Hello{HubID: wireids.HubID(h.hubID()), Name: h.hubName(), Version: h.version, Epoch: epoch}
+	return peerHello{HubID: wireids.HubID(h.hubID()), Name: h.hubName(), Version: h.version, Epoch: epoch}
 }
 
 func (l *peerLink) rttMS() int {
@@ -181,7 +180,7 @@ func (h *Hub) runPeerLink(parent context.Context, conn *websocket.Conn, hubID, d
 	go func() { served <- l.rpc.Serve(ctx, nc) }()
 
 	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
-	info, err := buswire.Call(hctx, l.rpc, peerwire.HelloMethod, h.peerHello())
+	info, err := buswire.Call(hctx, l.rpc, peerHelloMethod, h.peerHello())
 	hcancel()
 	if err == nil {
 		l.info = info
@@ -333,7 +332,7 @@ func (h *Hub) nextLink(hubID string) *peerLink {
 
 func (h *Hub) peerRequest(ctx context.Context, l *peerLink, method string, params json.RawMessage) (any, error) {
 	switch method {
-	case peerwire.MethodHello:
+	case peerMethodHello:
 		return h.peerHello(), nil
 	case "stream.open":
 		var p struct {
@@ -349,7 +348,7 @@ func (h *Hub) peerRequest(ctx context.Context, l *peerLink, method string, param
 			return nil, err
 		}
 		return h.meshRelay(ctx, l, req)
-	case peerwire.MethodUnpair:
+	case peerMethodUnpair:
 		go h.peerUnpaired(l.hubID)
 		return buswire.None{}, nil
 	}

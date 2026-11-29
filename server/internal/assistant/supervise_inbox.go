@@ -164,6 +164,9 @@ func (s *Service) inboxToAgent(ctx context.Context, g superviseSignal) {
 	in := *g.Inbox
 	g.Inbox = &in
 	if t, ok := s.todoNow(g.Todo); ok && taskOpen(t) {
+		if _, kind := inboxLinkRef(in.URL); kind == "pull_request" && t.InboxItem != in.Item && !s.stagePRDelivers(ctx, t.ID, in.URL) {
+			return
+		}
 		v := t.Supervision
 		active := v != nil && (v.state(t) == "" || v.state(t) == reviewRework) && v.Waits == nil
 		e := taskInboxEvent{ID: namedClientID("task inbox\n" + t.ID + "\n" + g.Key), Key: g.Key, Todo: t.ID, Inbox: in}

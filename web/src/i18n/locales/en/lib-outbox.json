@@ -14,5 +14,6 @@
   "still_unknown": "Not in the chat yet. Look on the computer before sending it again",
   "relayed_busy": "Sent through the Agent's message inbox while it was busy: it may not take this as your approval. If it needs your go-ahead, send it again once the Agent is waiting for you",
   "relayed_plugin": "Sent through the Agent's message inbox, not as your own input: it may not take this as your approval",
-  "relayed_old_plugin": "Sent through the session's message inbox: it runs an older Persona plugin, so while it works your message can't go in as your own input, and it may not take it as your approval. Reopen the session on the computer once to fix this"
+  "relayed_old_plugin": "Sent through the session's message inbox: it runs an older Persona plugin, so while it works your message can't go in as your own input, and it may not take it as your approval. Reopen the session on the computer once to fix this",
+  "conversation_switching": "This conversation is switching to another launcher, so this message did not go in. Retry once the switch finishes; a stuck switch is undone within a few minutes."
 }

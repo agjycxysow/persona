@@ -1,0 +1,1 @@
+{"step": "oauth", "kind": "loopback_oauth", "url": "https://accounts.example.com/oauth/authorize?client_id=example&redirect_uri=http%3A%2F%2F127.0.0.1%3A43210%2Fcallback&state=state-token-123", "state": "state-token-123", "expires_at": "2026-11-06T10:05:00Z"}

@@ -15,8 +15,8 @@ const extractHubOnlyButton = document.querySelector("#extract-hub-only");
 const errorCard = document.querySelector("#error");
 const errorTitle = document.querySelector("#error-title");
 const errorBody = document.querySelector("#error-body");
-const errorTips = document.querySelector("#error-tips");
 const errorTechWrap = document.querySelector("#error-tech-wrap");
+const errorTechGuidance = document.querySelector("#error-tech-guidance");
 const errorTechCode = document.querySelector("#error-tech-code");
 
 const title = document.querySelector("#setup-title");
@@ -170,55 +170,39 @@ function clearError() {
   errorCard.hidden = true;
   errorTitle.textContent = "";
   errorBody.textContent = "";
-  errorTips.replaceChildren();
-  errorTips.hidden = true;
   errorTechWrap.hidden = true;
   errorTechWrap.open = false;
+  errorTechGuidance.textContent = "";
   errorTechCode.textContent = "";
 }
 
 function showError(response) {
-  const code = typeof response === "object" && response ? response.errorCode : "";
-  const technical = typeof response === "object" && response ? response.technical : "";
-  const rawMessage = typeof response === "string" ? response : response?.error;
-
   const known = {
-    invalid_url: ["err_invalid_url_title", "err_invalid_url_body", []],
-    cert_untrusted: ["err_cert_untrusted_title", "err_cert_untrusted_body", ["err_cert_untrusted_tip_1", "err_cert_untrusted_tip_2"]],
-    cert_pin_mismatch: ["err_cert_pin_mismatch_title", "err_cert_pin_mismatch_body", []],
-    cert_expired: ["err_cert_expired_title", "err_cert_expired_body", []],
-    tls_protocol: ["err_tls_protocol_title", "err_tls_protocol_body", []],
-    connection_refused: ["err_connection_refused_title", "err_connection_refused_body", []],
-    dns_failed: ["err_dns_failed_title", "err_dns_failed_body", []],
-    timeout: ["err_timeout_title", "err_timeout_body", []],
-    offline: ["err_offline_title", "err_offline_body", []],
+    invalid_url: ["err_invalid_url_title", "err_invalid_url_body", "err_invalid_url_tech"],
+    cert_untrusted: ["err_cert_untrusted_title", "err_cert_untrusted_body", "err_cert_untrusted_tech"],
+    cert_pin_mismatch: ["err_cert_pin_mismatch_title", "err_cert_pin_mismatch_body", "err_cert_pin_mismatch_tech"],
+    cert_expired: ["err_cert_expired_title", "err_cert_expired_body", "err_cert_expired_tech"],
+    tls_protocol: ["err_tls_protocol_title", "err_tls_protocol_body", "err_tls_protocol_tech"],
+    connection_refused: ["err_connection_refused_title", "err_connection_refused_body", "err_connection_refused_tech"],
+    dns_failed: ["err_dns_failed_title", "err_dns_failed_body"],
+    timeout: ["err_timeout_title", "err_timeout_body"],
+    offline: ["err_offline_title", "err_offline_body"],
+    retry_failed: ["err_unknown_title", "hub_connection_retry_failed"],
   };
 
-  const entry = known[code];
-  if (entry) {
-    errorTitle.textContent = t(entry[0]);
-    errorBody.textContent = t(entry[1]);
-    errorTips.replaceChildren();
-    for (const tipKey of entry[2]) {
-      const li = document.createElement("li");
-      li.textContent = t(tipKey);
-      errorTips.appendChild(li);
-    }
-    errorTips.hidden = entry[2].length === 0;
-  } else {
-    errorTitle.textContent = t("err_unknown_title");
-    errorBody.textContent = rawMessage || t("err_unknown_body");
-    errorTips.replaceChildren();
-    errorTips.hidden = true;
-  }
-
-  const techLine = technical || (entry && rawMessage ? rawMessage : "");
-  if (techLine) {
-    errorTechCode.textContent = techLine;
-    errorTechWrap.hidden = false;
-  } else {
-    errorTechWrap.hidden = true;
-  }
+  const code = response?.errorCode;
+  const [title, guidance, techKey] = Object.hasOwn(known, code)
+    ? known[code] : ["err_unknown_title", "err_unknown_body"];
+  errorTitle.textContent = t(title);
+  errorBody.textContent = t(guidance);
+  const technical = typeof response?.technical === "string" && /^[A-Z0-9_-]{2,48}$/.test(response.technical)
+    ? response.technical : "";
+  errorTechGuidance.textContent = techKey ? t(techKey) : "";
+  errorTechGuidance.hidden = !techKey;
+  errorTechCode.textContent = technical;
+  errorTechCode.hidden = !technical;
+  errorTechWrap.open = false;
+  errorTechWrap.hidden = !techKey && !technical;
   errorCard.hidden = false;
 }
 
@@ -497,9 +481,9 @@ retryButton.addEventListener("click", async () => {
   clearError();
   try {
     const response = await window.desktopSetup.saveHub(field.value);
-    if (!response.ok && !response.replaced) showError(t("hub_connection_retry_failed"));
+    if (!response.ok && !response.replaced) showError(response.errorCode ? response : { errorCode: "retry_failed" });
   } catch {
-    showError(t("hub_connection_retry_failed"));
+    showError({ errorCode: "retry_failed" });
   } finally {
     retryButton.disabled = false;
     retrySpinner.hidden = true;

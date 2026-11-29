@@ -53,8 +53,9 @@ type Node struct {
 	usageDirs usageDirsOn
 
 	// Only the manager's initial node.info can negotiate source delivery on this connection.
-	managerInfoOnce sync.Once
-	sourceSend      atomic.Bool
+	managerInfoOnce       sync.Once
+	sourceSend            atomic.Bool
+	managerToolVisibility atomic.Bool
 
 	// The assistant's one memory (memory_merge.go), both under memoryMu: per project key, the other profiles' notes
 	// already merged, and when a merge that failed is tried again.
@@ -149,9 +150,10 @@ type Node struct {
 	hstart   herdrStarter   // starting herdr's server when it is not running (herdrstart.go)
 	hinstall herdrInstaller // installing herdr when there is none (herdrinstall.go)
 	// engEpoch counts engine switches (n.mu): a refresh applies its result only when no switch happened meanwhile.
-	engEpoch uint64
-	peer     *rpc.Peer
-	logger   *log.Logger
+	engEpoch       uint64
+	peer           *rpc.Peer
+	logger         *log.Logger
+	toolVisibility toolVisibilityCache
 	// hubPersonaContracts is connection-local: Attach makes a fresh Node on each reconnect.
 	hubPersonaContracts atomic.Bool
 	// hubMCPWait gates the opt-in interim local-socket lines on the authenticated hub's advertised feature.
@@ -1443,6 +1445,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			var p nodeproto.NodeInfoQuery
 			if json.Unmarshal(params, &p) == nil {
 				n.sourceSend.Store(slices.Contains(p.ManagerFeatures, nodeproto.SourcePermissions))
+				n.managerToolVisibility.Store(slices.Contains(p.ManagerFeatures, nodeproto.ToolVisibility))
 			}
 		})
 		return n.info(ctx), nil
@@ -1497,6 +1500,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// configuration updates omit it; a full handover without it means an older hub.
 			HubFeatures *[]string `json:"hub_features"`
 			ClaudeDirs  []string  `json:"claude_dirs"`
+			// ClaudeConfigDirs: the configured subset of ClaudeDirs, when the hub names it (claudedirs.go, #17288).
+			// nil is an older hub: temporary roots in its mixed list stay conservatively.
+			ClaudeConfigDirs *[]string `json:"claude_config_dirs"`
 			// ClaudeDirsBlocked: patterns of config directories kept out (claudedirs.go); nil leaves them as they are.
 			ClaudeDirsBlocked *[]string `json:"claude_dirs_blocked"`
 			// AgentDirsBlocked: patterns of working folders whose sessions are kept out (agentdirs.go, #10053); nil
@@ -1566,7 +1572,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			n.hubMCPWait.Store(c.HubFeatures != nil && slices.Contains(*c.HubFeatures, nodeproto.MCPWait))
 		}
 		if c.ClaudeDirs != nil || (c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil && c.BotmuxOwnerUnionID == nil) { // partial updates leave the directories
-			n.setKnownClaudeDirs(c.ClaudeDirs)
+			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
 		}
 		if c.ClaudeDirsBlocked != nil {
 			n.setBlockedClaudeDirs(*c.ClaudeDirsBlocked)
@@ -2448,14 +2454,15 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		return n.rewind(ctx, p.SessionID, o)
 	case "codex.answer": // the phone's answer to a Codex question or approval card (codexask.go)
 		var a struct {
-			ID         string           `json:"id"`
-			CreatedAt  time.Time        `json:"created_at"`
-			Resolution proto.Resolution `json:"resolution"`
+			ID            string           `json:"id"`
+			CreatedAt     time.Time        `json:"created_at"`
+			WaitUntilIdle bool             `json:"wait_until_idle"`
+			Resolution    proto.Resolution `json:"resolution"`
 		}
 		if err := json.Unmarshal(params, &a); err != nil {
 			return nil, err
 		}
-		return ok(n.codexAnswerAt(ctx, p.SessionID, a.ID, a.CreatedAt, a.Resolution))
+		return ok(n.codexAnswerAtMode(ctx, p.SessionID, a.ID, a.CreatedAt, a.Resolution, a.WaitUntilIdle))
 	case "assistant.permissions.reset":
 		restart, err := n.resetAssistantPermissions(ctx, p.SessionID)
 		return map[string]any{"ok": err == nil, "restart_required": restart}, err
@@ -2945,7 +2952,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := json.Unmarshal(params, &in); err != nil {
 			return nil, fmt.Errorf("bad params: %w", err)
 		}
-		return n.readFile(in.Path, in.Cwd, in.Offset, in.Stream)
+		fc, err := n.readFile(in.Path, in.Cwd, in.Offset, in.Stream)
+		return fc, readMissing(err)
 	case "port.dial":
 		return n.portDial(ctx, params)
 	case "screen.dial": // live-screen video channel (#3954): start the capture helper for a signed-in pair (screen.go)
@@ -2954,8 +2962,6 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		return n.screenPhone(ctx, params)
 	case "port.probe":
 		return n.portProbeRPC(ctx, params)
-	case "desktop.status": // a Linux desktop's VNC: the loopback RFB handshake, never a sign-in (#18142, desktop.go)
-		return desktopStatus(ctx), nil
 	case methodPreviewServers: // a session folder's dev servers, from its .claude/launch.json (preview_launch.go)
 		return n.previewServersRPC(ctx, params)
 	case methodPreviewStart: // run one of them in a new terminal tab, after the user confirmed its command
@@ -3007,10 +3013,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := json.Unmarshal(params, &in); err != nil {
 			return nil, fmt.Errorf("bad params: %w", err)
 		}
+		list := n.listDir
 		if method == methodFsTaskList {
-			return n.listTaskDir(in.Path, in.Cwd)
+			list = n.listTaskDir
 		}
-		return n.listDir(in.Path, in.Cwd)
+		res, err := list(in.Path, in.Cwd)
+		return res, readMissing(err)
 	case methodFsFind: // every file under cwd, for the web palette's file search (files_find.go)
 		var in fsFindParams
 		if err := json.Unmarshal(params, &in); err != nil {
@@ -3421,6 +3429,7 @@ func (n *Node) info(ctx context.Context) proto.NodeInfo {
 		BuiltinPrograms:    builtinProgramsInfo(),
 		Clipboard:          clipshare.Support(),
 		ClaudePlugin:       n.claudePluginStatus(),
+		Instance:           processInstance(),
 	}
 }
 

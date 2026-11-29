@@ -28,6 +28,8 @@ type fakeLauncherSecrets struct {
 	keeps bool
 	kept  map[string]string
 	away  map[string]bool
+	// channelAsks counts ChannelSecret calls: a channel's key asks only on a save or a rotation.
+	channelAsks int
 }
 
 func keptName(ref, launcher, machine string) string { return ref + "|" + launcher + "|" + machine }
@@ -87,6 +89,14 @@ func (f *fakeLauncherSecrets) RefreshLauncherSecret(_ context.Context, ref, laun
 		f.keep(ref, launcher, machine, v)
 	}
 	return err
+}
+
+// ChannelSecret asks the provider every time, keeping nothing (extmgr's does the same): noted as ref|channel|.
+func (f *fakeLauncherSecrets) ChannelSecret(_ context.Context, ref, channel string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.channelAsks++
+	return f.resolve(ref, channel, "")
 }
 
 func (f *fakeLauncherSecrets) ForgetLauncherSecrets(launcher string) {

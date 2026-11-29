@@ -1,6 +1,6 @@
 {
-  "label": "Also show botmux sessions",
-  "footer": "When botmux is installed on this computer, its sessions are listed with the chosen engine's. Off: they are not listed and botmux is not run.",
+  "label": "Also show chat app sessions (BotMux)",
+  "footer": "Includes chat app sessions started through BotMux on this computer. Turning this off stops showing and running those sessions here.",
   "save_failed": "Couldn't save: {error}",
   "on": "on",
   "off": "off"

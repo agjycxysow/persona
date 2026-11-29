@@ -95,13 +95,23 @@ func TestDeletePersonaSuppressesStoredConversationBroadcasts(t *testing.T) {
 	}
 	for _, kind := range []string{"assistant_feed", "assistant_view", "assistant_view_action", "assistant_view_block"} {
 		t.Run(kind, func(t *testing.T) {
+			send := func(conversation string) {
+				if kind == "assistant_feed" {
+					s.broadcastFeedItem(ctx, conversation, FeedItem{
+						ID: "feed_1", Conversation: conversation, Kind: feedNotice,
+						Body: json.RawMessage(`{"text":"synthetic feed payload"}`),
+					})
+					return
+				}
+				s.event(ctx, map[string]any{"type": kind, "conversation": conversation, "text": "synthetic payload"})
+			}
 			before := strings.Count(f.eventTypes(), kind)
-			s.event(ctx, map[string]any{"type": kind, "conversation": deleted, "text": "synthetic deleted payload"})
+			send(deleted)
 			if got := strings.Count(f.eventTypes(), kind); got != before {
 				t.Errorf("deleted conversation broadcast escaped: %s", kind)
 			}
 			before = strings.Count(f.eventTypes(), kind)
-			s.event(ctx, map[string]any{"type": kind, "conversation": other, "text": "synthetic unrelated payload"})
+			send(other)
 			if got := strings.Count(f.eventTypes(), kind); got != before+1 {
 				t.Errorf("unrelated conversation broadcast lost: %s (got %d, want %d)", kind, got, before+1)
 			}

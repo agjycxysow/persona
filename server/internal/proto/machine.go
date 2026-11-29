@@ -100,6 +100,10 @@ type Machine struct {
 	// ClaudePlugin: the Persona plugin for Claude Code on it, as its node last said (docs/operations/link.md "Claude
 	// Code plugin"); nil from an older node or one that has not checked.
 	ClaudePlugin *ClaudePlugin `json:"claude_plugin,omitempty"`
+	// NodeInstance: the node process the manager talks to now (NodeInfo.Instance), while the machine is online; nil
+	// while offline, from an older node and from an older manager. A new id after a deploy says the node really
+	// restarted.
+	NodeInstance *NodeInstance `json:"node_instance,omitempty"`
 	// Hub mesh (docs/server/mesh.md): the hub that connects to this machine (its owner), its name, the machine's own id
 	// (~/.persona/machine-uid, empty for an old node or one never reached) and how the hub the client talks to gets
 	// there. A hub without peers fills them in for its own machines too.
@@ -269,6 +273,27 @@ type NodeInfo struct {
 	// ClaudePlugin is the Persona plugin for Claude Code there (claudeplugin.go): nil from older nodes and from a
 	// node that has not checked yet.
 	ClaudePlugin *ClaudePlugin `json:"claude_plugin,omitempty"`
+	// Instance is the node process answering now (capability node_instance_v1, docs/protocol/protocol.md "Node
+	// handshake"): a new id every time the process starts, so a manager tells a restarted or exec'd node (same PID,
+	// maybe the same version) from the one it talked to before. Older nodes leave it out.
+	Instance *NodeInstance `json:"instance,omitempty"`
+}
+
+// NodeInstance names one run of a node process. ID is a random UUIDv4 made when the process starts (an in-place exec
+// that keeps the PID makes a new one); PID is the operating system's process id; StartedAt is when this process image
+// started, in UTC. It identifies the process only: nothing about the node's state rides on it.
+type NodeInstance struct {
+	ID        NodeInstanceID `json:"id"`
+	PID       int            `json:"pid"`
+	StartedAt time.Time      `json:"started_at"`
+}
+
+// NodeInstanceID is NodeInstance.ID: a UUIDv4 naming one run of a node process, never another kind of id.
+type NodeInstanceID string
+
+// Valid: an id, a positive PID and a start time are all there (a node that sends less is read as not reporting one).
+func (i *NodeInstance) Valid() bool {
+	return i != nil && i.ID != "" && i.PID > 0 && !i.StartedAt.IsZero()
 }
 
 // System is what a machine is: OS, hardware, since when it runs (sysmon; docs/server/machines.md). Read once when the node

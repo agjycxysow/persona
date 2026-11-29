@@ -470,6 +470,10 @@ func TestBackendWorkspaceRepeatedCorrectionsKeepPhysicalOperationIdentity(t *tes
 	if first.State != "ready" {
 		t.Fatal(first)
 	}
+	// Work in the checkout keeps it from being replaced by a plan for another branch.
+	if err := os.WriteFile(filepath.Join(first.Repositories[0].Path, "notes.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	workspaceCall(t, n, "cancel", req)
 	incompatible := req
 	incompatible.OperationID = "op_incompatible"

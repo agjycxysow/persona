@@ -8,6 +8,7 @@ import persona.core.contracts.api.WorktreeCreateRequest
 import persona.core.contracts.api.WorktreePrepare
 import persona.core.contracts.api.WorktreeSource
 import persona.core.designsystem.UiText
+import persona.core.domain.engines.HostAbilities
 import persona.core.domain.sort.hostKind
 
 /** The engine whose worktrees Android creates, renames and deletes (#17054). */
@@ -73,7 +74,13 @@ internal object WorktreeGates {
     fun orcaUsable(machine: Machine): Boolean =
         ORCA_KIND in hosts(machine) && machine.engines.none { it.id == ORCA_KIND && !it.available }
 
-    fun resolve(target: WorktreeTarget, rows: List<AgentWorkspace>, machines: List<Machine>, access: WorktreeAccess): WorktreeGate {
+    fun resolve(
+        target: WorktreeTarget,
+        rows: List<AgentWorkspace>,
+        machines: List<Machine>,
+        access: WorktreeAccess,
+        abilities: HostAbilities = HostAbilities.fallback(ORCA_KIND),
+    ): WorktreeGate {
         val local = rows.filter { it.machineId == target.machineId && it.source == ORCA_KIND }
         val matches = local.filter { it.sourceId == target.workspaceId }
         val workspace = matches.singleOrNull()?.takeIf { it.cwd == target.cwd }
@@ -90,7 +97,7 @@ internal object WorktreeGates {
         val hasChildren = workspace != null && local.any { it.parentSourceId == workspace.sourceId && it.sourceId != workspace.sourceId }
         return WorktreeGate(
             workspace, machine, reason, hasChildren,
-            canRename = reason == null,
+            canRename = reason == null && abilities.rename,
             canCreate = reason == null,
             canDelete = reason == null && workspace?.isMain != true && !hasChildren,
             // A dispatched removal can still be checked once its row is gone, while the computer and Orca answer.

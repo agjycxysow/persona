@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -63,6 +64,12 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 			w.Line = stoppedTransientLine(l, c, w.Wait)
 			s.logf("work %s/%s: not continued: account pool exhausted (budget %d, sent %d)", machine, short(c.SessionID),
 				cfg.AccountExhaustionMaxRetries, e.Retries)
+			return
+		}
+		if !desyncRetryAllowed(c, e.Retries) {
+			e.WakeAt, w.WakeAt, e.Retries = nil, nil, 0
+			w.Line = desyncStoppedLine(l, w.Wait)
+			s.logf("work %s/%s: not continued: the runtime cancelled its own tool steps again", machine, short(c.SessionID))
 			return
 		}
 		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, 15), 1800))*time.Second, e.Retries, rateLimitError(c.TurnError))
@@ -406,10 +413,16 @@ func errGone(id string) error {
 // workAnswer is manager.action for one of the cards (false: id is none of them). What the agent is to hear goes to it;
 // the answers the manager acts on itself ("Not now", "Wait a bit"…) do not. The work is read back first: an answer the hub kept
 // while the manager was away comes right after it is back. When the agent cannot be sent the answer (its machine just
-// went away) the card goes up again, under a new id; when its computer no longer has the session, the card goes
+// went away) the original card stays available; when its computer no longer has the session, the work card goes
 // (sessionNotFound). A repeated callback while an answer is being sent is answered OK
 // and delivered once: the send can take until its timeout, and the entry still names the card until it comes back.
 func (s *Service) workAnswer(ctx context.Context, id string, r proto.Resolution) (bool, error) {
+	return s.workAnswerCommit(ctx, id, r, nil)
+}
+
+// workAnswerCommit keeps an app answer in its authenticated request until delivery
+// and its durable outcome are confirmed. Legacy Action callers carry no owner proof.
+func (s *Service) workAnswerCommit(ctx context.Context, id string, r proto.Resolution, commit func() error) (bool, error) {
 	if !strings.HasPrefix(id, workCardPrefix) {
 		return false, nil
 	}
@@ -426,7 +439,8 @@ func (s *Service) workAnswer(ctx context.Context, id string, r proto.Resolution)
 		return true, nil
 	}
 	ix, ok := s.work.cards[id]
-	delete(s.work.cards, id)
+	// Keep the card in snapshots while delivery is in flight. With synchronous
+	// owner delivery, withdrawing it would cancel its still-pending answer waiter.
 	if !ok { // read back but not up again yet (its machine was away): its turn's work still has it
 		for _, e := range s.work.entries {
 			if e.InteractionID == id {
@@ -537,7 +551,8 @@ func (s *Service) workAnswer(ctx context.Context, id string, r proto.Resolution)
 		}
 		text = render()
 	}
-	if err := s.sendToSession(ctx, ix.MachineID, ix.SessionID, text); err != nil {
+	if err := s.sendWorkAnswer(ctx, ix, r, text); err != nil {
+		s.workAnswerFailed(ix, err)
 		if sessionNotFound(err) {
 			// Its computer has no such session any more (deleted there, or listed under another id since): put up again,
 			// the card could never be answered. It goes, and the answer with it (#6709).
@@ -547,7 +562,7 @@ func (s *Service) workAnswer(ctx context.Context, id string, r proto.Resolution)
 			delete(s.work.approved, key)
 			s.work.mu.Unlock()
 			done(nil)
-			return true, nil
+			return true, err
 		}
 		s.logf("work %s/%s: the answer did not go, the card is up again: %v", ix.MachineID, short(ix.SessionID), err)
 		s.workEvent(ix.MachineID, ix.SessionID, "answer_failed", map[string]any{"error": clip(err.Error(), 200)})
@@ -555,20 +570,47 @@ func (s *Service) workAnswer(ctx context.Context, id string, r proto.Resolution)
 		delete(s.work.approved, key) // the card is asked again: the yes goes with the answer that did not
 		s.work.mu.Unlock()
 		if e, ok := s.workEntry(key); ok && e.InteractionID == id {
-			ix.ID, ix.CreatedAt = workCardPrefix+randomHex(6), time.Now().UTC()
 			s.work.mu.Lock()
-			delete(s.work.cards, id) // a tick may have put the old card back while the send was failing
 			s.work.cards[ix.ID] = ix
 			s.work.mu.Unlock()
-			e.InteractionID, e.Work.InteractionID = ix.ID, ix.ID
-			s.putWork(ctx, e)
-		} else {
-			s.publishSoon()
 		}
-		return true, nil
+		s.publishSoon()
+		return true, err
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			s.work.mu.Lock()
+			if e := s.work.entries[key]; e != nil && e.InteractionID == id {
+				s.work.cards[id] = ix
+			}
+			s.work.mu.Unlock()
+			return true, err
+		}
 	}
 	done(sent)
 	return true, nil
+}
+
+// sendWorkAnswer gives every attempt of this answer the same message identity.
+// Only the authenticated owner's card input can enter the owner's delivery path;
+// delegated answers retain the ordinary manager provenance.
+func (s *Service) sendWorkAnswer(ctx context.Context, ix proto.Interaction, r proto.Resolution, text string) error {
+	s.work.mu.Lock()
+	s.work.init()
+	s.work.sent[[2]string{ix.MachineID, ix.SessionID}] = time.Now()
+	s.work.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.workSendWait(ix.MachineID, ix.SessionID))
+	defer cancel()
+	params := map[string]any{"session_id": ix.SessionID, "text": text, "client_msg_id": fmt.Sprintf("work-answer:%s:%x", ix.ID, sha256.Sum256([]byte(text)))}
+	if r.AnsweredBy == proto.AnsweredByAssistant {
+		ctx = devicewire.WithoutOwnerAnswer(ctx)
+	}
+	if devicewire.IsOwnerAnswer(ctx) {
+		// Go directly to Devices: manager-generated context must not be promoted
+		// into the owner's own input alongside the answer they actually gave.
+		return s.nodeCall(ctx, ix.MachineID, DeviceSessionSend, params, nil)
+	}
+	return s.call(ctx, ix.MachineID, DeviceSessionSend, params, nil)
 }
 
 type agentAnswerItem struct{ question, answer string }

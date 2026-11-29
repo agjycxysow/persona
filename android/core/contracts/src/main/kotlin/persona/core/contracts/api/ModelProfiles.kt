@@ -50,6 +50,8 @@ data class ModelProfileTier(
     @SerialName("launcher") val launcher: String = "",
     @SerialName("model") val model: String? = null,
     @SerialName("effort") val effort: String? = null,
+    @SerialName("runtime") val runtime: String? = null,
+    @SerialName("channel") val channel: String? = null,
     @SerialName("speed") val speed: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     @SerialName("description") val description: String? = null,
@@ -58,6 +60,8 @@ data class ModelProfileTier(
         put("launcher", launcher)
         model?.takeIf(String::isNotBlank)?.let { put("model", it) }
         effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
+        runtime?.takeIf(String::isNotBlank)?.let { put("runtime", it) }
+        channel?.takeIf(String::isNotBlank)?.let { put("channel", it) }
         speed?.trim()?.takeIf { it.isNotEmpty() && it != "standard" }?.let { put("speed", it) }
         permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
         description?.takeIf(String::isNotBlank)?.let { put("description", it) }

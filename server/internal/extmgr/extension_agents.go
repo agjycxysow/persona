@@ -64,10 +64,17 @@ func (s *extensionAgentSource) Status(ctx context.Context) (agents.Status, error
 		Enabled   *bool                  `json:"enabled"`
 		Setup     string                 `json:"setup"`
 		Providers []agents.AgentProvider `json:"providers"`
-		Accounts  []agents.AgentAccount  `json:"accounts"`
+		Accounts  []struct {
+			agents.AgentAccount
+			AvatarURL string `json:"avatarUrl"`
+		} `json:"accounts"`
 	}
 	err := s.call(ctx, "status", nil, &st)
-	out := agents.Status{Source: s.item.ID, Enabled: true, Setup: st.Setup, Providers: st.Providers, Accounts: st.Accounts}
+	accounts := make([]agents.AgentAccount, 0, len(st.Accounts))
+	for _, a := range st.Accounts {
+		accounts = append(accounts, agents.WithAccountAvatar(a.AgentAccount, a.AvatarURL))
+	}
+	out := agents.Status{Source: s.item.ID, Enabled: true, Setup: st.Setup, Providers: st.Providers, Accounts: accounts}
 	if st.Enabled != nil {
 		out.Enabled = *st.Enabled
 	}

@@ -238,7 +238,8 @@ export function useFullAgentSessions(on = true): FullAgentSessions {
   }, [full, cards, mutes]);
 }
 
-function useCompleteAgentSessions(on: boolean): FullAgentSessions {
+/** The complete roster before folding or hiding rows, for pickers that apply their own eligibility rules. */
+export function useCompleteAgentSessions(on: boolean): FullAgentSessions {
   const full = useHubCompleteAgentSessions(on);
   // the agents seen on this page that the complete list's last read still has Unread: seen in every reader of it (the
   // row, the quick filters' counts, the groups' unread counts) at once, not when it is read again (lib/seen-outbox.ts)

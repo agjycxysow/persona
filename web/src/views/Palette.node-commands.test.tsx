@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The node the user is on adds its menu to the palette's `>` commands (lib/node-palette.ts). That module is not on the
-// first screen: the sidebar's dialogs read only lib/node-ask.ts, and the palette loads the commands the first time it
+// first screen: the shell's dialogs read only lib/node-ask.ts, and the palette loads the commands the first time it
 // opens, then lists them.
 import { readFileSync } from "node:fs";
 import { act } from "react";

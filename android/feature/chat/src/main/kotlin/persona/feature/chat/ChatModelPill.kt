@@ -57,6 +57,8 @@ import persona.core.domain.models.PanelScope
 import persona.core.domain.models.PersonaModelPanel
 import persona.core.domain.models.PillSetup
 import persona.core.domain.models.PillView
+import persona.core.domain.models.SessionSpeed
+import persona.core.domain.models.SpeedOption
 import java.io.IOException
 import java.util.UUID
 
@@ -108,11 +110,14 @@ internal class ModelLists(private val scope: CoroutineScope, private val errorTe
         throw IOException(cancelled)
     }
 
-    fun list(machine: String, launcher: String): ModelList = lists["$machine/$launcher"] ?: ModelList()
+    private fun listKey(machine: String, launcher: String, host: String? = null): String =
+        if (host.isNullOrBlank()) "$machine/$launcher" else "$machine/$launcher:$host"
+
+    fun list(machine: String, launcher: String, host: String? = null): ModelList = lists[listKey(machine, launcher, host)] ?: ModelList()
 
     /** Reads a launcher's list once, or [again] behind the one shown (an opening, Retry). */
-    fun read(machine: String, launcher: String, again: Boolean = false, fetch: suspend () -> LauncherModels?) {
-        val key = "$machine/$launcher"
+    fun read(machine: String, launcher: String, again: Boolean = false, host: String? = null, fetch: suspend () -> LauncherModels?) {
+        val key = listKey(machine, launcher, host)
         val had = lists[key]
         if (key in running || (had?.read == true && !again)) return
         running += key
@@ -157,15 +162,18 @@ internal class PanelPrefsStore(context: Context, private val scope: PanelScope) 
             put("provider", c.provider); put("model", c.model)
             c.effort?.let { put("effort", it) }
             c.fast?.let { put("fast", it) }
+            c.speed?.let { put("speed", it) }
         }
         private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
         private fun configOf(o: JsonObject) = PanelConfig(o.text("provider").orEmpty(), o.text("model").orEmpty(), o.text("effort"),
-            (o["fast"] as? JsonPrimitive)?.booleanOrNull)
+            (o["fast"] as? JsonPrimitive)?.booleanOrNull, o.text("speed"))
 
         fun encode(p: PanelPrefs): JsonObject = buildJsonObject {
             put("favorites", JsonArray(p.favorites.map { f -> JsonObject(config(f.setup) + ("uid" to JsonPrimitive(f.uid))) }))
             put("recent", JsonArray(p.recent.map(::config)))
-            put("overrides", JsonObject(p.overrides.mapValues { (_, o) -> buildJsonObject { o.effort?.let { put("effort", it) }; o.fast?.let { put("fast", it) } } }))
+            put("overrides", JsonObject(p.overrides.mapValues { (_, o) ->
+                buildJsonObject { o.effort?.let { put("effort", it) }; o.fast?.let { put("fast", it) }; o.speed?.let { put("speed", it) } }
+            }))
         }
 
         fun decode(raw: String?): PanelPrefs {
@@ -177,7 +185,7 @@ internal class PanelPrefsStore(context: Context, private val scope: PanelScope) 
                 recent = (o["recent"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::configOf) }.filter { it.provider.isNotEmpty() },
                 overrides = (o["overrides"] as? JsonObject).orEmpty().mapValues { (_, v) ->
                     val e = v as? JsonObject
-                    PanelOverride(e?.text("effort"), (e?.get("fast") as? JsonPrimitive)?.booleanOrNull)
+                    PanelOverride(e?.text("effort"), (e?.get("fast") as? JsonPrimitive)?.booleanOrNull, e?.text("speed"))
                 },
             )
         }
@@ -216,6 +224,23 @@ internal fun engineMark(engine: String, name: String? = null): AgentMarkSpec {
 internal fun pillEffort(id: String, res: Resources): String =
     if (id == "xhigh") res.getString(R.string.chat_modelpill_effort_xhigh_short) else SessionModes.effortLabel(id, res) ?: id
 
+/** Localized label for a speed tier (`standard`, `fast`, `ultrafast`, or custom native tier, #14495). */
+internal fun speedLabel(option: SpeedOption, res: Resources): String = when (option.id) {
+    SessionSpeed.STANDARD -> res.getString(DesignR.string.designsystem_modelpanel_speed_standard)
+    SessionSpeed.FAST -> res.getString(DesignR.string.designsystem_modelpanel_speed_fast)
+    SessionSpeed.ULTRAFAST -> res.getString(DesignR.string.designsystem_modelpanel_speed_ultrafast)
+    else -> option.name.ifEmpty { option.id }
+}
+
+/** Localized detail line for a speed choice (Claude Fast keeps its account/persistence note, #14495). */
+internal fun speedNote(engine: String, option: SpeedOption, res: Resources): String? = when {
+    engine == "claude" && option.id == SessionSpeed.FAST -> res.getString(DesignR.string.designsystem_modelpanel_claude_fast)
+    !option.description.isNullOrBlank() -> option.description
+    option.id == SessionSpeed.FAST -> res.getString(DesignR.string.designsystem_modelpanel_speed_fast_detail)
+    option.id == SessionSpeed.ULTRAFAST -> res.getString(DesignR.string.designsystem_modelpanel_speed_ultrafast_detail)
+    else -> null
+}
+
 /**
  * The panel's words of a chat: why rows are off, the efforts' and engines' names, the waiting switch's note. [names]:
  * what the chat calls the engines that are a provider of their own ([AgentModelPanel.engineNames]).
@@ -244,6 +269,8 @@ internal fun panelWords(res: Resources, names: Map<String, String> = emptyMap())
             }
         },
         mark = { mark(it) },
+        speed = { speedLabel(it, res) },
+        speedNote = { engine, option -> speedNote(engine, option, res) },
     )
 }
 
@@ -258,13 +285,14 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
     val mark = engineMark(shown.engine, names[shown.engine])
     val handoff = pending != null && pending.engine != view.setup.engine
     val provider = if (handoff) mark.name else shown.provider
+    val activeSpeed = shown.speed?.takeIf { pending == null }
     val content = ModelPillContent(provider, model, mark, shown.effort?.let { pillEffort(it, res) },
         ultracode = ultracode && pending == null, pending = pending != null, pendingEngine = handoff,
         loading = res.getString(R.string.chat_modelpill_loading).takeIf { view.loading && pending == null },
-        failed = view.failed && pending == null)
+        failed = view.failed && pending == null, speed = activeSpeed)
     val effort = shown.effort?.let { SessionModes.effortLabel(it, res) ?: it }
     val loading = content.loading
-    val spoken = when {
+    val baseSpoken = when {
         loading != null -> loading
         content.failed -> res.getString(R.string.chat_modelpill_failed)
         pending != null -> if (effort != null) res.getString(R.string.chat_modelpill_spoken_pending_effort, provider, model.orEmpty(), effort)
@@ -272,6 +300,9 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
         effort != null -> res.getString(R.string.chat_modelpill_spoken_effort, model ?: shown.provider, effort)
         else -> res.getString(R.string.chat_modelpill_spoken, model ?: shown.provider)
     }
+    val spoken = if (activeSpeed != null && loading == null && !content.failed) {
+        "$baseSpoken · ${speedLabel(SpeedOption(activeSpeed), res)}"
+    } else baseSpoken
     return content to spoken
 }
 
@@ -312,8 +343,11 @@ internal fun AgentModelPill(
     val lists = remember(creation) { ModelLists(scope) { operationFeedback(it).text.resolve(res) } }
     val machine = session.machineId
     val own = AgentModelPanel.launcher(session)
+    val ownHost = AgentModelPanel.modelHost(session)
+    fun listFor(provider: String): ModelList = lists.list(machine, provider, if (provider == own) ownHost else null)
     var open by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    var speedApplying by remember(session.key) { mutableStateOf(false) }
     var prefs by rememberPanelPrefs(PanelScope.Agent)
     val context = LocalContext.current.applicationContext
     val panelSettings = remember(context) { PanelPrefsStore(context, PanelScope.Agent) }
@@ -321,15 +355,17 @@ internal fun AgentModelPill(
     LaunchedEffect(openRequested) { if (openRequested) { open = true; onOpenHandled() } }
     LaunchedEffect(open) { onOverlay(open) }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
-    LaunchedEffect(machine, own, creation) { creation?.let { c -> lists.read(machine, own) { c.launcherModels(machine, own) } } }
+    LaunchedEffect(machine, own, ownHost, creation) {
+        creation?.let { c -> lists.read(machine, own, host = ownHost) { c.launcherModels(machine, own, refresh = false, host = ownHost) } }
+    }
     // the launcher a waiting switch moves to: its list names the model the next message runs on
     val switchTo = session.pendingSwitch?.launcher?.takeIf { it.isNotEmpty() && it != own }
     LaunchedEffect(machine, switchTo, creation) { val to = switchTo ?: return@LaunchedEffect; creation?.let { c -> lists.read(machine, to) { c.launcherModels(machine, to) } } }
-    LaunchedEffect(open, creation, machine) {
+    LaunchedEffect(open, creation, machine, own, ownHost) {
         val c = creation ?: return@LaunchedEffect
         if (!open) return@LaunchedEffect
         // each opening reads every list again behind the ones shown, the session's own first
-        lists.read(machine, own, again = true) { c.launcherModels(machine, own) }
+        lists.read(machine, own, again = true, host = ownHost) { c.launcherModels(machine, own, refresh = false, host = ownHost) }
         lists.readMachine(lists.launchers, machine, { c.launchers(machine) }) {
             lists.launchers[machine].orEmpty().filter { it.name != own }.forEach { l -> lists.read(machine, l.name, again = true) { c.launcherModels(machine, l.name) } }
         }
@@ -337,19 +373,21 @@ internal fun AgentModelPill(
     val launchers = lists.launchers[machine]
     // A Paseo provider is named and marked as itself, never as Paseo (#8143): its own by its label, the others by their launcher's.
     val names = remember(session.agent, session.agentLabelHint, session.launcher, launchers) { AgentModelPanel.engineNames(session, launchers) }
-    val view = AgentModelPanel.pill(session, lists.list(machine, own), launchers)
-    val pending = AgentModelPanel.pendingPill(session, { lists.list(machine, it) }, launchers, res.getString(R.string.chat_modelpill_default_model))
+    val view = AgentModelPanel.pill(session, listFor(own), launchers)
+    val pending = AgentModelPanel.pendingPill(session, ::listFor, launchers, res.getString(R.string.chat_modelpill_default_model))
     val (content, spoken) = pillContent(view, pending, Ultracode.on(session), res, names)
     val (model, effort) = AgentModelPanel.switches(session)
-    val canOpen = model || effort || pending != null || AgentModelPanel.switchesEngine(session, features)
+    val canSpeed = AgentModelPanel.canSwitchSpeed(session)
+    val canOpen = model || effort || canSpeed || pending != null || AgentModelPanel.switchesEngine(session, features)
     val editable = online && state.available && canOpen
     JModelPill(content, spoken, if (canOpen) ({ open = true }) else null, Modifier.testTag("model-pill"), width = width, open = open,
         enabled = editable && !picking)
     if (!open) return
-    val panel = AgentModelPanel.panel(session, launchers, { lists.list(machine, it) }, features)
+    val panel = AgentModelPanel.panel(session, launchers, ::listFor, features)
     fun step(s: ModeStep) = when (s) {
         is ModeStep.Model -> ChatAction.Modes(model = s.model)
         is ModeStep.Effort -> ChatAction.Modes(effort = s.effort)
+        is ModeStep.Speed -> ChatAction.Modes(serviceTier = s.serviceTier)
         is ModeStep.Launcher -> ChatAction.Modes(launcher = s.launcher, from = s.from, model = s.model, effort = s.effort)
     }
     fun run(steps: List<ModeStep>, done: (Boolean) -> Unit) {
@@ -362,7 +400,7 @@ internal fun AgentModelPill(
     LaunchedEffect(session, ultracodeAsk) { ultracodeAsk?.let { ask -> if (Ultracode.spent(session, ask)) ultracodeAsk = null } }
     var ask by remember(session.key) { mutableStateOf<Pair<PanelConfig, ModeStep.Launcher>?>(null) }
     fun plan(config: PanelConfig): List<ModeStep>? =
-        AgentModelPanel.pickPlan(session, config, { lists.list(machine, it).list }, features, launchers)
+        AgentModelPanel.pickPlan(session, config, { listFor(it).list }, features, launchers)
     fun apply(config: PanelConfig, steps: List<ModeStep>) {
         picking = true
         run(steps) { ok ->
@@ -376,7 +414,7 @@ internal fun AgentModelPill(
                     onSwitch(DrawnSwitch(PendingSwitch(s.launcher, s.model, s.effort, agent = s.agent), switchObservation))
                     val target = s.agent?.let { engineMark(it, names[it]).name }
                         ?: launchers.orEmpty().firstOrNull { it.name == s.launcher }?.title ?: s.launcher
-                    val models = lists.list(machine, s.launcher).list?.models.orEmpty()
+                    val models = listFor(s.launcher).list?.models.orEmpty()
                     val modelName = s.model?.let { id -> models.firstOrNull { it.id == id }?.label ?: AgentModelPanel.modelLabel(id) }
                         ?: AgentModelPanel.defaultModel(models)?.label
                     state.notice = res.getString(R.string.chat_modelpanel_switch_scheduled, listOfNotNull(target, modelName).joinToString(" · "))
@@ -415,13 +453,27 @@ internal fun AgentModelPill(
             }
         },
         onApplyCurrent = if (effort && editable) ({ e -> state.run(session, ChatAction.Modes(effort = e)) }) else null,
+        onApplySpeed = if (canSpeed && editable) ({ chosen ->
+            if (!speedApplying) {
+                SessionSpeed.step(latest, chosen, always = true)?.let { s ->
+                    speedApplying = true
+                    state.run(latest, ChatAction.Modes(serviceTier = s.serviceTier)) { speedApplying = false }
+                }
+            }
+        }) else null,
+        speedApplying = speedApplying,
         currentExtra = if (Ultracode.offered(session, features)) ({
             UltracodeSwitchRow(session, ultracodeAsk, editable) { on ->
                 ultracodeAsk = Ultracode.Ask(on)
                 state.run(session, ChatAction.Modes(ultracode = on)) { ok -> ultracodeAsk = if (ok) Ultracode.Ask(on, sending = false, answered = latest) else null }
             }
         }) else null,
-        onReload = { provider -> creation?.let { c -> lists.read(machine, provider, again = true) { c.launcherModels(machine, provider) } } },
+        onReload = { provider ->
+            creation?.let { c ->
+                val host = if (provider == own) ownHost else null
+                lists.read(machine, provider, again = true, host = host) { c.launcherModels(machine, provider, refresh = true, host = host) }
+            }
+        },
         onConfigure = onConfigure)
     ask?.let { (config, requested) ->
         val steps = plan(config)?.takeIf { it.singleOrNull() == requested }

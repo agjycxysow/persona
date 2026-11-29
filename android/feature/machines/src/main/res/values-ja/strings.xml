@@ -104,9 +104,9 @@
     <string name="machines_reconnect">再接続</string>
     <string name="machines_engine_note">このコンピューターで使うエンジンのセッションのみ表示します。</string>
     <string name="machines_engine_note_none">デスクトップアプリのセッションを表示します。スマートフォンからのセッションの開始や再開はできません。</string>
-    <string name="machines_botmux">botmux のセッションも表示</string>
-    <string name="machines_botmux_note">このコンピューターに botmux がある場合、botmux のセッションをこのコンピューターで使うエンジンのセッションと一緒に表示します。オフにすると表示せず、botmux も実行しません。</string>
-    <string name="machines_notice_botmux_failed">botmux の設定を保存できませんでした：%1$s</string>
+    <string name="machines_botmux">チャットアプリセッション（BotMux）も表示</string>
+    <string name="machines_botmux_note">このコンピューターでBotMux経由で開始したチャットアプリのセッションを表示します。オフにすると、ここでの表示と実行が停止します。</string>
+    <string name="machines_notice_botmux_failed">この設定を保存できませんでした：%1$s</string>
     <string name="machines_local_note">ハブのマシンです。ノードを直接実行します。</string>
     <string name="machines_ssh_note">ハブはssh %1$sで接続します。</string>
     <string name="machines_launchers">ランチャー</string>

@@ -68,4 +68,29 @@ class HttpExtensionAuthTest {
         assertEquals("auth", op.next)
         assertEquals(listOf("node" to true, "example-cli" to false), op.steps[0].tools?.map { it.name to it.reused })
     }
+
+    @Test fun loopbackOAuthFlowsCallbackAndState() = withHub { server, api ->
+        server.enqueue(MockResponse().setBody("""{"title":"OAuth","flows":["loopback_oauth","steps"],"state":"signed_out"}"""))
+        val auth = api.auth("example-oauth")
+        assertTrue(auth.supportsLoopbackOAuth)
+        assertEquals(listOf("loopback_oauth", "steps"), auth.flows)
+
+        server.enqueue(MockResponse().setBody("""{"step":"oauth","kind":"loopback_oauth","url":"https://accounts.example.com/authorize","state":"csrf-123"}"""))
+        val prompt = api.authStep("example-oauth", "", emptyMap(), "http://127.0.0.1:43210/callback")
+        val req = server.takeRequest()
+        val req2 = server.takeRequest()
+        assertEquals("GET /api/v1/extensions/example-oauth/-/auth", "${req.method} ${req.path}")
+        assertEquals("POST /api/v1/extensions/example-oauth/-/auth/step", "${req2.method} ${req2.path}")
+        assertEquals(
+            buildJsonObject {
+                put("step", "")
+                put("values", buildJsonObject {})
+                put("callback_url", "http://127.0.0.1:43210/callback")
+            },
+            Json.parseToJsonElement(req2.body.readUtf8()),
+        )
+        assertEquals("loopback_oauth", prompt.kind)
+        assertEquals("csrf-123", prompt.state)
+        assertFalse(prompt.polled)
+    }
 }

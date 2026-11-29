@@ -129,7 +129,7 @@ func (s *Service) markCardsSent(ctx context.Context, itemID string, at time.Time
 	}
 	if tell {
 		for _, it := range out {
-			s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": it.Conversation, "item": it})
+			s.broadcastFeedItem(ctx, it.Conversation, it)
 		}
 	}
 	return out

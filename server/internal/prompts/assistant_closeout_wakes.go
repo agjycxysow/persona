@@ -6,6 +6,8 @@ type PRMergedWake struct {
 	Language string
 	PRURL    string
 	OtherPRs []string
+	// Concern asks for an independent verification and an owner report through concern_report, never task completion.
+	Concern bool
 	// Parked: the reason the task is parked for, when it still is (its park waits on something other than these PRs).
 	Parked string
 }
@@ -25,6 +27,8 @@ type ParentCloseoutChild struct {
 type ParentCloseoutWake struct {
 	Language string
 	Personal bool
+	// Concern asks for an independent verification and an owner report through concern_report, never automatic close.
+	Concern  bool
 	Children []ParentCloseoutChild
 	Notes    string
 }

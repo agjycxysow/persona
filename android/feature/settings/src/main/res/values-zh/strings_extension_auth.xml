@@ -26,4 +26,9 @@
     <string name="settings_ext_auth_scan_other">也可以用另一台手机扫码</string>
     <string name="settings_ext_about_tools">命令行</string>
     <string name="settings_ext_tool_reused">机器上已有</string>
+    <string name="settings_ext_auth_waiting_browser">等待浏览器完成授权…</string>
+    <string name="settings_ext_auth_loopback_state_mismatch">授权回调校验失败，请重试。</string>
+    <string name="settings_ext_auth_loopback_denied">授权已取消或被拒绝。</string>
+    <string name="settings_ext_auth_loopback_timeout">等待浏览器授权回调超时，请重试。</string>
+    <string name="settings_ext_auth_loopback_failed">无法完成浏览器登录，请重试。</string>
 </resources>

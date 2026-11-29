@@ -60,6 +60,9 @@ func TestTaskReviewLateOwnerActivityCommitsNothing(t *testing.T) {
 					if reviewer == "no ledger" && boundary == "ledger" {
 						continue
 					}
+					if reviewer == "conversation" && verdict == reviewCancelled && activity == "view" {
+						continue // an open page alone does not hold this cancellation (TestMainConversationCancelIgnoresAnOpenPage)
+					}
 					t.Run(strings.Join([]string{reviewer, verdict, activity, boundary}, "/"), func(t *testing.T) {
 						ctx := context.Background()
 						var s *Service
@@ -202,8 +205,8 @@ func (st *reviewActivityStore) PutSetting(ctx context.Context, key string, value
 	return st.DB.PutSetting(ctx, key, value)
 }
 
-func (st *reviewActivityStore) ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *db.TodoSupervisionRow, guard func() error) (*db.TodoRow, bool, error) {
-	return st.DB.ReviewTodo(ctx, id, reason, accepted, at, ledger, func() error {
+func (st *reviewActivityStore) ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *db.TodoSupervisionRow, notice *db.FeedRow, guard func() error) (*db.TodoRow, bool, error) {
+	return st.DB.ReviewTodo(ctx, id, reason, accepted, at, ledger, notice, func() error {
 		st.beforeCommit()
 		return guard()
 	})
@@ -237,6 +240,14 @@ func TestTaskReviewActivityDuringDatabaseWriteRollsBack(t *testing.T) {
 			_, err := runJSON(t, s, "conv1", "task_review", map[string]any{
 				"todo_id": todo.ID, "verdict": verdict, "checks": checks,
 			})
+			if verdict == reviewCancelled {
+				// The commit-time recheck applies the same exemption as the first check: an open page alone does not
+				// hold a cancellation from the supervising conversation (taskCloseExempt.viewers).
+				if err != nil || todoNow(s, todo.ID).DoneAt == nil {
+					t.Fatalf("a page opened during the write held the cancellation: %v", err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), "cannot be closed") {
 				t.Fatalf("activity during the transaction did not refuse the review: %v", err)
 			}

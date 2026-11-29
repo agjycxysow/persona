@@ -346,6 +346,9 @@
     <string name="chat_modes_launcher_default">ランチャーに従う</string>
     <string name="chat_modes_launcher_default_detail">何を確認するかは自身の承認設定で決まります。すでにすべて許可している場合もあります</string>
     <string name="chat_modes_bypass_listed_detail">確認なしですべて許可します。チャットで元に戻せます</string>
+    <string name="chat_modes_auto_degraded_bypass">このエージェントでは自動レビューを利用できないため、フルアクセスに切り替えました。</string>
+    <string name="chat_modes_auto_unavailable">このエージェントでは自動レビューを利用できないため、非表示になっています。</string>
+    <string name="chat_modes_auto_degraded_dismiss">自動レビューの通知を閉じる</string>
     <string name="chat_modes_effort_hint">思考：%1$s</string>
     <string name="chat_modes_hint_separator">、</string>
     <string name="chat_modes_button_bypass">モード：フルアクセス</string>

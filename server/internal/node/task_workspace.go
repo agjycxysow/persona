@@ -158,14 +158,14 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 	stderr := keptOutput{tailMost: workspaceGitStderrTail}
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err, inFlight := runWorkspaceGit(cmd, len(args) != 0 && args[0] == "fetch")
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	if err != nil {
 		e.journal.LastGitStderrSummary = workspaceGitStderrSummary(stderr.String())
 	}
-	e.journal.InFlight = false
+	e.journal.InFlight = inFlight
 	if saveErr := e.save(); saveErr != nil {
 		return "", saveErr
 	}
@@ -176,6 +176,34 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 		return "", err
 	}
 	return strings.TrimSpace(out.String()), err
+}
+
+func runWorkspaceGit(cmd *exec.Cmd, fetch bool) (err error, inFlight bool) {
+	if !fetch || !workspaceLockSurvivesCommand {
+		return cmd.Run(), false
+	}
+	// Wait reaps Git itself. A failed fetch can leave a child holding the
+	// inherited locks even after its stdout and stderr pipes have closed.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		err = cmd.Run()
+		return err, err != nil
+	}
+	defer reader.Close()
+	cmd.ExtraFiles = append(cmd.ExtraFiles, writer)
+	err = cmd.Run()
+	writer.Close()
+	if err == nil {
+		return nil, false
+	}
+	// EOF proves the last inherited writer closed. On an ambiguous exit,
+	// keep the receipt in flight and let a later lock acquisition reconcile it.
+	if reader.SetReadDeadline(time.Now().Add(time.Second)) != nil {
+		return err, true
+	}
+	var b [1]byte
+	_, readErr := reader.Read(b[:])
+	return err, readErr != io.EOF
 }
 
 func stopGitTransportOnCancel(cmd *exec.Cmd, args []string) {
@@ -268,7 +296,7 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 	}
 	// A digest detects accidental changes; re-resolve on the target to validate
 	// paths and templates rather than trusting a caller-computed digest.
-	preview := n.resolveWorkspacePlan(req.Plan.Source)
+	preview := n.resolveRequestedWorkspacePlan(req.Plan)
 	if preview.Plan == nil || preview.Plan.Digest != req.Plan.Digest {
 		return taskworkspace.Record{Error: taskworkspace.Failure("invalid_path", "validation", req.OperationID, "", req.Plan.RootPath)}, nil
 	}
@@ -481,10 +509,21 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 }
 func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request) error {
 	j := &e.journal
+	if j.Cleanup != nil {
+		return errors.New("cleanup must settle first")
+	}
+	// A plan frozen before the node spelled paths the way the file system stores
+	// them names the same root with different letter case. The receipt moves to
+	// the new spelling only once nothing below can refuse the adoption.
+	respell := j.Plan.RootPath != req.Plan.RootPath && len(j.Identities) > 0
+	if respell && (!e.owned(j.Plan.RootPath) || !workspaceSamePath(j.Plan.RootPath, req.Plan.RootPath)) {
+		return errors.New("root requires explicit cleanup")
+	}
 	reused := []taskworkspace.Instance{}
-	for _, old := range j.Repositories {
+	for k := range j.Repositories {
+		old := &j.Repositories[k]
 		if old.State == "materializing" {
-			if e.checkRegistration(ctx, &old) == "" {
+			if e.checkRegistration(ctx, old) == "" {
 				old.State = "ready"
 				if id, err := workspaceFileID(old.Path); err == nil {
 					j.Identities[old.Path] = id
@@ -501,21 +540,24 @@ func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request
 		found := false
 		for i, p := range req.Plan.Repositories {
 			source := req.Plan.Source.Repositories.Repositories[i]
-			if old.RepoID == p.RepoID && old.Path == p.AbsolutePath && old.TaskBranch == p.TaskBranch && taskworkspace.Hash(old.Input) == taskworkspace.Hash(source) {
-				reused = append(reused, old)
+			if old.RepoID == p.RepoID && workspaceSamePath(old.Path, p.AbsolutePath) && old.TaskBranch == p.TaskBranch && taskworkspace.Hash(old.Input) == taskworkspace.Hash(source) {
+				reused = append(reused, *old)
 				found = true
 				break
 			}
 		}
-		if !found {
+		// A checkout nobody has touched (a failed preparation, or a plan corrected
+		// before any work) is this to-do's own leftover: replace it rather than
+		// asking for a manual cleanup. Work in it always keeps it.
+		if !found && (len(j.Uses) > 0 || e.n.agentRunsIn(old.Path) || !e.discardUnusedWorktree(ctx, old)) {
 			return errors.New("successful instance requires explicit cleanup")
 		}
 	}
-	if j.Cleanup != nil {
-		return errors.New("cleanup must settle first")
-	}
-	if j.Plan.RootPath != req.Plan.RootPath && len(j.Identities) > 0 {
-		return errors.New("root requires explicit cleanup")
+	if respell {
+		oldRoot := j.Plan.RootPath
+		j.Repositories = reused
+		e.respell(oldRoot, req.Plan.RootPath)
+		reused = j.Repositories
 	}
 	j.Tombstones = append(j.Tombstones, j.OperationID)
 	j.OperationID = req.OperationID
@@ -533,6 +575,28 @@ func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request
 	return e.save()
 }
 
+// respell moves the receipt's paths under oldRoot to newRoot, a spelling of the
+// same directory that differs only in letter case.
+func (e *workspaceExecutor) respell(oldRoot, newRoot string) {
+	move := func(path string) string {
+		if path == oldRoot {
+			return newRoot
+		}
+		if rest, ok := strings.CutPrefix(path, oldRoot+string(filepath.Separator)); ok {
+			return filepath.Join(newRoot, rest)
+		}
+		return path
+	}
+	identities := make(map[string]string, len(e.journal.Identities))
+	for path, id := range e.journal.Identities {
+		identities[move(path)] = id
+	}
+	e.journal.Identities = identities
+	for i := range e.journal.Repositories {
+		e.journal.Repositories[i].Path = move(e.journal.Repositories[i].Path)
+	}
+}
+
 func (e *workspaceExecutor) privateCommonDir(repoID string) string {
 	return filepath.Join(filepath.Dir(e.path), "git", taskworkspace.Hash(repoID)+".git")
 }
@@ -541,6 +605,11 @@ func (e *workspaceExecutor) prepare(ctx context.Context) taskworkspace.Record {
 	j := &e.journal
 	j.State = "preparing"
 	j.LastGitStderrSummary = ""
+	for _, input := range j.Plan.Source.Repositories.Repositories {
+		if input.Local == nil {
+			e.reapPrivateGitTemps(input.RepoID)
+		}
+	}
 	if !e.owned(j.Plan.RootPath) {
 		if len(j.Plan.Repositories) == 0 && j.Identities[j.Plan.RootPath] != "" {
 			return e.fail("identity_mismatch", "reserve", "", j.Plan.RootPath)

@@ -551,4 +551,40 @@ class HttpChatActionsTest {
             Unit
         }
     }
+
+    @Test fun serviceTierTravelsStandaloneAndModesAppliedMatchesAliases() = runBlocking {
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val actions = HttpChatActions { path, method, body ->
+                http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute().also {
+                    if (!it.isSuccessful) throw it.use { response -> HubFailure.from(response) }
+                }
+            }
+            val session = Session(machineId = "box", sessionId = "s-speed", agent = "codex")
+            server.enqueue(MockResponse().setBody("{}"))
+            assertEquals(ChatActionResult.Done, actions.execute(session, ChatAction.Modes(serviceTier = "priority")))
+            val speedReq = server.takeRequest()
+            assertEquals("/api/v1/sessions/box/s-speed/modes", speedReq.path)
+            val speedJson = JsonCodec.parseToJsonElement(speedReq.body.readUtf8()).jsonObject
+            assertEquals(setOf("service_tier"), speedJson.keys)
+            assertEquals("priority", speedJson["service_tier"]!!.jsonPrimitive.content)
+
+            // Standard/older-hub mode changes omit service_tier completely.
+            server.enqueue(MockResponse().setBody("{}"))
+            assertEquals(ChatActionResult.Done, actions.execute(session, ChatAction.Modes(effort = "high")))
+            val effortJson = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals(setOf("effort"), effortJson.keys)
+            assertFalse("service_tier" in effortJson)
+
+            // modesApplied confirms canonical aliases (priority <-> fast, default <-> standard/empty).
+            assertTrue(modesApplied(session.copy(serviceTier = "priority"), ChatAction.Modes(serviceTier = "priority")))
+            assertTrue(modesApplied(session.copy(serviceTier = "fast"), ChatAction.Modes(serviceTier = "priority")))
+            assertFalse(modesApplied(session.copy(serviceTier = null), ChatAction.Modes(serviceTier = "priority")))
+            assertTrue(modesApplied(session.copy(serviceTier = "default"), ChatAction.Modes(serviceTier = "default")))
+            assertTrue(modesApplied(session.copy(serviceTier = null), ChatAction.Modes(serviceTier = "default")))
+            assertTrue(modesApplied(session.copy(serviceTier = "ultrafast"), ChatAction.Modes(serviceTier = "ultrafast")))
+            assertFalse(modesApplied(session.copy(serviceTier = "priority"), ChatAction.Modes(serviceTier = "ultrafast")))
+            Unit
+        }
+    }
 }

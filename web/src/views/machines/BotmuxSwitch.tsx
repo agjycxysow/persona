@@ -40,8 +40,7 @@ export function BotmuxSwitch({ machineID }: { machineID: string }) {
     }
   };
 
-  // A pill like the engine's beside it: a dot and "botmux · on / off"; the footer says what it does on hover and to a
-  // screen reader. The hover fill is the off state's only, so hovering the on state does not make it look off.
+  // The pill names the setting and its state. The footer explains its effect on hover and to a screen reader.
   return (
     <button
       type="button"
@@ -59,7 +58,7 @@ export function BotmuxSwitch({ machineID }: { machineID: string }) {
       )}
     >
       <span className={cx("size-1.5 shrink-0 rounded-full", on ? "bg-accent" : "bg-ink-3")} />
-      botmux
+      {t("machines-botmuxswitch.label")}
       <span>· {on ? t("machines-botmuxswitch.on") : t("machines-botmuxswitch.off")}</span>
       <span id={hintID} className="sr-only">{t("machines-botmuxswitch.footer")}</span>
     </button>

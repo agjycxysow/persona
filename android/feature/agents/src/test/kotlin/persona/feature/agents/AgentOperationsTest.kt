@@ -4,6 +4,8 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.AgentSession
 import persona.core.domain.sort.resumeCommand
 import kotlinx.coroutines.test.runTest
@@ -157,7 +159,11 @@ class AgentOperationsTest {
         override suspend fun mutes() = mutes
         override suspend fun savePins(value: AgentOperationPreferences) { checkFailure(); pins = value }
         override suspend fun saveMutes(value: AgentOperationPreferences) { checkFailure(); mutes = value }
-        override suspend fun renameSession(key: SessionKey, title: String?, tabName: String?) { checkFailure() }
+        val renamed = mutableListOf<Triple<SessionKey, String?, String?>>()
+        override suspend fun renameSession(key: SessionKey, title: String?, tabName: String?) {
+            checkFailure()
+            renamed += Triple(key, title, tabName)
+        }
         override suspend fun renameSpace(machineId: String, workspaceId: String, name: String) { checkFailure(); renamedWorkspace = workspaceId; onSpaceRename() }
         override suspend fun closeSession(key: SessionKey) { checkFailure() }
         val deleted = mutableListOf<SessionKey>()
@@ -176,5 +182,49 @@ class AgentOperationsTest {
         api.fail = true
         try { operations.fork(session); fail("Expected fork failure") } catch (_: AgentOperationFailure) {}
         assertFalse(operations.state.value.busy)
+    }
+
+    @Test fun sessionRenameHonorsReportedCanRenameTabForHostsOutsideLegacyFallback() = runTest {
+        val api = FakeOperations()
+        val operations = AgentOperationsState(api)
+        val herdrCore = Session(
+            "machine", "hc-1", title = "CLI", paneId = "herdr-core:t1",
+            spaceKind = "herdr-core", slotId = "t1", slotName = "Old tab",
+        )
+        val futureHost = Session(
+            "machine", "fm-1", title = "CLI", paneId = "future-mux:1",
+            spaceKind = "future-mux", slotId = "t2", slotName = "Old tab",
+        )
+        val reported = HostAbilitiesSnapshot.EMPTY.remember(
+            "machine",
+            PanesResponse(
+                listOf(
+                    PaneHost("herdr-core", abilities = PaneAbilities(rename = true)),
+                    PaneHost("future-mux", abilities = PaneAbilities(rename = true)),
+                ),
+            ),
+        )
+
+        // Tab-only and title+tab writes succeed when reported rename = true.
+        operations.session(herdrCore, AgentSessionEdit(tab = "New tab"), canRenameTab = herdrCore.canRenameTab(reported))
+        assertEquals(Triple(herdrCore.key, null, "New tab"), api.renamed.last())
+        assertEquals("New tab", operations.state.value.project(listOf(herdrCore)).single().slotName)
+
+        operations.session(herdrCore, AgentSessionEdit(title = "New CLI", tab = "New tab 2"), canRenameTab = herdrCore.canRenameTab(reported))
+        assertEquals(Triple(herdrCore.key, "New CLI", "New tab 2"), api.renamed.last())
+
+        operations.session(futureHost, AgentSessionEdit(tab = "Future tab"), canRenameTab = futureHost.canRenameTab(reported))
+        assertEquals(Triple(futureHost.key, null, "Future tab"), api.renamed.last())
+
+        operations.session(herdrCore, AgentSessionEdit(title = "Unified", tab = "Unified"), unified = true, canRenameTab = herdrCore.canRenameTab(reported))
+        assertEquals(Triple(herdrCore.key, "Unified", "Unified"), api.renamed.last())
+
+        // rename = false drops tab renames cleanly.
+        val countBeforeBlocked = api.renamed.size
+        operations.session(herdrCore, AgentSessionEdit(tab = "Blocked"), canRenameTab = false)
+        assertEquals(countBeforeBlocked, api.renamed.size)
+
+        operations.session(herdrCore, AgentSessionEdit(title = "CLI only", tab = "Blocked"), canRenameTab = false)
+        assertEquals(Triple(herdrCore.key, "CLI only", null), api.renamed.last())
     }
 }

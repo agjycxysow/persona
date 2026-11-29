@@ -450,10 +450,28 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 		TargetCount:    2,
 		ReadyCount:     0,
 		ReferenceCount: 0,
-		BlockingRepo:   "org/core",
 		Reason:         "missing_pr",
 	}
 	if !reflect.DeepEqual(payload.Todos[0].RepoGate, want) {
 		t.Fatalf("repo_gate = %+v, want %+v", payload.Todos[0].RepoGate, want)
+	}
+	get := doTodoHTTP(s, http.MethodGet, "/api/v1/todos/"+todoID, "")
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET to-do detail: %d %s", get.Code, get.Body)
+	}
+	var detail struct {
+		Todo struct {
+			RepoGate map[string]any            `json:"repo_gate"`
+			View     assistantwire.TodoSummary `json:"view"`
+			Wait     *assistantwire.TodoWait   `json:"wait"`
+		} `json:"todo"`
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Todo.RepoGate["state"] != repoGateMissingPR || detail.Todo.RepoGate["target_count"] != float64(2) ||
+		detail.Todo.RepoGate["blocking_repo"] != nil || detail.Todo.RepoGate["blocking_pr"] != nil ||
+		detail.Todo.View.Section != assistantwire.TodoListSectionTodo || detail.Todo.Wait != nil {
+		t.Fatalf("bound to-do without delivery should stay in Todo with a pending gate: %+v", detail.Todo)
 	}
 }

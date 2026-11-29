@@ -698,3 +698,116 @@ func TestCodexAnsweredApprovalAskedAgainIsListedAtOnce(t *testing.T) {
 		t.Fatalf("listed during its hold without the dialog having gone: %q", n.cx.sent)
 	}
 }
+
+func TestTerminalCodexAnswerWaitsBeforeTyping(t *testing.T) {
+	for name, screenText := range map[string]string{
+		"running command": "• Waiting for background terminal (20s • esc to interrupt)\n\n",
+		"compaction":      "• Compacting context (20s • esc to interrupt)\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, f, path := codexNode(t, proto.StatusIdle, cxAsyncCall, cxAsyncOut)
+			f.setScreen(cxPane, screenText+cxEmpty)
+			card := onlyCard(t, n).ix
+			params := map[string]any{
+				"session_id": cxID, "id": card.ID, "created_at": card.CreatedAt, "wait_until_idle": true,
+				"resolution": proto.Resolution{Answers: map[string]string{"Which color should the banner be?": "Green"}},
+			}
+			if _, err := request(t, n, "codex.answer", params); refusalCode(err) != "codex_answer_busy" {
+				t.Errorf("busy answer = %v (%s), want a safe retry", err, refusalCode(err))
+			}
+			if got := f.trace("pane.send_text", "pane.send_keys"); len(got) != 0 {
+				t.Fatalf("typed into a busy terminal: %v", got)
+			}
+			f.setScreen(cxPane, cxEmpty)
+			sent := codexTUI(t, f, path)
+			if _, err := request(t, n, "codex.answer", params); err != nil {
+				t.Fatal(err)
+			}
+			if len(*sent) != 1 || len(n.codexCardsNow(t.Context(), cxID)) != 0 {
+				t.Fatalf("expected one confirmed answer, sent %q", *sent)
+			}
+		})
+	}
+}
+
+func TestTerminalCodexAnswerRequiresMatchingReceipt(t *testing.T) {
+	for _, outcome := range []string{"latency", "unrelated turn", "different answer"} {
+		t.Run(outcome, func(t *testing.T) {
+			n, f, path := codexNode(t, proto.StatusIdle, cxAsyncCall, cxAsyncOut)
+			f.setScreen(cxPane, cxEmpty)
+			card := onlyCard(t, n)
+			submitted := make(chan string, 1)
+			var typed string
+			f.after(func(c herdrCall) {
+				switch {
+				case c.Method == "pane.send_text":
+					typed = unpaste(str(c.Params["text"]))
+					f.setScreen(cxPane, cxBox(typed))
+				case isKeys("enter")(c):
+					f.setScreen(cxPane, cxEmpty)
+					submitted <- typed
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				result <- n.codexAnswerAtMode(ctx, cxID, card.ix.ID, card.ix.CreatedAt,
+					proto.Resolution{Answers: map[string]string{"Which color should the banner be?": "Green"}}, true)
+			}()
+			var reply string
+			select {
+			case reply = <-submitted:
+			case err := <-result:
+				t.Fatalf("answer stopped before Enter: %v", err)
+			case <-ctx.Done():
+				t.Fatal("no Enter")
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("answer completed before a receipt: %v", err)
+			case <-time.After(3 * codexPoll):
+			}
+
+			want := ""
+			switch outcome {
+			case "unrelated turn":
+				reply, want = "A new prompt", proto.CodexAnswerGone
+			case "different answer":
+				reply, want = strings.Replace(reply, "Green", "Blue", 1), proto.CodexAnswerGone
+			}
+			appendLine(t, path, cxUserLine(reply))
+			select {
+			case err := <-result:
+				if (want == "" && err != nil) || refusalCode(err) != want {
+					t.Fatalf("receipt returned %v (%s), want %q", err, refusalCode(err), want)
+				}
+			case <-ctx.Done():
+				t.Fatal("no answer result")
+			}
+			if got := f.trace("pane.send_text", "pane.send_keys"); len(got) != 2 {
+				t.Fatalf("a delayed receipt must not cause another write: %v", got)
+			}
+		})
+	}
+}
+
+func TestTerminalCodexAnswerChecksRolloutWhileScreenLooksIdle(t *testing.T) {
+	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"busy"}}`
+	const done = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"busy"}}`
+	n, f, path := codexNode(t, proto.StatusIdle, cxAsyncCall, cxAsyncOut, start)
+	f.setScreen(cxPane, cxEmpty)
+	card := onlyCard(t, n).ix
+	answers := proto.Resolution{Answers: map[string]string{"Which color should the banner be?": "Green"}}
+	if err := n.codexAnswerAtMode(t.Context(), cxID, card.ID, card.CreatedAt, answers, true); refusalCode(err) != proto.CodexAnswerBusy {
+		t.Fatalf("active rollout answer = %v (%s)", err, refusalCode(err))
+	}
+	if got := f.trace("pane.send_text", "pane.send_keys"); len(got) != 0 {
+		t.Fatalf("typed during a running rollout: %v", got)
+	}
+	appendLine(t, path, done)
+	sent := codexTUI(t, f, path)
+	if err := n.codexAnswerAtMode(t.Context(), cxID, card.ID, card.CreatedAt, answers, true); err != nil || len(*sent) != 1 {
+		t.Fatalf("idle answer = %v, sent %q", err, *sent)
+	}
+}

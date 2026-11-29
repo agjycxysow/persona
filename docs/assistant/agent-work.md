@@ -198,7 +198,18 @@ Triage belongs to the **manager** (currently just one: the assistant process `pe
   This card also stays pending in interaction history: at startup the hub marks pending interactions left by the previous process as cancelled, except those referenced by `session_work.interaction_id` (`db.ExpireStaleInteractions`). The manager marks as cancelled only those it does not restore.
   Previously (before 2026-11-06), every hub restart removed decision cards (including safety-critical deployment and merge cards): sessions looked "seen" or "on another turn" in the first seconds after reconnection, so the manager forgot the cards, and interaction history had already marked them cancelled.
 
-If a card is answered but the message cannot reach the Agent (its computer just disconnected), recreate the card with a new id and push again so the user can answer again (previously the App's answer attempt returned an error).
+Answers to manager-created work cards (`persona_triage`) that send text are delivered within the authenticated
+resolution request, before recording a resolved outcome. Selected and free-text answers from a verified full-device
+owner retain that provenance through Devices and use the ordinary owner-input path, including the Claude plugin or
+live permission attestation for an outside Claude session. Assistant, answer-only and extension answers do not gain
+owner provenance. The asynchronous snapshot waiter does not send a successfully resolved answer again.
+
+A failed or unconfirmed send returns the existing transport error to the answering client and retains the original
+card identity, so its form and pending history remain recoverable. The responsible supervisor (or the main
+conversation for a standalone session) receives a durable failure notice. Attempts share `work-answer:<card id>:<answer digest>`
+within the node's ordinary send deduplication window; an uncertain answer is never automatically resent by the
+legacy callback queue. This is not an exactly-once guarantee across a node restart: inspect uncertain delivery before
+an explicit retry. The resolved outcome is written before removing the card from the turn's work.
 If the computer answers that it no longer has the session (`not_found`: deleted there, or listed under another id since), the card is withdrawn instead: put up again, it could never be answered (#6709).
 If the manager's snapshot still reports a card whose answer was delivered to it (but not accepted), the hub restores the card after 30 seconds.
 
@@ -401,6 +412,24 @@ later without sending.
 - Retry IDs normalize turn timestamps to PostgreSQL microsecond precision before the first send. A manager crash after delivery but before acknowledgement therefore reuses the same ID after loading the pending row. Hub receipts in `sending` or `unknown` remain blocked across restarts; the scheduler retains the pending wake, but cannot infer delivery or automatically resolve an uncertain receipt.
 - `TestModelRetryProcessRestart` uses a disposable PostgreSQL database and separate test processes for Assistant and managed Agents: pending sends, delivery before acknowledgement, unknown delivery, process exit during sending, repeated concurrent due events and Stop followed by restart. `TestSendOnceProcessRestart` separately exercises production hub send guards with a fake RPC node. These probes do not exercise a real model provider or app UI.
 - The manager logs the attempt and delay when scheduling and sending. An attempt count is diagnostic only, never a reason to ask the user to continue.
+
+### Runtime step desync
+
+- Antigravity CLI 1.5.19 can end a turn with `agent executor error: expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED`
+  when another agy process revives the running conversation and cancels its queued tool steps (#18239; #18233 removed the
+  companion's own catalog refresh as a trigger). Those steps never ran, but the word `CANCELED` is permanent for
+  `modelretry.Permanent`, so without more the conversation stopped until the owner wrote again.
+- The Antigravity companion (`integrations/antigravity/lib/errors.js`) marks the error `turn_error_kind: "transient"` with
+  `turn_error_code: "runtime_step_desync"` only when all of these hold: the native error step's short error matches those exact
+  words, it follows the turn's last user input, and the companion did not cancel or interrupt the turn itself. It appends the
+  names of the cancelled tool steps, never their arguments: `(not run: name, name)`.
+- `turnErrorTransient` accepts the structured code (with transient kind and the runtime's words) ahead of the permanent-word
+  check; the same words without the code stay permanent, and the generic permanent words are unchanged. Readiness ignores the
+  code: nothing about the model's setup is wrong.
+- The manager continues such a turn once per input with `agents/runtime_step_desync_continue` (it names the tools that did not
+  run and asks the Agent to check what completed before redoing anything), marked `auto-continue` like every hub continuation.
+  A second desync with no input in between stops with the error shown (`runtime_step_desync_stopped`); earlier transient errors of
+  another kind do not use up the one continue.
 
 ### Usage limits: continue at the reset
 

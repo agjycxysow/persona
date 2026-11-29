@@ -1,10 +1,6 @@
 package assistant
 
-import (
-	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/repository"
-)
+import "testing"
 
 func TestReferenceReportLinks(t *testing.T) {
 	own := "https://github.com/o/r/pull/1"
@@ -30,6 +26,25 @@ func TestReferenceReportLinks(t *testing.T) {
 			name: "not this delivery clause",
 			text: foreign + " is related work, not this task's delivery. Our PR is " + own + ".",
 			want: []string{foreign},
+		},
+		{
+			name: "Chinese upstream heading and ownership disclaimer",
+			text: "- 上游编译修复 PR " + foreign + "\n此 PR " + other + " 已由他人完成，非本任务交付。交付是 " + own, // i18n-ignore: report fixture
+			want: []string{foreign, other},
+		},
+		{
+			name: "Chinese reference and related headings",
+			text: "参考历史 PR：" + foreign + "\n相关工作：" + other + "\n本任务的 PR：" + own, // i18n-ignore: report fixture
+			want: []string{foreign, other},
+		},
+		{
+			name: "Japanese reference heading and ownership disclaimer",
+			text: "- 参考資料：" + foreign + "\nこの PR " + other + " は別の担当者が対応済み。本タスクの成果は " + own, // i18n-ignore: report fixture
+			want: []string{foreign, other},
+		},
+		{
+			name: "Japanese review does not change ownership",
+			text: "本タスクの PR " + own + " は別の担当者がレビューした。", // i18n-ignore: report fixture
 		},
 		{
 			name: "citation footer",
@@ -81,37 +96,5 @@ func TestReferenceReportLinks(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestReferenceReportLinksUseBindingsAndCloseout(t *testing.T) {
-	const bound = "https://github.com/example/project/pull/1"
-	const explicit = "https://github.com/example/project/pull/2"
-	const incidental = "https://github.com/example/project/pull/10"
-	alias := "https://github.com/Example/Project/pull/1#discussion_r3"
-	rows := []repository.TaskRepository{{Links: []repository.TaskLink{{CanonicalURL: bound}}}}
-	raws := []string{alias, explicit, incidental}
-
-	_, got := reportLinkRoles(raws, []string{explicit}, rows)
-	if len(got) != 1 || got[incidental] != repository.LinkRoleReference {
-		t.Fatalf("report roles = %v, want only the incidental link marked reference", got)
-	}
-	_, got = reportLinkRoles(raws, nil, nil)
-	for _, raw := range raws {
-		if got[raw] != repository.LinkRoleReference {
-			t.Errorf("unselected URL %s got role %q, want reference", raw, got[raw])
-		}
-	}
-}
-
-func TestReferenceReportLinksKeepUnlinkedTarget(t *testing.T) {
-	const repo = "https://github.com/example/project"
-	const siblingPR = "https://github.com/example/project-tools/pull/3"
-	rows := []repository.TaskRepository{{SourceSnapshot: repository.SourceSnapshot{
-		Identity: repository.Identity{CanonicalURL: repo},
-	}}}
-	links, roles := reportLinkRoles([]string{repo + "/pull/1", repo + "/pull/2", siblingPR}, []string{repo + "/pull/2"}, rows)
-	if len(links) != 2 || links[0] != repo+"/pull/2" || links[1] != siblingPR || roles[siblingPR] != repository.LinkRoleReference {
-		t.Fatalf("report links = %v, roles = %v, want explicit delivery and reference outside the target repo", links, roles)
 	}
 }

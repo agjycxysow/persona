@@ -2,6 +2,7 @@ package persona.core.contracts.api
 
 import persona.core.contracts.CoreText
 import persona.core.contracts.PaseoAgent
+import persona.core.contracts.ServiceTier
 import persona.core.contracts.Session
 import persona.core.contracts.TraeCliDisplayName
 import persona.core.contracts.isTraeCliId
@@ -186,6 +187,8 @@ data class AgentModel(
     /** The thinking efforts it takes, weakest first; empty: no effort setting. */
     val efforts: List<String> = emptyList(),
     @SerialName("default_effort") val defaultEffort: String? = null,
+    /** Native speed choices advertised by this model (Codex `service_tiers`); empty on older hubs. */
+    @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
     /** An id the user typed for this launcher before (feature `typed_models`, #1644): listed after its own models. */
     val custom: Boolean = false,
 ) {

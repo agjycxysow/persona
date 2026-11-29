@@ -72,9 +72,11 @@ private fun SpaceDestination(route: SpaceRoute, navigator: Navigator, dependenci
             EntryPointAccessors.fromApplication(context, AgentsRenameDependencies::class.java).renamer()
         else null
     }
+    val hostAbilities by dependencies.hostAbilities().collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
+        persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
         val scope = wiring.scope.ifEmpty { operations?.operations?.scope.orEmpty() }

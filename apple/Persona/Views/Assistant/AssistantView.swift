@@ -1666,17 +1666,7 @@ struct StarterComposer: View {
         }) {
             sections.append(prompts)
         }
-        if offersClear { sections.append(mainClearSection) }
         return sections
-    }
-
-    /// The main conversation's only command, on the cleared page: picking it does nothing.
-    private var mainClearSection: AttachMoreSection {
-        AttachMoreSection(id: "main-clear", title: String(localized: "Quick Commands [Chat View c813e6]"), rows: [
-            AttachMoreRow(id: "attach-main-clear", title: String(localized: "Clear Context /clear"), symbol: Theme.Icon.clearContext, word: "/clear") {
-                text = ""
-            },
-        ], symbol: Theme.Icon.quickCommands)
     }
     #endif
 

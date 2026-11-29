@@ -143,7 +143,7 @@ func (s *Service) launcherHTTP(ctx context.Context, name, machine string, r *quo
 				}
 				return map[string]any{"base_url": l.BaseURL, "machine": local}, nil
 			}
-			key, err := s.openLauncherKey(ctx, l.KeySealed, l.Name, "")
+			key, err := s.openManagedKey(ctx, l, l.KeySealed, "")
 			if err != nil {
 				return nil, errors.New(i18n.Localize(err, s.lang(ctx)))
 			}

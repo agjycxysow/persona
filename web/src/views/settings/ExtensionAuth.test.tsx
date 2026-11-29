@@ -16,7 +16,8 @@ vi.mock("../../lib/api", async (original) => ({ ...(await original<typeof import
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 
 import { t } from "../../i18n";
-import { api } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
+import { extRoot } from "../../lib/extension-api";
 import type { AuthPrompt, ExtensionAuth } from "../../lib/extension-auth";
 import { AuthGroup, SignInDialog } from "./ExtensionAuth";
 
@@ -107,6 +108,165 @@ describe("SignInDialog fields with url", () => {
     const openLink = [...dlg.querySelectorAll("a")].find((a) => a.textContent?.includes(t("settings-extensionauth.open_page")));
     expect(openLink).toBeUndefined();
     expect(dlg.querySelector(`button[aria-label="${t("settings-extensionauth.copy_link")}"]`)).toBeNull();
+    expect(dlg.querySelector("input")).not.toBeNull();
+  });
+});
+
+describe("SignInDialog loopback_oauth", () => {
+  const transport = vi.mocked(api);
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    transport.mockReset();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("negotiates hub loopback callback on localhost and completes automatically when callback finishes", async () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const onClose = vi.fn();
+    transport
+      .mockResolvedValueOnce({
+        session_token: "tok-local-1",
+        callback_url: "http://localhost:3000/api/v1/auth/extension-loopback/tok-local-1",
+        prompt: {
+          step: "oauth",
+          kind: "loopback_oauth",
+          url: "https://accounts.example.com/authorize?state=st-1",
+          state: "st-1",
+        },
+      })
+      .mockResolvedValueOnce({ outcome: "pending" })
+      .mockResolvedValueOnce({ outcome: "completed", account: "user@example.com" });
+
+    await act(async () => {
+      root.render(
+        <SignInDialog
+          id="example-oauth"
+          title="Example OAuth"
+          flows={["loopback_oauth", "steps"]}
+          onClose={onClose}
+          onDone={onDone}
+        />,
+      );
+    });
+
+    const dlg = document.querySelector<HTMLElement>("[role=\"dialog\"]")!;
+    expect(transport.mock.calls[0][0]).toBe(`${extRoot()}/example-oauth/-/auth/loopback`);
+    const openLink = [...dlg.querySelectorAll("a")].find((a) => a.textContent?.includes(t("settings-extensionauth.open_page")));
+    expect(openLink?.getAttribute("href")).toBe("https://accounts.example.com/authorize?state=st-1");
+    expect(dlg.textContent).toContain(t("settings-extensionauth.waiting_callback"));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(transport.mock.calls[1][0]).toBe(`${extRoot()}/example-oauth/-/auth/loopback/tok-local-1`);
+    expect(onDone).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("revokes the pending hub loopback token when cancelled", async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    transport
+      .mockResolvedValueOnce({
+        session_token: "tok-cancel-1",
+        callback_url: "http://localhost:3000/api/v1/auth/extension-loopback/tok-cancel-1",
+        prompt: {
+          step: "oauth",
+          kind: "loopback_oauth",
+          url: "https://accounts.example.com/authorize?state=st-2",
+          state: "st-2",
+        },
+      })
+      .mockResolvedValueOnce(undefined);
+
+    await act(async () => {
+      root.render(
+        <SignInDialog
+          id="example-oauth"
+          title="Example OAuth"
+          flows={["loopback_oauth", "steps"]}
+          onClose={onClose}
+          onDone={() => {}}
+        />,
+      );
+    });
+    const dlg = document.querySelector<HTMLElement>("[role=\"dialog\"]")!;
+    const cancelBtn = [...dlg.querySelectorAll("button")].find((b) => b.textContent === t("common.cancel"))!;
+    await act(async () => { cancelBtn.click(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledWith(`${extRoot()}/example-oauth/-/auth/loopback/tok-cancel-1`, { method: "DELETE" });
+  });
+
+  it("gracefully falls back to fields + url with remote hint when accessed from a remote origin", async () => {
+    const origLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: new URL("https://hub.example.com/settings"),
+    });
+    try {
+      transport.mockResolvedValueOnce({
+        step: "manual",
+        url: "https://accounts.example.com/authorize",
+        fields: [{ name: "code", label: "Authorization code" }],
+      });
+      await act(async () => {
+        root.render(
+          <SignInDialog
+            id="example-oauth"
+            title="Example OAuth"
+            flows={["loopback_oauth", "steps"]}
+            onClose={() => {}}
+            onDone={() => {}}
+          />,
+        );
+      });
+      const dlg = document.querySelector<HTMLElement>("[role=\"dialog\"]")!;
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(transport.mock.calls[0][0]).toBe(`${extRoot()}/example-oauth/-/auth/step`);
+      expect(transport.mock.calls[0][1]).toEqual({ method: "POST", json: { step: "", values: {} } });
+      expect(dlg.textContent).toContain(t("settings-extensionauth.loopback_remote_hint"));
+      expect(dlg.querySelector("input")).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: origLocation });
+    }
+  });
+
+  it("falls back to standard authStep if hub rejects loopback with 403", async () => {
+    transport
+      .mockRejectedValueOnce(new ApiError(403, "Local loopback required", { error: "loopback_only" }))
+      .mockResolvedValueOnce({
+        step: "manual",
+        url: "https://accounts.example.com/authorize",
+        fields: [{ name: "code", label: "Authorization code" }],
+      });
+    await act(async () => {
+      root.render(
+        <SignInDialog
+          id="example-oauth"
+          title="Example OAuth"
+          flows={["loopback_oauth", "steps"]}
+          onClose={() => {}}
+          onDone={() => {}}
+        />,
+      );
+    });
+    const dlg = document.querySelector<HTMLElement>("[role=\"dialog\"]")!;
+    expect(transport.mock.calls[0][0]).toBe(`${extRoot()}/example-oauth/-/auth/loopback`);
+    expect(transport.mock.calls[1][0]).toBe(`${extRoot()}/example-oauth/-/auth/step`);
+    expect(dlg.textContent).toContain(t("settings-extensionauth.loopback_remote_hint"));
     expect(dlg.querySelector("input")).not.toBeNull();
   });
 });

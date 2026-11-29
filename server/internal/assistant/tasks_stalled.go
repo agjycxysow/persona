@@ -92,7 +92,7 @@ func (s *Service) stalledCloseDue(ctx context.Context, t Todo, c proto.Session, 
 	if t.Supervision == nil || c.State != proto.StateWorking || c.PendingInteractions > 0 {
 		return time.Time{}, false
 	}
-	s.observeProgress(c, now)
+	s.observeProgressForTask(t, c, now)
 	if aliveBackgroundWork(c, now) {
 		return time.Time{}, false
 	}
@@ -127,7 +127,7 @@ func (s *Service) progressAfter(machine, session string, at time.Time) bool {
 // no_progress is still not progress and must not restart the wait after a transient stop failure; live background work,
 // supervisor-handled stalls, silent-stall activity and real progress count.
 func (s *Service) timeoutActivityAfter(ctx context.Context, t Todo, c proto.Session, intent, now time.Time) bool {
-	s.observeProgress(c, now)
+	s.observeProgressForTask(t, c, now)
 	if aliveBackgroundWork(c, now) || s.progressAfter(c.MachineID, c.SessionID, intent) {
 		return true
 	}

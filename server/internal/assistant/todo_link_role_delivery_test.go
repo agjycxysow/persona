@@ -80,13 +80,16 @@ func TestReferenceReportPRDoesNotBlockThroughStage(t *testing.T) {
 	reply := "Related work: " + foreignPR
 	ctx := context.Background()
 	s.advanceTaskReply(ctx, todo, "box", todo.Agents[0].SessionID, reply)
-	if got := linkRoles(t, s, todo.ID)[foreignPR]; got != repository.LinkRoleReference {
-		t.Fatalf("related-work PR role = %q, want reference", got)
+	if roles := linkRoles(t, s, todo.ID); len(roles) != 0 {
+		t.Fatalf("related-work reference was automatically stored: %v", roles)
 	}
 	if got := todoNow(s, todo.ID).PRURL; got != "" {
 		t.Fatalf("a reference PR became the delivery-stage PR: %q", got)
 	}
 	// Older tasks can still carry a reference in the legacy delivery-stage slot.
+	if err := s.importTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{{URL: foreignPR, Role: repository.LinkRoleReference}}, "explicit"); err != nil {
+		t.Fatal(err)
+	}
 	s.setTaskStage(ctx, todo.ID, "review", foreignPR)
 	if got := todoNow(s, todo.ID).PRURL; got != foreignPR {
 		t.Fatalf("legacy stage PR = %q, want %q", got, foreignPR)
@@ -174,10 +177,20 @@ func TestBoundDeliveryEqualToStagePR(t *testing.T) {
 	}
 }
 
+// stageMirrorLink saves the default-role link a stage PR carried before #18206: setTaskStage no longer writes it,
+// but rows saved earlier and a verified report of the same PR still do.
+func stageMirrorLink(t *testing.T, s *Service, todoID, pr string) {
+	t.Helper()
+	if err := s.importTodoRepositoryLinks(t.Context(), todoID, []string{pr}, repositorystore.VerifiedReportSource); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeliveryBindingAfterStageMirror(t *testing.T) {
 	s, todo, _ := linkRoleTask(t)
 	ctx := t.Context()
 	s.setTaskStage(ctx, todo.ID, "review", ownDeliveryPR)
+	stageMirrorLink(t, s, todo.ID, ownDeliveryPR)
 	args := fmt.Appendf(nil, `{"id":%q,"urls":[%q]}`, todo.ID, ownDeliveryPR)
 	if _, err := s.toolTodoRepositoryLinksAdd(ctx, "", "", "todo_repository_links_add", args); err != nil {
 		t.Fatal(err)
@@ -199,6 +212,7 @@ func TestStageMirrorDeliveryFallback(t *testing.T) {
 			s, todo, _ := linkRoleTask(t)
 			ctx := t.Context()
 			s.setTaskStage(ctx, todo.ID, "review", ownDeliveryPR)
+			stageMirrorLink(t, s, todo.ID, ownDeliveryPR)
 			st := s.store().(*repositorystore.Store)
 			if name == "historical link" {
 				var revision int64
@@ -292,12 +306,11 @@ func TestBoundMultiRepoDeliveryPrecedesSinglePRRecovery(t *testing.T) {
 	}
 }
 
-// When ownership cannot be established, the conservative delivery default stays and the unmerged PR still holds the
-// task: a forge outage must never silently drop a delivery requirement.
+// A previously verified delivery remains required when the forge cannot confirm its owner again.
 func TestUnknownOwnershipKeepsDeliveryGate(t *testing.T) {
 	s, todo, forge := linkRoleTask(t)
 	ctx := context.Background()
-	if _, err := s.importReportedLinksWithRoles(ctx, todo.ID, []string{foreignPR}, "pull_request", nil, nil, nil); err != nil {
+	if err := s.importTodoRepositoryLinks(ctx, todo.ID, []string{foreignPR}, repositorystore.VerifiedReportSource); err != nil {
 		t.Fatal(err)
 	}
 	forge.ownedPRs = map[string]bool{} // no key: unknown ownership
@@ -323,8 +336,7 @@ func TestLinkRoleEditRoundTrip(t *testing.T) {
 	}
 }
 
-// The real report path: an Agent reply whose prose frames a PR as related work stores it as reference at import,
-// while the same reply's own delivery PR keeps the delivery role. Without the prose classifier both land as delivery.
+// The real report path retains the verified delivery PR in text that also describes related work.
 func TestAdvanceTaskReplyClassifiesReferenceProse(t *testing.T) {
 	st := repositorystore.New(todoTestDB(t))
 	s, f := newQuietServiceOn(t, st)
@@ -334,8 +346,8 @@ func TestAdvanceTaskReplyClassifiesReferenceProse(t *testing.T) {
 		"Related work: " + foreignPR + " tracks the upstream dependency.\n"
 	s.advanceTaskReply(context.Background(), todo, "box", todo.Agents[0].SessionID, reply)
 	got := linkRoles(t, s, todo.ID)
-	if got[foreignPR] != repository.LinkRoleReference {
-		t.Fatalf("related-work PR role = %q, want reference", got[foreignPR])
+	if _, saved := got[foreignPR]; saved {
+		t.Fatalf("related-work PR was automatically stored: %v", got)
 	}
 	if got[ownDeliveryPR] != repository.LinkRoleDelivery {
 		t.Fatalf("delivery PR role = %q, want delivery", got[ownDeliveryPR])

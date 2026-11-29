@@ -56,15 +56,12 @@ kept these snapshots). It appears as a wrapping placeholder in the full-width fo
 **Use recommended** appears for a custom folder and clears the field. **Save** is enabled
 when the folder or retention changes. Saving a change to an empty folder explicitly chooses
 the recommendation over a `directory` in `hub.json`. Omitting the folder from a request
-keeps the saved folder. The Hub validates a custom folder with the backup command's rules
-(`internal/operations/backup`):
-it must be an absolute path (a leading `~` is expanded), may not be inside data a snapshot
-collects (the knowledge base, `managers/assistant`, extensions, skills or
-`hub.machines_kept`), may not be the runtime directory or contain it (or an external
-knowledge base) — a snapshot leaves its own store out of the archive, so such a store would
-drop what the snapshot is for — it may not be a symbolic link, and it must be private
-(`0700`; an existing folder readable by other users is refused with the `chmod` to run). A
-folder chosen inside the runtime is never archived into the snapshot. The folder cannot be
+keeps the saved folder. The Hub validates a custom folder with the whole-install backup command's shared
+path checks (`internal/operations/backup`). Use a private (`0700`) absolute directory (a leading `~` is expanded).
+The folder itself must be a real directory. Keep it outside the knowledge base, `managers/assistant`,
+`extensions/`, `skills/`, `hub.machines_kept/`, and `tls/`. It must not be or contain the runtime home
+or the knowledge base. The development helper also refuses a store that would cover a whole configured root
+and prunes the store from the file archive. The folder cannot be
 changed while the current one holds a `coordination-pending.json` marker or an
 `.incomplete-*` snapshot. Retry in the same folder to clean up stale staging directories. A coordination
 marker requires operator recovery before retrying or changing folders. The retention count
@@ -208,6 +205,16 @@ native-hash check after copying. Malformed metadata is rejected as `ValueError`;
 damaged snapshots stay on disk for manual inspection and are not pruned as verified material.
 Invalid schemas are omitted from listings; payload damage is checked before application.
 
+Two full-credential reads serve the backup browser in Hub settings.
+`GET /api/v1/hub/update/backup-scope?path=...` shows one level of the live runtime, with
+inclusion and purpose from the declared policy. Live folder sizes are omitted.
+`GET /api/v1/hub/update/backups/{id}/entries?path=...` shows the paths actually saved,
+including files retained by older policies. A saved folder's count and byte size describe
+the regular file payloads stored under it, excluding links. Program and database artifacts
+use their stored sizes. Both reads start at the root when the path is empty, and return
+logical paths and breadcrumbs for navigation. Configured and saved external roots use
+logical identifiers. Links are shown as leaves. The endpoints return metadata only.
+
 Source settings accept only the exact values `release`, `beta` and `web-dev`; invalid supplied values
 are rejected before changing any preference or selection. A manual request overtaken while
 probing services is rejected without transferring its interruption consent to the accepted
@@ -251,18 +258,15 @@ a recovery point in the configured backup folder (the recommended default is
 
 - Custom-format PostgreSQL dumps of the Hub database and every local manager database found
   in `managers/*/manager.json` (shared databases deduplicated), plus `extra_databases`.
-- The runtime tree's configuration, encryption keys, knowledge/history, attachments and other
-  ordinary data files, plus configured external knowledge directories and `extra_roots`.
-  The runtime's top-level `update`, `bin`, `cache` and `logs`, the snapshot store, sockets,
-  FIFOs, and ephemeral hub-transcribed meeting audio under `<kb>/recordings/<id>/attachments/audio/`
-  in inventoried knowledge-base directories are omitted (recording metadata, transcripts, minutes,
-  meeting photos under `recordings/<id>/attachments/`, and non-recording attachments remain included).
-  The top-level `web.prev/` directory is a previous standalone Web bundle.
-  Recovery uses the captured active `web/` override or the saved program's embedded Web.
-  The previous bundle is kept if the active override resolves into it or it contains an explicitly
-  inventoried knowledge directory or extra root. A nested directory named `web.prev` stays in
-  the archive. Unknown runtime directories are included. Links must satisfy the offline
-  extraction rules below.
+- Declared Hub and local Manager configuration, encryption keys, active Web files, extension state,
+  knowledge and attachments, plus configured knowledge directories and `extra_roots`. The
+  [runtime layout and upgrade-backup registry](runtime-layout.md) lists the owning component and
+  recovery policy for each path. Undeclared top-level paths, Node task workspaces, prior snapshots, and
+  rebuildable indexes and caches are excluded. Knowledge files such as recordings' metadata, transcripts,
+  minutes, and other attachments remain included when ephemeral meeting audio is pruned. Recovery uses the
+  captured active `web/` override or the saved program's embedded Web. If `web/` points into `web.prev/`,
+  only its active target is collected. An explicitly configured source there can also be collected.
+  Links must satisfy the offline extraction rules below.
 - Separate compressed copies of the current `personad` and existing Hub/Manager programs,
   with hashes, original paths, installed version/build/commit and installation/backup times.
   All matching locally available Node packages are saved, including platforms with no currently
@@ -270,7 +274,7 @@ a recovery point in the configured backup folder (the recommended default is
   retains its own matching programs. If the host Node and installed `personad` have identical
   native SHA-256 hashes, their original `node-<platform>.gz` and `program-personad.gz` names
   share one compressed file through a hard link. Stores without hard links receive a copy.
-  Both layouts use the original manifest and both names work independently after copying.
+  Both artifact names work independently after copying.
 
 Writers remain paused across **all** database dumps and the file archive. A dump must have its
 PostgreSQL header and pass `pg_restore --list`. Once the helper saves the effective database
@@ -288,7 +292,8 @@ The built-in manager's shared database remains included until its own-database m
 After that move, `database_name` selects a database on the effective Hub server before a
 saved `database_url`, matching the built-in manager's startup selection. Other managers use
 their own configured URLs. A stale URL cannot replace the named manager database in a snapshot.
-Protect these snapshots like the original data.
+Protect these snapshots like the original data. New snapshots record `backup_policy_version` and
+`backup_scope` in `manifest.json`. The current helper accepts earlier snapshots without those fields.
 
 Only verified directories with this helper's exact name and ownership manifest are rotated,
 oldest timestamp/name first, retaining the newest **three** by default (the **Snapshots to

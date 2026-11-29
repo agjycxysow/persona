@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,6 +137,38 @@ func TestMachineFilesPathAndSymlinkBoundarySafety(t *testing.T) {
 	assertBoundary("missing leaf through escaping symlink dir", err)
 	_, err = n.resolveMachinePath("~/.persona/hub.json", "", machinePathOptions{AllowMissingLeaf: true})
 	assertBoundary("missing leaf targeting hub.json", err)
+}
+
+func TestMachineDriveRootsFromWindowsList(t *testing.T) {
+	raw := []uint16{'c', ':', '\\', 0, 'D', ':', '/', 0, 'C', ':', 0, 0}
+	got := machineDriveRootsFromUTF16(raw)
+	want := []string{`C:\`, `D:\`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("drive roots = %v, want %v", got, want)
+	}
+	if got := machineDriveRootsFromUTF16([]uint16{0}); got != nil {
+		t.Fatalf("empty list = %v", got)
+	}
+}
+
+func TestMachineFileRootsIncludeExistingDrivesOnly(t *testing.T) {
+	existing := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "not-a-drive")
+	previous := logicalDriveRoots
+	logicalDriveRoots = func() []string { return []string{missing, existing} }
+	t.Cleanup(func() { logicalDriveRoots = previous })
+
+	n := &Node{home: t.TempDir()}
+	roots := n.machineFileRoots(context.Background())
+	var drives []proto.MachineFileRoot
+	for _, root := range roots.Roots {
+		if root.Kind == "drive" {
+			drives = append(drives, root)
+		}
+	}
+	if len(drives) != 1 || filepath.Clean(drives[0].Path) != filepath.Clean(existing) || !drives[0].Exists {
+		t.Fatalf("drive roots = %+v, want only existing %q", drives, existing)
+	}
 }
 
 func TestMachineFilesSingleLevelReadDirAndLabels(t *testing.T) {

@@ -130,8 +130,11 @@ describe("actionable Needs you rows", () => {
     expect(fake.check).not.toHaveBeenCalled();
   });
 
-  it("checks an uncertain delivery instead of posting an ordinary retry", async () => {
+  it("offers a manual Check only after an inconclusive delivery lookup", async () => {
     fake.outbox = { "mac/s1": [failed({ inDoubt: true, error: "Delivery is uncertain" })] };
+    mount();
+    expect(outboxRow()?.querySelector('[data-testid="outbox-check"]')).toBeNull();
+    fake.outbox = { "mac/s1": [failed({ inDoubt: true, checkFailed: true, error: "Delivery is uncertain" })] };
     mount();
     expect(outboxRow()?.querySelector('[data-testid="outbox-retry"]')).toBeNull();
     await click(outboxRow()?.querySelector('[data-testid="outbox-check"]'));

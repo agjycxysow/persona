@@ -27,7 +27,7 @@ Before any design decision, ask who it serves. See [the architecture](docs/serve
   - desktop: [`docs/desktop/desktop.md`](docs/desktop/desktop.md)
   - extensions and Agent runtimes: [`docs/extensions/extensions.md`](docs/extensions/extensions.md),
     [`docs/integrations/runtimes.md`](docs/integrations/runtimes.md)
-- Where things live: the "Layout" table in [`CLAUDE.md`](CLAUDE.md#layout); every maintained doc is in its "Docs index".
+- Where things live: the "Layout" table in [`docs/README.md`](docs/README.md#layout); every maintained doc is in its "Docs index".
 
 ## How a change gets in
 
@@ -84,7 +84,7 @@ Run any of them locally with `python3 scripts/test/<name>.py`.
 
 ## Verifying your change
 
-Run the checks for every area you touched ("Build and verify" in [`CLAUDE.md`](CLAUDE.md#build-and-verify)). The portable
+Run the checks for every area you touched ([build and verify](docs/operations/development-workflow.md#build-and-verify)). The portable
 CI scripts run the same locally and on hosted runners:
 
 ```sh
@@ -128,5 +128,5 @@ instructions; point yours at it, and at this page for the workflow. The person w
 PR is responsible for the Agent's work.
 
 `AGENTS.md` is the same file through a symlink, for Agents that read that name instead, such as Codex
-(`scripts/test/test_agents_md.py` keeps it a link, so edit `CLAUDE.md`). Some of them load only the first 32 KiB, so the
-rules every Agent needs stay near the top of `CLAUDE.md`, ahead of its "Layout" table and "Docs index".
+(`scripts/test/test_agents_md.py` keeps it a link, so edit `CLAUDE.md`). Only the repository-wide gates and short navigation
+pointers stay there; detailed workflow, platform/UI, layout and documentation indexes live under `docs/`.

@@ -1,0 +1,7 @@
+この懸念の実際の part_of 子 To-Do はすべて完了しました。
+   結果を独立して確認し、オーナーに伝えてください。同じターンで concern_report を報告内容付きで呼び出してください。報告前に通常の To-Do 完了で懸念を閉じないでください。
+   完了した子 To-Do：
+   - 「Implement API」（todo_child_1；PR：https://github.com/example/app/pull/101）
+   - 「Add UI tests」（todo_child_2；PR：https://github.com/example/app/pull/102）
+   懸念のメモ：
+   Owner asked whether API + UI rollout is live

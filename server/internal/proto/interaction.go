@@ -90,7 +90,18 @@ type Question struct {
 	Recommend string `json:"recommend,omitempty"`
 }
 
+const (
+	CodexAnswerBusy   = "codex_answer_busy"
+	CodexAnswerGone   = "codex_answer_gone"
+	AnswerQueued      = "queued"
+	AnswerUnconfirmed = "unconfirmed"
+)
+
 type Interaction struct {
+	// CanQueueAnswer is advertised by a node that can defer a terminal question without typing.
+	CanQueueAnswer bool `json:"can_queue_answer,omitempty"`
+	// AnswerDelivery is set by the manager while an accepted answer is queued or its delivery is unconfirmed.
+	AnswerDelivery string `json:"answer_delivery,omitempty"`
 	// Manager is the manager it belongs to (docs/assistant/managers.md, "Ownership"); the hub stamps it on what it sends the apps.
 	Manager string `json:"manager,omitempty"`
 	// Private: a Just me turn raised it (docs/assistant/meeting-minutes.md "Just me"): its push and the Fleet Live

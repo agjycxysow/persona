@@ -64,8 +64,8 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
   const speakersCtrl = useRecordingSpeakers(d, auth, current, manager, reloadDetail);
   // Hand to Agent (#8852): a meeting or note that is over and has something to hand, for someone with an Agent to take
   // it; its latest hand-off shows at the top of the page whether or not another can be made now.
-  const handoff = useRecordingHandoff(d?.meta);
-  const canHand = !!d && !!rec && !rec.allDay && handoff.hasAgents && !meetingRunning(d.meta, meeting.room) && hasMaterial(d);
+  const handoff = useRecordingHandoff(d?.meta, !!d && !!rec && !rec.allDay && !meetingRunning(d.meta, meeting.room) && hasMaterial(d));
+  const canHand = handoff.agents.length > 0;
 
   return children({
     // An all-day recording's summary is its recap's, which the recap shows.
@@ -148,6 +148,7 @@ export function RecordingDetail({ kind, id, query, detail: d, entry: e, auth, cu
         {handing && d && rec && (
           <RecordingHandoffDialog
             id={d.id}
+            agents={handoff.agents}
             hasTranscript={!rec.trimmedAt && rec.lines.some((l) => !l.bookmark)}
             auth={auth}
             again={handing.again}

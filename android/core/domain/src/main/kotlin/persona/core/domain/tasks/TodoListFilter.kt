@@ -1,5 +1,6 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
@@ -105,9 +106,10 @@ fun hiddenWaiting(
     restored: Map<String, Long> = emptyMap(),
     zone: ZoneId = ZoneId.systemDefault(),
     superseded: Set<String> = supersededFailedStarts(todos),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
 ): Int {
     val ids = shown.mapTo(HashSet()) { it.id }
     return todos.count {
-        it.id !in ids && it.triage(lookup, now, restored[it.id] ?: 0, zone, superseded = it.id in superseded).section == TriageSection.Waiting
+        it.id !in ids && it.triage(lookup, now, restored[it.id] ?: 0, zone, superseded = it.id in superseded, pendingCards = pendingCards).section == TriageSection.Waiting
     }
 }

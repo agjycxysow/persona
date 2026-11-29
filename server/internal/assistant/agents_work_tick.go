@@ -252,6 +252,13 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			s.putWork(ctx, e)
 			return
 		}
+		if !desyncRetryAllowed(c, e.Retries) {
+			e.WakeAt, e.Work.WakeAt, e.Retries = nil, nil, 0
+			e.Work.Line = desyncStoppedLine(s.lang(ctx), c.TurnError)
+			s.logf("work %s/%s: not continued: the runtime cancelled its own tool steps again", k[0], short(k[1]))
+			s.putWork(ctx, e)
+			return
+		}
 	}
 	if !sw.wakes(e.Work) && !(!sw.Enabled && sw.transientOn() && e.Work.ResetsAt != nil && s.protectedQuotaWait(ctx, k[0], c)) {
 		before := e
@@ -327,6 +334,9 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	case e.Work.On == proto.WaitTransient:
 		e.Retries = min(e.Retries+1, 1<<30)
 		text, kind = continueText, "continued"
+		if runtimeStepDesync(c) {
+			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), desyncTools(c.TurnError))
+		}
 		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text,
 			e.Retries)
 	case e.Work.On == proto.WaitExternal || e.Work.On == proto.WaitAgent:

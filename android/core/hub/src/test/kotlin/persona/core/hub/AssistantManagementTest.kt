@@ -10,6 +10,7 @@ import persona.core.contracts.api.ConversationSwitchRequest
 import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.AssistantSkills
+import persona.core.contracts.api.MemoryEdit
 import persona.core.contracts.api.NewMainResult
 import persona.core.contracts.api.ScheduledTask
 import kotlinx.coroutines.CancellationException
@@ -127,6 +128,26 @@ class AssistantManagementTest {
             try { api.warm(); fail("Stale pairings must not send requests") }
             catch (_: CancellationException) { }
             assertEquals(7, server.requestCount)
+        }
+    }
+
+    @Test fun memoryCardsAreReadAndPatchedOnTheSameAssistant() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("personal")
+            server.enqueue(MockResponse().setBody("""{"files":[{"name":"sample.md","card":{"title":"Travel","body":"Window seats.","revision":"before"}}]}"""))
+            val note = api.memoryCards().single()
+            assertEquals("Travel", note.card?.title)
+            val read = server.takeRequest()
+            assertEquals("cards", read.requestUrl?.queryParameter("view"))
+            assertEquals("personal", read.getHeader(ManagerHeader))
+            server.enqueue(MockResponse().setBody("""{"name":"sample.md","card":{"title":"Travel","category":"project","body":"Window seats.","revision":"after"}}"""))
+            val saved = api.editMemory(note.name, MemoryEdit("before", category = "project"))
+            assertEquals("after", saved.card?.revision)
+            val edit = server.takeRequest()
+            assertEquals("PATCH", edit.method)
+            assertEquals("/api/v1/assistant/memory/sample.md", edit.requestUrl?.encodedPath)
+            assertEquals("personal", edit.getHeader(ManagerHeader))
+            assertEquals("""{"revision":"before","category":"project"}""", edit.body.readUtf8())
         }
     }
 

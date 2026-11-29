@@ -1,5 +1,5 @@
 # Screenshots still linked from maintained docs (#9030). This list only shrinks: delete a line when its file goes;
-# never add one. New screenshots go in the PR (CLAUDE.md, "Workflow"). Checked by test_no_committed_screenshots.py.
+# never add one. New screenshots go in the PR (docs/operations/development-workflow.md, "Workflow"). Checked by test_no_committed_screenshots.py.
 docs/archive/assets/todo-handover-4727/desktop-dark.png
 docs/archive/assets/todo-handover-4727/desktop-light.png
 docs/archive/assets/todo-handover-4727/mobile-dark.png

@@ -47,6 +47,7 @@
     <string name="chat_tray_cancelled">已取消</string>
     <string name="chat_tray_stopped_state">已停下</string>
     <string name="chat_tray_supervisor_review">督办验收中</string>
+    <string name="chat_tray_supervisor_handling">督办处理中</string>
     <string name="chat_tray_stopped">停下了，还没完成</string>
     <string name="chat_tray_stopped_reason">停下了，还没完成 · %1$s</string>
     <string name="chat_tray_pr_number">PR #%1$s</string>

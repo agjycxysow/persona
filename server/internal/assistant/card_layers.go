@@ -92,6 +92,7 @@ const (
 	cardScheduleFailed     = "schedule_failed"      // schedule.go: a scheduled run failed
 	cardScheduleSkipped    = "schedule_skipped"     // schedule.go tellWaitingSkip
 	cardScheduleStreak     = "schedule_streak"      // schedule_streak.go
+	cardScheduleRecovered  = "schedule_recovered"   // schedule_failure_notices.go
 	cardScheduleLimitRetry = "schedule_limit_retry" // schedule_limit_retry.go
 	cardMemoryMerge        = "memory_merge"         // memory_merge.go
 	cardCaptureSorted      = "capture_sorted"       // capture_sort.go
@@ -172,6 +173,7 @@ var cardCategories = map[string]int{
 	cardScheduleFailed:     cardCatNone, // a scheduled run failed: the main conversation's to fix
 	cardScheduleSkipped:    cardCatNone, // a scheduled run skipped: the main conversation's
 	cardScheduleStreak:     cardCatNone, // scheduled runs failing in a row: the main conversation's
+	cardScheduleRecovered:  cardCatNone, // a scheduled task completed after an alerted failure sequence
 	cardScheduleLimitRetry: cardCatNone, // a run waiting out a usage limit: the main conversation's
 	cardMemoryMerge:        cardCatNone, // the memory merged: housekeeping
 	cardCaptureSorted:      cardCatNone, // a capture filed: housekeeping, the briefing says it

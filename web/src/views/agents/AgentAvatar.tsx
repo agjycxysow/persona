@@ -17,6 +17,10 @@ export function agentAvatarURL(s: AvatarSession) {
   return `${BASE}/api/v1/agents/sessions/${enc(s.id)}/avatar?v=${enc(s.avatarVersion ?? "")}&token=${enc(getToken())}`;
 }
 
+export function agentAccountAvatarURL(source: string, accountId: string, avatarVersion?: string) {
+  return `${BASE}/api/v1/agents/accounts/${enc(source)}/${enc(accountId)}/avatar?v=${enc(avatarVersion ?? "")}&token=${enc(getToken())}`;
+}
+
 export function AgentAvatar({ s, size, className }: { s: AvatarSession; size: number; className?: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   const url = s.hasAvatar ? agentAvatarURL(s) : null;

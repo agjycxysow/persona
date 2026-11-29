@@ -103,3 +103,28 @@ func TestScratchWorkspaceCapabilityAnnounced(t *testing.T) {
 		t.Fatalf("Announced lacks %q", ScratchWorkspace)
 	}
 }
+
+// node_instance_v1 is announced: every node built from this code reports its instance in node.info.
+func TestNodeInstanceIsAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, NodeInstance) {
+		t.Fatalf("Announced lacks %q", NodeInstance)
+	}
+	if slices.Contains(Required, NodeInstance) {
+		t.Fatalf("%q is required: managers must keep driving nodes from before it", NodeInstance)
+	}
+}
+
+// The hot-update names are a skeleton: reserved, stable, and never announced or required until the work lands.
+func TestReservedHotUpdateCapabilitiesAreNotAnnounced(t *testing.T) {
+	if !slices.Equal(Reserved, []string{"node_runner_v1", "node_hot_update_v1"}) {
+		t.Fatalf("reserved names changed: %v (names are never renamed or reused)", Reserved)
+	}
+	for _, c := range Reserved {
+		if slices.Contains(Announced, c) {
+			t.Errorf("reserved capability %q is announced before the feature exists", c)
+		}
+		if slices.Contains(Required, c) {
+			t.Errorf("reserved capability %q is required", c)
+		}
+	}
+}

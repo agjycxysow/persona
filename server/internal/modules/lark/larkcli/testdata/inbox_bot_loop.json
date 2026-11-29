@@ -24,8 +24,18 @@
         "chat_name": "Example Other Bot",
         "chat_type": "p2p"
       }
+      ,{
+        "message_id": "om_example_user_dm",
+        "msg_type": "text",
+        "create_time": "2030-01-01T12:02:00Z",
+        "sender": {"id": "ou_example_peer", "id_type": "open_id", "sender_type": "user", "name": "Example Peer"},
+        "content": "{\"text\":\"Ordinary user question\"}",
+        "chat_id": "oc_example_user_dm",
+        "chat_name": "Example Peer",
+        "chat_type": "p2p"
+      }
     ],
-    "total": 2,
+    "total": 3,
     "has_more": false
   }
 }

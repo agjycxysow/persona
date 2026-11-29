@@ -140,10 +140,11 @@ struct AssistantDeps {
     }
 }
 
-/// Memory: the assistant's memory files, newest first, and deleting one. `space` "health" is the health space's own
+/// Memory: the assistant's cards, newest first, with editing and deletion. `space` "health" is the health space's own
 /// memory (Health › Health Memory, docs/assistant/health.md); nil the assistant's.
 @Observable final class AssistantMemoryModel {
     private(set) var files: [APIClient.MemoryFile] = []
+    private(set) var entries: [AssistantMemoryEntry] = []
     private(set) var loaded = false
     private(set) var error: String?
     let space: String?
@@ -157,7 +158,8 @@ struct AssistantDeps {
     func load() async {
         guard let api = deps.api() else { return }
         do {
-            files = try await api.assistantMemory(space: space)
+            files = try await api.assistantMemory(space: space, cards: true)
+            entries = AssistantMemoryEntry.list(files)
             error = nil
         } catch {
             self.error = error.shown ?? self.error
@@ -165,14 +167,33 @@ struct AssistantDeps {
         loaded = true
     }
 
-    func delete(_ name: String) async {
-        guard let api = deps.api() else { return }
+    func edit(_ entry: AssistantMemoryEntry, _ edit: APIClient.MemoryEdit) async -> Bool {
+        guard let api = deps.api() else { return false }
+        do {
+            let file = try await api.editMemory(name: entry.id, edit: edit, space: space)
+            files = files.map { $0.name == entry.id ? file : $0 }
+            entries = AssistantMemoryEntry.list(files)
+            Haptics.success()
+            return true
+        } catch {
+            deps.report(error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func delete(_ name: String) async -> Bool {
+        guard let api = deps.api() else { return false }
         do {
             try await api.deleteMemory(name: name, space: space)
             Haptics.success()
+            files.removeAll { $0.name == name }
+            entries.removeAll { $0.id == name }
             await load()
+            return true
         } catch {
             deps.report(error)
+            return false
         }
     }
 }

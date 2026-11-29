@@ -22,7 +22,9 @@ sealed interface ChatAction {
          * `launcher_switch`); the session's own launcher drops one that waits. [from] is the launcher the app saw it on.
          */
         val launcher: String? = null,
-        val from: String? = null) : ChatAction
+        val from: String? = null,
+        /** Native speed tier sent in its own standalone `POST …/modes` request (`session.speed`, #14495). */
+        val serviceTier: String? = null) : ChatAction
     data object Close : ChatAction
     /** Join a Codex app-server thread live (POST …/attach); only for a session whose capabilities offer it. */
     data object Attach : ChatAction

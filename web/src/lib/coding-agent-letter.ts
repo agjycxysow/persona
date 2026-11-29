@@ -7,10 +7,10 @@ import type { CodingAgentAvatarIdentity, CodingAgentAvatarSession } from "./codi
 
 export function codingAgentLetter(s: CodingAgentAvatarSession): CodingAgentAvatarIdentity {
   const { agent, label } = sessionAgent(s);
-  const rawAgent = (s.agent ?? "").trim().toLowerCase();
   const id = markId(agent, label);
   const explicit = agentName(agent, label?.trim() || (isMarked(id) ? t(`agent-mark.${id}`) : undefined));
   const model = s.model?.trim() || undefined;
-  const src = label?.trim() || (rawAgent && rawAgent !== "paseo" ? agentId(rawAgent) : "") || s.launcher?.trim() || model || explicit;
-  return { mark: null, letter: agentLetter(src), label: label?.trim() || explicit, model };
+  const fallbackLabel = label?.trim() || (agent !== "paseo" ? explicit : "Agent");
+  const src = label?.trim() || (agent !== "paseo" ? agentId(agent) : "") || s.launcher?.trim() || model || fallbackLabel;
+  return { mark: null, letter: agentLetter(src), label: fallbackLabel, model };
 }

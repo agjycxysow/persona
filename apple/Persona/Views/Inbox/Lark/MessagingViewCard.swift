@@ -13,6 +13,7 @@ struct MessagingViewCard: View {
     var fallback: String
     @Environment(\.larkContext) private var context
     @Environment(\.larkAccount) private var larkAccount
+    @Environment(\.messagingSource) private var messagingSource
     @Environment(\.larkManager) private var larkManager
     @Environment(\.larkGroup) private var larkGroup
     @Environment(\.larkRefresh) private var refresh
@@ -93,7 +94,7 @@ struct MessagingViewCard: View {
     /// A button: the extension does what it does; a word comes back as a toast, then the chat reads again.
     private func press(_ action: String) {
         // The chat's account: a button of another account's card goes to that account.
-        guard running == nil, let message = context.messageID, let api = model.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount), let source = api.messagingSource else { return }
+        guard running == nil, let message = context.messageID, let api = model.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount, source: messagingSource), let source = api.messagingSource else { return }
         running = action
         Task {
             defer { running = nil }

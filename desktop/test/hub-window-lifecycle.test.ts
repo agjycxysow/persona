@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
-import { HubWindowLifecycle } from "../src/hub-window-lifecycle.js";
+import type { BrowserWindow } from "electron";
+import { HubWindowLifecycle, installHubBadgeReset } from "../src/hub-window-lifecycle.js";
+
+class FakeHubWindow extends EventEmitter {
+  readonly webContents = new EventEmitter();
+  readonly window = this as unknown as BrowserWindow;
+}
 
 test("setup close and Continue share one hub-window creation across the asynchronous state read", async () => {
   const lifecycle = new HubWindowLifecycle();
@@ -40,4 +47,46 @@ test("a failed hub-window creation clears its pending state and permits a retry"
   await assert.rejects(lifecycle.show(async () => { calls++; throw new Error("synthetic load failure"); }));
   await lifecycle.show(async () => { calls++; });
   assert.equal(calls, 2);
+});
+
+for (const [emitter, event] of [
+  ["renderer", "did-navigate"],
+  ["renderer", "render-process-gone"],
+  ["renderer", "destroyed"],
+  ["window", "closed"],
+] as const) {
+  test(`${event} clears the previous page's badge`, () => {
+    const hub = new FakeHubWindow();
+    const badges: number[] = [];
+    installHubBadgeReset(hub.window, () => hub.window, (owner, count) => {
+      assert.equal(owner, hub.window);
+      badges.push(count);
+    });
+
+    const source = emitter === "renderer" ? hub.webContents : hub;
+    source.emit(event);
+    assert.deepEqual(badges, [0]);
+  });
+}
+
+test("tray hiding, in-page navigation and retired windows leave the live page's badge alone", () => {
+  const hub = new FakeHubWindow();
+  let active: BrowserWindow | undefined = hub.window;
+  const badges: number[] = [];
+  installHubBadgeReset(hub.window, () => active, (_owner, count) => badges.push(count));
+  hub.emit("close");
+  hub.webContents.emit("did-navigate-in-page");
+  active = new FakeHubWindow().window;
+  hub.webContents.emit("render-process-gone");
+  hub.webContents.emit("destroyed");
+  hub.emit("closed");
+  assert.deepEqual(badges, []);
+});
+
+test("a closing window clears its badge even after the connection stops owning it", () => {
+  const hub = new FakeHubWindow();
+  const badges: number[] = [];
+  installHubBadgeReset(hub.window, () => undefined, (_owner, count) => badges.push(count));
+  hub.emit("closed");
+  assert.deepEqual(badges, [0]);
 });

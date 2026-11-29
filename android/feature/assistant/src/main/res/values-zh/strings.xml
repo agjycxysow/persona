@@ -34,6 +34,8 @@
     <string name="assistant_compact">压缩上下文</string>
     <string name="assistant_new_main">新建主对话</string>
     <string name="assistant_clear_context">清理上下文</string>
+    <string name="assistant_clear_confirm_body">这条主对话仍在回复、还有等你处理的卡片，或还有未发送的附件。清理后会归档它并开始新的上下文；稍后可从提示里打开归档的对话。</string>
+    <string name="assistant_context_cleared">上下文已清理</string>
     <string name="assistant_clear_context_failed">没能清理上下文：%1$s</string>
     <string name="assistant_archive">归档</string>
     <string name="assistant_archived">已归档</string>

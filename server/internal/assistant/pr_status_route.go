@@ -478,7 +478,7 @@ func (s *Service) deliverPRFeedback(ctx context.Context, t Todo, ev prRoutedEven
 		}
 		cause = err
 	}
-	t, ok := s.prFeedbackTarget(t.ID, ev.PRURL, ev.HeadSHA, ev.CheckedAt)
+	t, ok := s.prFeedbackTarget(ctx, t.ID, ev.PRURL, ev.HeadSHA, ev.CheckedAt)
 	if !ok {
 		return errors.New("PR feedback no longer matches the task")
 	}
@@ -519,15 +519,12 @@ func (s *Service) deliverPRFeedback(ctx context.Context, t Todo, ev prRoutedEven
 
 // routePREvents routes actionable PR events directly to the bound Agent when assistant.pr_events_route_to_agent is on.
 // It returns whether conflict and parked-review supervisor wakes were already handled by direct Agent routing.
-func (s *Service) routePREvents(ctx context.Context, t Todo, cur todoStage, held *TaskReview, status TodoPRStatus, allowConflict bool) (conflictRouted, reviewRouted bool) {
+func (s *Service) routePREvents(ctx context.Context, t Todo, cur todoStage, held *TaskReview, status TodoPRStatus) (conflictRouted, reviewRouted bool) {
 	events := extractPREvents(t, cur, held, status)
 	if len(events) == 0 {
 		return false, false
 	}
 	for _, ev := range events {
-		if ev.Kind == prEventKindConflict && !allowConflict {
-			continue
-		}
 		key := prEventDedupeKey(ev)
 		if existing, dup := s.claimPREvent(ctx, key); dup {
 			if existing.Outcome != prRouteOutcomeFallback && existing.Outcome != prRouteOutcomeUncertain {
@@ -646,7 +643,10 @@ func prEventFallbackSignal(todoID string, ev prRoutedEvent, cause error) supervi
 	return signal
 }
 
-func (s *Service) prEventSignalStillHolds(t Todo, g superviseSignal) bool {
+func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g superviseSignal) bool {
+	if !s.stagePRDelivers(ctx, t.ID, g.PRURL) {
+		return false
+	}
 	ev := prRoutedEvent{PRURL: g.PRURL, Kind: g.Report, EventID: g.PREventID}
 	if ev.followsPRDiscussion() {
 		return g.PREventID != "" && g.Key == ev.supervisorKey() && s.prFeedbackBinding(t, g.PRURL) != nil &&
@@ -738,7 +738,7 @@ func (s *Service) deliverPREventToAgent(ctx context.Context, t Todo, ev prRouted
 			return "", errors.New("task closed before delivery")
 		}
 		if ev.isFeedback() {
-			if latest, ok := s.prFeedbackTarget(t.ID, ev.PRURL, ev.HeadSHA, ev.CheckedAt); !ok || needsUserWakeEligible(latest) {
+			if latest, ok := s.prFeedbackTarget(ctx, t.ID, ev.PRURL, ev.HeadSHA, ev.CheckedAt); !ok || needsUserWakeEligible(latest) {
 				return "", errors.New("PR feedback no longer matches the task")
 			}
 		}

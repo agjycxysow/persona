@@ -55,7 +55,9 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 }
 
 // openRegular opens a regular file a client asked for by its conversation path (download, thumbnail), following
-// links but never into iCloud Drive or a secret (pathguard.go). path is the resolved path before links.
+// links but never into iCloud Drive or a secret (pathguard.go). path is the resolved path before links. A file that is
+// not there is not_found (readMissing) here, not in its callers: a thumbnail's or a conversion's own tools may fail
+// with fs.ErrNotExist about something else.
 func (n *Node) openRegular(asked, cwd string) (path string, f *os.File, st os.FileInfo, err error) {
 	path = n.resolvePath(asked, cwd)
 	if path == "" {
@@ -63,17 +65,17 @@ func (n *Node) openRegular(asked, cwd string) (path string, f *os.File, st os.Fi
 	}
 	resolved, err := n.realPath(absPath(path))
 	if err != nil {
-		return "", nil, nil, explainDenied(path, n.home, err)
+		return "", nil, nil, readMissing(explainDenied(path, n.home, err))
 	}
 	before, err := os.Stat(resolved)
 	if err != nil {
-		return "", nil, nil, explainDenied(path, n.home, err)
+		return "", nil, nil, readMissing(explainDenied(path, n.home, err))
 	}
 	if !before.Mode().IsRegular() {
 		return "", nil, nil, fmt.Errorf("only regular files can be downloaded")
 	}
 	if f, err = os.Open(resolved); err != nil {
-		return "", nil, nil, explainDenied(path, n.home, err)
+		return "", nil, nil, readMissing(explainDenied(path, n.home, err))
 	}
 	if st, err = f.Stat(); err != nil {
 		f.Close()

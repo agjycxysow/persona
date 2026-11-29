@@ -423,6 +423,7 @@ web web/src/views/inbox core
 web web/src/views/knowledge knowledge-ui
 web web/src/views/link core
 web web/src/views/machines core
+web web/src/views/messages core
 web web/src/views/palette core
 web web/src/views/session core
 web web/src/views/settings core

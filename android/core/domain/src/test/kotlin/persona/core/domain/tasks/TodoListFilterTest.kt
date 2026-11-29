@@ -4,7 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.Interaction
 import persona.core.contracts.Session
+import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import java.time.DayOfWeek
@@ -145,5 +147,46 @@ class TodoListFilterTest {
 
         val searched = triageTodos(listOf(failed, waiting), lookup, nowMs, zone = zone, known = superseded)
         assertEquals(listOf("waiting"), searched.rows(TriageSection.Waiting).flatMap { g -> g.members.map { it.id } })
+    }
+
+    @Test fun hiddenWaitingExcludesSupervisorHeldOnlyTasks() {
+        val updated = now.minusSeconds(600).toString()
+        val heldOnly = Session(machineId = "m", sessionId = "held", state = "needs_you", updatedAt = updated)
+        val ownerOnly = Session(machineId = "m", sessionId = "owner", state = "needs_you", updatedAt = updated)
+        val mixed = Session(machineId = "m", sessionId = "mixed", state = "needs_you", updatedAt = updated)
+        val sessions = listOf(heldOnly, ownerOnly, mixed).associateBy { it.key }
+        val lookup = { key: SessionKey -> sessions[key] }
+
+        fun task(id: String, day: String?, sid: String) = Todo(
+            id = id,
+            title = id,
+            dueDate = day,
+            updatedAt = updated,
+            agents = listOf(TodoAgent(machineId = "m", sessionId = sid)),
+        )
+
+        val all = listOf(
+            task("owner-today", "2026-11-11", "owner"),
+            task("held-later", "2026-12-20", "held"),
+            task("held-undated", null, "held"),
+            task("owner-later", "2026-12-20", "owner"),
+            task("mixed-undated", null, "mixed"),
+        )
+        val pendingCards = indexPendingCards(
+            listOf(
+                Interaction(id = "ix-held", machineId = "m", sessionId = "held", kind = "screen", delegating = true, createdAt = updated),
+                Interaction(id = "ix-owner", machineId = "m", sessionId = "owner", kind = "approval", delegating = false, createdAt = updated),
+                Interaction(id = "ix-mixed-held", machineId = "m", sessionId = "mixed", kind = "screen", delegating = true, createdAt = updated),
+                Interaction(id = "ix-mixed-owner", machineId = "m", sessionId = "mixed", kind = "question", delegating = false, createdAt = updated),
+            ),
+        )
+        val nowMs = now.toEpochMilli()
+
+        val today = all.filter { it.matches(TodoListFilter.Today, now, zone, monday) }
+        assertEquals(2, hiddenWaiting(all, today, lookup, nowMs, zone = zone, pendingCards = pendingCards))
+        assertEquals(4, hiddenWaiting(all, today, lookup, nowMs, zone = zone))
+
+        val noDue = all.filter { it.matches(TodoListFilter.NoDue, now, zone, monday) }
+        assertEquals(2, hiddenWaiting(all, noDue, lookup, nowMs, zone = zone, pendingCards = pendingCards))
     }
 }

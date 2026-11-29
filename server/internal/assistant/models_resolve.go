@@ -351,7 +351,7 @@ func (s *Service) apiConfig(ctx context.Context, b ModelBinding) (ai.Config, err
 					return c, err
 				}
 				c.Model, b.Model = model, ""
-				key, err := s.openLauncherKey(ctx, l.KeySealed, l.Name, "")
+				key, err := s.openManagedKey(ctx, l, l.KeySealed, "")
 				if err != nil {
 					return c, err
 				}

@@ -37,8 +37,8 @@ describe("INTEGRATIONS_SETTINGS_REGISTRATION (#13395-ready host metadata)", () =
     // Both integration modes leave the hub management pages under Advanced.
     expect(ADVANCED_HUB_TABS).toEqual(["managers", "devices"]);
     expect(NAV_GROUPS.find((g) => g.key === "hub")?.tabs).toEqual(["hub", "avatar"]);
-    expect(navGroups(false).flatMap((g) => g.tabs)).toHaveLength(16);
-    expect(navGroups(true).flatMap((g) => g.tabs)).toHaveLength(13);
+    expect(navGroups(false).flatMap((g) => g.tabs)).toHaveLength(18);
+    expect(navGroups(true).flatMap((g) => g.tabs)).toHaveLength(15);
   });
 
   it("resolves bookmarks, preserves ?set= prefill and assistant scope, and rolls back cleanly when Labs is off", () => {

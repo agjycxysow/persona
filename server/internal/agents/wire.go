@@ -25,6 +25,11 @@ type AgentAccount struct {
 	LastSyncedAt      int64  `json:"lastSyncedAt,omitempty"`
 	LastError         string `json:"lastError,omitempty"`
 	SessionCount      int    `json:"sessionCount"`
+	// AvatarURL is the source's account avatar (data: or https URL); only its presence and version go to the apps,
+	// which load the image from /api/v1/agents/accounts/{source}/{accountId}/avatar.
+	AvatarURL     string `json:"-"`
+	HasAvatar     bool   `json:"hasAvatar,omitempty"`
+	AvatarVersion string `json:"avatarVersion,omitempty"`
 }
 
 type AgentSession struct {

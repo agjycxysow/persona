@@ -11,7 +11,6 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.*
 import persona.core.contracts.api.*
-import persona.core.designsystem.UiText
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HerdrNoticeTest {
@@ -141,8 +140,8 @@ class HerdrNoticeTest {
         assertTrue(stopped.herdrStopped(starter.states.value["desk"]))
         assertTrue(starter.starting.value.isEmpty())
         assertEquals(1, api.calls.size)
-        assertEquals(R.string.agents_herdr_failed, notices.single().id)
-        assertEquals(UiText.Plain("engine_missing"), notices.single().args.single())
+        assertEquals(listOf(AgentText(R.string.agents_herdr_failed)), notices)
+        assertEquals("engine_missing", starter.failures.value.getValue("desk").detail)
     }
 
     @Test fun disconnectedUnknownAndGoneMachinesCannotStart() = runTest {
@@ -250,7 +249,7 @@ class HerdrNoticeTest {
         starter.start("desk"); runCurrent()
         api.answer.completeExceptionally(IllegalStateException("engine_missing")); runCurrent()
         val failure = starter.failures.value.getValue("desk")
-        assertEquals(AgentText(R.string.agents_text_raw, UiText.Plain("engine_missing")), failure.text)
+        assertEquals(AgentText(R.string.agents_herdr_why_command), failure.text)
         assertEquals("engine_missing", failure.detail)
         api.status = { HerdrState(false, true, true) }
         starter.refresh()
@@ -267,21 +266,23 @@ class HerdrNoticeTest {
     }
 
     @Test fun theNodesKnownFailuresAreSaidInWords() {
-        assertEquals(AgentText(R.string.agents_herdr_why_exited_code, "2"),
+        assertEquals(AgentText(R.string.agents_herdr_why_exited),
             HerdrFailure.says("herdr server stopped right after starting: exit status 2"))
-        assertEquals(AgentText(R.string.agents_herdr_why_killed, "killed"),
+        assertEquals(AgentText(R.string.agents_herdr_why_exited),
             HerdrFailure.says("herdr server stopped right after starting: signal: killed"))
         assertEquals(AgentText(R.string.agents_herdr_why_not_installed), HerdrFailure.says("herdr is not installed"))
-        assertEquals(AgentText(R.string.agents_herdr_why_silent_for, "15"), HerdrFailure.says("herdr did not answer on sock within 15s"))
+        assertEquals(AgentText(R.string.agents_herdr_why_silent), HerdrFailure.says("herdr did not answer on sock within 15s"))
         assertEquals(AgentText(R.string.agents_herdr_why_old_node), HerdrFailure.says("unknown method herdr.server.start"))
         assertEquals(AgentText(R.string.agents_herdr_why_timeout), HerdrFailure.says("context deadline exceeded"))
         assertEquals(AgentText(R.string.agents_herdr_why_timeout), HerdrFailure.says("Request Timed Out"))
-        assertEquals(AgentText.raw("something else"), HerdrFailure.says(" something else "))
+        assertEquals(AgentText(R.string.agents_herdr_why_command), HerdrFailure.says(" something else "))
     }
 
     @Test fun theNodesOwnWordsAreReadUnderALocalizedSummary() {
         fun failure(original: String) = persona.core.hub.HubFailure(persona.core.hub.HubError.Server, "示例摘要", 502, "internal", original = original)
         assertEquals(AgentText(R.string.agents_herdr_why_old_node), HerdrFailure.of(failure("unknown method herdr.server.start")).text)
-        assertEquals("words it does not know stay the hub's", AgentText.raw("示例摘要"), HerdrFailure.of(failure("something else")).text)
+        val unknown = HerdrFailure.of(failure("something else"))
+        assertEquals(AgentText(R.string.agents_herdr_why_command), unknown.text)
+        assertEquals("HTTP 502\ninternal", unknown.detail)
     }
 }

@@ -324,83 +324,120 @@ func TestLogicalInDoubtSendIsNeverRepeated(t *testing.T) {
 	}
 }
 
-func TestLogicalSummaryWaitsOnPausedFakeModel(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+func logicalSummaryTestTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := logicalSummaryTimeout
+	logicalSummaryTimeout = d
+	t.Cleanup(func() { logicalSummaryTimeout = old })
+}
+
+func logicalSummaryTestHandoff() mainHandoff {
+	h := mainHandoff{}
+	h.Recent = append(h.Recent, struct {
+		Role string `json:"role"`
+		Text string `json:"text"`
+	}{Role: "user", Text: "fake recent turn"})
+	return h
+}
+
+func TestLogicalSummaryIsOneBoundedCall(t *testing.T) {
 	calls := 0
-	_, err := waitLogicalSummary(ctx, func() (assistantwire.ModelCompleteResult, error) {
-		calls++
-		cancel()
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"2099-01-01T00:00:00Z"}`)}
-	})
-	if !errors.Is(err, context.Canceled) || calls != 1 {
-		t.Fatalf("pause polled the fake model: %d %v", calls, err)
-	}
-	calls = 0
-	out, err := waitLogicalSummary(t.Context(), func() (assistantwire.ModelCompleteResult, error) {
+	out, err := waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
 		calls++
 		return assistantwire.ModelCompleteResult{Text: "fake summary"}, nil
 	})
 	if err != nil || calls != 1 || out.Text != "fake summary" {
 		t.Fatalf("summary: %+v %v", out, err)
 	}
-}
-
-func TestLogicalHandoffSummaryEndsOnUnavailableModel(t *testing.T) {
-	h := mainHandoff{}
-	h.Recent = append(h.Recent, struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	}{Role: "user", Text: "fake recent turn"})
-	calls := 0
-	out, fellBack, err := summarizeLogicalHandoff(t.Context(), h, "fake earlier summary", func() (assistantwire.ModelCompleteResult, error) {
-		calls++
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "fake: nothing to call"}
-	})
-	if err != nil || !fellBack || calls != 1 {
-		t.Fatalf("unavailable model must end the wait after one call: calls=%d fellBack=%v err=%v", calls, fellBack, err)
-	}
-	if out.Summary != "fake earlier summary" || !out.Partial || len(out.Recent) != 1 || out.Recent[0].Text != "fake recent turn" {
-		t.Fatalf("fallback handoff lost the recent turns or earlier summary: %+v", out)
-	}
-	if text := renderLogicalHandoff("en", out, "next message"); !strings.Contains(text, "fake recent turn") || !strings.Contains(text, "Some history is unavailable.") {
-		t.Fatalf("fallback handoff renders without the recent turns or the partial note: %q", text)
-	}
-	// Other failures still go back to the sweep for a retry.
-	_, fellBack, err = summarizeLogicalHandoff(t.Context(), h, "", func() (assistantwire.ModelCompleteResult, error) {
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "fake upstream failure"}
-	})
-	var re *rpc.Error
-	if fellBack || !errors.As(err, &re) || re.Code != assistantwire.CodeModelFailed {
-		t.Fatalf("a failed call must be retried, not skipped: fellBack=%v err=%v", fellBack, err)
-	}
-}
-
-func TestLogicalHandoffSummaryKeepsWaitingOnPausedModel(t *testing.T) {
-	calls := 0
-	out, fellBack, err := summarizeLogicalHandoff(t.Context(), mainHandoff{}, "fake earlier summary", func() (assistantwire.ModelCompleteResult, error) {
-		calls++
-		if calls == 1 {
-			// Paused until now: the wait is the one-second floor, then the call is made again.
-			until := time.Now().UTC().Format(time.RFC3339)
-			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"` + until + `"}`)}
-		}
-		return assistantwire.ModelCompleteResult{Text: "fake new summary"}, nil
-	})
-	if err != nil || fellBack || calls != 2 {
-		t.Fatalf("paused model must be waited out and asked again: calls=%d fellBack=%v err=%v", calls, fellBack, err)
-	}
-	if out.Summary != "fake new summary" || out.Partial {
-		t.Fatalf("summary after the pause: %+v", out)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
+	// A paused model is never waited out: the pause comes back after the one call.
 	calls = 0
-	_, fellBack, err = summarizeLogicalHandoff(ctx, mainHandoff{}, "", func() (assistantwire.ModelCompleteResult, error) {
+	_, err = waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
 		calls++
-		cancel()
 		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"2099-01-01T00:00:00Z"}`)}
 	})
-	if fellBack || !errors.Is(err, context.Canceled) || calls != 1 {
-		t.Fatalf("paused model must keep the switch waiting, not fall back: calls=%d fellBack=%v err=%v", calls, fellBack, err)
+	var re *rpc.Error
+	if calls != 1 || !errors.As(err, &re) || re.Code != assistantwire.CodeModelPaused {
+		t.Fatalf("a paused model must end the wait after one call: calls=%d err=%v", calls, err)
+	}
+	// A call that never answers, and ignores its context, is given up at the timeout.
+	logicalSummaryTestTimeout(t, 50*time.Millisecond)
+	block := make(chan struct{})
+	defer close(block)
+	began := time.Now()
+	_, err = waitLogicalSummary(t.Context(), func(context.Context) (assistantwire.ModelCompleteResult, error) {
+		<-block
+		return assistantwire.ModelCompleteResult{}, nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(began) > 5*time.Second {
+		t.Fatalf("a hung summary call must end at its timeout: %v after %s", err, time.Since(began))
+	}
+}
+
+func TestLogicalHandoffSummaryFallsBackAtOnce(t *testing.T) {
+	logicalSummaryTestTimeout(t, 50*time.Millisecond)
+	hang := make(chan struct{})
+	defer close(hang)
+	for _, tt := range []struct {
+		name string
+		run  func(context.Context) (assistantwire.ModelCompleteResult, error)
+		want string
+	}{
+		{"paused", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "fake quota pause", Data: json.RawMessage(`{"until":"2099-01-01T00:00:00Z"}`)}
+		}, "paused"},
+		{"unavailable", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "fake: nothing to call"}
+		}, "unavailable"},
+		{"failed", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+			return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "fake upstream failure"}
+		}, "fake upstream failure"},
+		{"empty", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+			return assistantwire.ModelCompleteResult{Text: "  "}, nil
+		}, "no summary"},
+		{"slow", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
+			<-ctx.Done()
+			return assistantwire.ModelCompleteResult{}, ctx.Err()
+		}, "did not answer"},
+		{"hung", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+			<-hang
+			return assistantwire.ModelCompleteResult{}, nil
+		}, "did not answer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			began := time.Now()
+			out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
+				calls++
+				return tt.run(ctx)
+			})
+			if err != nil || calls != 1 || !strings.Contains(fallback, tt.want) {
+				t.Fatalf("the switch must go on without the model after one call: calls=%d fallback=%q err=%v", calls, fallback, err)
+			}
+			if time.Since(began) > 5*time.Second {
+				t.Fatalf("the fallback waited %s", time.Since(began))
+			}
+			if out.Summary != "fake earlier summary" || !out.Partial || len(out.Recent) != 1 || out.Recent[0].Text != "fake recent turn" {
+				t.Fatalf("fallback handoff lost the recent turns or earlier summary: %+v", out)
+			}
+			if text := renderLogicalHandoff("en", out, "next message"); !strings.Contains(text, "fake recent turn") || !strings.Contains(text, "Some history is unavailable.") {
+				t.Fatalf("fallback handoff renders without the recent turns or the partial note: %q", text)
+			}
+		})
+	}
+	out, fallback, err := summarizeLogicalHandoff(t.Context(), logicalSummaryTestHandoff(), "fake earlier summary", func(context.Context) (assistantwire.ModelCompleteResult, error) {
+		return assistantwire.ModelCompleteResult{Text: "fake new summary"}, nil
+	})
+	if err != nil || fallback != "" || out.Summary != "fake new summary" || out.Partial {
+		t.Fatalf("a summary in time is used: %+v %q %v", out, fallback, err)
+	}
+	// Only the end of the sweep's own context is an error.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, fallback, err = summarizeLogicalHandoff(ctx, mainHandoff{}, "", func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
+		return assistantwire.ModelCompleteResult{}, ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || fallback != "" {
+		t.Fatalf("a cancelled sweep must stop, not fall back: %q %v", fallback, err)
 	}
 }
 

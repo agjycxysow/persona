@@ -240,15 +240,15 @@ func TestScopedDeviceAgentRouteScopes(t *testing.T) {
 		if pattern == triage || path != "/api/v1/agents" && !strings.HasPrefix(path, "/api/v1/agents/") {
 			continue
 		}
-		path = strings.ReplaceAll(path, "{id}", "src%3Ak1")
+		path = strings.NewReplacer("{id}", "src%3Ak1", "{source}", "src", "{accountId}", "acct-1").Replace(path)
 		r := httptest.NewRequest(method, path, nil)
 		if got := h.scopedDeviceRoute(r); got != want {
 			t.Errorf("%s: got scope %q, want %q", pattern, got, want)
 		}
 		checked++
 	}
-	if checked != 7 {
-		t.Fatalf("checked %d Agent routes, want all 7", checked)
+	if checked != 8 {
+		t.Fatalf("checked %d Agent routes, want all 8", checked)
 	}
 }
 

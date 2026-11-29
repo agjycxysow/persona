@@ -74,12 +74,18 @@ def default_paths():
     return sorted(d for r in roots for d in glob.glob(os.path.join(r, "*-persona-assistant")))
 
 
+def jsonl_files(root, pattern="*.jsonl"):
+    for path in glob.iglob(os.path.join(root, "**", pattern), recursive=True):
+        if os.path.isfile(path):
+            yield path
+
+
 def default_codex_files():
     """Select the assistant's rollouts by their recorded working directory, never all Codex sessions."""
     home = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
     assistant = os.path.realpath(os.path.expanduser("~/.persona/assistant"))
     for directory in ("sessions", "archived_sessions"):
-        for path in glob.iglob(os.path.join(home, directory, "**", "rollout-*.jsonl"), recursive=True):
+        for path in jsonl_files(os.path.join(home, directory), "rollout-*.jsonl"):
             try:
                 with open(path, errors="replace") as f:
                     first = object_or_empty(json.loads(f.readline()))
@@ -94,7 +100,7 @@ def transcript_files(paths):
     seen = set()
     for p in paths:
         if os.path.isdir(p):
-            candidates = sorted(glob.glob(os.path.join(p, "**", "*.jsonl"), recursive=True))
+            candidates = sorted(jsonl_files(p))
         elif os.path.isfile(p):
             candidates = (p,)
         else:

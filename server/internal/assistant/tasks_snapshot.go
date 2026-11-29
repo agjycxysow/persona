@@ -165,14 +165,14 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 	cfg := s.settings(ctx)
 	loc := s.location(ctx)
 	asks := s.todoAsks(ctx)
-	var blockersByTodo map[string][]todoActiveBlockerView
+	var blockersByTodo map[string][]assistantwire.TodoActiveBlocker
 	if cfg.todosV2On() && len(list) > 0 {
 		tmp := make([]listedTodo, len(list))
 		for i := range list {
 			tmp[i] = listedTodo{Todo: list[i]}
 		}
 		s.populateTodoActiveBlockers(ctx, tmp)
-		blockersByTodo = make(map[string][]todoActiveBlockerView)
+		blockersByTodo = make(map[string][]assistantwire.TodoActiveBlocker)
 		for i := range tmp {
 			if len(tmp[i].ActiveBlockers) > 0 {
 				blockersByTodo[tmp[i].ID] = tmp[i].ActiveBlockers
@@ -496,7 +496,7 @@ func snapshotDoneRule(t Todo, agents []proto.Session, ask *todoAsk, decision *de
 	return snapshotDoneRuleWithConfig(t, agents, ask, decision, nil, now, loc, Settings{})
 }
 
-func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, decision *decisionReview, activeBlockers []todoActiveBlockerView, now time.Time, loc *time.Location, cfg Settings) string {
+func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, decision *decisionReview, activeBlockers []assistantwire.TodoActiveBlocker, now time.Time, loc *time.Location, cfg Settings) string {
 	lookup := func(machine, session string) (proto.Session, bool) {
 		for _, c := range agents {
 			if c.MachineID == machine && c.SessionID == session {

@@ -80,6 +80,7 @@
   "more": "その他のプレビューオプション",
   "mode_stream": "コンピュータ経由で表示",
   "mode_direct": "直接表示",
+  "return_direct": "直接表示に戻る",
   "direct_fallback": "このページを直接表示できなかったため、コンピュータ経由で表示しています。",
   "direct_connecting": "ページを開いています…",
   "switched_for_pick": "要素を選択するため、コンピュータ経由での表示に切り替えました。",

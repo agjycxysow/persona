@@ -31,7 +31,11 @@ final class AssistantIdentityUITests: XCTestCase {
                                          "assistant-switcher", "assistant-sidebar", "助手")).firstMatch
     }
 
-    @MainActor func testSingleAssistantKeepsNameAvatarAndNavigation() throws {
+    @MainActor private func staticHeader(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "assistant-title").firstMatch
+    }
+
+    @MainActor func testSingleAssistantKeepsAStaticHeaderAndNavigation() throws {
         let app = try launch("PERSONA_IDENTITY_SINGLE_HUB")
         let sidebar = app.buttons["assistant-sidebar-button"]
         XCTAssertTrue((sidebar.value as? String ?? "").contains("Persona"), "the sidebar button draws and names the persona")
@@ -39,27 +43,11 @@ final class AssistantIdentityUITests: XCTestCase {
         sidebar.tap()
         XCTAssertTrue(app.drawerSettingsButton.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.drawerNewChatButton.exists)
-        let header = switcherHeader(app)
+        let header = staticHeader(app)
         XCTAssertTrue(header.waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertFalse(identityHeading(app).exists, "the switcher replaces the old plain-text heading")
+        XCTAssertFalse(switcherHeader(app).exists, "one assistant has nothing to switch to")
+        XCTAssertFalse(identityHeading(app).exists, "the assistant's name replaces the old plain-text heading")
         XCTAssertTrue(app.buttons["sidebar-main"].label.hasPrefix("主对话"), "the main row names the conversation; the head names Persona (#9973)")
-
-        header.tap()
-        let row = app.descendants(matching: .any).matching(identifier: "assistant-switcher-row-assistant").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
-        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "assistant-switcher-row-"))
-        XCTAssertEqual(rows.count, 1, app.debugDescription)
-        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "assistant-switcher-row-m-3fa21c").firstMatch.exists)
-        XCTAssertFalse(row.label.contains("默认"), "one assistant needs no Default mark: \(row.label)")
-        let create = app.descendants(matching: .any).matching(identifier: "assistant-switcher-new").firstMatch
-        let manage = app.descendants(matching: .any).matching(identifier: "assistant-switcher-manage").firstMatch
-        XCTAssertTrue(create.exists && manage.exists, app.debugDescription)
-        create.tap()
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 10), "no name alert after the list closed:\n\(app.debugDescription)")
-        alert.buttons["取消"].tap()
-        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: alert)
-        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed, "Cancel left the name alert open")
     }
 
     @MainActor private func shot(_ app: XCUIApplication, name: String) throws {
@@ -99,7 +87,8 @@ final class AssistantIdentityUITests: XCTestCase {
                 try shot(chat, name: "iphone-\(count)-chat-\(look)")
                 chat.buttons["assistant-sidebar-button"].tap()
                 XCTAssertTrue(chat.drawerSettingsButton.waitForExistence(timeout: 10), chat.debugDescription)
-                XCTAssertTrue(switcherHeader(chat).waitForExistence(timeout: 20), chat.debugDescription)
+                XCTAssertTrue((count == "single" ? staticHeader(chat) : switcherHeader(chat)).waitForExistence(timeout: 20), chat.debugDescription)
+                XCTAssertFalse(count == "single" && switcherHeader(chat).exists, "one assistant has no switcher")
                 XCTAssertFalse(identityHeading(chat).exists)
                 try shot(chat, name: "iphone-\(count)-sidebar-\(look)")
                 chat.terminate()

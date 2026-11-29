@@ -617,6 +617,7 @@ func (s *Service) judgeInboxTask(ctx context.Context, it *InboxItem, tasks []pro
 		return "", nil
 	}
 	sc := inboxScopeOf(it)
+	pr := inboxItemPR(it)
 	b.mu.Unlock()
 	if tasks = s.scopeInboxTasks(sc, tasks); len(tasks) == 0 {
 		return "", nil
@@ -648,6 +649,9 @@ func (s *Service) judgeInboxTask(ctx context.Context, it *InboxItem, tasks []pro
 		if t.ID == strings.TrimSpace(out.TaskID) {
 			if !judgeEvidence(t, out.Evidence) {
 				s.logf("inbox: %s: the judge named task %s without evidence from it (%q): not linked", it.ID, t.ID, clip(oneLine(out.Evidence), 80))
+				return "", nil
+			}
+			if pr != "" && !s.inboxTaskDeliversPR(ctx, t.ID, pr) {
 				return "", nil
 			}
 			return t.ID, nil

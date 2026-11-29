@@ -1,19 +1,19 @@
 // A decision in the Needs you tray that can be answered on its row (#3804, docs/assistant/todos.md "Waiting for the
 // owner"): what is to be decided, where the task came from and where it stands in one line, what each option leads to,
 // the options as buttons (the recommended one first, the only solid one), what happens when nobody answers, and
-// "Other…", which opens the originating conversation with this decision routed to its composer for an answer in words.
+// "Other…", which expands a composer for an answer in words.
 // The answers that are no option — "You decide", "This isn't what I
 // asked for", "Tell me the background first" — and the options that do not fit the row are in its ⋯ menu. Option answers
 // go through POST /todos/{id}/accept (lib/feed acceptBrief), as the recommendation's OK always did; a written answer uses
-// the existing decision-answer route (lib/feed setRoute).
+// the decision's ask or routed answer on an older hub (DecisionReply).
 import { openTask } from "../../lib/handoff";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { EvidenceLink } from "./EvidenceLink";
-import { acceptBrief, setRoute, type AskAnswer } from "../../lib/feed";
+import { DecisionReply, decisionReplyTarget } from "./DecisionReply";
+import { acceptBrief, type AskAnswer } from "../../lib/feed";
 import { clock } from "../../lib/format";
-import { conversationPage } from "../../lib/conversation-page";
 import { navigate } from "../../lib/router";
 import { refreshTodos } from "../../lib/store";
 import { askOptions, type AskOption, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
@@ -103,30 +103,30 @@ function useFitting(count: number, round: string) {
   return { row, fit: Math.min(fit, count) };
 }
 
-export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocked = false, footer, hideTitle = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean }) {
+export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocked = false, footer, hideTitle = false }: { todo: Pick<Todo, "id" | "title" | "origin" | "manager" | "view">; ask: TodoAsk; rowKey?: string; admission?: { current: boolean }; onBusyChange?: (busy: boolean) => void; blocked?: boolean; footer?: ReactNode; hideTitle?: boolean }) {
   const options = askOptions(ask);
   const responses = askResponses(ask);
   const [answering, setAnswering] = useState<Answering>({ state: "idle" });
   const [blocker, setBlocker] = useState<Blocker>();
+  const [replyOpen, setReplyOpen] = useState(false);
+  const replyId = useId();
+  const replyButton = useRef<HTMLButtonElement>(null);
+  const replyTarget = decisionReplyTarget(todo, ask);
   // Admit one answer synchronously, before React disables the other buttons.
   const ownAdmission = useRef(false);
   const admitted = admission ?? ownAdmission;
   const menu = useMenu();
   const { row, fit } = useFitting(options.length, ask.asked_at);
   const busy = answering.state === "busy";
-  const disabled = busy || blocked;
+  const disabled = busy || blocked || replyOpen;
   const open = () => openTask(todo.id);
-  const answerInWords = () => {
-    if (!todo.origin) {
-      open();
-      return;
-    }
-    setRoute(todo.origin, todo.id, ask.asked_at);
-    navigate(conversationPage(todo.origin, undefined, todo.manager));
+  const closeReply = () => {
+    setReplyOpen(false);
+    requestAnimationFrame(() => replyButton.current?.focus());
   };
 
   const answer = (key: string, body: AskAnswer, done: string) => {
-    if (admitted.current || answering.state !== "idle") return;
+    if (disabled || admitted.current || answering.state !== "idle") return;
     admitted.current = true;
     onBusyChange?.(true);
     setAnswering({ state: "busy", key });
@@ -231,7 +231,7 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
           )}
         </div>
       )}
-      <div className={footer ? "sticky -bottom-2.5 bg-field" : undefined}>
+      <div className={footer && !replyOpen ? "sticky -bottom-2.5 bg-field" : undefined}>
       {answering.state === "done" ? (
         <p data-decision-done className="truncate text-[12.5px] text-ink-2" title={answering.text}>
           {answering.text}
@@ -255,17 +255,20 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, blocke
               </span>
             </Button>
           ))}
-          <span data-decision-tail className="flex shrink-0">
-            <Button tone="quiet" disabled={disabled} title={t("assistant-decisionrow.another_row", { title: todo.title })} onClick={answerInWords}>
+          {replyTarget && <span data-decision-tail className="flex shrink-0">
+            <Button ref={replyButton} tone="quiet" className="touch-hit" disabled={disabled} expanded={replyOpen} aria-controls={replyOpen ? replyId : undefined} title={t("assistant-decisionrow.another_row", { title: todo.title })} onClick={() => { setBlocker(undefined); setReplyOpen(true); }}>
               {t("assistant-decisionrow.another")}
             </Button>
-          </span>
+          </span>}
           {items.length > 0 && (
             <span data-decision-tail className="flex shrink-0">
               <IconButton icon="more" label={t("assistant-decisionrow.more")} onClick={menu.open} active={Boolean(menu.anchor)} disabled={disabled} size={32} />
             </span>
           )}
         </div>
+      )}
+      {replyOpen && replyTarget && (
+        <DecisionReply id={replyId} todo={todo} ask={ask} target={replyTarget} admission={admitted} onBusyChange={onBusyChange} onCancel={closeReply} />
       )}
       {footer}
       </div>

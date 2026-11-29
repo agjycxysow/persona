@@ -39,7 +39,8 @@ internal fun AssistantPendingConversation(
             top = contentPadding.calculateTopPadding() + 12.dp.dense, bottom = contentPadding.calculateBottomPadding() + 16.dp.dense),
         verticalArrangement = Arrangement.spacedBy(12.dp.dense)) {
         if (demo) item { AssistantDemoNotice() }
-        item { StatusLine(assistantStatus(session, messages, receipts = receipts)) }
+        val status = pendingConversationStatus(session, messages, receipts)
+        if (resolveStatusLine(status) != null) item { StatusLine(status) }
         if (messages.isEmpty()) item {
             JEmptyState(stringResource(R.string.assistant_pending_empty_title), emptyDetail ?: stringResource(R.string.assistant_pending_empty_detail))
         }

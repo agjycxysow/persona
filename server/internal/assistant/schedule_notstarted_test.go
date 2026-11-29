@@ -40,9 +40,24 @@ func TestAOneOffThatCannotStartIsToldAndRetriedOnce(t *testing.T) {
 	if retried != 1 {
 		t.Fatalf("the follow-up is retried once: %+v", runs)
 	}
-	p := n.pushed()
-	if len(p) != 2 || p[0].Title != "定时任务失败：看一眼 CI" || p[1].Title != "定时任务失败：看一眼 CI" || p[0].Body != "machine is offline" {
-		t.Fatalf("the follow-up's failure and its retry's are pushed, the patrol's not: %+v", p)
+	var followup []Notification
+	for _, push := range n.pushed() {
+		if push.Title == "定时任务失败：看一眼 CI" {
+			followup = append(followup, push)
+		}
+	}
+	if len(followup) != 2 || followup[0].Body != "machine is offline" || followup[1].Body != "machine is offline" {
+		t.Fatalf("the follow-up's failure and its retry's are pushed: %+v", n.pushed())
+	}
+	// A confirmed failure before dispatch is an actual run outcome now: the patrol gets one notice per error, not none.
+	var patrol int
+	for _, push := range n.pushed() {
+		if push.Title == "定时任务失败：巡检" {
+			patrol++
+		}
+	}
+	if patrol != 1 {
+		t.Fatalf("the patrol's confirmed failure was told once: %+v", n.pushed())
 	}
 }
 

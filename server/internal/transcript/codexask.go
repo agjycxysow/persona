@@ -41,8 +41,21 @@ type CodexAskQuestion struct {
 
 // CodexAsks follows the open question calls of one rollout, a line at a time.
 type CodexAsks struct {
-	open []CodexAsk
+	open          []CodexAsk
+	expectedReply string
+	replySeen     bool
+	working       bool
 }
+
+// ExpectReply observes one matching envelope from subsequent rollout lines.
+func (a *CodexAsks) ExpectReply(message string) {
+	a.expectedReply, a.replySeen = message, false
+}
+
+func (a *CodexAsks) ReplySeen() bool { return a.replySeen }
+
+// TurnWorking reports a turn start without its corresponding completion.
+func (a *CodexAsks) TurnWorking() bool { return a.working }
 
 // Open lists the calls still waiting on an answer, oldest first.
 func (a *CodexAsks) Open() []CodexAsk {
@@ -53,7 +66,7 @@ func (a *CodexAsks) Open() []CodexAsk {
 
 var (
 	// Lines worth decoding: everything else (the bulk of a rollout) is skipped on a byte search.
-	askMarks = [][]byte{[]byte("request_user_input"), []byte(`"delivery":"async"`), []byte(`"UserMessage"`), []byte("turn_aborted")}
+	askMarks = [][]byte{[]byte("request_user_input"), []byte(`"delivery":"async"`), []byte(`"UserMessage"`), []byte("turn_aborted"), []byte("task_started"), []byte("task_complete")}
 	// CodexReplyRe is the reply envelope Codex's clients put an answer in (the desktop app, the 0.163 TUI).
 	CodexReplyRe = lazyre.New(`(?s)<send_user_message_question_reply>\s*(.*?)\s*</send_user_message_question_reply>`)
 )
@@ -102,7 +115,12 @@ func (a *CodexAsks) Feed(line []byte) {
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
 		accepted := bytes.Contains(line, []byte(`\"accepted\":true`))
 		a.close(func(o CodexAsk) bool { return o.CallID == p.CallID && (!o.Async || !accepted) })
+	case l.Type == "event_msg" && p.Type == "task_started":
+		a.working = true
+	case l.Type == "event_msg" && p.Type == "task_complete":
+		a.working = false
 	case l.Type == "event_msg" && p.Type == "turn_aborted":
+		a.working = false
 		a.open = nil
 	case l.Type == "event_msg" && p.Type == "item_completed" && p.Item != nil:
 		a.item(p.Item, l.Timestamp)
@@ -200,7 +218,11 @@ func (a *CodexAsks) reply(text string) {
 		return
 	}
 	for _, b := range blocks {
-		for _, r := range codexReplies(b[1]) {
+		replies := codexReplies(b[1])
+		if a.expectedReply != "" && CodexReplyMessage(replies) == a.expectedReply {
+			a.replySeen = true
+		}
+		for _, r := range replies {
 			call, index := ParseQuestionItemID(r.QuestionItemID)
 			for i := range a.open {
 				o := &a.open[i]

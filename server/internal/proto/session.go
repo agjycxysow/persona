@@ -572,6 +572,12 @@ const (
 	// TurnErrorImagesTooLarge: accumulated pictures in the conversation exceed the model API's size, count or dimension
 	// limit (#13045). Compacting the conversation clears older pictures so the failed turn can be sent again.
 	TurnErrorImagesTooLarge = "images_too_large"
+	// TurnErrorRuntimeStepDesync: the agent runtime itself cancelled the turn's queued tool steps and then failed on them
+	// (agy 1.5.19's "expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED" when another agy
+	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself
+	// and the error follows the turn's last input, with TurnErrorKind transient: the cancelled steps never ran, so the
+	// manager continues the conversation once per input (docs/assistant/agent-work.md "Runtime step desync").
+	TurnErrorRuntimeStepDesync = "runtime_step_desync"
 )
 
 // Codes a call refuses with when the assistant's conversation cannot start on a machine (docs/assistant/onboarding.md 4.6, 5.2):

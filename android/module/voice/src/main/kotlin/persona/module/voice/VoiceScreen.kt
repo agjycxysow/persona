@@ -144,18 +144,24 @@ private fun VoiceConversation(
             })
         },
         bottomBar = if (problem) null else ({
-            VoiceControlBar {
-                if (talk.phase == VoiceState.Phase.Ended) {
-                    VoiceControl(PhIcons.ArrowClockwise, stringResource(R.string.voice_restart), page::begin, kind = VoiceControlKind.Filled)
-                } else {
-                    VoiceControl(
-                        if (talk.muted) PhIcons.MicrophoneSlash else PhIcons.Microphone, if (talk.muted) stringResource(R.string.voice_unmute) else stringResource(R.string.voice_mute),
-                        { running?.setMuted(!talk.muted) }, kind = if (talk.muted) VoiceControlKind.Filled else VoiceControlKind.Plain,
-                        enabled = running != null,
-                    )
-                    VoiceControl(PhIcons.HandPalm, stringResource(R.string.voice_interrupt), { running?.interrupt() }, enabled = talk.speaking)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                if (talk.phase == VoiceState.Phase.Live && talk.mustTapToInterrupt && talk.speaking) {
+                    Text(stringResource(R.string.voice_speaker_interrupt_hint), color = PersonaTheme.palette.ink2,
+                        style = PersonaTheme.type.caption, modifier = Modifier.padding(horizontal = Tokens.Space.l))
                 }
-                VoiceControl(PhIcons.PhoneDisconnect, stringResource(R.string.voice_hang_up), navigator::back, kind = VoiceControlKind.Danger)
+                VoiceControlBar {
+                    if (talk.phase == VoiceState.Phase.Ended) {
+                        VoiceControl(PhIcons.ArrowClockwise, stringResource(R.string.voice_restart), page::begin, kind = VoiceControlKind.Filled)
+                    } else {
+                        VoiceControl(
+                            if (talk.muted) PhIcons.MicrophoneSlash else PhIcons.Microphone, if (talk.muted) stringResource(R.string.voice_unmute) else stringResource(R.string.voice_mute),
+                            { running?.setMuted(!talk.muted) }, kind = if (talk.muted) VoiceControlKind.Filled else VoiceControlKind.Plain,
+                            enabled = running != null,
+                        )
+                        VoiceControl(PhIcons.HandPalm, stringResource(R.string.voice_interrupt), { running?.interrupt() }, enabled = talk.speaking)
+                    }
+                    VoiceControl(PhIcons.PhoneDisconnect, stringResource(R.string.voice_hang_up), navigator::back, kind = VoiceControlKind.Danger)
+                }
             }
         }),
     ) { padding ->

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -96,6 +97,24 @@ type AuthSpec struct {
 	// Page is a plugin_page ui contribution: the sign-in page the extension draws itself, for apps that do not know
 	// auth. Apps that do know it leave the page out of the extension's pages.
 	Page string `json:"page,omitempty"`
+	// Flows lists the sign-in flows the extension supports; absent means [steps].
+	Flows []wire.AuthMode `json:"flows,omitempty"`
+}
+
+// EffectiveFlows returns the sign-in flows declared by a, defaulting to [steps] when omitted.
+func (a *AuthSpec) EffectiveFlows() []wire.AuthMode {
+	if a == nil || len(a.Flows) == 0 {
+		return []wire.AuthMode{wire.AuthModeSteps}
+	}
+	return slices.Clone(a.Flows)
+}
+
+// SupportsFlow reports whether a declares support for mode (with omitted flows defaulting to steps).
+func (a *AuthSpec) SupportsFlow(mode wire.AuthMode) bool {
+	if a == nil {
+		return false
+	}
+	return slices.Contains(a.EffectiveFlows(), mode)
 }
 
 // DefaultNPMRegistry is the registry of an npm tool that names none.
@@ -360,6 +379,20 @@ func (m *Manifest) validateTools() []error {
 			return u.ID == a.Page && (u.Placement == "plugin_page" || u.Placement == "extension_page")
 		}) {
 			bad("auth.page %q: not one of its extension_page (plugin_page) ui contributions", a.Page)
+		}
+		if a.Flows != nil {
+			if len(a.Flows) == 0 || len(a.Flows) > 4 {
+				bad("auth.flows: 1 to 4 flows when set")
+			}
+			seenFlows := map[wire.AuthMode]bool{}
+			for _, f := range a.Flows {
+				if !f.Valid() {
+					bad("auth.flows: unknown flow %q", f)
+				} else if seenFlows[f] {
+					bad("auth.flows: duplicate flow %q", f)
+				}
+				seenFlows[f] = true
+			}
 		}
 	}
 	return errs

@@ -50,6 +50,7 @@ export function parseFrame(text: string): VoiceFrame | null {
           model: str(o.model),
           voice: str(o.voice),
           target: target(o.target),
+          streamingTTS: typeof o.streaming_tts === "boolean" ? o.streaming_tts : undefined,
         },
       };
     }

@@ -9,6 +9,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.SessionsRepository
 import persona.core.contracts.api.AgentOperationFailure
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.SessionRename
 import persona.core.domain.sort.SessionRenamer
 import kotlinx.coroutines.CancellationException
@@ -45,10 +46,16 @@ internal class AgentsSessionRenamer(
     }
 
     override suspend fun rename(session: Session, title: String?, tabName: String?): Boolean =
-        applyRename(session, SessionRename.changes(session, title, tabName))
+        rename(session, title, tabName, session.canRenameTab())
+
+    override suspend fun rename(session: Session, title: String?, tabName: String?, canRenameTab: Boolean): Boolean =
+        applyRename(session, SessionRename.changes(session, title, tabName, canRenameTab = canRenameTab))
 
     override suspend fun renameUnified(session: Session, name: String): Boolean =
-        applyRename(session, SessionRename.unifiedChanges(session, name))
+        renameUnified(session, name, session.canRenameTab())
+
+    override suspend fun renameUnified(session: Session, name: String, canRenameTab: Boolean): Boolean =
+        applyRename(session, SessionRename.unifiedChanges(session, name, canRenameTab = canRenameTab))
 
     private suspend fun applyRename(session: Session, edit: SessionRename): Boolean = lock.withLock {
         if (!edit.changed) return@withLock false

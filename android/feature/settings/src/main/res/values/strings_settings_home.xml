@@ -22,7 +22,8 @@
     <string name="settings_search_extensions_aliases">extension plugin marketplace</string>
     <string name="settings_search_about_aliases">app version check update APK install</string>
     <string name="settings_search_connection_aliases">Hub server status diagnostics network pairing address</string>
-    <string name="settings_search_appearance_aliases">style theme color dark light density compact margins appearance sidebar separate merged</string>
+    <string name="settings_search_appearance_aliases">style theme color dark light density compact margins appearance sidebar separate merged needs you auto open main chat tray</string>
+    <string name="settings_search_assistant_aliases">assistant profile supervision mode follow-up standing memory 4 KB 8 KB 16 KB timezone quiet dashboards</string>
     <string name="settings_model_add_provider">Add provider</string>
     <string name="settings_model_how_runs">How models run</string>
     <string name="settings_model_how_runs_detail">Manage credentials and how each provider connects in Model providers. Changing a model does not change your interface or enabled features.</string>
@@ -48,8 +49,8 @@
     <string name="settings_digital_assistant_model_loading">Loading models from Hub…</string>
     <string name="settings_digital_assistant_model_offline">Connect to your Hub to choose a model for the quick window.</string>
     <string name="settings_digital_assistant_model_empty">No additional models available on this Hub.</string>
-    <string name="settings_use_herdr_tab_name">Use the herdr tab name as the session name</string>
-    <string name="settings_use_herdr_tab_name_hint">Shows the tab name first and syncs this preference across devices on this hub.</string>
+    <string name="settings_use_herdr_tab_name">Use the tab name as the session name</string>
+    <string name="settings_use_herdr_tab_name_hint">Shows the name of the tab the agent runs in. Syncs across your devices.</string>
     <string name="settings_herdr_tab_name_saving">Saving session naming preference…</string>
     <string name="settings_herdr_tab_name_retry">Retry</string>
 </resources>

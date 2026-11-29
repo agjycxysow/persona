@@ -208,7 +208,13 @@ func setContext(s *proto.Session, m quickMeta) {
 	}
 	if m.contextTokens <= 0 {
 		s.SetContextBreakdown(nil)
+		s.SetPromptCache(nil)
 		return
+	}
+	if m.codex {
+		s.SetPromptCache(nil) // Claude Code's cache lifetimes only (#18249); a Codex rollout reports none
+	} else {
+		s.SetPromptCache(proto.NewPromptCache(m.contextAt, m.cacheTTL, m.contextTokens))
 	}
 	s.ContextTokens = proto.Tokens32(m.contextTokens)
 	s.ContextWindow = proto.Tokens32(contextWindowOf(m.model, m.contextWindow, m.contextTokens))

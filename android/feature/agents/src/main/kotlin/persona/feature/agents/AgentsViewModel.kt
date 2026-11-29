@@ -7,6 +7,7 @@ import persona.core.contracts.api.*
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.domain.answer.*
 import persona.core.domain.sort.canAnswerInteraction
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
@@ -731,20 +732,29 @@ internal class AgentsViewModel(
     fun mute(row: AgentSession) = change(row.session.machineId) { it.preference(pin = false, space = false, key = row.id, spaceKey = row.spacePreferenceKey, onWrite = ::stampState) }
     fun spacePin(session: Session) = change(session.machineId) { it.preference(true, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
     fun spaceMute(session: Session) = change(session.machineId) { it.preference(false, true, "${session.machineId}/${session.spaceName}", onWrite = ::stampState) }
-    fun rename(session: Session, title: String?, tab: String?) {
-        val edit = SessionRename.changes(session, title, tab)
+    fun rename(
+        session: Session,
+        title: String?,
+        tab: String?,
+        canRenameTab: Boolean = session.canRenameTab(),
+    ) {
+        val edit = SessionRename.changes(session, title, tab, canRenameTab = canRenameTab)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
-            if (renamer != null) renamer.rename(session, edit.title, edit.tabName)
-            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName))
+            if (renamer != null) renamer.rename(session, edit.title, edit.tabName, canRenameTab = canRenameTab)
+            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), canRenameTab = canRenameTab)
         }
     }
-    fun renameUnified(session: Session, name: String) {
-        val edit = SessionRename.unifiedChanges(session, name)
+    fun renameUnified(
+        session: Session,
+        name: String,
+        canRenameTab: Boolean = session.canRenameTab(),
+    ) {
+        val edit = SessionRename.unifiedChanges(session, name, canRenameTab = canRenameTab)
         if (!edit.changed) return
         change(session.machineId, R.string.agents_notice_renamed) {
-            if (renamer != null) renamer.renameUnified(session, name)
-            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), unified = true)
+            if (renamer != null) renamer.renameUnified(session, name, canRenameTab = canRenameTab)
+            else it.session(session, AgentSessionEdit(title = edit.title, tab = edit.tabName), unified = true, canRenameTab = canRenameTab)
         }
     }
     fun renameSpace(session: Session, name: String) {

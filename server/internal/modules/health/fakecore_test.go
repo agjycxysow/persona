@@ -147,6 +147,11 @@ func (c *fakeCore) IntakeStore() healthIntakeStore {
 	return st
 }
 
+func (c *fakeCore) ArchiveStore() healthArchiveStore {
+	st, _ := c.store().(healthArchiveStore)
+	return st
+}
+
 func (c *fakeCore) ImportStore() healthWaterImportStore {
 	st, _ := c.store().(healthWaterImportStore)
 	return st

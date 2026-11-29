@@ -46,6 +46,14 @@ func init() {
 		"POST /api/v1/assistant/health/intake/ui",
 		"POST /api/v1/assistant/health/intake/import",
 		"POST /api/v1/assistant/health/water/reminder",
+		// The Health archive (health_archive.go, docs/assistant/health-archive.md).
+		"POST /api/v1/assistant/health/archive/batches",
+		"GET /api/v1/assistant/health/archive/batches/{id}",
+		"GET /api/v1/assistant/health/archive/changes",
+		"GET /api/v1/assistant/health/archive/samples",
+		"GET /api/v1/assistant/health/archive/status",
+		"GET /api/v1/assistant/health/archive/settings",
+		"PUT /api/v1/assistant/health/archive/settings",
 	)
 }
 

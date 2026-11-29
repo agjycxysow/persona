@@ -22,7 +22,8 @@
     <string name="settings_search_extensions_aliases">拡張機能 プラグイン マーケット</string>
     <string name="settings_search_about_aliases">アプリ バージョン 更新 APK インストール</string>
     <string name="settings_search_connection_aliases">ハブ サーバー 状態 診断 ネットワーク ペアリング アドレス</string>
-    <string name="settings_search_appearance_aliases">スタイル テーマ 色 ダーク ライト 外観 密度 コンパクト 余白 サイドバー 分ける まとめる</string>
+    <string name="settings_search_appearance_aliases">スタイル テーマ 色 ダーク ライト 外観 密度 コンパクト 余白 サイドバー 分ける まとめる 要対応 自動展開 メインチャット</string>
+    <string name="settings_search_assistant_aliases">アシスタント 自動の進捗確認メッセージ フォロー 常駐メモリ メモリ容量 4 KB 8 KB 16 KB タイムゾーン</string>
     <string name="settings_model_add_provider">プロバイダーを追加</string>
     <string name="settings_model_how_runs">モデルの実行方法</string>
     <string name="settings_model_how_runs_detail">モデルプロバイダーで認証情報や接続方法を管理します。モデルを変更しても、表示や有効な機能は変わりません。</string>
@@ -48,8 +49,8 @@
     <string name="settings_digital_assistant_model_loading">Hub からモデルを読み込み中…</string>
     <string name="settings_digital_assistant_model_offline">モデルを切り替えるには Hub に接続してください。</string>
     <string name="settings_digital_assistant_model_empty">この Hub で選択できる追加モデルはありません。</string>
-    <string name="settings_use_herdr_tab_name">herdr のタブ名をセッション名として使う</string>
-    <string name="settings_use_herdr_tab_name_hint">タブ名を優先して表示します。この設定は同じハブのデバイス間で同期されます。</string>
+    <string name="settings_use_herdr_tab_name">タブ名をセッション名として使う</string>
+    <string name="settings_use_herdr_tab_name_hint">エージェントが動いているタブの名前を表示します。この設定はデバイス間で同期されます。</string>
     <string name="settings_herdr_tab_name_saving">セッション名の設定を保存中…</string>
     <string name="settings_herdr_tab_name_retry">再試行</string>
 </resources>

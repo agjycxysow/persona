@@ -198,7 +198,7 @@ func TestLegacyStartupRecoveryReleasesListenerAndRunLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := prepareResidentRecovery(transport, check.ResidentHandover)
+	files, err := prepareResidentRecovery(transport, check.ResidentHandover, check.SocketHandover)
 	if err != nil || files != nil {
 		t.Fatalf("legacy recovery inherited descriptors: files=%v error=%v", files, err)
 	}

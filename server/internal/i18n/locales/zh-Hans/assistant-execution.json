@@ -7,12 +7,11 @@
   "reason_runtime_not_ready": "{machine} 上还没装好「{runtime}」。",
   "reason_channel_not_ready": "{machine} 上没有「{runtime}」可用的这个登录或启动器。",
   "reason_channel_out_of_scope": "渠道「{channel}」没有共享给 {machine}。",
-  "reason_no_launcher": "还没有用渠道「{channel}」跑「{runtime}」的启动器，请先在渠道里为它加一个绑定。",
   "reason_bridged_experimental": "通过渠道「{channel}」走的是兼容桥接（实验），可能有已知问题，不作为默认推荐。",
   "reason_bridge_warning": "兼容桥接提示：{warning}",
   "reason_effort_clamped": "{model} 不支持思考等级 {effort}，会按 {clamped} 运行。",
   "reason_effort_ignored": "「{runtime}」不接受思考等级，{effort} 不会生效。",
-  "reason_model_unlisted": "渠道「{channel}」没有列出模型清单，{model} 能否使用要到运行时才知道。",
+  "reason_model_unlisted": "渠道「{channel}」的清单里没有 {model}，会原样透传，能否使用要到运行时才知道。",
   "reason_machine_offline": "{machine} 现在离线，等它上线后才能运行。",
   "reason_readiness_unknown": "还不知道 {machine} 上装了什么，等它下次同步后才能确认。",
   "err_role": "更改渠道需要完整权限。",
@@ -25,7 +24,10 @@
   "err_channel_name_taken": "「{name}」已经是一个启动器的名字，请换一个渠道名，或把这个启动器并入渠道。",
   "err_channel_quota": "渠道「{channel}」的用量来源不对：要写明来源和 claude 或 codex 供应商。",
   "err_alias_taken": "启动器名「{launcher}」已被「{channel}」占用，请换一个别名。",
-  "err_replace": "「{launcher}」不能并入渠道「{channel}」：它要是一个自建启动器，且渠道里有同名的绑定。",
-  "err_runtime_unmanaged": "「{runtime}」不能由托管启动器运行，不能绑定到渠道。",
-  "err_no_last_good": "这个对话还没有成功运行过的记录。"
+  "err_replace": "「{launcher}」不能并入渠道「{channel}」：它要是一个自建启动器，它的运行时要能用渠道的某个协议（或是渠道提供的直连 API），每个运行时最多一个，地址也要一致。",
+  "err_no_last_good": "这个对话还没有成功运行过的记录。",
+  "err_channel_key_is_reference": "渠道「{channel}」：密钥栏只能填密钥本身，不能填密钥引用。请把引用填到引用栏，保存时会读取一次。",
+  "reason_runtime_unmanaged": "「{runtime}」不能由托管启动器运行，不能用渠道「{channel}」。",
+  "err_channel_runs_nothing": "没有哪个运行时能用渠道「{channel}」提供的协议（{offers}），它也没有直连 API 端点。",
+  "err_rotate_manual": "渠道「{channel}」的密钥是手动填写的，不是从密钥提供方读取的，没有可重新读取的来源。请直接填写新密钥替换。"
 }

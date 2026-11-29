@@ -330,8 +330,19 @@ func (m *Machine) snapshot() proto.Machine {
 		FileTransfer:   m.fileTransferState(fileTransferOn),
 		OrcaChatStarts: orcaChats,
 		ClaudePlugin:   m.info.ClaudePlugin,
+		NodeInstance:   nodeInstanceOf(m.info, m.online || warm),
 		LinkSwitch:     linkSwitch,
 	}
+}
+
+// nodeInstanceOf is the machine's node_instance: the process its node said it is (node_instance_v1), only while the
+// machine counts as online, and only a well-formed one. A copy, so the snapshot never shares the stored info.
+func nodeInstanceOf(info proto.NodeInfo, online bool) *proto.NodeInstance {
+	if !online || !info.Instance.Valid() {
+		return nil
+	}
+	i := *info.Instance
+	return &i
 }
 
 // state is the machine as devices.state reports it.

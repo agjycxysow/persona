@@ -25,7 +25,7 @@ struct CodingAgentAvatarTests {
         #expect(CodingAgentIdentity.modelVendor(named: "") == nil)
     }
 
-    @Test func resolvesKnownCodingAgentsAndModelOverrides() {
+    @Test func keepsKnownCodingAgentsFixedAcrossModelSwitchesAndFallsBackOnlyWhenUnknown() {
         #expect(CodingAgentIdentity(Self.session(#","agent":"claude","model":"claude-opus-5-5""#)).brand == Theme.Brand.claude)
         #expect(CodingAgentIdentity(Self.session(#","agent":"codex","model":"gpt-5.4""#)).brand == Theme.Brand.openAI)
         #expect(CodingAgentIdentity(Self.session(#","agent":"agy","model":"gemini-3-pro""#)).brand == Theme.Brand.agy)
@@ -36,9 +36,12 @@ struct CodingAgentAvatarTests {
         #expect(CodingAgentIdentity(Self.session(#","agent":"opencode""#)).brand == Theme.Brand.opencode)
         #expect(CodingAgentIdentity(Self.session(#","agent":"paseo","launcher":"cursor","agent_label":"Cursor""#)).brand == Theme.Brand.cursor)
 
-        // Gateway model override on Claude Code resolves to the model vendor.
-        let proxied = CodingAgentIdentity(Self.session(#","agent":"claude","model":"deepseek-r1""#))
-        #expect(proxied.brand == Theme.Brand.dsh && proxied.name == "DeepSeek")
+        // Switching models on Claude Code or Codex never swaps the Agent's own icon or name (Principle 5).
+        let proxiedClaude = CodingAgentIdentity(Self.session(#","agent":"claude","model":"deepseek-r1""#))
+        #expect(proxiedClaude.brand == Theme.Brand.claude && proxiedClaude.name == "Claude Code")
+
+        let proxiedCodex = CodingAgentIdentity(Self.session(#","agent":"codex","model":"deepseek-r1""#))
+        #expect(proxiedCodex.brand == Theme.Brand.openAI && proxiedCodex.name == "Codex")
 
         // Custom unmarked harness running a recognized model uses the model vendor brand.
         let custom = CodingAgentIdentity(Self.session(#","agent":"my-cli","agent_label":"My CLI","model":"kimi-k2""#))
@@ -69,6 +72,12 @@ struct CodingAgentAvatarTests {
 
         let omp = CodingAgentIdentity(Self.session(#","agent":"omp","agent_label":"Oh My Pi""#))
         #expect(omp.brand == nil && omp.letter == "O")
+
+        let paseoCustom = CodingAgentIdentity(Self.session(#","agent":"paseo","agent_label":"Acme Bot","launcher":"acme""#))
+        #expect(paseoCustom.brand == nil && paseoCustom.name == "Acme Bot" && paseoCustom.letter == "A")
+
+        let barePaseo = CodingAgentIdentity(Self.session(#","agent":"paseo","agent_label":"Paseo""#))
+        #expect(barePaseo.brand == nil && barePaseo.name == "Agent" && barePaseo.letter == "A")
     }
 
     @Test func resolvesHostingEnginesFromHostSpacePaneAndRuntime() {
@@ -99,6 +108,27 @@ struct CodingAgentAvatarTests {
 
         let suppressed = CodingAgentAvatarModel(Self.session(#","agent":"claude","host":"herdr""#), showEngineBadge: false)
         #expect(suppressed.engine == nil && suppressed.spokenLabel == "Claude Code")
+
+        let paseoEngineOnlyHint = CodingAgentAvatarModel(
+            Self.session(#","agent":"paseo","agent_label":"Paseo","launcher":"claude","host":"paseo""#)
+        )
+        #expect(paseoEngineOnlyHint.identity.brand == Theme.Brand.claude)
+        #expect(paseoEngineOnlyHint.identity.name == "Claude Code")
+        #expect(paseoEngineOnlyHint.spokenLabel == "Claude Code · Paseo")
+
+        let paseoCodexLauncher = CodingAgentAvatarModel(
+            Self.session(#","agent":"paseo","agent_label":"Paseo","launcher":"codex","host":"paseo""#)
+        )
+        #expect(paseoCodexLauncher.identity.brand == Theme.Brand.openAI)
+        #expect(paseoCodexLauncher.identity.name == "Codex")
+        #expect(paseoCodexLauncher.spokenLabel == "Codex · Paseo")
+
+        let paseoTraeLauncher = CodingAgentAvatarModel(
+            Self.session(#","agent":"paseo","agent_label":"Paseo","launcher":"traecli","host":"paseo""#)
+        )
+        #expect(paseoTraeLauncher.identity.brand == Theme.Brand.trae)
+        #expect(paseoTraeLauncher.identity.name == "TRAE CLI")
+        #expect(paseoTraeLauncher.spokenLabel == "TRAE CLI · Paseo")
     }
 
     @Test func knownEnginesExposeDistinctTokensForHerdrAndHerdrApp() {
@@ -108,5 +138,27 @@ struct CodingAgentAvatarTests {
         #expect(HostingEngine.herdrCore.displayName == "Herdr App")
         #expect(HostingEngine.t3code.displayName == "T3 Code")
         #expect(HostingEngine.paseo.displayName == "Paseo")
+    }
+
+    @Test func agentIconPrefsExposeExpectedDefaultsAndCases() {
+        #expect(AgentIconPrefs.backdropKey == "persona.agentIconBackdrop")
+        #expect(AgentIconPrefs.showEngineBadgeKey == "persona.agentEngineBadge")
+        #expect(AgentIconPrefs.Backdrop.allCases == [.none, .circle])
+        #expect(AgentIconPrefs.Backdrop(rawValue: "circle") == .circle)
+        #expect(AgentIconPrefs.Backdrop(rawValue: "unknown") == nil)
+    }
+
+    @Test func scalesMarkBadgeAndCornerOffsetAcrossSizes() {
+        #expect(abs(CodingAgentAvatar.markSide(for: 16) - 16 * 0.92) < 0.01)
+        #expect(abs(CodingAgentAvatar.badgeSide(for: 16) - 8) < 0.01)
+        #expect(CodingAgentAvatar.badgeOffset(for: 16) == 1.5)
+
+        #expect(abs(CodingAgentAvatar.markSide(for: 28) - 28 * 0.92) < 0.01)
+        #expect(abs(CodingAgentAvatar.badgeSide(for: 28) - 28 * 0.48) < 0.01)
+        #expect(CodingAgentAvatar.badgeOffset(for: 28) == 2.5)
+
+        #expect(abs(CodingAgentAvatar.markSide(for: 48) - 48 * 0.84) < 0.01)
+        #expect(abs(CodingAgentAvatar.badgeSide(for: 48) - 16) < 0.01)
+        #expect(CodingAgentAvatar.badgeOffset(for: 48) == 2.5)
     }
 }

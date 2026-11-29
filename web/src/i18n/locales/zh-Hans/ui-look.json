@@ -63,5 +63,13 @@
   "surface_default": "默认",
   "surface_liquid_glass": "磨砂玻璃",
   "glass_translucency": "玻璃通透度",
-  "glass_translucency_hint": "调节磨砂玻璃的半透明程度与背景磨砂强度。仅保存在当前浏览器。"
+  "glass_translucency_hint": "调节磨砂玻璃的半透明程度与背景磨砂强度。仅保存在当前浏览器。",
+  "typography": "文字与字体",
+  "icons_and_nav": "图标与导航",
+  "agent_icon_backdrop": "Agent 图标底托",
+  "agent_icon_backdrop_hint": "选择直接显示彩色 Agent 图标，或放入圆形底托中展示。仅保存在当前浏览器。",
+  "agent_icon_backdrop_none": "无底托",
+  "agent_icon_backdrop_circle": "圆形底托",
+  "agent_engine_badge": "托管引擎角标",
+  "agent_engine_badge_hint": "在 Agent 图标右下角显示所属运行环境角标（如 Orca、herdr、Paseo、T3 Code）。仅保存在当前浏览器。"
 }

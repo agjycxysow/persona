@@ -170,6 +170,80 @@ func TestAgentStartSpeedResolution11141(t *testing.T) {
 	}
 }
 
+func TestAgentStartExplicitTierModelEffortAndSpeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, wantModel, wantEffort, wantSpeed string
+	}{
+		{name: "explicit different model", model: "gpt-own", wantModel: "gpt-own"},
+		{name: "explicit same model", model: "gpt-tier", wantModel: "gpt-tier", wantEffort: "high", wantSpeed: "fast"},
+		{name: "explicit alias of the tier model", model: "gpt-tier[1m]", wantModel: "gpt-tier", wantEffort: "high", wantSpeed: "fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newSpeedAgentService11141(t)
+			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}, "claude": {{ID: "other"}}}
+			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
+				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high", Candidates: []TierCandidate{
+					{Launcher: "codex", Model: "gpt-tier", Effort: "high", Speed: "fast"},
+					{Launcher: "claude", Model: "other", Effort: "low"},
+				}}, "fast")}, nil)
+			out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "sleep-000-0000", Name: "agent_start",
+				Arguments: json.RawMessage(`{"machine":"server","cwd":"/home/me/src/app","prompt":"check the build","tier":"standard","model":"` + tc.model + `"}`)}, true)
+			if out.result.IsError {
+				t.Fatalf("agent_start: %+v", out.result)
+			}
+			starts := startsOf(f)
+			if len(starts) != 1 {
+				t.Fatalf("starts: %v", starts)
+			}
+			st := starts[0]
+			if st["model"] != tc.wantModel {
+				t.Fatalf("model = %v, want %q: %v", st["model"], tc.wantModel, st)
+			}
+			if got, _ := st["effort"].(string); got != tc.wantEffort {
+				t.Fatalf("effort = %q, want %q: %v", got, tc.wantEffort, st)
+			}
+			if got, _ := st["speed"].(string); got != tc.wantSpeed {
+				t.Fatalf("speed = %q, want %q: %v", got, tc.wantSpeed, st)
+			}
+		})
+	}
+}
+
+func TestAgentStartSingleCandidateTierAliasEffortAndSpeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, wantModel, wantEffort, wantSpeed string
+	}{
+		{name: "alias keeps effort and speed", model: "gpt-tier[1m]", wantModel: "gpt-tier[1m]", wantEffort: "high", wantSpeed: "fast"},
+		{name: "different model clears effort and speed", model: "gpt-own", wantModel: "gpt-own"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newSpeedAgentService11141(t)
+			f.agentModels = map[string][]proto.AgentModel{"codex": {{ID: "gpt-tier"}, {ID: "gpt-own"}}}
+			putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": speedTier11141(t,
+				ModelTier{Launcher: "codex", Model: "gpt-tier", Effort: "high"}, "fast")}, nil)
+			out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "sleep-000-0000", Name: "agent_start",
+				Arguments: json.RawMessage(`{"machine":"server","cwd":"/home/me/src/app","prompt":"check the build","tier":"standard","model":"` + tc.model + `"}`)}, true)
+			if out.result.IsError {
+				t.Fatalf("agent_start: %+v", out.result)
+			}
+			starts := startsOf(f)
+			if len(starts) != 1 {
+				t.Fatalf("starts: %v", starts)
+			}
+			st := starts[0]
+			if st["model"] != tc.wantModel {
+				t.Fatalf("model = %v, want %q: %v", st["model"], tc.wantModel, st)
+			}
+			if got, _ := st["effort"].(string); got != tc.wantEffort {
+				t.Fatalf("effort = %q, want %q: %v", got, tc.wantEffort, st)
+			}
+			if got, _ := st["speed"].(string); got != tc.wantSpeed {
+				t.Fatalf("speed = %q, want %q: %v", got, tc.wantSpeed, st)
+			}
+		})
+	}
+}
+
 func TestAgentStartSpeedRefusedBeforeApproval11141(t *testing.T) {
 	for _, tc := range []struct{ name, launcher, speed string }{
 		{name: "unsupported agent", launcher: "agy", speed: "fast"},

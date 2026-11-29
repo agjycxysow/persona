@@ -150,6 +150,29 @@ struct AssistantPagesTests {
         AssistantDeps(api: { hub.client }, report: errors, toast: { _ in }, open: { _ in })
     }
 
+    @Test func editingAMemoryUsesOnlyStructuredValuesAndTheOpeningRevision() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/assistant/memory") { request in
+            #expect(request.query["view"] == "cards")
+            return Data(#"{"files":[{"name":"sample.md","content":"","card":{"title":"Travel","category":"reference","body":"Window seats.","revision":"before","edit_metadata":true}}]}"#.utf8)
+        }
+        hub.on("PATCH", "/api/v1/assistant/memory/sample.md") { request in
+            let body = try #require(request.body)
+            let edit = try #require(JSONSerialization.jsonObject(with: body) as? [String: String])
+            #expect(edit == ["revision": "before", "category": "project"])
+            return Data(#"{"name":"sample.md","content":"","card":{"title":"Travel","category":"project","body":"Window seats.","revision":"after","edit_metadata":true}}"#.utf8)
+        }
+        let page = AssistantMemoryModel(deps: deps(hub))
+        await page.load()
+        let entry = try #require(page.entries.first)
+        #expect(entry.title == "Travel")
+        #expect(entry.body == "Window seats.")
+        let revision = try #require(entry.file.card?.revision)
+        #expect(await page.edit(entry, .init(revision: revision, title: nil, category: "project", body: nil)))
+        #expect(page.entries.first?.type == "project")
+        #expect(page.entries.first?.file.card?.revision == "after")
+    }
+
     @Test func deletingAMemoryReloadsTheList() async {
         let hub = FakeHub()
         var deleted = false

@@ -23,7 +23,7 @@ import { dueMarks, heldRows, liveMarks, newMark, nextDue, seenCopy, settleMarks,
 import { probeEdge } from "./edge-auth";
 import { api, ApiError, CLIENT_FEATURES, CLIENT_PONG_TIMEOUT, CLIENT_PLATFORM, CLIENT_VERSION, errorText, getToken, credentialOwner, invalidateInFlightGets, sessionPath } from "./api";
 import { clientInstance, helloDeviceId } from "./device-id";
-import { currentLanguage } from "../i18n";
+import { currentLanguage, t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
 import { justFinished } from "./agent-groups";
 import { activityOf, sessionCan, sessionMenuActions } from "./format";
@@ -1255,6 +1255,9 @@ function onMessage(msg: Record<string, unknown>) {
       const current = interactionByID(id);
       const endedAt = typeof msg.created_at === "string" ? msg.created_at : undefined;
       if (current && endedAt && laterTime(current.created_at, endedAt)) break;
+      if (current && msg.answer_delivery === "codex_answer_gone") {
+        void import("../ui/atoms").then(({ toast }) => toast(t("chat-interactions.answer_gone"), "error"));
+      }
       if (msg.answered_by === "assistant") answeredForUser(msg);
       changeInteraction(id, null);
       cardWithdrawn(id, endedAt);
@@ -1667,6 +1670,14 @@ function changeInteraction(id: string, ix: Interaction | null) {
   else dropElicitationDraft(id); // over here or elsewhere: what was typed into it goes with it
   if (!ix && interactions.length === state.interactions.length) return;
   set({ interactions });
+}
+
+/** Show an accepted answer immediately, without restoring a card the hub has already closed. */
+export function markCardAnswerQueued(ix: Interaction) {
+  const current = interactionByID(ix.id);
+  if (current && current.created_at === ix.created_at && !current.answer_delivery) {
+    changeInteraction(ix.id, { ...current, answer_delivery: "queued" });
+  }
 }
 
 /** The pending interactions from a snapshot asked for at revision `before`, with what changed since. */

@@ -43,14 +43,14 @@ describe("memoryEntries", () => {
   it("leaves out the index, newest first, the index's title first", () => {
     const e = memoryEntries(files);
     expect(e.map((x) => [x.file.name, x.title, x.detail, x.type])).toEqual([
-      ["plain.md", "plain.md", undefined, undefined],
+      ["plain.md", "plain", undefined, undefined],
       ["morning-format.md", "早报格式", "一屏以内，结论先行", "feedback"],
       ["weekly-report.md", "weekly-report", "周报先给草稿", "project"],
     ]);
   });
 
   it("works without an index", () => {
-    expect(memoryEntries(files.slice(1)).map((x) => x.title)).toEqual(["plain.md", "morning-format", "weekly-report"]);
+    expect(memoryEntries(files.slice(1)).map((x) => x.title)).toEqual(["plain", "morning-format", "weekly-report"]);
   });
 });
 

@@ -1,0 +1,7 @@
+上一个回合没有处理这张卡片。请在本回合处理。先核对用户选定的操作是否已执行，再继续处理并告诉用户结果。
+
+The owner chose A.
+
+上一个回合没有处理这张卡片。请在本回合处理。请使用 interaction_answer 回答这张卡片，或在适用时用 ask_escalate 转交。
+
+interaction_id=ix_example

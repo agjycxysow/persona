@@ -16,9 +16,31 @@ import (
 
 func init() { nodeRPC("workspace.naming.resolve", (*Node).resolveWorkspaceNaming) }
 
+// resolveWorkspacePlan spells the existing part of the base directory the way
+// the file system stores it. On a case-insensitive volume the default
+// "{home}/workspace" otherwise names "~/Workspace" under a second spelling, and
+// every later comparison with a path Git reports fails.
 func (n *Node) resolveWorkspacePlan(source workspacenaming.Source) workspacenaming.Preview {
 	ctx := workspacenaming.NodeContext{Home: n.home, PersonaHome: n.dir}
-	return workspacenaming.ResolveWithPhysicalHome(source, ctx, n.workspacePhysicalHome())
+	physicalHome := n.workspacePhysicalHome()
+	return workspacenaming.ResolveWithPhysicalBase(source, ctx, func(base string) string {
+		return workspaceDiskCase(workspacenaming.PhysicalHomePath(base, n.home, physicalHome))
+	})
+}
+
+// resolveRequestedWorkspacePlan re-resolves a plan sent back by the Manager.
+// Plans frozen before resolveWorkspacePlan learned the on-disk spelling keep
+// their original spelling, so their receipts stay inspectable and cleanable.
+func (n *Node) resolveRequestedWorkspacePlan(plan workspacenaming.Plan) workspacenaming.Preview {
+	preview := n.resolveWorkspacePlan(plan.Source)
+	if preview.Plan != nil && preview.Plan.Digest == plan.Digest {
+		return preview
+	}
+	ctx := workspacenaming.NodeContext{Home: n.home, PersonaHome: n.dir}
+	if legacy := workspacenaming.ResolveWithPhysicalHome(plan.Source, ctx, n.workspacePhysicalHome()); legacy.Plan != nil && legacy.Plan.Digest == plan.Digest {
+		return legacy
+	}
+	return preview
 }
 
 func (n *Node) workspacePhysicalHome() string {

@@ -7,6 +7,7 @@ import { codeQuote, diffPick, rangeLabel, type DiffScope } from "../../../lib/co
 import { useQuotes } from "../../../lib/drafts";
 import { columns, parseDiff, type DiffLine } from "../../../lib/files";
 import { cx } from "../../../ui/atoms";
+import { scrollBehavior } from "../../../ui/stream/motion";
 import { diffName } from "../../chat/CommentCard";
 import { GutterNumber, LineBox, useLinePick } from "./LineComment";
 import { Empty, useWindow } from "./parts";
@@ -119,13 +120,49 @@ export function DiffLines({ diff, truncated, comment }: { diff: string; truncate
           {truncated && <p className="sticky left-0 px-3 pt-2 font-sans text-[11.5px] text-ink-3">{t("session-files-difflines.truncated")}</p>}
         </div>
       </div>
-      {comment && key && pick.range && <DiffBox comment={comment} lines={lines} rows={pick.range} anchor={pick.anchor} onDone={pick.clear} draftKey={key} />}
+      {comment && key && pick.range && (
+        <DiffBox
+          comment={comment}
+          lines={lines}
+          rows={pick.range}
+          anchor={pick.anchor}
+          bounds={pick.bounds}
+          onJumpToSource={
+            pick.anchor
+              ? undefined
+              : () => {
+                  const el = scroller.current;
+                  if (el && pick.range) el.scrollTo({ top: Math.max(0, PAD + pick.range.from * LH - el.clientHeight / 3), behavior: scrollBehavior() });
+                }
+          }
+          onDone={pick.clear}
+          draftKey={key}
+        />
+      )}
     </>
   );
 }
 
 /** The floating bar for the rows picked: their line numbers and the diff's name, the code in the comment it makes. */
-function DiffBox({ comment, lines, rows, anchor, draftKey, onDone }: { comment: DiffComment; lines: readonly DiffLine[]; rows: { from: number; to: number }; anchor: ReturnType<typeof useLinePick>["anchor"]; draftKey: string; onDone: () => void }) {
+function DiffBox({
+  comment,
+  lines,
+  rows,
+  anchor,
+  bounds,
+  onJumpToSource,
+  draftKey,
+  onDone,
+}: {
+  comment: DiffComment;
+  lines: readonly DiffLine[];
+  rows: { from: number; to: number };
+  anchor: ReturnType<typeof useLinePick>["anchor"];
+  bounds: ReturnType<typeof useLinePick>["bounds"];
+  onJumpToSource?: () => void;
+  draftKey: string;
+  onDone: () => void;
+}) {
   const got = diffPick(lines, rows.from, rows.to);
   if (!got) return null;
   const file = comment.path;
@@ -133,6 +170,8 @@ function DiffBox({ comment, lines, rows, anchor, draftKey, onDone }: { comment: 
     <LineBox
       where={`${file}:${rangeLabel(got.from, got.to)} · ${diffName(comment.diff)}`}
       anchor={anchor}
+      bounds={bounds}
+      onJumpToSource={onJumpToSource}
       onCancel={onDone}
       onAdd={(body) => {
         const quote = codeQuote({ file, path: comment.path, from: got.from, to: got.to, lines: got.lines, old: got.old, diff: comment.diff, lang: "diff", mid: comment.mid, sid: comment.sid, cwd: comment.cwd });

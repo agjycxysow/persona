@@ -144,7 +144,7 @@ struct TerminalKeyBar: View {
             if visible.contains("ctrlc") { key("⌃C", name: String(localized: "Send Control-C")) { send(["ctrl+c"]) } }
             if visible.contains("shortcuts"), let shortcuts {
                 Button { Haptics.tap(); shortcuts() } label: {
-                    KeyCap(symbol: shortcutsOn ? "bolt.fill" : "bolt", state: shortcutsOn ? .once : .off)
+                    KeyCap(symbol: shortcutsOn ? Theme.Icon.speed : "bolt", state: shortcutsOn ? .once : .off)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Quick Commands [Terminal Keys 6f3d83]")

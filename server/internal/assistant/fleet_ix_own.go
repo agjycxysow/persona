@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,6 +132,9 @@ func (s *Service) reconcilePhoneAsks(list []proto.Interaction, canWithdraw func(
 			if r.Dismiss && ctx.Err() != nil {
 				return // withdrawn: it knows
 			}
+			if ix.ToolName == workCardTool && workResolutionSends(ix, r) {
+				return // delivered in the authenticated resolve request before its outcome was recorded
+			}
 			if r.Dismiss && r.Reason == "" && r.AnsweredBy == "" && len(r.Answers) == 0 && s.ownQuestionExpired(ix) {
 				r.Reason = proto.DismissedExpired // its card expired unanswered: the question becomes a to-do (ask_todo.go)
 			}
@@ -183,6 +187,9 @@ var answerRetryAfter = 10 * time.Second
 // keepAnswer holds act, which the Action did not take (err), until until; false when err is final (its question or
 // card is gone): nothing is kept.
 func (s *Service) keepAnswer(act Action, err error, until time.Time) bool {
+	if strings.HasPrefix(act.InteractionID, workCardPrefix) && nodeMayHaveTaken(err) {
+		return false // a legacy callback must not resend an answer that may already be held by the receiver
+	}
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code == assistantwire.CodeGone {
 		return false

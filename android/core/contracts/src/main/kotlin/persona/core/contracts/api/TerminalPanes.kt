@@ -41,6 +41,30 @@ interface TerminalPanes {
 @Serializable
 data class PanesResponse(val hosts: List<PaneHost> = emptyList())
 
+/**
+ * What the node's menu methods (docs/integrations/terminal.md "Node menus") do on one terminal host
+ * (`server/internal/proto/panes.go` `PaneAbilities`, #17053), read from what the host implements so clients gate
+ * actions on reported capabilities instead of hardcoding engine names.
+ *
+ * When a node sends `abilities`, omitted fields decode as `false`. An older node omits `abilities` (`null` on
+ * [PaneHost]), and clients fall back to the legacy host table in `core:domain`.
+ */
+@Serializable
+data class PaneAbilities(
+    /** Workspaces and tabs can be renamed (`spaces/{wid}/rename`, `tabs/rename`; `host.Organizer`). */
+    val rename: Boolean = false,
+    /** One pane can be closed (`panes/close`; `host.Organizer`). */
+    @SerialName("close_pane") val closePane: Boolean = false,
+    /** A pane can be split (`panes/split`; `host.Splitter`). */
+    val split: Boolean = false,
+    /** A whole tab can be closed (`tabs/close`; `host.SlotCloser`). */
+    @SerialName("close_tab") val closeTab: Boolean = false,
+    /** Git Pull / Push / Fetch run in its panes' and workspaces' folders (`panes/git`). */
+    val git: Boolean = false,
+    /** "Run agent here" starts an agent in one of its plain shell panes (`panes/agent`). */
+    @SerialName("run_here") val runHere: Boolean = false,
+)
+
 /** One terminal host (herdr, herdr-core, Orca…) of the machine and what it can do with a pane. */
 @Serializable
 data class PaneHost(
@@ -54,6 +78,13 @@ data class PaneHost(
     val workspaces: List<PaneSpace> = emptyList(),
     val tabs: List<PaneTab> = emptyList(),
     val panes: List<PaneItem> = emptyList(),
+    /** The host can make a Git worktree of a workspace's repository and open it as a workspace (`worktree.create`). */
+    val worktree: Boolean = false,
+    /**
+     * What else the node's menu methods do on this host (`proto.PaneAbilities`, #17053); null from an older node
+     * that predates `abilities`, in which case clients use the legacy host fallback table.
+     */
+    val abilities: PaneAbilities? = null,
 )
 
 @Serializable

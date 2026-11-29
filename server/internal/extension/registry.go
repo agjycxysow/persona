@@ -483,6 +483,11 @@ func snapshotExtension(p *Extension) *Extension {
 	out.Record.Aliases = slices.Clone(p.Record.Aliases)
 	out.Record.Granted.Network = slices.Clone(p.Record.Granted.Network)
 	out.Record.Granted.Hub = slices.Clone(p.Record.Granted.Hub)
+	if p.Record.Granted.Browser != nil {
+		browser := *p.Record.Granted.Browser
+		browser.Sites = slices.Clone(browser.Sites)
+		out.Record.Granted.Browser = &browser
+	}
 	if p.Record.Granted.Storage != nil {
 		storage := *p.Record.Granted.Storage
 		storage.Keys = slices.Clone(storage.Keys)

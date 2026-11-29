@@ -1,4 +1,5 @@
 {
+  "answer_delivery_failed": "An answer to question card {card} for {session} could not be confirmed as delivered: {error}. The answer has not been marked as delivered. Check delivery before resending; do not assume the Agent received the answer.",
   "tool_loop_question": "This agent seems stuck in a loop.",
   "tool_loop_interrupt": "Interrupt",
   "tool_loop_continue": "Let it run",
@@ -18,6 +19,8 @@
   "transient_retrying": "Model service hiccup, retrying automatically",
   "upstream_unavailable_retrying": "Model service unavailable, retrying: {error}",
   "upstream_unavailable_stopped": "Model service unavailable, stopped: {error}",
+  "runtime_step_desync_retrying": "The agent runtime cancelled its own tool steps, continuing once",
+  "runtime_step_desync_stopped": "The agent runtime cancelled its own tool steps again, stopped: {error}",
   "upstream_unavailable_streak_retrying": "Model service unavailable ({n} failed turns in a row, retrying): {error}",
   "upstream_unavailable_streak_stopped": "Model service unavailable ({n} failed turns in a row, stopped): {error}",
   "model_error": "Model service error: {error}",

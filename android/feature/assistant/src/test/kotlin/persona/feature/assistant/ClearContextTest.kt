@@ -27,8 +27,8 @@ import persona.core.navigation.Navigator
 import persona.feature.chat.LocalMainChatClear
 
 /**
- * Clear context for the main conversation (#5100, the hub's and the web's #5095): in its title menu only while the hub
- * lists `assistant_main_clear`, and never in the demo or on another conversation; no confirmation; the page then stays a
+ * Clear context for the main conversation (#5100, guarded by #18013): in its title menu only while the hub lists
+ * `assistant_main_clear`, and never in the demo or on another conversation; risky clears ask; the page then stays a
  * conversation page, empty, with the composer at the bottom; a refusal by another device's change shows what the hub has,
  * any other failure says why and keeps the conversation. The composer's /clear reaches the same action.
  */
@@ -154,11 +154,25 @@ class ClearContextTest {
         rule.onAllNodesWithTag("main-cleared").assertCountEquals(0)
     }
 
+    @Test fun aRunningMainConversationAsksBeforeClearing() {
+        val hub = Hub().apply {
+            assistant.value = AssistantSnapshot(main.key, listOf(main.copy(state = "working", status = "working"), side))
+        }
+        show(hub)
+        menu()
+        rule.onNodeWithText("Clear context").performClick()
+        rule.onNodeWithText("This chat is still working, has a card waiting for you, or has unsent attachments. Clearing archives it and starts a fresh context. You can open the archived chat from the next notice.").assertExists()
+        rule.runOnIdle { assertTrue(hub.cleared.isEmpty()) }
+        rule.onNodeWithText("Clear context").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("main"), hub.cleared) }
+    }
+
     @Test fun aFailureSaysWhyAndKeepsTheConversation() {
         val hub = Hub().apply { failure = IllegalStateException("hub unreachable") }
         show(hub)
         var failed = 0
-        rule.runOnIdle { hub.composerClear!!.clear { failed++ } }
+        rule.runOnIdle { hub.composerClear!!.request(onFailed = { failed++ }) }
         rule.waitForIdle()
         rule.runOnIdle {
             assertEquals(1, failed)
@@ -190,10 +204,19 @@ class ClearContextTest {
     @Test fun theComposersClearIsTheSameAction() {
         val hub = Hub()
         show(hub)
-        rule.runOnIdle { hub.composerClear!!.clear { error("Unexpected failure") } }
+        rule.runOnIdle { hub.composerClear!!.request(onFailed = { error("Unexpected failure") }) }
         rule.waitForIdle()
         rule.runOnIdle { assertEquals(listOf("main"), hub.cleared) }
         rule.onNodeWithTag("main-cleared").assertExists()
+    }
+
+    @Test fun theClearNoticeOffersTheArchivedChatForEightSeconds() {
+        val opened = mutableListOf<SessionKey>()
+        val notice = clearSuccessNotice(rule.activity.resources, main.key) { opened += it }
+        assertEquals(8_000L, notice.durationMillis)
+        assertEquals(FeedbackStyle.Success, notice.style)
+        notice.action!!.run()
+        assertEquals(listOf(main.key), opened)
     }
 
     inner class Hub : AssistantRepository, MessageSender, MainConversationSender, AssistantManagement {

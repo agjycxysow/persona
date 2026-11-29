@@ -49,6 +49,17 @@ nonisolated struct FeishuGroupAccessPolicy: Codable, Equatable, Sendable {
     var guestTools: [String]
     var perChatHourly: Int
 
+    /// Whether sharing should open by itself: a group-sharing mode, or a saved block. Allowlists and tools saved under
+    /// owner-only stay stored but do not open hidden controls; opening the disclosure reveals them.
+    var sharingConfigured: Bool {
+        mode != .ownerOnly || !blockedUsers.isEmpty || !blockedChats.isEmpty
+    }
+
+    /// Saved values remain reachable when the disclosure is open, even while owner-only mode makes them dormant.
+    var showsAllowedGroups: Bool { mode != .ownerOnly || !allowedChats.isEmpty }
+    var showsAllowedPeople: Bool { mode == .allowlist || !allowedUsers.isEmpty }
+    var showsGuestTools: Bool { mode != .ownerOnly || !guestTools.isEmpty }
+
     enum CodingKeys: String, CodingKey {
         case mode
         case allowedUsers = "allowed_users"
@@ -57,6 +68,12 @@ nonisolated struct FeishuGroupAccessPolicy: Codable, Equatable, Sendable {
         case blockedChats = "blocked_chats"
         case guestTools = "guest_tools"
         case perChatHourly = "per_chat_hourly"
+    }
+
+    init(mode: FeishuGroupAccessMode, allowedUsers: [FeishuGroupUser], allowedChats: [FeishuGroupChat],
+         blockedUsers: [FeishuGroupUser], blockedChats: [FeishuGroupChat], guestTools: [String], perChatHourly: Int) {
+        (self.mode, self.allowedUsers, self.allowedChats, self.blockedUsers, self.blockedChats, self.guestTools, self.perChatHourly) =
+            (mode, allowedUsers, allowedChats, blockedUsers, blockedChats, guestTools, perChatHourly)
     }
 
     /// Lenient like the web's reading: a missing list is empty, an unknown mode is owner_only.
@@ -180,6 +197,20 @@ enum FeishuGroupAccessText {
         case .everyoneInAllowedChats: String(localized: "Anyone in a group you allow can @ the bot.")
         case .ownerOnly: String(localized: "Only you can @ the bot in a group. Everyone else is ignored.")
         }
+    }
+
+    /// The mode's short, actual name, as the sharing disclosure's subtitle and VoiceOver value say it.
+    static func modeName(_ mode: FeishuGroupAccessMode) -> String {
+        switch mode {
+        case .ownerOnly: String(localized: "Only Me")
+        case .allowlist: String(localized: "People I Allow")
+        case .everyoneInAllowedChats: String(localized: "Everyone in Allowed Groups")
+        }
+    }
+
+    /// What the sharing disclosure's value adds after its label: the mode in force and whether it is open.
+    static func shareAccessibilityValue(_ mode: FeishuGroupAccessMode, expanded: Bool) -> String {
+        "\(modeName(mode)), \(expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))"
     }
 
     /// "Wiki · wiki_search".
@@ -326,7 +357,7 @@ extension APIClient {
         }
     }
 
-    func setMode(_ mode: FeishuGroupAccessMode) async { await save { $0.mode = mode } }
+    func setAccessMode(_ mode: FeishuGroupAccessMode) async { await save { $0.mode = mode } }
 
     func setPerChatHourly(_ n: Int) async { await save { $0.perChatHourly = n } }
 

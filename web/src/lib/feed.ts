@@ -844,20 +844,24 @@ export function setRoute(conversation: string, todoId: string | null, askedAt?: 
   set({ routes });
 }
 
-/** Sends text straight to the task the conversation is routed to; false when none (send it to Persona as usual). */
-export async function sendRouted(conversation: string, text: string): Promise<boolean> {
-  const route = st.routes[conversation];
+/** Sends text straight to a task. A decision card supplies its own route and leaves the conversation's draft alone. */
+export async function sendRouted(conversation: string, text: string, decision?: { todoId: string; askedAt: string; manager?: string }): Promise<boolean> {
+  const route = decision ?? st.routes[conversation];
   const todoId = routeTodoId(route);
   if (!todoId) return false;
   // A failed send keeps the route for the retry, so a task gone elsewhere (its chip no longer drawn) must not hold it.
   const { todos, todosLoaded } = getState();
-  if (todosLoaded && !todos.some((t) => t.id === todoId)) {
+  if (!decision && todosLoaded && !todos.some((t) => t.id === todoId)) {
     setRoute(conversation, null);
     return false;
   }
   const askedAt = typeof route === "object" ? route.askedAt : undefined;
-  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, { method: "POST", json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) } });
-  if (st.routes[conversation] === route) setRoute(conversation, null);
+  const res = await api<{ item: FeedItem }>(`/assistant/conversations/${enc(conversation)}/route`, {
+    method: "POST",
+    json: { todo_id: todoId, text, ...(askedAt ? { asked_at: askedAt } : {}) },
+    headers: decision?.manager ? { [MANAGER_HEADER]: decision.manager } : undefined,
+  });
+  if (!decision && st.routes[conversation] === route) setRoute(conversation, null);
   if (res.item) received([res.item]);
   if (askedAt) void refreshTodos();
   return true;

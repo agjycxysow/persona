@@ -20,6 +20,10 @@ type Config struct {
 	// ResolveProfile gates execution until the host knows the saved identity. It is
 	// evaluated for every invocation, including a runner retained across recovery.
 	ResolveProfile func(context.Context) (string, error)
+	// OwnBotAppID returns the app id of the bot Persona's own channel config uses ("" while none is set). The
+	// connector's Inbox drops that app's messages even when the lark-cli profile is bound to a different app, so the
+	// bot's own replies are never collected again as new conversations. Nil: only the profile's own app is dropped.
+	OwnBotAppID func(context.Context) string
 }
 
 // ConfigInfo is the public, non-secret part of one lark-cli profile. The CLI

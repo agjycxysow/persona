@@ -77,6 +77,8 @@
   "act_simulator": "シミュレーター使用中",
   "act_search_code": "コード検索中",
   "act_read_files": "ファイル読み取り中",
+  "act_github_read": "GitHub 確認中",
+  "act_github_read_what": "{what}を確認中",
   "act_command": "コマンド実行中",
   "act_read": "読み取り中",
   "act_read_what": "{what}を読み取り中",

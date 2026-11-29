@@ -1,0 +1,18 @@
+{
+  "manifest_version": 1,
+  "id": "example-oauth",
+  "name": "Example OAuth",
+  "version": "1.0.0",
+  "description": "An extension that supports loopback OAuth sign-in with step fallback.",
+  "engines": {"persona": ">=202611290000", "extension_protocol": 1},
+  "runtime": {"command": "bin/example-oauth"},
+  "activation_events": ["on_startup"],
+  "contributes": {
+    "ui": [{"id": "home", "title": "Example", "placement": "extension_page"}]
+  },
+  "auth": {
+    "title": "Example account",
+    "description": "Sign in to Example via your browser.",
+    "flows": ["loopback_oauth", "steps"]
+  }
+}

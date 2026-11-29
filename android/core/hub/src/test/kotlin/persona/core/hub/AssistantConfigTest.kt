@@ -1,6 +1,8 @@
 package persona.core.hub
 
 import persona.core.contracts.api.AssistantConfigUpdate
+import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.StandingMemoryBytes
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -146,6 +148,79 @@ class AssistantConfigTest {
             val failure = runCatching { api.launchers("laptop") }.exceptionOrNull()
             assertTrue(failure is HubFailure)
             assertEquals(503, (failure as HubFailure).status)
+        }
+    }
+
+    @Test fun autoSupervisionModeAndLegacySwitchRoundTripOverHttp(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("assistant")
+
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"assistant","auto_supervision_mode":"all","auto_supervision_messages":true}""",
+            ))
+            val initial = api.config()
+            assertEquals(AutoSupervisionMode.All, initial.effectiveSupervisionMode)
+            assertTrue(initial.supportsSupervisionOutcomes)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"assistant","auto_supervision_mode":"outcomes","auto_supervision_messages":true}""",
+            ))
+            val updated = api.updateConfig(AssistantConfigUpdate(autoSupervisionMode = AutoSupervisionMode.Outcomes))
+            val req = server.takeRequest()
+            assertEquals("PUT", req.method)
+            assertEquals("assistant", req.getHeader(ManagerHeader))
+            assertEquals("""{"auto_supervision_mode":"outcomes"}""", req.body.readUtf8())
+            assertEquals(AutoSupervisionMode.Outcomes, updated.effectiveSupervisionMode)
+
+            // Legacy hub: reports only boolean switch and accepts only boolean switch.
+            server.enqueue(MockResponse().setBody("""{"auto_supervision_messages":true}"""))
+            val legacy = api.config()
+            assertEquals(AutoSupervisionMode.All, legacy.effectiveSupervisionMode)
+            assertFalse(legacy.supportsSupervisionOutcomes)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setBody("""{"auto_supervision_messages":false}"""))
+            val legacyOff = api.updateConfig(AssistantConfigUpdate(autoSupervisionMessages = false))
+            val legacyReq = server.takeRequest()
+            assertEquals("""{"auto_supervision_messages":false}""", legacyReq.body.readUtf8())
+            assertEquals(AutoSupervisionMode.Off, legacyOff.effectiveSupervisionMode)
+
+            // Older hub omitting both fields.
+            server.enqueue(MockResponse().setBody("""{"machine_id":"laptop"}"""))
+            val absent = api.config()
+            assertNull(absent.effectiveSupervisionMode)
+            server.takeRequest()
+            Unit
+        }
+    }
+
+    @Test fun standingMemoryBytesRoundTripsInBytesWithScopedManager(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","memory_extension_standing_bytes":4096}""",
+            ))
+            val initial = api.config()
+            assertEquals(StandingMemoryBytes.Kb4, initial.memoryExtensionStandingBytes)
+            assertEquals("work", server.takeRequest().getHeader(ManagerHeader))
+
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","memory_extension_standing_bytes":16384}""",
+            ))
+            val saved = api.updateConfig(AssistantConfigUpdate(memoryExtensionStandingBytes = StandingMemoryBytes.Kb16))
+            val req = server.takeRequest()
+            assertEquals("PUT", req.method)
+            assertEquals("work", req.getHeader(ManagerHeader))
+            assertEquals("work", req.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("""{"memory_extension_standing_bytes":16384}""", req.body.readUtf8())
+            assertEquals(StandingMemoryBytes.Kb16, saved.memoryExtensionStandingBytes)
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
+            assertNull(api.config().memoryExtensionStandingBytes)
+            server.takeRequest()
+            Unit
         }
     }
 }

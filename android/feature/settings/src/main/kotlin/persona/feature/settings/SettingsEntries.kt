@@ -47,6 +47,8 @@ data class SettingsServices(
     val machines: MachineManagement? = null,
     /** Settings › Model configuration on the paired hub; null in demo mode. */
     val models: ModelConfiguration? = null,
+    /** Settings › Models › Engines & Channels (`/api/v1/execution/...`) on the paired hub; null in demo mode. */
+    val execution: ExecutionConfig? = null,
     /** "New model provider" (from "Model configuration") on the paired hub; null in demo mode. */
     val providers: ProviderSetup? = null,
     /** Settings › Extensions on the paired hub; null in demo mode. */
@@ -135,6 +137,7 @@ internal fun SettingsServices.forAssistant(assistant: persona.core.contracts.api
     return copy(
         providers = providers?.forManager(id),
         models = models?.forManager(id),
+        execution = execution?.forManager(id),
         triage = triage?.forManager(id),
         knowledgeSelection = knowledgeSelection?.forManager(id),
         connectors = connectors?.forManager(id),

@@ -30,6 +30,8 @@
   "err_no_active_profile": "当前没有正在使用的模型档位：请用 model_profile_switch 选择一个档位，或不要指定 tier。",
   "err_tier_not_found": "正在使用的模型档位（{profile}）没有层级 {tier}；可用层级：{tiers}。",
   "err_tier_model": "预设 {tier}：{model} 不是模型 ID。须以字母或数字开头，之后只能用字母、数字和 . _ - / : @ [ ]。",
+  "err_tier_model_not_listed": "供应商 {launcher} 已不再提供模型 {model}。",
+  "err_tier_models": "层级 {tier} 没有可用的模型：{reasons}",
   "err_tier_description": "预设 {tier} 的说明最多 {max} 个字，且只能一行。",
   "tier_core": "建这个档位时主对话用的模型：核心设计与实现、审查和难题。",
   "tier_dev": "建这个档位时新建 Agent 用的模型：开发、排查和调研整理。",

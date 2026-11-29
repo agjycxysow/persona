@@ -131,6 +131,13 @@ interface ExtensionManagement : ExtensionUi, ExtensionMarkets {
     suspend fun authStep(id: String, step: String, values: Map<String, String>): BindPrompt =
         throw UnsupportedOperationException("Sign-in unsupported by this hub")
 
+    /**
+     * `POST /api/v1/extensions/{id}/-/auth/step` with an optional loopback OAuth [callbackUrl]
+     * (`http://127.0.0.1:<port>/callback`). Implementations that do not override this fall back to [authStep].
+     */
+    suspend fun authStep(id: String, step: String, values: Map<String, String>, callbackUrl: String?): BindPrompt =
+        authStep(id, step, values)
+
     /** `POST /api/v1/extensions/{id}/-/auth/logout`. */
     suspend fun authLogout(id: String): ExtensionAuth = throw UnsupportedOperationException("Sign-in unsupported by this hub")
 }

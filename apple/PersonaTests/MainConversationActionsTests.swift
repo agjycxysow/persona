@@ -107,6 +107,19 @@ struct MainClearTests {
         #expect(!MainClearCommand.isCommand("", attachments: 0))
     }
 
+    @Test func aRunningWaitingOrAttachedMainChatNeedsConfirmation() {
+        #expect(!MainClearGuard.needsConfirmation(running: false, pendingCards: 0, attachments: 0))
+        #expect(MainClearGuard.needsConfirmation(running: true, pendingCards: 0, attachments: 0))
+        #expect(MainClearGuard.needsConfirmation(running: false, pendingCards: 1, attachments: 0))
+        #expect(MainClearGuard.needsConfirmation(running: false, pendingCards: 0, attachments: 1))
+    }
+
+    @Test func routedAttachmentsAskInsteadOfFallingBackToPersona() {
+        #expect(!RouteAttachmentGuard.needsChoice(hasRoute: false, attachments: 1))
+        #expect(!RouteAttachmentGuard.needsChoice(hasRoute: true, attachments: 0))
+        #expect(RouteAttachmentGuard.needsChoice(hasRoute: true, attachments: 1))
+    }
+
     @Test func theEmptyPageStaysUntilAnotherMainStarts() {
         var state = MainClearState()
         // #expect cannot call a mutating method: it invokes the call on an immutable copy.

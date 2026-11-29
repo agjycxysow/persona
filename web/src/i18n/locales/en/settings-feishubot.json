@@ -141,6 +141,7 @@
   "group_access_load_failed": "Couldn't load group access: {error}",
   "group_access_conflict": "Group access was changed somewhere else, so the latest is shown. Make the change again if you still need it.",
   "group_access_save_failed": "Couldn't save group access: {error}",
+  "group_access_share": "Share with others",
   "group_access_title": "Group access",
   "group_access_footer": "Who besides you may @ the bot in a group, and what they may use. Blocked people and groups are refused in every mode.",
   "group_access_mode": "Who can ask the bot in groups",

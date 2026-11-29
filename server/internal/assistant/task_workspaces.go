@@ -132,6 +132,21 @@ func (s *Service) prepareBackendWorkspace(ctx context.Context, id, op string, re
 	if err != nil {
 		return nil, err
 	}
+	if len(replacing) == 0 && current != nil && current.State == "failed" && current.OperationID != op {
+		retire, err := s.retireFailedBackendWorkspace(ctx, st, id, op, current, plan)
+		if err != nil {
+			return nil, err
+		}
+		if retire {
+			// Record the cancellation only. BeginTaskWorkspace then names the failed operation as the new one's
+			// predecessor, and the predecessor check below cancels it on the Node before the new preparation, as
+			// it does after a manual cancellation. A head that never reached the Node is settled just below.
+			current, err = st.MutateTaskWorkspace(ctx, id, current.OperationID, current.Revision, "cancel", "")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if current != nil && current.State == "cancelled" && current.NodeOperationID == "" {
 		settled, err := s.CancelBackendWorkspace(ctx, id, current.OperationID)
 		if err != nil {
@@ -187,6 +202,27 @@ func (s *Service) prepareBackendWorkspace(ctx context.Context, id, op string, re
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	return st.SaveTaskWorkspaceResult(saveCtx, id, r.OperationID, r.Revision, result)
+}
+
+// retireFailedBackendWorkspace reports whether a new operation for this to-do
+// should first cancel the failed head operation. Until it is cancelled, the
+// failed head refuses every operation with different input (operation_conflict),
+// so a re-dispatch after any failed preparation failed again until someone
+// cancelled the old operation by hand. Cancelling hands the Node's receipt to the
+// new operation, which then reuses or replaces what the failed one left behind.
+// A head with the same input is retried as is, and a head still in use, being
+// cleaned up, or on another computer is left to the existing refusals.
+func (s *Service) retireFailedBackendWorkspace(ctx context.Context, st taskWorkspaceStore, id, op string, current *taskworkspace.Record, plan *workspacenaming.Plan) (bool, error) {
+	if len(current.Uses) > 0 || current.Cleanup != nil || current.Plan.Source.Manager != s.managerIdentity() ||
+		current.Plan.Source.MachineID != plan.Source.MachineID || current.InputDigest == taskworkspace.InputKey(*plan) {
+		return false, nil
+	}
+	// A retry of an operation that is already registered keeps its own answer.
+	existing, err := st.TaskWorkspace(ctx, id, op)
+	if err != nil || existing != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // InspectBackendWorkspace preserves the distinction between persisted business

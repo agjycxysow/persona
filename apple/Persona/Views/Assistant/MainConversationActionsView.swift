@@ -76,9 +76,19 @@ extension AppModel {
         await refreshAssistant()
     }
 
+    /// A risky main-chat clear asks before it archives anything (#18013).
+    func mainClearNeedsConfirmation() -> Bool {
+        guard let main = assistantMain else { return false }
+        let held = composerAttachments(main)
+        let attachments = held.images.count + held.videos.items.count + held.files.items.count
+        let pending = max(session(main)?.pendingInteractions ?? 0, interactions(for: main).count)
+        return MainClearGuard.needsConfirmation(running: session(main)?.status.isActive == true,
+                                                pendingCards: pending, attachments: attachments)
+    }
+
     /// Archives the main conversation and leaves the empty conversation page (the same top bar and composer, nothing
-    /// in the middle). Nothing is asked: the old chat is archived, not deleted. True when `/clear` is used up, including
-    /// a second one while the first is on its way. False when it failed: the caller puts `/clear` back in the box.
+    /// in the middle). The UI asks first when [mainClearNeedsConfirmation] says the chat is risky. True when `/clear` is
+    /// used up, including a second one while the first is on its way. False when it failed: the caller puts `/clear` back.
     func clearMainContext() async -> Bool {
         guard let main = assistantMain, let api = api(main.group),
               MainConversationActions.offersClear(isMain: true, features: features(main.group)) else { return false }
@@ -90,13 +100,19 @@ extension AppModel {
         if assistantCurrent == main { assistantCurrent = nil }
         Haptics.tap()
         do {
-            _ = try await api.clearMainConversation(expect: main.sessionID)
+            let result = try await api.clearMainConversation(expect: main.sessionID)
             var done = mainClear
             done.succeed()
             mainClear = done
             await refreshAssistant()
             if viewing, assistantCurrent == nil || assistantCurrent == main { assistantCurrent = nil }
             Haptics.success()
+            let archivedID = result.archived.flatMap { $0.isEmpty ? nil : $0 } ?? main.sessionID
+            let archived = SessionKey(group: main.group, machineID: main.machineID, sessionID: archivedID)
+            toast = Toast(String(localized: "Archived"), style: .success,
+                          action: Toast.Action(title: String(localized: "Open Chat")) { [weak self] in
+                              self?.open(archived)
+                          }, duration: .seconds(8))
             return true
         } catch let e as APIError where e.code == "main_changed" {
             // Another device replaced it already: show what the hub has now.
@@ -124,6 +140,7 @@ extension AppModel {
 struct MainConversationMenu: View {
     @Environment(AppModel.self) private var model
     var key: SessionKey?
+    @State private var confirmClear = false
 
     var body: some View {
         if let key, model.canCompact(key) {
@@ -134,14 +151,27 @@ struct MainConversationMenu: View {
             .disabled(running)
         }
         if model.canClearMain(key) {
-            Button { Task { await model.clearMainContext() } } label: {
+            Button { requestClear() } label: {
                 Label("Clear context", systemImage: Theme.Icon.clearContext)
             }
             .disabled(model.mainClear.busy)
             .accessibilityIdentifier("main-clear")
+            .accessibleConfirmationDialog("Clear Context?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear", role: .destructive) { Task { await model.clearMainContext() } }
+            } message: {
+                Text("The current main chat will be archived with any running reply, waiting card, or unsent attachment. You can open it from the next notice.")
+            }
         }
         if model.canStartNewMain(key) {
             Button { model.newMainAsked = true } label: { Label("New Main Chat…", systemImage: Theme.Icon.newConversation) }
+        }
+    }
+
+    private func requestClear() {
+        if model.mainClearNeedsConfirmation() {
+            confirmClear = true
+        } else {
+            Task { await model.clearMainContext() }
         }
     }
 }

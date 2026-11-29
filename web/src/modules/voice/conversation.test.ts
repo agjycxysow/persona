@@ -501,3 +501,22 @@ describe("the call's model", () => {
     expect(pickModel({}, null)).toEqual({ ok: true });
   });
 });
+
+it.each([
+  [true, false, true],
+  [true, true, false],
+  [true, undefined, false],
+  [false, false, false],
+  [undefined, false, false],
+])("offers tap interruption for streaming %s and echo cancellation %s: %s", async (streaming, cancelsEcho, expected) => {
+  const { call, audio, last } = setup();
+  audio.cancelsEcho = cancelsEcho;
+  await call.begin();
+  last().open();
+  last().frame({ ...READY, streaming_tts: streaming });
+  expect(call.getSnapshot().mustTapToInterrupt).toBe(expected);
+  call.interruptSpeech();
+  expect(last().texts().at(-1)).toEqual({ type: "interrupt" });
+  last().drop();
+  expect(call.getSnapshot().mustTapToInterrupt).toBe(false);
+});

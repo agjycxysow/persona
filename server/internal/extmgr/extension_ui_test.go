@@ -385,28 +385,32 @@ func TestExtensionUISlots(t *testing.T) {
 	})
 }
 
-func TestExtensionUISlotIconURL(t *testing.T) {
-	const bundledURL = "/api/v1/extensions/example-ui/-/icon?v=1.0.0"
+func TestExtensionUISlotNavIconURL(t *testing.T) {
+	const bundledURL = "/api/v1/extensions/example-ui/-/nav-icon?v=1.0.0"
+	mask := testNavIconPNG(t)
+	logo := testLogoPNG(t)
 	for _, tc := range []struct {
 		name    string
+		asset   []byte
 		wantURL string
 	}{
-		{name: "bundled icon", wantURL: bundledURL},
-		{name: "no icon"},
+		{name: "valid navigation icon", asset: mask, wantURL: bundledURL},
+		{name: "full-color asset only"},
+		{name: "empty template", asset: logo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := extensionTestHub(t)
 			h.opts.Pages = &fakePages{}
 			mux := h.routes()
 			dir := uiPackage(t)
-			var png []byte
-			if tc.wantURL != "" {
-				png = testLogoPNG(t)
-				iconFile := filepath.Join(dir, extension.IconPath)
-				if err := os.MkdirAll(filepath.Dir(iconFile), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(iconFile, png, 0o600); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, "assets"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, extension.IconPath), logo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.asset != nil {
+				if err := os.WriteFile(filepath.Join(dir, extension.NavIconPath), tc.asset, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -415,8 +419,19 @@ func TestExtensionUISlotIconURL(t *testing.T) {
 				hp := h.extensions.get("example-ui")
 				return hp != nil && hp.proc != nil && hp.proc.Ready()
 			})
-			if places := h.extensions.uiPlaces("nav_page", ""); len(places) != 1 || places[0].IconURL != tc.wantURL {
-				t.Fatalf("nav UI place should have icon URL %q: %+v", tc.wantURL, places)
+			if tc.wantURL != "" {
+				inbox := inboxUIPackage(t)
+				if err := os.Mkdir(filepath.Join(inbox, "assets"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(inbox, extension.NavIconPath), mask, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				installDir(t, mux, h.cfg.Token, inbox)
+				waitLong(t, "the Inbox extension up", func() bool {
+					hp := h.extensions.get("example-chat")
+					return hp != nil && hp.proc != nil && hp.proc.Ready()
+				})
 			}
 
 			phone := deviceToken("phone", roleFull)
@@ -434,33 +449,44 @@ func TestExtensionUISlotIconURL(t *testing.T) {
 					placements := map[string]string{}
 					for _, raw := range out["ui"].([]any) {
 						place := raw.(map[string]any)
-						iconURL, present := place["icon_url"]
+						if _, present := place["icon_url"]; present {
+							t.Errorf("UI place %v included icon_url", place["id"])
+						}
+						id, placement := place["id"].(string), place["placement"].(string)
+						wantURL := ""
 						switch place[route.extensionKey] {
 						case "example-ui":
-							placements[place["id"].(string)] = place["placement"].(string)
+							placements[id] = placement
 							if place[route.extensionKey+"_name"] != "Example UI" {
 								t.Errorf("missing extension name: %v", place)
 							}
-							if present != (tc.wantURL != "") || (present && iconURL != tc.wantURL) {
-								t.Errorf("UI place %v icon_url = %v (present: %v), want %q", place["id"], iconURL, present, tc.wantURL)
+							if id == "nav" {
+								wantURL = tc.wantURL
+								if place["icon"] != "chart" {
+									t.Errorf("navigation place lost its semantic icon: %v", place)
+								}
 							}
+						case "example-chat":
+							placements[id] = placement
 						case PagesExtension:
-							placements[PagesExtension] = place["placement"].(string)
-							if present {
-								t.Errorf("synthetic place %v included icon_url: %v", place["id"], iconURL)
-							}
+							placements[PagesExtension] = placement
+						}
+						iconURL, present := place["nav_icon_url"]
+						if present != (wantURL != "") || (present && iconURL != wantURL) {
+							t.Errorf("UI place %q nav_icon_url = %v (present: %v), want %q", id, iconURL, present, wantURL)
 						}
 					}
 					if placements["nav"] != "nav_page" || placements["card"] != "overview_card" ||
-						placements["home"] != route.pagePlacement || placements[PagesExtension] != "nav_page" {
+						placements["box"] != "machine_section" || placements["home"] != route.pagePlacement ||
+						placements[PagesExtension] != "nav_page" || (tc.wantURL != "" && placements["event"] != "inbox_item") {
 						t.Errorf("missing UI places or unexpected placements: %v", placements)
 					}
 				})
 			}
-			if png != nil {
+			if tc.wantURL != "" {
 				response := logoRequest(mux, tc.wantURL, phone, "")
-				if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), png) {
-					t.Errorf("bundled icon response: status %d, body size %d", response.Code, response.Body.Len())
+				if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), mask) {
+					t.Errorf("navigation icon response: status %d, body size %d", response.Code, response.Body.Len())
 				}
 			}
 		})

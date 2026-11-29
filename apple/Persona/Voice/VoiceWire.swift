@@ -242,7 +242,7 @@ nonisolated enum VoiceReplyEdge: Equatable, Sendable {
 nonisolated enum VoiceErrorCode: Equatable, Sendable {
     case noUpstream, upstreamForbidden, upstreamUnavailable, upstreamFailed
     case targetGone, targetReadOnly, targetForbidden
-    case machineOffline, modelUnavailable
+    case machineOffline, modelUnavailable, textNotSent
     /// A meeting call whose target is not that recording's room, or a room that isn't `ready` (#3862 phase 4).
     case notMeetingRoom
     /// An ordinary call bound to a room: a room takes only meeting calls (#3862 phase 4).
@@ -260,6 +260,7 @@ nonisolated enum VoiceErrorCode: Equatable, Sendable {
         case "target_forbidden": self = .targetForbidden
         case "machine_offline": self = .machineOffline
         case "model_unavailable": self = .modelUnavailable
+        case "text_not_sent": self = .textNotSent
         case "not_meeting_room": self = .notMeetingRoom
         case "meeting_room": self = .meetingRoom
         default: self = .other(wire)
@@ -285,6 +286,8 @@ nonisolated struct VoiceReady: Equatable, Sendable {
     var model: String?
     var voice: String?
     var target: VoiceTargetInfo?
+    /// Absent when the extension doesn't send audio capabilities.
+    var streamingTTS: Bool? = nil
 }
 
 nonisolated struct VoiceTranscript: Equatable, Sendable {
@@ -327,7 +330,7 @@ nonisolated enum VoiceFrame: Equatable, Sendable {
                                      inputRate: rate(o["input_rate"]) ?? defaultInputRate,
                                      outputRate: rate(o["output_rate"]) ?? defaultOutputRate,
                                      model: str(o["model"]), voice: str(o["voice"]),
-                                     target: target(o["target"])))
+                                     target: target(o["target"]), streamingTTS: o["streaming_tts"]?.bool))
         case "clear":
             return .clear
         case "transcript":
@@ -441,6 +444,10 @@ nonisolated enum VoiceMessage {
 
     /// Stops what the voice is saying (not the agent).
     static let interrupt = #"{"type":"interrupt"}"#
+
+    static func echoCancellation(_ on: Bool) -> String {
+        on ? #"{"type":"audio_capabilities","echo_cancellation":true}"# : #"{"type":"audio_capabilities","echo_cancellation":false}"#
+    }
 
     /// Says a sentence by typing it: the same as speaking it.
     static func text(_ text: String) -> String {

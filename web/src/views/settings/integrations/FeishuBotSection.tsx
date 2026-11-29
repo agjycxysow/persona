@@ -1,29 +1,118 @@
-// Inline Feishu Bot connection and delivery panels for IntegrationDetail (#14847).
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+// Dedicated L1-L4 Feishu Bot detail composition for integrations_v2 (Phase 3 PR 5, #18077 / Refs #14802):
+//   - L1 Hero: unique master enable switch, paired owner + last message summary, quick actions (Send test / Scan to create / Get pairing code),
+//     and conditional alert strip for errors, missing lark-cli scopes, or unauthorized reading.
+//   - L2-A Chat & group conversations: Card 1 (Conversation routing & topic groups), Card 2 (Group access with folded Blocked disclosure),
+//     Card 3 (6 core switches + folded DisclosureRow for advanced display & reply tuning).
+//   - L2-B Message reading & daily sync: Card 4 (lark-cli reading + Inbox/Knowledge/owned comments + folded triage & docs, no jump row),
+//     Card 5 (LarkSync relocated from top + Knowledge scope), Card 6 (PolicySummaryRow + Subscriptions).
+//   - L3 Related context: non-empty ConnectedWorkGroup + folded Agents driven in Feishu.
+//   - L4 App credentials & danger zone: folded custom Feishu credentials & lark-cli profile switcher + unified DangerZone with Dialog confirmations.
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ConnectedWorkGroup, useExternalBindingSummary } from "../../../features/external-sources/ConnectedWorkGroup";
+import { PolicySummaryRow } from "../../../features/external-sources/PolicySummaryRow";
+import { isExternalSourcesUnsupported } from "../../../features/external-sources/api";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
-import type { HubConnector } from "../../../lib/connectors";
-import type { ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
+import { settingsTarget, type ChannelDetail } from "../../../lib/channels";
+import {
+  connectorState, connectorSummary, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine,
+  feedsFooter, isEnabled, larkcliOptions, setConnector, signsInHere, storesData,
+  type ConnectorTone, type HubConnector,
+} from "../../../lib/connectors";
 import {
   botStateText, botTone, credentialsChanged, credentialsOf, credentialsUpdate,
   DEFAULT_FEATURES, DEFAULT_NUDGE_AFTER, featureEdit, livePairing, nudgeChoices,
   nudgeLabel, pairBot, pairingLeft, testBot, unpairBot, updateBot,
-  type BotCredentials, type FeishuBotStatus,
+  type BotCredentials, type BotFeatures, type FeishuBotStatus,
 } from "../../../lib/feishu-bot";
+import { ago, safeWebURL } from "../../../lib/format";
+import { useShownManager } from "../../../lib/manager-choice";
+import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../../lib/scoped-assistant-api";
 import { useStore } from "../../../lib/store";
-import { ago } from "../../../lib/format";
+import { countsOf, useSubscriptionSummary } from "../../../lib/subscriptions";
 import { documentPage, visiblePoll } from "../../../lib/visible-poll";
-import { Button, copyText, cx, IconButton, Spinner, toast } from "../../../ui/atoms";
+import { Button, copyText, cx, Dialog, Spinner, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
-import { BindSteps } from "../Channels";
-import type { ChannelController } from "../useChannelController";
-import { FEATURES, LarkReadSection, SOURCE_REPORT_DELAYS, STEPS, TopicGroups, useBot } from "../FeishuBot";
+import { BindSteps, ChannelTargetControls } from "../Channels";
+import { FEATURES, SOURCE_REPORT_DELAYS, STEPS, TopicGroups, useBot } from "../FeishuBot";
+import { LarkCLIDocuments, LarkCLITriage, SignInSteps, useActions } from "../HubConnector";
 import { LarkSyncSection } from "../LarkSyncSection";
+import { Group, Row, settingsInputClass, SettingsHint, Switch } from "../SettingsParts";
+import { useChannelController } from "./ChannelSection";
+import { ConnectorConnectionBlock } from "./ConnectorSection";
+import {
+  BuiltinMark, ConnectorReadError, IntegrationDetailShell, IntegrationSubscriptionsRow,
+  KnowledgeScopeRow, LastChannelEvent, originBadgeLabel, ProjectedStatus,
+  type IntegrationDetailSlots,
+} from "./DetailShell";
 import { FeishuGroupAccess } from "./FeishuGroupAccess";
-import { Disclosure } from "../ProviderFields";
-import { Group, Row, settingsInputClass, Switch } from "../SettingsParts";
+import { resolveBuiltinChannelId, type IntegrationTarget } from "./model";
+import { DangerZone, DisclosureRow, SectionHeading } from "./primitives";
+import { editableSection, projectedSections, type ProjectedDetail } from "./projectedDetail";
+import { useDetailConnectors } from "./useDetailConnectors";
+import { useScopedAssistant } from "./useScopedAssistant";
 
-const dotClass = { green: "bg-green", red: "bg-red", orange: "bg-orange" } as const;
+const BOT_DOT: Record<"green" | "red" | "orange", string> = {
+  green: "bg-green",
+  red: "bg-red",
+  orange: "bg-orange",
+};
+
+const CONN_DOT: Record<ConnectorTone, string> = {
+  green: "bg-green",
+  orange: "bg-orange",
+  red: "bg-red",
+  idle: "bg-line-strong",
+};
+
+/** Highest-frequency everyday bot toggles kept directly visible in L2-A Card 3. */
+export const FEISHU_CORE_FEATURE_KEYS: readonly (keyof BotFeatures)[] = [
+  "main",
+  "cards",
+  "pushes",
+  "sync",
+  "reports",
+  "agents",
+];
+
+const CORE_FEATURE_SET = new Set<keyof BotFeatures>(FEISHU_CORE_FEATURE_KEYS);
+
+const HUB_GATED_FEATURE_KEYS = new Set<keyof BotFeatures>([
+  "report_steps",
+  "answer_new_card",
+  "topic_cot",
+  "dm_cot",
+  "cot_answer",
+  "read_group",
+  "read_group_direct",
+]);
+
+function shortAppID(id: string): string {
+  return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+function readTone(c: HubConnector): ConnectorTone {
+  if (c.status === "no_permission" || c.status === "not_signed_in" || c.status === "rate_limited") return "orange";
+  return connectorTone(c);
+}
+
+function permissionLink(c: HubConnector): string {
+  return safeWebURL(c.guide_url, true) || safeWebURL(c.permission_url, true) || "";
+}
+
+function isFeatureVisible(key: keyof BotFeatures, features: BotFeatures): boolean {
+  return !HUB_GATED_FEATURE_KEYS.has(key) || features[key] !== undefined;
+}
+
+function isFeatureDisabled(key: keyof BotFeatures, features: BotFeatures): boolean {
+  return (
+    (key === "all_cards" && !features.cards) ||
+    (key === "only_conclusions" && (features.reports === false || (features.report_steps === false && !features.only_conclusions))) ||
+    (key === "report_steps" && features.reports === false) ||
+    (key === "read_group_direct" && !features.read_group) ||
+    (key === "cot_answer" && !features.dm_cot && features.topic_cot === false)
+  );
+}
 
 export interface FeishuBotController {
   client: ScopedAssistantClient;
@@ -42,8 +131,13 @@ export interface FeishuBotController {
   sendTest: () => Promise<void>;
 }
 
-/** Shared Feishu Bot state powering both Account & Connection and Chat & Delivery sections inline. */
-export function useFeishuBotController(client: ScopedAssistantClient, enabled: boolean, reloadLarkcli: () => Promise<void>, reloadChannel: () => Promise<void>): FeishuBotController {
+/** Shared Feishu Bot state powering Hero, Chat & group conversations, Message reading, and Credentials. */
+export function useFeishuBotController(
+  client: ScopedAssistantClient,
+  enabled: boolean,
+  reloadLarkcli: () => Promise<void>,
+  reloadChannel: () => Promise<void>,
+): FeishuBotController {
   const bot = useBot(client, enabled);
   const { status, accept, readStatus, loading, error, setError, load } = bot;
   const [form, setForm] = useState<BotCredentials>(() => (status ? credentialsOf(status) : { appID: "", appSecret: "", domain: "feishu" }));
@@ -136,325 +230,1015 @@ export function useFeishuBotController(client: ScopedAssistantClient, enabled: b
   return { client, status, loading, saving, error, form, changed, created, now, load, reloadAll, edit, run, sendTest };
 }
 
-/** Account & Connection panel for built-in Feishu Bot (app creation, lark-cli auth, bot status, pairing, credentials). */
-export function FeishuBotConnectionPanel({
-  ctl,
-  larkcli,
-  bind,
-  credentialsReadOnly,
-  onOpenConnector,
-}: {
-  ctl: FeishuBotController;
-  larkcli?: HubConnector | null;
-  bind: ChannelController["bind"];
-  credentialsReadOnly?: boolean;
-  onOpenConnector?: (id: string) => void;
-}) {
-  const { client, status, loading, saving, error, form, changed, created, now, load, reloadAll, edit, run, sendTest } = ctl;
-  const [confirmUnpair, setConfirmUnpair] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
-  const tone = botTone(status);
-  const pairing = livePairing(status, now);
-  const noApp = !!status && !status.has_secret && !status.from_config && !credentialsReadOnly;
-
-  return (
-    <>
-      {noApp && (
-        <BindSteps
-          c={{ id: "feishu", name: t("settings-feishubot.lark_name"), bind: "fields" }}
-          bind={bind}
-          title={t("settings-feishubot.create_title")}
-          footer={t(larkcli ? "settings-feishubot.create_footer_shared" : "settings-feishubot.create_footer")}
-          startLabel={t("settings-feishubot.create_start")}
-          onDone={() => reloadAll(true)}
-        />
-      )}
-
-      {larkcli && (
-        <LarkReadSection
-          connector={larkcli}
-          client={client}
-          status={status}
-          waitsForApp={noApp && status?.larkcli?.mode === "default" && !status.larkcli.app_id}
-          autoStart={created && larkcli.status !== "ok"}
-          reload={reloadAll}
-          onOpen={() => onOpenConnector?.("larkcli")}
-        />
-      )}
-
-      <LarkSyncSection appID={status?.app_id} client={client} />
-
-      <Group title={larkcli ? t("settings-feishubot.bot_section") : undefined} footer={t("settings-feishubot.footer")}>
-        <div className="flex items-center gap-3 px-4 py-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-control bg-accent-tint text-accent-ink">
-            <Icon name="send" size={16} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-meta font-medium text-ink">{status?.bot_name || t("settings-feishubot.title")}</div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-submeta text-ink-3">
-              <span className={cx("size-1.5 shrink-0 rounded-full", tone ? dotClass[tone] : "bg-line-strong")} />
-              <span className="truncate" title={botStateText(status, loading)}>{botStateText(status, loading)}</span>
-            </div>
-          </div>
-          {loading || saving ? <Spinner /> : <IconButton icon="retry" label={t("settings-feishubot.recheck")} onClick={() => void load()} />}
-        </div>
-        <Row label={t("settings-feishubot.enable")}>
-          <Switch
-            on={status?.enabled ?? false}
-            disabled={!status || saving}
-            label={t("settings-feishubot.enable")}
-            onChange={(on) => void run(on ? t("settings-feishubot.enable_failed") : t("settings-feishubot.disable_failed"), () => updateBot({ enabled: on }, client))}
-          />
-        </Row>
-        {!!status?.last_event_at && <Row label={t("settings-feishubot.last_event")}>{ago(new Date(status.last_event_at * 1000).toISOString())}</Row>}
-        {error && <p role="alert" className="px-4 py-2.5 text-label break-words text-red">{error}</p>}
-      </Group>
-
-      {status?.has_secret && (
-        <Group
-          title={t("settings-feishubot.pairing")}
-          footer={status.owner || pairing ? undefined : status.enabled ? t("settings-feishubot.pair_hint") : t("settings-feishubot.pair_enable_first")}
-        >
-          {status.owner ? (
-            <>
-              <Row label={t("settings-feishubot.paired")}>{status.owner.name || t("settings-feishubot.lark_user")}</Row>
-              {status.target && <Row label={t("settings-feishubot.target")}>{status.target}</Row>}
-              {confirmUnpair ? (
-                <div className="flex items-center gap-2 bg-red-tint/50 px-4 py-2.5">
-                  <span className="min-w-0 flex-1 text-label leading-snug text-ink-2">{t("settings-feishubot.unpair_confirm")}</span>
-                  <Button tone="quiet" onClick={() => setConfirmUnpair(false)}>{t("common.cancel")}</Button>
-                  <Button
-                    tone="danger"
-                    busy={saving}
-                    onClick={() => void run(t("settings-feishubot.unpair_failed"), () => unpairBot(client), t("settings-feishubot.unpaired")).then((ok) => ok && setConfirmUnpair(false))}
-                  >
-                    {t("settings-feishubot.unpair")}
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex justify-end gap-2 px-4 py-2.5">
-                  <Button tone="quiet" icon="x" onClick={() => setConfirmUnpair(true)} className="text-red enabled:hover:text-red">
-                    {t("settings-feishubot.unpair")}
-                  </Button>
-                  <Button icon="send" disabled={saving || !status.connected} onClick={() => void sendTest()}>
-                    {t("settings-feishubot.send_test")}
-                  </Button>
-                </div>
-              )}
-            </>
-          ) : pairing ? (
-            <div className="flex items-end gap-3 px-4 py-3">
-              <div className="min-w-0 flex-1">
-                <div className="text-label text-ink-3">{t("settings-feishubot.pair_code_prompt")}</div>
-                <div className="mt-1 font-mono text-2xl font-semibold tracking-widest text-ink tabular-nums select-all">{pairing.code}</div>
-                <div className="mt-0.5 text-submeta text-ink-3 tabular-nums">{pairingLeft(pairing.expires_at, now)}</div>
-              </div>
-              <Button icon="copy" onClick={() => void copyText(pairing.code).then(() => toast(t("settings-feishubot.code_copied"), "ok"))}>
-                {t("settings-feishubot.copy_code")}
-              </Button>
-            </div>
-          ) : (
-            <div className="flex justify-end px-4 py-2.5">
-              <Button tone="accent" icon="link" disabled={saving || !status.enabled} onClick={() => void run(t("settings-feishubot.pair_code_failed"), () => pairBot(client))}>
-                {t("settings-feishubot.pair")}
-              </Button>
-            </div>
-          )}
-        </Group>
-      )}
-
-      <div className="mb-6">
-        <Disclosure
-          title={t(noApp ? "settings-feishubot.advanced_have_app" : "settings-feishubot.advanced_other_app")}
-          open={advanced}
-          onToggle={() => setAdvanced((v) => !v)}
-        >
-          <Group
-            title={larkcli ? t("settings-feishubot.credentials") : undefined}
-            footer={
-              <>
-                {t(credentialsReadOnly ? "settings-feishubot.credentials_managed" : status?.from_config
-                  ? "settings-feishubot.credentials_from_config" : "settings-feishubot.credentials_secret_note")}
-                {larkcli && <><br />{t("settings-feishubot.credentials_shared_note")}</>}
-              </>
-            }
-          >
-            <Row label="App ID">
-              <input
-                value={form.appID}
-                disabled={credentialsReadOnly}
-                onChange={(e) => edit({ ...form, appID: e.target.value })}
-                placeholder={t("settings-feishubot.required")}
-                aria-label="App ID"
-                autoComplete="off"
-                spellCheck={false}
-                className={cx(settingsInputClass, "max-w-[240px] font-mono")}
-              />
-            </Row>
-            <Row label="App Secret">
-              <input
-                type="password"
-                value={form.appSecret}
-                disabled={credentialsReadOnly}
-                onChange={(e) => edit({ ...form, appSecret: e.target.value })}
-                placeholder={status?.has_secret ? t("settings-feishubot.secret_saved") : t("settings-feishubot.required")}
-                aria-label="App Secret"
-                autoComplete="new-password"
-                className={cx(settingsInputClass, "max-w-[240px]")}
-              />
-            </Row>
-            <Row label={t("settings-feishubot.platform")}>
-              <select
-                value={form.domain}
-                disabled={credentialsReadOnly}
-                onChange={(e) => edit({ ...form, domain: e.target.value })}
-                aria-label={t("settings-feishubot.platform")}
-                className={cx(settingsInputClass, "max-w-[240px]")}
-              >
-                <option value="feishu">{t("settings-feishubot.platform_feishu")}</option>
-                <option value="lark">Lark</option>
-                {form.domain !== "feishu" && form.domain !== "lark" && <option value={form.domain}>{form.domain}</option>}
-              </select>
-            </Row>
-            <div className="flex justify-end px-4 py-2.5">
-              <Button
-                tone="accent"
-                busy={saving && changed}
-                disabled={credentialsReadOnly || !changed || !form.appID.trim() || saving}
-                onClick={() => void run(t("settings-feishubot.save_failed"), () => updateBot(credentialsUpdate(form), client), t("settings-feishubot.credentials_saved"), true)}
-              >
-                {t("settings-feishubot.verify_save")}
-              </Button>
-            </div>
-          </Group>
-          <Group title={t("settings-feishubot.howto")} footer={t("settings-feishubot.howto_footer")}>
-            {STEPS.map((s, i) => (
-              <div key={i} className="flex items-baseline gap-3 px-4 py-2">
-                <span className="w-3 shrink-0 text-submeta font-semibold text-accent tabular-nums">{i + 1}</span>
-                <span className="text-submeta leading-relaxed text-ink-3">{s}</span>
-              </div>
-            ))}
-          </Group>
-        </Disclosure>
-      </div>
-    </>
-  );
+function projectedChannel(ctl: ReturnType<typeof useChannelController>, projection?: ProjectedDetail) {
+  if (!projection || !ctl.detail) return ctl;
+  const section = projectedSections(projection, "conversation_and_push", "channel").find(({ ref }) => ref.id === ctl.detail?.id);
+  return section && editableSection(section) ? ctl : { ...ctl, detail: { ...ctl.detail, read_only: true } };
 }
 
-/** Chat & Delivery panel for built-in Feishu Bot (topic groups, bot features, nudge/report timing, agents). */
-export function FeishuBotDeliveryPanel({ ctl }: { ctl: FeishuBotController }) {
-  const { client, status, saving, run } = ctl;
-  const fullReplyDetail = useId();
-  const machines = useStore((s) => s.machines);
-  if (!status?.has_secret) return null;
+/** L2-B Card 4: Read Feishu messages as you (lark-cli) with inline Inbox/Knowledge switches and folded triage/docs. */
+function FeishuReadCard({
+  connector,
+  client,
+  waitsForApp,
+  autoStart,
+  editInbox,
+  reload,
+  onSaved,
+}: {
+  connector: HubConnector;
+  client: ScopedAssistantClient;
+  waitsForApp: boolean;
+  autoStart: boolean;
+  editInbox: boolean;
+  reload: () => Promise<void>;
+  onSaved: (next: HubConnector) => void;
+}) {
+  const actions = useActions(connector.id, reload, client);
+  const [rechecking, setRechecking] = useState(false);
+  const [switching, setSwitching] = useState(false);
 
-  const features = status.features ?? DEFAULT_FEATURES;
-  const nudgeAfter = status.nudge_after ?? DEFAULT_NUDGE_AFTER;
-  const reportDelay = status.source_report_delay_minutes;
-  const fullReply = status.source_report_full_reply;
-  const agents = status.agents ?? [];
+  const on = isEnabled(connector);
+  const owned = larkcliOptions(connector.options);
+  const scopes = connector.missing_scopes ?? [];
+  const link = permissionLink(connector);
+  const lacksPermission = connector.status === "no_permission" || scopes.length > 0;
+  const tone = readTone(connector);
+
+  const toggle = async (enabled: boolean) => {
+    setSwitching(true);
+    try {
+      await setConnector(connector.id, { enabled }, connector.manager, client);
+      await reload();
+    } catch (e) {
+      toast(t("settings-feishubot.error_with", { what: t("settings-feishubot.read_section"), error: errorText(e) }), "error");
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  const setOwned = async (v: boolean) => {
+    if (!owned) return;
+    setSwitching(true);
+    try {
+      await setConnector(connector.id, { options: { ...owned, owned_all_comments: v } }, connector.manager, client);
+      await reload();
+    } catch (e) {
+      toast(t("settings-feishubot.error_with", { what: t("settings-hubconnector.lark_docs_owned"), error: errorText(e) }), "error");
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  const check = async () => {
+    setRechecking(true);
+    try {
+      await reload();
+    } finally {
+      setRechecking(false);
+    }
+  };
+
+  const triageDocsCount = owned
+    ? (owned.triage_rules.trim() ? 1 : 0) + owned.documents.length + owned.wiki_spaces.length
+    : 0;
+  const triageDocsSummary = triageDocsCount > 0
+    ? t("settings-integrations.feishu_triage_docs_summary_count", { count: triageDocsCount })
+    : t("settings-integrations.feishu_triage_docs_summary_empty");
+
+  const footerText = on
+    ? (editInbox ? feedsFooter(connector) : "") || t("settings-feishubot.larkcli_dialog_footer")
+    : t("settings-feishubot.read_off_footer");
 
   return (
-    <>
-      {status.owner && (
-        <TopicGroups
-          status={status}
-          saving={saving}
-          save={(topic_chats) => run(t("settings-feishubot.save_failed"), () => updateBot({ topic_chats }, client))}
-        />
-      )}
-      {status.owner && <FeishuGroupAccess status={status} saving={saving} client={client} />}
+    <div data-feishu-read-card>
+      <Group
+        anchor="feishu-read"
+        title={t("settings-feishubot.read_section")}
+        footer={footerText}
+        right={
+          <Switch
+            on={on}
+            onChange={(v) => void toggle(v)}
+            disabled={switching || !!actions.busy}
+            label={t("settings-feishubot.read_section")}
+          />
+        }
+      >
+        <Row label={t("settings-feishubot.read_as_you")}>
+          <span className="flex min-w-0 items-center gap-1.5 text-label text-ink-2">
+            <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", CONN_DOT[tone])} />
+            <span className="truncate">
+              {connectorState(connector)}
+              {connector.status === "ok" && connector.account ? ` · ${connectorSummary(connector)}` : ""}
+            </span>
+          </span>
+        </Row>
 
-      <Group title={t("settings-feishubot.features")} footer={t("settings-feishubot.features_footer")}>
-        {FEATURES.filter((f) => (f.key !== "report_steps" && f.key !== "answer_new_card" && f.key !== "topic_cot" && f.key !== "dm_cot" && f.key !== "cot_answer" && f.key !== "read_group") || features[f.key] !== undefined).map((f) => {
-          const off =
-            (f.key === "all_cards" && !features.cards) ||
-            (f.key === "only_conclusions" && (features.reports === false || (features.report_steps === false && !features.only_conclusions))) ||
-            (f.key === "report_steps" && features.reports === false) ||
-            (f.key === "cot_answer" && !features.dm_cot && features.topic_cot === false);
-          return (
-            <div key={f.key} className={cx("flex items-start gap-3 px-4 py-2.5", off && "opacity-50")}>
-              <Icon name={f.icon} size={15} className="mt-0.5 shrink-0 text-accent" />
-              <div className="min-w-0 flex-1">
-                <div className="text-meta text-ink">{f.title}</div>
-                <div className="mt-0.5 text-submeta leading-snug text-ink-3">{f.detail}</div>
+        {lacksPermission && (
+          <div className="flex flex-col gap-2 px-4 py-2.5">
+            <div className="text-label font-medium text-orange">{t("settings-feishubot.read_missing_title")}</div>
+            {scopes.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {scopes.map((scope) => (
+                  <span key={scope} className="rounded-control bg-orange-tint px-1.5 py-0.5 font-mono text-submeta text-orange">
+                    {scope}
+                  </span>
+                ))}
               </div>
-              <Switch
-                on={features[f.key] ?? false}
-                disabled={saving || off}
-                label={f.title}
-                onChange={(on) => void run(t("settings-feishubot.save_failed"), () => updateBot({ features: featureEdit(features, f.key, on) }, client))}
-              />
+            ) : connector.error ? (
+              <p className="text-label break-words text-ink-2 select-text">{connector.error}</p>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2 pt-0.5">
+              {link && (
+                <Button tone="secondary" size="sm" onClick={() => window.open(link, "_blank", "noopener,noreferrer")}>
+                  {t("settings-feishubot.read_open_platform")}
+                </Button>
+              )}
+              <Button tone="quiet" size="sm" icon="retry" busy={rechecking} onClick={() => void check()}>
+                {t("settings-feishubot.recheck")}
+              </Button>
             </div>
-          );
-        })}
-        <div className="flex items-start gap-3 px-4 py-2.5">
-          <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
-          <div className="min-w-0 flex-1">
-            <div className="text-meta text-ink">{t("settings-feishubot.nudge_title")}</div>
-            <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.nudge_detail")}</div>
           </div>
-          <select
-            value={nudgeAfter}
-            disabled={saving}
-            aria-label={t("settings-feishubot.nudge_title")}
-            onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ nudge_after: Number(e.target.value) }, client))}
-            className={cx(settingsInputClass, "w-auto shrink-0")}
-          >
-            {nudgeChoices(nudgeAfter).map((m) => (
-              <option key={m} value={m}>{nudgeLabel(m)}</option>
-            ))}
-          </select>
-        </div>
-        {fullReply !== undefined && (
-          <div className="flex items-start gap-3 px-4 py-2.5">
-            <Icon name="chat" size={15} className="mt-0.5 shrink-0 text-accent" />
-            <div className="min-w-0 flex-1">
-              <div className="text-meta text-ink">{t("settings-feishubot.source_report_full_title")}</div>
-              <div id={fullReplyDetail} className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_full_detail")}</div>
-            </div>
+        )}
+
+        {waitsForApp ? (
+          <SettingsHint>{t("settings-feishubot.read_needs_app")}</SettingsHint>
+        ) : signsInHere(connector) ? (
+          <SignInSteps
+            c={connector}
+            client={client}
+            reload={reload}
+            autoStart={autoStart}
+            startLabel={t(connector.status === "ok" ? "settings-feishubot.read_reauthorize" : "settings-feishubot.read_authorize")}
+            startTone={connector.status === "ok" ? "quiet" : "accent"}
+            bare
+          />
+        ) : null}
+
+        {editInbox && connector.inbox !== undefined && (
+          <div className="flex items-center gap-3 px-4 py-2.5">
+            <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.to_inbox")}</span>
+            {actions.busy === "inbox" && <Spinner />}
             <Switch
-              on={fullReply}
-              disabled={saving}
-              describedBy={fullReplyDetail}
-              label={t("settings-feishubot.source_report_full_title")}
-              onChange={(on) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_full_reply: on }, client))}
+              on={connector.inbox}
+              disabled={!!actions.busy || switching}
+              label={t("settings-hubconnector.to_inbox")}
+              onChange={(v) => void actions.run("inbox", () => setConnector(connector.id, { inbox: v }, connector.manager, client))}
             />
           </div>
         )}
-        {reportDelay !== undefined && (
-          <div className="flex items-start gap-3 px-4 py-2.5">
-            <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
-            <div className="min-w-0 flex-1">
-              <div className="text-meta text-ink">{t("settings-feishubot.source_report_delay_title")}</div>
-              <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_delay_detail")}</div>
-            </div>
-            <select
-              value={reportDelay}
-              disabled={saving}
-              aria-label={t("settings-feishubot.source_report_delay_title")}
-              onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_delay_minutes: Number(e.target.value) }, client))}
-              className={cx(settingsInputClass, "w-auto min-h-11 shrink-0")}
-            >
-              {[...new Set([...SOURCE_REPORT_DELAYS, reportDelay])].sort((a, b) => a - b).map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes === 0 ? t("settings-feishubot.source_report_delay_now") : t("settings-feishubot.source_report_delay_minutes", { minutes })}
-                </option>
-              ))}
-            </select>
+
+        {editInbox && connector.archive !== undefined && (
+          <div className="flex items-center gap-3 px-4 py-2.5">
+            <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.to_knowledge")}</span>
+            {actions.busy === "archive" && <Spinner />}
+            <Switch
+              on={connector.archive}
+              disabled={!!actions.busy || switching}
+              label={t("settings-hubconnector.to_knowledge")}
+              onChange={(v) => void actions.run("archive", () => setConnector(connector.id, { archive: v }, connector.manager, client))}
+            />
           </div>
         )}
-      </Group>
 
-      {agents.length > 0 && (
-        <Group title={t("settings-feishubot.agents")}>
-          {agents.map((a) => (
-            <Row key={a.session_id} label={a.title}>
-              <span className="max-w-[160px] truncate">{machines.find((m) => m.id === a.machine_id)?.name || a.machine_id}</span>
-            </Row>
-          ))}
+        {on && owned && (
+          <Row label={t("settings-hubconnector.lark_docs_owned")} hint={t("settings-hubconnector.lark_docs_owned_sub")} wrapHint>
+            <Switch
+              on={owned.owned_all_comments}
+              disabled={switching || !!actions.busy}
+              label={t("settings-hubconnector.lark_docs_owned")}
+              onChange={(v) => void setOwned(v)}
+            />
+          </Row>
+        )}
+
+        {editInbox && owned && (
+          <DisclosureRow
+            icon="filter"
+            anchor="feishu-triage-docs"
+            title={t("settings-integrations.feishu_triage_docs_title")}
+            summary={triageDocsSummary}
+            lazy
+          >
+            <div className="divide-y divide-line">
+              <LarkCLITriage key={`t:${JSON.stringify(connector.options)}`} options={owned} onSaved={onSaved} client={client} embedded />
+              <LarkCLIDocuments key={`d:${JSON.stringify(connector.options)}`} options={owned} onSaved={onSaved} client={client} embedded />
+            </div>
+          </DisclosureRow>
+        )}
+      </Group>
+    </div>
+  );
+}
+
+/** Unified L1-L4 Feishu Bot detail view (built-in `feishu-bot`, `larkcli`, and `LarkSync`). */
+export function FeishuBotDetail({
+  resourceKey,
+  target,
+  projection,
+  manager,
+  onBack,
+  onSwitchAssistant,
+  onSettings,
+  onOpenSources,
+}: {
+  resourceKey: string;
+  target: Extract<IntegrationTarget, { kind: "builtin" }>;
+  projection?: ProjectedDetail;
+  manager?: string;
+  onBack?: () => void;
+  onSwitchAssistant?: () => void;
+  onSettings?: (url: string, manager?: string) => void;
+  onOpenSources?: (state?: string, manager?: string) => void;
+}) {
+  const shown = useShownManager();
+  const effectiveManager = manager ?? shown;
+  const channelId = projection ? target.channelId ?? null : resolveBuiltinChannelId(target) ?? "feishu";
+  const connectorId = projection ? target.connectorId ?? null : "larkcli";
+  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "service", target.id);
+
+  const channelCtl = projectedChannel(useChannelController(channelId, manager), projection);
+  const { connectors: [larkcli], load: loadLarkcli, loading: connectorLoading, error: connectorError, onSaved } =
+    useDetailConnectors(connectorId ? [connectorId] : [], manager, !!projection);
+
+  const serviceConnection = projectedSections(projection, "connection", "service")[0];
+  const botEditable = !projection || (!!serviceConnection && editableSection(serviceConnection));
+  const credentialsReadOnly = Boolean(serviceConnection?.credentials_read_only);
+  const channelSection = projectedSections(projection, "conversation_and_push", "channel")[0];
+  const canDeliver = !projection || (!!channelSection && editableSection(channelSection));
+  const editInbox = !projection || projectedSections(projection, "inbox_and_sync", "connector").some(editableSection);
+  const showExternalSources = !!channelId && (!projection || projectedSections(projection, "external_sources", "channel").some(editableSection));
+
+  const feishuCtl = useFeishuBotController(client, botEditable || canDeliver, loadLarkcli, channelCtl.load);
+  const { status, loading, saving, error, form, changed, created, now, reloadAll, edit, run, sendTest } = feishuCtl;
+
+  const subscriptions = countsOf(useSubscriptionSummary(manager), (l) => l.connector === connectorId);
+  const bindingSummary = useExternalBindingSummary(effectiveManager, "lark");
+  const machines = useStore((s) => s.machines);
+  const fullReplyDetail = useId();
+  const larkcliActions = useActions("larkcli", () => loadLarkcli({ fresh: true }), client);
+
+  const [scanStarted, setScanStarted] = useState(false);
+  const [hasLarkSync, setHasLarkSync] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"" | "unpair" | "deleteData" | "deleteArchive">("");
+  const [deletedNotice, setDeletedNotice] = useState("");
+
+  const handleLarkSyncPresence = useCallback((present: boolean) => setHasLarkSync(present), []);
+
+  const refreshAll = () => {
+    projection?.refresh();
+    void loadLarkcli({ fresh: true });
+    if (channelId) void channelCtl.load();
+    if (botEditable || canDeliver) void feishuCtl.load();
+  };
+
+  const title = target.name ?? status?.bot_name ?? t("settings-feishubot.title");
+  const description = target.description ?? t("settings-integrations.feishu_bot_description");
+  const pairing = livePairing(status, now);
+  const noApp = Boolean(botEditable && status && !status.has_secret && !status.from_config && !credentialsReadOnly);
+  const serviceReadOnly = Boolean(serviceConnection && !botEditable);
+
+  // Determine channel settings link (avoid self-link back to feishu-bot).
+  const channelDetail: ChannelDetail | null = channelCtl.detail;
+  const selfChannelLink = useMemo(() => {
+    const link = channelDetail?.settings_url ? settingsTarget(channelDetail.settings_url) : null;
+    return Boolean(link && !link.anchor && link.sub === target.id && link.tab === "connectors");
+  }, [channelDetail?.settings_url, target.id]);
+  const openChannelSettings = selfChannelLink ? undefined : onSettings ? (url: string) => onSettings(url, manager) : undefined;
+
+  // L1 Hero status line: live state + paired account + last message time.
+  const tone = botTone(status);
+  const lastEventIso = status?.last_event_at
+    ? new Date(status.last_event_at * 1000).toISOString()
+    : channelDetail?.last_event_at;
+  const heroStatusParts = status
+    ? [
+        botStateText(status, loading),
+        status.owner ? t("settings-integrations.feishu_paired_inline", { name: status.owner.name || t("settings-feishubot.lark_user") }) : "",
+        lastEventIso ? t("settings-integrations.lark_last_event_inline", { when: ago(lastEventIso) }) : "",
+      ].filter(Boolean)
+    : [];
+
+  const heroStatus = status && (botEditable || canDeliver) ? (
+    <>
+      <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", tone ? BOT_DOT[tone] : "bg-line-strong")} />
+      <span className="truncate">{heroStatusParts.join(" · ")}</span>
+    </>
+  ) : projection ? (
+    <ProjectedStatus projection={projection} channel={channelDetail} />
+  ) : channelDetail ? (
+    <>
+      <span className="truncate">{channelDetail.account?.name}</span>
+      <LastChannelEvent detail={channelDetail} />
+    </>
+  ) : undefined;
+
+  // L1 Hero top-right master enable switch.
+  const heroControl = botEditable ? (
+    <div className="flex items-center gap-2">
+      {saving && <Spinner />}
+      <Switch
+        on={status?.enabled ?? false}
+        disabled={!status || saving}
+        label={t("settings-feishubot.enable")}
+        onChange={(on) =>
+          void run(
+            on ? t("settings-feishubot.enable_failed") : t("settings-feishubot.disable_failed"),
+            () => updateBot({ enabled: on }, client),
+          )}
+      />
+    </div>
+  ) : undefined;
+
+  // Conditional Hero alert strip & quick action row.
+  const larkcliScopes = larkcli?.missing_scopes ?? [];
+  const larkcliPermLink = larkcli ? permissionLink(larkcli) : "";
+  const larkcliLacksPerm = Boolean(larkcli && (larkcli.status === "no_permission" || larkcliScopes.length > 0));
+  const larkcliNeedsAuth = Boolean(larkcli && isEnabled(larkcli) && larkcli.status === "not_signed_in" && !noApp);
+  const botErrorText = error || (status?.enabled && !status.connected && status.error ? status.error : "");
+  const showQuickTest = Boolean(botEditable && status?.has_secret && status.owner);
+  const showQuickPair = Boolean(botEditable && status?.has_secret && !status.owner && !pairing);
+  const showQuickScan = Boolean(noApp && !scanStarted);
+
+  const hasHeroStrip = Boolean(botErrorText || larkcliLacksPerm || larkcliNeedsAuth || showQuickTest || showQuickPair || showQuickScan);
+  const heroActionTone: "neutral" | "caution" | "danger" =
+    botErrorText ? "danger" : (larkcliLacksPerm || larkcliNeedsAuth) ? "caution" : "neutral";
+
+  const scrollToReadCard = () => {
+    const el = document.querySelector<HTMLElement>("[data-feishu-read-card]");
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    el?.querySelector<HTMLButtonElement>("button:not([role='switch'])")?.focus({ preventScroll: true });
+  };
+
+  const heroActionStrip = hasHeroStrip ? (
+    <div data-feishu-hero-strip className="flex flex-col gap-2">
+      {botErrorText && (
+        <div role="alert" className="flex items-start gap-2 text-label leading-relaxed text-red">
+          <Icon name="info" size={14} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words select-text">{botErrorText}</span>
+        </div>
+      )}
+      {larkcliLacksPerm && (
+        <div data-feishu-perm-alert className="flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 text-label text-orange">
+            {t("settings-feishubot.read_missing_title")}
+            {larkcliScopes.length > 0 ? ` (${larkcliScopes.length})` : ""}
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            {larkcliPermLink && (
+              <Button tone="secondary" size="sm" className="whitespace-nowrap" onClick={() => window.open(larkcliPermLink, "_blank", "noopener,noreferrer")}>
+                {t("settings-feishubot.read_open_platform")}
+              </Button>
+            )}
+            <Button tone="quiet" size="sm" icon="retry" className="whitespace-nowrap" busy={connectorLoading} onClick={refreshAll}>
+              {t("settings-feishubot.recheck")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {!larkcliLacksPerm && larkcliNeedsAuth && (
+        <div data-feishu-auth-alert className="flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 text-label text-orange">{t("settings-integrations.feishu_read_needs_auth_alert")}</span>
+          <Button tone="secondary" size="sm" icon="key" className="whitespace-nowrap" onClick={scrollToReadCard}>
+            {t("settings-integrations.feishu_read_jump_authorize")}
+          </Button>
+        </div>
+      )}
+      {(showQuickTest || showQuickPair || showQuickScan) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {showQuickTest && (
+            <Button tone="secondary" size="sm" icon="send" className="whitespace-nowrap" disabled={saving || !status?.connected} onClick={() => void sendTest()}>
+              {t("settings-feishubot.send_test")}
+            </Button>
+          )}
+          {showQuickPair && (
+            <Button
+              tone="accent"
+              size="sm"
+              icon="link"
+              className="whitespace-nowrap"
+              disabled={saving || !status?.enabled}
+              onClick={() => void run(t("settings-feishubot.pair_code_failed"), () => pairBot(client))}
+            >
+              {t("settings-feishubot.pair")}
+            </Button>
+          )}
+          {showQuickScan && (
+            <Button tone="accent" size="sm" icon="image" className="whitespace-nowrap" onClick={() => setScanStarted(true)}>
+              {t("settings-feishubot.create_start")}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  ) : undefined;
+
+  // L2 Setup / Pairing slot (shown ONLY when needed: scanning to create app, active pairing code, read error, or read-only larkcli fallback).
+  const showSetupConnection = Boolean(
+    connectorError ||
+    (noApp && scanStarted) ||
+    (botEditable && status?.has_secret && !status.owner && pairing) ||
+    (!botEditable && larkcli),
+  );
+
+  const connectionSlot = showSetupConnection ? (
+    <>
+      {connectorError && (
+        <ConnectorReadError error={connectorError} onRetry={() => void loadLarkcli({ fresh: true })} loading={connectorLoading} />
+      )}
+      {noApp && scanStarted && (
+        <BindSteps
+          c={{ id: "feishu", name: t("settings-feishubot.lark_name"), bind: "fields" }}
+          bind={channelCtl.bind}
+          title={t("settings-feishubot.create_title")}
+          footer={t(larkcli ? "settings-feishubot.create_footer_shared" : "settings-feishubot.create_footer")}
+          startLabel={t("settings-feishubot.create_start")}
+          autoStart
+          onDone={async () => {
+            setScanStarted(false);
+            await reloadAll(true);
+          }}
+        />
+      )}
+      {botEditable && status?.has_secret && !status.owner && pairing && (
+        <Group title={t("settings-feishubot.pairing")}>
+          <div className="flex items-end gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-label text-ink-3">{t("settings-feishubot.pair_code_prompt")}</div>
+              <div className="mt-1 font-mono text-2xl font-semibold tracking-widest text-ink tabular-nums select-all">{pairing.code}</div>
+              <div className="mt-0.5 text-submeta text-ink-3 tabular-nums">{pairingLeft(pairing.expires_at, now)}</div>
+            </div>
+            <Button icon="copy" onClick={() => void copyText(pairing.code).then(() => toast(t("settings-feishubot.code_copied"), "ok"))}>
+              {t("settings-feishubot.copy_code")}
+            </Button>
+          </div>
+        </Group>
+      )}
+      {!botEditable && larkcli && (
+        <ConnectorConnectionBlock
+          manager={manager}
+          connector={larkcli}
+          reload={() => loadLarkcli({ fresh: true })}
+          loading={connectorLoading}
+          showStatusCard={false}
+          hideDanger
+          readOnly={!projectedSections(projection, "connection", "connector").some(editableSection)}
+        />
+      )}
+    </>
+  ) : undefined;
+
+  // L2-A: Chat & group conversations (Card 1 routing & topic groups, Card 2 group access, Card 3 core 6 switches + folded advanced tuning).
+  const features = status?.features ?? DEFAULT_FEATURES;
+  const visibleFeatures = FEATURES.filter((f) => isFeatureVisible(f.key, features));
+  const coreFeatures = visibleFeatures.filter((f) => CORE_FEATURE_SET.has(f.key));
+  const advancedFeatures = visibleFeatures.filter((f) => !CORE_FEATURE_SET.has(f.key));
+  const nudgeAfter = status?.nudge_after ?? DEFAULT_NUDGE_AFTER;
+  const reportDelay = status?.source_report_delay_minutes;
+  const fullReply = status?.source_report_full_reply;
+  const advancedTuningCount = advancedFeatures.length + 1 + (fullReply !== undefined ? 1 : 0) + (reportDelay !== undefined ? 1 : 0);
+
+  const renderFeatureRow = (f: (typeof FEATURES)[number]) => {
+    const off = isFeatureDisabled(f.key, features);
+    return (
+      <div key={f.key} className={cx("flex items-start gap-3 px-4 py-2.5", off && "opacity-50")}>
+        <Icon name={f.icon} size={15} className="mt-0.5 shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <div className="text-meta text-ink">{f.title}</div>
+          <div className="mt-0.5 text-submeta leading-snug text-ink-3">{f.detail}</div>
+        </div>
+        <Switch
+          on={features[f.key] ?? false}
+          disabled={saving || off}
+          label={f.title}
+          onChange={(on) => void run(t("settings-feishubot.save_failed"), () => updateBot({ features: featureEdit(features, f.key, on) }, client))}
+        />
+      </div>
+    );
+  };
+
+  const hasTargetControl = Boolean(channelDetail && !channelDetail.read_only && channelDetail.source !== "market" && channelDetail.target);
+  const hasTopics = Boolean(canDeliver && status?.has_secret && status.owner);
+
+  const channelSlot = (channelId && (hasTargetControl || hasTopics || (canDeliver && status?.has_secret) || channelCtl.error)) ? (
+    <>
+      {channelCtl.error && (
+        <Group>
+          <SettingsHint alert>{t("settings-integrations.channel_unavailable", { error: channelCtl.error })}</SettingsHint>
+        </Group>
+      )}
+
+      {/* Card 1: Conversation routing & topic groups */}
+      {hasTopics && status ? (
+        <TopicGroups
+          status={status}
+          saving={saving}
+          title={t("settings-integrations.feishu_card_routing_topics")}
+          prependRows={hasTargetControl ? <ChannelTargetControls ctl={channelCtl} onSettings={openChannelSettings} embedded /> : undefined}
+          save={(topic_chats) => run(t("settings-feishubot.save_failed"), () => updateBot({ topic_chats }, client))}
+        />
+      ) : hasTargetControl ? (
+        <Group title={t("settings-integrations.feishu_card_routing_topics")} footer={t("settings-channels.target_footer")}>
+          <ChannelTargetControls ctl={channelCtl} onSettings={openChannelSettings} embedded />
+        </Group>
+      ) : null}
+
+      {/* Card 2: Group access (directly adjacent to Topic groups) */}
+      {hasTopics && status && <FeishuGroupAccess status={status} saving={saving} client={client} />}
+
+      {/* Card 3: Core notifications & interaction (6 core toggles + folded advanced tuning DisclosureRow) */}
+      {canDeliver && status?.has_secret && (
+        <Group
+          anchor="feishu-core-features"
+          title={t("settings-integrations.feishu_card_core_features")}
+          footer={t("settings-feishubot.features_footer")}
+        >
+          {coreFeatures.map(renderFeatureRow)}
+          <DisclosureRow
+            icon="sliders"
+            anchor="feishu-advanced-tuning"
+            title={t("settings-integrations.feishu_advanced_tuning_title")}
+            summary={t("settings-integrations.feishu_advanced_tuning_summary", { count: advancedTuningCount })}
+            lazy
+          >
+            <div className="divide-y divide-line">
+              {advancedFeatures.map(renderFeatureRow)}
+              <div className="flex items-start gap-3 px-4 py-2.5">
+                <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-meta text-ink">{t("settings-feishubot.nudge_title")}</div>
+                  <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.nudge_detail")}</div>
+                </div>
+                <select
+                  value={nudgeAfter}
+                  disabled={saving}
+                  aria-label={t("settings-feishubot.nudge_title")}
+                  onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ nudge_after: Number(e.target.value) }, client))}
+                  className={cx(settingsInputClass, "w-auto shrink-0")}
+                >
+                  {nudgeChoices(nudgeAfter).map((m) => (
+                    <option key={m} value={m}>{nudgeLabel(m)}</option>
+                  ))}
+                </select>
+              </div>
+              {fullReply !== undefined && (
+                <div className="flex items-start gap-3 px-4 py-2.5">
+                  <Icon name="chat" size={15} className="mt-0.5 shrink-0 text-accent" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-meta text-ink">{t("settings-feishubot.source_report_full_title")}</div>
+                    <div id={fullReplyDetail} className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_full_detail")}</div>
+                  </div>
+                  <Switch
+                    on={fullReply}
+                    disabled={saving}
+                    describedBy={fullReplyDetail}
+                    label={t("settings-feishubot.source_report_full_title")}
+                    onChange={(on) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_full_reply: on }, client))}
+                  />
+                </div>
+              )}
+              {reportDelay !== undefined && (
+                <div className="flex items-start gap-3 px-4 py-2.5">
+                  <Icon name="clock" size={15} className="mt-0.5 shrink-0 text-accent" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-meta text-ink">{t("settings-feishubot.source_report_delay_title")}</div>
+                    <div className="mt-0.5 text-submeta leading-snug text-ink-3">{t("settings-feishubot.source_report_delay_detail")}</div>
+                  </div>
+                  <select
+                    value={reportDelay}
+                    disabled={saving}
+                    aria-label={t("settings-feishubot.source_report_delay_title")}
+                    onChange={(e) => void run(t("settings-feishubot.save_failed"), () => updateBot({ source_report_delay_minutes: Number(e.target.value) }, client))}
+                    className={cx(settingsInputClass, "w-auto min-h-11 shrink-0")}
+                  >
+                    {[...new Set([...SOURCE_REPORT_DELAYS, reportDelay])].sort((a, b) => a - b).map((minutes) => (
+                      <option key={minutes} value={minutes}>
+                        {minutes === 0 ? t("settings-feishubot.source_report_delay_now") : t("settings-feishubot.source_report_delay_minutes", { minutes })}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </DisclosureRow>
         </Group>
       )}
     </>
+  ) : undefined;
+
+  // L2-B: Message reading & daily sync (Card 4 lark-cli + Card 5 LarkSync + Card 6 PolicySummaryRow & Subscriptions).
+  const showInboxSlot = !projection || projectedSections(projection, "inbox_and_sync").length > 0 || showExternalSources;
+  const showPolicySubsCard = Boolean(showExternalSources || (subscriptions && larkcli) || !hasLarkSync);
+
+  const inboxSlot = showInboxSlot ? (
+    <>
+      {larkcli && botEditable && (
+        <FeishuReadCard
+          connector={larkcli}
+          client={client}
+          waitsForApp={Boolean(noApp && status?.larkcli?.mode === "default" && !status.larkcli.app_id)}
+          autoStart={created && larkcli.status !== "ok"}
+          editInbox={editInbox}
+          reload={reloadAll}
+          onSaved={onSaved}
+        />
+      )}
+
+      {botEditable && (
+        <LarkSyncSection
+          appID={status?.app_id}
+          client={client}
+          v2Layout
+          extraRows={<KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
+          onPresence={handleLarkSyncPresence}
+        />
+      )}
+
+      {showPolicySubsCard && (
+        <Group anchor="feishu-policy-subs" title={t("settings-integrations.feishu_card_policy_subs")}>
+          {showExternalSources && (
+            <PolicySummaryRow
+              manager={effectiveManager}
+              externalRef={{ provider: "lark" }}
+              fixedProvider="lark"
+              label={t("external-sources.channel_defaults")}
+              icon="sliders"
+            />
+          )}
+          {subscriptions && larkcli && (
+            <IntegrationSubscriptionsRow
+              counts={subscriptions}
+              scope={{ c: larkcli.id }}
+              onOpen={onOpenSources ? (st) => onOpenSources(st, manager) : undefined}
+            />
+          )}
+          {!hasLarkSync && <KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
+        </Group>
+      )}
+    </>
+  ) : undefined;
+
+  // L3: Related context (non-empty ConnectedWorkGroup + folded Agents driven in Feishu).
+  const agents = status?.agents ?? [];
+  const hasConnectedWork = Boolean(
+    showExternalSources &&
+    !isExternalSourcesUnsupported(bindingSummary.error) &&
+    (bindingSummary.loading ||
+      bindingSummary.error !== undefined ||
+      (bindingSummary.data?.bindings?.length ?? 0) > 0 ||
+      (bindingSummary.data?.omitted_done_count ?? 0) > 0),
+  );
+  const showRelated = hasConnectedWork || (canDeliver && agents.length > 0);
+
+  const externalSourcesSlot = showRelated ? (
+    <section data-feishu-related aria-label={t("settings-integrations.feishu_section_related")} className="mb-6">
+      <SectionHeading title={t("settings-integrations.feishu_section_related")} />
+      {showExternalSources && !isExternalSourcesUnsupported(bindingSummary.error) && (
+        <ConnectedWorkGroup
+          manager={effectiveManager}
+          provider="lark"
+          summary={bindingSummary}
+          hideEmpty
+          separateFinishedSection
+        />
+      )}
+      {canDeliver && agents.length > 0 && (
+        <Group anchor="feishu-agents">
+          <DisclosureRow
+            icon="agent"
+            anchor="feishu-agents"
+            title={t("settings-integrations.feishu_agents_disclosure")}
+            summary={t("settings-integrations.feishu_agents_count", { count: agents.length })}
+            lazy
+          >
+            <div className="divide-y divide-line">
+              {agents.map((a) => (
+                <Row key={a.session_id} label={a.title}>
+                  <span className="max-w-[160px] truncate">{machines.find((m) => m.id === a.machine_id)?.name || a.machine_id}</span>
+                </Row>
+              ))}
+            </div>
+          </DisclosureRow>
+        </Group>
+      )}
+    </section>
+  ) : undefined;
+
+  // L4: Custom credentials + lark-cli profile DisclosureRow, plus bottom DangerZone with Dialog confirmations.
+  const profile = status?.larkcli;
+  const profileInUse = !profile
+    ? ""
+    : profile.mode === "bot" || (profile.mode === "default" && !profile.choice)
+      ? t(profile.mode === "bot" ? "settings-feishubot.larkcli_profile_auto_short" : "settings-feishubot.larkcli_profile_default")
+      : profile.mode === "config"
+        ? t("settings-feishubot.larkcli_profile_fixed", { name: profile.profile })
+        : profile.profile || profile.choice;
+
+  const saveProfile = async (choice: string) => {
+    setProfileSaving(true);
+    try {
+      await updateBot({ larkcli_profile: choice }, client);
+      await reloadAll();
+    } catch (e) {
+      toast(t("settings-feishubot.error_with", { what: t("settings-feishubot.larkcli_profile_title"), error: errorText(e) }), "error");
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const credSummary = [
+    status?.app_id ? shortAppID(status.app_id) : "",
+    profileInUse ? t("settings-feishubot.larkcli_profile_using", { name: profileInUse }) : "",
+  ].filter(Boolean).join(" · ");
+
+  const lifecycleSlot = botEditable ? (
+    <DisclosureRow
+      icon="key"
+      anchor="feishu-credentials"
+      title={t("settings-integrations.feishu_credentials_profile_title")}
+      summary={credSummary || t(noApp ? "settings-feishubot.advanced_have_app" : "settings-feishubot.advanced_other_app")}
+      lazy
+    >
+      <div className="divide-y divide-line">
+        <Row label="App ID">
+          <input
+            value={form.appID}
+            disabled={credentialsReadOnly}
+            onChange={(e) => edit({ ...form, appID: e.target.value })}
+            placeholder={t("settings-feishubot.required")}
+            aria-label="App ID"
+            autoComplete="off"
+            spellCheck={false}
+            className={cx(settingsInputClass, "max-w-[240px] font-mono")}
+          />
+        </Row>
+        <Row label="App Secret">
+          <input
+            type="password"
+            value={form.appSecret}
+            disabled={credentialsReadOnly}
+            onChange={(e) => edit({ ...form, appSecret: e.target.value })}
+            placeholder={status?.has_secret ? t("settings-feishubot.secret_saved") : t("settings-feishubot.required")}
+            aria-label="App Secret"
+            autoComplete="new-password"
+            className={cx(settingsInputClass, "max-w-[240px]")}
+          />
+        </Row>
+        <Row label={t("settings-feishubot.platform")}>
+          <select
+            value={form.domain}
+            disabled={credentialsReadOnly}
+            onChange={(e) => edit({ ...form, domain: e.target.value })}
+            aria-label={t("settings-feishubot.platform")}
+            className={cx(settingsInputClass, "max-w-[240px]")}
+          >
+            <option value="feishu">{t("settings-feishubot.platform_feishu")}</option>
+            <option value="lark">Lark</option>
+            {form.domain !== "feishu" && form.domain !== "lark" && <option value={form.domain}>{form.domain}</option>}
+          </select>
+        </Row>
+        <div className="flex justify-end px-4 py-2.5">
+          <Button
+            tone="accent"
+            busy={saving && changed}
+            disabled={credentialsReadOnly || !changed || !form.appID.trim() || saving}
+            onClick={() => void run(t("settings-feishubot.save_failed"), () => updateBot(credentialsUpdate(form), client), t("settings-feishubot.credentials_saved"), true)}
+          >
+            {t("settings-feishubot.verify_save")}
+          </Button>
+        </div>
+        <p className="px-4 py-2 text-submeta leading-relaxed text-ink-3">
+          {t(credentialsReadOnly
+            ? "settings-feishubot.credentials_managed"
+            : status?.from_config
+              ? "settings-feishubot.credentials_from_config"
+              : "settings-feishubot.credentials_secret_note")}
+          {larkcli && (
+            <>
+              <br />
+              {t("settings-feishubot.credentials_shared_note")}
+            </>
+          )}
+        </p>
+
+        {profile && (
+          <Row label={t("settings-feishubot.larkcli_profile_title")} hint={t("settings-feishubot.larkcli_profile_using", { name: profileInUse })} wrapHint stackOnNarrow>
+            {profile.mode !== "config" ? (
+              <select
+                aria-label={t("settings-feishubot.larkcli_profile_title")}
+                value={profile.choice}
+                disabled={profileSaving || saving}
+                onChange={(e) => void saveProfile(e.target.value)}
+                className={cx(settingsInputClass, "max-w-[260px]")}
+              >
+                <option value="">{t("settings-feishubot.larkcli_profile_auto")}</option>
+                {profile.profiles.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name} · {p.user || t("settings-feishubot.larkcli_profile_not_logged_in")} · {p.app_id ? shortAppID(p.app_id) : t("settings-feishubot.larkcli_profile_no_app")}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-label text-ink-3">{profileInUse}</span>
+            )}
+          </Row>
+        )}
+
+        <div className="px-4 py-2.5">
+          <div className="mb-1.5 text-label font-medium text-ink-3">{t("settings-feishubot.howto")}</div>
+          {STEPS.map((s, i) => (
+            <div key={i} className="flex items-baseline gap-3 py-1">
+              <span className="w-3 shrink-0 text-submeta font-semibold text-accent tabular-nums">{i + 1}</span>
+              <span className="text-submeta leading-relaxed text-ink-3">{s}</span>
+            </div>
+          ))}
+          <p className="mt-1 text-submeta leading-relaxed text-ink-3">{t("settings-feishubot.howto_footer")}</p>
+        </div>
+      </div>
+    </DisclosureRow>
+  ) : undefined;
+
+  const canUnpair = Boolean(botEditable && status?.has_secret && status.owner);
+  const canDeleteData = Boolean(botEditable && larkcli && storesData(larkcli));
+  const canDeleteArchive = Boolean(botEditable && larkcli && larkcli.archive !== undefined);
+  const showDanger = canUnpair || canDeleteData || canDeleteArchive;
+
+  const dangerSlot = showDanger ? (
+    <DangerZone
+      title={t("settings-integrations.danger_data_title")}
+      footer={deletedNotice || (canDeleteData ? t("settings-hubconnector.data_footer") : undefined)}
+    >
+      {canUnpair && (
+        <Row label={t("settings-integrations.feishu_unpair_title")} hint={status?.owner?.name || t("settings-feishubot.lark_user")}>
+          <Button
+            tone="quiet"
+            size="sm"
+            disabled={saving}
+            className="whitespace-nowrap text-red"
+            onClick={() => setConfirmAction("unpair")}
+          >
+            {t("settings-feishubot.unpair")}
+          </Button>
+        </Row>
+      )}
+      {canDeleteData && (
+        <Row label={t("settings-hubconnector.delete_data")}>
+          <Button
+            tone="quiet"
+            size="sm"
+            disabled={!!larkcliActions.busy}
+            className="whitespace-nowrap text-red"
+            onClick={() => setConfirmAction("deleteData")}
+          >
+            {t("settings-hubconnector.delete")}
+          </Button>
+        </Row>
+      )}
+      {canDeleteArchive && (
+        <Row label={t("settings-hubconnector.delete_archive")}>
+          <Button
+            tone="quiet"
+            size="sm"
+            disabled={!!larkcliActions.busy}
+            className="whitespace-nowrap text-red"
+            onClick={() => setConfirmAction("deleteArchive")}
+          >
+            {t("settings-hubconnector.delete")}
+          </Button>
+        </Row>
+      )}
+    </DangerZone>
+  ) : undefined;
+
+  const dialogs = (
+    <>
+      <Dialog
+        open={confirmAction === "unpair"}
+        onClose={() => !saving && setConfirmAction("")}
+        title={t("settings-integrations.feishu_unpair_title")}
+        width={420}
+        footer={
+          <>
+            <Button tone="quiet" onClick={() => setConfirmAction("")} disabled={saving}>{t("common.cancel")}</Button>
+            <Button
+              tone="danger"
+              busy={saving}
+              onClick={() =>
+                void run(t("settings-feishubot.unpair_failed"), () => unpairBot(client), t("settings-feishubot.unpaired")).then((ok) => {
+                  if (ok) setConfirmAction("");
+                })}
+            >
+              {t("settings-feishubot.unpair")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-meta leading-relaxed text-ink-2">{t("settings-feishubot.unpair_confirm")}</p>
+      </Dialog>
+
+      {larkcli && (
+        <>
+          <Dialog
+            open={confirmAction === "deleteData"}
+            onClose={() => larkcliActions.busy !== "delete" && setConfirmAction("")}
+            title={t("settings-hubconnector.delete_data_title", { name: larkcli.name })}
+            width={420}
+            footer={
+              <>
+                <Button tone="quiet" onClick={() => setConfirmAction("")} disabled={larkcliActions.busy === "delete"}>
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  tone="danger"
+                  busy={larkcliActions.busy === "delete"}
+                  onClick={() =>
+                    void larkcliActions.run("delete", () => deleteConnectorData(larkcli.id, client), (r) => {
+                      setDeletedNotice(deletedLine(r as object));
+                      setConfirmAction("");
+                    })}
+                >
+                  {t("settings-hubconnector.delete")}
+                </Button>
+              </>
+            }
+          >
+            <p className="text-meta leading-relaxed text-ink-2">
+              {t("settings-hubconnector.delete_data_message", { name: larkcli.name })}
+            </p>
+          </Dialog>
+
+          <Dialog
+            open={confirmAction === "deleteArchive"}
+            onClose={() => larkcliActions.busy !== "deleteArchive" && setConfirmAction("")}
+            title={t("settings-hubconnector.delete_archive_title", { name: larkcli.name })}
+            width={420}
+            footer={
+              <>
+                <Button tone="quiet" onClick={() => setConfirmAction("")} disabled={larkcliActions.busy === "deleteArchive"}>
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  tone="danger"
+                  busy={larkcliActions.busy === "deleteArchive"}
+                  onClick={() =>
+                    void larkcliActions.run("deleteArchive", () => deleteConnectorArchive(larkcli.id, client), (r) => {
+                      setDeletedNotice(deletedLine(r as object, false));
+                      setConfirmAction("");
+                    })}
+                >
+                  {t("settings-hubconnector.delete")}
+                </Button>
+              </>
+            }
+          >
+            <p className="text-meta leading-relaxed text-ink-2">
+              {t("settings-hubconnector.delete_archive_message", { name: larkcli.name })}
+            </p>
+          </Dialog>
+        </>
+      )}
+    </>
+  );
+
+  const slots: IntegrationDetailSlots = {
+    connection: connectionSlot,
+    channel: channelSlot,
+    inbox: inboxSlot,
+    externalSources: externalSourcesSlot,
+    lifecycle: lifecycleSlot,
+    danger: dangerSlot,
+  };
+
+  return (
+    <IntegrationDetailShell
+      id={target.id}
+      kind="builtin"
+      resourceKey={resourceKey}
+      manager={manager}
+      onBack={onBack}
+      onSwitchAssistant={onSwitchAssistant}
+      onRefresh={refreshAll}
+      refreshDisabled={connectorLoading || channelCtl.loading || loading || projection?.loading}
+      mark={<BuiltinMark id={target.id} channel={channelDetail} />}
+      title={title}
+      badge={originBadgeLabel(projection?.detail.item.origin, "builtin")}
+      status={heroStatus}
+      headerLoading={(channelCtl.loading || loading) && !channelDetail && !status}
+      headerBody={description ? <p className="text-meta leading-relaxed text-ink-2">{description}</p> : undefined}
+      heroControl={heroControl}
+      heroActionStrip={heroActionStrip}
+      heroActionTone={heroActionTone}
+      readOnlyNotice={serviceReadOnly ? `${t("settings-integrations.projection_read_only")} · ${t("settings-integrations.read_only_admin_hint")}` : undefined}
+      projection={projection}
+      slots={slots}
+      sectionTitles={{
+        channel: t("settings-integrations.feishu_section_chat"),
+        inbox: t("settings-integrations.feishu_section_ingest_sync"),
+        management: t("settings-integrations.feishu_section_credentials_danger"),
+      }}
+      dialogs={dialogs}
+    />
   );
 }

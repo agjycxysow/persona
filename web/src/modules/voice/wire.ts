@@ -146,6 +146,7 @@ export interface VoiceReady {
   model?: string;
   voice?: string;
   target?: VoiceTargetInfo;
+  streamingTTS?: boolean;
 }
 
 export interface VoiceTranscript {

@@ -1,23 +1,26 @@
 package assistant
 
 import (
-	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 var (
-	// referenceLineRe matches a line opened by a related-work marker or an explicit "background:" marker; every link
-	// on such a line is a reference. The (?m) flags anchor ^/$ to line boundaries rather than the whole report.
-	referenceLineRe = lazyre.New(`(?im)^\s*(?:[-*]\s*)?(?:(?:related\s+(?:work|prs?|pull\s+requests?)|see\s+also|references?)\b|background\s*:)`) // i18n-ignore: matches Agent report prose
+	// Each link on a line opened by a related-work or background marker is a reference.
+	referenceLineRe = lazyre.New(`(?i)^\s*(?:[-*]\s*)?(?:\*\*)?(?:(?:related\s+(?:work|prs?|pull\s+requests?)|upstream\s+(?:prs?|pull\s+requests?)|see\s+also|references?)\b|background\s*:` +
+		`|参考|上游(?:依赖|编译修复|补丁|修复)?\s*(?:PR|MR|[：:])|相关(?:工作|链接|\s*(?:PR|MR|[：:]))|非本任务` + // i18n-ignore: matches Agent report prose
+		`|関連(?:作業|資料|\s*(?:PR|MR|プルリク|[：:]))|上流(?:側)?の?\s*(?:PR|MR|プルリク|[：:]))`) // i18n-ignore: matches Agent report prose
 	// referenceClauseRe matches an in-sentence disclaimer that a named PR is related work, explicitly framed as
 	// background or not this task's delivery. A bare "background" is deliberately not enough: ordinary delivery
 	// prose ("fixed the background sync worker in <PR>") must keep the delivery role. Only links inside the same
 	// sentence carry the marker, so a delivery PR in the next sentence keeps its role.
-	referenceClauseRe = lazyre.New(`(?i)(?:related\s+work|background(?:\s+work)?\s*:|(?:as|for|is)\s+background(?:\s+work)?\b|not\s+this\s+(?:task|research|work)'?s?\s+delivery|not\s+(?:our|my)\s+delivery|rather\s+than\s+(?:this|our|my)\s+delivery)`) // i18n-ignore: matches Agent report prose
-	citationBlockRe   = lazyre.New(`(?s)<oai-mem-citation>.*?</oai-mem-citation>`)
+	referenceClauseRe = lazyre.New(`(?i)(?:related\s+work|background(?:\s+work)?\s*:|(?:as|for|is)\s+background(?:\s+work)?\b|not\s+this\s+(?:task|research|work)'?s?\s+delivery|not\s+(?:our|my)\s+delivery|rather\s+than\s+(?:this|our|my)\s+delivery` +
+		`|(?:仅|供|作为)参考|参考(?:历史|资料|情報|まで|として)|上游(?:的)?(?:依赖|编译修复|补丁|修复)?\s*(?:PR|MR)|非本任务|不是本任务的?(?:交付|产出)|已由他人` + // i18n-ignore: matches Agent report prose
+		`|上流(?:の|側の)\s*(?:PR|MR|プルリク)|本(?:件|タスク)の(?:成果|納品物)ではない|(?:他(?:の担当者|人)|別の担当者)(?:が(?:対応|実装|作成|修正)(?:済み|した)|による\s*(?:PR|MR|プルリク)))`) // i18n-ignore: matches Agent report prose
+	citationBlockRe = lazyre.New(`(?s)<oai-mem-citation>.*?</oai-mem-citation>`)
 )
 
 // referenceReportLinks recognizes historical reference wording for unbound tasks using legacy single-PR extraction.
@@ -57,8 +60,8 @@ func referenceReportLinks(text string, raws []string) map[string]bool {
 	return out
 }
 
-// legacyReportPR accepts one distinct candidate. A lone prose reference can still be shown in the legacy stage
-// without gaining a delivery role. Runtime citations are metadata and cannot select a PR.
+// legacyReportPR accepts one distinct candidate. A lone prose reference counts as a mention and is never eligible
+// for delivery. Runtime citations cannot select a PR.
 func legacyReportPR(text string) (pr string, seen, reference bool) {
 	text = citationBlockRe.ReplaceAllString(text, "")
 	raws := prLink.FindAllString(text, -1)
@@ -130,36 +133,6 @@ func reportBindingsBlockAcceptedLegacy(rows []repository.TaskRepository, pr stri
 	return false
 }
 
-// reportLinkRoles preserves stored roles and treats new incidental links as references. Keep an unlinked target
-// empty until its first explicit delivery so the presence of reference links cannot turn it into a reference repo.
-func reportLinkRoles(raws, deliveries []string, rows []repository.TaskRepository) (links []string, roles map[string]string) {
-	keep := map[string]bool{}
-	var unlinkedTargets []string
-	for _, row := range rows {
-		if target := row.SourceSnapshot.Identity.CanonicalURL; len(row.Links) == 0 && target != "" {
-			unlinkedTargets = append(unlinkedTargets, strings.TrimRight(target, "/")+"/")
-		}
-		for _, link := range row.Links {
-			keep[reportLinkKey(link.CanonicalURL)] = true
-		}
-	}
-	for _, raw := range deliveries {
-		keep[reportLinkKey(raw)] = true
-	}
-	roles = map[string]string{}
-	for _, raw := range raws {
-		key := reportLinkKey(raw)
-		if !keep[key] {
-			if slices.ContainsFunc(unlinkedTargets, func(target string) bool { return strings.HasPrefix(key, target) }) {
-				continue
-			}
-			roles[raw] = repository.LinkRoleReference
-		}
-		links = append(links, raw)
-	}
-	return links, roles
-}
-
 func reportLinkKey(raw string) string {
 	if raw == "" {
 		return ""
@@ -219,7 +192,7 @@ func splitSentencesKeepingURLs(line string, raws []string) []string {
 	for i, r := range line {
 		if (r == '.' || r == ';' || r == '。' || r == '；') && !protected[i] {
 			out = append(out, line[start:i])
-			start = i + 1
+			start = i + utf8.RuneLen(r)
 		}
 	}
 	out = append(out, line[start:])

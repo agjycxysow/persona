@@ -1,0 +1,2 @@
+交付 PR https://github.com/example/app/pull/42 がマージされ、他に未完了の直接交付 PR は残っていません。
+   結果を独立して確認し、オーナーに伝えてください。同じターンで concern_report を報告内容付きで呼び出してください。タスクレビュー承認や通常の To-Do 完了では閉じず、懸念は concern_report の後だけ閉じます。

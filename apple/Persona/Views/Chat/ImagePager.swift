@@ -21,6 +21,11 @@ struct ImagePagerView: UIViewRepresentable {
     /// Pages whose picture did not load (#182): they draw `failure` instead of a spinner.
     var failed: Set<Int> = []
     var failure: (Int) -> AnyView = { _ in AnyView(EmptyView()) }
+    /// What covers the page's edges now (the bars when shown, else the status bar and the Home indicator): a zoomed
+    /// picture scrolls clear of it (#18225).
+    var obscured: ZoomInsets = .zero
+    /// The bars are hidden: the viewer's `.statusBarHidden` is on (the pager tells UIKit to look again).
+    var barsHidden = false
 
     func makeUIView(context: Context) -> PagerScrollView { PagerScrollView() }
 
@@ -29,6 +34,8 @@ struct ImagePagerView: UIViewRepresentable {
         v.handlers = .init(tap: onTap, pull: onPull, pullEnd: onPullEnd, need: onNeed, failure: failure,
                            page: { i in if index.wrappedValue != i { index.wrappedValue = i } })
         v.update(count: count, images: images, failed: failed, page: index.wrappedValue)
+        v.obscured = obscured
+        v.barsHidden = barsHidden
     }
 }
 
@@ -45,6 +52,23 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     var handlers = Handlers()
+    var obscured: ZoomInsets = .zero {
+        didSet { if obscured != oldValue { pages.values.forEach { $0.obscured = obscured } } }
+    }
+    /// The bars came or went: the status bar follows (#18225).
+    var barsHidden = false {
+        didSet {
+            #if os(iOS)
+            if barsHidden != oldValue { followStatusBar(frames: 30) }
+            #endif
+        }
+    }
+    #if os(iOS)
+    /// The presented cover the viewer is in, which decides the status bar once it captures it (`didMoveToWindow`).
+    private weak var statusBarOwner: UIViewController?
+    /// The scene it is shown in: when the viewer goes, the status bar comes back from what is under it.
+    private weak var scene: UIWindowScene?
+    #endif
     private var count = 0
     private var images: [Int: UIImage] = [:]
     private var failed: Set<Int> = []
@@ -56,6 +80,7 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
     private var moving = false
     #if DEBUG
     var testPageCount: Int { count }
+    func testZoom(page i: Int) -> ZoomScrollView? { pages[i]?.testZoom }
     #endif
 
     init() {
@@ -74,6 +99,53 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    #if os(iOS)
+    /// The viewer hides the status bar with its bars (`.statusBarHidden`), but its full-screen cover is presented over
+    /// full screen, which leaves the status bar to the page under it unless it captures it: the status bar stayed over
+    /// the picture (#18225).
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let window else {
+            // Closed (with the bars hidden too): the page under it decides again.
+            let scene = scene
+            DispatchQueue.main.async { scene?.windows.forEach { $0.rootViewController?.setNeedsStatusBarAppearanceUpdate() } }
+            return
+        }
+        scene = window.windowScene
+        var responder: UIResponder? = self
+        while let r = responder, !(r is UIViewController) { responder = r.next }
+        guard var presented = responder as? UIViewController else { return }
+        while let parent = presented.parent { presented = parent }
+        guard presented.presentingViewController != nil else { return }
+        statusBarOwner = presented
+        guard !presented.modalPresentationCapturesStatusBarAppearance else { return }
+        presented.modalPresentationCapturesStatusBarAppearance = true
+        statusBarChanged()
+    }
+
+    /// SwiftUI hands the viewer's `.statusBarHidden` to the cover's controller a moment after the bars change, and the
+    /// windows above the app's that decide the status bar from it (the toasts') are not asked again then: asked too
+    /// early, they kept the old answer (the UI tests saw the status bar stay now and then). So once the cover answers as
+    /// the bars are, they are all asked again; a frame at a time, half a second at most.
+    private func followStatusBar(frames: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+            guard let self else { return }
+            if frames <= 0 || self.statusBarOwner.map({ $0.prefersStatusBarHidden == self.barsHidden }) ?? true {
+                self.statusBarChanged()
+            } else {
+                self.followStatusBar(frames: frames - 1)
+            }
+        }
+    }
+
+    /// The cover, and the windows above the app's that hand the status bar to the page on top (the toasts', the call's),
+    /// look at it again.
+    private func statusBarChanged() {
+        statusBarOwner?.setNeedsStatusBarAppearanceUpdate()
+        window?.windowScene?.windows.forEach { $0.rootViewController?.setNeedsStatusBarAppearanceUpdate() }
+    }
+    #endif
 
     private var resting: Bool { !isTracking && !isDragging && !isDecelerating }
 
@@ -152,6 +224,7 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
 
     private func makePage(_ i: Int) -> PagerPage {
         let p = PagerPage(index: i)
+        p.obscured = obscured
         p.handlers = .init(
             tap: { [weak self] in self?.handlers.tap() },
             pull: { [weak self] in self?.handlers.pull($0) },
@@ -235,6 +308,7 @@ final class PagerScrollView: UIScrollView, UIScrollViewDelegate {
 /// moves with the page.
 final class PagerPage: UIView {
     var handlers = ZoomScrollView.Handlers()
+    var obscured: ZoomInsets = .zero { didSet { zoom?.obscured = obscured } }
     private let index: Int
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var zoom: ZoomScrollView?
@@ -278,6 +352,7 @@ final class PagerPage: UIView {
         }
         let z = ZoomScrollView(image: image)
         z.handlers = handlers
+        z.obscured = obscured
         z.frame = bounds
         z.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         // UI tests find the page under the middle of the screen by this (ImageViewerTests).
@@ -288,15 +363,21 @@ final class PagerPage: UIView {
 
     func resetZoom() { zoom?.resetZoom() }
 
+    #if DEBUG
+    var testZoom: ZoomScrollView? { zoom }
+    #endif
+
     override func layoutSubviews() {
         super.layoutSubviews()
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 }
 
-/// UIScrollView-backed zooming: native pinch, pan, bounce; double tap zooms to the tapped point (or back); a single
-/// tap calls `tap`. At the fitted size a downward drag pulls the picture away: it follows the finger and shrinks,
-/// `pull` reports how far (0…1), and `pullEnd` says whether to close.
+/// UIScrollView-backed zooming: native pinch, pan, bounce; double tap zooms in just enough to fill the page, the
+/// tapped point staying under the finger (or back); a single tap calls `tap`. Fitted, the picture fills the page under
+/// the bars; zoomed in, it scrolls clear of what covers the page's edges (`obscured`), so every edge of it can be
+/// brought into view (#18225). At the fitted size a one-finger downward drag pulls the picture away: it follows the
+/// finger and shrinks, `pull` reports how far (0…1), and `pullEnd` says whether to close.
 final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     struct Handlers {
         var tap: () -> Void = {}
@@ -307,6 +388,11 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
     let imageView = UIImageView()
     var handlers = Handlers()
+    /// What covers the page's edges (the viewer's bars, the status bar, the Home indicator). Changing it never moves the
+    /// picture: a side that narrows waits for the picture to be scrolled back from it (`ZoomMath.heldInsets`).
+    var obscured: ZoomInsets = .zero {
+        didSet { if obscured != oldValue { applyInsets(hold: true) } }
+    }
     private var lastBounds: CGSize = .zero
     /// The pull recognizer's delegate: kept apart, as a UIView's own `gestureRecognizerShouldBegin` is asked about
     /// every recognizer on it, the scroll view's pan and pinch too.
@@ -359,17 +445,27 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         contentSize = fit
         minimumZoomScale = 1
         maximumZoomScale = ZoomMath.maxScale(image: img.size, fitted: fit, screenScale: traitCollection.displayScale) // this view's display (iPhone Duo has two)
-        centerImage()
+        applyInsets(hold: false)
     }
 
-    func centerImage() {
-        let inset = ZoomMath.centeringInset(content: imageView.frame.size, bounds: bounds.size)
-        contentInset = UIEdgeInsets(top: inset.height, left: inset.width, bottom: inset.height, right: inset.width)
+    /// The scroll insets for the picture at its zoom: centered while fitted, clear of `obscured` once zoomed in.
+    /// `hold`: a side that would narrow under the picture where it is stays, so it never moves by itself.
+    private func applyInsets(hold: Bool) {
+        let content = contentSize
+        guard content.width > 0, content.height > 0, bounds.width > 0 else { return }
+        let wanted = ZoomMath.scrollInsets(content: content, bounds: bounds.size, obscured: isFitted ? .zero : obscured)
+        let current = ZoomInsets(top: contentInset.top, left: contentInset.left, bottom: contentInset.bottom, right: contentInset.right)
+        let next = hold ? ZoomMath.heldInsets(wanted: wanted, current: current, offset: contentOffset, content: content, bounds: bounds.size) : wanted
+        guard next != current else { return }
+        contentInset = UIEdgeInsets(top: next.top, left: next.left, bottom: next.bottom, right: next.right)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerImage() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { applyInsets(hold: false) }
+
+    /// A side held after the bars went narrows as the picture is scrolled back from it.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) { applyInsets(hold: true) }
 
     @objc private func singleTapped() { handlers.tap() }
 
@@ -377,10 +473,10 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         if !isFitted {
             setZoomScale(minimumZoomScale, animated: true)
         } else {
-            let p = g.location(in: imageView)
-            let scale = min(maximumZoomScale, 2.5)
-            let size = CGSize(width: bounds.width / scale, height: bounds.height / scale)
-            zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            let scale = ZoomMath.doubleTapScale(fitted: imageView.bounds.size, bounds: bounds.size, maximum: maximumZoomScale)
+            let finger = g.location(in: self)
+            let shown = CGPoint(x: finger.x - contentOffset.x, y: finger.y - contentOffset.y)
+            zoom(to: ZoomMath.doubleTapRect(at: g.location(in: imageView), finger: shown, scale: scale, bounds: bounds.size), animated: true)
         }
         Haptics.tap()
     }
@@ -390,6 +486,13 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         let progress = ZoomMath.pullProgress(translation: t.y, height: bounds.height)
         switch g.state {
         case .changed:
+            // A second finger: it was a pinch after all. Ends the pull (the picture springs back, nothing closes).
+            let pinching = pinchGestureRecognizer.map { $0.state == .began || $0.state == .changed } ?? false
+            guard ZoomMath.pullGoesOn(touches: g.numberOfTouches, pinching: pinching) else {
+                g.isEnabled = false
+                g.isEnabled = true
+                return
+            }
             let scale = 1 - 0.3 * progress
             imageView.transform = CGAffineTransform(translationX: t.x, y: t.y).scaledBy(x: scale, y: scale)
             handlers.pull(progress)
@@ -406,15 +509,16 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
-    /// Only a downward drag at the fitted size, on a page at rest, pulls; sideways goes to the pager, a zoomed picture pans.
+    /// Only a one-finger downward drag at the fitted size, on a page at rest, pulls (`ZoomMath.pullBegins`); two fingers
+    /// pinch, sideways goes to the pager, a zoomed picture pans.
     private final class PullGate: NSObject, UIGestureRecognizerDelegate {
         weak var view: ZoomScrollView?
         init(view: ZoomScrollView) { self.view = view }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let pan = g as? UIPanGestureRecognizer, let v = view, v.isFitted, v.handlers.canPull() else { return false }
-            let speed = pan.velocity(in: v)
-            return speed.y > 0 && speed.y > abs(speed.x) * 1.2
+            guard let pan = g as? UIPanGestureRecognizer, let v = view else { return false }
+            return ZoomMath.pullBegins(fitted: v.isFitted, pageAtRest: v.handlers.canPull(), touches: pan.numberOfTouches,
+                                       velocity: pan.velocity(in: v))
         }
     }
 }

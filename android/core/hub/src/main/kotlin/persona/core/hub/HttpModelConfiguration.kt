@@ -65,6 +65,21 @@ class HttpModelConfiguration internal constructor(
         if (failure.status == 409) ModelProfileSave.Conflict else throw failure
     }
 
+    override suspend fun deactivateProfile(): ModelProfilesView =
+        JsonCodec.decodeFromString(call(profilePath("deactivate"), "POST", emptyBody = true))
+
+    override suspend fun deleteProfile(id: String, revision: Long?): ModelProfileSave = try {
+        ModelProfileSave.Saved(JsonCodec.decodeFromString(call(profilePathWithRevision(revision, id), "DELETE")))
+    } catch (failure: HubFailure) {
+        if (failure.status == 409) ModelProfileSave.Conflict else throw failure
+    }
+
+    override suspend fun clearProfiles(revision: Long?): ModelProfileSave = try {
+        ModelProfileSave.Saved(JsonCodec.decodeFromString(call(profilePathWithRevision(revision), "DELETE")))
+    } catch (failure: HubFailure) {
+        if (failure.status == 409) ModelProfileSave.Conflict else throw failure
+    }
+
     /** A hub without model configuration answers 404 from its router, without the JSON error of a missing purpose. */
     private fun missing(failure: HubFailure): Exception = when {
         failure.status != 404 -> failure
@@ -87,6 +102,15 @@ class HttpModelConfiguration internal constructor(
         .addPathSegments("api/v1/model-profiles").apply {
             segments.forEach { addPathSegment(it) }
         }.build().encodedPath
+
+    private fun profilePathWithRevision(revision: Long?, vararg segments: String): String {
+        val url = HttpUrl.Builder().scheme("https").host("example.com")
+            .addPathSegments("api/v1/model-profiles").apply {
+                segments.forEach { addPathSegment(it) }
+                revision?.let { addQueryParameter("revision", it.toString()) }
+            }.build()
+        return url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+    }
 
     private companion object {
         val json = "application/json; charset=utf-8".toMediaType()

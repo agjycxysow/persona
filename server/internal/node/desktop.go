@@ -8,6 +8,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -17,6 +18,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func init() {
+	nodeRPC("desktop.status", func(_ *Node, ctx context.Context, _ json.RawMessage) (proto.Desktop, error) {
+		return desktopStatus(ctx), nil
+	})
+}
 
 // desktopPortEnv names the port this computer's VNC server listens on (1-65535), for a server set up away from the
 // defaults: with it the node looks only there. Without it the node looks at 5900, then at 5901-5909 (displays :1 to

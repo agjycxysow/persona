@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -333,6 +334,17 @@ func (m *containerWorkspaceMemStore) BeginTaskWorkspace(ctx context.Context, tod
 		Repositories:  []taskworkspace.Instance{},
 		Revision:      1,
 		Uses:          []string{},
+	}
+	// As repositorystore: a cancelled head hands its Node receipt to the new operation.
+	if cur := m.workspaces[m.heads[todo]]; cur != nil && cur.State == "cancelled" && len(replacing) == 0 {
+		if cur.Plan.Source.MachineID != plan.Source.MachineID || cur.Cleanup != nil {
+			return nil, taskworkspace.Failure("resource_conflict", "manager", op, "", "")
+		}
+		if len(cur.Uses) > 0 {
+			return nil, taskworkspace.Failure("worktree_in_use", "manager", op, "", "")
+		}
+		r.WorkspaceID = cur.WorkspaceID
+		r.PreviousOperationID = cmp.Or(cur.NodeOperationID, cur.OperationID)
 	}
 	m.workspaces[op] = r
 	m.heads[todo] = op

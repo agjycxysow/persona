@@ -77,6 +77,19 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 		}
 		if err := s.resolveApprovedAt(db.WithEndedBy(r.Context(), by), id, res, approver, expected); err != nil {
 			switch {
+			case errors.Is(err, errCodexAnswerQueued):
+				if r.Header.Get("Prefer") == "respond-async" {
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": proto.AnswerQueued})
+				} else {
+					// A client without the queued receipt would close the card on any 2xx.
+					apierr.WriteCode(w, http.StatusConflict, "answer_queued", i18n.Err("assistant-codex_delivery.queued"))
+				}
+			case errors.Is(err, errCodexAnswerUnconfirmed):
+				apierr.WriteCode(w, http.StatusConflict, proto.AnswerUnconfirmed, err)
+			case errors.Is(err, errInvalidCodexQuestionAnswer):
+				apierr.Write(w, http.StatusBadRequest, err)
 			case errors.Is(err, errOutboundSettingsChanged):
 				apierr.WriteCode(w, http.StatusConflict, "outbound_settings_changed", err)
 			case errors.Is(err, errOutboundOwnerAnswer):
@@ -180,6 +193,10 @@ func (s *Service) writeEnded(ctx context.Context, w http.ResponseWriter, id stri
 			out["resolution"] = kept
 		}
 		apierr.WriteJSON(w, out)
+		return
+	}
+	if status == "failed" && strings.HasPrefix(id, "cxq_") {
+		apierr.WriteCode(w, http.StatusGone, proto.CodexAnswerGone, i18n.Err("assistant-codex_delivery.gone"))
 		return
 	}
 	body := apierr.Body(http.StatusGone, "", err)
@@ -329,6 +346,10 @@ func (s *Service) localFleetAppCall(ctx context.Context, p AppCall) (json.RawMes
 		}
 	case assistantwire.InteractionsAnswer:
 		ok, err := s.answerQuestion(a.MachineID, a.SessionID, a.InteractionID, a.Answers, a.Reason)
+		if errors.Is(err, errCodexAnswerQueued) {
+			out = map[string]any{"ok": true, "status": proto.AnswerQueued}
+			break
+		}
 		if err != nil {
 			return nil, true, err
 		}
@@ -408,6 +429,9 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 		err = s.resolve(id, r)
 	} else {
 		err = s.resolveAnswerAt(ctx, id, r, true, nil, nil, &interactionExpectation{occurrence: &ix})
+	}
+	if errors.Is(err, errCodexAnswerQueued) {
+		return map[string]any{"ok": true, "status": proto.AnswerQueued}, nil
 	}
 	if err != nil {
 		if errors.Is(err, errNotPending) {

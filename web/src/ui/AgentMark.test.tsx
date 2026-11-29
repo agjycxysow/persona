@@ -18,14 +18,21 @@ describe("AgentMark", () => {
     expect(draw("gemini-cli")).toBe(draw("gemini"));
   });
 
-  it("draws the one-color marks as templates in the text color and Claude in its own color", () => {
-    for (const a of MARKED_AGENTS.filter((x) => x !== "claude")) {
+  it("draws monochrome marks in the text color, trae in brand green, and multi-color brands as original color artwork", () => {
+    const colored = new Set(["claude", "gemini", "agy", "dsh"]);
+    for (const a of MARKED_AGENTS.filter((x) => !colored.has(x) && x !== "trae")) {
       const html = draw(a);
       expect(html).toContain("bg-current");
       expect(html).toContain("mask");
       expect(html).not.toContain("<img");
     }
-    expect(draw("claude")).toContain("<img");
+    const traeHtml = draw("trae");
+    expect(traeHtml).toContain("var(--brand-trae)");
+    expect(traeHtml).toContain("mask");
+    expect(traeHtml).not.toContain("<img");
+    for (const a of colored) {
+      expect(draw(a)).toContain("<img");
+    }
     expect(draw("codex")).toContain("text-ink-2"); // read in light and dark: the text color, not a fixed one
     expect(draw("codex", { className: "text-current" })).not.toContain("text-ink-2");
   });

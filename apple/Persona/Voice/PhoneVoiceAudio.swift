@@ -495,6 +495,7 @@ nonisolated final class VoiceInputProbe: @unchecked Sendable {
     /// Only after `VoiceCapture.plan` said the input starts: the first read of `engine.inputNode` sets the I/O unit up.
     private func build(voiceProcessing: Bool) throws {
         let engine = AVAudioEngine()
+        let previouslyCancelledEcho = cancelsEcho
         cancelsEcho = false
         if voiceProcessing {
             do {
@@ -524,6 +525,7 @@ nonisolated final class VoiceInputProbe: @unchecked Sendable {
             do { try plain.start() } catch { throw VoiceAudioError.engine }
             self.engine = plain
         }
+        if cancelsEcho != previouslyCancelledEcho { events?(.echoCancellation(cancelsEcho)) }
     }
 
     /// The tap and the converter for the input's format as it is now, and a player at the output rate.

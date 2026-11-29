@@ -95,20 +95,20 @@ func (s *Service) execDecl(ctx context.Context) execDecl {
 		runtime := l.AgentType()
 		addRuntime(runtime)
 		channel := cmp.Or(l.Channel, l.Name)
-		sup, ok := d.channels[channel]
-		if !ok || l.Channel == "" {
+		if _, ok := d.channels[channel]; !ok || l.Channel == "" {
+			// A Persona-managed launcher of its own (not yet folded into a channel) is a channel of one runtime:
+			// nothing else starts on it.
 			p := managedProtocol(l.ManagedLauncher, d.runtimes)
-			sup = proto.ChannelSupply{Name: channel, DisplayName: l.DisplayName, Kind: proto.ChannelManaged,
-				Models: channelModels(l.Models, p), Rev: l.rev()}
+			sup := proto.ChannelSupply{Name: channel, DisplayName: l.DisplayName, Kind: proto.ChannelManaged,
+				Runtime: runtime, Models: channelModels(l.Models, p), Rev: l.rev()}
 			if p != "" {
 				sup.Endpoints = []proto.WireProtocol{p}
 			}
 			if g, ok := cfg.launcherGroup(l.Name); ok && g.QuotaPool != nil && g.QuotaPool.valid() {
 				sup.Quota = &proto.ChannelQuota{Source: g.QuotaPool.Source, Provider: g.QuotaPool.Provider}
 			}
+			d.channels[channel] = sup
 		}
-		sup.Runtimes, sup.Aliases = execAdd(sup.Runtimes, runtime), execAdd(sup.Aliases, l.Name)
-		d.channels[channel] = sup
 		aliases[l.Name] = execAlias{name: l.Name, spec: proto.ExecutionSpec{Runtime: runtime, Channel: channel,
 			Model: l.Model, Effort: l.Effort}}
 	}
@@ -134,12 +134,9 @@ func (s *Service) execDecl(ctx context.Context) execDecl {
 				addRuntime(runtime)
 				channel, kind := snapshotChannel(l, runtime)
 				mr.Runtimes, mr.Channels = execAdd(mr.Runtimes, runtime), execAdd(mr.Channels, channel)
-				sup, ok := d.channels[channel]
-				if !ok {
-					sup = proto.ChannelSupply{Name: channel, Kind: kind}
+				if _, ok := d.channels[channel]; !ok {
+					d.channels[channel] = proto.ChannelSupply{Name: channel, Kind: kind, Runtime: runtime}
 				}
-				sup.Runtimes, sup.Aliases = execAdd(sup.Runtimes, runtime), execAdd(sup.Aliases, l.Name)
-				d.channels[channel] = sup
 				if _, taken := aliases[l.Name]; !taken {
 					aliases[l.Name] = execAlias{name: l.Name, spec: proto.ExecutionSpec{Runtime: runtime, Channel: channel,
 						Model: l.Model}}
@@ -151,7 +148,28 @@ func (s *Service) execDecl(ctx context.Context) execDecl {
 	for _, name := range slices.Sorted(maps.Keys(aliases)) {
 		d.aliases = append(d.aliases, aliases[name])
 	}
+	d.channels = runnableRuntimes(d.channels, d.runtimes)
 	return d
+}
+
+// runnableRuntimes is channels with each one's Runtimes computed from the declarations: its own runtime, or, for a
+// managed channel of none, every managed runtime that speaks one of its protocols, by name.
+func runnableRuntimes(channels map[string]proto.ChannelSupply, runtimes map[string]proto.RuntimeCapability) map[string]proto.ChannelSupply {
+	for name, ch := range channels {
+		ch.Runtimes = nil
+		switch {
+		case ch.Runtime != "":
+			ch.Runtimes = []string{ch.Runtime}
+		case ch.Kind == proto.ChannelManaged:
+			for _, r := range slices.Sorted(maps.Keys(runtimes)) {
+				if rc := runtimes[r]; rc.Managed && slices.ContainsFunc(ch.Endpoints, rc.Speaks) {
+					ch.Runtimes = append(ch.Runtimes, r)
+				}
+			}
+		}
+		channels[name] = ch
+	}
+	return channels
 }
 
 // catalog is the declarations as GET /api/v1/execution/catalog shows them, each list in name order.

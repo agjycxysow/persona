@@ -1,4 +1,5 @@
 {
+  "answer_delivery_failed": "{session} の質問カード {card} への回答は配信を確認できませんでした：{error}。回答は配信済みとして記録されていません。再送する前に配信を確認し、Agent が回答を受け取ったと判断しないでください。",
   "tool_loop_question": "このエージェントはループに陥っているようです。",
   "tool_loop_interrupt": "中断",
   "tool_loop_continue": "実行を続ける",
@@ -18,6 +19,8 @@
   "transient_retrying": "モデルサービスの一時的なエラー。自動で再試行します",
   "upstream_unavailable_retrying": "モデルサービスが利用できません（再試行中）：{error}",
   "upstream_unavailable_stopped": "モデルサービスが利用できません（停止中）：{error}",
+  "runtime_step_desync_retrying": "エージェントのランタイムが自身のツール手順を取り消しました。1 回だけ自動で続行します",
+  "runtime_step_desync_stopped": "エージェントのランタイムが再び自身のツール手順を取り消しました（停止中）：{error}",
   "upstream_unavailable_streak_retrying": "モデルサービスが利用できません（{n}回連続で失敗、再試行中）：{error}",
   "upstream_unavailable_streak_stopped": "モデルサービスが利用できません（{n}回連続で失敗、停止中）：{error}",
   "model_error": "モデルサービスのエラー：{error}",

@@ -1,23 +1,25 @@
 import Foundation
 import Observation
 
-/// Which source slice the Messages page shows (orthogonal to the Feishu Unread filter).
+/// Which source slice the Messages page shows (orthogonal to the Unread filter).
 nonisolated enum LarkFeedScope: Hashable, Sendable {
     case all
+    case source(String)
     case agents
     case coding
 }
 
-/// One row of the Messages page: a Feishu chat, a personal Agent, or an active coding Agent (web `modules/lark/mixed-feed.ts`).
+/// One row of the Messages page: a messaging conversation, a personal Agent, or an active coding Agent (web `modules/lark/mixed-feed.ts`).
 nonisolated enum LarkFeedRow: Identifiable, Hashable, Sendable {
     case chat(LarkConversation)
     case agent(PersonalAgentSession)
     case coding(Session)
 
-    /// A chat's id as it is, Agents under their own prefixes, so none ever meet in a `ForEach` or a scroll anchor.
+    /// Legacy chats keep their raw id; multi-source chats use their source-scoped key so identical ids across sources
+    /// never collide in a `ForEach` or scroll anchor. Agents stay under their own prefixes.
     var id: String {
         switch self {
-        case .chat(let c): c.id
+        case .chat(let c): c.sourceID == nil ? c.id : c.key
         case .agent(let s): LarkAgentFeed.key(s.id)
         case .coding(let s): LarkAgentFeed.codingKey(s.key)
         }
@@ -162,23 +164,39 @@ nonisolated enum LarkAgentFeed {
              mutedCoding: [], query: query, scope: agentsOnly ? .agents : .all, unreadOnly: unreadOnly)
     }
 
-    /// The page's list combining Feishu chats, personal Agents, and active coding Agents.
-    /// `chats` is the caller's already-filtered Feishu list (`LarkConversationsModel.listed`, already filtered by
-    /// `LarkConversationsModel` when `filter == .unread` so gateway unread semantics stay intact); `loaded` is the
-    /// loaded Feishu pages used for the paging boundary; `unreadOnly` filters the personal and coding Agents.
+    /// Merges conversations from multiple messaging sources newest-first with deterministic key tie-breaking.
+    static func mergeSources(_ lists: [[LarkConversation]]) -> [LarkConversation] {
+        let flat = lists.flatMap { $0 }
+        guard lists.count > 1 else { return flat }
+        return flat.sorted { a, b in
+            let ta = time(a), tb = time(b)
+            return ta != tb ? ta > tb : a.key < b.key
+        }
+    }
+
+    /// The page's list combining messaging conversations, personal Agents, and active coding Agents.
+    /// `chats` is the caller's already-filtered conversation list (for legacy Lark, `LarkConversationsModel.listed`,
+    /// already filtered when `filter == .unread`); `loaded` is the loaded pages used for the paging boundary;
+    /// `unreadOnly` filters personal and coding Agents.
     static func rows(chats: [LarkConversation], loaded: [LarkConversation], more: Bool,
                      agents: [PersonalAgentSession], coding: [Session], mutedCoding: Set<SessionKey> = [],
                      query: String, scope: LarkFeedScope, unreadOnly: Bool) -> [LarkFeedRow] {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let pickedAgents = scope == .coding ? [] : agents.filter { matches($0, query) && (!unreadOnly || $0.unreadCount > 0) }
-        let pickedCoding = scope == .agents ? [] : eligibleCoding(coding).filter {
-            matches($0, query) && (!unreadOnly || isUnreadCoding($0, muted: mutedCoding.contains($0.key)))
-        }
+        let pickedAgents = (scope == .all || scope == .agents)
+            ? agents.filter { matches($0, query) && (!unreadOnly || $0.unreadCount > 0) }
+            : []
+        let pickedCoding = (scope == .all || scope == .coding)
+            ? eligibleCoding(coding).filter {
+                matches($0, query) && (!unreadOnly || isUnreadCoding($0, muted: mutedCoding.contains($0.key)))
+            }
+            : []
         switch scope {
         case .agents:
             return newest(pickedAgents).map(LarkFeedRow.agent)
         case .coding:
             return newestCoding(pickedCoding).map(LarkFeedRow.coding)
+        case .source(let sourceID):
+            return chats.filter { $0.sourceID == sourceID }.map(LarkFeedRow.chat)
         case .all:
             let shownA = searching ? pickedAgents : shown(pickedAgents, loaded: loaded, more: more)
             let shownC = searching ? pickedCoding : shownCoding(pickedCoding, loaded: loaded, more: more)
@@ -191,13 +209,22 @@ nonisolated enum LarkAgentFeed {
         shelf(chats: chats, agents: agents, pins: pins, coding: [], codingPins: [], scope: agentsOnly ? .agents : .all)
     }
 
-    /// The shelf: pinned chats in the gateway's order with pinned personal Agents and coding Agents by latest activity.
+    /// The shelf: pinned chats with pinned personal Agents and coding Agents by latest activity.
     static func shelf(chats: [LarkConversation], agents: [PersonalAgentSession], pins: [String],
                       coding: [Session], codingPins: Set<SessionKey>, scope: LarkFeedScope) -> [LarkFeedRow] {
         let byID = Dictionary(agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let pinnedAgents = scope == .coding ? [] : pins.compactMap { byID[$0] }
-        let pinnedCoding = scope == .agents ? [] : eligibleCoding(coding).filter { codingPins.contains($0.key) }
-        return interleave(scope == .all ? chats : [], pinnedAgents, coding: pinnedCoding)
+        let pinnedAgents = (scope == .all || scope == .agents) ? pins.compactMap { byID[$0] } : []
+        let pinnedCoding = (scope == .all || scope == .coding) ? eligibleCoding(coding).filter { codingPins.contains($0.key) } : []
+        switch scope {
+        case .all:
+            return interleave(chats, pinnedAgents, coding: pinnedCoding)
+        case .source(let sourceID):
+            return chats.filter { $0.sourceID == sourceID }.map(LarkFeedRow.chat)
+        case .agents:
+            return interleave([], pinnedAgents, coding: [])
+        case .coding:
+            return interleave([], [], coding: pinnedCoding)
+        }
     }
 
     /// The second line of a personal Agent's row: its latest message on one line, "Me: …" for the user's own; nil without one.

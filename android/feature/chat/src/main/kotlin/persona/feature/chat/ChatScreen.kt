@@ -615,6 +615,18 @@ private fun ChatPage(
     // Drawn whatever the composer area shows: a read-only assistant conversation's task cards open their sheet too. A
     // wide window's page is drawn over the chat instead (below).
     if (pushedDetail == null) taskHost?.let { AssistantTaskSheets(it) }
+    interactionController.routeAttachmentPrompt.value?.let { prompt ->
+        JDialog(
+            onDismiss = { interactionController.routeAttachmentPrompt.value = null },
+            title = res.getString(R.string.chat_tasks_route_attachment_title, prompt.title),
+            text = res.getString(R.string.chat_tasks_route_attachment_body),
+            confirm = res.getString(R.string.chat_tasks_route_attachment_persona) to prompt.sendToPersona,
+            dismiss = res.getString(R.string.chat_tasks_route_attachment_task) to {
+                interactionController.routeAttachmentPrompt.value = null
+                openTaskChatOrDetail(taskHost, prompt.todoId)
+            },
+        )
+    }
     if (backgroundOpen) CompositionLocalProvider(LocalAssistantTaskHost provides taskHost) {
         AssistantBackgroundRecords(assistantPresentation.background, key, loader,
             onToggle = ::toggle, onFold = ::expand, folding = folding, foldErrors = foldErrors, hideTaskPrompts = foldsBackground,
@@ -867,9 +879,10 @@ private fun ChatPage(
                             return@footer
                         }
                         ChatFooterColumn(trayFooterBudget, Modifier.onSizeChanged { footerHeight = it.height }) {
-                            if (renderStyle == ChatRenderStyle.Assistant && (status.submitting ||
-                                    (status.processing && keptMessages.none { it.hasDeliveryReason }) ||
-                                    (status.unconfirmed && sendReceipts.isNotEmpty()))) StatusLine(status)
+                            if (renderStyle == ChatRenderStyle.Assistant) {
+                                assistantChatFooterStatus(status, messages, composerDeliveries, sendReceipts, keptMessages, glass)
+                                    ?.let { StatusLine(it) }
+                            }
                             if (renderStyle != ChatRenderStyle.Assistant) ChatSessionStatusLine(status, session, snapshot.turnDurationSeconds, projection.turns.lastOrNull()?.toolCount ?: 0,
                                 onDetails = { statusSheet = true }, terminal = terminal, draftSaveError = statusBindings.draftSaveError,
                                 activityInHeader = activityInHeader)
@@ -1031,8 +1044,7 @@ private fun ChatPage(
                                 val claudeCommands = session?.canTypeClaudeCommands == true
                                 // Brief and Board's "Mode" sheet: a permission mode, an effort or a model to change (a
                                 // listed model needs the computer's launcher lists), or the modes a provider lists (#8261).
-                                val modeSheet = session != null && (session.canChangeModes || session.canChangeEffortOnly ||
-                                    session.canSwitchListedModes || (chrome.worktrees != null && SessionModes.listsModels(session)))
+                                val modeSheet = SessionModes.hasModeSheet(session, chrome.worktrees != null)
                                 // Persona's queue: its own messages, then those relayed from elsewhere, under its entries and right
                                 // above the composer, as iOS's footer has it (every style: it is behaviour; each draws its own strip, #4339 C6).
                                 if (renderStyle == ChatRenderStyle.Assistant && SlashCommand.mainSuggestions(composer.value.text,

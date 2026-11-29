@@ -66,6 +66,9 @@ class ShellSession(
     val knowledgeNamespace: String? = null,
     /** Saved prompts use only the selected group's socket and transport. */
     val savedPromptsConnection: OkHttpHubConnection? = null,
+    /** Latest reported host abilities from `GET /machines/{mid}/panes` (#17053). */
+    val hostAbilities: StateFlow<persona.core.domain.engines.HostAbilitiesSnapshot> =
+        MutableStateFlow(persona.core.domain.engines.HostAbilitiesSnapshot.EMPTY),
 ) {
     val agents = object : AgentsDependencies {
         override fun sessions() = this@ShellSession.sessions
@@ -79,6 +82,7 @@ class ShellSession(
         override fun hubUpdates() = this@ShellSession.hubUpdates
         override fun machines() = this@ShellSession.machines
         override fun listAdapter() = this@ShellSession.listAdapter
+        override fun hostAbilities() = this@ShellSession.hostAbilities
     }
 }
 
@@ -182,7 +186,7 @@ class AppServices @Inject constructor(
                     modules = moduleServices, features = socket.serverFeatures, groups = hubGroups, tasks = tasksStore, hubUpdates = hubUpdates,
                     hubAddresses = { listOf(data.credentials.hubAddress) + data.credentials.candidateAddresses + socket.knownAddresses() },
                     computers = computers, listAdapter = app.agentListAdapter, knowledgeNamespace = stack.namespace,
-                    savedPromptsConnection = socket)
+                    savedPromptsConnection = socket, hostAbilities = shell.hostAbilities)
                 try {
                     coroutineScope {
                         launch {

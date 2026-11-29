@@ -286,6 +286,15 @@ function recordColdSnapshot(buf: ColdBuffer | null, snap: AttentionSnapshot, now
 
 // ── the hook ─────────────────────────────────────────────
 
+/** Remove the signed-in page's native badge before it leaves. */
+export function clearDesktopBadge(): void {
+  try {
+    window.personaDesktop?.setBadge?.(0);
+  } catch {
+    // A closing desktop bridge must not interrupt sign-out.
+  }
+}
+
 /**
  * The tab title (`label` is the page's label, as App works it out), the favicon badge, the sounds and the system
  * notifications. `pane` is the agent conversation on the page, if any: it is not announced while the window is focused.
@@ -301,6 +310,8 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     setFaviconBadge(needs);
     window.personaDesktop?.setBadge(needs);
   }, [needs]);
+  // A revoked credential unmounts the signed-in shell without navigating.
+  useEffect(() => clearDesktopBadge, []);
 
   // Arm gesture-driven AudioContext unlock synchronously so a first-paint click or key is never missed.
   useEffect(armAudio, []);

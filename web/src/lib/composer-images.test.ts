@@ -115,6 +115,14 @@ describe("composer image draft persistence", () => {
     expect(restoredPick.data).toBe(picked.data);
   });
 
+  it("keeps the synchronous marker when only the saved draft survives a reload", async () => {
+    images.setComposerImages(key, [picture()]);
+    await saved();
+    await reload();
+    expect(images.getComposerImages(key)).toEqual([]);
+    expect(hasImageDraft(key)).toBe(true);
+  });
+
   it.each(["remove", "send"] as const)("deletes the saved record after %s and releases the preview", async (action) => {
     const draft = picture();
     images.setComposerImages(key, [draft]);

@@ -264,15 +264,24 @@ func withSettingsEnv(p Probe, home string) Probe {
 
 // settingsArg is the last --settings in args, "" for none: Claude Code keeps only the last one.
 func settingsArg(args []string) string {
-	s := ""
+	arg, _ := settingsArgIndex(args)
+	return arg
+}
+
+// settingsArgIndex gives the last settings value and the argument holding it, before any prompt separator.
+func settingsArgIndex(args []string) (string, int) {
+	s, index := "", -1
 	for i, a := range args {
+		if a == "--" {
+			break
+		}
 		if a == "--settings" && i+1 < len(args) {
-			s = args[i+1]
+			s, index = args[i+1], i+1
 		} else if v, ok := strings.CutPrefix(a, "--settings="); ok {
-			s = v
+			s, index = v, i
 		}
 	}
-	return s
+	return s, index
 }
 
 // --- what the probe means ---

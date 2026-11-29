@@ -694,9 +694,9 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
     val decorators = AppTab.entries.associateWith { tab -> key(tab) {
         listOf(rememberSaveableStateHolderNavEntryDecorator<NavKey>(), rememberViewModelStoreNavEntryDecorator<NavKey>())
     } }
-    // The current assistant's authoritative cards (ShellCounts): a display copy stays in its conversation only.
+    // The current assistant's visible, authoritative cards for the shell's badges and Needs you.
     val aggregatePending = remember(pending) { pending.filterNot { it.isDisplayMirror } }
-    val shownPending = aggregatePending.filter(counts::owned)
+    val shownPending = aggregatePending.filter { counts.owned(it) && counts.directoryVisible(it) }
     val assistantRequests = shownPending.filter { currentKind(SessionKey(it.machineId, it.sessionId)) == ConversationKind.Assistant }
     val agentRequests = shownPending - assistantRequests.toSet()
     // The Agents tab counts its waiting agents, one per session (ShellCounts.agentsWaiting), as iOS and the web do.

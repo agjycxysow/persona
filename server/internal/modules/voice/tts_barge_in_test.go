@@ -749,7 +749,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plTTS := ttsPlugin(t, upTTS, ttsSrv, agentHub(t).server(t), nil)
 			aTTS := dialApp(t, plTTS, boundStart("a1", nil), hdr)
-			aTTS.until(ofType("ready"))
+			if ready := aTTS.until(ofType("ready")); ready["streaming_tts"] != true {
+				t.Fatalf("streaming TTS was not announced: %v", ready)
+			}
 			instTTS := upTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if !strings.Contains(instTTS, wantByLang[lang]) {
 				t.Fatalf("TTS bound call (%s) instructions missing %q", lang, wantByLang[lang])
@@ -763,7 +765,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plNoTTS := testPlugin(t, liveProvider(upNoTTS), agentHub(t).server(t))
 			aNoTTS := dialApp(t, plNoTTS, boundStart("a1", nil), hdr)
-			aNoTTS.until(ofType("ready"))
+			if ready := aNoTTS.until(ofType("ready")); ready["streaming_tts"] != false {
+				t.Fatalf("non-streaming call must announce false: %v", ready)
+			}
 			instNoTTS := upNoTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if strings.Contains(instNoTTS, wantByLang[lang]) {
 				t.Fatalf("non-TTS bound call (%s) instructions unexpectedly included %q", lang, wantByLang[lang])
@@ -781,7 +785,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plTTS := ttsPlugin(t, upTTS, ttsSrv, roomHub(t).server(t), nil)
 			aTTS := dialApp(t, plTTS, meetingStart("rec1", "room1", nil), hdr)
-			aTTS.until(ofType("ready"))
+			if ready := aTTS.until(ofType("ready")); ready["streaming_tts"] != true {
+				t.Fatalf("streaming TTS was not announced: %v", ready)
+			}
 			instTTS := upTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if !strings.Contains(instTTS, wantByLang[lang]) {
 				t.Fatalf("TTS meeting call (%s) instructions missing %q", lang, wantByLang[lang])
@@ -794,7 +800,9 @@ func TestTTSInstructionsIncludeAfterAckOnlyWithTTS(t *testing.T) {
 			})
 			plNoTTS := testPlugin(t, liveProvider(upNoTTS), roomHub(t).server(t))
 			aNoTTS := dialApp(t, plNoTTS, meetingStart("rec1", "room1", nil), hdr)
-			aNoTTS.until(ofType("ready"))
+			if ready := aNoTTS.until(ofType("ready")); ready["streaming_tts"] != false {
+				t.Fatalf("non-streaming call must announce false: %v", ready)
+			}
 			instNoTTS := upNoTTS.next("session.start")["session"].(map[string]any)["instructions"].(string)
 			if strings.Contains(instNoTTS, wantByLang[lang]) {
 				t.Fatalf("non-TTS meeting call (%s) instructions unexpectedly included %q", lang, wantByLang[lang])

@@ -44,7 +44,7 @@ const (
 
 // hierarchyWireLayout is the layout hash of SessionHierarchy and SessionChildren, whose members appendSession writes
 // on the row: while either differs, appendSession leaves every session to the reflect encoder, as for sessionWireLayout.
-const hierarchyWireLayout = 0x3903526277357cf7
+const hierarchyWireLayout = 0x4ca7fb6a7c907036
 
 // hierarchyLayout hashes SessionHierarchy's fields, then SessionChildren's.
 func hierarchyLayout() uint64 {
@@ -340,7 +340,11 @@ func appendSession(b []byte, s *Session) ([]byte, bool) {
 		}
 		w.boolean(`"botmux_external_trigger":`, h.BotmuxExternalTrigger, true)
 		w.str(`"botmux_external_trigger_reason":`, string(h.BotmuxExternalTriggerReason), true)
+		if h.PromptCache != nil {
+			w.value(`"prompt_cache":`, h.PromptCache)
+		}
 	}
+	w.currentSummary(s)
 	w.boolean(legacyStartedMember, s.StartedByPersona, false) // sessionWire's legacy key (compatibility.go)
 	return append(w.b, '}'), w.ok
 }
@@ -399,6 +403,19 @@ func (w *wireWriter) strs(k string, v []string) {
 		w.b = appendWireString(w.b, s)
 	}
 	w.b = append(w.b, ']')
+}
+
+// currentSummary writes the derived one-line progress text without allocating. A Session does not store the field:
+// it is omitted for every non-working row and for a working row with no visible activity or last text.
+func (w *wireWriter) currentSummary(s *Session) {
+	src := currentSummarySource(s)
+	if src == "" {
+		return
+	}
+	var buf [currentSummaryMax * utf8.UTFMax]byte
+	text := appendCurrentSummaryText(buf[:0], src)
+	w.key(`"current_summary":`)
+	w.b = appendWireBytes(w.b, text)
 }
 
 // time writes t as time.Time's MarshalJSON does (RFC 3339 with nanoseconds); a year it refuses is left to it.
@@ -553,6 +570,53 @@ func appendWireString(b []byte, s string) []byte {
 		switch {
 		case r == utf8.RuneError && n == 1:
 			b = append(append(b, s[start:i]...), "\ufffd"...)
+		case r == '\u2028' || r == '\u2029':
+			b = append(append(b, s[start:i]...), '\\', 'u', '2', '0', '2', wireHex[r&0xf])
+		default:
+			i += n
+			continue
+		}
+		i += n
+		start = i
+	}
+	return append(append(b, s[start:]...), '"')
+}
+
+// appendWireBytes writes valid UTF-8 bytes as appendWireString writes the same text, without converting them to a
+// string.
+func appendWireBytes(b, s []byte) []byte {
+	b = append(b, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+				i++
+				continue
+			}
+			b = append(b, s[start:i]...)
+			switch c {
+			case '"', '\\':
+				b = append(b, '\\', c)
+			case '\b':
+				b = append(b, '\\', 'b')
+			case '\f':
+				b = append(b, '\\', 'f')
+			case '\n':
+				b = append(b, '\\', 'n')
+			case '\r':
+				b = append(b, '\\', 'r')
+			case '\t':
+				b = append(b, '\\', 't')
+			default:
+				b = append(b, '\\', 'u', '0', '0', wireHex[c>>4], wireHex[c&0xf])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, n := utf8.DecodeRune(s[i:])
+		switch {
 		case r == '\u2028' || r == '\u2029':
 			b = append(append(b, s[start:i]...), '\\', 'u', '2', '0', '2', wireHex[r&0xf])
 		default:

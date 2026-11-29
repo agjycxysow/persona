@@ -8,6 +8,7 @@ import { currentLanguage, formatDate, t } from "../../i18n";
 import { api, ApiError, enc, errorText, getToken, isAbort } from "../../lib/api";
 import { BASE } from "../../lib/base";
 import { writableHere } from "../../lib/files-nav";
+import { isWindowsDriveRoot, normalizeWindowsFolder, pathBreadcrumbs } from "../../lib/folder-picker";
 import { openPanel } from "../../lib/panel";
 import { hubHas, useStore } from "../../lib/store";
 import { FileInfoDialog } from "../session/files/FileInfo";
@@ -32,7 +33,7 @@ export interface MachineFileRoot {
   id: string;
   label: string;
   path: string;
-  kind: "home" | "workspace" | "config" | string;
+  kind: "home" | "drive" | "workspace" | "config" | string;
   exists: boolean;
 }
 
@@ -206,6 +207,8 @@ function rootKindLabel(kind: string): string {
   switch (kind) {
     case "home":
       return t("machines-files.root_home");
+    case "drive":
+      return t("machines-files.root_drive");
     case "workspace":
       return t("machines-files.root_workspace");
     default:
@@ -278,7 +281,11 @@ export function FileBrowserPanel({ path, routed, ...props }: MachineToolProps & 
 
 function FileBrowser({ machine, path, routed }: { machine?: Machine } & DirectoryTarget) {
   const [roots, setRoots] = useState<MachineFileRoot[]>([]);
+  const [rootsLoading, setRootsLoading] = useState(false);
+  const [rootsError, setRootsError] = useState("");
+  const [rootsReload, setRootsReload] = useState(0);
   const [dir, setDir] = useState<MachineFileListResponse | null>(null);
+  const [drivesView, setDrivesView] = useState(false);
   const [legacy, setLegacy] = useState(false);
   const [pathInput, setPathInput] = useState(path || "~");
   const [filter, setFilter] = useState("");
@@ -388,6 +395,16 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
   }, []);
 
   const folder = dir?.path || path || "~";
+  const driveRoots = useMemo(() => roots.filter((root) => root.kind === "drive"), [roots]);
+  const quickRoots = useMemo(() => roots.filter((root) => root.kind !== "drive"), [roots]);
+  const windowsFiles = machine?.os?.toLowerCase() === "windows" || driveRoots.length > 0;
+  const breadcrumbs = useMemo(() => pathBreadcrumbs(dir?.path ?? ""), [dir?.path]);
+  const atDriveRoot = isWindowsDriveRoot(dir?.path ?? "");
+  const canUp = !drivesView && (Boolean(dir?.parent) || (atDriveRoot && driveRoots.length > 0));
+  const visibleDrives = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    return query ? driveRoots.filter((drive) => `${drive.label} ${drive.path}`.toLowerCase().includes(query)) : driveRoots;
+  }, [driveRoots, filter]);
   const reload = () => { if (machine?.online) void loadDirectory(machine.id, folder); };
   const ops = useFileOps({ mid: machine?.id ?? "", cwd: folder, onChanged: reload });
   const features = useStore(s => s.features);
@@ -440,8 +457,8 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     setInfo(null);
     setPermissions(null);
     setMenu(null);
-    setRoots([]);
     setDir(null);
+    setDrivesView(false);
     setDirError("");
     setDirNotice("");
     setSelectedEntry(null);
@@ -458,27 +475,65 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     resetEditor();
     if (!machine?.online) return;
 
-    const ctrl = new AbortController();
     void loadDirectory(machine.id, path || "~");
-    api<MachineFileRootsResponse>(`/machines/${enc(machine.id)}/files/roots`, { signal: ctrl.signal })
-      .then((res) => {
-        if (ctrl.signal.aborted) return;
-        setRoots(res.roots ?? []);
-      })
-      .catch(() => {}); // Root shortcuts are optional. Directory failures appear in the listing.
 
     return () => {
-      ctrl.abort();
       dirAbort.current?.abort();
       fileAbort.current?.abort();
       uploadXhrRef.current?.abort();
     };
   }, [machine?.id, machine?.online, loadDirectory, resetEditor, path]);
 
+  useEffect(() => {
+    if (!machine?.online) {
+      setRoots([]);
+      setRootsLoading(false);
+      setRootsError("");
+      return;
+    }
+    const ctrl = new AbortController();
+    setRoots([]);
+    setRootsLoading(true);
+    setRootsError("");
+    api<MachineFileRootsResponse>(`/machines/${enc(machine.id)}/files/roots`, { signal: ctrl.signal })
+      .then((res) => {
+        if (!ctrl.signal.aborted) setRoots(res.roots ?? []);
+      })
+      .catch((error) => {
+        if (!ctrl.signal.aborted && !isAbort(error)) {
+          setRoots([]);
+          setRootsError(errorText(error));
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setRootsLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [machine?.id, machine?.online, rootsReload]);
+
   const browse = useCallback((mid: string, next: string) => {
-    if (routed && next !== path) navigate({ name: "machine", mid, subview: "files", path: next });
-    else void loadDirectory(mid, next);
-  }, [routed, path, loadDirectory]);
+    const target = windowsFiles ? normalizeWindowsFolder(next) : next;
+    setDrivesView(false);
+    if (routed && target !== path) navigate({ name: "machine", mid, subview: "files", path: target });
+    else void loadDirectory(mid, target);
+  }, [routed, path, loadDirectory, windowsFiles]);
+
+  const openDrives = useCallback(() => {
+    dirAbort.current?.abort();
+    setLoadingDir(false);
+    setDrivesView(true);
+    setFilter("");
+    setSelectedEntry(null);
+    setPreview(null);
+    setTail(null);
+    setFileError("");
+    setCreateKind(null);
+    setRenameTarget(null);
+    setDeleteTarget(null);
+    setPendingUpload(null);
+    setUploadSensitiveAck(false);
+    resetEditor();
+  }, [resetEditor]);
 
   const openEntry = useCallback((entry: MachineFileEntry) => {
     if (!machine?.online) return;
@@ -934,10 +989,16 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
           </p>
         ) : (
           <>
-            {roots.length > 0 && (
+            {rootsError && (
+              <div role="alert" className="mt-3 flex items-center gap-2 rounded-control bg-red-tint px-3 py-2 text-xs text-red">
+                <span className="min-w-0 flex-1">{t("machines-files.drives_load_failed", { error: rootsError })}</span>
+                <Button tone="quiet" onClick={() => setRootsReload((n) => n + 1)}>{t("machines-files.retry")}</Button>
+              </div>
+            )}
+            {quickRoots.length > 0 && (
               <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label={t("machines-files.roots_label")}>
                 <span className="mr-1 text-xs text-ink-3">{t("machines-files.roots_label")}</span>
-                {roots.map((r) => (
+                {quickRoots.map((r) => (
                   <button
                     key={r.id}
                     type="button"
@@ -957,6 +1018,29 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                 ))}
               </div>
             )}
+            {driveRoots.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label={t("machines-files.drives_label")}>
+                <span className="mr-1 text-xs text-ink-3">{t("machines-files.drives_label")}</span>
+                {driveRoots.map((drive) => (
+                  <button
+                    key={drive.id}
+                    type="button"
+                    data-testid={`machine-drive-${drive.label}`}
+                    onClick={() => browse(machine.id, drive.path)}
+                    title={drive.path}
+                    className={cx(
+                      "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors",
+                      !drivesView && dir?.path === drive.path
+                        ? "bg-ink text-surface font-medium"
+                        : "bg-inset text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
+                    )}
+                  >
+                    <Icon name="machine" size={12} />
+                    <span>{drive.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             <form
               className="mt-3 flex flex-wrap items-center gap-2"
@@ -968,8 +1052,12 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
               <Button
                 tone="secondary"
                 icon="up"
-                disabled={!dir?.parent || loadingDir}
-                onClick={() => dir?.parent && browse(machine.id, dir.parent)}
+                disabled={!canUp || loadingDir}
+                onClick={() => {
+                  if (drivesView) return;
+                  if (dir?.parent) browse(machine.id, dir.parent);
+                  else if (atDriveRoot && driveRoots.length > 0) openDrives();
+                }}
               >
                 {t("machines-files.up")}
               </Button>
@@ -987,13 +1075,46 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
               <IconButton
                 icon="retry"
                 label={t("machines-files.refresh")}
-                disabled={loadingDir}
+                disabled={loadingDir || drivesView}
                 onClick={() => void loadDirectory(machine.id, dir?.path || pathInput || "~")}
               />
             </form>
+            <nav aria-label={t("machines-files.path_breadcrumbs")} data-testid="machine-breadcrumbs" className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs">
+              {windowsFiles && (
+                <button
+                  type="button"
+                  data-machine-crumb="this-pc"
+                  onClick={openDrives}
+                  className={cx(
+                    "rounded-[4px] px-1.5 py-0.5 transition-colors hover:bg-hover hover:text-ink",
+                    drivesView ? "bg-accent-tint font-medium text-accent-ink" : "text-ink-2",
+                  )}
+                >
+                  {t("machines-files.this_pc")}
+                </button>
+              )}
+              {!drivesView && breadcrumbs.map((seg, i) => (
+                <span key={`${seg.path}:${i}`} className="flex min-w-0 items-center gap-1">
+                  {(windowsFiles || i > 0) && <span aria-hidden className="text-ink-3">›</span>}
+                  <button
+                    type="button"
+                    data-machine-crumb={seg.path}
+                    aria-current={i === breadcrumbs.length - 1 ? "location" : undefined}
+                    title={seg.path}
+                    onClick={() => browse(machine.id, seg.path)}
+                    className={cx(
+                      "max-w-52 truncate rounded-[4px] px-1.5 py-0.5 font-mono transition-colors hover:bg-hover hover:text-ink",
+                      i === breadcrumbs.length - 1 ? "font-medium text-ink" : "text-ink-2",
+                    )}
+                  >
+                    {seg.label}
+                  </button>
+                </span>
+              ))}
+            </nav>
 
             {/* Directory write actions toolbar */}
-            {dir && (
+            {!drivesView && dir && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   tone="secondary"
@@ -1048,7 +1169,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
             )}
 
             {/* Inline Create File / Folder form */}
-            {createKind && dir && (
+            {!drivesView && createKind && dir && (
               <div className="mt-3 flex flex-col gap-2 rounded-control bg-field p-3 text-xs" data-testid="create-entry-panel">
                 <div className="font-semibold text-ink">
                   {createKind === "file" ? t("machines-files.create_file_title") : t("machines-files.create_folder_title")}
@@ -1297,34 +1418,66 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                 type="search"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder={t("machines-files.filter_placeholder")}
+                placeholder={t(drivesView ? "machines-files.drives_label" : "machines-files.filter_placeholder")}
                 aria-label={t("machines-files.filter_label")}
                 className="min-w-0 flex-1 bg-transparent text-xs text-ink outline-none placeholder:text-ink-3"
               />
-              {dir && (
+              {(dir || drivesView) && (
                 <span className="shrink-0 text-xs text-ink-3 tabular-nums">
-                  {t("machines-files.entries_count", { count: visibleEntries.length })}
+                  {t("machines-files.entries_count", { count: drivesView ? visibleDrives.length : visibleEntries.length })}
                 </span>
               )}
             </div>
 
-            {dir && writable && routed && <div className="border-b border-line">
+            {!drivesView && dir && writable && routed && <div className="border-b border-line">
               {selected ? <SelectionBar ops={ops} selected={selected} onClear={() => select(null)} /> :
                 <Button tone="quiet" onClick={() => select([])}>{t("files-ops.select")}</Button>}
             </div>}
-            {dir?.truncated && (
+            {!drivesView && dir?.truncated && (
               <p className="border-b border-line bg-orange-tint px-3 py-1.5 text-xs text-ink">
                 {t("machines-files.entries_truncated", { shown: dir.entries.length, total: dir.total })}
               </p>
             )}
 
-            {dirError && (
+            {!drivesView && dirError && (
               <p role="alert" className="m-3 rounded-control bg-red-tint px-3 py-2 text-xs text-red" data-testid="dir-error">
                 {dirError}
               </p>
             )}
 
-            {loadingDir && !dir ? (
+            {drivesView ? (
+              rootsLoading ? (
+                <div className="flex h-32 items-center justify-center"><Loading /></div>
+              ) : rootsError ? (
+                <div role="alert" className="m-3 flex items-center gap-2 rounded-control bg-red-tint px-3 py-2 text-xs text-red">
+                  <span className="min-w-0 flex-1">{t("machines-files.drives_load_failed", { error: rootsError })}</span>
+                  <Button tone="quiet" onClick={() => setRootsReload((n) => n + 1)}>{t("machines-files.retry")}</Button>
+                </div>
+              ) : driveRoots.length === 0 ? (
+                <p className="px-4 py-8 text-center text-xs text-ink-3">{t("machines-files.drives_empty")}</p>
+              ) : visibleDrives.length > 0 ? (
+                <div className="divide-y divide-line" data-testid="machine-drives">
+                  {visibleDrives.map((drive) => (
+                    <button
+                      key={drive.id}
+                      type="button"
+                      onClick={() => browse(machine.id, drive.path)}
+                      className="flex w-full items-center gap-3 px-4 py-3 text-left text-xs transition-colors hover:bg-hover"
+                    >
+                      <Icon name="machine" size={16} className="shrink-0 text-accent-ink" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-medium text-ink">{drive.label}</span>
+                        <span className="block truncate font-mono text-ink-3">{drive.path}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="px-4 py-8 text-center text-xs text-ink-3">
+                  {t("machines-files.no_filter_matches", { query: filter.trim() })}
+                </p>
+              )
+            ) : loadingDir && !dir ? (
               <div className="flex h-48 items-center justify-center">
                 <Loading />
               </div>

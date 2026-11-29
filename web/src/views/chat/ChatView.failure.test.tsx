@@ -120,7 +120,7 @@ const { toast } = await import("../../ui/atoms");
 const { t } = await import("../../i18n");
 const { applyCompleteSessions, getSession, getState, onHubEvent, send, setOutbox, subscribe } = await import("../../lib/store");
 const { setRoute } = await import("../../lib/feed");
-const { keepOutgoing, outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
+const { keepOutgoing, outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, SENT_GRACE_MS, startOutboxRechecks } = await import("../../lib/outbox");
 const { configureMessageFeedback, receiveMessageSend, resetMessageFeedback } = await import("../../lib/message-send");
 configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllowed: () => true }); // injected trusted transport
 const { SESSIONS_LOOKUP_FEATURE } = await import("../../lib/runtime-list");
@@ -710,8 +710,22 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     transcript.items = [];
   });
   const inDoubt = () => json({ error: "The message may have been sent: the computer did not answer in time.", delivered: "unknown" }, 502);
+  const returnToTab = async () => {
+    localStorage.setItem("persona.token", "fixture-token");
+    vi.useFakeTimers();
+    const stop = startOutboxRechecks();
+    try {
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await vi.advanceTimersByTimeAsync(250);
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  };
 
-  it("offers read-only Check instead of Retry; an inconclusive answer sends nothing", async () => {
+  it("quietly checks on return to the tab and offers a manual Check only after an inconclusive answer", async () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     let sending!: Promise<boolean>;
@@ -720,16 +734,22 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     answer(inDoubt());
     await act(async () => void (await sending));
     await flush();
-    const check = action(t("chat-outboxbubbles.check"));
-    expect(check).toBeDefined();
+    expect(action(t("chat-outboxbubbles.check"))).toBeUndefined();
     expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
     expect(action(t("chat-outboxbubbles.delete"))).toBeDefined();
 
+    vi.mocked(toast).mockClear();
+    await returnToTab();
+    const id = bodies[0].client_msg_id;
+    expect(transcript.reload).toHaveBeenCalledOnce();
+    expect(toast).not.toHaveBeenCalled();
+
+    const check = action(t("chat-outboxbubbles.check"));
+    expect(check).toBeDefined();
     await act(async () => check!.click());
     await flush();
-    const id = bodies[0].client_msg_id;
-    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith(`/ops/${id}`))).toBe(true);
-    expect(transcript.reload).toHaveBeenCalledOnce();
+    const checks = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith(`/ops/${id}`));
+    expect(checks.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET"]);
     expect(bodies).toHaveLength(1);
     expect(action(t("chat-outboxbubbles.check"))).toBeDefined();
     expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
@@ -744,6 +764,8 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     answer(inDoubt());
     await act(async () => void (await sending));
     await flush();
+    await returnToTab();
+    transcript.reload.mockClear();
     const id = bodies[0].client_msg_id;
     let finish!: (r: Response) => void;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).endsWith(`/ops/${id}`)
@@ -827,6 +849,7 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input).includes("/ops/")
       ? Promise.resolve(json({ id: bodies[0].client_msg_id, kind: "message", target: { path: "/api/v1/sessions/hub/c1/messages" }, state: "unknown" }))
       : Promise.resolve(json({}))));
+    await returnToTab();
     await act(async () => action(t("chat-outboxbubbles.check"))!.click());
     await flush();
     expect(toast).toHaveBeenCalledWith(t("lib-outbox.still_held"), "info");

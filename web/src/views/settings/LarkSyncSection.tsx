@@ -7,7 +7,7 @@
 // owner, created by scanning or the chat bot's app given that permission, then (2) the owner allows it, in the browser
 // (the platform comes back to /lark-oauth, LarkOAuthReturn.tsx), with a code on screen, or after adding the return
 // address to the app's settings by hand when the hub could not.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { isPolled } from "../../lib/channels";
@@ -21,7 +21,7 @@ import {
   updateSyncBinding, type LarkSyncAuthorize, type LarkSyncBinding, type LarkSyncBot, type LarkSyncView,
 } from "../../lib/lark-sync";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
-import { Button, copyText, cx, IconButton, Spinner, toast } from "../../ui/atoms";
+import { Button, copyText, cx, IconButton, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
 import { QRLinkStep, QRStep, UnsupportedStep, useStepPolling } from "./LoginSteps";
 import { Group, Pill, Row, RowConfirm, RowFailed, settingsInputClass, SettingsHint, Switch } from "./SettingsParts";
 
@@ -36,7 +36,19 @@ type Flow =
   | { phase: "authorize"; bot: string; tier: string; again: boolean; answer?: LarkSyncAuthorize; prompt?: ConnectorPrompt; error?: string };
 
 /** `appID`: the chat bot's app, read again when it changes (created by scanning above the section). */
-export function LarkSyncSection({ appID, client }: { appID?: string; client?: ScopedAssistantClient }) {
+export function LarkSyncSection({
+  appID,
+  client,
+  v2Layout = false,
+  extraRows,
+  onPresence,
+}: {
+  appID?: string;
+  client?: ScopedAssistantClient;
+  v2Layout?: boolean;
+  extraRows?: ReactNode;
+  onPresence?: (present: boolean) => void;
+}) {
   const [view, setView] = useState<LarkSyncView | null | undefined>(undefined);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
@@ -69,6 +81,10 @@ export function LarkSyncSection({ appID, client }: { appID?: string; client?: Sc
   useEffect(() => {
     void load();
   }, [load, appID]);
+
+  useEffect(() => {
+    onPresence?.(Boolean(view));
+  }, [onPresence, view]);
 
   // A sync in progress: look again every few seconds while the page is shown, until none runs.
   const running = !!view?.bindings.some((b) => b.running);
@@ -175,6 +191,7 @@ export function LarkSyncSection({ appID, client }: { appID?: string; client?: Sc
             busy={busy}
             confirm={confirm}
             setConfirm={setConfirm}
+            v2Layout={v2Layout}
             onConnect={() => startAuthorize(b.bot_id, b.tier || TIER_DOCS)}
             onUpgradeBot={() => void startUpgrade(b.bot_id, false)}
             onResume={() => void resume(b)}
@@ -210,12 +227,13 @@ export function LarkSyncSection({ appID, client }: { appID?: string; client?: Sc
           </Row>
         )}
         {!flow && (
-          <div className="px-4 py-2.5">
+          <div className={cx("px-4 py-2.5", v2Layout && "flex justify-end")}>
             <Button tone="secondary" icon="plus" onClick={() => setFlow({ phase: "choose" })}>
               {t("settings-larksync.add")}
             </Button>
           </div>
         )}
+        {extraRows}
         {error && <SettingsHint alert>{error}</SettingsHint>}
       </Group>
 
@@ -253,12 +271,13 @@ function hourText(h: number): string {
 
 // ── the list ───────────────────────────────────────────
 
-function BotBlock({ view, bot, busy, confirm, setConfirm, onConnect, onUpgradeBot, onResume, onRemoveBot, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
+function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, onUpgradeBot, onResume, onRemoveBot, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
   view: LarkSyncView;
   bot: LarkSyncBot;
   busy: string;
   confirm: string;
   setConfirm: (key: string) => void;
+  v2Layout?: boolean;
   onConnect: () => void;
   onUpgradeBot: () => void;
   onResume: () => void;
@@ -324,6 +343,7 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, onConnect, onUpgradeBo
           anyBusy={!!busy}
           confirming={confirm === b.key}
           setConfirm={setConfirm}
+          v2Layout={v2Layout}
           onToggle={(on) => onToggle(b, on)}
           onRun={() => onRun(b)}
           onUpgrade={() => onUpgrade(b)}
@@ -335,7 +355,7 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, onConnect, onUpgradeBo
   );
 }
 
-function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, setConfirm, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
+function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, setConfirm, v2Layout, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
   view: LarkSyncView;
   b: LarkSyncBinding;
   botTier?: string;
@@ -344,12 +364,14 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
   anyBusy: boolean;
   confirming: boolean;
   setConfirm: (key: string) => void;
+  v2Layout?: boolean;
   onToggle: (on: boolean) => void;
   onRun: () => void;
   onUpgrade: () => void;
   onReauthorize: () => void;
   onRemove: () => void;
 }) {
+  const menu = useMenu();
   const name = bindingTitle(view, b);
   const state = healthOf(b);
   const soon = reauthSoon(b);
@@ -364,7 +386,7 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
       </Row>
       {b.error && !b.running && <SettingsHint caution>{b.error}</SettingsHint>}
       {soon !== null && <SettingsHint caution>{t("settings-larksync.reauth_soon", { count: soon })}</SettingsHint>}
-      <div className="flex flex-wrap items-center gap-2 px-4 pb-2.5">
+      <div className={cx("flex flex-wrap items-center gap-2 px-4 pb-2.5", v2Layout && "justify-end")}>
         {(authorize || soon !== null) && (
           <Button tone={authorize ? "accent" : "secondary"} icon="key" onClick={onReauthorize}>
             {t("settings-larksync.authorize_again")}
@@ -380,18 +402,50 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
             {t("settings-larksync.upgrade_to_full")}
           </Button>
         )}
-        <RowConfirm
-          open={confirming}
-          busy={busy && confirming}
-          confirm={t("settings-larksync.remove")}
-          onCancel={() => setConfirm("")}
-          onConfirm={onRemove}
-          trigger={
-            <Button tone="quiet" onClick={() => setConfirm(b.key)}>
-              {t("settings-larksync.remove")}
-            </Button>
-          }
-        />
+        {v2Layout ? (
+          <RowConfirm
+            open={confirming}
+            busy={busy && confirming}
+            confirm={t("settings-larksync.remove")}
+            onCancel={() => setConfirm("")}
+            onConfirm={onRemove}
+            trigger={
+              <>
+                <IconButton
+                  icon="more"
+                  label={t("settings-integrations.sync_more_actions", { name })}
+                  disabled={busy}
+                  active={!!menu.anchor}
+                  onClick={menu.open}
+                />
+                {menu.anchor && (
+                  <Menu
+                    anchor={menu.anchor}
+                    onClose={menu.close}
+                    align="right"
+                    width={160}
+                    items={[
+                      { key: "remove", label: t("settings-larksync.remove"), icon: "trash", danger: true, onSelect: () => setConfirm(b.key) },
+                    ]}
+                  />
+                )}
+              </>
+            }
+          />
+        ) : (
+          <RowConfirm
+            open={confirming}
+            busy={busy && confirming}
+            confirm={t("settings-larksync.remove")}
+            onCancel={() => setConfirm("")}
+            onConfirm={onRemove}
+            trigger={
+              <Button tone="quiet" onClick={() => setConfirm(b.key)}>
+                {t("settings-larksync.remove")}
+              </Button>
+            }
+          />
+        )}
       </div>
     </div>
   );

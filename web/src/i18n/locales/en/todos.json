@@ -269,7 +269,6 @@
   "calendar_close": "Close",
   "ask_ok": "OK",
   "ask_answer": "Answer in chat",
-  "ask_answer_hint": "Nothing is recommended, so answer it in the conversation it came from.",
   "ask_failed": "Not done: {error}",
   "ask_resend": "Send again",
   "ask_held": "With the next briefing",

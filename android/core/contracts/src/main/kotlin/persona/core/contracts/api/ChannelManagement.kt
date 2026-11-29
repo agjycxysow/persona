@@ -199,6 +199,7 @@ data class BindPrompt(
     val fields: List<BindField> = emptyList(),
     val kind: String? = null,
     val url: String? = null,
+    val state: String? = null,
     @SerialName("user_code") val userCode: String? = null,
     val interval: Int = 0,
     val qr: BindQrCode? = null,

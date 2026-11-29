@@ -77,11 +77,11 @@ func (n *Node) findFiles(ctx context.Context, dir string, limit int) (*FindResul
 	asked := filepath.Clean(dir)
 	real, err := n.realPath(absPath(asked))
 	if err != nil {
-		return nil, explainDenied(asked, n.home, err)
+		return nil, readMissing(explainDenied(asked, n.home, err))
 	}
 	st, err := os.Stat(real)
 	if err != nil {
-		return nil, explainDenied(asked, n.home, err)
+		return nil, readMissing(explainDenied(asked, n.home, err))
 	}
 	if !st.IsDir() {
 		return nil, fmt.Errorf("not a directory: %s", asked)

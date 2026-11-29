@@ -106,6 +106,7 @@ struct UsageMeter: View {
     var expected: Double?
     var tall = false
     var protect: Double?
+    var tone: UsageWindows.Tone?
 
     var body: some View {
         let height = tall ? Theme.Size.barWide : Theme.Size.bar
@@ -121,7 +122,7 @@ struct UsageMeter: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.Fill.chip)
-                Capsule().fill(UsageWindows.isWarn(used) ? Theme.caution : Theme.accent)
+                Capsule().fill(fill)
                     .frame(width: geo.size.width * UsageWindows.fraction(used))
                 if let protect {
                     let at = geo.size.width * UsageWindows.fraction(protect)
@@ -143,6 +144,15 @@ struct UsageMeter: View {
             .clipShape(Rectangle())
         }
         .frame(height: height)
+    }
+
+    private var fill: Color {
+        switch tone {
+        case .danger: Theme.danger
+        case .caution: Theme.caution
+        case .calm: Theme.accent
+        case nil: UsageWindows.isWarn(used) ? Theme.caution : Theme.accent
+        }
     }
 
     /// The flag over the line: its text centred on the notch, kept inside the bar's width.

@@ -41,8 +41,8 @@ final class LarkSync {
     private let saver = Debouncer(.seconds(2))
     private static let stateName = "lark-sync"
 
-    private init() {
-        fetched = StateCache.load(Self.stateName, as: [String: Date].self) ?? [:]
+    init(persisted: Bool = true) {
+        fetched = persisted ? (StateCache.load(Self.stateName, as: [String: Date].self) ?? [:]) : [:]
     }
 
     /// Fires on the changes touching one conversation (its `LarkConversation.key`), at most once per `chatGap`. Bursts
@@ -51,9 +51,9 @@ final class LarkSync {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { cont in
             let id = UUID()
             listeners[id] = (key, cont)
-            cont.onTermination = { _ in Task { @MainActor in
-                LarkSync.shared.listeners[id] = nil
-                LarkSync.shared.gates[id] = nil
+            cont.onTermination = { [weak self] _ in Task { @MainActor in
+                self?.listeners[id] = nil
+                self?.gates[id] = nil
             } }
         }
     }
@@ -65,7 +65,7 @@ final class LarkSync {
         let stream = AsyncStream(bufferingPolicy: .bufferingNewest(1)) { cont in
             let id = UUID()
             lists[id] = cont
-            cont.onTermination = { _ in Task { @MainActor in LarkSync.shared.lists[id] = nil } }
+            cont.onTermination = { [weak self] _ in Task { @MainActor in self?.lists[id] = nil } }
         }
         let due = Self.catchUp(parked, known: known, limit: Self.reconnectCount)
         parked = []
@@ -97,14 +97,24 @@ final class LarkSync {
         for c in convs { known[c.key] = c }
     }
 
-    /// The hub's `lark` event: feeds of `account` (nil: the hub's own).
-    func received(_ feedIDs: [String], account: Int? = nil) {
-        let keys = feedIDs.map { LarkConversation.key($0, account: account) }
-        for (id, l) in listeners where keys.contains(l.key) { tell(id) }
+    /// The hub's `lark` or `messaging` event: feeds of `account` (nil: the hub's own) under `source` (nil: legacy
+    /// `/api/v1/lark`). When `includeUnscoped` is true (the hub's primary messaging source), legacy listeners subscribed
+    /// without a source prefix also hear the change without cross-source leakage.
+    func received(_ feedIDs: [String], account: Int? = nil, source: String? = nil, includeUnscoped: Bool = false) {
+        let keys = feedIDs.map { LarkConversation.key($0, account: account, sourceID: source) }
+        let unscopedKeys = (source != nil && includeUnscoped)
+            ? feedIDs.map { LarkConversation.key($0, account: account) }
+            : []
+        let matchKeys = Set(keys).union(unscopedKeys)
+        for (id, l) in listeners where matchKeys.contains(l.key) { tell(id) }
         // An event that names no chat (pins, settings) can change any row.
         tellLists(feedIDs.isEmpty ? LarkListChange(everything: true)
-                  : LarkListChange(feeds: Set(feedIDs.map { LarkListChange.Feed(id: $0, account: account) })))
-        enqueue(keys.filter { known[$0] != nil })
+                  : LarkListChange(feeds: Set(feedIDs.map { LarkListChange.Feed(id: $0, account: account, source: source) })))
+        var queued = keys.filter { known[$0] != nil }
+        for key in unscopedKeys where known[key] != nil && !queued.contains(key) {
+            queued.append(key)
+        }
+        enqueue(queued)
     }
 
     /// Everything shown may be out of date (a messaging source's change that names no chat, #2138): every listener is
@@ -183,7 +193,8 @@ final class LarkSync {
     private func pump() {
         while running.count < Self.concurrency, !queue.isEmpty {
             let id = queue.removeFirst()
-            guard let conv = known[id], AppModel.shared.live.state == .connected, let api = AppModel.shared.api?.lark(conv.account) else { continue }
+            guard let conv = known[id], AppModel.shared.live.state == .connected,
+                  let api = AppModel.shared.api?.lark(conv.account).messaging(conv.sourceID) else { continue }
             running.insert(id)
             Task {
                 if let r = try? await api.larkMessages(conv.id, topic: conv.isTopic ?? false), r.hasNewer != true {
@@ -208,6 +219,7 @@ nonisolated struct LarkListChange: Equatable, Sendable {
     struct Feed: Hashable, Sendable {
         var id: String
         var account: Int?
+        var source: String? = nil
     }
 
     var feeds: Set<Feed> = []

@@ -109,7 +109,7 @@ func (s *Service) LauncherBalances(ctx context.Context) (accounts []proto.UsageA
 		// one on the next.
 		key := ""
 		for _, c := range candidates {
-			k, err := s.openLauncherKey(ctx, c.sealed, l.Name, c.machine)
+			k, err := s.openManagedKey(ctx, l, c.sealed, c.machine)
 			if err == nil && k != "" {
 				key = k
 				break

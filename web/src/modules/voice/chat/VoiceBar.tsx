@@ -132,6 +132,12 @@ export function VoiceBar({ call, session, cards, label, persona, onStopAgent }: 
         </button>
       </div>
       <SecondLine line={line} label={label} perform={perform} />
+      {snap.mustTapToInterrupt && status.orb === "speaking" && (
+        <div className="flex flex-wrap items-center gap-x-2 px-2 text-label text-ink-2">
+          <span>{t("voice.speaker_interrupt_hint")}</span>
+          <Button tone="quiet" onClick={() => call.interruptSpeech()}>{t("voice.interrupt")}</Button>
+        </div>
+      )}
       <Announce line={line} ended={snap.phase.kind === "ended"} />
       <TypeLine open={typing} onClose={() => setTyping(false)} onSend={(text) => call.say(text)} />
       <CaptionsDialog open={captions} onClose={() => setCaptions(false)} call={call} persona={persona} />

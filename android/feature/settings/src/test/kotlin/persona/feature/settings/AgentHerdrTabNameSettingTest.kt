@@ -55,7 +55,7 @@ class AgentHerdrTabNameSettingTest {
 
         enabled.value = false
         rule.waitForIdle()
-        rule.onNodeWithText("Use the herdr tab name as the session name").assertExists()
+        rule.onNodeWithText("Use the tab name as the session name").assertExists()
 
         // First toggle fails: value stays false and Retry appears.
         rule.onNodeWithTag("settings-use-herdr-tab-name").performClick()

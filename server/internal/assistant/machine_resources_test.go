@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -391,6 +392,166 @@ func TestMachineResourcesScopedTokenExcludesSpaceSessions(t *testing.T) {
 	}
 	if fullRow["working_agents"].(float64) < 3 {
 		t.Fatalf("full role working_agents = %v, want >= 3", fullRow["working_agents"])
+	}
+}
+
+func TestMachineResourcesNetworkRates(t *testing.T) {
+	now := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	rate := func(v float64) *float64 { return &v }
+	cpu := 37.5
+	validRx, validTx := 1500.5, 320.25
+
+	var oldNode proto.MetricSample
+	if err := json.Unmarshal([]byte(`{"mem_total":100,"mem_used":40,"disk_total":100,"disk_used":20}`), &oldNode); err != nil {
+		t.Fatal(err)
+	}
+	oldNode.T = now.Unix()
+	if oldNode.NetRx != nil || oldNode.NetTx != nil {
+		t.Fatalf("old-node JSON unexpectedly carried network rates: %+v", oldNode)
+	}
+
+	ids := []string{"valid", "zero", "first", "old-node", "read-failure", "invalid", "stale", "future", "reconnected"}
+	f := newFakeHub()
+	f.devices = make([]Device, 0, len(ids))
+	for _, id := range ids {
+		f.devices = append(f.devices, Device{ID: id, Name: id, Online: true, Reachable: true})
+	}
+	f.devicesFull = true
+
+	machines := make(map[string]*proto.Machine, len(ids))
+	for _, id := range ids {
+		machines[id] = &proto.Machine{OS: "linux", Arch: "amd64"}
+	}
+	samples := map[string]*proto.MetricSample{
+		"valid": {T: now.Unix(), CPU: &cpu, NetRx: rate(validRx), NetTx: rate(validTx), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20},
+		"zero":  {T: now.Unix(), CPU: &cpu, NetRx: rate(0), NetTx: rate(0), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20},
+		"first": {
+			T: now.Unix(), CPU: &cpu, MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+		"old-node": &oldNode,
+		"read-failure": {
+			T: now.Unix(), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+		"invalid": {
+			T: now.Unix(), CPU: &cpu, NetRx: rate(-1), NetTx: rate(math.NaN()), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+		"stale": {
+			T: now.Add(-31 * time.Second).Unix(), CPU: &cpu, NetRx: rate(5), NetTx: rate(6), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+		"future": {
+			T: now.Add(time.Second).Unix(), CPU: &cpu, NetRx: rate(5), NetTx: rate(6), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+		"reconnected": {
+			T: now.Add(-10 * time.Second).Unix(), CPU: &cpu, NetRx: rate(5), NetTx: rate(6), MemTotal: 100, MemUsed: 40, DiskTotal: 100, DiskUsed: 20,
+		},
+	}
+	d := &resourceDevs{fleetDevs: newFleetDevs(), machines: machines, samples: samples, versions: map[string]*bool{}}
+	for _, id := range ids {
+		d.add(id, id)
+	}
+	d.mu.Lock()
+	d.fleetDevs.machines["reconnected"].connected = now.Add(-5 * time.Second)
+	d.mu.Unlock()
+
+	s := newTestService(t, f)
+	s.devs = d
+	s.machineNow = func() time.Time { return now }
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/machine-resources", nil)
+	req.Header.Set(RoleHeader, roleExtension)
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var summaries struct {
+		Machines []map[string]any `json:"machines"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &summaries); err != nil {
+		t.Fatal(err)
+	}
+	summaryByID := map[string]map[string]any{}
+	for _, row := range summaries.Machines {
+		summaryByID[row["id"].(string)] = row
+	}
+
+	text, err := s.toolMachinesList(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts struct {
+		Machines []machineFacts `json:"machines"`
+	}
+	if err := json.Unmarshal([]byte(text), &facts); err != nil {
+		t.Fatal(err)
+	}
+	factsByID := map[string]machineFacts{}
+	for _, row := range facts.Machines {
+		factsByID[row.ID] = row
+	}
+
+	if got := summaryByID["valid"]["rx_bytes_per_sec"]; got != validRx {
+		t.Fatalf("valid rx summary = %v, want %v", got, validRx)
+	}
+	if got := summaryByID["valid"]["tx_bytes_per_sec"]; got != validTx {
+		t.Fatalf("valid tx summary = %v, want %v", got, validTx)
+	}
+	if got := factsByID["valid"].RxBytesPerSec.Value; got != validRx {
+		t.Fatalf("valid rx fact = %v, want %v", got, validRx)
+	}
+	if got := factsByID["valid"].TxBytesPerSec.Value; got != validTx {
+		t.Fatalf("valid tx fact = %v, want %v", got, validTx)
+	}
+
+	for _, field := range []string{"rx_bytes_per_sec", "tx_bytes_per_sec"} {
+		if got := summaryByID["zero"][field]; got != float64(0) {
+			t.Fatalf("zero.%s summary = %v, want measured zero", field, got)
+		}
+	}
+	if factsByID["zero"].RxBytesPerSec.Value != float64(0) || factsByID["zero"].TxBytesPerSec.Value != float64(0) ||
+		factsByID["zero"].RxBytesPerSec.Reason != "" || factsByID["zero"].TxBytesPerSec.Reason != "" {
+		t.Fatalf("zero facts = %+v", factsByID["zero"])
+	}
+
+	for _, id := range []string{"first", "old-node", "read-failure"} {
+		for _, field := range []string{"rx_bytes_per_sec", "tx_bytes_per_sec"} {
+			value, exists := summaryByID[id][field]
+			if !exists || value != nil {
+				t.Fatalf("%s.%s summary = %v (exists=%v), want explicit null", id, field, value, exists)
+			}
+		}
+		if factsByID[id].RxBytesPerSec.Value != nil || factsByID[id].RxBytesPerSec.Reason != "network_rate_not_reported" ||
+			factsByID[id].TxBytesPerSec.Value != nil || factsByID[id].TxBytesPerSec.Reason != "network_rate_not_reported" {
+			t.Fatalf("%s network facts = %+v", id, factsByID[id])
+		}
+	}
+
+	for _, field := range []string{"rx_bytes_per_sec", "tx_bytes_per_sec"} {
+		if value, exists := summaryByID["invalid"][field]; !exists || value != nil {
+			t.Fatalf("invalid.%s summary = %v (exists=%v), want explicit null", field, value, exists)
+		}
+	}
+	if factsByID["invalid"].RxBytesPerSec.Reason != "network_rate_missing_or_ambiguous" ||
+		factsByID["invalid"].TxBytesPerSec.Reason != "network_rate_missing_or_ambiguous" {
+		t.Fatalf("invalid network facts = %+v", factsByID["invalid"])
+	}
+	if got := factsByID["invalid"].CPUBusyPercent.Value; got != cpu {
+		t.Fatalf("invalid rates suppressed CPU fact: got %v, want %v", got, cpu)
+	}
+
+	for id, reason := range map[string]string{
+		"stale":       "sample_stale",
+		"future":      "sample_clock_in_future",
+		"reconnected": "sample_before_current_connection",
+	} {
+		for _, field := range []string{"rx_bytes_per_sec", "tx_bytes_per_sec"} {
+			if value, exists := summaryByID[id][field]; !exists || value != nil {
+				t.Fatalf("%s.%s summary = %v (exists=%v), want explicit null", id, field, value, exists)
+			}
+		}
+		if factsByID[id].RxBytesPerSec.Reason != reason || factsByID[id].TxBytesPerSec.Reason != reason {
+			t.Fatalf("%s network facts = %+v, want reason %q", id, factsByID[id], reason)
+		}
 	}
 }
 

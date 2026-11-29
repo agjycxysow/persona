@@ -46,8 +46,8 @@ const (
 	GoalComplete      = "complete"
 )
 
-// LoopInfo describes a /loop: Claude re-runs Prompt on its own, either by scheduling its next wakeup each tick
-// (ScheduleWakeup, kind "wakeup") or with a cron job (CronCreate, kind "cron").
+// LoopInfo describes a /loop: Claude re-runs Prompt on its own. Kind "wakeup" is a finite next wake
+// (ScheduleWakeup or a one-shot CronCreate, which keeps Cron); kind "cron" is a recurring cron job.
 type LoopInfo struct {
 	Kind            string    `json:"kind"`
 	Prompt          string    `json:"prompt,omitempty"`

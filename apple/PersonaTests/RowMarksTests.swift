@@ -67,4 +67,15 @@ struct RowMarksTests {
             #expect(!source.contains(".solid(Theme.needsYou)"), "\(file) draws a needs-you count solid; use .needs")
         }
     }
+
+    @Test func sidebarUsesThePassiveBadgeForStarredInBothStyles() throws {
+        let file = Self.apple.appending(path: "Persona/Views/Assistant/AssistantSidebar.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        #expect(source.range(of: #"id: "sidebar-starred", count: count,\s+badgeLook: \.neutral"#,
+                             options: .regularExpression) != nil)
+        #expect(source.range(of: #"id: "sidebar-inbox", count: InboxStore.shared.unreadCount,\s+badgeLook: \.needs"#,
+                             options: .regularExpression) != nil)
+        #expect(source.contains("plainAction(title, symbol, id: id, count: count, badgeLook: badgeLook"))
+        #expect(source.components(separatedBy: "CountBadge(count: count, look: badgeLook)").count == 3)
+    }
 }

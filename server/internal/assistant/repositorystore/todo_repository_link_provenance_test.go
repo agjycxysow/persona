@@ -50,8 +50,8 @@ func TestImportTodoRepositoryLinkProvenance(t *testing.T) {
 	d := open(t)
 	const pr = "https://github.com/example/web/pull/7"
 	for _, tc := range []struct{ initial, binding, role string }{
-		{"report", "explicit", ""},
-		{"report", "report", repository.LinkRoleDelivery},
+		{VerifiedReportSource, "explicit", ""},
+		{VerifiedReportSource, "report", repository.LinkRoleDelivery},
 		{"legacy", "legacy", repository.LinkRoleDelivery},
 	} {
 		t.Run(tc.initial+"_to_"+tc.binding, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestSetTodoRepositoryLinksDiffPreservesProvenance(t *testing.T) {
 	const base = "https://github.com/example/web/pull/"
 	const edited, sibling, reference, removed, added = base + "1", base + "2", base + "3", base + "4", base + "5"
 	createLinkProvenanceTodo(t, d, id)
-	if _, _, err := d.ImportTodoRepositoryLinks(ctx, id, []string{edited, sibling}, "report"); err != nil {
+	if _, _, err := d.ImportTodoRepositoryLinks(ctx, id, []string{edited, sibling}, VerifiedReportSource); err != nil {
 		t.Fatal(err)
 	}
 	set, _, err := d.ImportTodoRepositoryLinkDetails(ctx, id, []repository.LinkInput{

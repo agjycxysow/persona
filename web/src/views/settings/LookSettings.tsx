@@ -15,6 +15,14 @@ import {
 import { RECENT_COUNTS, setRecentCount, useRecentCount } from "../../lib/sidebar-recent";
 import { setSidebarUsageShown, useSidebarUsageShown } from "../../lib/sidebar-usage";
 import { setSidebarIconMode, SIDEBAR_ICON_MODES, useSidebarIconMode, type SidebarIconMode } from "../../lib/sidebar-icons";
+import {
+  AGENT_ICON_BACKDROPS,
+  setAgentEngineBadgeShown,
+  setAgentIconBackdrop,
+  useAgentEngineBadgeShown,
+  useAgentIconBackdrop,
+  type AgentIconBackdrop,
+} from "../../lib/agent-avatar-style";
 import { PHONE_NAV_MODES, setPhoneNavMode, usePhoneNavMode, type PhoneNavMode } from "../../lib/phone-nav";
 import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
@@ -303,5 +311,26 @@ export function SidebarUsageRow() {
     <Row label={t("ui-look.sidebar_usage")} hint={t("ui-look.sidebar_usage_hint")} wrapHint anchor="sidebar-usage">
       <Switch on={on} onChange={setSidebarUsageShown} label={t("ui-look.sidebar_usage")} />
     </Row>
+  );
+}
+
+/** Agent icon presentation options: optional circular disc backdrop (default bare) and hosting-engine corner badge (default shown). */
+export function AgentIconStyleRows() {
+  const backdrop = useAgentIconBackdrop();
+  const badgeShown = useAgentEngineBadgeShown();
+  return (
+    <>
+      <Row label={t("ui-look.agent_icon_backdrop")} hint={t("ui-look.agent_icon_backdrop_hint")} wrapHint stackOnNarrow anchor="agent-icon-backdrop">
+        <Segmented<AgentIconBackdrop>
+          label={t("ui-look.agent_icon_backdrop")}
+          value={backdrop}
+          options={AGENT_ICON_BACKDROPS.map((v) => ({ v, label: t(`ui-look.agent_icon_backdrop_${v}`) }))}
+          onChange={setAgentIconBackdrop}
+        />
+      </Row>
+      <Row label={t("ui-look.agent_engine_badge")} hint={t("ui-look.agent_engine_badge_hint")} wrapHint anchor="agent-engine-badge">
+        <Switch on={badgeShown} onChange={setAgentEngineBadgeShown} label={t("ui-look.agent_engine_badge")} />
+      </Row>
+    </>
   );
 }

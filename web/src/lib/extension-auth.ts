@@ -5,7 +5,7 @@
 import { api, enc } from "./api";
 import type { PromptQR } from "./connectors";
 import { extIdOf, extRoot } from "./extension-api";
-import type { AuthPrompt as WireAuthPrompt, AuthState } from "./extension-wire";
+import type { AuthMode, AuthPrompt as WireAuthPrompt, AuthState } from "./extension-wire";
 import { messageManager } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { onHubEvent } from "./store";
@@ -17,11 +17,35 @@ export interface ExtensionAuth {
   description?: string;
   /** A page of the extension for older apps' sign-in: this page does not list it. */
   page?: string;
+  /** Sign-in flows the extension declares (manifest.auth.flows); absent means ["steps"]. */
+  flows?: AuthMode[];
   state: AuthState | "unknown";
   account?: string;
   message?: string;
   expires_at?: string;
   checked_at?: string;
+}
+
+export type LoopbackAuthOutcome =
+  | "pending"
+  | "completed"
+  | "next_step"
+  | "oauth_error"
+  | "state_mismatch"
+  | "invalid_or_expired"
+  | "failed";
+
+export interface LoopbackAuthStart {
+  session_token?: string;
+  callback_url?: string;
+  prompt: AuthPrompt;
+}
+
+export interface LoopbackAuthPoll {
+  outcome: LoopbackAuthOutcome;
+  prompt?: AuthPrompt;
+  account?: string;
+  detail?: string;
 }
 
 /** A command-line program the extension's version uses; reused is the machine's own copy. */
@@ -41,8 +65,26 @@ const base = (id: string) => `${extRoot()}/${enc(id)}/-/auth`;
 
 export const getAuth = (id: string, client?: ScopedAssistantClient) => (client?.request ?? api)<ExtensionAuth>(base(id));
 /** One step: "" starts over; a device code / QR step is asked again with no values. */
-export const authStep = (id: string, step: string, values: Record<string, string> = {}, client?: ScopedAssistantClient) =>
-  (client?.request ?? api)<AuthPrompt>(`${base(id)}/step`, { method: "POST", json: { step, values } });
+export const authStep = (
+  id: string,
+  step: string,
+  values: Record<string, string> = {},
+  client?: ScopedAssistantClient,
+  callbackUrl?: string,
+) => {
+  const json: { step: string; values: Record<string, string>; callback_url?: string } = { step, values };
+  if (callbackUrl) json.callback_url = callbackUrl;
+  return (client?.request ?? api)<AuthPrompt>(`${base(id)}/step`, { method: "POST", json });
+};
+/** Starts a hub-hosted one-time loopback OAuth session (same-machine localhost/127.0.0.1 HTTP only). */
+export const startLoopbackAuth = (id: string, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<LoopbackAuthStart>(`${base(id)}/loopback`, { method: "POST", json: {} });
+/** Polls a pending hub-hosted loopback OAuth session for completion or failure. */
+export const pollLoopbackAuth = (id: string, token: string, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<LoopbackAuthPoll>(`${base(id)}/loopback/${enc(token)}`);
+/** Cancels a pending hub-hosted loopback OAuth session so its callback token is immediately revoked. */
+export const cancelLoopbackAuth = (id: string, token: string, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<void>(`${base(id)}/loopback/${enc(token)}`, { method: "DELETE" });
 export const authLogout = (id: string, client?: ScopedAssistantClient) =>
   (client?.request ?? api)<ExtensionAuth>(`${base(id)}/logout`, { method: "POST", json: {} });
 
@@ -140,7 +182,17 @@ function hasCtrlOrSpace(url: string): boolean {
 }
 
 function isLoopbackHost(hostname: string): boolean {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === "::1";
+}
+
+/** Whether the extension declares loopback_oauth in manifest.auth.flows. */
+export const supportsLoopbackOAuth = (auth?: Pick<ExtensionAuth, "flows">): boolean =>
+  Boolean(auth?.flows?.includes("loopback_oauth"));
+
+/** Whether the current browser page is accessing the hub directly over loopback HTTP (127.0.0.1 / localhost / [::1]). */
+export function isLoopbackOrigin(loc: { protocol: string; hostname: string } | undefined = typeof window !== "undefined" ? window.location : undefined): boolean {
+  if (!loc || loc.protocol !== "http:") return false;
+  return isLoopbackHost(loc.hostname.toLowerCase());
 }
 
 /** A link the page may open: credential-free https or loopback http with an explicit authority and host only (normalized). */
@@ -164,7 +216,7 @@ export function safeLink(url?: string): string {
  * How the dialog draws a step: fields to fill in, a device code (its link, its code when there is one, its QR code), a
  * QR code (or, without its modules, the link it encodes), or one it cannot draw.
  */
-export type AuthStepView = "fields" | "device_code" | "qr" | "qr_link" | "unsupported";
+export type AuthStepView = "fields" | "device_code" | "qr" | "qr_link" | "loopback_oauth" | "unsupported";
 
 export function authStepView(p: AuthPrompt): AuthStepView {
   switch (p.kind ?? "") {
@@ -175,6 +227,8 @@ export function authStepView(p: AuthPrompt): AuthStepView {
     case "qr":
       if (p.qr?.rows?.length) return "qr";
       return safeLink(p.url) ? "qr_link" : "unsupported";
+    case "loopback_oauth":
+      return safeLink(p.url) && Boolean(p.state?.trim()) ? "loopback_oauth" : "unsupported";
     default:
       return "unsupported";
   }

@@ -90,6 +90,11 @@ func (h healthHost) ImportStore() healthhost.ImportStore {
 	return st
 }
 
+func (h healthHost) ArchiveStore() healthhost.ArchiveStore {
+	st, _ := h.s.store().(healthhost.ArchiveStore)
+	return st
+}
+
 func (h healthHost) WaterExtensions() healthhost.WaterExtensions {
 	e, _ := h.s.hub.(waterExtensions)
 	return e
@@ -139,7 +144,7 @@ func (h healthHost) CardShown(ctx context.Context, c assistantwire.StrengthCard)
 		h.s.logf("Health card: %v", err)
 		return
 	}
-	h.s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": c.Conversation, "item": FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: feedView, Ref: c.ID, Body: body}})
+	h.s.broadcastFeedItem(ctx, c.Conversation, FeedItem{ID: c.FeedID, Conversation: c.Conversation, At: c.At, Kind: feedView, Ref: c.ID, Body: body})
 }
 func (h healthHost) CardChanged(ctx context.Context, c assistantwire.StrengthCard) {
 	if c.CreatedAt.IsZero() {

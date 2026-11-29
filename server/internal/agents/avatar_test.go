@@ -128,3 +128,46 @@ func TestDecodeAvatarICO(t *testing.T) {
 		t.Fatal("a truncated ico was accepted")
 	}
 }
+
+type accountAvatarSource struct {
+	testBridge
+	accounts []AgentAccount
+}
+
+func (s accountAvatarSource) Status(context.Context) (Status, error) {
+	return Status{Source: testSource, Enabled: true, Accounts: s.accounts}, nil
+}
+
+func TestAccountAvatarProxiedAndHidesRawURL(t *testing.T) {
+	svgURL := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svgCircle))
+	acct := WithAccountAvatar(AgentAccount{AccountID: "a1", Provider: "grok_bot", DisplayName: "Grok Bot"}, svgURL)
+	if !acct.HasAvatar || len(acct.AvatarVersion) != 12 {
+		t.Fatalf("account flags: %+v", acct)
+	}
+	b, _ := json.Marshal(acct)
+	if bytes.Contains(b, []byte("data:")) || !bytes.Contains(b, []byte(`"hasAvatar":true`)) {
+		t.Fatalf("account JSON leaks raw URL or lacks flag: %s", b)
+	}
+	src := accountAvatarSource{
+		testBridge: testBridge{API: &fakeBridge{}},
+		accounts: []AgentAccount{
+			acct,
+			{AccountID: "a2", Provider: "grok_bot", DisplayName: "No Avatar"},
+		},
+	}
+	s := NewService(nil, nil, nil, src)
+	ctx := context.Background()
+	a, err := s.AccountAvatar(ctx, testSource, "a1")
+	if err != nil || a.ContentType != "image/png" || a.Version != acct.AvatarVersion {
+		t.Fatalf("account avatar: %v %v", a, err)
+	}
+	if _, err := s.AccountAvatar(ctx, testSource, "a2"); HTTPStatus(err) != http.StatusNotFound {
+		t.Fatalf("account without avatar: %v", err)
+	}
+	if _, err := s.AccountAvatar(ctx, testSource, "missing"); HTTPStatus(err) != http.StatusNotFound {
+		t.Fatalf("missing account: %v", err)
+	}
+	if _, err := s.AccountAvatar(ctx, "unknown", "a1"); HTTPStatus(err) != http.StatusNotFound {
+		t.Fatalf("unknown source: %v", err)
+	}
+}

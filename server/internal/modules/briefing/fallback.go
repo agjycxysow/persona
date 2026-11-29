@@ -14,7 +14,7 @@ import (
 // snapshot for a possible model-failure fallback. Sent attaches it without a normal feed item, Claim and Push ignore it
 // on success, so a successful Report has exactly its old card/feed/push behavior.
 func (r *runner) StartReport(ctx context.Context, task modapi.BriefTaskInfo, now time.Time) string {
-	run := &modapi.BriefRun{Facts: r.FactsAt(ctx, now, task.ID), Label: task.Label, FallbackOnly: true}
+	run := &modapi.BriefRun{Facts: r.FactsAt(ctx, now, task.ID), Label: task.Label, FallbackLabel: task.FallbackLabel, FallbackOnly: true}
 	run.Facts.Contributions = task.Contributions
 	r.SetTaskRun(task.ID, run)
 	if !run.Facts.NorthStar.HasStore || r.prompts == nil {
@@ -63,6 +63,13 @@ func (r *runner) fallbackRun(ctx context.Context, scheduled modapi.BriefSchedule
 	if r.schedule == nil || !r.schedule.ClaimFallbackReceipt(ctx, FallbackKey(scheduled.RefID, scheduled.Due)) {
 		return
 	}
+	label := task.FallbackLabel
+	if label == "" {
+		label = run.FallbackLabel
+	}
+	if label == "" {
+		label = run.Label
+	}
 	header := ""
 	if r.prompts != nil {
 		header = r.prompts.Translate(run.Facts.Lang, "assistant-briefing.fallback_header", nil)
@@ -70,7 +77,7 @@ func (r *runner) fallbackRun(ctx context.Context, scheduled modapi.BriefSchedule
 	id := FallbackID(scheduled.RefID, scheduled.Due)
 
 	// The app item has its own deterministic ID, so even a caller retried within this process cannot append it twice.
-	body := r.Body(run.Facts, run.Label)
+	body := r.Body(run.Facts, label)
 	body.Notice = header
 	if r.feed != nil {
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -87,7 +94,7 @@ func (r *runner) fallbackRun(ctx context.Context, scheduled modapi.BriefSchedule
 			Run:    scheduled,
 			Task:   task,
 			Device: device,
-			Label:  run.Label,
+			Label:  label,
 			Header: header,
 			ID:     id,
 			Facts:  run.Facts,

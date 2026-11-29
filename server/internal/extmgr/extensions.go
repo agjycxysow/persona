@@ -228,6 +228,8 @@ type extensions struct {
 	ops extensionOps
 	// auth is the last sign-in status of the extensions that sign in (extension_auth.go).
 	auth authCache
+	// loopback holds short-lived one-time tokens for same-machine Web loopback OAuth (extension_auth_loopback.go).
+	loopback loopbackAuthStore
 	// dev streams what the extensions being written log (extension_dev.go).
 	dev devTaps
 	// badges are the plugins' badges on their nav_pages' entries ("<plugin>/<ui>" → extension.Badge; extension_ui.go).

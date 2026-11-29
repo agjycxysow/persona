@@ -11,6 +11,22 @@ SCRIPT = Path(__file__).with_name("transcript_stats.py")
 
 
 class TranscriptStatsTests(unittest.TestCase):
+    def test_scan_skips_nonfiles_but_keeps_transcripts_in_matching_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "nested.jsonl"
+            nested.mkdir()
+            (nested / "session.jsonl").write_text('{"type":"user"}\n')
+            (root / "dangling.jsonl").symlink_to("absent.jsonl")
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(root / "pipe.jsonl")
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "--json", directory],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            snapshot = json.loads(result.stdout)
+            self.assertEqual((snapshot["files"], snapshot["lines"]), (1, 1))
+            self.assertEqual(snapshot["kinds"], {"claude user": 1})
+
     def test_overlapping_and_symlinked_roots_count_each_file_once(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

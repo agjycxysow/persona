@@ -20,7 +20,7 @@ import (
 func testDecl() execDecl {
 	d := execDecl{runtimes: mergeRuntimeCaps(builtinRuntimeCaps(), nil), channels: map[string]proto.ChannelSupply{},
 		machines: map[string]proto.MachineReadiness{}}
-	d.channels["gw"] = proto.ChannelSupply{Name: "gw", Kind: proto.ChannelManaged, Runtimes: []string{"claude", "codex"},
+	d.channels["gw"] = proto.ChannelSupply{Name: "gw", Kind: proto.ChannelManaged,
 		Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages, proto.ProtocolOpenAIResponses},
 		Models: []proto.ChannelModel{
 			{Canonical: "m1", Efforts: []string{"low", "high"}, Edges: []proto.ChannelEdge{
@@ -29,7 +29,7 @@ func testDecl() execDecl {
 			{Canonical: "m-exp", Edges: []proto.ChannelEdge{
 				{Protocol: proto.ProtocolAnthropicMessages, Tier: proto.EdgeNative},
 				{Protocol: proto.ProtocolOpenAIResponses, Tier: proto.EdgeBridgedExperimental, Warnings: []string{"tool calls may be dropped"}}}},
-		}, Aliases: []string{"gw-claude", "gw-codex"}}
+		}}
 	d.machines["m1"] = proto.MachineReadiness{Machine: "m1", Online: true, Known: true, Runtimes: []string{"claude", "codex"},
 		Channels: []string{"gw"}}
 	d.machines["m2"] = proto.MachineReadiness{Machine: "m2", Online: true, Known: true, Runtimes: []string{"claude"}}
@@ -37,6 +37,7 @@ func testDecl() execDecl {
 		{name: "gw-claude", spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw"}},
 		{name: "gw-codex", spec: proto.ExecutionSpec{Runtime: "codex", Channel: "gw"}},
 	}
+	d.channels = runnableRuntimes(d.channels, d.runtimes)
 	return d
 }
 
@@ -142,7 +143,7 @@ func TestEffortClampedAndSuffixFolded(t *testing.T) {
 	if models[1].Canonical != "solo-high" {
 		t.Fatalf("an id whose base is not listed is a model of its own: %+v", models[1])
 	}
-	ch := proto.ChannelSupply{Name: "s", Kind: proto.ChannelManaged, Runtimes: []string{"pi"},
+	ch := proto.ChannelSupply{Name: "s", Kind: proto.ChannelManaged, Runtime: "pi",
 		Endpoints: []proto.WireProtocol{proto.ProtocolOpenAIChat}, Models: models}
 	d.channels["s"] = ch
 	d.runtimes["pi"] = proto.RuntimeCapability{Runtime: "pi", Protocols: []proto.WireProtocol{proto.ProtocolOpenAIChat}}
@@ -167,8 +168,8 @@ func TestSharedChannelAliases(t *testing.T) {
 		t.Fatal(code, raw)
 	}
 	list := s.storedLaunchers(ctx)
-	if len(list) != 2 {
-		t.Fatalf("aliases = %+v", list)
+	if len(list) != 3 || list[2].Name != "gw-omp" || list[2].Agent != "omp" {
+		t.Fatalf("aliases = %+v, want the two named ones and omp, which speaks Messages too", list)
 	}
 	for _, l := range list {
 		if l.channelAlias != "gw" || l.Channel != "gw" || l.KeySealed == "" || l.KeySealed != list[0].KeySealed || l.BaseURL != "https://gw.example.com" {
@@ -195,10 +196,16 @@ func TestSharedChannelAliases(t *testing.T) {
 	if code != 200 || strings.Contains(body, fakeKey) || strings.Contains(body, "key_sealed") || !strings.Contains(body, `"has_key":true`) {
 		t.Fatalf("channel view = %d %s", code, body)
 	}
-	// A runtime that speaks none of the channel's protocols can't be bound.
-	bad := strings.Replace(testChannel, `"runtime":"codex"`, `"runtime":"agy"`, 1)
-	if code, body := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", bad); code != 400 {
-		t.Fatalf("agy on a Messages/Responses channel = %d %s", code, body)
+	// A channel no runtime speaks runs nothing and is refused.
+	if code, body := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/acp", `{"base_url":"https://acp.example.com","endpoints":["acp_native"]}`); code != 400 {
+		t.Fatalf("a channel nothing runs on = %d %s", code, body)
+	}
+	// Saved again without bindings (a newer client), the names stay.
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", `{"base_url":"https://gw.example.com","endpoints":[{"protocol":"anthropic_messages"},{"protocol":"openai_responses"}],"models":[{"canonical":"m1","efforts":["low","high"]}]}`); code != 200 {
+		t.Fatal(code, raw)
+	}
+	if l, ok := s.managedNamed(ctx, "gw-codex"); !ok || l.Model != "m1" {
+		t.Fatalf("gw-codex after a save without bindings = %+v %v", l, ok)
 	}
 	if code, body := launcherCall(t, mux, "GET", "/api/v1/execution/catalog", ""); code != 200 || !strings.Contains(body, `"launcher":"gw-codex"`) {
 		t.Fatalf("catalog = %d %s", code, body)
@@ -268,10 +275,10 @@ func TestChannelQuotaHeadroom(t *testing.T) {
 	s, d := routingRig(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
-	in := proto.ChannelConfig{Name: "gw", BaseURL: "https://gw.example.com", Endpoints: []proto.WireProtocol{proto.ProtocolOpenAIResponses},
-		Quota:    &proto.ChannelQuota{Source: "pool-a", Provider: "codex"},
-		Models:   []proto.ChannelModel{{Canonical: "gpt-x", QuotaPool: "gpt"}},
-		Bindings: []proto.ChannelBinding{{Runtime: "codex", Alias: "gw-codex"}}}
+	in := proto.ChannelConfig{Name: "gw", BaseURL: "https://gw.example.com", Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}},
+		Quota:          &proto.ChannelQuota{Source: "pool-a", Provider: "codex"},
+		Models:         []proto.ChannelModel{{Canonical: "gpt-x", QuotaPool: "gpt"}},
+		LegacyBindings: []proto.LegacyChannelBinding{{Runtime: "codex", Alias: "gw-codex"}}}
 	if err := s.saveChannel(ctx, in, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -378,5 +385,183 @@ func TestTheChannelsSealedFieldsAreReSealed(t *testing.T) {
 	}
 	if got := persistedLaunchers(nil); got == nil {
 		t.Fatal("persistedLaunchers(nil) must store an empty list, not null")
+	}
+}
+
+// The model policy: fixed refuses an unlisted model, passthrough runs it with a notice; an old channel without a
+// policy reads as passthrough with no models and fixed with some.
+func TestChannelModelPolicy(t *testing.T) {
+	d := testDecl()
+	if v := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "other"}, ""); !v.blocked() || reasonCodes(v)[0] != proto.ReasonModelNotOffered {
+		t.Fatalf("listed models without a policy are fixed: %+v", v)
+	}
+	gw := d.channels["gw"]
+	gw.ModelPolicy = &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough}
+	d.channels["gw"] = gw
+	v := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "other"}, "")
+	if v.blocked() || v.level() != proto.CombinationNotice || !slices.Contains(reasonCodes(v), proto.ReasonModelUnlisted) || v.wireModel != "other" {
+		t.Fatalf("passthrough = %+v", v)
+	}
+	if got := proto.EffectiveModelPolicy(nil, nil); got != proto.ModelPolicyPassthrough {
+		t.Fatalf("no models, no policy = %s", got)
+	}
+}
+
+// Claude Code on a gateway that serves Gemini over Messages: the protocols meet, the families do not, so it is an
+// experimental bridge (allowed, with a notice); the effort travels as the model id's suffix and not as --effort.
+func TestCrossFamilyBridgeAndSuffixEffort(t *testing.T) {
+	d := execDecl{runtimes: mergeRuntimeCaps(builtinRuntimeCaps(), nil), channels: map[string]proto.ChannelSupply{},
+		machines: map[string]proto.MachineReadiness{}}
+	d.channels["ag"] = proto.ChannelSupply{Name: "ag", Kind: proto.ChannelManaged,
+		Endpoints:   []proto.WireProtocol{proto.ProtocolAnthropicMessages, proto.ProtocolOpenAIResponses, proto.ProtocolGeminiNative},
+		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough},
+		Models: []proto.ChannelModel{{Canonical: "gemini-4-neon", Efforts: []string{"high", "xhigh"},
+			EffortWire: &proto.EffortWire{Via: proto.EffortModelSuffix, Map: map[string]string{"xhigh": "gemini-4-neon-xhigh"}}}}}
+	d.channels = runnableRuntimes(d.channels, d.runtimes)
+	if got := d.channels["ag"].Runtimes; !slices.Equal(got, []string{"agy", "claude", "codex", "omp"}) {
+		t.Fatalf("runtimes by protocol = %v", got)
+	}
+	v := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "ag", Model: "gemini-4-neon", Effort: "xhigh"}, "")
+	if v.blocked() || v.tier != proto.EdgeBridgedExperimental || !slices.Contains(reasonCodes(v), proto.ReasonBridgedExperimental) ||
+		v.wireModel != "gemini-4-neon-xhigh" || v.wireEffort != "" || v.launcher != "" {
+		t.Fatalf("claude running gemini = %+v", v)
+	}
+	if v := d.judge(proto.ExecutionSpec{Runtime: "claude", Channel: "ag", Model: "gemini-4-neon-high"}, ""); v.spec.Model != "gemini-4-neon" ||
+		v.spec.Effort != "high" || v.wireModel != "gemini-4-neon-high" {
+		t.Fatalf("a suffixed id = %+v", v)
+	}
+	if v := d.judge(proto.ExecutionSpec{Runtime: "agy", Channel: "ag", Model: "gemini-4-neon"}, ""); v.tier == proto.EdgeBridgedExperimental || v.blocked() {
+		t.Fatalf("agy running gemini = %+v", v)
+	}
+	if v := d.resolve(proto.ExecutionSpec{Channel: "ag", Model: "gemini-4-neon"}, ""); v.spec.Runtime != "agy" {
+		t.Fatalf("resolve prefers the family's own runtime: %+v", v)
+	}
+	if v := d.judge(proto.ExecutionSpec{Runtime: "pi", Channel: "ag"}, ""); reasonCodes(v)[0] != proto.ReasonRuntimeUnmanaged {
+		t.Fatalf("an unmanaged runtime = %+v", v)
+	}
+}
+
+// Four launchers of the same gateway (Claude Code, Codex, Antigravity, a direct Messages API) fold into one channel of
+// three protocols: their names stay their runtimes' aliases, their addresses their protocols'.
+func TestReplaceLaunchersMergesIntoOneMultiProtocolChannel(t *testing.T) {
+	s, mux := launcherTestService(t)
+	ctx := context.Background()
+	for _, l := range []string{
+		`{"name":"gate","base_url":"https://gate.example.com","model":"m1","small_model":"m1-small","compact_window":150000,"api_key":"` + fakeKey + `"}`,
+		`{"name":"gate-codex","agent":"codex","base_url":"https://gate.example.com/v1","model":"gpt-x","args":["--search"],"api_key":"` + fakeKey + `"}`,
+		`{"name":"agy-gate","agent":"agy","base_url":"https://gate.example.com/gemini","model":"gemini-4-neon","api_key":"` + fakeKey + `"}`,
+		`{"name":"gate_api","kind":"api","api":"messages","base_url":"https://gate.example.com","model":"m1","api_key":"` + fakeKey + `"}`,
+	} {
+		if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", l); code != 200 {
+			t.Fatal(code, raw)
+		}
+	}
+	body := `{"base_url":"https://gate.example.com","endpoints":[{"protocol":"anthropic_messages"},{"protocol":"openai_responses"},{"protocol":"gemini_native"}],
+		"model_policy":{"mode":"passthrough"},"replace_launchers":["gate","gate-codex","agy-gate","gate_api"]}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gate", body); code != 200 {
+		t.Fatal(code, raw)
+	}
+	want := map[string]string{"gate": "https://gate.example.com", "gate-codex": "https://gate.example.com/v1",
+		"agy-gate": "https://gate.example.com/gemini", "gate_api": "https://gate.example.com"}
+	for name, url := range want {
+		l, ok := s.managedNamed(ctx, name)
+		if !ok || l.channelAlias != "gate" || l.BaseURL != url || l.KeySealed == "" {
+			t.Fatalf("%s = %+v %v", name, l, ok)
+		}
+	}
+	if l, _ := s.managedNamed(ctx, "gate_api"); l.Kind != "api" {
+		t.Fatalf("the direct API stays one: %+v", l)
+	}
+	// The launch tuning of each folded launcher lives on in its alias, so older computers start it as before.
+	if l, _ := s.managedNamed(ctx, "gate"); l.SmallModel != "m1-small" || l.CompactWindow != 150000 {
+		t.Fatalf("claude alias lost its tuning: %+v", l.ManagedLauncher)
+	}
+	if l, _ := s.managedNamed(ctx, "gate-codex"); !slices.Equal(l.Args, []string{"--search"}) {
+		t.Fatalf("codex alias lost its args: %+v", l.ManagedLauncher)
+	}
+	if l, _ := s.managedNamed(ctx, "gate-omp"); l.SmallModel != "" || l.CompactWindow != 0 || len(l.Args) != 0 {
+		t.Fatalf("a runtime never folded takes no other runtime's tuning: %+v", l.ManagedLauncher)
+	}
+	// Saving the channel again, as an older client does with bindings naming only the alias, keeps the tuning.
+	resave := `{"base_url":"https://gate.example.com","endpoints":[{"protocol":"anthropic_messages"},{"protocol":"openai_responses"},{"protocol":"gemini_native"}],
+		"model_policy":{"mode":"passthrough"},"bindings":[{"runtime":"claude","alias":"gate"},{"runtime":"codex","alias":"gate-codex"}]}`
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gate", resave); code != 200 {
+		t.Fatal(code, raw)
+	}
+	if l, _ := s.managedNamed(ctx, "gate"); l.SmallModel != "m1-small" || l.CompactWindow != 150000 {
+		t.Fatalf("a resave dropped claude's tuning: %+v", l.ManagedLauncher)
+	}
+	if l, _ := s.managedNamed(ctx, "gate-codex"); !slices.Equal(l.Args, []string{"--search"}) {
+		t.Fatalf("a resave dropped codex's args: %+v", l.ManagedLauncher)
+	}
+	if l, ok := s.managedNamed(ctx, "gate-omp"); !ok || l.Agent != "omp" {
+		t.Fatalf("omp speaks Messages and runs on the channel too: %+v %v", l, ok)
+	}
+	d := s.execDecl(ctx)
+	if sup := d.channels["gate"]; sup.Runtime != "" || !slices.Equal(sup.Runtimes, []string{"agy", "claude", "codex", "omp"}) {
+		t.Fatalf("one channel, every runtime by protocol: %+v", sup)
+	}
+	// A second launcher of a runtime already folded is refused.
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", `{"name":"gate2","base_url":"https://gate.example.com","model":"m1"}`); code != 200 {
+		t.Fatal(code, raw)
+	}
+	again := strings.Replace(body, `"replace_launchers":["gate","gate-codex","agy-gate","gate_api"]`, `"replace_launchers":["gate2"]`, 1)
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gate", strings.Replace(again, `"replace_launchers":["gate2"]`, `"replace_launchers":["gate2","gate2"]`, 1)); code != 400 {
+		t.Fatalf("folded twice = %d %s", code, raw)
+	}
+}
+
+// The alias an older computer reads carries the launch tuning kept for its slot, and keepAliasName keeps it when a
+// name without tuning replaces it.
+func TestChannelAliasKeepsLaunchTuning(t *testing.T) {
+	caps := mergeRuntimeCaps(builtinRuntimeCaps(), nil)
+	c := storedChannel{Name: "gw", BaseURL: "https://gw.example.com",
+		Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}, {Protocol: proto.ProtocolOpenAIResponses}}}
+	c.keepAliasName(channelAliasName{Runtime: "claude", Name: "gw", SmallModel: "s", CompactWindow: 120000})
+	c.keepAliasName(channelAliasName{Runtime: "codex", Name: "gw-cx", Args: []string{"--x"}})
+	c.keepAliasName(channelAliasName{Runtime: "claude", Name: "gw", Model: "m2"})
+	got := map[string]storedLauncher{}
+	for _, r := range c.runs(caps) {
+		got[r.Name] = c.alias(r)
+	}
+	if l := got["gw"]; l.SmallModel != "s" || l.CompactWindow != 120000 || l.Model != "m2" {
+		t.Fatalf("claude alias = %+v", l.ManagedLauncher)
+	}
+	if l := got["gw-cx"]; !slices.Equal(l.Args, []string{"--x"}) || l.SmallModel != "" {
+		t.Fatalf("codex alias = %+v", l.ManagedLauncher)
+	}
+	got["gw-cx"].Args[0] = "changed"
+	if r := c.AliasNames[slices.IndexFunc(c.AliasNames, func(n channelAliasName) bool { return n.Name == "gw-cx" })]; r.Args[0] != "--x" {
+		t.Fatalf("the alias shares the channel's args: %+v", r)
+	}
+}
+
+// A channel stored with bindings (before endpoints had fields) reads as endpoints and alias names: the names, the
+// per-binding Base URL and a direct API binding all survive.
+func TestLegacyStoredBindingsRead(t *testing.T) {
+	caps := mergeRuntimeCaps(builtinRuntimeCaps(), nil)
+	var c storedChannel
+	raw := `{"name":"gw","base_url":"https://gw.example.com","endpoints":["anthropic_messages","openai_responses"],
+		"bindings":[{"runtime":"codex","alias":"gw-cx","base_url":"https://gw.example.com/v1"},{"api":"messages","alias":"gw-api","runtime":""}]}`
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	runs := c.runs(caps)
+	names := map[string]channelRun{}
+	for _, r := range runs {
+		names[r.Name] = r
+	}
+	if r := names["gw-cx"]; r.Runtime != "codex" || r.baseURL != "https://gw.example.com/v1" {
+		t.Fatalf("codex = %+v (%+v)", r, runs)
+	}
+	if r := names["gw-api"]; r.API != "messages" || r.protocol != proto.ProtocolAnthropicMessages {
+		t.Fatalf("direct API = %+v", r)
+	}
+	if _, ok := names["gw-claude"]; !ok {
+		t.Fatalf("claude speaks Messages and runs under the default name: %+v", runs)
+	}
+	v := c.view(caps)
+	if out, _ := json.Marshal(v); strings.Contains(string(out), `"bindings"`) || len(v.Aliases) != len(runs) {
+		t.Fatalf("view = %s", out)
 	}
 }

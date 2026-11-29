@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +24,19 @@ type machineFact struct {
 func known(v any) machineFact           { return machineFact{Value: v} }
 func unknown(reason string) machineFact { return machineFact{Reason: reason} }
 
+// networkRateFact exposes an existing node rate only when it is a measured, non-negative finite number.
+// A missing rate covers a first sample, an older node, or a failed read; an invalid rate is kept distinct.
+func networkRateFact(value *float64) (machineFact, *float64) {
+	if value == nil {
+		return unknown("network_rate_not_reported"), nil
+	}
+	if *value < 0 || math.IsNaN(*value) || math.IsInf(*value, 0) {
+		return unknown("network_rate_missing_or_ambiguous"), nil
+	}
+	v := *value
+	return known(v), &v
+}
+
 type machineFacts struct {
 	ID                   string       `json:"id"`
 	Name                 string       `json:"name"`
@@ -35,6 +49,8 @@ type machineFacts struct {
 	MemoryAvailableBytes machineFact  `json:"memory_available_bytes"`
 	Swap                 machineFact  `json:"swap_bytes"`
 	DiskFreeBytes        machineFact  `json:"disk_free_bytes"`
+	RxBytesPerSec        machineFact  `json:"rx_bytes_per_sec"`
+	TxBytesPerSec        machineFact  `json:"tx_bytes_per_sec"`
 	BatteryPercent       *machineFact `json:"battery_percent,omitempty"`
 	BatteryCharging      *machineFact `json:"battery_charging,omitempty"`
 	TempC                *machineFact `json:"temp_c,omitempty"`
@@ -150,6 +166,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			OS: unknown("system_not_reported"), Cores: unknown("system_not_reported"),
 			CPUBusyPercent: unknown("sample_not_reported"), Load: unknown("sample_not_reported"),
 			MemoryAvailableBytes: unknown("sample_not_reported"), Swap: unknown("sample_not_reported"), DiskFreeBytes: unknown("sample_not_reported"),
+			RxBytesPerSec: unknown("sample_not_reported"), TxBytesPerSec: unknown("sample_not_reported"),
 			SampleAgeSeconds: unknown("sample_not_reported"), WorkingAgents: unknown("connection_not_available"),
 			FailingLaunchers: unknown("health_not_available"), NodeOutdated: unknown("connection_not_available")}
 		sum := assistantwire.MachineResourceSummary{
@@ -210,6 +227,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 			if age < 0 {
 				row.SampleAgeSeconds = unknown("sample_clock_in_future")
 				row.CPUBusyPercent, row.Load, row.MemoryAvailableBytes, row.Swap, row.DiskFreeBytes = unknown("sample_clock_in_future"), unknown("sample_clock_in_future"), unknown("sample_clock_in_future"), unknown("sample_clock_in_future"), unknown("sample_clock_in_future")
+				row.RxBytesPerSec, row.TxBytesPerSec = unknown("sample_clock_in_future"), unknown("sample_clock_in_future")
 			} else {
 				ageVal := age
 				row.SampleAgeSeconds = known(ageVal)
@@ -224,6 +242,7 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 					reason = "connection_not_available"
 				}
 				row.CPUBusyPercent, row.Load, row.MemoryAvailableBytes, row.Swap, row.DiskFreeBytes = unknown(reason), unknown(reason), unknown(reason), unknown(reason), unknown(reason)
+				row.RxBytesPerSec, row.TxBytesPerSec = unknown(reason), unknown(reason)
 				if reason == "metric_not_reported" {
 					if sample.CPU != nil {
 						v := *sample.CPU
@@ -268,6 +287,8 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 						f := known(*sample.TempC)
 						row.TempC = &f
 					}
+					row.RxBytesPerSec, sum.RxBytesPerSec = networkRateFact(sample.NetRx)
+					row.TxBytesPerSec, sum.TxBytesPerSec = networkRateFact(sample.NetTx)
 				}
 			}
 		}

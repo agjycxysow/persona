@@ -26,8 +26,14 @@ import SwiftUI
     /// Assistant likewise. Built while the app opened on Agents, its conversation appeared there unseen: subscribed, shown,
     /// marked seen, and whatever hangs off `onAppear` ran a second time at launch (2026-11-02, `ShellLaunchTests`).
     private(set) var assistantBuilt = false
-    private(set) var feishuBuilt = false
-    var feishuAtRoot = true
+    private(set) var messagesBuilt = false
+    var messagesAtRoot = true
+    /// Backward-compatible aliases for existing tests.
+    var feishuBuilt: Bool { messagesBuilt }
+    var feishuAtRoot: Bool {
+        get { messagesAtRoot }
+        set { messagesAtRoot = newValue }
+    }
     /// What the drawer or the home page asked the Assistant page to show; `serial` makes the same request count twice.
     private(set) var request: (page: ShellPage, serial: Int)?
     /// Each page says whether it is at its root: the drawer's drag only opens there (pushed pages swipe back).
@@ -54,19 +60,19 @@ import SwiftUI
         let page = min(max(0, page), max(1, pageCount) - 1)
         self.page = page
         pager.setPageCount(pageCount)
-        feishuBuilt = page == 2
+        messagesBuilt = page == 2
         agentsBuilt = page == 1
         assistantBuilt = page == 0
         pager.slide(to: page, animated: false)
         pager.settled = { [unowned self] p in select(p) }
         pager.began = { [unowned self] in
             agentsBuilt = true; assistantBuilt = true
-            if pager.pageCount > 2 { feishuBuilt = true }
+            if pager.pageCount > 2 { messagesBuilt = true }
         }
     }
 
     /// The page in front, with the root of the page in front (pushed pages swipe back instead of opening the drawer).
-    var atRoot: Bool { page == 2 ? feishuAtRoot : page == 1 ? workAtRoot : chatAtRoot }
+    var atRoot: Bool { page == 2 ? messagesAtRoot : page == 1 ? workAtRoot : chatAtRoot }
 
     func setPageCount(_ count: Int) {
         pager.setPageCount(count)
@@ -74,11 +80,11 @@ import SwiftUI
     }
 
     static func tab(for page: Int) -> AppTab {
-        if page == 2 { return .feishu }
+        if page == 2 { return .messages }
         return page == 1 ? .chats : .assistant
     }
     static func index(for tab: AppTab) -> Int {
-        if tab == .feishu { return 2 }
+        if tab == .messages { return 2 }
         return tab == .chats ? 1 : 0
     }
 
@@ -107,7 +113,7 @@ import SwiftUI
     /// the app's tab says so. Taps that come while the strip still moves are not lost: the last one is where it ends.
     func select(_ p: Int, animated: Bool = true) {
         let p = min(max(0, p), pager.pageCount - 1)
-        if p == 2 { feishuBuilt = true } else if p == 1 { agentsBuilt = true } else { assistantBuilt = true }
+        if p == 2 { messagesBuilt = true } else if p == 1 { agentsBuilt = true } else { assistantBuilt = true }
         if page != p {
             page = p
             #if DEBUG
@@ -120,8 +126,8 @@ import SwiftUI
         if let model, model.selectedTab != tab { model.selectedTab = tab }
     }
 
-    /// Routes that are not one of the two pages land on Assistant (the inbox) or in the sheet (Settings), and the tab goes
-    /// back to the page in front.
+    /// Routes that are not one of the primary strip pages land on Assistant (the inbox) or in the sheet (Settings),
+    /// and the tab goes back to the page in front.
     func route(_ t: AppTab, in model: AppModel) {
         #if DEBUG
         ShellTrace.shared.note("route \(t)")
@@ -129,7 +135,7 @@ import SwiftUI
         switch t {
         case .assistant: select(0)
         case .chats: select(1)
-        case .feishu: select(pager.pageCount > 2 ? 2 : 0)
+        case .messages: select(pager.pageCount > 2 ? 2 : 0)
         case .mail:
             show(.inbox)
             select(0)

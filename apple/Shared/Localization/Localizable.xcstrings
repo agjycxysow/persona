@@ -1,6 +1,29 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Also show chat app sessions (BotMux)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also show chat app sessions (BotMux)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时显示聊天应用会话（BotMux）"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットアプリセッション（BotMux）も表示"
+          }
+        }
+      }
+    },
     "Attachments: %lld [BotMux]": {
       "extractionState": "manual",
       "localizations": {
@@ -93,6 +116,29 @@
         }
       }
     },
+    "Couldn't restart the agent service (herdr). Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't restart the agent service (herdr). Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重启 Agent 服务（herdr）。请重试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントサービス（herdr）を再起動できませんでした。もう一度お試しください。"
+          }
+        }
+      }
+    },
     "Decoded [BotMux]": {
       "extractionState": "manual",
       "localizations": {
@@ -135,6 +181,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "以前のトピックメッセージ"
+          }
+        }
+      }
+    },
+    "Edit Memory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Memory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑记忆"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモリを編集"
+          }
+        }
+      }
+    },
+    "Editing isn't available for this memory.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editing isn't available for this memory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条记忆暂时无法编辑。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメモリは編集できません。"
           }
         }
       }
@@ -185,6 +277,52 @@
         }
       }
     },
+    "In speaker mode, use the button to interrupt.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In speaker mode, use the button to interrupt."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扬声器模式下，轻点按钮即可打断。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スピーカーモードでは、ボタンをタップして発話を止められます。"
+          }
+        }
+      }
+    },
+    "Includes chat app sessions started through BotMux on this computer. Turning this off stops showing and running those sessions here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includes chat app sessions started through BotMux on this computer. Turning this off stops showing and running those sessions here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示在这台电脑上通过 BotMux 从聊天应用启动的会话。关闭后，这些会话将不再显示或运行。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピューターでBotMux経由で開始したチャットアプリのセッションを表示します。オフにすると、ここでの表示と実行が停止します。"
+          }
+        }
+      }
+    },
     "Loading original transcript [BotMux]": {
       "extractionState": "manual",
       "localizations": {
@@ -227,6 +365,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "メッセージは省略されています"
+          }
+        }
+      }
+    },
+    "Open Orca on that computer to reconnect.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Orca on that computer to reconnect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在那台电脑上打开 Orca 即可重新连接。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "そのコンピューターでOrcaを開くと再接続できます。"
           }
         }
       }
@@ -300,6 +461,75 @@
         }
       }
     },
+    "Restart": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重启"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再起動"
+          }
+        }
+      }
+    },
+    "Restarting the agent service (herdr) on %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restarting the agent service (herdr) on %@…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重启 %@ 上的 Agent 服务（herdr）…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@のエージェントサービス（herdr）を再起動中…"
+          }
+        }
+      }
+    },
+    "Review what Persona remembers here or correct it in a chat.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review what Persona remembers here or correct it in a chat."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在这里查看 Persona 记住的内容，也可以在对话里纠正它。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona が覚えている内容をここで確認したり、チャットで訂正したりできます。"
+          }
+        }
+      }
+    },
     "Sent to Lark [BotMux]": {
       "extractionState": "manual",
       "localizations": {
@@ -323,6 +553,213 @@
         }
       }
     },
+    "Shows the name of the tab the agent runs in. Syncs across your devices.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows the name of the tab the agent runs in. Syncs across your devices."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示 Agent 所在的标签页名称。此设置会在你的设备间同步。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントが動いているタブの名前を表示します。この設定はデバイス間で同期されます。"
+          }
+        }
+      }
+    },
+    "The agent app (Orca) on %@ has stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent app (Orca) on %@ has stopped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的 Agent 应用（Orca）已停止。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@のエージェントアプリ（Orca）が停止しました。"
+          }
+        }
+      }
+    },
+    "The agent service (herdr) didn't respond after starting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent service (herdr) didn't respond after starting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 服务（herdr）启动后没有响应。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントサービス（herdr）が起動後に応答しませんでした。"
+          }
+        }
+      }
+    },
+    "The agent service (herdr) is missing on this computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent service (herdr) is missing on this computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑缺少 Agent 服务（herdr）。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピューターにエージェントサービス（herdr）がありません。"
+          }
+        }
+      }
+    },
+    "The agent service (herdr) is taking longer than usual. Check again in a moment.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent service (herdr) is taking longer than usual. Check again in a moment."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 服务（herdr）启动时间比平时长。请稍后查看。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントサービス（herdr）の起動に時間がかかっています。少し待ってから確認してください。"
+          }
+        }
+      }
+    },
+    "The agent service (herdr) on %@ has stopped.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent service (herdr) on %@ has stopped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的 Agent 服务（herdr）已停止。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@のエージェントサービス（herdr）が停止しました。"
+          }
+        }
+      }
+    },
+    "The agent service (herdr) closed right after starting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The agent service (herdr) closed right after starting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 服务（herdr）刚启动就退出了。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントサービス（herdr）が起動直後に終了しました。"
+          }
+        }
+      }
+    },
+    "The voice connection dropped. Your message wasn't sent.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The voice connection dropped. Your message wasn't sent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音连接中断，消息没有发出去。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音声接続が切れたため、メッセージを送信できませんでした。"
+          }
+        }
+      }
+    },
+    "This computer is offline.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer is offline."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台电脑已离线。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピューターはオフラインです。"
+          }
+        }
+      }
+    },
     "Triggered message [BotMux]": {
       "extractionState": "manual",
       "localizations": {
@@ -342,6 +779,75 @@
           "stringUnit": {
             "state": "translated",
             "value": "トリガーメッセージ"
+          }
+        }
+      }
+    },
+    "Uncategorized": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uncategorized"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未分类"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未分類"
+          }
+        }
+      }
+    },
+    "Update Persona on this computer and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Persona on this computer and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新这台电脑上的 Persona，再重试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピューターの Persona を更新して、もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "Use the tab name as the session name": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the tab name as the session name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用标签页名称作为会话名"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タブ名をセッション名として使う"
           }
         }
       }
@@ -27684,29 +28190,6 @@
       },
       "extractionState": "manual"
     },
-    "Also Show botmux Sessions": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Also Show botmux Sessions"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "botmuxのセッションも表示"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同时显示 botmux 会话"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Also Turn Off Extensions That Depend on It?": {
       "localizations": {
         "en": {
@@ -32573,29 +33056,6 @@
           }
         }
       }
-    },
-    "Asked herdr to start, but it hasn't responded yet": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Asked herdr to start, but it hasn't responded yet"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrに起動を指示しましたが、まだ応答がありません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "叫它启动了，但 herdr 还没有应答"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "Asking by Voice": {
       "localizations": {
@@ -47303,6 +47763,75 @@
       },
       "extractionState": "manual"
     },
+    "Attachments can't be sent straight to a task yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments can't be sent straight to a task yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルはまだタスクへ直接送れません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时还不能把附件直接发给任务。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Send through Persona to forward, or open the task chat and attach them there.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send through Persona to forward, or open the task chat and attach them there."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 経由で転送するか、タスクのチャットを開いてそこで添付してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以发给 Persona 转发，或打开任务对话后在那里添加附件。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "The current main chat will be archived with any running reply, waiting card, or unsent attachment. You can open it from the next notice.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The current main chat will be archived with any running reply, waiting card, or unsent attachment. You can open it from the next notice."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のメインチャットは、返信中の内容、対応待ちのカード、未送信の添付ファイルとともにアーカイブされます。次の通知から開けます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前主对话会和仍在进行的回复、等待处理的卡片及未发送的附件一起归档。稍后可从提示里打开。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Clear Context…": {
       "localizations": {
         "en": {
@@ -61596,29 +62125,6 @@
       },
       "extractionState": "manual"
     },
-    "Couldn't run the herdr command": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't run the herdr command"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrコマンドを実行できませんでした"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没能运行 herdr 命令"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Couldn't run; nothing was executed": {
       "localizations": {
         "en": {
@@ -69349,29 +69855,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有启动起来：%1$@"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Didn't start: %@ [Herdr Notice f90f43]": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Didn't start: %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "起動できませんでした：%1$@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没启动：%1$@"
           }
         }
       },
@@ -106003,29 +106486,6 @@
         }
       }
     },
-    "MEMORY.md: the table of contents Persona keeps itself; it's updated when you delete a memory.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MEMORY.md: the table of contents Persona keeps itself; it's updated when you delete a memory."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MEMORY.md：Personaが自分で管理する目次です。メモリを削除すると一緒に更新されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "MEMORY.md：Persona 自己维护的目录，删除记忆时会一起更新。"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "Mac · needs Xcode from the App Store": {
       "localizations": {
         "en": {
@@ -114933,6 +115393,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "需要你授权"
+          }
+        }
+      }
+    },
+    "Needs Your Answer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs Your Answer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回答が必要です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要你的回复"
           }
         }
       }
@@ -143416,29 +143899,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台电脑上的 Persona 版本太旧，更新后才能新建 worktree"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "Persona on this computer is too old to start herdr. Update it and try again.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persona on this computer is too old to start herdr. Update it and try again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このコンピューターのPersonaは古いためherdrを起動できません。アップデートしてからもう一度お試しください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台电脑上的 Persona 版本太旧，不会启动 herdr，更新后再试"
           }
         }
       },
@@ -172069,6 +172529,29 @@
       },
       "extractionState": "manual"
     },
+    "Share with others": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share with others"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他の人と共有"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与他人共享"
+          }
+        }
+      }
+    },
     "Share as Image…": {
       "localizations": {
         "en": {
@@ -174762,29 +175245,6 @@
         }
       },
       "extractionState": "manual"
-    },
-    "Shows the tab name first and syncs this preference across devices on this hub.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shows the tab name first and syncs this preference across devices on this hub."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "タブ名を優先して表示します。この設定は同じハブのデバイス間で同期されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "优先显示标签名。此设置会在连接同一 Hub 的设备间同步。"
-          }
-        }
-      }
     },
     "Shows the task's request [Injected Line 95b98b]": {
       "localizations": {
@@ -180033,29 +180493,6 @@
           }
         }
       }
-    },
-    "Starting herdr on %@…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Starting herdr on %1$@…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@のherdrを起動中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在启动 %1$@ 的 herdr…"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "Starting on %@…": {
       "localizations": {
@@ -204775,6 +205212,30 @@
         }
       }
     },
+    "This file isn’t there anymore. It may have been deleted or moved.": {
+      "comment": "The file page, when the file a conversation linked is no longer on the computer; the computer and the path follow on the next line",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file isn’t there anymore. It may have been deleted or moved."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このファイルはもうありません。削除または移動された可能性があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个文件已经不在了，可能被删掉或移走了。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "This folder already has a file with that name. Replace overwrites it; Keep Both saves the new file as “name 2”.": {
       "localizations": {
         "en": {
@@ -206793,6 +207254,29 @@
         }
       }
     },
+    "This is a plan approval. Send it back to stop it from going ahead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is a plan approval. Send it back to stop it from going ahead."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これは計画の承認です。実行しない場合は計画を差し戻してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是计划审批。若要停止执行，请退回计划。"
+          }
+        }
+      }
+    },
     "This is a plan approval and can't be skipped. To not go ahead, send it back.": {
       "extractionState": "manual",
       "localizations": {
@@ -208133,6 +208617,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "这个仓库没有 GitHub 远端"
+          }
+        }
+      }
+    },
+    "This request can't be skipped here. Choose Reply in Chat to answer it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request can't be skipped here. Choose Reply in Chat to answer it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリクエストはスキップできません。「チャットで返信」から回答してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此请求无法跳过，请在「对话」中回复。"
+          }
+        }
+      }
+    },
+    "This request can't be skipped. Choose Deny to stop it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request can't be skipped. Choose Deny to stop it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリクエストはスキップできません。実行を止めるには「拒否」を選んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此请求无法跳过。若要阻止运行，请选择「拒绝」。"
           }
         }
       }
@@ -221711,29 +222241,6 @@
         }
       }
     },
-    "Use the herdr tab name as the session name": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the herdr tab name as the session name"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr のタブ名をセッション名として使う"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "使用 herdr 标签名作为会话名"
-          }
-        }
-      }
-    },
     "Use whole numbers in the ranges above, or leave a field empty.": {
       "extractionState": "manual",
       "localizations": {
@@ -227124,29 +227631,6 @@
       },
       "extractionState": "manual"
     },
-    "What Persona remembers, one file per memory, read at the start of each new chat. Fix anything that's wrong here, or tell it in a chat.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "What Persona remembers, one file per memory, read at the start of each new chat. Fix anything that's wrong here, or tell it in a chat."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Personaが覚えていることで、1件につき1ファイル、新しいチャットの開始時に読み込まれます。間違いはここで直接直すか、チャットで伝えてください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Persona 记住的事，一条一个文件，新对话开始时会读。说错的地方可以直接改，或者在对话里告诉它。"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "What Persona sent in your name through your connectors, newest first. Select a row for the full text.": {
       "localizations": {
         "en": {
@@ -228426,29 +228910,6 @@
           }
         }
       }
-    },
-    "When botmux is installed on this computer, its sessions are listed along with the selected engine's. Turn this off to stop listing them and stop running botmux.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When botmux is installed on this computer, its sessions are listed along with the selected engine's. Turn this off to stop listing them and stop running botmux."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このコンピューターにbotmuxがある場合、botmuxのセッションを選択したエンジンのセッションと一緒に表示します。オフにすると表示せず、botmuxも実行しません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台电脑装了 botmux 时，botmux 里的会话和所选引擎的会话一起列出。关掉后不再列出，也不再运行 botmux。"
-          }
-        }
-      },
-      "extractionState": "manual"
     },
     "When it happened; now when empty": {
       "extractionState": "manual",
@@ -237045,52 +237506,6 @@
       },
       "extractionState": "manual"
     },
-    "herdr exited right after starting": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr exited right after starting"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrは起動直後に終了しました"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr 起来后马上退出了"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr exited right after starting (exit code %@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr exited right after starting (exit code %1$@)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrは起動直後に終了しました（終了コード%1$@）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr 起来后马上退出了（退出码 %1$@）"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
     "herdr in a terminal": {
       "localizations": {
         "en": {
@@ -237109,144 +237524,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "终端里的 herdr"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr isn't installed on this computer (no herdr command in PATH or the login shell)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr isn't installed on this computer (no herdr command in PATH or the login shell)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このコンピューターにはherdrがインストールされていません（PATHにもログインシェルにもherdrコマンドがありません）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台电脑上没装 herdr（PATH 和登录 shell 里都找不到 herdr 命令）"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr isn't running on %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr isn't running on %1$@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@のherdrは停止中です"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@ 的 herdr 没在运行"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr started but didn't respond within %@s": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr started but didn't respond within %1$@s"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrは起動しましたが、%1$@秒以内に応答がありませんでした"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr 启动了，但 %1$@ 秒内没有应答"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr started but never responded": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr started but never responded"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrは起動しましたが、応答がありません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr 启动了，但一直没有应答"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr still isn't up after a long wait. Check back later.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr still isn't up after a long wait. Check back later."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "しばらく待ってもherdrが起動しません。後でもう一度確認してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "等了很久 herdr 还没起来，稍后再看看"
-          }
-        }
-      },
-      "extractionState": "manual"
-    },
-    "herdr was killed right after starting (%@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr was killed right after starting (%1$@)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdrは起動直後に強制終了されました（%1$@）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "herdr 起来后马上被结束了（%1$@）"
           }
         }
       },
@@ -246621,6 +246898,790 @@
           }
         }
       }
+    },
+    "Messages [Settings Entry]": {
+      "comment": "Settings › Messages entry and page title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息"
+          }
+        }
+      }
+    },
+    "messages.chat.readOnlyEmpty": {
+      "comment": "Empty state detail in a read-only messaging conversation",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages from this source will show up here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメッセージソースのメッセージがここに表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自该消息源的消息会显示在这里。"
+          }
+        }
+      }
+    },
+    "messages.chat.readOnlyNotice": {
+      "comment": "Footer notice in a conversation from a read-only messaging source",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This messaging source is read-only. You can browse conversations and history here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメッセージソースは読み取り専用です。会話と履歴を閲覧できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该消息源为只读模式，可在此浏览会话和历史消息。"
+          }
+        }
+      }
+    },
+    "messages.empty.loadFailedDetail": {
+      "comment": "Empty state detail when multi-source messaging refresh fails",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your messaging sources in Messages Settings and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「メッセージ設定」でメッセージソースを確認してもう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「消息设置」中检查消息源后重试。"
+          }
+        }
+      }
+    },
+    "messages.empty.noSourcesDetail": {
+      "comment": "Empty state detail in Messages when all messaging sources and agents are off",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on a messaging source, AI assistants, or coding Agents in Messages Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「メッセージ設定」でメッセージソース、AI アシスタント、またはコーディング Agent をオンにしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在「消息设置」中开启至少一个消息源、AI 助手或编码 Agent。"
+          }
+        }
+      }
+    },
+    "messages.empty.noSourcesTitle": {
+      "comment": "Empty state heading in Messages when all messaging sources and agents are off",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No sources enabled"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有効なソースがありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未启用任何消息源"
+          }
+        }
+      }
+    },
+    "messages.settings.agentsFooter": {
+      "comment": "Footer explaining Agent mixing toggles in Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mix personal AI assistants and active coding Agents into the same Messages list, ordered by latest activity."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パーソナル AI アシスタントとアクティブなコーディング Agent を最新のアクティビティ順でメッセージ一覧に混在表示します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将个人 AI 助手和活跃的编码 Agent 混排在同一消息列表中，按最近活跃时间排序。"
+          }
+        }
+      }
+    },
+    "messages.settings.agentsHeader": {
+      "comment": "Section heading for AI assistants and coding Agents in Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agents in Messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ内の Agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息中的 Agent"
+          }
+        }
+      }
+    },
+    "messages.settings.button": {
+      "comment": "Button opening Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages Settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息设置"
+          }
+        }
+      }
+    },
+    "messages.settings.movedFooter": {
+      "comment": "Footer explaining Messages settings moved to Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose whether Messages appears on Home and which messaging sources or Agents show up in it from Settings › Messages."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホームへのメッセージ表示や表示するメッセージソース・Agent は「設定 › メッセージ」から管理できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可在「设置 › 消息」中管理首页消息入口以及要显示的消息源与 Agent。"
+          }
+        }
+      }
+    },
+    "messages.settings.noSources": {
+      "comment": "Empty state in Settings › Messages when no messaging extensions are installed",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No messaging sources installed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージソースがインストールされていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未安装消息源扩展"
+          }
+        }
+      }
+    },
+    "messages.settings.noSourcesHint": {
+      "comment": "Hint under empty messaging sources list",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install a messaging extension to show its conversations here, or use Messages with your AI assistants and coding Agents."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ拡張をインストールすると会話が表示されます。AI アシスタントやコーディング Agent のみでも利用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装提供消息能力的扩展后会话会显示在此处，也可仅搭配 AI 助手或编码 Agent 使用消息页。"
+          }
+        }
+      }
+    },
+    "messages.settings.shortcut": {
+      "comment": "Link from a connector page to independent Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages Settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息设置"
+          }
+        }
+      }
+    },
+    "messages.settings.showOnHome": {
+      "comment": "Settings › Messages toggle: show the Messages entry on Home",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Messages on Home"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホームにメッセージを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首页显示「消息」"
+          }
+        }
+      }
+    },
+    "messages.settings.showOnHomeFooter": {
+      "comment": "Footer explaining the independent Messages home toggle",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adds a Messages entry on Home for any installed messaging source, personal AI assistants, or coding Agents. Stored on this device only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホームにメッセージの入口を追加し、インストール済みのメッセージソース、パーソナル AI アシスタント、コーディング Agent を表示します。このデバイスにのみ保存されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首页添加「消息」入口，支持任意已安装的消息源、个人 AI 助手或编码 Agent。仅保存在本设备。"
+          }
+        }
+      }
+    },
+    "messages.settings.sourceInteractive": {
+      "comment": "Capability badge for a messaging source that supports sending",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read & send"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り・送信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可读写"
+          }
+        }
+      }
+    },
+    "messages.settings.sourceReadOnly": {
+      "comment": "Capability badge for a read-only messaging source",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み取り専用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        }
+      }
+    },
+    "messages.settings.sourcesFooter": {
+      "comment": "Footer explaining per-source switches in Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed extensions that contribute messaging sources appear here automatically. Turning a source off hides its chats from Messages without disconnecting it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージソースを提供する拡張は自動的にここに表示されます。オフにすると接続を切らずにメッセージ一覧から非表示にします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装且声明消息源能力的扩展会自动列在此处。关闭开关仅在消息页中隐藏其会话，不会断开连接。"
+          }
+        }
+      }
+    },
+    "messages.settings.sourcesHeader": {
+      "comment": "Section heading for discovered messaging extension sources",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messaging Sources"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージソース"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息源"
+          }
+        }
+      }
+    },
+    "settings.search.messages": {
+      "comment": "Search keywords for Settings › Messages",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages Tab Sources AI Assistants Coding Agents"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ タブ ソース AI アシスタント コーディング Agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息 首页 消息源 AI 助手 编码 Agent"
+          }
+        }
+      }
+    },
+    "Agent Icon Backdrop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent Icon Backdrop"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントアイコンの背景"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 图标底托"
+          }
+        }
+      }
+    },
+    "Bare": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bare"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "背景なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无底托"
+          }
+        }
+      }
+    },
+    "Circle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Circle"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "円形"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圆形底托"
+          }
+        }
+      }
+    },
+    "Hosting Engine Corner Badge": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hosting Engine Corner Badge"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホストエンジンのバッジ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "托管引擎角标"
+          }
+        }
+      }
+    },
+    "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom corner of Agent icons": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom corner of Agent icons"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エージェントアイコンの右下にホスト環境（Orca・herdr・Paseo・T3 Code）のバッジを表示します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Agent 图标右下角显示所属运行环境角标（如 Orca、herdr、Paseo、T3 Code）"
+          }
+        }
+      }
+    },
+    "Idle for over 5 minutes, so its cache has likely expired.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle for over 5 minutes, so its cache has likely expired."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 分以上操作がなかったため、キャッシュは期限切れの可能性が高いです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "闲置超过 5 分钟，缓存多半已过期。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Idle for over an hour, so its cache has likely expired.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle for over an hour, so its cache has likely expired."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 時間以上操作がなかったため、キャッシュは期限切れの可能性が高いです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "闲置超过 1 小时，缓存多半已过期。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Idle for a while, so its cache may have expired.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Idle for a while, so its cache may have expired."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しばらく操作がなかったため、キャッシュが期限切れの可能性があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "闲置较久，缓存可能已过期。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "%@ The next message rewrites about %@ tokens, about %@ more at list prices.": {
+      "comment": "The expired prompt cache line: the first sentence (idle for how long), the tokens, the extra cost",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ The next message rewrites about %2$@ tokens, about %3$@ more at list prices."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@次のメッセージで約 %2$@ トークンを再書き込みし、定価で約 %3$@ 多くかかります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@下一条消息要重写约 %2$@ token，按标价约多花 %3$@。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "%@ The next message rewrites about %@ tokens and costs much more than usual.": {
+      "comment": "The expired prompt cache line without a price: the first sentence (idle for how long), the tokens",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ The next message rewrites about %2$@ tokens and costs much more than usual."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@次のメッセージで約 %2$@ トークンを再書き込みするため、普段よりかなり高くなります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@下一条消息要重写约 %2$@ token，会比平时贵很多。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Dismiss cache notice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss cache notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャッシュの通知を閉じる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭缓存提醒"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Continue in a New Chat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue in a New Chat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいチャットで続ける"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在新会话中继续"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "Compact First": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compact First"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先に圧縮"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先压缩"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "The new chat is ready. You can archive the previous one.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The new chat is ready. You can archive the previous one."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいチャットができました。前のチャットをアーカイブできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新会话已创建，你可以归档之前的会话。"
+          }
+        }
+      },
+      "extractionState": "manual"
     },
     "Sign In to This Computer's VNC": {
       "extractionState": "manual",

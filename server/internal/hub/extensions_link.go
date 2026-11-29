@@ -589,6 +589,13 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	if h.fromThisMachine(r) {
 		set(extwire.HeaderOwner, "1")
 	}
+	if isExtensionLoopbackAuthStartRequest(r) {
+		if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourceLoopback && r.TLS == nil {
+			if origin, ok := extwire.LoopbackOriginFromHost(r.Host); ok {
+				set(extwire.HeaderLoopbackOrigin, origin)
+			}
+		}
+	}
 	if admin {
 		set(extwire.HeaderAdmin, "1")
 	}
@@ -943,4 +950,13 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 	}
 	raw, err := json.Marshal(out)
 	return raw, true, err
+}
+
+func isExtensionLoopbackAuthStartRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodPost {
+		return false
+	}
+	p := r.URL.Path
+	return (strings.HasPrefix(p, "/api/v1/extensions/") || strings.HasPrefix(p, "/api/v1/plugins/")) &&
+		strings.HasSuffix(p, "/-/auth/loopback")
 }

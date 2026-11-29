@@ -64,6 +64,7 @@ internal class ChatInteractionController(
     val sending = mutableStateOf(false)
     val sendingId = mutableStateOf<String?>(null)
     val submittedDraft = mutableStateOf<Pair<String, ChatComposerDraft>?>(null)
+    val routeAttachmentPrompt = mutableStateOf<TaskRouteAttachmentPrompt?>(null)
 
     private fun notify(message: String) {
         notice.value = message
@@ -202,6 +203,7 @@ internal class ChatInteractionController(
         glassAgent: Boolean,
         onFailed: () -> Unit = {},
         onCleared: (List<ChatLinkContext>) -> Unit,
+        routeConflictAllowed: Boolean = false,
     ): Boolean {
         if (readOnly.value || !canSend.value) return false
         if (sending.value || submittedDraft.value != null) return false
@@ -211,6 +213,21 @@ internal class ChatInteractionController(
             switchSession?.let(persona.core.domain.models.AgentModelPanel::pendingEngine) != null) {
             notify(resources.getString(R.string.chat_engine_switch_text_only))
             return false
+        }
+        if (command == null && !routeConflictAllowed && draft.attachments.isNotEmpty()) {
+            val store = tasks
+            val todo = store?.let {
+                routedTask(store.routes.value, store.todos.value, key.sessionId)
+            }
+            if (todo != null && store != null) {
+                routeAttachmentPrompt.value = TaskRouteAttachmentPrompt(todo.id, todo.title) {
+                    routeAttachmentPrompt.value = null
+                    store.setRoute(key.sessionId, null)
+                    send(command, draft, contexts, hasContent, ready, wireText, paneId, conversationLauncher, conversationModel,
+                        glassAgent, onFailed, onCleared, routeConflictAllowed = true)
+                }
+                return false
+            }
         }
         val refs = if (command == null) contexts else emptyList()
         val id = java.util.UUID.randomUUID().toString()

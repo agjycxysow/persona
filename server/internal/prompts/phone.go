@@ -47,3 +47,14 @@ type PhonePrimaryOffline struct {
 func RenderPhonePrimaryOffline(p PhonePrimaryOffline) string {
 	return strings.TrimSuffix(render("tools/phone_primary_offline", p), "\n")
 }
+
+// PhoneToolNotOffered is a phone call's answer when a phone is connected but its app does not offer the tool called:
+// the data source is off or not allowed there, which "not connected" used to hide.
+type PhoneToolNotOffered struct {
+	Device string // the connected device's name; empty when it gave none
+	Tool   string // the phone_* tool that was called
+}
+
+func RenderPhoneToolNotOffered(p PhoneToolNotOffered) string {
+	return strings.TrimSuffix(render("tools/phone_tool_not_offered", p), "\n")
+}

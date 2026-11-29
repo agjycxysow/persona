@@ -159,13 +159,15 @@ func (s *Service) reportedRuntimeDeliveryPR(ctx context.Context, t Todo, machine
 	}
 	for _, row := range rows {
 		for _, saved := range row.Links {
-			if sameReplyPR(saved.CanonicalURL, pr) {
-				if saved.Role == repository.LinkRoleDelivery {
-					return saved.CanonicalURL, nil
-				}
-				if saved.Role == repository.LinkRoleReference {
-					return "", errors.New("delivery_pr is recorded as a reference")
-				}
+			if saved.Kind != "pull_request" || !sameReplyPR(saved.CanonicalURL, pr) {
+				continue
+			}
+			role, _ := repository.NormalizeLinkRole(saved.Role)
+			switch role {
+			case repository.LinkRoleDelivery:
+				return saved.CanonicalURL, nil
+			case repository.LinkRoleReference:
+				return "", errors.New("delivery_pr is recorded as a reference")
 			}
 		}
 	}

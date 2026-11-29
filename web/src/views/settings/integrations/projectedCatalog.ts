@@ -53,13 +53,16 @@ export function projectionSourceErrors(sources: readonly IntegrationSourceAvaila
   });
 }
 
+export function projectedIntegrationView({ kind, id }: IntegrationRef): IntegrationView {
+  return kind === "push_source" || kind === "subscription" ? { kind: "source", state: subscriptionSourceState(id) }
+    : { kind: kind === "service" ? "builtin" : kind, id };
+}
+
 /** Keeps the existing row layout and translates the typed server resource to a Settings address. */
 export function projectedCatalogItem(item: IntegrationCatalogItem): IntegrationItem {
   const { ref, origin, name, availability, capabilities, capability_availability } = item;
   const { id, manager } = ref;
-  const kind = ref.kind;
-  const view: IntegrationView = kind === "push_source" || kind === "subscription" ? { kind: "source", state: subscriptionSourceState(id) }
-    : { kind: kind === "service" ? "builtin" : kind, id };
+  const view = projectedIntegrationView(ref);
   const sourceState = view.kind === "source" ? view.state : undefined;
   const status = projectionStatus(availability, ref);
   const subjectProblems = capability_availability?.filter((cap) => cap.availability.state !== "available") ?? [];

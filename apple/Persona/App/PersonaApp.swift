@@ -347,7 +347,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         case "mail": AppModel.shared.selectedTab = .mail
         case "settings": AppModel.shared.selectedTab = .settings
         case "assistant": AppModel.shared.selectedTab = .assistant
-        case "feishu": AppModel.shared.selectedTab = LarkHomePreference.shared.shows ? .feishu : .assistant
+        case "messages", "feishu": AppModel.shared.selectedTab = MessagesPreference.shared.shows ? .messages : .assistant
         default: break
         }
         // "machine/session", or "group|machine/session" for another group.

@@ -115,7 +115,9 @@ func TestAnswerToASessionItsComputerNoLongerHasWithdrawsTheCard(t *testing.T) {
 	q := card.Questions[0]
 	// "Fixed, go on": the node (its runtime) has no such session: no card put up again under a new id.
 	f.failSend = &rpc.Error{Code: "not_found", Message: "Paseo has no such session (s1): it may have been archived or deleted"}
-	answerCard(t, s, card.ID, proto.Resolution{Answers: map[string]string{q.Question: q.Options[0].Label}})
+	if _, err := s.workAnswer(context.Background(), card.ID, proto.Resolution{Answers: map[string]string{q.Question: q.Options[0].Label}}); err == nil {
+		t.Fatal("missing session reported success")
+	}
 	if cards := s.workCards(); len(cards) != 0 {
 		t.Fatalf("put up again: %+v", cards)
 	}
@@ -129,8 +131,10 @@ func TestAnswerToASessionItsComputerNoLongerHasWithdrawsTheCard(t *testing.T) {
 	other := modelErrorCard(t, s, f, "s2", apiErrorTurn("s1", "x"))
 	f.failSend = errors.New("box: offline")
 	q = other.Questions[0]
-	answerCard(t, s, other.ID, proto.Resolution{Answers: map[string]string{q.Question: q.Options[0].Label}})
-	if cards := s.workCards(); len(cards) != 1 || cards[0].ID == other.ID || cards[0].SessionID != "s2" {
+	if _, err := s.workAnswer(context.Background(), other.ID, proto.Resolution{Answers: map[string]string{q.Question: q.Options[0].Label}}); err == nil {
+		t.Fatal("offline node reported success")
+	}
+	if cards := s.workCards(); len(cards) != 1 || cards[0].ID != other.ID || cards[0].SessionID != "s2" {
 		t.Fatalf("cards %+v", cards)
 	}
 	// "Leave it" never needs the session: the card goes, nothing is sent.

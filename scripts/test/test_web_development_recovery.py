@@ -51,6 +51,10 @@ class RecoveryValidation(unittest.TestCase):
             ("programs.personad.file", "C:\\outside.gz"),
             ("programs.personad.target", {"not": "a path"}),
             ("nodes.linux-arm64.sha256", 123), ("files.files.tar.gz", None),
+            ("backup_policy_version", True), ("backup_policy_version", 0),
+            ("backup_scope", []), ("backup_scope.runtime_paths", ["../outside"]),
+            ("backup_scope.runtime_exclusions", ["cache/", "cache/"]),
+            ("backup_scope.knowledge_exclusions", [None]),
         ]
         values = [None, [], 42]
         for field, value in changes:
@@ -65,6 +69,10 @@ class RecoveryValidation(unittest.TestCase):
         wrong = copy.deepcopy(self.manifest)
         wrong["programs"]["personad"].update(file="node-linux-arm64.gz", sha256=wrong["nodes"]["linux-arm64"]["sha256"])
         values.append(wrong)
+        for field in ("backup_policy_version", "backup_scope"):
+            missing = copy.deepcopy(self.manifest)
+            del missing[field]
+            values.append(missing)
         for i, value in enumerate(values):
             with self.subTest(case=i):
                 self.save_manifest(value)
@@ -78,6 +86,108 @@ class RecoveryValidation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     webdev.prepare_backup(dict(self.request, backup_id=self.path.name, work=str(work), candidate=None))
                 self.assertFalse((work / "artifacts").exists())
+
+    def test_legacy_snapshot_without_policy_metadata_remains_recoverable(self):
+        # The old collector saved the whole runtime. Verify the stored archive
+        # using its own inventory, even when it includes paths now out of scope.
+        self.archive([("root-0", "directory", ""), ("root-0/hub.json", "file", "{}"),
+                      ("root-0/task-workspaces", "directory", ""),
+                      ("root-0/task-workspaces/old", "file", "legacy data")])
+        legacy = json.loads((self.path / "manifest.json").read_text())
+        del legacy["backup_policy_version"]
+        del legacy["backup_scope"]
+        self.save_manifest(legacy)
+        self.assertEqual(webdev.read_manifest(self.path), legacy)
+        self.assertEqual(webdev.verify(self.path), legacy)
+        self.assertEqual([v["id"] for v in webdev.backups(self.request)["backups"]], [self.path.name])
+
+        work = self.root / "prepare-legacy"
+        work.mkdir()
+        staged = webdev.prepare_backup(dict(self.request, backup_id=self.path.name, work=str(work), candidate=None))
+        artifacts = Path(staged["artifacts"])
+        self.assertEqual(sorted(p.name for p in artifacts.iterdir()), ["personad-linux-amd64.gz", "personad-linux-arm64.gz"])
+        self.assertEqual(gzip.decompress((artifacts / "personad-linux-amd64.gz").read_bytes()), b"fixture installed program")
+        destination = self.root / "legacy-history"
+        webdev.extract_history(self.path, destination)
+        self.assertEqual((destination / "root-0/task-workspaces/old").read_text(), "legacy data")
+
+        root = webdev.backup_entries(dict(self.request, backup_id=self.path.name))
+        self.assertNotIn("policy_version", root["backup"])
+        workspace = next(e for e in root["entries"] if e["name"] == "task-workspaces")
+        self.assertTrue(workspace["included"])
+        self.assertEqual(workspace["purpose_key"], "task_workspaces")
+        tree = webdev.backup_entries(dict(self.request, backup_id=self.path.name, path=workspace["path"]))
+        self.assertEqual([e["name"] for e in tree["entries"]], ["old"])
+        self.assertNotIn("legacy data", json.dumps(tree))
+
+    def test_backup_entries_reads_saved_headers_and_reports_artifact_sizes(self):
+        request = dict(self.request, backup_id=self.path.name)
+        with patch.object(tarfile.TarFile, "extractfile", side_effect=AssertionError("inspection read an archived file")), \
+                patch.object(webdev, "digest", side_effect=AssertionError("inspection rehashed a payload")):
+            root = webdev.backup_entries(request)
+            data = webdev.backup_entries(dict(request, path="data"))
+        self.assertEqual(root["backup"], {
+            "id": self.path.name, "version": self.manifest["from_version"], "commit": self.manifest["from_commit"],
+            "build": self.manifest["from_build"], "created_at": self.manifest["created_at"],
+            "updated_at": self.manifest["from_updated_at"], "policy_version": webdev.BACKUP_POLICY_VERSION,
+        })
+        entries = {e["name"]: e for e in root["entries"]}
+        for name in ("program-personad.gz", "node-linux-arm64.gz"):
+            self.assertEqual(entries[name]["kind"], "program")
+            self.assertEqual(entries[name]["size"], (self.path / name).stat().st_size)
+        self.assertEqual(entries["Hub database"]["size"], (self.path / "database-0.dump").stat().st_size)
+        self.assertEqual((entries["data"]["file_count"], entries["data"]["size"]), (1, len("synthetic history")))
+        self.assertEqual(entries["secret.key"]["purpose_key"], "hub_secret_key")
+        self.assertEqual(data["entries"][0]["purpose_key"], "knowledge_base")
+        self.assertEqual(data["parent"], "")
+        self.assertEqual(data["breadcrumbs"], [{"name": "data", "path": "data"}])
+        self.assertEqual([e["name"] for e in data["entries"]], ["history.txt"])
+        for secret in ("effective-databases.json", "fixture-key", "synthetic history",
+                       self.request["hub_database"], str(self.path.parent), str(self.root)):
+            self.assertNotIn(secret, json.dumps((root, data)))
+
+    def test_backup_entries_maps_manifest_roots_without_exposing_locations(self):
+        external = self.root / "private-source-location"
+        self.manifest["roots"].insert(0, str(external))
+        self.archive([("root-0", "directory", ""), ("root-0/file", "file", "saved extra"),
+                      ("root-1", "directory", ""), ("root-1/hub.json", "file", "{}"),
+                      ("root-1/data", "directory", ""), ("root-1/data/note", "file", "saved note")])
+        for runtime in (self.request["runtime"], str(self.root / "relocated-runtime")):
+            with self.subTest(runtime=runtime):
+                config = {"backup": {"directory": str(self.path.parent)}}
+                request = dict(self.request, runtime=runtime, backup_id=self.path.name, config=config)
+                tree = webdev.backup_entries(request)
+                self.assertNotIn(external.name, json.dumps(tree))
+                extra = next(e for e in tree["entries"] if e["purpose_key"] == "saved_extra_root")
+                self.assertEqual(extra["file_count"], 1)
+                self.assertEqual([e["name"] for e in webdev.backup_entries(dict(request, path=extra["path"]))["entries"]], ["file"])
+                self.assertEqual([e["name"] for e in webdev.backup_entries(dict(request, path="data"))["entries"]], ["note"])
+
+    def test_backup_entries_rejects_unsafe_bookmarks_and_linked_snapshot_files(self):
+        request = dict(self.request, backup_id=self.path.name)
+        for path in ("/data", "../data", "data/../web", "data//history.txt", "data/.", "data/",
+                     "data\\history.txt", "data/\x00", "hub.json"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                webdev.backup_entries(dict(request, path=path))
+        for ident in ("", "../" + self.path.name, self.path.name + "/manifest.json", "not-a-snapshot"):
+            with self.subTest(id=ident), self.assertRaises(ValueError):
+                webdev.backup_entries(dict(request, backup_id=ident))
+        for name in ("manifest.json", "files.tar.gz", "database-0.dump"):
+            with self.subTest(name=name):
+                file = self.path / name
+                outside = self.root / name
+                file.rename(outside)
+                file.symlink_to(outside)
+                try:
+                    with self.assertRaises(ValueError):
+                        webdev.backup_entries(request)
+                finally:
+                    file.unlink()
+                    outside.rename(file)
+        link = self.path.with_name("snapshot-20261112000000000000-" + "c" * 12)
+        link.symlink_to(self.path)
+        with self.assertRaises(ValueError):
+            webdev.backup_entries(dict(request, backup_id=link.name))
 
     def test_staged_native_hash_is_checked_after_compressed_checksum(self):
         work = self.root / "prepare"
@@ -140,6 +250,8 @@ class RecoveryValidation(unittest.TestCase):
             with self.subTest(case=i):
                 self.archive(normal + attack)
                 with self.assertRaises(ValueError): webdev.verify(self.path)
+                with self.assertRaises(ValueError):
+                    webdev.backup_entries(dict(self.request, backup_id=self.path.name))
                 destination = self.root / f"recover-{i}"
                 with self.assertRaises(ValueError): webdev.extract_history(self.path, destination)
                 self.assertFalse(destination.exists())
@@ -207,24 +319,23 @@ class RecoveryValidation(unittest.TestCase):
         skills = runtime / "skills"
         skill = skills / "example"
         skill.mkdir(parents=True)
-        marker = runtime / "persona-views/.persona-managed"
-        marker.parent.mkdir()
+        marker = runtime / "assistant/.agents/skills/persona-views/.persona-managed"
+        marker.parent.mkdir(parents=True)
         marker.write_text("managed")
         owner = runtime / "assistant/.agents/skills/.persona-views-managed"
-        owner.parent.mkdir(parents=True)
         os.link(marker, owner)
         link = runtime / "assistant/.claude/skills/example"
         link.parent.mkdir(parents=True)
         link.symlink_to(skill)
-        (runtime / "skill-directory").symlink_to(skills)
-        (runtime / "example").symlink_to(runtime / "skill-directory/example")
+        (runtime / "assistant/skill-directory").symlink_to(skills)
+        (runtime / "assistant/example").symlink_to(runtime / "assistant/skill-directory/example")
 
         with fixtures.contextlib.redirect_stdout(io.StringIO()):
             receipt = webdev.snapshot(self.request)
         snapshot = self.path.parent / receipt["id"]
         webdev.verify(snapshot)
         with tarfile.open(snapshot / "files.tar.gz") as archive:
-            hard = archive.getmember("root-0/persona-views/.persona-managed")
+            hard = archive.getmember("root-0/assistant/.agents/skills/persona-views/.persona-managed")
             self.assertTrue(hard.islnk())
             self.assertEqual(hard.linkname, "root-0/assistant/.agents/skills/.persona-views-managed")
             soft = archive.getmember("root-0/assistant/.claude/skills/example")
@@ -241,7 +352,7 @@ class RecoveryValidation(unittest.TestCase):
         self.assertEqual(recovered(marker).read_text(), "managed")
         self.assertEqual(os.readlink(recovered(link)), "../../../skills/example")
         self.assertEqual(recovered(link).resolve(), recovered(skill).resolve())
-        self.assertEqual(os.readlink(restored / "example"), "skills/example")
+        self.assertEqual(os.readlink(restored / "assistant/example"), "../skills/example")
 
     def test_forward_hard_link_across_two_inventoried_roots(self):
         self.manifest["roots"].append(str(self.root / "extra"))
@@ -283,7 +394,7 @@ class RecoveryValidation(unittest.TestCase):
             with self.subTest(target=target):
                 link.symlink_to(target)
                 with self.assertRaisesRegex(ValueError, "root-0/data/link"):
-                    webdev.archive_history([runtime, other], {excluded, runtime / "update"},
+                    webdev.archive_history(webdev.HistoryScope((runtime, other), runtime), set(),
                                           self.root / "archive.tar.gz", progress)
                 link.unlink()
 

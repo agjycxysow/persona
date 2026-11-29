@@ -99,5 +99,7 @@
   "end_target": "Voice isn’t available in this chat",
   "end_target_forbidden": "This browser can’t use voice in this chat",
   "end_machine_offline": "This computer is offline",
-  "end_failed": "Something went wrong with voice"
+  "end_failed": "Something went wrong with voice",
+  "speaker_interrupt_hint": "In speaker mode, use the button to interrupt.",
+  "text_not_sent": "The voice connection dropped. Your message wasn't sent."
 }

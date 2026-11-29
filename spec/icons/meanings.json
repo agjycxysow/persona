@@ -649,6 +649,10 @@
       "sf": "square.stack.3d.up.fill",
       "phosphor": "stack"
     },
+    "speed": {
+      "sf": "bolt.fill",
+      "phosphor": "lightning"
+    },
     "sshKey": {
       "sf": "key.horizontal",
       "phosphor": "key"

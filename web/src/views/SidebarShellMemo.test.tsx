@@ -40,13 +40,6 @@ vi.mock("./AgentMenus", async (load) => {
     return <real.MarkSeenDialog {...props} />;
   } };
 });
-vi.mock("./NodePrompt", async (load) => {
-  const real = await load<typeof import("./NodePrompt")>();
-  return { ...real, NodePrompt: () => {
-    renders.set("node", (renders.get("node") ?? 0) + 1);
-    return <real.NodePrompt />;
-  } };
-});
 vi.mock("../lib/usage-windows", async (load) => {
   const real = await load<typeof import("../lib/usage-windows")>();
   return { ...real, useUsageWindows: () => {
@@ -102,7 +95,7 @@ const clearCounts = () => {
   vi.mocked(buildTodoTree).mockClear();
   vi.mocked(buildTodoAgentGroups).mockClear();
 };
-const shellReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "sidebar.theme_system", "link", "seen", "node", "usage"].map((key) => [key, renders.get(key) ?? 0]);
+const shellReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "sidebar.theme_system", "link", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
 const row = () => host.querySelector<HTMLAnchorElement>('a[href="/s/laptop/build"]');
 const filterBar = () => host.querySelector('[role="radiogroup"][aria-label="' + t("sidebar.quick_filters") + '"]')!;
 

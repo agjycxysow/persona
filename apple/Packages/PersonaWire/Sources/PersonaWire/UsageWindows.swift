@@ -110,6 +110,11 @@ public nonisolated enum UsageWindows {
     public static let sampleMaxAge: TimeInterval = 3 * 24 * 3600
     /// From this used percentage a bar turns to the caution colour.
     public static let warnPercent: Double = 80
+    /// The remaining headroom from which a bar is merely calm, as the web's `REMAINING_OK_HEADROOM`: below it the quota
+    /// is close enough to the limit (or its protection line) to earn the sidebar's room.
+    public static let remainingOKHeadroom: Double = 20
+    /// Below this protection-relative headroom the account reads as danger, matching the web's red band.
+    public static let remainingWarnHeadroom: Double = 5
     /// The pace is not judged in the first part of a window: a few minutes in, any use is "ahead".
     public static let paceQuietFraction: Double = 0.05
     /// How far (percentage points) the actual use may be from the expected before it is over / under.
@@ -224,6 +229,46 @@ public nonisolated enum UsageWindows {
         return (plan.isEmpty ? a.windows : plan).map(\.usedPercent).max() ?? 0
     }
 
+    /// The room above protection for this window, on the used-percentage scale: `protect - used`, or `100 - used` when
+    /// the hub reports no protection line. The web computes the same value as remaining minus reserve (#13173).
+    public static func headroom(_ w: UsageWindow) -> Double {
+        (w.protectPercent ?? 100) - w.usedPercent
+    }
+
+    /// The account's tightest relevant headroom, following the web's `tightestRemaining`: a per-model allowance does not
+    /// count while the plan's own windows exist. With only per-model pools, each pool takes its tightest window and the
+    /// account takes the least-constrained pool, so one exhausted model does not make the account look tight.
+    public static func headroom(_ a: UsageAccount) -> Double {
+        guard !a.windows.isEmpty else { return 100 }
+        let plan = a.windows.filter { ($0.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if !plan.isEmpty { return plan.map { headroom($0) }.min() ?? 100 }
+        var pools: [String: Double] = [:]
+        for window in a.windows {
+            let model = (window.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            pools[model] = min(pools[model] ?? headroom(window), headroom(window))
+        }
+        return pools.values.max() ?? 100
+    }
+
+    /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no
+    /// plan window) has less than the existing calm band left, or its source is degraded. Problem precedence matches the
+    /// web: an unreadable or unreachable source is worth surfacing even while the last saved numbers look calm.
+    public static func needsAttention(_ a: UsageAccount) -> Bool {
+        if let problem = a.problem?.trimmingCharacters(in: .whitespacesAndNewlines), !problem.isEmpty { return true }
+        return headroom(a) < remainingOKHeadroom
+    }
+
+    public enum Tone: Equatable, Sendable { case calm, caution, danger }
+
+    /// How the account's compact meter reads: protection-relative headroom first, with the existing 80%-used warning
+    /// retained when no protection line makes the account tighter.
+    public static func tone(_ a: UsageAccount) -> Tone {
+        let room = headroom(a)
+        if room < remainingWarnHeadroom { return .danger }
+        if room < remainingOKHeadroom || isWarn(fullest(a)) { return .caution }
+        return .calm
+    }
+
     /// Where an account was seen, for people: the computers that read it by name (an older hub only says "a computer"),
     /// then the gateways'. Never "this device": the numbers were read on a node, not on the device in hand (#1907).
     public static func sourceNames(_ a: UsageAccount) -> [String] {
@@ -250,13 +295,14 @@ public nonisolated enum UsageWindows {
         }
     }
 
-    /// The accounts the bars are drawn for: the `n` with the fullest window, stale ones last. Stable for equal ones.
+    /// The accounts the bars are drawn for: the `n` with the least protection-relative headroom, stale ones last. Stable
+    /// for equal ones.
     public static func top(_ accounts: [UsageAccount], n: Int = 2) -> [UsageAccount] {
         accounts.enumerated()
             .sorted { l, r in
                 if l.element.stale != r.element.stale { return !l.element.stale }
-                let (fl, fr) = (fullest(l.element), fullest(r.element))
-                return fl != fr ? fl > fr : l.offset < r.offset
+                let (hl, hr) = (headroom(l.element), headroom(r.element))
+                return hl != hr ? hl < hr : l.offset < r.offset
             }
             .prefix(n)
             .map(\.element)

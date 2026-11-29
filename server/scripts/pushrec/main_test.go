@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +68,38 @@ func TestHubConfig(t *testing.T) {
 				t.Fatalf("got %q %q %v", addr, token, err)
 			}
 		})
+	}
+}
+
+func TestRecordRefusesAnExistingRecordingBeforeConnecting(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	t.Setenv("PERSONA_HOME", dir)
+	t.Setenv("PERSONA_LISTEN", strings.TrimPrefix(srv.URL, "http://"))
+	if err := os.WriteFile(filepath.Join(dir, "hub.json"), []byte(`{"token":"secret-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "capture.jsonl")
+	original := []byte("{\"t\":0,\"msg\":{}}\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := record(time.Second, path)
+	got, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(got, original) {
+		t.Fatalf("existing recording changed: %q (%v)", got, readErr)
+	}
+	if !errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "choose a new output path") {
+		t.Fatalf("expected existing-recording error and recovery hint, got %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("recorder contacted the hub for an existing destination")
 	}
 }
 

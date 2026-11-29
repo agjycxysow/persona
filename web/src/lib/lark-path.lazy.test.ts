@@ -11,7 +11,7 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 
 describe("larkPath", () => {
   it("keeps lark-accounts.ts and its words off the first screen", () => {
-    expect(read("../modules/lark/lark-chats.ts")).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["'](\.\.\/\.\.\/lib)?\.?\/lark-accounts["']/m);
+    expect(read("../views/messages/legacy-lark-chats.ts")).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["'](\.\.\/\.\.\/lib)?\.?\/lark-accounts["']/m);
     expect(read("./lark-path.ts")).not.toMatch(/^import\s+(?!type\b)[^;]*from\s+["']\.\/lark-accounts["']/m);
     expect(startup.filter((key) => key === "lib-lark-accounts" || key.startsWith("lib-lark-accounts."))).toEqual([]);
   });

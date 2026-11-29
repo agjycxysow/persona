@@ -190,7 +190,7 @@ import UIKit
     /// A tab chosen as iPhone Duo's tab bar chooses it (`AppModel.selectHomeTab`, #9837): this prefix and the tab's raw
     /// value (`com.persona.perf.tab.chats`), for the frames of its lens and its page switching.
     static let chooseTab = "com.persona.perf.tab."
-    private static let chosenTabs: [AppTab] = [.assistant, .chats, .feishu]
+    private static let chosenTabs: [AppTab] = [.assistant, .chats, .messages]
     /// The Sidebar layout's column folded or brought back, with the animation its buttons use (#4206): a UI test's
     /// taps and waits inside the measured frames cost the app's main thread their accessibility snapshots.
     static let toggleSidebar = "com.persona.perf.sidebar.toggle"

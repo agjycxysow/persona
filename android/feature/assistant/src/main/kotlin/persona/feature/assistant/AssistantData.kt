@@ -338,6 +338,50 @@ internal fun assistantStatus(session: Session?, messages: List<OutboxMessage>,
     working = session?.agentState == AgentState.Working,
 )
 
+/**
+ * Blank-page footer status line for [AssistantScreen]: hidden while [FirstMessagePending] already renders the first
+ * message's own sending indicator (`TypingLine`), while keeping the no-bubble fallback when submitting directly to
+ * the main conversation queue or showing a receipt status (processing / unconfirmed).
+ */
+internal fun blankPageStatusLine(
+    active: SessionKey?,
+    viewingMainQueue: Boolean,
+    firstMessage: FirstMessage?,
+    sending: Boolean,
+    pendingClientId: String?,
+    mainReceipts: List<persona.core.contracts.api.MessageSendReceipt>,
+): StatusLineState? {
+    if (active != null || viewingMainQueue) return null
+    if (firstMessage != null && !firstMessage.failed) return null
+    if (!sending && mainReceipts.isEmpty()) return null
+    return assistantStatus(null, emptyList(),
+        submittingId = pendingClientId.takeIf { sending }, receipts = mainReceipts)
+}
+
+/** Whether any pending bubble in [AssistantPendingConversation] already renders [PendingStatus.Sending]. */
+internal fun pendingConversationShowsSendingBadge(
+    messages: List<OutboxMessage>,
+    receipts: List<persona.core.contracts.api.MessageSendReceipt>,
+): Boolean = messages.any { message ->
+    val pending = message.state.pendingStatus()
+    pending == PendingStatus.Sending ||
+        (pending == null && receipts.any { it.clientMessageId == message.clientMessageId && it.state == "sending" })
+}
+
+/**
+ * Top status line for [AssistantPendingConversation]: suppresses [StatusLineState.submitting] once a pending bubble
+ * already renders [PendingStatus.Sending], while preserving [StatusLineState.unconfirmed], [StatusLineState.processing],
+ * session state, and the empty-list fallback.
+ */
+internal fun pendingConversationStatus(
+    session: Session?,
+    messages: List<OutboxMessage>,
+    receipts: List<persona.core.contracts.api.MessageSendReceipt> = emptyList(),
+): StatusLineState {
+    val status = assistantStatus(session, messages, receipts = receipts)
+    return if (pendingConversationShowsSendingBadge(messages, receipts)) status.copy(submitting = false) else status
+}
+
 internal fun conversationTime(at: java.time.Instant?, locale: java.util.Locale,
     zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String? =
     at?.let { LocalizedFormats.format(it, LocalizedFormats.MONTH_DAY_TIME, locale, zone) }

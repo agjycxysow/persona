@@ -30,7 +30,6 @@ class AssistantPermissionCompatibilityTest {
         override suspend fun config(): AssistantConfig { reads++; return read() }
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig { writes++; return write(update) }
         override suspend fun memory() = emptyList<MemoryFile>()
-        override suspend fun saveMemory(name: String, content: String) = error("Not used")
         override suspend fun deleteMemory(name: String) = error("Not used")
     }
     private class Zone : TimezoneChoice {

@@ -157,3 +157,32 @@ func TestOwnerInputOnControlCalls(t *testing.T) {
 		t.Errorf("node received %q, want %q", got, want)
 	}
 }
+
+func TestWorkCardOwnerInputRebuiltFromContext(t *testing.T) {
+	d := newTestDevices(t)
+	n := &testNode{info: &proto.NodeInfo{Version: "test", Protocol: nodeproto.Version, Capabilities: nodeproto.Announced}}
+	connectedMachine(t, d, "box", n)
+	for _, owner := range []bool{true, false} {
+		ctx := context.Background()
+		if owner {
+			ctx = devicewire.WithOwnerAnswer(ctx)
+		}
+		_, err := d.CallNode(ctx, "box", "session.send", json.RawMessage(`{"session_id":"s","text":"Blue","client_msg_id":"work-answer:card","owner_input":false,"OWNER_INPUT":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := n.seen("session.send ")
+	if len(calls) != 2 {
+		t.Fatalf("calls: %v", calls)
+	}
+	for i, call := range calls {
+		var p map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(call, "session.send ")), &p); err != nil {
+			t.Fatal(err)
+		}
+		if (p["owner_input"] == true) != (i == 0) || p["OWNER_INPUT"] != nil {
+			t.Fatalf("owner=%t: %s", i == 0, call)
+		}
+	}
+}

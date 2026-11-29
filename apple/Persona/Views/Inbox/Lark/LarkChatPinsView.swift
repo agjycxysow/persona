@@ -20,7 +20,7 @@ struct LarkPinPresentation: ViewModifier {
         content
             .sheet(isPresented: $show, onDismiss: finish) {
                 if let pins {
-                    LarkChatPinsView(pins: pins, feed: conversation.id) { target = $0; show = false }
+                    LarkChatPinsView(pins: pins, feed: conversation.key) { target = $0; show = false }
                         .environment(\.larkDisplay, display)
                 }
             }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -91,7 +90,31 @@ internal enum class AssistantTray { NeedsYou, Running, Finished, HeldPushes }
 @Stable
 internal class AssistantTrayState {
     var expanded by mutableStateOf<AssistantTray?>(null)
+    internal var entryAutoOpenHandled by mutableStateOf(false)
     fun toggle(tray: AssistantTray) { expanded = tray.takeUnless { expanded == tray } }
+}
+
+/** Whether entering Main chat should auto-open the Needs you tray (#17100): off by default, once per entry. */
+internal fun shouldAutoOpenNeedsYou(
+    isMain: Boolean,
+    autoOpenEnabled: Boolean,
+    handled: Boolean,
+    expanded: AssistantTray?,
+    needsCount: Int,
+): Boolean = isMain && autoOpenEnabled && !handled && expanded == null && needsCount > 0
+
+@Composable
+private fun NeedsYouAutoOpenEffect(isMain: Boolean, state: AssistantTrayState, needsCount: Int) {
+    val autoOpen = LocalAppStyleStore.current?.needsYouAutoOpen?.collectAsStateWithLifecycle()?.value ?: false
+    val latestAutoOpen by rememberUpdatedState(autoOpen)
+    val latestNeedsCount by rememberUpdatedState(needsCount)
+    LaunchedEffect(isMain) {
+        if (!isMain || state.entryAutoOpenHandled) return@LaunchedEffect
+        if (shouldAutoOpenNeedsYou(true, latestAutoOpen, false, state.expanded, latestNeedsCount)) {
+            state.expanded = AssistantTray.NeedsYou
+        }
+        state.entryAutoOpenHandled = true
+    }
 }
 
 /** Only policy-valid one-shot approvals are eligible; drafts and field-bearing permissions never are. */
@@ -121,7 +144,8 @@ internal data class TrayProgress(val id: String, val title: String, val todo: To
 
 /** Prefer an explicit supervisor report, then the agent's counted plan; do not estimate progress from status. */
 internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: AssistantTaskHost,
-    feed: List<FeedItem> = emptyList(), projected: List<AssistantTaskCard> = emptyList(), everyTodo: Boolean = false): List<TrayProgress> {
+    feed: List<FeedItem> = emptyList(), projected: List<AssistantTaskCard> = emptyList(), everyTodo: Boolean = false,
+    requests: List<Interaction> = host.pending): List<TrayProgress> {
     // the main conversation watches every task (docs/assistant/unified-entry.md): a row for each to-do, whatever its origin (#3331)
     val own = { todo: Todo -> everyTodo || todo.origin == host.conversation }
     val todosById = todos.associateBy { it.id }
@@ -140,8 +164,8 @@ internal fun trayProgress(todos: List<Todo>, plans: List<TaskPlan>, host: Assist
     val ownTodos = todos.filter(own)
     val rows = ownTodos.map { todo ->
         val agents = host.tasks.agentsOf(todo, sessionsByKey)
-        val lead = host.tasks.leadOfAgents(agents)
-        val state = host.tasks.stateOfAgents(todo, agents)
+        val lead = host.tasks.leadOfAgents(agents, requests)
+        val state = host.tasks.stateOfAgents(todo, agents, requests)
         val report = todo.supervision?.progress
         val plan = lead?.plan
         val reportAt = parseTime(report?.at)
@@ -312,8 +336,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     }
     val everyTodo = main != null && main == host.conversation
     val conversationTaskCards = taskCards[host.conversation].orEmpty()
-    val progress = remember(todos, plans, host.conversation, host.sessions, host.tasks, feed, conversationTaskCards, everyTodo) {
-        trayProgress(todos, plans.values.toList(), host, feed, conversationTaskCards, everyTodo = everyTodo)
+    val progress = remember(todos, plans, host.conversation, host.sessions, host.tasks, feed, conversationTaskCards, everyTodo, requests) {
+        trayProgress(todos, plans.values.toList(), host, feed, conversationTaskCards, everyTodo = everyTodo, requests = requests)
     }
     val progressByTodo = remember(progress) {
         progress.mapNotNull { row -> row.todo?.let { it.id to row } }.toMap()
@@ -337,7 +361,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     }
     // "Later" is only a local, card-scoped choice; it never hides a newer draft for the same source item.
     // the conversation's own cards (Persona asking) are always the user's; they come first after the asking rows
-    val own = remember(requests, host.conversation) { requests.filter { it.sessionId == host.conversation } }
+    val own = remember(requests, host.conversation) { requests.filter { it.sessionId == host.conversation && !it.isDisplayMirror && !it.isSupervisorHeld } }
     val asking = remember(entries.needsYou) {
         entries.needsYou.filter { (it as? NeedsYouEntry.Task)?.asks?.isNotEmpty() == true || (it as? NeedsYouEntry.Agent)?.asks?.isNotEmpty() == true }
     }
@@ -363,6 +387,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     }
     // Glass folds the shelved tasks into one line under In progress, as iOS (#4339 C18); Brief and Board keep the tray as it was.
     val shelvedLine = PersonaTheme.style == AppStyle.Glass
+    NeedsYouAutoOpenEffect(everyTodo, state, needsCount)
     // the tray closes once its last thing is handled; tapped while empty it still opens "All caught up"
     LaunchedEffect(needsCount) { if (needsCount == 0 && state.expanded == AssistantTray.NeedsYou) state.expanded = null }
     BackHandler(state.expanded != null) { state.expanded = null }
@@ -552,12 +577,17 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                             TrayUsageLimitRow(entry, host, enabled, taskBusy, nowMs)
                                         } else {
                                             val projected = progressByTodo[entry.todo.id] ?: TrayProgress("todo:${entry.todo.id}", entry.todo.title, todo = entry.todo)
-                                            // Only replace the projection's state when a shared Agent's requests belong elsewhere (#7531).
-                                            val row = if (entry.hasAgentsElsewhere) projected.copy(blocked = false,
-                                                stopped = entry.status == TriageStatus.Unread || entry.status == TriageStatus.FollowUp)
-                                            else projected
+                                            // Only replace the projection's state when a shared Agent's requests belong elsewhere (#7531)
+                                            // or when pending cards are held by the supervisor (#17453).
+                                            val row = when {
+                                                entry.hasAgentsElsewhere -> projected.copy(blocked = false,
+                                                    stopped = entry.status == TriageStatus.Unread || entry.status == TriageStatus.FollowUp)
+                                                entry.supervisorHandling -> projected.copy(blocked = false, stopped = false)
+                                                else -> projected
+                                            }
                                             TrayProgressRow(row, activity = entry.activity, agentWaiting = entry.waiting,
                                                 working = entry.status == TriageStatus.Working, supervisorReview = entry.supervisorReview,
+                                                supervisorHandling = entry.supervisorHandling,
                                                 onClick = { openTask(host, entry.todo) })
                                         }
                                     }
@@ -782,13 +812,11 @@ internal fun TaskRouteChip(host: AssistantTaskHost, modifier: Modifier = Modifie
     val routes by host.tasks.routes.collectAsStateWithLifecycle()
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
     val task = routedTask(routes, todos, host.conversation) ?: return
-    // At the tray bar's inset, so the chip lines up with its chips above it without leaking 48dp box padding.
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-        Row(modifier.fillMaxWidth().padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xxs)) {
-            JChip(stringResource(R.string.chat_tasks_route_chip, task.title), Modifier.testTag("assistant-route-chip"),
-                icon = PhIcons.PaperPlaneTilt, accent = true, onRemove = { host.tasks.setRoute(host.conversation, null) },
-                removeLabel = stringResource(R.string.chat_tasks_route_clear))
-        }
+    // The remove × keeps Android's 48dp touch target, so the chip's row is 48dp high as well.
+    Row(modifier.fillMaxWidth().padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xxs)) {
+        JChip(stringResource(R.string.chat_tasks_route_chip, task.title), Modifier.testTag("assistant-route-chip"),
+            icon = PhIcons.PaperPlaneTilt, accent = true, onRemove = { host.tasks.setRoute(host.conversation, null) },
+            removeLabel = stringResource(R.string.chat_tasks_route_clear))
     }
 }
 
@@ -1036,7 +1064,7 @@ internal fun formatTrayScheduleTime(raw: String, locale: Locale, zone: ZoneId = 
 
 @Composable
 private fun TrayProgressRow(row: TrayProgress, activity: BackgroundWork? = null, agentWaiting: Boolean = false,
-    working: Boolean = false, supervisorReview: Boolean = false, onClick: () -> Unit) {
+    working: Boolean = false, supervisorReview: Boolean = false, supervisorHandling: Boolean = false, onClick: () -> Unit) {
     val waiting = agentWaiting || row.placementWait != null
     val live = !row.done && !row.cancelled
     val work = activity.takeIf { live }
@@ -1045,8 +1073,9 @@ private fun TrayProgressRow(row: TrayProgress, activity: BackgroundWork? = null,
     JRow(onClick = onClick, modifier = Modifier.testTag("assistant-progress-${row.id}"), chevron = false, trailing = {
         if (row.done) JIcon(PersonaIcons.done, stringResource(if (row.todo?.supervision?.state == "accepted")
             R.string.chat_tray_accepted else R.string.chat_tray_done), tint = palette.positive)
-        // judged finished and with its supervisor for review (`RunningEntry.Task.supervisorReview`): the row says whose turn it is
+        // judged finished and with its supervisor for review (`RunningEntry.Task.supervisorReview`), or pending cards held by supervisor (#17453)
         else Text(stringResource(if (work != null) R.string.chat_tray_working else if (live && waiting) R.string.chat_tray_waiting
+            else if (live && supervisorHandling) R.string.chat_tray_supervisor_handling
             else if (live && supervisorReview) R.string.chat_tray_supervisor_review
             else if (row.cancelled) R.string.chat_tray_cancelled else if (row.blocked) R.string.chat_tray_blocked else if (row.plan != null) R.string.chat_tray_planned
             else if (row.stopped) R.string.chat_tray_stopped_state else R.string.chat_tray_in_progress),

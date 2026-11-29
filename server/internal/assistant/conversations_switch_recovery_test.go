@@ -193,6 +193,62 @@ func TestConversationSwitchUnknownReceiptEndsRefusedWithItsReason(t *testing.T) 
 	conversationSwitchTestNoSyntheticMessage(t, r)
 }
 
+// conversationSwitchTestNotices counts the rolled-back switch notices in conversation's feed.
+func conversationSwitchTestNotices(t *testing.T, r *conversationSwitchTestRig, conversation string) []string {
+	t.Helper()
+	items, err := r.s.feedItems(context.Background(), conversation, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range items {
+		var body noticeBody
+		if it.Kind == feedNotice && json.Unmarshal(it.Body, &body) == nil && strings.HasPrefix(it.ID, "switch-expired-") {
+			out = append(out, body.Text)
+		}
+	}
+	return out
+}
+
+// A switch stuck before activation past its limit is rolled back to its source launcher, which takes messages
+// again, and the main conversation and the conversation itself are told once: a conversation that cannot take
+// messages is never left unnoticed (the switch that stayed preparing for hours, 2026-11-28).
+func TestConversationSwitchPastItsLimitRollsBackAndTellsTheMainConversation(t *testing.T) {
+	r := newConversationSwitchTestRig(t)
+	setSettings(t, r.s, func(cfg *Settings) { cfg.Main = "main-chat" })
+	conversationSwitchTestUnknownReceipt(r)
+	started, item := conversationSwitchTestStart(t, r)
+	conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
+	if got := conversationSwitchTestNotices(t, r, "main-chat"); len(got) != 0 {
+		t.Fatalf("told before the limit: %q", got)
+	}
+
+	conversationSwitchTestLimit(t, r.s, time.Nanosecond)
+	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
+	conversationSwitchTestOnSource(t, r, item, 1)
+	for range 3 {
+		r.s.logicalSweep(context.Background())
+		conversationSwitchTestSettle(t, r.s)
+	}
+	for _, conversation := range []string{"main-chat", "fresh-chat"} {
+		got := conversationSwitchTestNotices(t, r, conversation)
+		if len(got) != 1 || !strings.Contains(got[0], "fallback") {
+			t.Fatalf("%s must be told once that the switch was rolled back: %q", conversation, got)
+		}
+	}
+	conversationSwitchTestNoSyntheticMessage(t, r)
+}
+
+// The default limit is minutes, not the half hour a stuck switch used to keep its conversation unreachable for.
+func TestConversationSwitchPrepareLimitIsMinutes(t *testing.T) {
+	if logicalSwitchPrepareLimit > 10*time.Minute || logicalSwitchPrepareLimit < time.Minute {
+		t.Fatalf("prepare limit %s", logicalSwitchPrepareLimit)
+	}
+	if logicalSummaryTimeout > time.Minute || logicalSummaryTimeout*4 > logicalSwitchPrepareLimit {
+		t.Fatalf("summary timeout %s must leave the switch room within its limit %s", logicalSummaryTimeout, logicalSwitchPrepareLimit)
+	}
+}
+
 // A prepared target that cannot take over (its source cannot be retired) ends the same way: the target is abandoned
 // and closed, and the source is told it is not retired.
 func TestConversationSwitchPreparedTargetEndsAndIsClosed(t *testing.T) {

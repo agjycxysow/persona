@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -16,7 +17,27 @@ import (
 // developmentBackupRetainMax bounds the snapshot count a Web UI choice may set.
 const developmentBackupRetainMax = 50
 
+func (u *updater) writeDevelopmentBackupTree(w http.ResponseWriter, r *http.Request, operation string, out any) {
+	if err := u.load(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query["path"]) > 1 {
+		writeErr(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
+		return
+	}
+	if err := u.browseDevelopmentBackup(r.Context(), operation, query.Get("path"), r.PathValue("id"), out); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
 func (u *updater) routes(api *http.ServeMux) {
+	api.HandleFunc("GET /api/v1/hub/update/backup-scope", func(w http.ResponseWriter, r *http.Request) {
+		u.writeDevelopmentBackupTree(w, r, "backup_scope", &developmentBackupScope{})
+	})
 	api.HandleFunc("GET /api/v1/hub/update/backups", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.load(r.Context()); err != nil {
 			writeErr(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
@@ -28,6 +49,9 @@ func (u *updater) routes(api *http.ServeMux) {
 			return
 		}
 		writeJSON(w, map[string]any{"backups": backups})
+	})
+	api.HandleFunc("GET /api/v1/hub/update/backups/{id}/entries", func(w http.ResponseWriter, r *http.Request) {
+		u.writeDevelopmentBackupTree(w, r, "backup_entries", &developmentBackupEntries{})
 	})
 	api.HandleFunc("POST /api/v1/hub/update/backups/{id}/apply", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.load(r.Context()); err != nil {

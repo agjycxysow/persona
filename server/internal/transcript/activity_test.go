@@ -19,6 +19,10 @@ func TestActivitySaysWhatAToolCallDoes(t *testing.T) {
 		{"Bash", `{"command":"cd web && npm test && npm run build"}`, "在跑测试"},
 		{"Bash", `{"command":"gh pr checks 123 --watch"}`, "在等 CI"},
 		{"Bash", `{"command":"gh run watch 99 --exit-status"}`, "在等 CI"},
+		{"Bash", `{"command":"gh run view 99 --log"}`, "在等 CI"},
+		{"Bash", `{"command":"gh pr view 123 --json state"}`, "在查 gh pr view 123 --json state"},
+		{"Bash", `{"command":"gh pr list --state open"}`, "在查 gh pr list --state open"},
+		{"Bash", `{"command":"gh issue view 99 --json state"}`, "在查 gh issue view 99 --json state"},
 		{"Bash", `{"command":"go build -o /tmp/personad ./cmd/personad"}`, "在编译"},
 		{"Bash", `{"command":"go vet ./..."}`, "在检查代码"},
 		{"Bash", `{"command":"golangci-lint run"}`, "在检查代码"},
@@ -173,5 +177,18 @@ func TestSubagentActivityVerbsHaveKeys(t *testing.T) {
 		if key, isVerb := ActivityKey(verb); key != want || !isVerb {
 			t.Errorf("%s: ActivityKey(%q) = %q, %v; want %q, true", event, verb, key, isVerb, want)
 		}
+	}
+}
+
+// GitHub reads keep their command as the what of a verb, so the hub can translate "checking <command>" rather than
+// passing the node's Chinese through.
+func TestGitHubReadActivityHasVerbKey(t *testing.T) {
+	line := Activity("Bash", json.RawMessage(`{"command":"gh pr view 123 --json state"}`))
+	verb, what, ok := strings.Cut(line, " ")
+	if !ok || what != "gh pr view 123 --json state" {
+		t.Fatalf("activity = %q", line)
+	}
+	if key, isVerb := ActivityKey(verb); key != "act_github_read" || !isVerb {
+		t.Fatalf("ActivityKey(%q) = %q, %v; want act_github_read, true", verb, key, isVerb)
 	}
 }

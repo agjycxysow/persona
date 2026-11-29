@@ -26,6 +26,8 @@ func scanOrcaProcsOS() (map[string][]orcaProc, error) { return nil, errors.New("
 
 func scanClaudeProcessesOS() map[int]procEnv { return map[int]procEnv{} }
 
+func scanClaudeProcessesOSChecked() (map[int]procEnv, bool) { return map[int]procEnv{}, false }
+
 // scanCodexProcessesOS and scanOpenRolloutsOS are Windows' (codex_procs_windows.go); macOS and Linux use ps, lsof and
 // /proc.
 func scanCodexProcessesOS() ([]codexProcess, bool) { return nil, false }

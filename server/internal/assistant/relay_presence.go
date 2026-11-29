@@ -144,7 +144,8 @@ func (msg relayMsg) queuedSince() time.Time {
 // While the conversation is on the owner's round (ownerTurns, #6394) every queued message waits whatever its rank,
 // even one that waits on a decision: the owner's own message always goes before the queue. The gate releases when a
 // session list shows the round ended (ownerRoundsSeen), or on its safety limits if the list never shows the round
-// working or never shows it stop.
+// working or never shows it stop. Once the owner's round ends, queued extension events (extensionEventTool) do not
+// wait out the post-turn ownerPresentFor window, matching direct delivery when the conversation is idle (#18288).
 func (b *relayBook) holdLocked(to string, msg relayMsg, now time.Time) time.Duration {
 	if wait := msg.Due.Sub(now); !msg.Due.IsZero() && wait > 0 {
 		return wait // past the relay rate: it waits for the window (#10400)
@@ -163,6 +164,9 @@ func (b *relayBook) holdLocked(to string, msg relayMsg, now time.Time) time.Dura
 		// The safety limit is authoritative: an expired gate releases at once and does not fall back onto the
 		// presence window, or the queue could wait longer than the cap.
 		delete(b.ownerTurns, to)
+		return 0
+	}
+	if msg.Tool == extensionEventTool {
 		return 0
 	}
 	spoke, ok := b.st.Spoke[to]

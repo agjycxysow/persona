@@ -12,8 +12,13 @@ import persona.core.contracts.generated.AgentView
 import persona.core.contracts.generated.ReasonBackground
 import persona.core.contracts.generated.ReasonTurn
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.PaneAbilities
+import persona.core.contracts.api.PaneHost
+import persona.core.contracts.api.PanesResponse
 import org.junit.Assert.*
 import org.junit.Test
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.SessionRenamer
 import persona.core.domain.sort.SessionRename
 import persona.core.domain.sort.resumeCommand
@@ -71,6 +76,74 @@ class ChatChromeTest {
         assertFalse(state.busy)
         assertNotNull(state.notice)
         assertNotEquals("已重命名", state.notice)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun renameHonorsReportedRenameAbilityForHostsOutsideLegacyFallback() = runTest {
+        val herdrCore = Session(
+            "machine", "hc-1", title = "旧会话", paneId = "herdr-core:t1",
+            spaceKind = "herdr-core", slotId = "t1", slotName = "旧标签",
+        )
+        val futureHost = Session(
+            "machine", "fm-1", title = "旧会话", paneId = "future-mux:1",
+            spaceKind = "future-mux", slotId = "t2", slotName = "旧标签",
+        )
+        val herdr = Session("machine", "h-1", title = "旧会话", paneId = "w1:p1", spaceKind = "herdr", slotName = "旧标签")
+        val reported = HostAbilitiesSnapshot.EMPTY.remember(
+            "machine",
+            PanesResponse(
+                listOf(
+                    PaneHost("herdr-core", abilities = PaneAbilities(rename = true)),
+                    PaneHost("future-mux", abilities = PaneAbilities(rename = true)),
+                    PaneHost("herdr", abilities = PaneAbilities(rename = false)),
+                ),
+            ),
+        )
+
+        val calls = mutableListOf<SessionRename>()
+        val renamer = object : SessionRenamer {
+            override fun project(source: Flow<List<Session>>) = source
+            override suspend fun rename(session: Session, title: String?, tabName: String?): Boolean =
+                rename(session, title, tabName, session.canRenameTab())
+            override suspend fun rename(session: Session, title: String?, tabName: String?, canRenameTab: Boolean): Boolean {
+                val edit = SessionRename.changes(session, title, tabName, canRenameTab = canRenameTab)
+                if (!edit.changed) return false
+                calls += edit
+                return true
+            }
+        }
+        val state = ChatChromeState(res, null, backgroundScope, {}, {}, renamer)
+
+        // herdr-core & future-mux with reported rename = true send both tab-only and title+tab renames.
+        state.rename(herdrCore, null, "新标签", canRenameTab = herdrCore.canRenameTab(reported))
+        runCurrent()
+        assertEquals(listOf(SessionRename(title = null, tabName = "新标签")), calls)
+        assertEquals("已重命名", state.notice)
+
+        state.notice = null
+        state.rename(herdrCore, "新会话", "新标签2", canRenameTab = herdrCore.canRenameTab(reported))
+        runCurrent()
+        assertEquals(SessionRename(title = "新会话", tabName = "新标签2"), calls.last())
+
+        state.rename(futureHost, null, "未来标签", canRenameTab = futureHost.canRenameTab(reported))
+        runCurrent()
+        assertEquals(SessionRename(title = null, tabName = "未来标签"), calls.last())
+
+        state.renameUnified(herdrCore, "统一名", canRenameTab = herdrCore.canRenameTab(reported))
+        runCurrent()
+        assertEquals(SessionRename(title = "统一名", tabName = "统一名"), calls.last())
+
+        // rename = false drops tab-only writes and keeps only title on mixed writes.
+        val countBeforeBlocked = calls.size
+        state.rename(herdrCore, null, "拒绝标签", canRenameTab = false)
+        state.renameUnified(herdrCore, "拒绝统一名", canRenameTab = false)
+        state.rename(herdr, null, "禁用标签", canRenameTab = herdr.canRenameTab(reported))
+        runCurrent()
+        assertEquals(countBeforeBlocked, calls.size)
+
+        state.rename(herdrCore, "仅改标题", "拒绝标签", canRenameTab = false)
+        runCurrent()
+        assertEquals(SessionRename(title = "仅改标题", tabName = null), calls.last())
     }
 
     // #6294: the rename dialog's note speaks of the terminal's tab and Claude's /rename; a runtime's session has neither.

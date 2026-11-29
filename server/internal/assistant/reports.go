@@ -245,32 +245,6 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 			ownedCandidates = append(ownedCandidates, raw)
 		}
 	}
-	// Keep incidental built-in links as references even on replies that carry no stage update.
-	// Delivery candidates go through importOwnedTaskRepositoryLinks, never this fallback.
-	defer func() {
-		if !bindingsRead || len(urls) == 0 {
-			return
-		}
-		links, roles := reportLinkRoles(urls, deliveries, rows)
-		var refLinks []string
-		refRoles := map[string]string{}
-		for _, raw := range links {
-			if roles[raw] != repository.LinkRoleReference {
-				continue
-			}
-			if _, _, err := repository.ParseTaskLink(raw); err != nil {
-				continue
-			}
-			refLinks = append(refLinks, raw)
-			refRoles[raw] = repository.LinkRoleReference
-		}
-		if len(refLinks) == 0 {
-			return
-		}
-		if _, err := s.importReportedLinksWithRoles(ctx, t.ID, refLinks, "pull_request", nil, refRoles, nil); err != nil {
-			s.logf("task %s: repository links not saved: %v", t.ID, err)
-		}
-	}()
 	var stage string
 	var d TodoDelivery
 	var marked bool
@@ -293,7 +267,7 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 					current.PRURL != t.PRURL && !sameReplyPR(current.PRURL, link.canonical) {
 					return
 				}
-				if deployed, _ := s.applyTaskReplyStage(ctx, current, machine, session, text, stage, link, len(accepted) > 0, d, marked, legacy); deployed {
+				if s.applyTaskReplyStage(ctx, current, machine, session, text, stage, link, len(accepted) > 0, d, marked, legacy) {
 					go s.askAcceptance(current, machine, session, text)
 				}
 			})
@@ -302,16 +276,7 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 		}
 	}
 	link := taskReplyAcceptedPR(pr, accepted)
-	deployed, written := s.applyTaskReplyStage(ctx, t, machine, session, text, stage, link, len(accepted) > 0, d, marked, legacy && link.canonical != "")
-	if !written && legacy {
-		deliveries = nil
-		rows, bindingsRead = s.replyRepositoryBindings(ctx, t.ID)
-		return false
-	}
-	if link.canonical != "" && legacy && !slices.Contains(urls, link.canonical) {
-		urls = append(urls, link.canonical) // the lone legacy reference may have been a comment URL
-	}
-	return deployed
+	return s.applyTaskReplyStage(ctx, t, machine, session, text, stage, link, len(accepted) > 0, d, marked, legacy && link.canonical != "")
 }
 
 // Apply the stored spelling, including when the provider supplied it after the report was read.
@@ -328,13 +293,13 @@ func taskReplyAcceptedPR(pr string, accepted []acceptedReportLink) acceptedRepor
 }
 
 func (s *Service) applyTaskReplyStage(ctx context.Context, t Todo, machine, session, text, stage string, link acceptedReportLink,
-	hasOwnedPR bool, d TodoDelivery, marked, legacy bool) (deployed, written bool) {
+	hasOwnedPR bool, d TodoDelivery, marked, legacy bool) bool {
 	pr := link.canonical
 	if t.hasTaskRuntime() {
-		if pr == "" || stage != "" {
-			return false, true // a legacy reply overtaken by a structured report has no stage evidence
+		if pr != "" && stage == "" {
+			s.writeTaskStage(ctx, t.ID, "", pr, "", false, "", false, false)
 		}
-		return false, s.writeTaskStage(ctx, t.ID, "", pr, "", false, "", false, false)
+		return false // a legacy reply overtaken by a structured report has no stage evidence
 	}
 	if pr == "" && !hasOwnedPR && (stage == "review" || stage == "merge") {
 		stage = "develop"
@@ -349,13 +314,13 @@ func (s *Service) applyTaskReplyStage(ctx context.Context, t Todo, machine, sess
 	if replyNamesOtherPR(text, cmp.Or(pr, t.PRURL), link.raw) && (!marked || d.State != deliveryNone) {
 		if pr != "" || hasOwnedPR {
 			if !s.writeTaskStage(ctx, t.ID, "review", pr, "", false, "", legacy, true) {
-				return false, false
+				return false
 			}
 			if pr != "" {
 				s.learnRepoRoot(ctx, machine, session, pr)
 			}
 		}
-		return false, true // the reported merge or deploy is not attributable to this task
+		return false // the reported merge or deploy is not attributable to this task
 	}
 	if pr != "" && stage == "develop" && !marked {
 		stage = "review" // as stageOf has it for a linked PR (#7921)
@@ -367,9 +332,9 @@ func (s *Service) applyTaskReplyStage(ctx context.Context, t Todo, machine, sess
 		stage = "merge" // later replies need not repeat the link already kept on the task
 	}
 	if stage == "develop" && pr == "" && !marked {
-		return false, true // most progress messages carry no new stage evidence
+		return false // most progress messages carry no new stage evidence
 	}
-	stage, deployed = s.gateDeployStage(ctx, t, stage, pr, machine, session, text)
+	stage, deployed := s.gateDeployStage(ctx, t, stage, pr, machine, session, text)
 	if !marked && !deployed {
 		if cur, ok := s.todoNow(t.ID); ok {
 			t = cur
@@ -387,12 +352,12 @@ func (s *Service) applyTaskReplyStage(ctx context.Context, t Todo, machine, sess
 		s.writeTaskDelivery(ctx, t.ID, d, true) // a held deploy check takes precedence over the agent's mark
 	}
 	if !s.writeTaskStage(ctx, t.ID, stage, pr, "", false, "", legacy, true) {
-		return false, false
+		return false
 	}
 	if pr != "" {
 		s.learnRepoRoot(ctx, machine, session, pr)
 	}
-	return deployed, true
+	return deployed
 }
 
 type reportItem struct {
@@ -640,11 +605,6 @@ func (s *Service) setTaskStage(ctx context.Context, id, stage, pr string) {
 }
 
 func (s *Service) setTaskStageKind(ctx context.Context, id, stage, pr, kind string, verified bool) {
-	if pr != "" {
-		if _, err := s.importReportedLinks(ctx, id, []string{pr}, "", nil, nil); err != nil {
-			s.logf("task %s: repository link not saved: %v", id, err)
-		}
-	}
 	s.setTaskStageOn(ctx, id, stage, pr, kind, verified, "")
 }
 

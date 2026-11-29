@@ -44,6 +44,8 @@ struct VoiceBar: View {
             second(line, cards: cards)
                 .padding(.leading, Theme.Space.s)
                 .padding(.trailing, Theme.Space.xs)
+            SpeakerInterruptionHint(call: call)
+                .padding(.horizontal, Theme.Space.s)
         }
         .padding(.horizontal, Theme.Space.xs)
         .padding(.top, Theme.Space.xs)

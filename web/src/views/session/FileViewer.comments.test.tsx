@@ -338,4 +338,67 @@ describe("selection comments from the Agent's file panel", () => {
       { text: "  const first = 42;", comment: { file: { location: "/work/example.ts:2" } } },
     ]);
   });
+
+  it("clamps FileSelection bars inside a SidePanel file pane and pane-docks active edits on scroll-away", async () => {
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 760, top: 48, right: 1280, bottom: 760, width: 520, height: 712,
+    } as DOMRect);
+
+    let currentRect = { left: 770, top: 120, right: 870, bottom: 140, width: 100, height: 20 } as DOMRect;
+    const origGetClientRects = Range.prototype.getClientRects;
+    Range.prototype.getClientRects = () => [currentRect] as unknown as DOMRectList;
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoView = vi.fn(() => {
+      currentRect = { left: 770, top: 180, right: 870, bottom: 200, width: 100, height: 20 } as DOMRect;
+    });
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    try {
+      await show("markdown");
+      const heading = host.querySelector("[data-testid=file-markdown] h1")!.firstChild!;
+      const range = document.createRange();
+      range.setStart(heading, 0);
+      range.setEnd(heading, (heading as Text).length);
+      act(() => {
+        document.getSelection()!.removeAllRanges();
+        document.getSelection()!.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await waitForBar();
+
+      // Floating bar stays strictly inside SidePanel [768, 1272]
+      expect(bar()).not.toBeNull();
+      expect(bar()!.dataset.docked).toBeUndefined();
+      expect(parseInt(bar()!.style.left, 10)).toBeGreaterThanOrEqual(768);
+      expect(parseInt(bar()!.style.left, 10)).toBeLessThanOrEqual(1272);
+
+      // Focus the bar, then scroll selection out of view -> pane-docks inside SidePanel [760, 1280] above 760
+      const input = bar()!.querySelector<HTMLTextAreaElement>("textarea")!;
+      act(() => input.focus());
+      currentRect = { left: 770, top: -60, right: 870, bottom: -40, width: 100, height: 20 } as DOMRect;
+      act(() => {
+        host.querySelector("[data-testid=file-markdown]")!.dispatchEvent(new Event("scroll", { bubbles: false }));
+      });
+      await act(async () => { await new Promise((done) => setTimeout(done, 10)); });
+
+      expect(bar()!.dataset.docked).toBe("true");
+      expect(bar()!.dataset.dockMode).toBe("pane");
+      expect(parseInt(bar()!.style.left, 10)).toBeGreaterThanOrEqual(760);
+      expect(parseInt(bar()!.style.left, 10) + parseInt(bar()!.style.width, 10)).toBeLessThanOrEqual(1280);
+      expect(bar()!.style.bottom).toBe("48px"); // 800 - 760 + 8
+
+      // Clicking jump-to-source scrolls the heading back into view and re-anchors floating mode
+      const jumpBtn = bar()!.querySelector<HTMLButtonElement>("[data-comment-jump]")!;
+      expect(jumpBtn).not.toBeNull();
+      act(() => jumpBtn.click());
+      await act(async () => { await new Promise((done) => setTimeout(done, 10)); });
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(bar()!.dataset.docked).toBeUndefined();
+    } finally {
+      Range.prototype.getClientRects = origGetClientRects;
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });

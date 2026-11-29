@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -17,6 +18,7 @@ import (
 //	PUT    /api/v1/execution/channels/{name}       save one (ChannelConfig, optional "revision"); {ok, channel, revision}
 //	DELETE /api/v1/execution/channels/{name}       remove one (?revision=); {ok, revision}
 //	POST   /api/v1/execution/channels/rollback     restore a point ({revision}, none: the newest); {ok, revision}
+//	POST   /api/v1/execution/channels/{name}/rotate-key  read the key's reference again ({revision}?); {ok, channel, revision, changed}
 //	GET    /api/v1/execution/catalog               the declarations (ExecutionCatalog); ?machine= adds every alias's verdict there
 //	POST   /api/v1/execution/validate              one combination's verdict (ExecutionValidateRequest → CombinationVerdict)
 //
@@ -76,7 +78,7 @@ func (s *Service) executionRoutes() {
 			if catalog, rerr := s.readChannelCatalog(r.Context()); rerr == nil {
 				for _, c := range catalog {
 					if c.Name == strings.TrimSpace(in.Name) {
-						out["channel"] = c.view()
+						out["channel"] = s.channelConfigView(c, s.runtimeCaps(r.Context()))
 					}
 				}
 			}
@@ -103,6 +105,48 @@ func (s *Service) executionRoutes() {
 			}
 		}
 		changed(w, r, s.rollbackChannels(r.Context(), in.Revision), map[string]any{})
+	}))
+	s.handle("POST /api/v1/execution/channels/{name}/rotate-key", full(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			// Revision, when given, is the catalog's revision the rotation was asked on.
+			Revision *int64 `json:"revision,omitempty"`
+		}
+		if r.ContentLength != 0 {
+			if err := decodeBody(w, r, &in, 1<<12); err != nil {
+				writeBodyErr(w, err, err)
+				return
+			}
+		}
+		name := r.PathValue("name")
+		differs, err := s.rotateChannelKey(r.Context(), name, in.Revision)
+		var se *extmgr.SecretError
+		switch {
+		case errors.As(err, &se):
+			// The provider did not give the value: the channel keeps the one it has, which goes on working (kept).
+			status := http.StatusServiceUnavailable
+			switch se.Code {
+			case "not_found", "refused", "no_provider", "not_reference":
+				status = http.StatusConflict
+			}
+			body := apierr.CodeBody(w, status, proto.CodeLauncherKeyUnresolved, err)
+			body["secret_code"], body["kept"] = se.Code, true
+			apierr.WriteBody(w, status, body)
+			return
+		case errors.Is(err, errChannelKeyManual):
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-execution.err_rotate_manual", i18n.Args{"channel": name}))
+			return
+		}
+		out := map[string]any{"changed": differs}
+		if err == nil {
+			if catalog, rerr := s.readChannelCatalog(r.Context()); rerr == nil {
+				for _, c := range catalog {
+					if c.Name == name {
+						out["channel"] = s.channelConfigView(c, s.runtimeCaps(r.Context()))
+					}
+				}
+			}
+		}
+		changed(w, r, err, out)
 	}))
 	s.handle("GET /api/v1/execution/catalog", func(w http.ResponseWriter, r *http.Request) {
 		d := s.execDecl(r.Context())

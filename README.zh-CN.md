@@ -82,7 +82,7 @@ github:nwverse/persona-extensions
 
 ## 文档
 
-[开始使用](docs/operations/getting-started.md) · [架构](docs/server/architecture.md) · [协议](docs/protocol/protocol.md) · [Docker](docs/operations/docker.md) · [iPhone / iPad / Watch](docs/apple/ios.md) · [网页](docs/web/web.md) · [Android](docs/android/android.md) · [HarmonyOS](docs/harmony/harmony.md) · [Vision Pro](docs/apple/vision.md) · [桌面](docs/desktop/desktop.md) · [CarPlay 语音](docs/apple/carplay.md) · [引擎](docs/integrations/engines.md) · [Agent 运行时](docs/integrations/runtimes.md) · [全部文档](CLAUDE.md#docs-index)
+[开始使用](docs/operations/getting-started.md) · [架构](docs/server/architecture.md) · [协议](docs/protocol/protocol.md) · [Docker](docs/operations/docker.md) · [iPhone / iPad / Watch](docs/apple/ios.md) · [网页](docs/web/web.md) · [Android](docs/android/android.md) · [HarmonyOS](docs/harmony/harmony.md) · [Vision Pro](docs/apple/vision.md) · [桌面](docs/desktop/desktop.md) · [CarPlay 语音](docs/apple/carplay.md) · [引擎](docs/integrations/engines.md) · [Agent 运行时](docs/integrations/runtimes.md) · [全部文档](docs/README.md#docs-index)
 
 ## Star History
 

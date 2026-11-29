@@ -106,6 +106,7 @@
   "request_ready": "Start approved. Waiting to launch.",
   "checking_prerequisites": "Checking prerequisites before starting",
   "waiting_for_prerequisites": "Waiting for prerequisites: {blockers}",
+  "linked_task": "Related to-do",
   "waiting_for_linked_task": "Waiting for a related task",
   "request_unconfirmed": "The launch has not been confirmed. If no agent appears, check the computer before starting this work elsewhere. Persona will not repeat this launch automatically.",
   "admission_queue_timeout": "Still queued after {limit} of waiting, so the start is given up. Last reason: {reason}",

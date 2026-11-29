@@ -33,7 +33,6 @@ import persona.core.contracts.api.SessionsRepository
 import persona.core.domain.engines.Engines
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.Status
-import persona.core.designsystem.failureReasonText
 import persona.core.designsystem.rememberCopy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -60,33 +59,25 @@ internal fun Machine.herdrStopped(state: HerdrState?): Boolean =
  */
 internal data class HerdrFailure(val text: AgentText, val detail: String) {
     companion object {
-        /** The node's own words are read first when the hub localized its summary (#5514); words it does not know show the summary. */
+        /** Match known failures against the node's original wording and the hub's localized summary (#5514). */
         fun of(error: Throwable): HerdrFailure = HerdrFailure(
-            hubOriginal(error)?.let(::says)?.takeUnless { it.id == R.string.agents_text_raw }
-                ?: hubMessage(error)?.let(::says) ?: AgentText(R.string.agents_text_raw, failureReasonText(error)),
+            sequenceOf(hubOriginal(error), hubMessage(error)).filterNotNull().map(::says)
+                .firstOrNull { it.id != R.string.agents_herdr_why_command } ?: AgentText(R.string.agents_herdr_why_command),
             failureDetail(error))
 
         /** The node's and the hub's known failures of herdr.server.start (server/internal/node/herdrstart.go) in words. */
         fun says(message: String): AgentText {
             val m = message.trim()
-            val stopped = m.indexOf("herdr server stopped right after starting")
-            if (stopped >= 0) {
-                val why = m.substring(stopped)
-                Regex("exit status (-?\\d+)").find(why)?.let { return AgentText(R.string.agents_herdr_why_exited_code, it.groupValues[1]) }
-                Regex("signal: ([\\w ]+)").find(why)?.let { return AgentText(R.string.agents_herdr_why_killed, it.groupValues[1].trim()) }
-                return AgentText(R.string.agents_herdr_why_exited)
-            }
             return when {
+                "herdr server stopped right after starting" in m -> AgentText(R.string.agents_herdr_why_exited)
                 "herdr is not installed" in m -> AgentText(R.string.agents_herdr_why_not_installed)
-                "herdr did not answer on" in m -> Regex("within (\\d+)s").find(m)?.let { AgentText(R.string.agents_herdr_why_silent_for, it.groupValues[1]) }
-                    ?: AgentText(R.string.agents_herdr_why_silent)
-                "start herdr server:" in m -> AgentText(R.string.agents_herdr_why_command)
+                "herdr did not answer on" in m -> AgentText(R.string.agents_herdr_why_silent)
                 "unknown method herdr.server.start" in m -> AgentText(R.string.agents_herdr_why_old_node)
                 "machine is offline" in m -> AgentText(R.string.agents_herdr_why_offline)
                 // iOS APIError.isTimeoutText: the hub gave up waiting (504, a deadline) before herdr answered.
                 listOf("deadline exceeded", "timed out", "timeout", "超时").any { it in m.lowercase() } -> // i18n-ignore: matches the hub's error text
                     AgentText(R.string.agents_herdr_why_timeout)
-                else -> AgentText.raw(m)
+                else -> AgentText(R.string.agents_herdr_why_command)
             }
         }
     }
@@ -144,7 +135,7 @@ internal class HerdrStarter(
                 throw cancelled
             } catch (e: Exception) {
                 failed.update { it + (machineId to HerdrFailure.of(e)) }
-                notice(AgentText(R.string.agents_herdr_failed, failureReasonText(e)))
+                notice(AgentText(R.string.agents_herdr_failed))
             } finally {
                 pending.update { it - machineId }
             }
@@ -159,8 +150,7 @@ internal class HerdrStarter(
 internal fun HerdrNotice(machineName: String, starting: Boolean, onStart: () -> Unit, failure: HerdrFailure? = null) {
     Column {
         JNotice(
-            text = stringResource(if (starting) R.string.agents_herdr_starting else R.string.agents_herdr_stopped),
-            title = machineName,
+            text = stringResource(if (starting) R.string.agents_herdr_starting else R.string.agents_herdr_stopped, machineName),
             status = Status.Unknown,
             actionLabel = if (starting) null else stringResource(R.string.agents_herdr_start),
             onAction = if (starting) null else onStart,
@@ -170,7 +160,7 @@ internal fun HerdrNotice(machineName: String, starting: Boolean, onStart: () -> 
             val copy = rememberCopy()
             var menu by remember { mutableStateOf(false) }
             val copyLabel = stringResource(R.string.agents_herdr_copy_detail)
-            Text(stringResource(R.string.agents_herdr_failure, failure.text.resolve()), style = PersonaTheme.type.caption,
+            Text(failure.text.resolve(), style = PersonaTheme.type.caption,
                 color = PersonaTheme.palette.danger.text, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.xs)
                     .combinedClickable(onClick = {}, onLongClick = { menu = true }, onLongClickLabel = copyLabel)
@@ -183,10 +173,10 @@ internal fun HerdrNotice(machineName: String, starting: Boolean, onStart: () -> 
 }
 
 /**
- * "Orca isn't running" on a computer whose engine set has Orca and whose node says it is installed and not running
+ * Recovery guidance for a computer whose node says its agent app is installed and stopped
  * (Engines.orcaStopped, #17037). Persona cannot open Orca for the user, so the row says what to do and has no button.
  */
 @Composable
 internal fun OrcaNotice(machineName: String) {
-    JNotice(text = stringResource(R.string.agents_orca_stopped), title = machineName, status = Status.Unknown)
+    JNotice(text = stringResource(R.string.agents_orca_stopped, machineName), status = Status.Unknown)
 }

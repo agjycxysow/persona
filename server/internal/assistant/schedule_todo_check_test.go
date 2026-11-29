@@ -263,6 +263,39 @@ func agentAtWork(f *fakeHub, todo Todo) {
 	f.setSessions(c.MachineID, c)
 }
 
+func TestScheduledTodoCheckLarkOptionReplyGoesToSupervisor(t *testing.T) {
+	needsLarkLayer(t)
+	for _, option := range []int{0, 1} {
+		t.Run([]string{"recommended", "alternative"}[option], func(t *testing.T) {
+			s, f, todo, _, _ := conclusionService(t, false)
+			s.todoAskAfter = time.Nanosecond
+			s.stopSuperviseTimers()
+			task := todoProgressTask(todo.ID)
+			setTasks(s, task)
+			assessTodoBaseline(t, s, task.ID)
+			assessTodoRun(t, s, task.ID, nil)
+			assessTodoRun(t, s, task.ID, nil)
+			a := askOf(s, todo.ID)
+			if a == nil || a.Check != task.ID || a.MessageID == "" || len(a.Options) != 2 {
+				t.Fatalf("expected a posted check decision, got %+v", a)
+			}
+			agentAtWork(f, todo)
+			before := len(sentToAgent(f))
+			label := a.Options[option].Label
+			feishuSay(t, s, f, nil, p2pText("om_reply", label, "", a.MessageID), "")
+			if len(sentToAgent(f)) != before {
+				t.Fatal("the check option was sent to the task's Agent")
+			}
+			for _, g := range pendingFor(s, todo.ID) {
+				if g.Report == checkDecidedReport && g.Detail == label && g.Decision != nil {
+					return
+				}
+			}
+			t.Fatal("the check option was not handed to the supervisor")
+		})
+	}
+}
+
 // A decision the check raised is about the supervisor's approach: the owner's option, recommended or not, goes to the
 // task's supervising conversation with what it leads to, and the Agent at work hears nothing from the hub (#11587:
 // "Change approach" alone reached the Agent, which wrapped up early).

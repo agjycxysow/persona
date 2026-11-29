@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -142,7 +143,7 @@ func formatTodoRepositoryContext(set repository.TaskSet) string {
 	for _, row := range set.Repositories {
 		text += fmt.Sprintf("- %s %s\n", row.RepoID, row.SourceSnapshot.Identity.CanonicalURL)
 		for _, link := range row.Links {
-			text += fmt.Sprintf("  %s %s\n", link.Kind, link.CanonicalURL)
+			text += fmt.Sprintf("  %s %s (role: %s)\n", link.Kind, link.CanonicalURL, link.Role)
 			if link.Title != "" {
 				text += fmt.Sprintf("    title: %s\n", link.Title)
 			}
@@ -432,7 +433,11 @@ func (s *Service) importOwnedTaskRepositoryLinkDetails(ctx context.Context, todo
 		if !ok {
 			return nil, repository.Problem("store_unavailable")
 		}
-		set, changed, err = st.ImportTodoRepositoryLinkDetails(ctx, todo.ID, inputs, "report")
+		verified := slices.Clone(inputs)
+		for i := range verified {
+			verified[i].Role = "" // a provider resolution carries metadata, not a role or explicit binding
+		}
+		set, changed, err = st.ImportTodoRepositoryLinkDetails(ctx, todo.ID, verified, repositorystore.VerifiedReportSource)
 	} else {
 		st, ok := s.store().(todoRepositoryImportStore)
 		if !ok {
@@ -442,7 +447,7 @@ func (s *Service) importOwnedTaskRepositoryLinkDetails(ctx context.Context, todo
 		for _, in := range inputs {
 			urls = append(urls, in.URL)
 		}
-		set, changed, err = st.ImportTodoRepositoryLinks(ctx, todo.ID, urls, "report")
+		set, changed, err = st.ImportTodoRepositoryLinks(ctx, todo.ID, urls, repositorystore.VerifiedReportSource)
 	}
 	if err != nil {
 		return nil, err
@@ -455,7 +460,7 @@ func (s *Service) importOwnedTaskRepositoryLinkDetails(ctx context.Context, todo
 	savedPRs := map[string]bool{}
 	for _, row := range set.Repositories {
 		for _, link := range row.Links {
-			if link.Kind == "pull_request" {
+			if role, _ := repository.NormalizeLinkRole(link.Role); link.Kind == "pull_request" && role == repository.LinkRoleDelivery {
 				savedPRs[link.CanonicalURL] = true
 			}
 		}

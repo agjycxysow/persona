@@ -1,0 +1,197 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initI18n } from "../../i18n";
+import { navigate } from "../../lib/router";
+import { readIntegrationsAddress } from "../settings/integrations-route";
+import { redirectLegacySettings } from "../settings/nav";
+import { InboxSourceBanner } from "./InboxSourceBanner";
+
+const hub = vi.hoisted(() => ({
+  features: ["inbox_sources_graph", "inbox_sources", "source_subscriptions"],
+  graph: {} as { sources?: unknown[]; reads?: unknown[]; extensions?: unknown[] },
+  items: [] as unknown[],
+  subscriptions: [] as unknown[],
+  connectors: [] as unknown[],
+  projected: true,
+  events: new Map<string, () => void>(),
+  request: vi.fn(),
+}));
+
+vi.mock("../../lib/router", async (load) => ({ ...await load<typeof import("../../lib/router")>(), navigate: vi.fn() }));
+vi.mock("../../lib/mail", () => ({ useMailboxEnabled: () => false }));
+vi.mock("../../lib/store", async (load) => ({
+  ...await load<typeof import("../../lib/store")>(),
+  useStore: (pick: (state: { features: string[] }) => unknown) => pick({ features: hub.features }),
+  useLarkOn: () => false,
+  onHubEvent: (event: string, listener: () => void) => {
+    hub.events.set(event, listener);
+    return () => hub.events.delete(event);
+  },
+}));
+vi.mock("../settings/integrations/useScopedAssistant", () => ({
+  useScopedAssistant: () => ({
+    client: scoped,
+    roster: { managers: [{ id: "assistant", integrations_projection_v1: hub.projected }] },
+  }),
+}));
+
+const scoped = { key: "assistant-fixture", managerId: "assistant", request: hub.request };
+const source = (id: string, name: string, reading: boolean, to = ["inbox"], read = "d.persona") => ({
+  id: `b.${id}`, name, kind: "builtin", reading, to, read,
+});
+const projected = (kind: string, id: string, name: string, state: string, count = 1) => ({
+  ref: { kind, id, manager: "assistant" }, origin: kind === "extension" ? "installed_extension" : "standalone_subscription",
+  name, capabilities: ["data"], availability: { state: "available" }, subscription_alert: { state, count },
+});
+
+let host: HTMLElement;
+let root: Root;
+const mount = () => act(async () => root.render(<InboxSourceBanner />));
+const banner = () => host.querySelector("[data-inbox-source-banner]");
+const press = (label: string) => act(() => {
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label);
+  expect(button).toBeDefined();
+  button!.click();
+});
+const push = (event: string) => act(async () => {
+  hub.events.get(event)?.();
+  await vi.advanceTimersByTimeAsync(1_000);
+});
+
+beforeEach(async () => {
+  await initI18n("en");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.setItem("persona.token", "fixture-token");
+  hub.features = ["inbox_sources_graph", "inbox_sources", "source_subscriptions"];
+  hub.graph = { sources: [], reads: [], extensions: [] };
+  hub.items = [];
+  hub.subscriptions = [];
+  hub.connectors = [];
+  hub.projected = true;
+  hub.events.clear();
+  vi.mocked(navigate).mockClear();
+  hub.request.mockReset().mockImplementation(async (path: string) => {
+    if (path === "/subscriptions/-/graph") return hub.graph;
+    if (path === "/assistant/integrations") return { items: hub.items, availability: [], counts: {} };
+    if (path === "/subscriptions") return { subscriptions: hub.subscriptions };
+    if (path === "/connectors?all=1") return { connectors: hub.connectors };
+    throw new Error(`Unexpected read: ${path}`);
+  });
+  vi.useFakeTimers();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  localStorage.clear();
+  vi.useRealTimers();
+});
+
+describe("Inbox source recovery", () => {
+  it("ignores healthy and inactive sources, and opens the affected source's connection details in one click", async () => {
+    hub.graph = {
+      sources: [source("mail", "Mail", true), source("off", "Unused source", false, []), source("lark", "Feishu", false, ["inbox"], "d.feishu")],
+      reads: [{ id: "d.feishu", extension: "feishu" }],
+      extensions: [{ id: "feishu", extension: "feishu-connector" }],
+    };
+    await mount();
+    expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read Feishu");
+    press("Reconnect");
+    const href = vi.mocked(navigate).mock.calls[0]![0] as string;
+    const query = new URL(href, location.origin).search;
+    expect(readIntegrationsAddress(query)).toMatchObject({
+      tab: "integrations", route: { scope: { kind: "owned", manager: "assistant" }, view: { kind: "extension", id: "feishu-connector" } },
+    });
+    const legacy = redirectLegacySettings(query, "", "/settings", false)!;
+    expect(readIntegrationsAddress(new URL(legacy, location.origin).search)).toMatchObject({
+      tab: "extensions", route: { scope: { manager: "assistant" }, view: { kind: "extension", id: "feishu-connector" } },
+    });
+  });
+
+  it("holds a dismissal while the outage persists and shows the source again after recovery and a new outage", async () => {
+    hub.graph.sources = [source("mail", "Mail", false)];
+    await mount();
+    expect(banner()?.textContent).toContain("Can't read Mail");
+    press("Dismiss source warning");
+    expect(banner()).toBeNull();
+    await push("inbox");
+    expect(banner()).toBeNull();
+
+    hub.graph.sources = [source("mail", "Mail", true)];
+    await push("inbox");
+    hub.graph.sources = [source("mail", "Mail", false)];
+    await push("extension_auth");
+    expect(banner()?.textContent).toContain("Can't read Mail");
+
+    hub.graph.sources = [source("mail", "Mail", true)];
+    await push("hello");
+    expect(banner()).toBeNull();
+  });
+
+  it("uses the server's aggregated subscription alert and clears it when the subscription push reports recovery", async () => {
+    hub.items = [projected("extension", "records", "Records", "not_connected", 2)];
+    await mount();
+    expect(banner()?.textContent).toContain("Can't read Records");
+    press("Reconnect");
+    const href = vi.mocked(navigate).mock.calls[0]![0] as string;
+    expect(readIntegrationsAddress(new URL(href, location.origin).search)?.route.view).toEqual({ kind: "extension", id: "records" });
+    expect(hub.request.mock.calls.some(([path]) => path === "/subscriptions")).toBe(false);
+
+    hub.items = [];
+    await push("subscription");
+    expect(banner()).toBeNull();
+  });
+
+  it("uses the projected service status when authentication fails before the next Inbox pull", async () => {
+    hub.graph.sources = [source("mail", "Mail", true)];
+    const mail = {
+      ref: { kind: "service", id: "mail", manager: "assistant" }, origin: "builtin_service", name: "Mail",
+      capabilities: ["data"], availability: { state: "unavailable", reason: "runtime_error" },
+    };
+    hub.items = [mail];
+    await mount();
+    expect(banner()?.textContent).toContain("Can't read Mail");
+    press("Reconnect");
+    const href = vi.mocked(navigate).mock.calls[0]![0] as string;
+    expect(readIntegrationsAddress(new URL(href, location.origin).search)?.route.view).toEqual({ kind: "builtin", id: "mail" });
+
+    hub.items = [{ ...mail, availability: { state: "available" } }];
+    await push("inbox");
+    expect(banner()).toBeNull();
+  });
+
+  it("opens the exact subscription repair page for a standalone pull failure", async () => {
+    hub.items = [projected("subscription", "daily-records", "Daily records", "failing")];
+    await mount();
+    expect(banner()?.textContent).toContain("Can't read Daily records");
+    press("Reconnect");
+    const href = vi.mocked(navigate).mock.calls[0]![0] as string;
+    expect(readIntegrationsAddress(new URL(href, location.origin).search)?.route.view).toEqual({
+      kind: "source", state: JSON.stringify({ p: "source", id: "daily-records" }),
+    });
+  });
+
+  it("uses connection and subscription health on a hub without the projection or source graph", async () => {
+    hub.features = ["source_subscriptions", "connectors"];
+    hub.projected = false;
+    hub.connectors = [
+      { id: "off", name: "Disabled source", enabled: false, status: "not_signed_in" },
+      { id: "new", name: "Unconfigured source", status: "not_configured" },
+      { id: "messages", name: "Messages", inbox: true, status: "not_signed_in" },
+    ];
+    hub.subscriptions = [
+      { id: "off", label: "Stopped subscription", state: "failing" },
+      { id: "weekly", label: "Weekly records", state: "failing", to_inbox: true },
+    ];
+    await mount();
+    expect(banner()?.textContent).toContain("Can't read Messages");
+    hub.connectors = [];
+    await push("hello");
+    expect(banner()?.textContent).toContain("Can't read Weekly records");
+  });
+});

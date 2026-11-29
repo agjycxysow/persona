@@ -2,9 +2,10 @@
 // row, a click (or a drag, or shift-click, over several) picks the lines, and the shared floating CommentBar opens
 // anchored at the picked line (Enter or ✓ saves, Esc cancels).
 import { useEffect, useRef, useState } from "react";
+import { readElementBounds, sameBounds } from "../../../lib/comment-marks";
 import { lineRange } from "../../../lib/comments";
 import { Icon } from "../../../ui/icons";
-import type { CommentBarAnchor } from "../../chat/CommentBar";
+import type { CommentBarAnchor, CommentBarBounds } from "../../chat/CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "../../chat/CommentBarOverlay";
 import { NumberDot } from "../../chat/CommentCard";
 import { t } from "../../../i18n";
@@ -14,6 +15,8 @@ export interface LinePick {
   range: { from: number; to: number } | null;
   /** Viewport rect of the picked line's gutter button, so the floating bar anchors right at the line. */
   anchor: CommentBarAnchor | null;
+  /** Viewport bounds of the owning file/diff scroll container so floating and docked bars stay inside the pane. */
+  bounds: CommentBarBounds | null;
   /** The lines being swept right now (the bar waits for the pointer). */
   sweeping: { from: number; to: number } | null;
   down: (n: number, e: React.PointerEvent) => void;
@@ -64,6 +67,7 @@ function sameAnchor(a: CommentBarAnchor | null, b: CommentBarAnchor | null): boo
 export function useLinePick(enabled: boolean): LinePick {
   const [range, setRange] = useState<{ from: number; to: number } | null>(null);
   const [anchor, setAnchor] = useState<CommentBarAnchor | null>(null);
+  const [bounds, setBounds] = useState<CommentBarBounds | null>(null);
   const [sweeping, setSweeping] = useState<{ from: number; to: number } | null>(null);
   const startLine = useRef<number | null>(null);
   const anchorRef = useRef<CommentBarAnchor | null>(null);
@@ -79,6 +83,8 @@ export function useLinePick(enabled: boolean): LinePick {
         if (s) {
           setRange(s);
           setAnchor(anchorRef.current);
+          const nextBounds = readElementBounds(scopeRef.current?.isConnected ? scopeRef.current : null);
+          setBounds((prev) => (sameBounds(prev, nextBounds) ? prev : nextBounds));
         }
         return null;
       });
@@ -97,15 +103,21 @@ export function useLinePick(enabled: boolean): LinePick {
       const next = visibleRangeRect(scopeRef.current, range.from, range.to, anchorElRef.current, endElRef.current);
       anchorRef.current = next;
       setAnchor((prev) => (sameAnchor(prev, next) ? prev : next));
+      const nextBounds = readElementBounds(scopeRef.current?.isConnected ? scopeRef.current : null);
+      setBounds((prev) => (sameBounds(prev, nextBounds) ? prev : nextBounds));
     };
     const soon = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(measure);
     };
+    const scope = scopeRef.current;
+    const ro = scope && typeof ResizeObserver !== "undefined" ? new ResizeObserver(soon) : null;
+    if (ro && scope) ro.observe(scope);
     window.addEventListener("scroll", soon, true);
     window.addEventListener("resize", soon);
     return () => {
       cancelAnimationFrame(frame);
+      ro?.disconnect();
       window.removeEventListener("scroll", soon, true);
       window.removeEventListener("resize", soon);
     };
@@ -113,6 +125,7 @@ export function useLinePick(enabled: boolean): LinePick {
   return {
     range,
     anchor,
+    bounds,
     sweeping,
     down: (n, e) => {
       if (!enabled || e.button !== 0) return;
@@ -162,6 +175,7 @@ export function useLinePick(enabled: boolean): LinePick {
       scopeRef.current = null;
       setRange(null);
       setAnchor(null);
+      setBounds(null);
       setSweeping(null);
     },
   };
@@ -197,14 +211,30 @@ export function GutterNumber({ n, at = n, pick, marked, enabled, className, styl
 /** Floating one-line comment bar anchored at the picked code line (or docked on narrow screens / preview panel). */
 const isLineGutter = (el: Element) => Boolean(el.closest("[data-gutter]"));
 
-export function LineBox({ where, anchor, onAdd, onCancel }: { where: string; anchor?: CommentBarAnchor | null; onAdd: (body: string) => void; onCancel: () => void }) {
+export function LineBox({
+  where,
+  anchor,
+  bounds,
+  onJumpToSource,
+  onAdd,
+  onCancel,
+}: {
+  where: string;
+  anchor?: CommentBarAnchor | null;
+  bounds?: CommentBarBounds | null;
+  onJumpToSource?: () => void;
+  onAdd: (body: string) => void;
+  onCancel: () => void;
+}) {
   return (
     <CommentBarOverlay
       anchor={anchor ?? null}
+      bounds={bounds}
       context={where}
       showContextOnDesktop
       autoFocus
       ignoreOutside={isLineGutter}
+      onJumpToSource={onJumpToSource}
       onSave={onAdd}
       onCancel={onCancel}
       ariaLabel={t("chat-comments.box_label")}

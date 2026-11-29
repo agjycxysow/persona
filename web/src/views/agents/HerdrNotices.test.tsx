@@ -2,6 +2,7 @@
 import { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { initI18n } from "../../i18n";
 import { HerdrWatch } from "../../lib/herdr-notice";
 import { applyMachine, refresh, reset } from "../../lib/store";
 import type { Machine } from "../../lib/types";
@@ -15,6 +16,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
+  await initI18n("en");
   vi.useFakeTimers();
   reset();
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -82,8 +84,8 @@ it("shows the Orca row while the node says Orca is installed and stopped, and dr
   await act(async () => applyMachine(orca("stopped")));
   await act(async () => root.render(<Notices watch={watch} />));
   const row = host.querySelector('[data-testid="orca-notice"]');
-  expect(row?.textContent).toContain("Laptop");
-  expect(row?.textContent).toContain("Orca");
+  expect(row?.textContent).toContain("The agent app (Orca) on Laptop has stopped.");
+  expect(row?.textContent).toContain("Open Orca on that computer to reconnect.");
   expect(row?.querySelector("button")).toBeNull(); // Orca is opened on the computer, not from here
   expect(read).not.toHaveBeenCalled(); // no herdr in the set: herdr is not asked
 
@@ -93,4 +95,17 @@ it("shows the Orca row while the node says Orca is installed and stopped, and dr
   expect(host.querySelector('[data-testid="orca-notice"]')).toBeNull();
   await act(async () => applyMachine({ ...orca("stopped"), online: false }));
   expect(host.querySelector('[data-testid="orca-notice"]')).toBeNull();
+});
+
+it("restarts the service from its recovery row", async () => {
+  const read = vi.fn(async () => ({ autostart: false, running: false, known: true }));
+  const start = vi.fn(async () => ({ autostart: false, running: true, known: true }));
+  await act(async () => root.render(<Notices watch={new HerdrWatch({ read, start })} />));
+  const row = host.querySelector('[data-testid="herdr-notice"]');
+  expect(row?.textContent).toContain("The agent service (herdr) on Laptop has stopped.");
+  const action = row?.querySelector("button");
+  expect(action?.textContent).toBe("Restart");
+  await act(async () => action?.click());
+  expect(start).toHaveBeenCalledWith(machine.id);
+  expect(host.querySelector('[data-testid="herdr-notice"]')).toBeNull();
 });

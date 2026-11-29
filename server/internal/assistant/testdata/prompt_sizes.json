@@ -56,7 +56,7 @@
   "mcp_tools.assistant#inbox_folders": 787,
   "mcp_tools.assistant#inbox_move": 735,
   "mcp_tools.assistant#inbox_post": 1266,
-  "mcp_tools.assistant#inbox_suggest": 3106,
+  "mcp_tools.assistant#inbox_suggest": 3105,
   "mcp_tools.assistant#interaction_answer": 1479,
   "mcp_tools.assistant#kb_get": 1073,
   "mcp_tools.assistant#kb_history_plan": 2417,
@@ -110,11 +110,11 @@
   "mcp_tools.assistant#task_decided": 652,
   "mcp_tools.assistant#task_plan": 10175,
   "mcp_tools.assistant#task_plan_withdraw": 941,
-  "mcp_tools.assistant#task_retry": 878,
-  "mcp_tools.assistant#task_review": 11016,
+  "mcp_tools.assistant#task_retry": 873,
+  "mcp_tools.assistant#task_review": 10547,
   "mcp_tools.assistant#task_scope": 1824,
-  "mcp_tools.assistant#task_start_keys": 1071,
-  "mcp_tools.assistant#task_start_screen": 676,
+  "mcp_tools.assistant#task_start_keys": 937,
+  "mcp_tools.assistant#task_start_screen": 631,
   "mcp_tools.assistant#todo_complete": 577,
   "mcp_tools.assistant#todo_create": 2973,
   "mcp_tools.assistant#todo_delete": 576,
@@ -147,5 +147,5 @@
   "supervise.review_rework": 555,
   "supervise.rework": 396,
   "supervise.task_goal": 111,
-  "supervision_instructions": 15555
+  "supervision_instructions": 15521
 }

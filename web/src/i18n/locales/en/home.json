@@ -43,6 +43,7 @@
   "tasks": "Tasks in progress",
   "tasks_all": "See all ›",
   "task_agents_more": "+{count}",
+  "task_subtasks_working": "Subtasks working",
   "continue": "Continue",
   "continue_placeholder": "What should it do next?",
   "continue_send": "Send",

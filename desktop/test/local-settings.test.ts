@@ -47,6 +47,12 @@ test("closing setup when no main window exists quits cleanly without respawning 
   assert.match(main, /app\.on\("before-quit", \(\) => \{ quitting = true;/);
 });
 
+test("returning to Setup clears the app badge and opening local settings beside a live hub keeps it", async () => {
+  const main = await source("main.ts");
+  assert.match(main, /installHubBadgeReset\(current, \(\) => mainWindow, setBadge\);/);
+  assert.match(main, /const isSettings = Boolean\(mainWindow && !mainWindow\.isDestroyed\(\)\);\s+if \(!isSettings\) setBadge\(undefined, 0\);\s+if \(setupWindow/);
+});
+
 test("after Persona Link pairing succeeds, clicking sign-in connects to the Hub directly without bouncing back", async () => {
   const script = await source("setup.js");
   const idx = script.indexOf("usePairedHubButton.addEventListener");

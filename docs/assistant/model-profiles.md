@@ -84,6 +84,8 @@ Every start on a tier picks its candidate the same way (`pickTierCandidate` in `
 
 Nothing outside the tier's list is ever chosen; choosing a later candidate is said on the plan card (`dispatch`). The New Agent form offers a tier on the first candidate that computer has, and a start-defaults preset counts as available when any of its candidates is. Among the usable candidates the hub chooses by score (below); with no data and room everywhere that is the first.
 
+**Model catalogs (#17289).** With several candidates, a candidate whose configured model is absent from that launcher's non-empty, authoritative `launchers.models` catalog is passed over too, and the next configured candidate in order is tried. The same check applies when a continuation considers keeping its previous candidate. An explicit launcher that differs from the tier's bypasses the tier; an explicit model replaces the saved candidate model for the check, and an accepted alias runs under the launcher's resolved spelling. A failed, empty or unsupported catalog stays **unknown**, not proof that the model was removed. If catalogs refuse every configured model, the start fails with `assistant-model_profiles.err_tier_models`, naming the tier and each candidate's refusal; exhaustion by launcher presence or health alone keeps the existing first-candidate refusal or health detour. A one-candidate tier reads nothing extra.
+
 ### Choosing a candidate (#14701)
 
 Only a tier with several candidates is scored; one candidate starts as before. Each usable candidate gets a score, lower is better:
@@ -103,6 +105,8 @@ The next Agent of a task keeps the candidate its previous Agent ran on (see "Ano
 - **failed starts**: three starts in a row on it failed (`dispatch.failed`).
 
 A tier with one candidate keeps it whatever the rule says: there is nothing else to choose. A candidate the tier (or, after a switch, the profile in use) no longer lists, or one this computer cannot run now, is chosen again as for a first start.
+
+A candidate whose model is no longer in a non-empty catalog is also chosen again. If no configured alternative is usable, the continuation keeps its original usable candidate with the launcher's resolved spelling and its metadata rather than selecting an unlisted model.
 
 ### Trial of inactive profiles (#14702)
 

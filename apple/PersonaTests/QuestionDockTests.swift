@@ -3,7 +3,7 @@ import Testing
 @testable import Persona
 
 /// The assistant's pager over the composer (#12831): the order of its cards, which one shows after an answer, when it
-/// stays collapsed, the entry's "+N", the dots' window and which cards grey their Skip.
+/// stays collapsed, the entry's "+N", the dots' window and which cards have no Skip.
 struct QuestionDockTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     private func item(_ id: String, _ minutes: Double?) -> QuestionDockLogic.Item {
@@ -68,7 +68,7 @@ struct QuestionDockTests {
         #expect(QuestionDockLogic.dots(count: 12, shown: 11) == 5..<12)
     }
 
-    @Test func skipIsGreyedForTerminalQuestionsPermissionsAndPlans() {
+    @Test func skipIsUnavailableForTerminalQuestionsPermissionsAndPlans() {
         #expect(QuestionDockLogic.noSkip(kind: .screen, command: false, canSkip: false) == .terminal)
         #expect(QuestionDockLogic.noSkip(kind: .screen, command: true, canSkip: false) == .permission)
         #expect(QuestionDockLogic.noSkip(kind: .permission, command: false, canSkip: false) == .permission)
@@ -78,5 +78,11 @@ struct QuestionDockTests {
         #expect(QuestionDockLogic.noSkip(kind: .question, command: false, canSkip: true) == nil)
         #expect(QuestionDockLogic.noSkip(kind: .elicitation, command: false, canSkip: false) == nil)
         #expect(QuestionDockLogic.noSkip(kind: .screen, command: false, canSkip: true) == nil)
+    }
+
+    @Test func unavailableSkipReasonsUsePlainLanguage() {
+        for reason in [QuestionDockLogic.NoSkip.terminal, .permission, .plan] {
+            #expect(!InteractionPanel.noSkipReason(reason).lowercased().contains("terminal"))
+        }
     }
 }

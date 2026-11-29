@@ -338,17 +338,34 @@ func anthropicEndpoint(base string) bool {
 // tierAliasFields are the provider's own field for each tier alias (#10365): opus, best and opusplan run the Opus
 // tier, haiku the Haiku one (else the small model, as providerEnv's Haiku tier), default and inherit none.
 func tierAliasFields(l proto.ManagedLauncher, alias string) []string {
-	switch strings.ToLower(strings.TrimSuffix(alias, oneMillionSuffix)) {
-	case "opus", "best", "opusplan":
+	return claudeRouteFields(l, tierAliasVars[strings.ToLower(strings.TrimSuffix(planTier(alias), oneMillionSuffix))])
+}
+
+func claudeRouteFields(l proto.ManagedLauncher, key string) []string {
+	switch key {
+	case "ANTHROPIC_DEFAULT_OPUS_MODEL":
 		return []string{l.OpusModel}
-	case "sonnet":
+	case "ANTHROPIC_DEFAULT_SONNET_MODEL":
 		return []string{l.SonnetModel}
-	case "haiku":
+	case "ANTHROPIC_DEFAULT_HAIKU_MODEL":
 		return []string{l.HaikuModel, l.SmallModel}
-	case "fable":
+	case "ANTHROPIC_DEFAULT_FABLE_MODEL":
 		return []string{l.FableModel}
+	case "ANTHROPIC_SMALL_FAST_MODEL":
+		return []string{l.SmallModel}
+	case "CLAUDE_CODE_SUBAGENT_MODEL":
+		return []string{l.SubagentModel}
 	}
 	return nil
+}
+
+func configuredClaudeRoute(l proto.ManagedLauncher, key string, gateway bool) string {
+	for _, m := range claudeRouteFields(l, key) {
+		if m != "" && !(gateway && isTierAlias(m)) {
+			return m
+		}
+	}
+	return ""
 }
 
 // providerAliasModel is m for provider l behind a gateway (#10365): a model ID as it is; a tier alias (opus, sonnet…),
@@ -748,22 +765,17 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 	run := sdkModel(m, pm)
 	// A tier, the small model or the subagent model set explicitly runs by its own window, else as the session's model.
 	// Behind a gateway a tier alias in one of them counts as unset: Claude Code would send it as the model's name.
-	tier := func(explicit ...string) string {
-		for _, e := range explicit {
-			if e != "" && !(gateway && isTierAlias(e)) {
-				return tierModel(l, e)
-			}
-		}
-		return run
-	}
 	set("ANTHROPIC_MODEL", run)
-	set("ANTHROPIC_DEFAULT_OPUS_MODEL", tier(l.OpusModel))
-	set("ANTHROPIC_DEFAULT_SONNET_MODEL", tier(l.SonnetModel))
-	set("ANTHROPIC_DEFAULT_FABLE_MODEL", tier(l.FableModel))
-	set("ANTHROPIC_DEFAULT_HAIKU_MODEL", tier(l.HaikuModel, l.SmallModel))
-	set("ANTHROPIC_SMALL_FAST_MODEL", tier(l.SmallModel))
-	// Subagents follow the model unless the provider says otherwise (workflows, multi-agent runs).
-	set("CLAUDE_CODE_SUBAGENT_MODEL", tier(l.SubagentModel))
+	for _, key := range tierModelVars {
+		if key == "ANTHROPIC_MODEL" {
+			continue
+		}
+		value := run
+		if explicit := configuredClaudeRoute(l, key, gateway); explicit != "" {
+			value = tierModel(l, explicit)
+		}
+		set(key, value)
+	}
 	if l.SubagentForce {
 		env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
 	}

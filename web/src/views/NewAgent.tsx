@@ -4,7 +4,7 @@
 // engine come with it; views/NewAgentModel.tsx), where the profile's presets (#2225), the thinking effort and Claude Code's
 // ultracode switch (#3428: off each time, never remembered) also are. On top, the recent setups (#2134): a tap fills every
 // field with one that started an agent before, and never starts.
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { hubLabel } from "../lib/mesh";
 import { api, ApiError, credentialOwner, enc, errorText, getToken, isAbort, subscribeCredentialOwner } from "../lib/api";
 import { defaultManager, otherManager, useKnownDefault } from "../lib/manager-choice";
@@ -40,7 +40,7 @@ import {
   clearRecentSetups, forgetSetup, formHolds, loadRecentSetups, machineModel, recentCards, rememberSetup, setupKey, setupTime, type RecentCard, type RecentSetup,
 } from "../lib/recent-setups";
 import { baseName, shortPath } from "../lib/format";
-import { orderRecentFolders, pathBreadcrumbs } from "../lib/folder-picker";
+import { isWindowsDriveRoot, normalizeWindowsFolder, orderRecentFolders, pathBreadcrumbs } from "../lib/folder-picker";
 import { startingWith, typedFolder } from "../lib/typed-folder";
 import { addAgentWorktree, agentBranch, agentNameHint, suggestedPath, worktreeStatus, type WorktreeStatus } from "../lib/worktree";
 import { getState, useStore } from "../lib/store";
@@ -101,6 +101,8 @@ interface Dirs {
   recent?: { path: string; name: string; last_used?: string }[];
 }
 
+interface DriveRoot { path: string; label: string }
+
 type NewAgentProps = { open: boolean; onClose: () => void; preset?: NewAgentPreset | null };
 
 export function NewAgent(props: NewAgentProps) {
@@ -117,6 +119,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const none = loaded && machines.length === 0;
   const adding = useAddComputer();
   const [mid, setMid] = useState(() => localStorage.getItem("new.machine") ?? "");
+  const picked = online.find((m) => m.id === mid);
+  const windowsMachine = picked?.os?.toLowerCase() === "windows";
   const [cwd, setCwd] = useState("");
   // The folder was picked in this opening (typed, a row, a card, a page's own), not filled in from the last start: a start
   // in a desktop app with none is a temporary session (lib/desktop-start.ts, #5480), as on iOS.
@@ -190,6 +194,13 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const [browse, setBrowse] = useState("");
   // Browse-first path picker (#14595): Recent folders sit behind a secondary toggle rather than crowding the browser.
   const [folderView, setFolderView] = useState<"browse" | "recent">("browse");
+  const [driveRoots, setDriveRoots] = useState<DriveRoot[]>([]);
+  const [drivesView, setDrivesView] = useState(false);
+  const [driveRootsLoading, setDriveRootsLoading] = useState(false);
+  const [driveRootsError, setDriveRootsError] = useState("");
+  const [driveRootsRetry, setDriveRootsRetry] = useState(0);
+  const driveRequest = useRef(0);
+  const driveMachine = useRef(mid);
   const breadcrumbRef = useRef<HTMLElement>(null);
   // The folder the list follows (#9452, lib/typed-folder.ts): the folder field's text, filled in (the last start's, a card's, a
   // recent row's) or typed once typing pauses. Browsing from the list takes over until the field changes again.
@@ -215,10 +226,23 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // Single-state folder navigation (#14595): navigating in the picker always keeps cwd, breadcrumbs, and subfolders in lockstep.
   const navigateFolder = (dir: string) => {
     clearTimeout(typing.current);
-    pickCwd(dir);
-    setBrowse(dir);
+    const next = windowsMachine ? normalizeWindowsFolder(dir) : dir;
+    pickCwd(next);
+    setBrowse(next);
+    setDrivesView(false);
     setFolderView("browse");
   };
+  const resetDriveChoices = useCallback(() => {
+    driveRequest.current++;
+    setDriveRoots([]);
+    setDriveRootsLoading(false);
+    setDriveRootsError("");
+    setDrivesView(false);
+  }, []);
+  useLayoutEffect(() => {
+    driveMachine.current = mid;
+    resetDriveChoices();
+  }, [mid, resetDriveChoices]);
   const clearCwd = () => {
     setCwd("");
     setCwdPicked(false);
@@ -571,7 +595,6 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const listEntry = launchers.find((l) => l.name === listLauncher);
   const desktopStart = startsInDesktopApp(listEntry);
   const opensIn = desktopStart ? undefined : workspace?.host ?? (host || undefined);
-  const picked = online.find((m) => m.id === mid);
   const hosts = picked ? startHosts(picked) : [];
   const hostDefault = picked ? currentHosts(picked).default : "";
   const startHost = workspace?.host ?? (host || hostDefault);
@@ -585,8 +608,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const models = useModelList(open ? mid : "", listLauncher, catalogHost);
   // an older hub has no list (null): no model is picked
   useEffect(() => {
-    if (models.list === null) setModel("");
-  }, [models.list]);
+    if (!tier && models.list === null) setModel("");
+  }, [models.list, tier]);
   // A choice made by hand (a model or the follow row picked in the panel, a preset, Try anyway): the launcher, model and
   // effort it runs on. A preset is marked until something else is picked (picking its own setup again keeps it).
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
@@ -724,7 +747,41 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const nearPath = near?.path;
   const nearPrefix = near?.prefix ?? "";
   useEffect(() => {
-    if (!open || !mid || workspace) return;
+    if (!open || !mid || !windowsMachine || workspace) {
+      if (!windowsMachine) {
+        driveRequest.current++;
+        setDriveRoots([]);
+        setDriveRootsLoading(false);
+        setDriveRootsError("");
+        setDrivesView(false);
+      }
+      return;
+    }
+    const machine = mid;
+    const request = ++driveRequest.current;
+    setDriveRoots([]);
+    setDriveRootsLoading(true);
+    setDriveRootsError("");
+    const controller = new AbortController();
+    api<{ roots?: { label?: string; path?: string; kind?: string }[] }>(`/machines/${enc(mid)}/files/roots`, { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted || request !== driveRequest.current || driveMachine.current !== machine) return;
+        setDriveRoots((res.roots ?? []).flatMap((root) => root.kind === "drive" && root.path
+          ? [{ path: normalizeWindowsFolder(root.path), label: root.label?.trim() || root.path }]
+          : []));
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || request !== driveRequest.current || driveMachine.current !== machine || isAbort(error)) return;
+        setDriveRoots([]);
+        setDriveRootsError(errorText(error));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && request === driveRequest.current && driveMachine.current === machine) setDriveRootsLoading(false);
+      });
+    return () => controller.abort();
+  }, [open, mid, windowsMachine, workspace, manager, credential, driveRootsRetry]);
+  useEffect(() => {
+    if (!open || !mid || workspace || drivesView) return;
     const controller = new AbortController();
     const read = (path: string) => api<Dirs>(`/machines/${enc(mid)}/dirs?path=${enc(path)}`, { signal: controller.signal });
     setLoadingDirs(true);
@@ -747,16 +804,33 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       })
       .finally(() => { if (!controller.signal.aborted) setLoadingDirs(false); });
     return () => controller.abort();
-  }, [open, mid, listing, nearPath, nearPrefix, workspace, manager, credential]);
+  }, [open, mid, listing, nearPath, nearPrefix, workspace, manager, credential, drivesView]);
   useEffect(() => { if (!desktopStart) setNaming(false); }, [desktopStart]);
   const recentFolders = useMemo(() => orderRecentFolders(dirs?.recent), [dirs?.recent]);
-  const showRecent = folderView === "recent" && recentFolders.length > 0;
-  const breadcrumbs = useMemo(() => pathBreadcrumbs(dirs?.path ?? ""), [dirs?.path]);
+  const showRecent = !drivesView && folderView === "recent" && recentFolders.length > 0;
+  const pathCrumbs = useMemo(() => pathBreadcrumbs(dirs?.path ?? ""), [dirs?.path]);
+  const breadcrumbs = useMemo(() => {
+    const thisPC = { label: t("newagent.this_pc"), path: "drives" };
+    if (drivesView) return [thisPC];
+    return windowsMachine ? [thisPC, ...pathCrumbs] : pathCrumbs;
+  }, [drivesView, windowsMachine, pathCrumbs]);
+  const currentDrive = (() => {
+    const match = /^([A-Za-z]):(?:[\\/]|$)/.exec(dirs?.path || cwd);
+    return match ? `${match[1].toUpperCase()}:\\` : "";
+  })();
+  const driveRoot = windowsMachine && isWindowsDriveRoot(dirs?.path ?? "");
+  const canUp = !drivesView && (Boolean(dirs?.parent && dirs.parent !== dirs.path) || (driveRoot && driveRoots.length > 0));
+  const openDrives = () => {
+    setDrivesView(true);
+    setFolderView("browse");
+    setLoadingDirs(false);
+    setNaming(false);
+  };
   const visibleEntries = useMemo(() => startingWith(dirs?.entries, dirsPrefix), [dirs?.entries, dirsPrefix]);
   useLayoutEffect(() => {
     const nav = breadcrumbRef.current;
     if (nav) nav.scrollLeft = nav.scrollWidth;
-  }, [dirs?.path, showRecent]);
+  }, [dirs?.path, showRecent, drivesView]);
   const defaultRuns = unified && launchersOf === mid ? pickerLauncher("", followedBinding("", configured)) : "";
   const defaultEntry = launchers.find((l) => l.name === defaultRuns);
   const defaultBlock = defaultRuns ? launcherBlock(defaultEntry) : null;
@@ -769,13 +843,19 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const effortsKey = efforts.join(" ");
   const effortsSettled = rule !== "listed" || models.list !== undefined || Boolean(models.error);
   useEffect(() => {
-    if (effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
-  }, [effortsKey, effortsSettled]);
+    if (!tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
+  }, [effortsKey, effortsSettled, tier]);
   // offered with Claude Code whose effort can be set here; grayed when this computer's Claude Code is known to be too old
   const ultracodeShown = !desktopStart && !loadingModels && efforts.length > 0 && ultracodeStartOffered(features, agent);
   // what of the picked preset this launcher can't take, said once its list is in
-  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp };
+  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp, explicitModel: Boolean(tier?.model) };
   const picks = startPicks({ ...startModelOptions, model, effort });
+  // A preset's explicit setup is not sent until its launcher's catalog confirms it. A failed or absent catalog
+  // stays fail-closed instead of silently dropping the model or effort and starting on Model settings.
+  const presetNeedsModels = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+    && (models.loading || (models.list === undefined && !models.error)));
+  const presetCatalogFailed = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+    && !models.loading && (models.list === null || Boolean(models.error)));
   const startModel = resolvedStartModel({ model: picks.model, followed, launcher: listEntry, list: models.list });
   const speedModel = !loadingModels && !desktopStart && agent === "codex" && features.includes("session_start_service_tier") && models.list?.supports_start_service_tier
     ? (startModel ? listedModel(models.list.models, startModel) : defaultModel(models.list.models))
@@ -788,7 +868,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   useEffect(() => {
     setSpeedChoice((choice) => choice?.key === speedKey ? choice : undefined);
   }, [speedKey]);
-  const tierMissed = tier && listLauncher === tier.launcher && (models.list !== undefined || (agent === "omp" && models.error)) ? tierLeftOut(tier, startModelOptions) : [];
+  // A missing or failed catalog is a fail-closed error of its own, not a preset whose fields were merely unsupported.
+  const tierMissed = tier && listLauncher === tier.launcher && models.list !== undefined && models.list !== null ? tierLeftOut(tier, startModelOptions) : [];
   // the follow row's second line: what Model settings › New agent runs (the unified effective binding, by display names)
   const defaultList = useModelList(open ? mid : "", defaultRuns, startCatalogHost(defaultEntry, opensIn, startHost)).list;
   const followDetail = formatFollowDetail(unified ? configured : null, defaultRuns, defaultList, names) || modelDefault;
@@ -842,7 +923,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   };
 
   const start = () => {
-    if (!open || submitted.current || loadingModels || presetUnavailable || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
+    if (!open || submitted.current || loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
     if (documentBlocked || (projectDocument && (projectDocument.owner !== credentialOwner()
       || projectDocument.manager !== (getState().machines.find((m) => m.id === mid)?.manager || defaultManager())))) return;
     // Read ownership at admission too: credential/store changes can precede React's next render.
@@ -1020,7 +1101,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             <Button tone="quiet" onClick={dismiss}>
               {t("common.cancel")}
             </Button>
-            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
+            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
               {runCount > 1 ? t("newagent.start_runs", { count: runCount }) : t("newagent.start")}
             </Button>
           </>
@@ -1053,6 +1134,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   onClick={() => {
                     if (m.id === mid) return;
                     if (workspacePicked) clearWorkspace();
+                    resetDriveChoices();
                     setMid(m.id);
                   }}
                   className={cx(
@@ -1088,7 +1170,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               <input
                 value={desktopScratch ? "" : cwd}
                 onChange={(e) => typeCwd(e.target.value)}
-                placeholder={t("newagent.folder_placeholder")}
+                placeholder={t(windowsMachine ? "newagent.folder_placeholder_windows" : "newagent.folder_placeholder")}
                 spellCheck={false}
                 className={cx(
                   "h-9 w-full rounded-control bg-inset px-3 font-mono text-[12.5px] text-ink shadow-hairline outline-none placeholder:font-sans placeholder:text-ink-3 focus:shadow-[0_0_0_1px_var(--line-strong)]",
@@ -1112,11 +1194,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                   <span className="min-w-0 flex-1 truncate text-submeta font-medium text-ink-3">{t("newagent.recent_folders")}</span>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-center gap-1">
-                    {dirs?.parent && dirs.parent !== dirs.path && (
+                    {canUp && (
                       <button
                         type="button"
                         aria-label={t("newagent.parent_folder")}
-                        onClick={() => navigateFolder(dirs.parent!)}
+                        onClick={() => {
+                          if (dirs?.parent && dirs.parent !== dirs.path) navigateFolder(dirs.parent);
+                          else openDrives();
+                        }}
                         className="touch-hit -ml-1 flex size-5 shrink-0 items-center justify-center rounded-[4px] text-ink-3 hover:bg-hover hover:text-ink"
                       >
                         <Icon name="chevronLeft" size={12} stroke={2.4} />
@@ -1127,14 +1212,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                         {breadcrumbs.map((seg, i) => {
                           const last = i === breadcrumbs.length - 1;
                           return (
-                            <span key={seg.path} className="flex shrink-0 items-center gap-0.5">
-                              {i > 0 && <span aria-hidden className="px-0.5 text-ink-3">/</span>}
+                            <span key={`${seg.path}:${i}`} className="flex shrink-0 items-center gap-0.5">
+                              {i > 0 && <span aria-hidden className="px-0.5 text-ink-3">{windowsMachine ? "\\" : "/"}</span>}
                               <button
                                 type="button"
                                 data-breadcrumb-path={seg.path}
                                 aria-current={last ? "location" : undefined}
                                 title={seg.path}
-                                onClick={() => navigateFolder(seg.path)}
+                                onClick={() => seg.path === "drives" ? openDrives() : navigateFolder(seg.path)}
                                 className={cx(
                                   "touch-hit rounded-[4px] px-1 py-0.5 whitespace-nowrap transition-colors hover:bg-hover hover:text-ink",
                                   last ? "font-medium text-ink" : "text-ink-2",
@@ -1151,8 +1236,21 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                     )}
                   </div>
                 )}
+                {!showRecent && driveRoots.length > 0 && (
+                  <select
+                    value={currentDrive}
+                    onChange={(e) => e.target.value && navigateFolder(e.target.value)}
+                    aria-label={t("newagent.drive_selector")}
+                    className="h-6 max-w-24 shrink-0 rounded-[6px] bg-inset px-1 text-submeta text-ink shadow-hairline outline-none"
+                  >
+                    <option value="">{t("newagent.drives")}</option>
+                    {driveRoots.map((drive) => (
+                      <option key={drive.path} value={drive.path}>{drive.label}</option>
+                    ))}
+                  </select>
+                )}
                 {loadingDirs && <Spinner size={10} />}
-                {!showRecent && desktopStart && dirs?.path && !naming && <Suspense fallback={null}><NewFolderButton onClick={() => setNaming(true)} /></Suspense>}
+                {!showRecent && !drivesView && desktopStart && dirs?.path && !naming && <Suspense fallback={null}><NewFolderButton onClick={() => setNaming(true)} /></Suspense>}
                 {recentFolders.length > 0 && (
                   <SegmentedTrack
                     role="tablist"
@@ -1170,7 +1268,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                           role="tab"
                           aria-selected={selected}
                           data-selected={selected}
-                          onClick={() => setFolderView(view)}
+                          onClick={() => { setDrivesView(false); setFolderView(view); }}
                           className={cx(
                             "touch-hit relative z-[1] h-5 whitespace-nowrap rounded-[4px] px-1.5 text-submeta font-medium transition-colors duration-150",
                             selected ? "text-ink" : "text-ink-3 hover:text-ink",
@@ -1184,7 +1282,24 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 )}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-1">
-                {showRecent ? (
+                {drivesView ? (
+                  <div data-testid="new-agent-drives" className="flex flex-col">
+                    {driveRootsLoading ? (
+                      <div className="flex items-center justify-center px-2 py-4"><Spinner size={14} /></div>
+                    ) : driveRootsError ? (
+                      <div role="alert" className="flex items-center gap-2 px-2 py-2 text-label text-red">
+                        <span className="min-w-0 flex-1">{t("newagent.drives_load_failed", { error: driveRootsError })}</span>
+                        <Button tone="quiet" onClick={() => setDriveRootsRetry((n) => n + 1)}>{t("newagent.retry")}</Button>
+                      </div>
+                    ) : driveRoots.length === 0 ? (
+                      <p className="px-2 py-4 text-center text-label text-ink-3">{t("newagent.drives_empty")}</p>
+                    ) : (
+                      driveRoots.map((drive) => (
+                        <DirRow key={drive.path} name={drive.label} path={drive.path} sub={drive.path} selected={cwd === drive.path} onPick={() => navigateFolder(drive.path)} />
+                      ))
+                    )}
+                  </div>
+                ) : showRecent ? (
                   recentFolders.map((d) => (
                     <DirRow
                       key={d.path}
@@ -1400,6 +1515,12 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               )}
               {runs && models.list === undefined && models.error && !models.loading && (
                 <Note data-testid="new-agent-models-failed" icon="warning" tone="orange">{t("newagent.models_failed")}</Note>
+              )}
+              {presetNeedsModels && (
+                <Note data-testid="new-agent-preset-loading" icon="info">{t("newagent.preset_loading")}</Note>
+              )}
+              {presetCatalogFailed && (
+                <Note data-testid="new-agent-preset-models-failed" icon="warning" tone="orange">{t("newagent.preset_models_failed")}</Note>
               )}
               {runsBlock && (
                 // what runs this time can't start here (#1643): one flow of words that wraps (a phone has no hover), the link a unit

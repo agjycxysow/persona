@@ -39,6 +39,7 @@
   "tasks": "進行中のタスク",
   "tasks_all": "すべて表示 ›",
   "task_agents_more": "+{count}",
+  "task_subtasks_working": "サブタスクが進行中",
   "continue": "続ける",
   "continue_placeholder": "次に何をしてもらいますか？",
   "continue_send": "送信",

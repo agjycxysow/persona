@@ -1,0 +1,4 @@
+{{if and .Language (ne .Language "zh-Hans") (ne .Language "简体中文")}}{{if eq .Language "日本語"}}（Personaからの再開依頼です。）前のターンで出したツール呼び出しの一部は、エージェントのランタイム自身が取り消したため実行されていません{{if .Tools}}：{{.Tools}}{{end}}。
+完了した手順の結果は上にあります。まず進捗を確認し、完了した作業は繰り返さず、必要なら実行されなかった呼び出しだけをやり直して、止まったところから続けてください。{{else}}(Persona is asking you to continue.) The agent runtime itself cancelled part of the tool calls you made in the last turn; they did not run{{if .Tools}}: {{.Tools}}{{end}}.
+The results of the steps that completed are above. First check the progress, do not repeat completed work, make again only the calls that did not run if you still need them, and resume where you stopped.{{end}}{{else}}（Persona 叫你接着做）上一轮你发起的工具调用里，有一部分被 Agent 运行时自己取消了，没有执行{{if .Tools}}：{{.Tools}}{{end}}。
+已经完成的步骤结果都在上面。先看一眼做到了哪一步，已经做完的不要重做，需要的话只重新发起没执行的调用，然后从停下的地方往下做。{{end}}

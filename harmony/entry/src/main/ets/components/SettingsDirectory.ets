@@ -36,6 +36,8 @@ function settingIcon(id:string):Resource {
     case 'models': return $r('sys.symbol.square_stack_3d');
     case 'assistant': return Symbols.persona;
     case 'standing_authorizations': return $r('sys.symbol.checkmark_shield');
+    case 'owner_approval': return $r('sys.symbol.checkmark_shield');
+    case 'push_intercepts': return $r('sys.symbol.bell_slash');
     case 'channels': return $r('sys.symbol.ellipsis_bubble');
     case 'connectors': return $r('sys.symbol.link');
     case 'extensions': return Symbols.apps;
@@ -83,6 +85,7 @@ function settingIcon(id:string):Resource {
 function settingTint(id:string):ResourceColor {
   switch (id) {
     case 'notifications':
+    case 'push_intercepts':
     case 'phone_native_alarms':
     case 'phone_health_reports':
       return Colors.danger;
@@ -92,6 +95,7 @@ function settingTint(id:string):ResourceColor {
     case 'models':
     case 'assistant':
     case 'standing_authorizations':
+    case 'owner_approval':
     case 'privacy':
     case 'phone_xiaoyi':
       return Colors.ai;
@@ -142,6 +146,8 @@ function settingLabel(id:string, label:(page:string)=>string):string {
   if (id === 'models') return tr('phone_settings_models');
   if (id === 'assistant') return tr('phone_settings_profile');
   if (id === 'standing_authorizations') return tr('standing_auth_title');
+  if (id === 'owner_approval') return tr('owner_approval_title');
+  if (id === 'push_intercepts') return tr('push_intercepts_title');
   if (id === 'appearance') return tr('phone_settings_display');
   if (id === 'phone_meeting_options') return tr('meetings');
   if (id === 'machines') return tr('phone_machines');

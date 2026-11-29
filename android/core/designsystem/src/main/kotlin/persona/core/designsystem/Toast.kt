@@ -75,11 +75,12 @@ class JToastState {
 fun rememberToastState(): JToastState = remember { JToastState() }
 
 /** How long a toast stays before the accessibility timeout stretches it (iOS `ToastCapsule.shown`): 5 s with a button, 4 s for an error, else 2.5 s. */
-internal fun toastMillis(notice: FeedbackNotice): Long = when {
-    notice.action != null -> 5_000
-    notice.style == FeedbackStyle.Error -> 4_000
-    else -> 2_500
-}
+internal fun toastMillis(notice: FeedbackNotice): Long =
+    notice.durationMillis ?: when {
+        notice.action != null -> 5_000
+        notice.style == FeedbackStyle.Error -> 4_000
+        else -> 2_500
+    }
 
 /**
  * Top clearance below the status bar so window- and page-level toasts sit cleanly beneath

@@ -161,4 +161,17 @@ class ModelPanelTest {
         assertEquals("provider:work", failed.last().key)
         assertFalse(failed.last().loading)
     }
+
+    @Test fun speedSetupDefaultsToStandardAndMatchesLegacyFast() {
+        assertTrue(PanelConfig("cx", "gpt-5.5").same(PanelConfig("cx", "gpt-5.5", speed = "standard")))
+        assertTrue(PanelConfig("cx", "gpt-5.5", fast = true).same(PanelConfig("cx", "gpt-5.5", speed = "fast")))
+        assertFalse(PanelConfig("cx", "gpt-5.5", speed = "fast").same(PanelConfig("cx", "gpt-5.5", speed = "ultrafast")))
+
+        val withSpeeds = opus.copy(speeds = listOf(SpeedOption("standard"), SpeedOption("fast"), SpeedOption("ultrafast")))
+        val provider = claude.copy(models = listOf(withSpeeds))
+        val setup = ModelPanel.rowSetup(provider, withSpeeds, PanelState(current = PanelConfig("claude", "opus", "high")), null)
+        assertEquals("standard", setup.effectiveSpeed)
+        val fastSetup = ModelPanel.rowSetup(provider, withSpeeds, PanelState(current = PanelConfig("claude", "opus", "high", speed = "ultrafast")), null)
+        assertEquals("ultrafast", fastSetup.effectiveSpeed)
+    }
 }

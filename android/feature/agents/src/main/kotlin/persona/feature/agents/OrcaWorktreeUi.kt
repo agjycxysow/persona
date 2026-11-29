@@ -59,6 +59,8 @@ import persona.core.designsystem.UiText
 import persona.core.designsystem.rememberCopy
 import persona.core.designsystem.text
 import persona.core.domain.engines.Engines
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.feature.chat.LocalHostAbilities
 
 /** Which worktree dialog is open, and for which worktree. */
 internal sealed interface WorktreeDialog {
@@ -79,6 +81,7 @@ internal class OrcaWorktreeActions(val api: WorktreeManagement, val registry: Wo
     var rows: List<AgentWorkspace> by mutableStateOf(emptyList())
     var access: Map<String, WorktreeAccess> by mutableStateOf(emptyMap())
     var dispatched: Set<String> by mutableStateOf(emptySet())
+    var hostAbilities: HostAbilitiesSnapshot by mutableStateOf(HostAbilitiesSnapshot.EMPTY)
     var dialog: WorktreeDialog? by mutableStateOf(null)
     /** Called when a worktree was created, renamed or removed: the catalog is read again. */
     var changed: () -> Unit = {}
@@ -86,7 +89,13 @@ internal class OrcaWorktreeActions(val api: WorktreeManagement, val registry: Wo
     var notify: (UiText) -> Unit = {}
 
     fun gate(target: WorktreeTarget): WorktreeGate =
-        WorktreeGates.resolve(target, rows, machines, access[target.machineId] ?: WorktreeAccess.Checking)
+        WorktreeGates.resolve(
+            target,
+            rows,
+            machines,
+            access[target.machineId] ?: WorktreeAccess.Checking,
+            hostAbilities.forHost(target.machineId, ORCA_KIND),
+        )
 
     /** The worktree [sessions] all run in, when the catalog lists it. */
     fun targetOf(sessions: List<persona.core.contracts.Session>): WorktreeTarget? = WorktreeGates.targetOf(sessions, rows)
@@ -115,9 +124,11 @@ internal fun rememberOrcaWorktreeActions(service: AgentCreationService?, machine
     val dispatched by registry.dispatched.collectAsState()
     val feedback = LocalAppFeedback.current
     val resources = agentResources()
+    val hostAbilities = LocalHostAbilities.current
     val changed by rememberUpdatedState(onChanged)
     fun OrcaWorktreeActions.follow() {
         this.machines = machines
+        this.hostAbilities = hostAbilities
         this.rows = rows
         this.access = access
         this.dispatched = dispatched

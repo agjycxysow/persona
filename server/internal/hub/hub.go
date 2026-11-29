@@ -550,6 +550,23 @@ func (h *Hub) writePhoneTools(registration db.PhoneToolRegistration) {
 	}
 	registration.UpdatedAt = time.Now()
 	h.phoneTools[registration.DeviceID] = registration
+	dropReplacedPhoneToolsLocked(h.phoneTools, registration)
+}
+
+// dropReplacedPhoneToolsLocked forgets the registrations a device's newer one replaces: the same credential under
+// another device id. A reinstall keeps the credential (the keychain) but starts a new push id (UserDefaults), so the
+// old id's tools stayed listed for the model and drew its wakes, though no app offered them any more: a phone_* call
+// then answered that the iPhone was not connected while it was (ReplacePhoneTools deletes the same rows). The caller
+// holds h.mu.
+func dropReplacedPhoneToolsLocked(registrations map[string]db.PhoneToolRegistration, newer db.PhoneToolRegistration) {
+	if newer.CredentialID == "" {
+		return
+	}
+	for id, r := range registrations {
+		if id != newer.DeviceID && r.CredentialID == newer.CredentialID {
+			delete(registrations, id)
+		}
+	}
 }
 
 // phoneToolList is the phones' tools, one of each name (the longest description wins): what the manager lists
@@ -640,7 +657,12 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 		return proto.TextResult(prompts.RenderPhonePrimaryOffline(prompts.PhonePrimaryOffline{Primary: primaryName}), true)
 	}
 	if c == nil {
-		return proto.TextResult("The user's iPhone is not connected and did not wake up in the background: ask them to open the Persona app, then retry.", true)
+		if device, connected := h.connectedPhoneWithout(name); connected {
+			// A phone is connected and answers its other tools, but its app does not offer this one: the data source
+			// is off or not allowed there. "Not connected" sent the user to open an app that was already open.
+			return proto.TextResult(prompts.RenderPhoneToolNotOffered(prompts.PhoneToolNotOffered{Device: device, Tool: name}), true)
+		}
+		return proto.TextResult(phoneNotConnected, true)
 	}
 	standIn := primary != "" && c.device != primary // a primary device is chosen, and another one answers
 	id := randomHex(8)
@@ -740,6 +762,43 @@ var phoneOnScreenTools = map[string]bool{
 const phoneNotOnScreen = "Persona is not open on the user's phone, and the phone lets only the app on screen use the " +
 	"clipboard or ask for Health access: ask the user to open Persona, then retry."
 
+// phoneNotConnected is a phone call's answer when no phone is connected and none woke up in the background.
+const phoneNotConnected = "The user's iPhone is not connected and did not wake up in the background: ask them to open the Persona app, then retry."
+
+// connectedPhoneWithout is the connected phone a call would pick were it not for the tool (real devices before
+// simulators, then the one active last): its name ("" when it gave none), and whether it is connected without tool.
+func (h *Hub) connectedPhoneWithout(tool string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c := h.phoneClientLocked("", "")
+	if c == nil || c.phoneToolNames[tool] {
+		return "", false
+	}
+	return c.name, true
+}
+
+// connectedPhoneIDsLocked are the push ids and credentials of the phones connected now. Waking one of them would
+// bring nothing: its app is already here, with the tools it offers. The caller holds h.mu.
+func (h *Hub) connectedPhoneIDsLocked() map[string]bool {
+	ids := map[string]bool{}
+	for c := range h.clients {
+		select {
+		case <-c.done:
+			continue
+		default:
+		}
+		if !c.phone {
+			continue
+		}
+		for _, id := range []string{c.phoneID, c.pushDevice, c.device} {
+			if id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
 // requestPhoneWake selects a provider and asks iOS to wake it without waiting for a connection.
 // It reports whether a provider can be woken, including when a recent request throttles this push.
 func (h *Hub) requestPhoneWake(name string) bool {
@@ -748,10 +807,14 @@ func (h *Hub) requestPhoneWake(name string) bool {
 	}
 	h.mu.Lock()
 	primary, offers := h.primaryPhoneLocked(name)
+	connected := h.connectedPhoneIDsLocked()
 	var candidates []db.PhoneToolRegistration
 	for _, r := range h.phoneTools {
 		if r.Platform != "" && r.Platform != "ios" {
 			continue
+		}
+		if connected[r.DeviceID] || (r.CredentialID != "" && connected[r.CredentialID]) {
+			continue // already connected without the tool: a wake changes nothing, and the call would wait 20 s for it
 		}
 		if offers && r.CredentialID != primary { // with a primary device chosen, that one is woken (phone_primary.go)
 			continue

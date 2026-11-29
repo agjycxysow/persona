@@ -91,6 +91,9 @@ import persona.core.domain.tasks.InterruptLook
 import persona.core.domain.tasks.InterruptResolution
 import persona.core.domain.tasks.TaskNow
 import persona.core.domain.tasks.TaskState
+import persona.core.domain.tasks.indexPendingCards
+import persona.core.domain.tasks.isSupervisorHandling
+import persona.core.domain.tasks.ownerPendingCards
 import persona.core.domain.tasks.receiptState
 import persona.core.domain.tasks.receiptTitle
 import persona.core.domain.lines.ApiErrorInfo
@@ -132,7 +135,7 @@ internal class AssistantTaskHost(
     val onOpenSetup: ((persona.core.contracts.BriefSetupPage) -> Unit)? = null,
 ) {
     /** Each session's first card ([firstBySession]). */
-    val cards: Map<SessionKey, persona.core.contracts.Interaction> by lazy { pending.firstBySession() }
+    val cards: Map<SessionKey, persona.core.contracts.Interaction> by lazy { pending.ownerPendingCards().firstBySession() }
 }
 
 internal fun TaskState.status(): Status = when (this) {
@@ -522,8 +525,10 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
 
 @Composable
 private fun TaskCard(todo: Todo, host: AssistantTaskHost) {
-    val state = host.tasks.stateOf(todo, host.sessions)
-    val lead = host.tasks.lead(todo, host.sessions)
+    val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
+    val state = host.tasks.stateOf(todo, host.sessions, host.pending)
+    val lead = host.tasks.lead(todo, host.sessions, host.pending)
+    val supervisorHandling = todo.isSupervisorHandling(state, pendingCards)
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     val cut = if (state == TaskState.Interrupted) Interruption.of(lead) else null
     val progress = TaskNow.of(lead, lead?.agentState == AgentState.Working)
@@ -535,6 +540,7 @@ private fun TaskCard(todo: Todo, host: AssistantTaskHost) {
         state == TaskState.NeedsYou -> asks?.text() ?: stringResource(R.string.chat_tasks_now_needs_you)
         cut != null -> if (cut.plain) cut.reason.text() else stringResource(R.string.chat_tasks_now_cut, cut.reason)
         state == TaskState.Failed -> stringResource(R.string.chat_tasks_now_failed, todo.startError.orEmpty().trim())
+        supervisorHandling -> stringResource(R.string.chat_tray_supervisor_handling)
         progress != null -> progress.text
         todo.agents.any { !it.startError.isNullOrBlank() } ->
             stringResource(R.string.chat_tasks_now_failed, todo.agents.first { !it.startError.isNullOrBlank() }.startError.orEmpty())

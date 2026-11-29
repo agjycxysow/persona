@@ -79,9 +79,14 @@ type quickMeta struct {
 	// (transcript.Meta; Session.ContextTokens / ContextWindow, #2430). Carried over from the last read when the tail
 	// holds no reply (one huge line can fill it).
 	contextTokens, contextWindow int
-	contextStats                 transcript.ContextStats
-	contextFullWindow            bool
-	contextRestartRecommended    bool
+	// contextAt / cacheTTL: when the Claude reply behind contextTokens was written, and the prompt cache lifetime the
+	// latest reply that wrote to the cache reported (transcript.Meta.ContextAt / CacheTTL; Session.PromptCache, #18249).
+	// contextAt is carried over with contextTokens; cacheTTL on its own, when the tail's replies only read the cache.
+	contextAt                 time.Time
+	cacheTTL                  proto.PromptCacheTTL
+	contextStats              transcript.ContextStats
+	contextFullWindow         bool
+	contextRestartRecommended bool
 	// turnClosed: the tail ends with a turn finished (transcript.Meta.TurnClosed): a Codex rollout's, a Claude
 	// transcript's (turn_duration, an interrupt)
 	turnClosed        bool
@@ -176,6 +181,7 @@ func (n *Node) meta(path string, st os.FileInfo) quickMeta {
 	if ok && (m.size == st.Size() && m.mtime.Equal(st.ModTime()) || time.Since(m.readAt) < metaMinInterval) {
 		// Retention advances even when the transcript does not. The scan itself stays cached.
 		m.bgEnded = recentBackgroundEnded(m.bgEnded)
+		m.loop = activeLoop(m.loop, time.Now())
 		if m.bgWait { // the background read may be done now
 			m.bg, m.loop, m.goal, m.bgWait = n.backgroundTasks(path)
 			m.wf, m.wfScript = n.bgWorkflows(path)
@@ -456,12 +462,15 @@ func readQuickMetaSince(path string, st os.FileInfo, prev quickMeta) quickMeta {
 	}
 	m.speed = tm.Speed
 	m.version, m.versionAt, m.ultracode, m.ultracodeAt = tm.Version, tm.VersionAt, tm.Ultracode, tm.UltracodeAt
-	m.contextTokens, m.contextWindow = tm.ContextTokens, tm.ContextWindow
+	m.contextTokens, m.contextWindow, m.contextAt, m.cacheTTL = tm.ContextTokens, tm.ContextWindow, tm.ContextAt, tm.CacheTTL
 	m.contextStats = tm.ContextStats
 	m.contextFullWindow = off == 0 || tm.ContextStats.CompactedInWindow
 	if m.contextTokens == 0 && !tm.ContextCompacted && prev.size > 0 && prev.size <= st.Size() {
 		// No reply in the tail: the last read's stands, unless the tail compacted it away (unknown until a reply, #9207).
-		m.contextTokens, m.contextWindow = prev.contextTokens, prev.contextWindow
+		m.contextTokens, m.contextWindow, m.contextAt = prev.contextTokens, prev.contextWindow, prev.contextAt
+	}
+	if m.cacheTTL == "" && prev.size > 0 && prev.size <= st.Size() {
+		m.cacheTTL = prev.cacheTTL // the tail's replies only read the cache: the lifetime of the last write stands
 	}
 	if m.contextTokens > 0 && m.contextStats.Empty() && !tm.ContextCompacted && prev.size > 0 && prev.size <= st.Size() {
 		m.contextStats, m.contextFullWindow = prev.contextStats, prev.contextFullWindow

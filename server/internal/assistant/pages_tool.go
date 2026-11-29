@@ -771,7 +771,7 @@ func (s *Service) showView(ctx context.Context, st viewStore, machine, conversat
 	if err := st.CreateAssistantView(ctx, row, feed); err != nil {
 		return wire.AssistantView{}, err
 	}
-	s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": conversation, "item": FeedItem{ID: feed.ID, Conversation: conversation, At: at, Kind: feedView, Ref: row.ID, Body: body}})
+	s.broadcastFeedItem(ctx, conversation, FeedItem{ID: feed.ID, Conversation: conversation, At: at, Kind: feedView, Ref: row.ID, Body: body})
 	s.viewChanged(out)
 	return out, nil
 }

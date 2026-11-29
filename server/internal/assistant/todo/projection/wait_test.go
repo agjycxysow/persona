@@ -90,6 +90,32 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 	}
 }
 
+func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	const target = "todo_translation"
+	const title = "Finish the translation"
+	f := Facts{
+		Phase: assistantwire.TaskPhaseWaiting, RuntimeAt: at,
+		WaitState: &assistantwire.TaskWaitState{
+			WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Ref: target},
+			Reason: "Waiting for " + target, Until: at.Add(time.Hour),
+		},
+		ActiveBlockers: []assistantwire.TodoActiveBlocker{{
+			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetOpen,
+		}},
+	}
+	if got := Wait(f, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {
+		t.Fatalf("legacy wait = %+v", got)
+	}
+	f.TodosV2 = true
+	v, w := View(f, at), Wait(f, at)
+	if w == nil || w.Kind != assistantwire.TodoWaitKindTodoHandoff || w.WaitingOn != title || w.Reason != "" ||
+		w.HandoffTodoID != target || !w.Since.Equal(at) || !w.Until.Equal(f.WaitState.Until) ||
+		v.Line == nil || v.Line.Args[assistantwire.TodoLineArgReason] != title {
+		t.Fatalf("unexpected prerequisite wait: wait=%+v, line=%+v", w, v.Line)
+	}
+}
+
 func TestProjectionKeepsExplicitPRWaitWithLandedMode(t *testing.T) {
 	now := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
 	f := Facts{

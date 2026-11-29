@@ -116,9 +116,9 @@
     <string name="machines_reconnect">Reconnect</string>
     <string name="machines_engine_note">Only sessions in the engines this computer uses are shown.</string>
     <string name="machines_engine_note_none">Shows the desktop apps\' sessions. Starting or continuing a session from your phone is off.</string>
-    <string name="machines_botmux">Also show botmux sessions</string>
-    <string name="machines_botmux_note">When botmux is installed on this computer, its sessions are listed with those of the engines this computer uses. Off: they are not listed and botmux is not run.</string>
-    <string name="machines_notice_botmux_failed">Couldn\'t save the botmux switch: %1$s</string>
+    <string name="machines_botmux">Also show chat app sessions (BotMux)</string>
+    <string name="machines_botmux_note">Includes chat app sessions started through BotMux on this computer. Turning this off stops showing and running those sessions here.</string>
+    <string name="machines_notice_botmux_failed">Couldn\'t save this setting: %1$s</string>
     <string name="machines_local_note">The hub machine; it runs the node directly.</string>
     <string name="machines_ssh_note">The hub reaches it with ssh %1$s.</string>
     <string name="machines_launchers">Launchers</string>

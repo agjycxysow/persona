@@ -74,6 +74,7 @@ vi.mock("../../lib/store", async (original) => {
 });
 
 import { ApiError } from "../../lib/api";
+import { getQuotes, onDraftEvent, setQuotes } from "../../lib/drafts";
 import { t } from "../../i18n";
 import { DIRECT_LOAD_TIMEOUT_MS } from "../../lib/preview";
 import { PreviewPanel } from "./PreviewPanel";
@@ -119,6 +120,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  setQuotes("m1/s1", []);
   mockCtx.features = ["preview", "preview_origin"];
   mockCtx.grantCalls = [];
   mockCtx.openCalls = [];
@@ -169,6 +171,16 @@ function getCanvas() {
 
 function fireIframeLoad(iframe: HTMLIFrameElement) {
   act(() => void iframe.dispatchEvent(new Event("load")));
+}
+
+function button(key: string, within: ParentNode = host) {
+  const label = t(key);
+  return [...within.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.getAttribute("aria-label") === label || b.textContent === label)!;
+}
+
+function shotFrame(id: number) {
+  const bytes = new Uint8Array([115, 0, 0, 0, id, 0x89, 0x50, 0x4e, 0x47]);
+  return bytes.buffer;
 }
 
 function sendUnreachable(origin: string, source: MessageEventSource | null, code: string) {
@@ -454,7 +466,7 @@ describe("PreviewPanel isolated preview origin mode", () => {
     expect(FakeSocket.instances[0].closed).toBe(true);
   });
 
-  it("switches to stream mode with an explanation and runs Pick element when clicked in direct mode", async () => {
+  it("borrows the stream for picking and returns to the same direct page when selection is cancelled", async () => {
     await mountPanel(5173, "/");
     fireIframeLoad(getIframe()!);
 
@@ -474,9 +486,58 @@ describe("PreviewPanel isolated preview origin mode", () => {
     await flush();
     expect(sock.sent).toContainEqual({ t: "pick", on: true });
     expect(host.querySelector("[data-preview-picking]")).not.toBeNull();
+    sock.receiveJson({ t: "page", url: "http://localhost:5173/report?tab=notes", title: "Report", loading: false, back: false, forward: false });
+    act(() => button("preview.cancel", host.querySelector("[data-preview-picking]")!).click());
+    await flush();
+    expect(sock.sent).toContainEqual({ t: "pick", on: false });
+    expect(sock.closed).toBe(true);
+    expect(getIframe()).not.toBeNull();
+    expect(mockCtx.grantCalls.at(-1)?.path).toBe("/report?tab=notes");
+    expect(button("preview.return_direct")).toBeUndefined();
   });
 
-  it("switches to stream mode with an explanation and captures a screenshot when clicked in direct mode", async () => {
+  it.each(["submit", "cancel"])("returns to direct view after %s on an element comment", async (outcome) => {
+    await mountPanel();
+    fireIframeLoad(getIframe()!);
+    act(() => button("preview.pick").click());
+    await flush();
+    const sock = FakeSocket.last!;
+    sock.open();
+    sock.receiveJson({ t: "ready", browser: "Chrome", w: 640, h: 800 });
+    sock.receiveJson({ t: "pick", on: false });
+    sock.receiveJson({ t: "picked", tag: "button", selector: "#report", url: "http://localhost:5173/", title: "Report", html: "<button>Report</button>", text: "Report" });
+    await vi.waitFor(() => expect(document.querySelector("[data-comment-bar] textarea")).not.toBeNull());
+    expect(getIframe()).toBeNull();
+    expect(button("preview.return_direct")).toBeDefined();
+    const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Make this easier to find.");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: outcome === "submit" ? "Enter" : "Escape", bubbles: true })));
+    await flush();
+    expect(getIframe()).not.toBeNull();
+    expect(getQuotes("m1/s1").list.map((quote) => quote.comment?.body)).toEqual(outcome === "submit" ? ["Make this easier to find."] : []);
+  });
+
+  it("offers a one-click return before the stream is ready and ignores the cancelled operation's messages", async () => {
+    await mountPanel();
+    act(() => button("preview.pick").click());
+    await flush();
+    const sock = FakeSocket.last!;
+    act(() => button("preview.return_direct").click());
+    await flush();
+    sock.open();
+    sock.receiveJson({ t: "ready" });
+    sock.receiveJson({ t: "picked", tag: "button", selector: "#discarded" });
+    expect(sock.sent).toEqual([]);
+    expect(getIframe()).not.toBeNull();
+    expect(document.querySelector("[data-comment-bar]")).toBeNull();
+  });
+
+  it("borrows the stream for a screenshot and returns to direct view once the image is attached", async () => {
+    const image = vi.fn();
+    const unsubscribe = onDraftEvent("m1/s1", image);
     await mountPanel(5173, "/");
     fireIframeLoad(getIframe()!);
 
@@ -500,5 +561,31 @@ describe("PreviewPanel isolated preview origin mode", () => {
     sock.receiveJson({ t: "page", url: "http://localhost:5173/", title: "App", loading: false, back: false, forward: false });
     await flush();
     expect(sock.sent).toContainEqual({ t: "shot", id: 1, full: false });
+    act(() => sock.onmessage?.({ data: shotFrame(2) }));
+    expect(getIframe()).toBeNull();
+    act(() => sock.onmessage?.({ data: shotFrame(1) }));
+    await flush();
+    expect(image).toHaveBeenCalledOnce();
+    expect(image).toHaveBeenCalledWith(expect.objectContaining({ type: "image" }));
+    expect(getIframe()).not.toBeNull();
+    expect(sock.closed).toBe(true);
+    unsubscribe();
+  });
+
+  it("keeps an explicitly chosen computer stream after a pick is cancelled", async () => {
+    await mountPanel();
+    act(() => button("preview.more").click());
+    await flush();
+    const stream = [...document.querySelectorAll<HTMLElement>("[role='menuitem']")].find((row) => row.textContent?.includes(t("preview.mode_stream")))!;
+    act(() => stream.click());
+    await flush();
+    const sock = FakeSocket.last!;
+    sock.open();
+    act(() => button("preview.pick").click());
+    act(() => button("preview.cancel", host.querySelector("[data-preview-picking]")!).click());
+    expect(getIframe()).toBeNull();
+    expect(getCanvas()).not.toBeNull();
+    expect(button("preview.return_direct")).toBeUndefined();
+    expect(sock.closed).toBe(false);
   });
 });

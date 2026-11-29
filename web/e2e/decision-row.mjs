@@ -3,6 +3,7 @@
 // node web/e2e/decision-row.mjs <web URL> --shots <directory> [--large] [--chromium <executable>]
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
@@ -23,15 +24,12 @@ const watchdog = setTimeout(() => { console.error("TIMEOUT decision-row browser 
 const AT = "2026-11-10T08:00:00Z";
 const sid = "decision-row-demo";
 const direction = "direction-demo";
-const askLabel = { en: "Ask in main chat", "zh-Hans": "在主对话问", ja: "メインチャットで聞く" };
-const discussionContext = { en: "The owner is asking about this pending decision.", "zh-Hans": "用户在询问这项待定决策。" };
 const composerInput = "[data-composer-input]";
 const RESPONSES = ["decide_yourself", "not_what_i_asked", "explain_first"];
-const menuWords = {
-  en: ["You decide", "This isn't what I asked for", "Tell me the background first"],
-  "zh-Hans": ["你来定", "这不是我要的", "先告诉我背景"],
-  ja: ["任せます", "頼んだことと違います", "先に背景を教えて"],
-};
+const copy = Object.fromEntries(await Promise.all(["en", "zh-Hans", "ja"].map(async (language) => [
+  language,
+  JSON.parse(await readFile(new URL(`../src/i18n/locales/${language}/assistant-decisionrow.json`, import.meta.url), "utf8")),
+])));
 
 /** The Needs you rows are folded to a line until opened (#5569): open every one that still is. */
 async function openFolded(page) {
@@ -110,6 +108,7 @@ async function run(browser, size, theme, language) {
   const agents = list.map((t) => ({ machine_id: "demo", session_id: `${t.id}-worker`, title: `${t.title} Agent`, todo: { id: t.id, title: t.title }, state: "idle", status: "idle", updated_at: AT, state_since: AT, ...(t.id === "demo-legacy" ? { turn_error: "Synthetic transient runtime error", turn_error_kind: "transient" } : {}) }));
   const sessions = [session, lead, ...agents];
   let dismissalGate;
+  let customAnswerGate;
   const writes = [];
   await context.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -141,6 +140,7 @@ async function run(browser, size, theme, language) {
         assert.equal(body.todo_id, "demo-custom");
         assert.equal(body.text, "先 Resume，但把提醒改到周四");
         assert.equal(body.asked_at, AT);
+        if (customAnswerGate) await customAnswerGate;
         list = list.map((t) => t.id === "demo-custom" ? { ...t, ask: undefined, supervision: { ...t.supervision, state: "" } } : t);
         await route.fulfill({ contentType: "application/json", body: JSON.stringify({ item: { id: "custom-answer", conversation: sid, at: AT, kind: "routed", ref: "demo-custom", body: { text: body.text } } }) });
         return;
@@ -233,7 +233,7 @@ async function run(browser, size, theme, language) {
       }
       const input = page.locator(composerInput);
       if (source === "main") await input.fill("Existing draft");
-      const askButton = rollout.getByRole("button", { name: askLabel[language], exact: true });
+      const askButton = rollout.getByRole("button", { name: copy[language].ask_in_main_chat, exact: true });
       await askButton.click();
       await page.waitForURL(base + `/persona/${sid}`);
       const draftQuote = page.locator("[data-quotes]").filter({ hasText: "Example rollout" });
@@ -267,7 +267,7 @@ async function run(browser, size, theme, language) {
       assert(write.body.text.includes(decision.question));
       for (const option of decision.options) assert(write.body.text.includes(`${option.label}: ${option.leads_to}`));
       assert(write.body.text.includes(language === "en" ? `Recommended: ${decision.recommend}` : `推荐：${decision.recommend}`));
-      assert(write.body.text.includes(discussionContext[language]));
+      assert(write.body.text.includes(copy[language].ask_discussion_context));
       assert(write.body.text.endsWith(`\n\n${question}`));
       const message = page.locator("[data-bubble-text]").filter({ hasText: question });
       await message.waitFor();
@@ -293,17 +293,28 @@ async function run(browser, size, theme, language) {
       await page.locator('[data-tray-entry="needs"]').click();
       await openFolded(page);
     }
-    // Other… opens the originating conversation with this decision routed to its composer, so the owner can add a
-    // condition in words instead of choosing an unchanged suggestion (#10760).
-    await custom.locator("span[data-decision-tail] button").first().click();
-    await page.locator(composerInput).waitFor();
-    assert.equal(new URL(page.url()).pathname, `/persona/${sid}`);
-    await page.getByText("Example custom decision", { exact: false }).first().waitFor();
-    await page.locator(composerInput).fill("先 Resume，但把提醒改到周四");
+    // Other opens in place both in the tray and on the to-do's own page (#18012).
+    const trayURL = page.url();
+    await custom.locator("button[aria-expanded=false]").click();
+    await custom.locator("[data-decision-reply] textarea").waitFor();
+    assert.equal(page.url(), trayURL);
+    assert.equal(writes.length, 0);
+    const todoURL = base + "/todos/demo-custom";
+    await page.goto(todoURL);
+    const askPanel = page.getByTestId("todo-ask-panel");
+    await askPanel.locator("button[aria-expanded=false]").click();
+    await askPanel.locator("[data-decision-reply] textarea").fill("先 Resume，但把提醒改到周四");
     await page.screenshot({ path: name("custom-answer") });
+    let releaseAnswer;
+    customAnswerGate = new Promise((resolve) => { releaseAnswer = resolve; });
     const customAnswer = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/v1/assistant/conversations/${sid}/route`);
-    await page.getByTestId("composer-send").click();
-    await customAnswer;
+    await askPanel.locator('button[type="submit"]').click();
+    await askPanel.getByRole("status").filter({ hasText: copy[language].reply_sending }).waitFor();
+    assert.equal(page.url(), todoURL, "the in-flight answer keeps the to-do page open");
+    releaseAnswer();
+    assert.equal((await customAnswer).status(), 200);
+    await askPanel.waitFor({ state: "detached" });
+    assert.equal(page.url(), todoURL, "an acknowledged answer still keeps the to-do page open");
     await page.goto(`${base}/`);
     await page.locator('[data-tray-entry="needs"]').click();
     await openFolded(page);
@@ -317,7 +328,9 @@ async function run(browser, size, theme, language) {
     await items.first().waitFor();
     const labels = await items.evaluateAll((els) => els.map((el) => el.querySelector("[data-menu-label]")?.textContent ?? el.textContent));
     assert.equal(labels.length, 3 - shownOptions + 3, `the menu holds the overflowed options and the three responses: ${JSON.stringify(labels)}`);
-    menuWords[language].forEach((word, i) => assert(labels[3 - shownOptions + i].startsWith(word), `${labels[3 - shownOptions + i]} starts with ${word}`));
+    RESPONSES.map((response) => copy[language][response]).forEach((word, i) => {
+      assert(labels[3 - shownOptions + i].startsWith(word), `${labels[3 - shownOptions + i]} starts with ${word}`);
+    });
     await page.waitForTimeout(300); // the menu has faded in
     await page.screenshot({ path: name("menu") });
     await items.nth(3 - shownOptions + 1).click(); // "This isn't what I asked for"

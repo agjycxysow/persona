@@ -44,7 +44,9 @@ GET /api/v1/fleet
 GET /api/v1/health
 GET /api/v1/hub/recovery # hub installation administration: read-only whole-install inventory
 GET /api/v1/hub/update
+GET /api/v1/hub/update/backup-scope # hub installation administration: declared local backup metadata
 GET /api/v1/hub/update/backups # hub installation administration: owned local recovery snapshots
+GET /api/v1/hub/update/backups/{id}/entries # hub installation administration: owned snapshot metadata
 GET /api/v1/hub/update/history
 GET /api/v1/interactions
 GET /api/v1/interactions/history
@@ -286,3 +288,4 @@ POST /api/v1/auth/browser-login/start
 POST /api/v1/auth/browser-login/poll
 POST /api/v1/auth/browser-login/confirm
 POST /api/v1/auth/browser-login/approve
+GET /api/v1/auth/extension-loopback/{token} # same-machine loopback OAuth callback boundary, relays to manager

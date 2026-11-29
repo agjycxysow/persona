@@ -474,9 +474,9 @@ type reportedLinkSave func(context.Context, []repository.LinkInput) ([]acceptedR
 
 // importReportedLinks records the links an agent reported (only: the one kind kept, "" for any): built-in and saved
 // ones now, offline as before; the ones a provider must be asked about later, off the hub's event loops
-// (askReportedLater). save applies the report's ownership check to both paths; nil is for deliberate stage updates
-// and explicitly classified references. A link whose provider is off or gone is skipped and logged. Reported roles
-// (delivery/reference) ride along on each link; an absent role keeps the delivery default.
+// (askReportedLater). save applies the report's ownership check to both paths. Without it, storage requires an
+// explicit delivery role and leaves new PRs with an omitted role as references. A provider that is off or gone is
+// skipped and logged.
 func (s *Service) importReportedLinks(ctx context.Context, id string, raws []string, only string, save reportedLinkSave,
 	onDeferred func(context.Context, []acceptedReportLink)) ([]acceptedReportLink, error) {
 	return s.importReportedLinksWithRoles(ctx, id, raws, only, save, nil, onDeferred)

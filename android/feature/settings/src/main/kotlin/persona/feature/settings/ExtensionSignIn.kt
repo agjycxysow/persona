@@ -85,16 +85,18 @@ internal fun LazyListScope.extensionSignIn(
 
 /** The step of signing in the hub asks for now, as a sheet; closing it stops waiting. */
 @Composable
-internal fun ExtensionSignInSheet(auth: ExtensionAuth, name: String, bind: BindState, model: ConnectorSignInModel) {
+internal fun ExtensionSignInSheet(
+    auth: ExtensionAuth, name: String, bind: BindState, model: ConnectorSignInModel, onCancel: () -> Unit = model::cancel,
+) {
     val prompt = bind.prompt ?: return
     val res = LocalResources.current
-    JSheet(model::cancel, title = ExtensionAuthText.title(res, auth), dismissible = !bind.sending) {
+    JSheet(onCancel, title = ExtensionAuthText.title(res, auth), dismissible = !bind.sending) {
         Column(Modifier.padding(vertical = Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             // The step's own hint says what to do; the extension's description only when it has none.
             auth.description?.takeIf { it.isNotBlank() && prompt.hint.isNullOrBlank() }?.let {
                 SettingsCaption(it, Modifier.padding(horizontal = rowPadding))
             }
-            ConnectorSignInStep(name, prompt, bind, model, deviceLink = true)
+            ConnectorSignInStep(name, prompt, bind, model, deviceLink = true, onCancel = onCancel)
         }
     }
 }

@@ -344,7 +344,7 @@ func (dc *daemonCases) overlayGone(d time.Duration) error {
 
 func (dc *daemonCases) caseAsync(n int) error {
 	lc := dc.lc
-	if err := lc.type_(ask("Which fruit should the demo use?", "Apple", "Pear", "Plum")); err != nil {
+	if err := lc.type_(liveCodexAsk("Which fruit should the demo use?", "Apple", "Pear", "Plum")); err != nil {
 		return err
 	}
 	c, err := lc.card(proto.IxQuestion, true, 90*time.Second)

@@ -8,7 +8,7 @@ import { connectModuleHub } from "../../core/module-host";
 import { initI18n, t } from "../../i18n";
 import { setPairedToken } from "../../lib/api";
 import { ago } from "../../lib/format";
-import { channelStateText, type ChannelDetail } from "../../lib/channels";
+import { type ChannelDetail } from "../../lib/channels";
 import type { HubConnector } from "../../lib/connectors";
 import { askSignIn, signInAsked } from "../../lib/extension-auth";
 import { track, type ExtensionOperation } from "../../lib/extension-operations";
@@ -162,7 +162,7 @@ const FEISHU_BOT_STATUS: FeishuBotStatus = {
   domain: "feishu",
   bot_name: "Persona Feishu",
   owner: { name: "Alice", paired_at: 1700000000 },
-  features: { main: true, cards: false, report_steps: true, answer_new_card: true, topic_cot: false, dm_cot: false, cot_answer: false, read_group: false, all_cards: false, pushes: true, sync: true, reports: true, board: false, workbench: false, only_conclusions: false, agents: true },
+  features: { main: true, cards: false, report_steps: true, answer_new_card: true, topic_cot: false, dm_cot: false, cot_answer: false, read_group: false, read_group_direct: false, all_cards: false, pushes: true, sync: true, reports: true, board: false, workbench: false, only_conclusions: false, agents: true },
   nudge_after: 15,
 };
 
@@ -691,25 +691,41 @@ describe("Built-in services", () => {
     });
     await flush();
 
-    expect(sectionIds()).toEqual(["connection", "channel", "inbox"]);
-    expect(section("connection")!.textContent).toContain("Alice");
+    // Paired & connected Feishu Bot goes straight to L2-A (channel) -> L2-B (inbox) -> L3 (externalSources) -> L4 (management).
+    expect(sectionIds()).toEqual(["channel", "inbox", "management"]);
+    const hero = host.querySelector("[data-integration-hero]")!;
+    expect(hero.textContent).toContain("Alice");
     const delivery = section("channel")!;
-    expect(delivery.textContent).toContain("Office laptop");
-    expect(delivery.textContent).not.toContain("computer-id");
     expect(delivery.querySelector("[data-channel-routing]")).toBeNull();
     expect(delivery.textContent).toContain(t("settings-channels.target_row"));
     expect(delivery.textContent).toContain(t("settings-channels.target_override_topics"));
     expect(delivery.textContent).not.toContain(t("settings-channels.target_override_settings"));
     expect(delivery.textContent).not.toContain(t("settings-channels.enable", { name: FEISHU_CHANNEL.name }));
     expect(delivery.textContent).not.toContain(t("settings-channels.send_test"));
-    const buttons = [...section("connection")!.querySelectorAll<HTMLButtonElement>("button")];
-    expect(buttons.filter((b) => b.textContent === t("settings-feishubot.send_test"))).toHaveLength(1);
+    // Send test message lives once in Hero quick action strip.
+    const heroButtons = [...hero.querySelectorAll<HTMLButtonElement>("button")];
+    expect(heroButtons.filter((b) => b.textContent === t("settings-feishubot.send_test"))).toHaveLength(1);
+    // Core 6 switches visible immediately; remaining advanced tuning switches folded until expanded.
+    const advToggle = delivery.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-advanced-tuning"] > button')!;
+    expect(advToggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => advToggle.click());
+    await flush();
     for (const { key, title } of FEATURES) {
       const switches = delivery.querySelectorAll<HTMLButtonElement>(`[role="switch"][aria-label="${title}"]`);
       expect(switches, key).toHaveLength(1);
       if (key === "all_cards") expect(switches[0].disabled).toBe(true);
     }
-    const enable = buttons.filter((b) => b.getAttribute("aria-label") === t("settings-feishubot.enable"));
+    // Agents driven in Feishu are folded in L3 with resolved machine name.
+    const agentsToggle = host.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-agents"] > button')!;
+    expect(agentsToggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => agentsToggle.click());
+    await flush();
+    const agentsContent = host.querySelector('[data-disclosure-content="feishu-agents"]')!;
+    expect(agentsContent.textContent).toContain("Office laptop");
+    expect(agentsContent.textContent).not.toContain("computer-id");
+
+    // Master enable switch lives once in L1 Hero top-right.
+    const enable = hero.querySelectorAll<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-feishubot.enable")}"]`);
     expect(enable).toHaveLength(1);
     requests.length = 0;
     currentChannels.feishu.state = "disabled";
@@ -719,8 +735,8 @@ describe("Built-in services", () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ url: expect.stringContaining("/bots/feishu"), body: { enabled: false } });
     expect(requests.some((r) => r.method === "GET" && r.url.endsWith("/channels/feishu"))).toBe(true);
-    expect(host.querySelector("h1")!.closest("section")!.textContent).toContain(channelStateText(currentChannels.feishu));
-    expect(section("channel")!.textContent).toContain(t("settings-feishubot.topic_groups"));
+    expect(hero.textContent).toContain(t("lib-feishu-bot.state_off"));
+    expect(section("channel")!.textContent).toContain(t("settings-integrations.feishu_card_routing_topics"));
     const kbBtn = section("inbox")!.querySelector<HTMLButtonElement>('[data-settings-row="knowledge-scope-shortcut"]');
     expect(kbBtn).not.toBeNull();
     act(() => kbBtn!.click());
@@ -828,26 +844,26 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
 
     expect(sectionIds()).toEqual(["connection", "channel", "inbox", "extension-settings", "management"]);
 
-    // 1. Account & Connection: auth + connector + section="connection" field
+    // 1. Account & Connection: auth + floated required secret + section="connection" field
     expect(section("connection")!.textContent).toContain("Workspace OAuth");
     expect(section("connection")!.textContent).toContain("owner@example.com");
+    expect(section("connection")!.textContent).toContain("App Secret");
     expect(section("connection")!.querySelector('[data-field="endpoint"]')).not.toBeNull();
 
-    // 2. Chat & Delivery: channel toggle, Send to target, thread_mode & thread_idle_hours, section="channel" field
+    // 2. Chat & Delivery: merged Send-to + routing (thread_idle_hours hidden under channel_default) + section="channel" field
     expect(section("channel")!.textContent).toContain(t("settings-channels.target_row"));
     expect(section("channel")!.textContent).toContain(t("settings-integrations.thread_mode_title"));
-    expect(section("channel")!.textContent).toContain(t("settings-integrations.thread_idle_hours_title"));
+    expect(section("channel")!.textContent).not.toContain(t("settings-integrations.thread_idle_hours_title"));
     expect(section("channel")!.querySelector('[data-field="mention_prefix"]')).not.toBeNull();
 
-    // 3. Inbox & Sync: connector feeds + section="inbox" field + knowledge sync scope shortcut for larkx
+    // 3. Inbox & Sync: connector feeds + PolicySummaryRow + section="inbox" field + knowledge sync scope shortcut for larkx
     expect(section("inbox")!.textContent).toContain(t("settings-hubconnector.to_inbox"));
     expect(section("inbox")!.querySelector('[data-field="triage_rules"]')).not.toBeNull();
     expect(section("inbox")!.querySelector('[data-settings-row="knowledge-scope-shortcut"]')).not.toBeNull();
 
-    // 4. Extension Settings: unsectioned field visible, advanced field folded by default, secret present
+    // 4. Extension Settings: unsectioned field visible, advanced field folded by default (required secret floated to L2 Connection)
     expect(section("extension-settings")!.querySelector('[data-field="display_alias"]')).not.toBeNull();
     expect(section("extension-settings")!.querySelector('[data-field="debug_trace"]')).toBeNull();
-    expect(section("extension-settings")!.textContent).toContain("App Secret");
 
     // Expand Advanced disclosure -> reveals section="advanced" field
     const advButton = section("extension-settings")!.querySelector<HTMLButtonElement>("[data-integration-advanced] button")!;
@@ -990,6 +1006,7 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
   });
 
   it("keeps an unsaved channel routing field through refresh and switching between one and two columns", async () => {
+    currentChannels.larkx_chat.thread_mode = "per_group_and_topic";
     const onOpen = vi.fn();
     const draw = (wide: boolean) => act(async () => root.render(<Integrations route={decodeIntegrationsRoute("integrations", "ext:larkx")} twoCol={wide} onOpen={onOpen} onBack={() => {}} />));
     await draw(true);
@@ -1026,7 +1043,10 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
     });
     await flush();
 
-    // Switch thread_mode to per_group_and_topic
+    // thread_idle_hours is hidden while thread_mode is channel_default.
+    expect(section("channel")!.querySelector('[data-configuration-field="thread_idle_hours"]')).toBeNull();
+
+    // Switch thread_mode to per_group_and_topic -> reveals thread_idle_hours and presets
     const groupTopicOption = [...section("channel")!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) =>
       b.textContent?.includes(t("settings-integrations.thread_mode_group_topic_title")),
     )!;
@@ -1043,6 +1063,7 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
 
     // Update thread_idle_hours to 48 and click Save inside the ConfigurationForm field
     const idleField = section("channel")!.querySelector<HTMLElement>('[data-configuration-field="thread_idle_hours"]')!;
+    expect(idleField.querySelector("[data-thread-idle-presets]")).not.toBeNull();
     const idleInput = idleField.querySelector<HTMLInputElement>("input")!;
     act(() => setInputValue(idleInput, "48"));
     await flush();
@@ -1054,12 +1075,13 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
     const idlePut = requests.filter((r) => r.method === "PUT" && r.url.includes("/channels/larkx_chat")).pop();
     expect(idlePut?.body).toEqual({ thread_idle_hours: 48 });
 
-    // Send test message
-    const testBtn = [...section("channel")!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("settings-channels.send_test")))!;
+    // Send test message lives in L1 Hero action strip (uninterrupted by static capabilities)
+    const hero = host.querySelector("[data-integration-hero]")!;
+    const testBtn = [...hero.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("settings-channels.send_test")))!;
     await act(async () => testBtn.click());
     await flush();
     expect(requests.some((r) => r.method === "POST" && r.url.includes("/channels/larkx_chat/test"))).toBe(true);
-    expect(section("channel")!.querySelector('[role="status"]')?.textContent).toBe("Test delivered");
+    expect(hero.querySelector('[role="status"]')?.textContent).toBe("Test delivered");
   });
 });
 
@@ -1210,11 +1232,11 @@ describe("manager-owned integration links", () => {
       });
     }));
     await act(async () => root.render(<IntegrationDetail integrationsV2 target={{ kind: "builtin", id: "feishu-bot", manager: "work" }} />));
-    const connection = section("connection")!;
-    const create = [...connection.querySelectorAll("button")].find((b) => b.textContent === t("settings-feishubot.create_start"))!;
+    const create = [...host.querySelectorAll("button")].find((b) => b.textContent === t("settings-feishubot.create_start"))!;
     await act(async () => create.click());
+    await flush();
     chooseManager("work");
-    const form = connection.querySelector("form")!;
+    const form = section("connection")!.querySelector("form")!;
     await act(async () => setInputValue(form.querySelector("input")!, "example-code"));
     await act(async () => form.requestSubmit());
     expect(requests.filter((r) => r.url.endsWith("/channels/feishu/bind")).map(({ manager, body }) => [manager, body])).toEqual([
@@ -1237,13 +1259,17 @@ describe("manager-owned integration links", () => {
     } as const;
     await act(async () => root.render(<IntegrationDetail integrationsV2
       target={{ kind: "builtin", id: "feishu-bot", manager: "work" }} projection={projection as never} />));
-    const button = (label: string) => [...section("connection")!.querySelectorAll("button")]
+    const button = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>("button")]
       .find((b) => b.textContent?.trim() === t(label))!;
-    await act(async () => button("settings-feishubot.advanced_other_app").click());
-    expect([...section("connection")!.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")].map((field) => field.disabled))
+    // Custom credentials live in L4 DisclosureRow.
+    const credToggle = host.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-credentials"] > button')!;
+    await act(async () => credToggle.click());
+    const credContent = host.querySelector('[data-disclosure-content="feishu-credentials"]')!;
+    expect([...credContent.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")].map((field) => field.disabled))
       .toEqual([true, true, true]);
     expect(button("settings-feishubot.verify_save").disabled).toBe(true);
-    const enable = section("connection")!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    // Master enable switch lives in L1 Hero.
+    const enable = host.querySelector<HTMLButtonElement>(`[data-integration-hero] [role="switch"][aria-label="${t("settings-feishubot.enable")}"]`)!;
     expect(enable.disabled).toBe(false);
     await act(async () => enable.click());
     const expires_at = Math.floor(Date.now() / 1000) + 600;
@@ -1251,9 +1277,15 @@ describe("manager-owned integration links", () => {
     await act(async () => button("settings-feishubot.pair").click());
     expect(section("connection")!.textContent).toContain("4321");
     currentFeishuBot.owner = { name: "Paired account", paired_at: expires_at };
-    await act(async () => section("connection")!.querySelector<HTMLButtonElement>(`[aria-label="${t("settings-feishubot.recheck")}"]`)!.click());
-    await act(async () => button("settings-feishubot.unpair").click());
-    await act(async () => button("settings-feishubot.unpair").click());
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("settings-integrations.refresh")}"]`)!.click());
+    await flush();
+    // Unpair lives in L4 DangerZone with Dialog confirmation.
+    const dangerUnpair = [...host.querySelectorAll<HTMLButtonElement>("[data-integration-danger] button")]
+      .find((b) => b.textContent?.trim() === t("settings-feishubot.unpair"))!;
+    await act(async () => dangerUnpair.click());
+    const dialogConfirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((b) => b.textContent?.trim() === t("settings-feishubot.unpair"))!;
+    await act(async () => dialogConfirm.click());
     expect(requests.filter(({ method, url }) => method !== "GET" && url.includes("/bots/feishu"))
       .map(({ manager, method, url }) => [manager, method, url])).toEqual([
       ["work", "PUT", "/api/v1/bots/feishu"],
@@ -1285,11 +1317,11 @@ describe("manager-owned integration links", () => {
     currentFeishuBot = { ...currentFeishuBot, from_config: true };
     await act(async () => root.render(<IntegrationDetail integrationsV2
       target={{ kind: "builtin", id: "feishu-bot", manager: "work" }} />));
-    const connection = section("connection")!;
-    const advanced = [...connection.querySelectorAll("button")].find((b) => b.textContent === t("settings-feishubot.advanced_other_app"))!;
-    await act(async () => advanced.click());
-    expect(connection.querySelector<HTMLInputElement>('[aria-label="App ID"]')!.disabled).toBe(false);
-    expect(connection.textContent).toContain(t("settings-feishubot.credentials_from_config"));
+    const credToggle = host.querySelector<HTMLButtonElement>('[data-disclosure-row="feishu-credentials"] > button')!;
+    await act(async () => credToggle.click());
+    const credContent = host.querySelector('[data-disclosure-content="feishu-credentials"]')!;
+    expect(credContent.querySelector<HTMLInputElement>('[aria-label="App ID"]')!.disabled).toBe(false);
+    expect(credContent.textContent).toContain(t("settings-feishubot.credentials_from_config"));
   });
 
   it.each([
@@ -1419,9 +1451,9 @@ describe("integration detail parity", () => {
     editField("display_alias", "First edit");
     editField("display_alias", "Second edit");
     editField("minutes", "10");
-    expect(host.textContent).toContain("还有 2 项待保存");
+    expect(host.textContent).toContain(editor === "classic" ? "还有 2 项待保存" : t("settings-integrations.extension_config_unsaved", { count: 2 }));
     editField("minutes", "5");
-    expect(host.textContent).toContain("还有 1 项待保存");
+    expect(host.textContent).toContain(editor === "classic" ? "还有 1 项待保存" : t("settings-integrations.extension_config_unsaved", { count: 1 }));
 
     editField("minutes", "invalid");
     expect(host.textContent).toContain(t("settings-extensions.not_a_number"));
@@ -1451,9 +1483,9 @@ describe("integration detail parity", () => {
     await act(async () => host.querySelector<HTMLButtonElement>('#extension-field-computers [role="switch"][aria-label="demo"]')!.click());
     expect(bar()).toBeNull();
     act(() => setInputValue(input("display_alias"), "Edited while saving"));
-    expect(bar()?.textContent).toContain("还有 1 项待保存");
+    expect(bar()?.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
     await act(async () => release());
-    expect(bar()?.textContent).toContain("还有 1 项待保存");
+    expect(bar()?.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
     expect(currentExt.config?.computers).toBeUndefined();
   });
 
@@ -1498,7 +1530,7 @@ describe("integration detail parity", () => {
       ...ok({ code: "settings_moved", error: "Settings moved. Try again." }), ok: false, status: 409,
     }));
     expect(host.textContent).toContain("Settings moved. Try again.");
-    expect(host.textContent).toContain("还有 1 项待保存");
+    expect(host.textContent).toContain(t("settings-integrations.extension_config_unsaved", { count: 1 }));
     expect(input("endpoint").value).toBe("https://newer.example.com");
     expect(input("display_alias").value).toBe("Changed elsewhere");
     await act(async () => save.click());
@@ -1508,6 +1540,7 @@ describe("integration detail parity", () => {
   });
 
   it("keeps both resource drafts across the measured 740 px Settings breakpoint", async () => {
+    currentChannels.larkx_chat.thread_mode = "per_group_and_topic";
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     const { Settings } = await import("../Settings");
     let width = 740;
@@ -1676,7 +1709,7 @@ describe("integration detail parity", () => {
     if (id === "larkx") expect(section("channel")?.querySelector("[data-channel-routing]")).not.toBeNull();
     mockFetch.mockImplementation(fallback);
     await act(async () => refresh());
-    expect(section("connection")?.querySelector('[role="alert"]')).toBeNull();
+    expect(section("connection")?.querySelector('[role="alert"]') ?? null).toBeNull();
     expect(section("channel")?.querySelector('[role="alert"]') ?? null).toBeNull();
   });
 
@@ -1892,7 +1925,7 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     ];
   }
 
-  it("refreshes associated connector status after AuthGroup sign-in, preserves unsaved drafts, and hides hub_side_note", async () => {
+  it("refreshes associated connector status after Hero sign-in, preserves unsaved drafts, and suppresses duplicate status card & hub_side_note", async () => {
     setupHostAuthExtension();
     const mockFetch = vi.mocked(window.fetch);
     const fallback = mockFetch.getMockImplementation()!;
@@ -1908,6 +1941,7 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
             name: "Storefront Library",
             status: "ok",
             account: "player1",
+            last_sync: new Date(Date.now() - 60_000).toISOString(),
             enabled: true,
             capabilities: ["read"],
           },
@@ -1923,11 +1957,12 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "storefront" }} />));
     await flush();
 
-    const connSection = () => section("connection")!;
-    expect(connSection().textContent).toContain(t("lib-extension-auth.signed_out"));
-    expect(connSection().textContent).toContain(t("lib-connectors.state_not_signed_in"));
-    // Top-level interactive AuthGroup is rendered -> suppress misleading manager.json note.
-    expect(connSection().textContent).not.toContain(t("settings-hubconnector.hub_side_note"));
+    // When signed out, Sign in CTA lives once in L1 Hero without duplicate status card or hub_side_note.
+    const hero = () => host.querySelector("[data-integration-hero]")!;
+    expect(hero().textContent).toContain(t("lib-extension-auth.signed_out"));
+    expect(host.textContent).not.toContain(t("settings-integrations.connector_status_title"));
+    expect(host.textContent).not.toContain(t("settings-hubconnector.hub_side_note"));
+    expect(section("connection")).toBeNull();
 
     // Create an unsaved config draft before signing in.
     const regionInput = host.querySelector<HTMLInputElement>("#extension-field-region")!;
@@ -1935,23 +1970,24 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await flush();
     expect(regionInput.value).toBe("jp");
 
-    const signInBtn = [...connSection().querySelectorAll<HTMLButtonElement>("button")].find(
+    const signInBtn = [...hero().querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === t("lib-extension-auth.sign_in"),
     )!;
     expect(signInBtn).toBeDefined();
     await act(async () => signInBtn.click());
     await flush();
 
-    // Both top AuthGroup and lower Connection status card reflect signed-in state.
-    expect(connSection().textContent).toContain(t("lib-extension-auth.signed_in_as", { account: "player1" }));
-    expect(connSection().textContent).toContain(t("lib-connectors.state_ok"));
-    expect(connSection().textContent).not.toContain(t("lib-connectors.state_not_signed_in"));
-    expect(connSection().textContent).not.toContain(t("settings-hubconnector.hub_side_note"));
+    // Signed-in state updates Hero (with last sync) and compact AuthGroup (no duplicate status card or inline Sign out).
+    expect(hero().textContent).toContain(t("lib-extension-auth.signed_in_as", { account: "player1" }));
+    expect(section("connection")!.textContent).toContain(t("lib-extension-auth.signed_in_as", { account: "player1" }));
+    expect(host.textContent).not.toContain(t("settings-integrations.connector_status_title"));
+    expect(host.textContent).not.toContain(t("settings-hubconnector.hub_side_note"));
+    expect(requests.filter((r) => /\/connectors(\?|$)/.test(r.url)).length).toBeGreaterThanOrEqual(2);
     // Unsaved draft stays intact.
     expect(host.querySelector<HTMLInputElement>("#extension-field-region")!.value).toBe("jp");
   });
 
-  it("syncs connector status on sign-out under secondary assistant scope and ignores other assistant auth pushes", async () => {
+  it("syncs connector status on sign-out from L4 DangerZone under secondary assistant scope and ignores other assistant auth pushes", async () => {
     setupHostAuthExtension("work");
     currentExt.auth = { title: "Storefront Sign-in", state: "signed_in", account: "work-player" };
     currentConnectors = [
@@ -1978,9 +2014,9 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await act(async () => root.render(<IntegrationDetail integrationsV2 target={{ kind: "extension", id: "storefront", manager: "work" }} />));
     await flush();
 
-    const connSection = () => section("connection")!;
-    expect(connSection().textContent).toContain("work-player");
-    expect(connSection().textContent).toContain(t("lib-connectors.state_ok"));
+    const connSection = () => section("connection");
+    expect(connSection()!.textContent).toContain("work-player");
+    expect(connSection()!.textContent).not.toContain(t("settings-extensionauth.sign_out"));
 
     // An extension_auth event from another assistant must not touch work's auth or reload connectors.
     const connectorReadsBefore = requests.filter((r) => /\/connectors(\?|$)/.test(r.url)).length;
@@ -1992,21 +2028,24 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
       });
     });
     await flush();
-    expect(connSection().textContent).toContain("work-player");
+    expect(connSection()!.textContent).toContain("work-player");
     expect(requests.filter((r) => /\/connectors(\?|$)/.test(r.url)).length).toBe(connectorReadsBefore);
 
-    // Signing out routes with X-Persona-Manager: work and refreshes work's connector snapshot.
-    const signOutBtn = [...connSection().querySelectorAll<HTMLButtonElement>("button")].find(
+    // Signing out lives in L4 DangerZone with Dialog confirmation and refreshes work's connector snapshot.
+    const signOutBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-integration-danger] button")].find(
       (b) => b.textContent === t("settings-extensionauth.sign_out"),
     )!;
     expect(signOutBtn).toBeDefined();
     await act(async () => signOutBtn.click());
+    const confirmSignOut = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (b) => b.textContent === t("settings-extensionauth.sign_out"),
+    )!;
+    await act(async () => confirmSignOut.click());
     await flush();
 
     expect(requests).toContainEqual(expect.objectContaining({ url: expect.stringContaining("/-/auth/logout"), method: "POST", manager: "work" }));
-    expect(connSection().textContent).toContain(t("lib-extension-auth.signed_out"));
-    expect(connSection().textContent).toContain(t("lib-connectors.state_not_signed_in"));
-    expect(connSection().textContent).not.toContain("default-player");
+    expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("lib-extension-auth.signed_out"));
+    expect(host.textContent).not.toContain("default-player");
   });
 
   it("guards against stale out-of-order connector responses across rapid auth transitions", async () => {
@@ -2048,26 +2087,27 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     });
 
     expect(call).toBe(2);
-    // Newer response #2 lands first -> not_signed_in.
+    // Newer response #2 lands first -> not_signed_in (no last_sync).
     await act(async () => {
       resolveSecond(ok({
         connectors: [{ id: "storefront_conn", name: "Storefront Library", status: "not_signed_in", enabled: true, capabilities: ["read"] }],
       }) as Response);
     });
     await flush();
-    expect(section("connection")!.textContent).toContain(t("lib-connectors.state_not_signed_in"));
+    expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("lib-extension-auth.expired"));
 
-    // Stale response #1 resolves later -> must be ignored.
+    // Stale response #1 resolves later with a last_sync -> must be ignored.
+    const staleSync = new Date(Date.now() - 120_000).toISOString();
     await act(async () => {
       resolveFirst(ok({
-        connectors: [{ id: "storefront_conn", name: "Storefront Library", status: "ok", account: "player1", enabled: true, capabilities: ["read"] }],
+        connectors: [{ id: "storefront_conn", name: "Storefront Library", status: "ok", account: "player1", last_sync: staleSync, enabled: true, capabilities: ["read"] }],
       }) as Response);
     });
     await flush();
 
-    expect(section("connection")!.textContent).toContain(t("lib-extension-auth.expired"));
-    expect(section("connection")!.textContent).toContain(t("lib-connectors.state_not_signed_in"));
-    expect(section("connection")!.textContent).not.toContain("player1");
+    expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("lib-extension-auth.expired"));
+    expect(host.textContent).not.toContain("player1");
+    expect(host.querySelector("[data-integration-hero]")!.textContent).not.toContain(ago(staleSync));
   });
 
   it("drops a stale getAuth response when a newer auth state arrives first", async () => {
@@ -2091,8 +2131,8 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "storefront" }} />));
     await flush();
 
-    // Start sign-in (triggers deferred GET /-/auth).
-    const signInBtn = [...section("connection")!.querySelectorAll<HTMLButtonElement>("button")].find(
+    // Start sign-in from Hero CTA (triggers deferred GET /-/auth).
+    const signInBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-integration-hero] button")].find(
       (b) => b.textContent === t("lib-extension-auth.sign_in"),
     )!;
     await act(async () => signInBtn.click());
@@ -2106,15 +2146,15 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
       });
     });
     await flush();
-    expect(section("connection")!.textContent).toContain(t("lib-extension-auth.expired"));
+    expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("lib-extension-auth.expired"));
 
     // Resolve the older GET /-/auth -> must be ignored.
     await act(async () => {
       resolveStaleAuth(ok({ title: "Storefront Sign-in", state: "signed_in", account: "player1" }) as Response);
     });
     await flush();
-    expect(section("connection")!.textContent).toContain(t("lib-extension-auth.expired"));
-    expect(section("connection")!.textContent).not.toContain("player1");
+    expect(host.querySelector("[data-integration-hero]")!.textContent).toContain(t("lib-extension-auth.expired"));
+    expect(host.textContent).not.toContain("player1");
   });
 
   it("preserves updated detail.auth on transient connector reload failure and recovers via retry", async () => {
@@ -2147,7 +2187,7 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await flush();
 
     failConnectors = true;
-    const signInBtn = [...section("connection")!.querySelectorAll<HTMLButtonElement>("button")].find(
+    const signInBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-integration-hero] button")].find(
       (b) => b.textContent === t("lib-extension-auth.sign_in"),
     )!;
     await act(async () => signInBtn.click());
@@ -2158,7 +2198,7 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     expect(connSection().textContent).toContain(t("lib-extension-auth.signed_in_as", { account: "player1" }));
     expect(connSection().querySelector('[role="alert"]')?.textContent).toContain("Connector reload timed out");
 
-    // Retry button inside the error card recovers the connector status cleanly.
+    // Retry button inside the error card recovers cleanly.
     failConnectors = false;
     const retryBtn = [...connSection().querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent === t("settings-hubconnector.recheck"),
@@ -2168,7 +2208,6 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     await flush();
 
     expect(connSection().querySelector('[role="alert"]')).toBeNull();
-    expect(connSection().textContent).toContain(t("lib-connectors.state_ok"));
     expect(connSection().textContent).toContain("player1");
   });
 
@@ -2207,6 +2246,7 @@ describe("unified capability detail shell (#17762)", () => {
     [...host.querySelectorAll<HTMLElement>("[data-integration-slot]")].map((el) => el.getAttribute("data-integration-slot") || "");
 
   it("mounts Feishu Bot external sources strictly after Inbox & Sync in both legacy and projected views", async () => {
+    currentFeishuBot.agents = [{ title: "Release bot", machine_id: "mac-1", session_id: "s-1" }];
     currentConnectors.push({
       id: "larkcli",
       name: "Lark CLI",
@@ -2220,7 +2260,7 @@ describe("unified capability detail shell (#17762)", () => {
     await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "feishu-bot" }} />));
     await flush();
 
-    expect(slotIds()).toEqual(["connection", "conversation_and_push", "inbox_and_sync", "external_sources"]);
+    expect(slotIds()).toEqual(["conversation_and_push", "inbox_and_sync", "external_sources", "lifecycle"]);
     const inboxEl = section("inbox")!;
     const externalSlot = host.querySelector<HTMLElement>('[data-integration-slot="external_sources"]')!;
     expect(inboxEl.compareDocumentPosition(externalSlot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -2257,7 +2297,7 @@ describe("unified capability detail shell (#17762)", () => {
     ));
     await flush();
 
-    expect(slotIds()).toEqual(["connection", "conversation_and_push", "inbox_and_sync", "external_sources"]);
+    expect(slotIds()).toEqual(["conversation_and_push", "inbox_and_sync", "external_sources", "lifecycle"]);
     const projInbox = section("inbox")!;
     const projExternal = host.querySelector<HTMLElement>('[data-integration-slot="external_sources"]')!;
     expect(projInbox.compareDocumentPosition(projExternal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -2591,10 +2631,12 @@ describe("L1-L4 declarative detail shell (Phase 3 PR 1, #18077)", () => {
     await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "tool-with-secret" }} />));
     await flush();
 
-    // No redundant "Settings" Group h2 right below the "Extension settings" SectionHeading h2.
+    // No redundant "Settings" Group h2 right below the "Extension settings" SectionHeading h2;
+    // the required/unset API Key secret floats up into L2 Account & connection.
     const extSection = section("extension-settings")!;
     const headings = [...extSection.querySelectorAll("h2")].map((h) => h.textContent);
-    expect(headings).toEqual([t("settings-integrations.section_extension_settings"), t("settings-extensions.secrets_title")]);
+    expect(headings).toEqual([t("settings-integrations.section_extension_settings")]);
+    expect(section("connection")!.textContent).toContain("API Key");
 
     // Clicking the Hero action CTA opens SecretDialog directly.
     const setupBtn = host.querySelector<HTMLButtonElement>("[data-extension-needs-setup] button")!;

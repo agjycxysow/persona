@@ -3,6 +3,7 @@ package transcript
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 // A gateway's zeros on a turn's replies and its sum of the whole turn on the last one (#3300) are not the context:
@@ -52,6 +53,34 @@ func TestPlausibleContext(t *testing.T) {
 	} {
 		if got := PlausibleContext(c.tokens, c.size); got != c.want {
 			t.Errorf("PlausibleContext(%d, %d) = %v", c.tokens, c.size, got)
+		}
+	}
+}
+
+// The prompt cache's lifetime runs from the latest main-thread reply (ContextAt), and is what the latest reply that
+// wrote to the cache says (CacheTTL, #18249): an hour when any of it was written for an hour, five minutes when the
+// split gives none to the hour, unreported when the usage has no split. A reply that only reads the cache keeps the
+// lifetime; a subagent's reply changes neither.
+func TestContextAtAndCacheTTL(t *testing.T) {
+	reply := func(id, at, usage string, sidechain bool) []byte {
+		return []byte(fmt.Sprintf(`{"type":"assistant","uuid":"%s","timestamp":"%s","isSidechain":%t,"message":{"id":"%s","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":2,"output_tokens":1,%s}}}`, id, at, sidechain, id, usage))
+	}
+	var meta Meta
+	for i, c := range []struct {
+		line []byte
+		at   string
+		ttl  string
+	}{
+		{reply("a1", "2026-11-29T09:00:00Z", `"cache_read_input_tokens":0`, false), "2026-11-29T09:00:00Z", ""},
+		{reply("a2", "2026-11-29T09:01:00Z", `"cache_creation_input_tokens":2000,"cache_read_input_tokens":150000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2000}`, false), "2026-11-29T09:01:00Z", "one_hour"},
+		{reply("a3", "2026-11-29T09:02:00Z", `"cache_read_input_tokens":152000`, false), "2026-11-29T09:02:00Z", "one_hour"},
+		{reply("s1", "2026-11-29T09:03:00Z", `"cache_creation_input_tokens":900,"cache_creation":{"ephemeral_5m_input_tokens":900,"ephemeral_1h_input_tokens":0}`, true), "2026-11-29T09:02:00Z", "one_hour"},
+		{reply("a4", "2026-11-29T09:04:00Z", `"cache_creation_input_tokens":1000,"cache_read_input_tokens":152000,"cache_creation":{"ephemeral_5m_input_tokens":1000,"ephemeral_1h_input_tokens":0}`, false), "2026-11-29T09:04:00Z", "five_minutes"},
+		{reply("a5", "2026-11-29T09:05:00Z", `"cache_creation_input_tokens":1000,"cache_read_input_tokens":153000`, false), "2026-11-29T09:05:00Z", "unreported"},
+	} {
+		ParseLine(i+1, c.line, &meta)
+		if got := meta.ContextAt.UTC().Format(time.RFC3339); got != c.at || string(meta.CacheTTL) != c.ttl {
+			t.Fatalf("after line %d: context at %s, ttl %q; want %s, %q", i+1, got, meta.CacheTTL, c.at, c.ttl)
 		}
 	}
 }

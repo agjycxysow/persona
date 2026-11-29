@@ -21,7 +21,7 @@ import persona.core.designsystem.icons.PhIcons
  * "Start again", never an empty form whose "Next" can never light up.
  */
 internal enum class StepView {
-    Fields, QrCode, QrLink, Code, Unknown, Incomplete;
+    Fields, QrCode, QrLink, Code, LoopbackOAuth, Unknown, Incomplete;
 
     /** The app asks the same step again by itself until it is done (never a step it cannot draw). */
     val asksAgain: Boolean get() = this == QrCode || this == QrLink || this == Code
@@ -37,6 +37,7 @@ internal enum class StepView {
             // An extension's device code may come with the page alone (docs/extensions/extensions.md "Sign-in").
             "device_code" -> if (!p.userCode.isNullOrBlank() || isWebLink(p.url)) Code else Incomplete
             "pair_code" -> if (p.userCode.isNullOrBlank()) Incomplete else Code
+            "loopback_oauth" -> if (isWebLink(p.url) && !p.state.isNullOrBlank()) LoopbackOAuth else Incomplete
             else -> Unknown
         }
 

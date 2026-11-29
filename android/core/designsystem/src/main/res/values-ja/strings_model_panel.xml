@@ -25,4 +25,11 @@
     <string name="designsystem_modelpanel_use_typed">「%1$s」を使用</string>
     <string name="designsystem_modelpanel_use_typed_note">リストにないため、入力した ID をそのまま使います</string>
     <string name="designsystem_modelpanel_configure">モデルを設定</string>
+    <string name="designsystem_modelpanel_speed">速度</string>
+    <string name="designsystem_modelpanel_speed_standard">標準</string>
+    <string name="designsystem_modelpanel_speed_fast">Fast</string>
+    <string name="designsystem_modelpanel_speed_ultrafast">超高速</string>
+    <string name="designsystem_modelpanel_speed_fast_detail">Fast · 使用量が増えます</string>
+    <string name="designsystem_modelpanel_speed_ultrafast_detail">超高速 · 使用量が増えます</string>
+    <string name="designsystem_modelpanel_claude_fast">Fast は使用量が増えます。Claude Code がこの選択を以降のセッションの既定値として保存する場合があります。</string>
 </resources>

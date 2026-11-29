@@ -1,0 +1,6 @@
+{
+  "queued": "回答已排队，待 Agent 空闲时送达。",
+  "unconfirmed": "Codex 未确认收到回答。请先检查会话或终端。",
+  "invalid_answer": "请回答所有问题后再提交。",
+  "gone": "Agent 已结束或问题已关闭，回答未能送达。"
+}

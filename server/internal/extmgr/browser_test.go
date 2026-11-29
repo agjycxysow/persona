@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -51,6 +52,11 @@ func egoMacWithCalls(t *testing.T, h *Manager, id string, extra func(string, jso
 			status.Job = job
 			return status, nil
 		case "browser.call":
+			if extra != nil {
+				if out, err := extra(method, params); err != nil || out != nil {
+					return out, err
+				}
+			}
 			if p["look"] == true {
 				return proto.ComputerResult{Output: json.RawMessage(`{"snapshot":"[ref=3] link \"More information\"","url":"https://example.com/"}`),
 					Image: &proto.Image{Mime: "image/jpeg", Data: "AAAA"}}, nil
@@ -75,7 +81,8 @@ func egoMacWithCalls(t *testing.T, h *Manager, id string, extra func(string, jso
 	go func() { _ = nodeSide.Serve(ctx, h2nR) }()
 	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
 	m := newMachine(h, MachineConfig{ID: id, Name: id})
-	m.peer, m.online, m.info = hubSide, true, proto.NodeInfo{OS: "darwin", BuiltinPrograms: fakeBuiltinPrograms(builtin)}
+	m.peer, m.online, m.info = hubSide, true, proto.NodeInfo{OS: "darwin", Protocol: nodeproto.Version,
+		Capabilities: nodeproto.Announced, BuiltinPrograms: fakeBuiltinPrograms(builtin)}
 	h.fleetMu.Lock()
 	h.machines, h.byID[id] = append(h.machines, m), m
 	h.fleetMu.Unlock()

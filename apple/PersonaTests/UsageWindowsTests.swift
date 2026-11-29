@@ -7,8 +7,10 @@ import PersonaWire
 struct UsageWindowsTests {
     let now = Date(timeIntervalSince1970: 1_793_000_000)
 
-    private func win(_ label: String, _ mins: Int, used: Double, left: TimeInterval?, model: String? = nil) -> UsageWindow {
-        UsageWindow(label: label, windowMinutes: mins, usedPercent: used, resetsAt: left.map { now.addingTimeInterval($0) }, model: model)
+    private func win(_ label: String, _ mins: Int, used: Double, left: TimeInterval?, model: String? = nil,
+                     protect: Double? = nil) -> UsageWindow {
+        UsageWindow(label: label, windowMinutes: mins, usedPercent: used, resetsAt: left.map { now.addingTimeInterval($0) },
+                    model: model, protectPercent: protect)
     }
 
     @Test func decodesTheHubsAnswer() throws {
@@ -125,6 +127,79 @@ struct UsageWindowsTests {
         let staleFull = UsageAccount(id: "z", provider: "codex", name: "Z", windows: [win("5h", 300, used: 99, left: 60)], sampledAt: now, stale: true)
         #expect(UsageWindows.top([scoped, staleFull, onlyModel, high]).map(\.id) == ["h", "m"])
         #expect(UsageWindows.top([staleFull, scoped], n: 5).map(\.id) == ["s", "z"])
+    }
+
+    @Test func topChoosesTheLeastProtectionRelativeHeadroom() {
+        let five = UsageAccount(id: "five", provider: "claude", name: "Five",
+                                windows: [win("5h", 300, used: 70, left: 60, protect: 75)], sampledAt: now)
+        let sixteen = UsageAccount(id: "sixteen", provider: "codex", name: "Sixteen",
+                                   windows: [win("5h", 300, used: 84, left: 60, protect: 100)], sampledAt: now)
+        let fifteen = UsageAccount(id: "fifteen", provider: "claude", name: "Fifteen",
+                                   windows: [win("5h", 300, used: 85, left: 60, protect: 100)], sampledAt: now)
+        #expect([five, sixteen, fifteen].map { UsageWindows.headroom($0) } == [5, 16, 15])
+        #expect(UsageWindows.top([sixteen, five, fifteen]).map(\.id) == ["five", "fifteen"])
+        #expect(UsageWindows.top([sixteen, five, fifteen], n: 3).map(\.id) == ["five", "fifteen", "sixteen"])
+    }
+
+    @Test func modelOnlyPoolsUseTheLeastConstrainedPoolLikeWeb() {
+        let exhausted = win("5h", 300, used: 100, left: 60, model: "Fable", protect: 100)
+        let healthy = win("5h", 300, used: 30, left: 60, model: "Opus", protect: 100)
+        let split = UsageAccount(id: "split", provider: "claude", name: "Split",
+                                 windows: [exhausted, healthy], sampledAt: now)
+        #expect(UsageWindows.headroom(exhausted) == 0)
+        #expect(UsageWindows.headroom(healthy) == 70)
+        #expect(UsageWindows.headroom(split) == 70, "the healthy model pool must win, as web tightestRemaining does")
+        #expect(!UsageWindows.needsAttention(split))
+        let tight = UsageAccount(id: "tight", provider: "codex", name: "Tight",
+                                 windows: [win("5h", 300, used: 85, left: 60)], sampledAt: now)
+        #expect(UsageWindows.top([split, tight]).map(\.id) == ["tight", "split"])
+
+        let tiedNames = UsageAccount(id: "tied", provider: "claude", name: "Tied",
+                                     windows: [exhausted, { var w = healthy; w.model = "  OPUS  "; return w }()], sampledAt: now)
+        #expect(UsageWindows.headroom(tiedNames) == 70, "model names are grouped after trimming and lowercasing")
+
+        let protectedPlan = UsageAccount(
+            id: "plan", provider: "claude", name: "Plan",
+            windows: [win("5h", 300, used: 70, left: 60, protect: 75), exhausted], sampledAt: now)
+        #expect(UsageWindows.headroom(protectedPlan) == 5, "a plan window takes precedence over model-only pools")
+        #expect(UsageWindows.headroom(UsageAccount(id: "empty", provider: "codex", name: "Empty", windows: [], sampledAt: now)) == 100)
+    }
+
+    @Test func sidebarAttentionUsesTheExistingHeadroomBand() {
+        let calm = UsageAccount(id: "calm", provider: "codex", name: "Calm", windows: [win("5h", 300, used: 60, left: 60)], sampledAt: now)
+        let near = UsageAccount(id: "near", provider: "claude", name: "Near", windows: [win("5h", 300, used: 81, left: 60)], sampledAt: now)
+        let degraded = UsageAccount(id: "degraded", provider: "claude", name: "Degraded",
+                                    windows: [win("5h", 300, used: 10, left: 60)], sampledAt: now, problem: "unreachable")
+        let protected = UsageAccount(id: "protected", provider: "claude", name: "Protected",
+                                     windows: [win("7d", 10080, used: 70, left: 60, protect: 80)], sampledAt: now)
+        let scoped = UsageAccount(id: "scoped", provider: "claude", name: "Scoped",
+                                  windows: [win("5h", 300, used: 30, left: 60), win("7d", 10080, used: 100, left: 60, model: "Fable")], sampledAt: now)
+        #expect(UsageWindows.headroom(near.windows[0]) == 19)
+        #expect(!UsageWindows.needsAttention(calm))
+        #expect(UsageWindows.needsAttention(near))
+        #expect(UsageWindows.needsAttention(degraded), "a degraded source wins over calm-looking saved numbers, as on web")
+        #expect(UsageWindows.needsAttention(protected), "the protection line is the relevant limit")
+        #expect(!UsageWindows.needsAttention(scoped), "a model allowance alone does not make the plan account tight")
+    }
+
+    @Test func compactToneUsesProtectionRelativeHeadroom() {
+        let protectedTight = UsageAccount(
+            id: "protected-tight", provider: "codex", name: "Protected",
+            windows: [win("5h", 300, used: 55, left: 60, protect: 60)], sampledAt: now)
+        let protectedPaused = UsageAccount(
+            id: "protected-paused", provider: "codex", name: "Paused",
+            windows: [win("5h", 300, used: 55, left: 60, protect: 55)], sampledAt: now)
+        let calm = UsageAccount(
+            id: "calm", provider: "codex", name: "Calm",
+            windows: [win("5h", 300, used: 30, left: 60)], sampledAt: now)
+        let warned = UsageAccount(
+            id: "warned", provider: "codex", name: "Warned",
+            windows: [win("5h", 300, used: 80, left: 60)], sampledAt: now)
+
+        #expect(UsageWindows.tone(protectedTight) == .caution)
+        #expect(UsageWindows.tone(protectedPaused) == .danger)
+        #expect(UsageWindows.tone(calm) == .calm)
+        #expect(UsageWindows.tone(warned) == .caution)
     }
 
     @Test func sourcesPlanAndProblem() {

@@ -25,4 +25,11 @@
     <string name="designsystem_modelpanel_use_typed">使用「%1$s」</string>
     <string name="designsystem_modelpanel_use_typed_note">列表里没有，按输入的 ID 使用</string>
     <string name="designsystem_modelpanel_configure">配置模型</string>
+    <string name="designsystem_modelpanel_speed">速度</string>
+    <string name="designsystem_modelpanel_speed_standard">标准</string>
+    <string name="designsystem_modelpanel_speed_fast">Fast</string>
+    <string name="designsystem_modelpanel_speed_ultrafast">超快</string>
+    <string name="designsystem_modelpanel_speed_fast_detail">Fast · 消耗更多额度</string>
+    <string name="designsystem_modelpanel_speed_ultrafast_detail">超快 · 消耗更多额度</string>
+    <string name="designsystem_modelpanel_claude_fast">Fast 模式会消耗更多额度，且 Claude Code 可能会将此选项保存为后续会话的默认值。</string>
 </resources>

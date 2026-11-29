@@ -41,6 +41,7 @@ import persona.core.contracts.api.PhoneToolCall
 import persona.core.contracts.api.PhoneToolResult
 import persona.core.contracts.api.PhoneToolSpec
 import persona.core.contracts.api.PhoneToolsTransport
+import persona.core.contracts.api.SocketHello
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
 import java.io.File
@@ -134,6 +135,7 @@ class CalendarContactSummaryShotsTest {
         val connection = Proxy.newProxyInstance(HubConnection::class.java.classLoader, arrayOf(HubConnection::class.java)) { _, method, _ ->
             when (method.name) {
                 "getState" -> MutableStateFlow(ConnectionState.WaitingForNetwork)
+                "getCurrentHello" -> MutableStateFlow<SocketHello?>(null)
                 "getEvents" -> emptyFlow<Any>()
                 else -> error("not used: ${method.name}")
             }

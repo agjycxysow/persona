@@ -2,13 +2,15 @@ package node
 
 import (
 	"errors"
-	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // The assistant's memory is Claude Code's auto-memory for its directory: one Markdown file per fact under
@@ -17,13 +19,15 @@ import (
 // any profile is told to (autoMemoryDirectory, memory_merge.go), so it is one memory either way.
 
 type memoryOp struct {
-	Op            string  `json:"op"` // list | write | delete | dream-read | dream-write | merges
-	Cwd           string  `json:"cwd"`
-	Name          string  `json:"name"`
-	Content       string  `json:"content"`
-	Previous      *string `json:"previous"`
-	PreviousIndex string  `json:"previous_index"`
-	After         string  `json:"after"` // merges: only the runs after this id
+	Op            string                   `json:"op"` // list | write | edit | delete | dream-read | dream-write | merges
+	Cwd           string                   `json:"cwd"`
+	Name          string                   `json:"name"`
+	Content       string                   `json:"content"`
+	Previous      *string                  `json:"previous"`
+	PreviousIndex string                   `json:"previous_index"`
+	After         string                   `json:"after"` // merges: only the runs after this id
+	Cards         bool                     `json:"cards"`
+	Edit          assistantwire.MemoryEdit `json:"edit"`
 }
 
 type MemoryFile struct {
@@ -31,7 +35,9 @@ type MemoryFile struct {
 	Content   string    `json:"content"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// CreatedAt is when the file was made, where the file system keeps it (fileBirth); absent otherwise.
-	CreatedAt *time.Time `json:"created_at,omitempty"`
+	CreatedAt *time.Time                `json:"created_at,omitempty"`
+	Card      *assistantwire.MemoryCard `json:"card,omitempty"`
+	regular   bool
 }
 
 var (
@@ -88,6 +94,7 @@ func (n *Node) assistantMemory(a memoryOp) (any, error) {
 			info, _ := e.Info()
 			f := MemoryFile{Name: e.Name(), Content: string(b)}
 			if info != nil {
+				f.regular = info.Mode().IsRegular()
 				f.UpdatedAt = info.ModTime().UTC()
 				if born, ok := fileBirth(path, info); ok {
 					f.CreatedAt = &born
@@ -96,6 +103,9 @@ func (n *Node) assistantMemory(a memoryOp) (any, error) {
 			files = append(files, f)
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+		if a.Cards {
+			files = memoryCards(files)
+		}
 		return map[string]any{"files": files, "dir": dir}, nil
 	case "dream-read", "dream-write":
 		if err := checkDreamMemoryDir(a.Cwd); err != nil {
@@ -110,6 +120,8 @@ func (n *Node) assistantMemory(a memoryOp) (any, error) {
 			return nil, err
 		}
 		return ok(os.WriteFile(filepath.Join(dir, a.Name), []byte(a.Content), 0o600))
+	case "edit":
+		return editMemoryCard(dir, a.Name, a.Edit)
 	case "delete":
 		if !memoryNameRe.MatchString(a.Name) || a.Name == "MEMORY.md" {
 			return nil, errors.New("bad memory file name")

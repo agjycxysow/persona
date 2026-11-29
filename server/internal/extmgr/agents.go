@@ -129,8 +129,7 @@ func (h *Manager) agentRoutes(api *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"session": s})
 	})
-	api.HandleFunc("GET /api/v1/agents/sessions/{id}/avatar", func(w http.ResponseWriter, r *http.Request) {
-		a, err := h.agents.Avatar(r.Context(), r.PathValue("id"))
+	writeAvatar := func(w http.ResponseWriter, r *http.Request, a *agents.Avatar, err error) {
 		if err != nil {
 			agentsErr(w, err)
 			return
@@ -145,6 +144,14 @@ func (h *Manager) agentRoutes(api *http.ServeMux) {
 		w.Header().Set("Content-Type", a.ContentType)
 		w.Header().Set("Content-Length", strconv.Itoa(len(a.Data)))
 		_, _ = w.Write(a.Data)
+	}
+	api.HandleFunc("GET /api/v1/agents/accounts/{source}/{accountId}/avatar", func(w http.ResponseWriter, r *http.Request) {
+		a, err := h.agents.AccountAvatar(r.Context(), r.PathValue("source"), r.PathValue("accountId"))
+		writeAvatar(w, r, a, err)
+	})
+	api.HandleFunc("GET /api/v1/agents/sessions/{id}/avatar", func(w http.ResponseWriter, r *http.Request) {
+		a, err := h.agents.Avatar(r.Context(), r.PathValue("id"))
+		writeAvatar(w, r, a, err)
 	})
 	api.HandleFunc("GET /api/v1/agents/sessions/{id}/messages", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

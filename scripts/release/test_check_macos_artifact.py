@@ -7,9 +7,11 @@ Run against a built app and DMG with:
 """
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -97,16 +99,39 @@ class AppFixture(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.app = self.root / "Persona.app"
 
-    def bundle(self, path, executable, minimum="15.0"):
+    def bundle(self, path, executable, minimum="15.0", asar_bytes=None, asar_integrity=False):
         info = {"CFBundleExecutable": executable}
         if minimum is not None:
             info["LSMinimumSystemVersion"] = minimum
+        if asar_integrity:
+            info["ElectronAsarIntegrity"] = {"Resources/app.asar": {"algorithm": "SHA256", "hash": "0" * 64}}
         contents = path / "Contents"
         (contents / "MacOS").mkdir(parents=True, exist_ok=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info, sort_keys=True))
         binary = contents / "MacOS" / executable
         binary.write_bytes(b"synthetic fixture; vtool is injected")
+        if asar_bytes is not None:
+            resources = contents / "Resources"
+            resources.mkdir(parents=True, exist_ok=True)
+            (resources / "app.asar").write_bytes(asar_bytes)
         return binary
+
+    @staticmethod
+    def build_asar(files):
+        """Build a minimal valid ASAR binary archive from a nested dict mapping paths to bytes."""
+        payload = bytearray()
+        tree = {}
+        for rel_path, content in files.items():
+            parts = rel_path.split("/")
+            node = tree
+            for folder in parts[:-1]:
+                node = node.setdefault(folder, {}).setdefault("files", {})
+            node[parts[-1]] = {"size": len(content), "offset": str(len(payload))}
+            payload.extend(content)
+        header_bytes = json.dumps({"files": tree}, separators=(",", ":")).encode("utf-8")
+        padded = header_bytes + b"\x00" * ((4 - len(header_bytes) % 4) % 4)
+        header = struct.pack("<IIII", 4, 8 + len(padded), 4 + len(padded), len(header_bytes)) + padded
+        return header + bytes(payload)
 
     def extension(self, minimum="15.0"):
         extension = self.app / "Contents/PlugIns/PersonaNotify.appex"
@@ -176,6 +201,30 @@ class CheckApp(AppFixture):
         result = subprocess.CompletedProcess([], 1, "", "truncated or malformed object")
         with self.assertRaises(cma.CheckError):
             cma.check_app(str(self.app), FakeTools({"Persona": result}))
+
+    def test_valid_electron_asar_passes_and_empty_or_incomplete_asar_fails(self):
+        valid = self.build_asar({
+            "package.json": b'{"name":"persona-desktop","main":"dist/main.js"}',
+            "dist/main.js": b"console.log('ready');\n",
+        })
+        self.bundle(self.app, "Persona", asar_bytes=valid, asar_integrity=True)
+        self.assertEqual(cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15})), [])
+
+        empty = self.build_asar({})
+        self.bundle(self.app, "Persona", asar_bytes=empty, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("empty" in f.lower() for f in failures), failures)
+
+        missing_main = self.build_asar({
+            "package.json": b'{"name":"persona-desktop","main":"dist/main.js"}',
+        })
+        self.bundle(self.app, "Persona", asar_bytes=missing_main, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("dist/main.js" in f for f in failures), failures)
+
+        (self.app / "Contents/Resources/app.asar").unlink()
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("missing Contents/Resources/app.asar" in f for f in failures), failures)
 
 
 class CheckDMG(AppFixture):

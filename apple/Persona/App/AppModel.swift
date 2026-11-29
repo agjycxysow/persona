@@ -262,6 +262,8 @@ final class AppModel {
     @ObservationIgnored private var sessionIndex: [SessionKey: Session] = [:]
     /// Sessions a Branch to New Chat is being made from (fork): a second tap waits for the first.
     @ObservationIgnored private var forking: Set<SessionKey> = []
+    /// Continue in a New Chat's op id per session, kept until the hub answers so a retry is the same start.
+    @ObservationIgnored private var continuing: [SessionKey: UUID] = [:]
     /// Sessions a Rewind to Here is running in (#2915): the node drives Claude's /rewind, up to a minute and a half.
     private(set) var rewinding: Set<SessionKey> = []
     /// One observable cell per session a view has looked up (`session(_:)`): a view showing one session is drawn again
@@ -1004,14 +1006,19 @@ final class AppModel {
 
     /// Feishu conversations changed (the old API's `lark` event, or the messaging source's): the chats and lists
     /// waiting for them read again; a change of the display settings is read too.
-    private func larkChanged(_ feedIDs: [String], settingsChanged: Bool, account: Int?, isHub: Bool, group: String) {
-        if isHub { LarkSync.shared.received(feedIDs, account: account) }
-        guard settingsChanged || feedIDs.isEmpty, let source = link(group) else { return }
+    private func larkChanged(_ feedIDs: [String], settingsChanged: Bool, account: Int?, source: String? = nil, isHub: Bool, group: String) {
+        let hubLink = link(group)
+        if isHub {
+            let primarySource = hubLink?.api.messagingSource
+            LarkSync.shared.received(feedIDs, account: account, source: source,
+                                     includeUnscoped: source != nil && source == primarySource)
+        }
+        guard settingsChanged || feedIDs.isEmpty, let hubLink else { return }
         // Message display settings are the hub's own account's (LarkMessageDisplay). A messaging source applies each
-        let messaging = source.api.messagingSource != nil
+        let messaging = hubLink.api.messagingSource != nil
         guard account == nil || messaging else { return }
         Task {
-            if account == nil { await source.larkDisplay.refresh(using: source.api) }
+            if account == nil { await hubLink.larkDisplay.refresh(using: hubLink.api) }
             guard messaging else { return }
             if settingsChanged { LarkSync.shared.displayChanged() } else { LarkSync.shared.everything() }
         }
@@ -3647,12 +3654,13 @@ final class AppModel {
         case .lark(let feedIDs, let settingsChanged, let account):
             // With a messaging source the same change comes as its own event (#2138): this one is the old API's.
             guard link(group)?.api.messagingSource == nil else { break }
-            larkChanged(feedIDs, settingsChanged: settingsChanged, account: account, isHub: isHub, group: group)
+            larkChanged(feedIDs, settingsChanged: settingsChanged, account: account, source: nil, isHub: isHub, group: group)
         case .messaging(let source, let conversations, let settingsChanged, let account):
-            // An account the Feishu screens cannot name (their accounts are numbers) is no account of theirs, and not the
-            // hub's own either.
-            guard link(group)?.api.messagingSource == source, account.map({ Int($0) != nil }) ?? true else { break }
-            larkChanged(conversations, settingsChanged: settingsChanged, account: account.flatMap { Int($0) }, isHub: isHub, group: group)
+            // Accept realtime changes from any registered `contributes.messaging` source on this hub.
+            let knownSources = link(group)?.messagingSources ?? []
+            let matchesSource = link(group)?.api.messagingSource == source || knownSources.contains { $0.id == source }
+            guard matchesSource else { break }
+            larkChanged(conversations, settingsChanged: settingsChanged, account: account.flatMap { Int($0) }, source: source, isHub: isHub, group: group)
         case .agents(let ids):
             if isHub { PersonalAgentSync.shared.received(ids) }
         case .inbox:
@@ -4934,6 +4942,31 @@ final class AppModel {
         }
     }
 
+    /// Continue in a New Chat (#18249, the web's `useContinueInNewChat`): a fresh Agent on the same computer, folder and
+    /// launcher that carries this one's latest compact summary or recent messages, listed at once. The previous Agent stays
+    /// as it is. Returns the new session's key; the Agents chat switches to it itself.
+    @discardableResult
+    func continueInNewChat(_ key: SessionKey) async -> SessionKey? {
+        guard let api = api(key.group), forking.insert(key).inserted else { return nil } // one at a time per session
+        defer { forking.remove(key) }
+        let opID = continuing[key] ?? UUID()
+        continuing[key] = opID
+        do {
+            let next = try await api.continueInNewChat(key, opID: opID)
+            continuing[key] = nil
+            adopt(next)
+            toast = Toast(String(localized: "The new chat is ready. You can archive the previous one."), style: .success)
+            Haptics.success()
+            return next.key
+        } catch {
+            // A refusal (4xx) is final: the next tap starts afresh. A lost or still-running answer (202, 5xx, no answer)
+            // keeps the op id.
+            if let e = error as? APIError, (400..<500).contains(e.status) { continuing[key] = nil }
+            show(error)
+            return nil
+        }
+    }
+
     /// Rewind to Here (#2915): the node walks Claude Code's /rewind back to before the message with this item id (`Rewind`).
     /// `text` (the bubble's words) goes back into the composer when Claude's own box was emptied. One at a time per
     /// session; the chat's list reloads by itself (the node changes the transcript's `history` token).
@@ -6040,7 +6073,10 @@ final class AppModel {
 
 enum AppTab: String, Hashable {
     case assistant, chats, mail, settings
-    case feishu
+    /// First-class Messages surface; keeps persisted raw value `"feishu"` so existing devices restore seamlessly.
+    case messages = "feishu"
+    /// Backward-compatible alias for older callers and tests.
+    static let feishu: AppTab = .messages
 }
 
 struct Toast: Identifiable, Equatable {

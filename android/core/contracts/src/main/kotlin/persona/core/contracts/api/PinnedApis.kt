@@ -42,6 +42,8 @@ private class PinnedExtensionManagement(val source: ExtensionManagement, private
     override suspend fun setAutoUpgrade(id: String, auto: Boolean) = withContext(pins) { source.setAutoUpgrade(id, auto) }
     override suspend fun auth(id: String) = withContext(pins) { source.auth(id) }
     override suspend fun authStep(id: String, step: String, values: Map<String, String>) = withContext(pins) { source.authStep(id, step, values) }
+    override suspend fun authStep(id: String, step: String, values: Map<String, String>, callbackUrl: String?) =
+        withContext(pins) { source.authStep(id, step, values, callbackUrl) }
     override suspend fun authLogout(id: String) = withContext(pins) { source.authLogout(id) }
 
     override suspend fun uiPlaces(placement: String, launcher: String?, machine: String?) =

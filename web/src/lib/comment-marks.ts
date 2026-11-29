@@ -106,3 +106,24 @@ export function jumpToComment(id: string): boolean {
   for (const j of jumpers) if (j(id)) return true;
   return false;
 }
+
+export interface PaneBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Measures an element's viewport bounds, returning null when detached or zero-sized. */
+export function readElementBounds(el: Element | null | undefined): PaneBounds | null {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return null;
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+}
+
+export function sameBounds(a: PaneBounds | null, b: PaneBounds | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+}

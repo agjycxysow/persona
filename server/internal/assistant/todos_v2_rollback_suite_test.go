@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type todosListSnapshot struct {
@@ -264,11 +264,11 @@ func TestTodosV2CombinedRollbackSuite(t *testing.T) {
 	}
 	s.todos.mu.Unlock()
 
-	wantSharedPRIDs := []string{sharedPrA.ID, sharedPrB.ID}
+	wantSharedPRIDs := []wireids.TodoID{wireids.TodoID(sharedPrA.ID), wireids.TodoID(sharedPrB.ID)}
 	slices.Sort(wantSharedPRIDs)
-	wantSharedBlockers := []projection.SharedBlocker{{
+	wantSharedBlockers := []assistantwire.TodoSharedBlocker{{
 		Key:     "pull_request:https://github.com/acme/core/pull/99",
-		Kind:    projection.SharedBlockerKindPullRequest,
+		Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
 		Label:   "acme/core#99",
 		URL:     "https://github.com/acme/core/pull/99",
 		TodoIDs: wantSharedPRIDs,
@@ -411,7 +411,7 @@ func TestTodosV2CombinedRollbackSuite(t *testing.T) {
 		if !hasBlockers {
 			t.Fatal("todos_v2=true expected shared_blockers key in GET /api/v1/todos")
 		}
-		var gotBlockers []projection.SharedBlocker
+		var gotBlockers []assistantwire.TodoSharedBlocker
 		if err := json.Unmarshal(rawBlockers, &gotBlockers); err != nil {
 			t.Fatalf("decode shared_blockers: %v", err)
 		}
@@ -619,7 +619,7 @@ func TestTodosV2CombinedRollbackSuite(t *testing.T) {
 		if !hasBlockers {
 			t.Fatal("re-enabled todos_v2 missing shared_blockers")
 		}
-		var gotBlockers []projection.SharedBlocker
+		var gotBlockers []assistantwire.TodoSharedBlocker
 		if err := json.Unmarshal(rawBlockers, &gotBlockers); err != nil {
 			t.Fatalf("decode re-enabled shared_blockers: %v", err)
 		}

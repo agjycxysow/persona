@@ -40,7 +40,6 @@ class SavedPlacesStateTest {
         override suspend fun config() = config
         override suspend fun updateConfig(update: AssistantConfigUpdate) = config
         override suspend fun memory() = emptyList<MemoryFile>()
-        override suspend fun saveMemory(name: String, content: String) {}
         override suspend fun deleteMemory(name: String) {}
         override suspend fun places(): List<SavedPlace> {
             check(!failLoad) { "places offline" }

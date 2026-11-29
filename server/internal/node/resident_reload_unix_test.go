@@ -26,7 +26,7 @@ func TestResidentListenerHandoverRetainsBacklogAndLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := transport.PrepareExec()
+	files, err := transport.PrepareExec(false)
 	if err != nil {
 		t.Fatal(err)
 	}

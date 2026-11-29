@@ -9,7 +9,12 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 // the stand-ins record each render's open prop (undefined: not mounted)
-const seen = vi.hoisted(() => ({ help: undefined as boolean | undefined, helpMounts: 0, palette: undefined as boolean | undefined, newAgent: undefined as boolean | undefined, mounts: 0, fail: false, failNewAgent: false, failed: 0 }));
+const seen = vi.hoisted(() => ({
+  help: undefined as boolean | undefined, helpMounts: 0,
+  palette: undefined as boolean | undefined, newAgent: undefined as boolean | undefined, mounts: 0,
+  fail: false, failNewAgent: false, failed: 0,
+  sidebarFull: 0, sidebarRail: 0,
+}));
 vi.mock("./views/Palette", async () => {
   const { useEffect } = await import("react");
   return {
@@ -28,7 +33,10 @@ vi.mock("./views/NewAgent", () => ({
     return null;
   },
 }));
-vi.mock("./views/Sidebar", () => ({ Sidebar: () => null, SidebarRail: () => null }));
+vi.mock("./views/Sidebar", () => ({
+  Sidebar: () => { seen.sidebarFull++; return null; },
+  SidebarRail: () => { seen.sidebarRail++; return null; },
+}));
 vi.mock("./views/Home", () => ({ Home: () => null }));
 vi.mock("./views/NewWorktreeHost", () => ({ NewWorktreeHost: () => null }));
 vi.mock("./views/SidePanel", () => ({ SidePanel: () => null }));
@@ -53,6 +61,8 @@ import { setToken } from "./lib/api";
 import { closePalette, openPalette } from "./lib/palette";
 import { openNewAgent } from "./lib/new-agent";
 import { closeHelp } from "./lib/shortcut-help";
+import { setSidebarCollapsed } from "./lib/layout";
+import { askChoice, askConfirm, answerAsk } from "./lib/node-ask";
 import { App } from "./App";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -87,7 +97,9 @@ beforeEach(() => {
   seen.helpMounts = 0;
   seen.mounts = seen.failed = 0;
   seen.fail = seen.failNewAgent = false;
+  seen.sidebarFull = seen.sidebarRail = 0;
   reported.list = [];
+  setSidebarCollapsed(false);
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
   history.replaceState(null, "", "/");
   host = document.createElement("div");
@@ -100,11 +112,37 @@ afterEach(() => {
   host.remove();
   closePalette();
   closeHelp();
+  answerAsk();
+  setSidebarCollapsed(false);
   reset();
   vi.unstubAllGlobals();
 });
 
+const dialogButton = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find((b) => b.textContent?.trim() === label);
+
 describe("the palette and the new-agent dialog", () => {
+  it("keeps safety questions mounted when the wide sidebar is only a rail", async () => {
+    await act(() => refresh());
+    setSidebarCollapsed(true);
+    act(() => root.render(<App />));
+    await flush();
+    await until(() => expect(seen.sidebarRail).toBeGreaterThan(0));
+    expect(seen.sidebarFull).toBe(0);
+
+    let confirmed: Promise<boolean> | undefined;
+    act(() => { confirmed = askConfirm("Clear the main chat?", "Choose explicitly.", "Clear"); });
+    await until(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Choose explicitly."));
+    act(() => dialogButton("Clear")!.click());
+    await expect(confirmed).resolves.toBe(true);
+
+    let choice: Promise<"primary" | "secondary" | null> | undefined;
+    act(() => { choice = askChoice("Send with attachments?", "Choose a destination.", "Send to Persona", "Open task chat"); });
+    await until(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Choose a destination."));
+    act(() => dialogButton("Open task chat")!.click());
+    await expect(choice).resolves.toBe("secondary");
+  });
+
   it("keeps the help shortcut live before the dialog loads and retains its mount across close and reopen", async () => {
     await act(() => refresh());
     await act(async () => root.render(<App />)); await flush();

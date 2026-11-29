@@ -177,11 +177,15 @@ describe("MCP 表单卡片", () => {
     expect(input("令牌").value).toBe("");
   });
 
-  it("子集之外的表单没有提交，叫你到终端处理", () => {
-    render(formIx({ type: "object", properties: { x: { type: "object" } } }));
+  it.each([true, false])("子集之外的表单没有提交，提示不假设交回按钮存在（no_hand_back=%s）", (noHandBack) => {
+    render({ ...formIx({ type: "object", properties: { x: { type: "object" } } }), no_hand_back: noHandBack });
     expect(button("提交")).toBeUndefined();
     expect(button("拒绝")).toBeTruthy();
-    expect(host.textContent).toContain("终端");
+    expect(host.textContent).toContain(t("chat-interactions.unsupported_form"));
+    expect(t("chat-interactions.unsupported_form")).not.toContain(t("chat-interactions.hand_back"));
+    expect(host.textContent).not.toMatch(/terminal|终端|ターミナル/i);
+    if (noHandBack) expect(button(t("chat-interactions.hand_back"))).toBeUndefined();
+    else expect(button(t("chat-interactions.hand_back"))).toBeTruthy();
   });
 });
 

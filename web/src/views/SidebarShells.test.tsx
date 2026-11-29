@@ -167,7 +167,7 @@ describe("Sidebar unified active shell tabs", () => {
     const workspaceList = agentLink.closest(".sidebar-indent");
     expect(workspaceList?.contains(shellLink)).toBe(true);
 
-    // Leading icon-column alignment: ShellRow reserves the exact same 24px avatar slot + 14px status-dot slot + gap-2 as SessionRow.
+    // Leading icon-column alignment: ShellRow reserves the exact same 16px mark slot + 14px status-dot slot + gap-2 as SessionRow.
     expect(agentLink.className).toContain("gap-2");
     expect(shellLink.className).toContain("gap-2");
     expect(agentLink.className).toContain("px-2");
@@ -178,9 +178,9 @@ describe("Sidebar unified active shell tabs", () => {
     const shellMark = shellLink.querySelector<HTMLElement>("[data-shell-mark]")!;
     const shellStatus = shellLink.querySelector<HTMLElement>("[data-shell-status]")!;
 
-    expect(agentAvatar.style.width).toBe("24px");
-    expect(agentMark.style.width).toBe("14px");
-    expect(shellMark.className).toContain("size-6");
+    expect(agentAvatar.style.width).toBe("16px");
+    expect(agentMark.style.width).toBe("15px");
+    expect(shellMark.className).toContain("size-4");
     expect(shellStatus.className).toContain("size-3.5");
     expect(agentLink.children[1]?.className).toContain("size-3.5");
   });

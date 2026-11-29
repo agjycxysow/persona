@@ -1,6 +1,9 @@
 package prompts
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 func RenderAgentSessionName() string { return render("agents/session_name", nil) }
 
@@ -119,6 +122,13 @@ func RenderAgentWake(w AgentWake) string {
 // reset and its CLI did not say it goes on by itself (agents/limit_continue, docs/assistant/agent-work.md "Usage limits").
 func RenderAgentLimitContinue(language string) string {
 	return render("agents/limit_continue", struct{ Language string }{language})
+}
+
+// RenderRuntimeStepDesyncContinue is what the manager sends a conversation whose runtime cancelled the turn's own queued
+// tool steps (proto.TurnErrorRuntimeStepDesync, docs/assistant/agent-work.md "Runtime step desync"), once per input:
+// tools are the names of the steps that did not run, never their arguments.
+func RenderRuntimeStepDesyncContinue(language string, tools []string) string {
+	return render("agents/runtime_step_desync_continue", struct{ Language, Tools string }{language, strings.Join(tools, ", ")})
 }
 
 // LimitFallbackMarker starts agents/limit_fallback_continue in every language: ParseInjected knows it by this line.

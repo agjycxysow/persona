@@ -637,7 +637,7 @@ internal fun FeishuConnectorPage(
 @Composable
 internal fun ConnectorSignInStep(
     name: String, prompt: BindPrompt, bind: BindState, model: ConnectorSignInModel, deviceLink: Boolean = false,
-    pageScope: CoroutineScope? = null,
+    pageScope: CoroutineScope? = null, onCancel: () -> Unit = model::cancel,
 ) {
     val localScope = rememberCoroutineScope()
     val scope = pageScope ?: localScope
@@ -710,7 +710,17 @@ internal fun ConnectorSignInStep(
             view == StepView.QrLink -> {
                 QrLinkStep(prompt.url.orEmpty(), name)
                 SignInWaiting(stringResource(R.string.settings_src_connector_waiting_confirm))
-                JButton(stringResource(R.string.settings_src_cancel), model::cancel, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
+                JButton(stringResource(R.string.settings_src_cancel), onCancel, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
+            }
+            view == StepView.LoopbackOAuth -> {
+                SignInWaiting(stringResource(R.string.settings_ext_auth_waiting_browser))
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                    prompt.url?.takeIf { StepView.isWebLink(it) }?.let { url ->
+                        JButton(stringResource(R.string.settings_ext_auth_open_link), { val _ = runCatching { uri.openUri(url) } }, Modifier.weight(1f),
+                            icon = PersonaIcons.openExternal)
+                    }
+                    JButton(stringResource(R.string.settings_src_cancel), onCancel, Modifier.weight(1f), kind = JButtonKind.Secondary)
+                }
             }
             view == StepView.Unknown || view == StepView.Incomplete ->
                 CannotDrawStep(prompt, bind.sending, { (pageScope ?: scope).launch { model.start() } }, model::cancel)

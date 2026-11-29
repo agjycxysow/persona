@@ -254,4 +254,92 @@ class FirstMessageTest {
         rule.setContent { PersonaTheme(reduceMotion = true, style = AppStyle.Glass) { AssistantPendingConversation(emptyList(), null) } }
         rule.onAllNodesWithTag("assistant-pending-day").assertCountEquals(0)
     }
+
+    @Test fun firstMessagePendingHidesDuplicateBottomStatusLineInEveryStyle() {
+        var style by mutableStateOf(AppStyle.Glass)
+        val hub = Hub().apply { gate = CompletableDeferred() }
+        mount(hub) { style }
+        send("Plan a weekend in the mountains")
+        for (s in AppStyle.entries) {
+            rule.runOnIdle { style = s }
+            rule.waitForIdle()
+            rule.onNodeWithTag("assistant-first-sending").assertExists()
+            rule.onAllNodesWithText("Sending…").assertCountEquals(1)
+            // The footer StatusLine ("Sending", without ellipsis) must stay hidden while FirstMessagePending renders TypingLine.
+            rule.onAllNodesWithText("Sending").assertCountEquals(0)
+        }
+        rule.runOnIdle { hub.gate?.complete(Unit) }
+        rule.waitUntil(5_000) { hub.sent.isNotEmpty() }
+    }
+
+    @Test fun pendingConversationDeduplicatesTopStatusLineWhenBubblesShowSendingBadge() {
+        val sendingMsg = OutboxMessage("c1", main, "First queued message", DeliveryState.Sending, mainTarget = true)
+        val sentMsg = OutboxMessage("c1", main, "First queued message", DeliveryState.Sent, mainTarget = true)
+        val sendingReceipt = MessageSendReceipt(main, "c1", "sending", java.time.Instant.now())
+        val unknownReceipt = MessageSendReceipt(main, "c0", "unknown", java.time.Instant.now())
+        var messages by mutableStateOf(listOf(sendingMsg))
+        var receipts by mutableStateOf<List<MessageSendReceipt>>(emptyList())
+        var style by mutableStateOf(AppStyle.Glass)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, style = style) {
+                AssistantPendingConversation(messages, null, receipts = receipts)
+            }
+        }
+        // 1. Bubble in Sending state: PendingBadge renders "Sending" once, top StatusLine does not duplicate it.
+        for (s in AppStyle.entries) {
+            rule.runOnIdle { style = s }
+            rule.waitForIdle()
+            rule.onAllNodesWithText("Sending").assertCountEquals(1)
+        }
+        // 2. Sent bubble with "sending" receipt: PendingBadge renders "Sending" once, top StatusLine does not duplicate it.
+        rule.runOnIdle { messages = listOf(sentMsg); receipts = listOf(sendingReceipt) }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("Sending").assertCountEquals(1)
+        // 3. Sending bubble + unconfirmed receipt: bubble keeps "Sending" once and top StatusLine keeps unconfirmed notice.
+        rule.runOnIdle { messages = listOf(sendingMsg); receipts = listOf(unknownReceipt) }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("Sending").assertCountEquals(1)
+        rule.onNodeWithText("Last action's result is unconfirmed").assertExists()
+        // 4. Empty list + "sending" receipt: top StatusLine keeps the "Sending" fallback.
+        rule.runOnIdle { messages = emptyList(); receipts = listOf(sendingReceipt) }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("Sending").assertCountEquals(1)
+    }
+
+    @Test fun blankPageAndPendingStatusHelpersPreserveFallbackAndUnconfirmed() {
+        val sendingReceipt = MessageSendReceipt(main, "c1", "sending", java.time.Instant.now())
+        val unknownReceipt = MessageSendReceipt(main, "c0", "unknown", java.time.Instant.now())
+        val processingReceipt = MessageSendReceipt(main, "c1", "processing", java.time.Instant.now())
+
+        // Blank-page helper: hides footer StatusLine while FirstMessagePending is actively sending.
+        assertNull(blankPageStatusLine(null, false, FirstMessage("hello", failed = false), sending = true, "c1", emptyList()))
+        assertNull(blankPageStatusLine(null, false, FirstMessage("hello", failed = false), sending = true, "c1", listOf(sendingReceipt)))
+        // Keeps no-bubble fallback when sending directly to the main queue (firstMessage == null).
+        val fallback = blankPageStatusLine(null, false, firstMessage = null, sending = true, "c1", emptyList())
+        assertEquals(StatusLineKind.Submitting, resolveStatusLine(fallback!!)?.kind)
+        // Keeps processing/unconfirmed receipts on blank page when FirstMessagePending is not sending.
+        assertEquals(
+            StatusLineKind.Processing,
+            resolveStatusLine(blankPageStatusLine(null, false, null, sending = false, null, listOf(processingReceipt))!!)?.kind,
+        )
+        assertEquals(
+            StatusLineKind.Unconfirmed,
+            resolveStatusLine(blankPageStatusLine(null, false, FirstMessage("hello", failed = true), sending = false, null, listOf(unknownReceipt))!!)?.kind,
+        )
+        // Hidden when an active session or main queue is displayed.
+        assertNull(blankPageStatusLine(main, false, null, sending = true, "c1", emptyList()))
+        assertNull(blankPageStatusLine(null, true, null, sending = true, "c1", emptyList()))
+
+        // Pending-conversation helper: suppresses Submitting when a bubble shows PendingStatus.Sending.
+        val sendingMsg = OutboxMessage("c1", main, "hello", DeliveryState.Sending, mainTarget = true)
+        assertNull(resolveStatusLine(pendingConversationStatus(null, listOf(sendingMsg))))
+        assertEquals(
+            StatusLineKind.Unconfirmed,
+            resolveStatusLine(pendingConversationStatus(null, listOf(sendingMsg), listOf(unknownReceipt)))?.kind,
+        )
+        assertEquals(
+            StatusLineKind.Submitting,
+            resolveStatusLine(pendingConversationStatus(null, emptyList(), listOf(sendingReceipt)))?.kind,
+        )
+    }
 }

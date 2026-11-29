@@ -123,6 +123,9 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 	stop := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if node.SocketHandoverSupported {
+		node.RetainSockets() // node.sock and runtime.sock stay listening between owners and through an exec (sockkeep.go)
+	}
 	transport, err := node.OpenResidentTransport()
 	if err != nil {
 		return err
@@ -151,11 +154,12 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 		if err != nil {
 			return err
 		}
-		files, err := prepareResidentRecovery(transport, check.ResidentHandover)
+		files, err := prepareResidentRecovery(transport, check.ResidentHandover, check.SocketHandover)
 		if err != nil {
 			return err
 		}
 		if files == nil {
+			markRestart(log.Default())
 			return nodeupdate.Restart(updater.Executable())
 		}
 		defer files.Close()
@@ -203,7 +207,8 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 			}
 			// A build a deployment or tailcat put in place runs signed too; an update's commit signed its own.
 			updater.SignInstalled(ctx)
-			if err := preflightResidentReload(ctx, logger, updater.Executable(), b.Program); err != nil {
+			check, err := preflightResidentReplacement(ctx, logger, updater.Executable(), b.Program)
+			if err != nil {
 				if updateID != "" {
 					reload.SetUpdateDraining("", "")
 					updater.PreflightFailed(updateID, err)
@@ -223,7 +228,7 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 			var files *node.ResidentFiles
 			if node.ResidentHandoverSupported {
 				var err error
-				if files, err = transport.PrepareExec(); err != nil {
+				if files, err = transport.PrepareExec(check.SocketHandover); err != nil {
 					reload.Resume()
 					if updateID != "" {
 						reload.SetUpdateDraining("", "")
@@ -290,12 +295,21 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 		}
 		if ho.files == nil {
 			logger.Printf("restarting on %s", updater.Executable())
+			markRestart(logger)
 			return nodeupdate.Restart(updater.Executable())
 		}
 		logger.Printf("restarting on %s with the retained attach listener", updater.Executable())
 		return ho.files.Exec(updater.Executable(), os.Args, os.Environ())
 	default:
 		return err
+	}
+}
+
+// markRestart leaves the restart mark for a node that starts again as a new process (no exec keeps its sockets):
+// hooks dialing in the gap wait a few seconds for it (nodeclient/restartmark.go).
+func markRestart(logger *log.Logger) {
+	if err := node.MarkRestart(); err != nil {
+		logger.Printf("restart mark: %v", err)
 	}
 }
 

@@ -63,8 +63,6 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
     val glass by store.glass.collectAsState()
     val palette = PersonaTheme.palette
     Column(modifier.fillMaxWidth()) {
-        SidebarOptions(store)
-        Spacer(Modifier.height(Tokens.Space.l))
         Text(stringResource(R.string.settings_style_intro), style = PersonaTheme.type.callout, color = palette.ink2)
         Spacer(Modifier.height(Tokens.Space.l))
         AppStyle.entries.forEach { style ->
@@ -78,7 +76,7 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         if (current == AppStyle.Glass) {
             JSectionHeader(stringResource(R.string.settings_style_transparency))
             JSegmented(GlassPreference.entries.map { JSegment(it.label) }, GlassPreference.entries.indexOf(glass), { store.setGlass(GlassPreference.entries[it]) })
-            Spacer(Modifier.height(10.dp.dense))
+            Spacer(Modifier.height(Tokens.Space.s))
             Text(
                 stringResource(when (glass) {
                     GlassPreference.Auto -> R.string.settings_style_glass_auto
@@ -87,9 +85,41 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
                 style = PersonaTheme.type.caption, color = palette.ink3,
             )
         }
+        AgentIconOptions(store)
         // Glass draws the Agents list in the chosen row style (#4338 A9); Brief and Board keep Compact and Detailed (decision 8).
         if (current == AppStyle.Glass && agentsDisplay != null) AgentsListLayout(agentsDisplay)
+        SidebarOptions(store)
+        Spacer(Modifier.height(Tokens.Space.m))
+        NeedsYouAutoOpenOption(store)
         if (agentsDisplay != null) SeenAgentsOptions(agentsDisplay)
+    }
+}
+
+@Composable
+private fun AgentIconOptions(store: AppStyleStore) {
+    val backdrop by store.agentIconBackdrop.collectAsState()
+    val showEngineBadge by store.agentEngineBadge.collectAsState()
+    JSectionHeader(stringResource(R.string.settings_agent_icons))
+    JSegmented(
+        listOf(
+            JSegment(stringResource(R.string.settings_agent_icon_backdrop_bare)),
+            JSegment(stringResource(R.string.settings_agent_icon_backdrop_circle)),
+        ),
+        AgentIconBackdrop.entries.indexOf(backdrop),
+        { store.setAgentIconBackdrop(AgentIconBackdrop.entries[it]) },
+        modifier = Modifier.testTag("settings-agent-icon-backdrop"),
+    )
+    Spacer(Modifier.height(Tokens.Space.s))
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            title = stringResource(R.string.settings_agent_engine_badge),
+            checked = showEngineBadge,
+            onCheckedChange = store::setAgentEngineBadge,
+            modifier = Modifier.testTag("settings-agent-engine-badge"),
+            subtitle = stringResource(R.string.settings_agent_engine_badge_hint),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 3,
+        )
     }
 }
 
@@ -129,6 +159,22 @@ private fun SidebarOptions(store: AppStyleStore) {
         { store.setSidebar(SidebarLayout.entries[it]) },
         modifier = Modifier.testTag("settings-sidebar-layout"),
     )
+}
+
+@Composable
+private fun NeedsYouAutoOpenOption(store: AppStyleStore) {
+    val autoOpen by store.needsYouAutoOpen.collectAsState()
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            title = stringResource(R.string.settings_needs_you_auto_open),
+            checked = autoOpen,
+            onCheckedChange = store::setNeedsYouAutoOpen,
+            modifier = Modifier.testTag("settings-needs-you-auto-open"),
+            subtitle = stringResource(R.string.settings_needs_you_auto_open_hint),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 3,
+        )
+    }
 }
 
 /**

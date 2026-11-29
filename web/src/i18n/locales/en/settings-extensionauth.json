@@ -20,5 +20,11 @@
   "copy_link": "Copy link",
   "link_copied": "Link copied",
   "copy_failed": "Couldn't copy",
-  "qr_other_phone": "Or scan it with another phone"
+  "qr_other_phone": "Or scan it with another phone",
+  "waiting_callback": "Waiting for sign-in to finish in your browser…",
+  "loopback_remote_hint": "Automatic callback isn't available from a remote address. Sign in with one tap in the paired mobile app to sync automatically, or open the link below and paste the result here.",
+  "loopback_denied": "Authorization was cancelled or denied. Start again to try once more.",
+  "loopback_expired": "The sign-in session expired. Start again to get a new link.",
+  "loopback_failed": "Couldn't finish sign-in from the callback. Start again to try once more.",
+  "start_again": "Start again"
 }

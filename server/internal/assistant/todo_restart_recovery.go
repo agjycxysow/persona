@@ -403,7 +403,7 @@ func (s *Service) todoRecoveryStore() todoRecoveryStore {
 // under todos_v2. When todos_v2 is disabled, it is a 100% no-op. If the task is already
 // completed/cancelled, any existing recovery attempt counter is reset.
 func (s *Service) RecordSupervisedTaskActive(ctx context.Context, todoID, machineID, sessionID, bootEpoch string) error {
-	if s == nil || !s.settings(ctx).todosV2On() {
+	if s == nil || !s.supervisedTaskRecoveryEnabled(ctx) {
 		return nil
 	}
 	todoID = strings.TrimSpace(todoID)
@@ -446,7 +446,7 @@ func (s *Service) RecordSupervisedTaskActive(ctx context.Context, todoID, machin
 // ResetSupervisedTaskRecovery resets the recovery attempt counter when a task resumes
 // normal progress or completes. Completely bypassed when todos_v2 is off.
 func (s *Service) ResetSupervisedTaskRecovery(ctx context.Context, todoID string) error {
-	if s == nil || !s.settings(ctx).todosV2On() {
+	if s == nil || !s.supervisedTaskRecoveryEnabled(ctx) {
 		return nil
 	}
 	st := s.todoRecoveryStore()

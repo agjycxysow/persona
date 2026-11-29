@@ -46,6 +46,9 @@ func (f *handoffSecretsFake) RefreshLauncherSecret(context.Context, string, stri
 	return nil
 }
 func (f *handoffSecretsFake) ForgetLauncherSecrets(string) {}
+func (f *handoffSecretsFake) ChannelSecret(context.Context, string, string) (string, error) {
+	return "", nil
+}
 func (f *handoffSecretsFake) RetainLauncherSecrets(context.Context, func(string, string, string) bool) {
 }
 func (f *handoffSecretsFake) SecretReference(context.Context, string) *extmgr.SecretReferenceView {

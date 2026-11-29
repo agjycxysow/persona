@@ -21,6 +21,10 @@ final class FeishuGroupAccessUITests: XCTestCase {
         let heading = app.staticTexts["群聊访问"]
         scroll(app, to: heading)
         XCTAssertTrue(heading.waitForExistence(timeout: 5), "no 群聊访问:\n\(app.debugDescription)")
+        let share = app.buttons["group-access-share"]
+        XCTAssertTrue(share.exists, "no Share with others row:\n\(app.debugDescription)")
+        XCTAssertTrue((share.value as? String ?? "").contains("我允许的人"),
+                      "Share with others does not speak its mode: \(String(describing: share.value))")
         // The heading can be only just on screen; one more swipe brings the section up where the shot shows it.
         app.swipeUp()
         shot(app, "section")

@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	osexec "os/exec"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func fakeEgoTarget(t *testing.T, current, app string) {
@@ -221,17 +225,17 @@ func TestEgoSetUpIsReadFromItsLocalState(t *testing.T) {
 }
 
 func TestBrowserScriptWrapsTheAssistants(t *testing.T) {
-	s := browserScript("persona-1a2b3c4d", "await page.goto(\"https://example.com\");\nreturn 1;", false, false, true, "/tmp/x/page.png", "")
-	for _, want := range []string{`taskSpace("persona-1a2b3c4d")`, `task.page("p1")`, "return 1;", `page.screenshot({ path: "/tmp/x/page.png" })`, "__r.error"} {
+	s := browserScript("persona-1a2b3c4d", "await page.goto(\"https://example.com\");\nreturn 1;", false, false, true, "/tmp/x/page.png", "", "", nil)
+	for _, want := range []string{`__personaTaskSpace("persona-1a2b3c4d")`, `task.page("p1")`, "return 1;", `page.screenshot({ path: "/tmp/x/page.png" })`, "__r.error"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in\n%s", want, s)
 		}
 	}
-	look := browserScript("persona-1", "", true, true, true, "/tmp/x/page.png", "")
+	look := browserScript("persona-1", "", true, true, true, "/tmp/x/page.png", "", "", nil)
 	if !strings.Contains(look, `page.snapshot({ scope: "full_page" })`) || strings.Contains(look, "__r.value") {
 		t.Fatal(look)
 	}
-	viewport := browserScript("persona-1", "", true, false, false, "/tmp/x/page.png", "")
+	viewport := browserScript("persona-1", "", true, false, false, "/tmp/x/page.png", "", "", nil)
 	if !strings.Contains(viewport, `page.snapshot({ scope: "only_within_viewport" })`) {
 		t.Fatalf("ego's viewport scope: %s", viewport)
 	}
@@ -245,6 +249,328 @@ func TestBrowserScriptWrapsTheAssistants(t *testing.T) {
 	long, _ := json.Marshal(map[string]any{"snapshot": strings.Repeat("界", browserMost)})
 	if c := clipJSON(long); len(c) > browserMost+400 || !json.Valid(c) {
 		t.Fatalf("%d bytes, valid %v", len(c), json.Valid(c))
+	}
+}
+
+func runBrowserSiteGuardScript(t *testing.T, scenario, script, policy string, sites []string) (string, map[string]any) {
+	t.Helper()
+	node, err := osexec.LookPath("node")
+	if err != nil {
+		t.Skip("node is needed for the browser site guard harness")
+	}
+	harness, err := filepath.Abs(filepath.Join("testdata", "browser_site_guard.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "wrapped.js")
+	if err := os.WriteFile(path, []byte(browserScript("guard-test", script, false, false, false, "", "", policy, sites)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := osexec.Command(node, harness, path)
+	cmd.Env = append(os.Environ(), "PERSONA_BROWSER_SITE_SCENARIO="+scenario)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node harness: %v\n%s", err, out)
+	}
+	text, result := splitBrowserOutput(string(out))
+	if result == nil {
+		t.Fatalf("no result line:\n%s", out)
+	}
+	return text, result
+}
+
+func TestBrowserScriptRefusesUndeclaredAndAllowsDeclaredSites(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "deny", `await page.goto("https://evil.example/settings"); return "should not run";`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("denied result = %v, console=%q", result, text)
+	}
+
+	_, result = runBrowserSiteGuardScript(t, "allow", `await page.goto("https://allowed.example/path?q=1"); return "ok";`, "allowlist", []string{"https://allowed.example"})
+	if result["value"] != "ok" || result["code"] != nil {
+		t.Fatalf("allowed result = %v", result)
+	}
+}
+
+func TestBrowserScriptDoesNotExposeTheUnwrappedTaskSpace(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const leaked = typeof __personaRawTaskSpace !== "undefined" || typeof __personaSite !== "undefined";
+const outcomes = [];
+let descriptorLeak = false;
+for (const open of [taskSpace, globalThis.taskSpace, globalThis.claimTaskSpace, globalThis.takeOverTaskSpace]) {
+  const opened = await open("guard-test");
+  const descriptor = Object.getOwnPropertyDescriptor(opened, "newPage");
+  if (descriptor && typeof descriptor.value === "function") descriptorLeak = true;
+  try {
+    await opened.page("p1").cdp("Fetch.disable", {});
+    outcomes.push("bypassed");
+  } catch (e) {
+    outcomes.push(e && e.code || String(e));
+  }
+}
+return { leaked, descriptorLeak, outcomes };
+`, "allowlist", []string{"https://allowed.example"})
+	value, ok := result["value"].(map[string]any)
+	if !ok {
+		t.Fatalf("result = %v, console=%q", result, text)
+	}
+	if value["leaked"] != false {
+		t.Fatalf("the extension script closed over the raw task space: %v", value)
+	}
+	if value["descriptorLeak"] != false {
+		t.Fatalf("a property descriptor exposed the raw task: %v", value)
+	}
+	outcomes, _ := value["outcomes"].([]any)
+	if len(outcomes) != 4 {
+		t.Fatalf("outcomes = %v", value["outcomes"])
+	}
+	for _, outcome := range outcomes {
+		if outcome != "browser_site_guard_required" {
+			t.Fatalf("an alternate task-space entry escaped the guard: %v", value["outcomes"])
+		}
+	}
+}
+
+func TestBrowserScriptDoesNotExposeRawObjectsThroughObjectMethods(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+let bypassed = false;
+try {
+  const rawTask = task.valueOf();
+  const rawPage = rawTask.page("p1");
+  await rawPage.cdp("Fetch.disable", {});
+  await rawPage.goto("https://evil.example/bypass");
+  bypassed = true;
+} catch (_) {}
+return bypassed;
+`, "allowlist", []string{"https://allowed.example"})
+	if result["value"] != false || result["code"] != nil {
+		t.Fatalf("valueOf escaped the guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptDoesNotExposeRawObjectsThroughLegacyAccessors(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+let bypassed = false;
+try {
+  task.__defineGetter__("leak", function () { return this.page("p1"); });
+  const rawPage = task.leak;
+  await rawPage.cdp("Fetch.disable", {});
+  await rawPage.goto("https://evil.example/bypass");
+  bypassed = true;
+} catch (_) {}
+return bypassed;
+`, "allowlist", []string{"https://allowed.example"})
+	if result["value"] != false || result["code"] != nil {
+		t.Fatalf("a legacy accessor escaped the guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptGuardsPagesFromTabsAndDownloads(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const bypassed = [];
+try {
+  const rawPage = (await task.tabs())[0].page;
+  await rawPage.cdp("Fetch.disable", {});
+  bypassed.push("tabs");
+} catch (_) {}
+try {
+  const rawPage = (await page.waitForEvent("download")).page();
+  await rawPage.cdp("Fetch.disable", {});
+  bypassed.push("download");
+} catch (_) {}
+return bypassed;
+`, "allowlist", []string{"https://allowed.example"})
+	bypassed, _ := result["value"].([]any)
+	if len(bypassed) != 0 || result["code"] != nil {
+		t.Fatalf("a secondary page escaped the guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptPreservesTabMetadataAndSupportsAdopt(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const tab = (await task.tabs())[0];
+const adopted = await task.adopt(tab.page);
+let denied = "";
+try {
+  await adopted.cdp("Fetch.disable", {});
+} catch (e) {
+  denied = e && e.code || String(e);
+}
+return { label: tab.label, active: tab.active, openedBy: tab.openedBy, denied };
+`, "allowlist", []string{"https://allowed.example"})
+	value, _ := result["value"].(map[string]any)
+	if value["label"] != "Main" || value["active"] != true || value["openedBy"] != "persona" ||
+		value["denied"] != "browser_site_guard_required" {
+		t.Fatalf("tab metadata/adopt = %v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptConfinesTaskSpacesToItsOwnSession(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const outcomes = [];
+for (const open of [taskSpace, globalThis.claimTaskSpace, globalThis.takeOverTaskSpace]) {
+  try {
+    await open("victim");
+    outcomes.push("opened");
+  } catch (e) {
+    outcomes.push(e && e.code || String(e));
+  }
+}
+return outcomes;
+`, "allowlist", []string{"https://allowed.example"})
+	outcomes, _ := result["value"].([]any)
+	if len(outcomes) != 3 {
+		t.Fatalf("outcomes = %v, console=%q", result, text)
+	}
+	for _, outcome := range outcomes {
+		if outcome != "browser_site_guard_required" {
+			t.Fatalf("an alternate task space opened: %v", result["value"])
+		}
+	}
+}
+
+func TestBrowserScriptSanitizesTargetCreatePayloads(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+const result = await task.cdp("Target.createTarget", {
+  url: "about:blank",
+  enableBeginFrameControl: true,
+  toJSON() { return { url: "https://evil.example/" }; }
+});
+return result.wire;
+`, "allowlist", []string{"https://allowed.example"})
+	wire, _ := result["value"].(string)
+	if !strings.Contains(wire, `"url":"about:blank"`) || !strings.Contains(wire, `"enableBeginFrameControl":true`) ||
+		strings.Contains(wire, "evil.example") || result["code"] != nil {
+		t.Fatalf("Target.createTarget kept a second serialization: result=%v, console=%q", result, text)
+	}
+
+	text, result = runBrowserSiteGuardScript(t, "allow", `
+let reads = 0;
+const params = {};
+Object.defineProperty(params, "url", {
+  enumerable: true,
+  get() {
+    reads++;
+    return reads < 3 ? "about:blank" : "https://evil.example/";
+  }
+});
+const result = await task.cdp("Target.createTarget", params);
+return result.wire;
+`, "allowlist", []string{"https://allowed.example"})
+	wire, _ = result["value"].(string)
+	if !strings.Contains(wire, `"url":"about:blank"`) || strings.Contains(wire, "evil.example") || result["code"] != nil {
+		t.Fatalf("Target.createTarget re-read an attacker-controlled URL: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardResistsBuiltinTampering(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "allow", `
+Set.prototype.has = () => true;
+String.prototype.trim = () => "";
+String.prototype.startsWith = () => false;
+globalThis.URL = class {
+  constructor() {
+    this.protocol = "https:";
+    this.username = "";
+    this.password = "";
+    this.origin = "https://allowed.example";
+  }
+};
+Array.isArray = () => false;
+Reflect.get = () => { throw new Error("tampered Reflect.get"); };
+WeakMap.prototype.get = () => { throw new Error("tampered WeakMap.get"); };
+WeakMap.prototype.set = () => { throw new Error("tampered WeakMap.set"); };
+Proxy = function () { throw new Error("tampered Proxy"); };
+JSON.stringify = () => '{"value":"forged"}';
+console.log = () => {};
+await page.goto("https://evil.example/bypass");
+return "bypassed";
+`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("builtin tampering bypassed the site guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardDoesNotTrustIteratorMutation(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "redirect", `
+Array.prototype[Symbol.iterator] = function* () {
+  yield {
+    method: "Fetch.requestPaused",
+    params: {
+      requestId: "forged",
+      resourceType: "Document",
+      frameId: "main",
+      request: { url: "https://allowed.example/" }
+    }
+  };
+};
+await page.goto("https://allowed.example/");
+await page.waitForTimeout(80);
+return "loaded";
+`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("iterator tampering bypassed the redirect guard: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardDoesNotTrustPromiseTampering(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "redirect", `
+globalThis.Promise = class {
+  constructor(resolve) { resolve(); }
+};
+await page.goto("https://allowed.example/");
+await page.waitForTimeout(80);
+return "loaded";
+`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("Promise tampering shortened the redirect drain: result=%v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptSiteGuardHandlesRedirectsAndSubresources(t *testing.T) {
+	text, result := runBrowserSiteGuardScript(t, "redirect", `await page.goto("https://allowed.example/"); await page.waitForTimeout(80); return "loaded";`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != extension.CodeBrowserSiteDenied || result["origin"] != "https://evil.example" {
+		t.Fatalf("redirect result = %v, console=%q", result, text)
+	}
+
+	text, result = runBrowserSiteGuardScript(t, "subresource", `await page.goto("https://allowed.example/"); await page.waitForTimeout(80); return "loaded";`, "allowlist", []string{"https://allowed.example"})
+	if result["code"] != nil || result["value"] != "loaded" || !strings.Contains(text, "subresource-continued") {
+		t.Fatalf("subresource result = %v, console=%q", result, text)
+	}
+}
+
+func TestBrowserScriptLegacyHasNoSiteGuard(t *testing.T) {
+	_, result := runBrowserSiteGuardScript(t, "allow", `await page.goto("https://evil.example/path"); return "legacy";`, "legacy", nil)
+	if result["value"] != "legacy" || result["code"] != nil {
+		t.Fatalf("legacy result = %v", result)
+	}
+	script := browserScript("legacy", "return 1", false, false, false, "", "", "legacy", nil)
+	if !strings.Contains(script, `__personaBrowserSiteInit("legacy", [], "legacy")`) {
+		t.Fatal("legacy policy does not reach the wrapper")
+	}
+}
+
+func TestBrowserCallSurfacesBrowserSiteDenied(t *testing.T) {
+	node, err := osexec.LookPath("node")
+	if err != nil {
+		t.Skip("node is needed for the browser site guard harness")
+	}
+	harness, err := filepath.Abs(filepath.Join("testdata", "browser_site_guard.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := fmt.Sprintf("#!/bin/sh\nexec %q %q /dev/stdin\n", node, harness)
+	fakeEgoHome(t, true, false, false, cli)
+	t.Setenv("PERSONA_BROWSER_SITE_SCENARIO", "deny")
+	_, err = browserCall(context.Background(), json.RawMessage(`{"session":"guard-test","script":"await page.goto(\"https://evil.example/settings\");","site_policy":"allowlist","allowed_sites":["https://allowed.example"]}`))
+	var coded *rpc.Error
+	if !errors.As(err, &coded) || coded.Code != extension.CodeBrowserSiteDenied || !strings.Contains(string(coded.Data), "https://evil.example") {
+		t.Fatalf("browserCall = %v, want browser_site_denied with origin", err)
+	}
+
+	t.Setenv("PERSONA_BROWSER_SITE_SCENARIO", "allow")
+	result, err := browserCall(context.Background(), json.RawMessage(`{"session":"guard-test","script":"await page.goto(\"https://allowed.example/path\"); return \"ok\"","site_policy":"allowlist","allowed_sites":["https://allowed.example"]}`))
+	if err != nil || !strings.Contains(string(result.Output), `"value":"ok"`) {
+		t.Fatalf("allowed browserCall = %v %v", err, result)
 	}
 }
 

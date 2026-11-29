@@ -58,7 +58,13 @@ const (
 	CodeNoCapability     = "no_capability"
 	CodeNoContribution   = "no_contribution"
 	CodePermissionDenied = "permission_denied"
-	CodeTimeout          = "timeout"
+	// CodeBrowserSiteDenied: browser.run tried to navigate an extension task space to an origin not in
+	// permissions.browser.sites. Data carries {"origin":"https://…"}.
+	CodeBrowserSiteDenied = "browser_site_denied"
+	// CodeBrowserSiteGuardUnavailable: the paired node cannot enforce an extension's declared browser sites, so
+	// browser.run is refused rather than silently running without the allowlist.
+	CodeBrowserSiteGuardUnavailable = "browser_site_guard_unavailable"
+	CodeTimeout                     = "timeout"
 	// CodeUnsupported: not this contribution's (a quota plugin asked about a gateway it does not read).
 	CodeUnsupported = "unsupported"
 )

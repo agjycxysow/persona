@@ -8,7 +8,7 @@ import { answerLines, endedText, type Resolution, type ResolveResult } from "./a
 import { fields } from "./elicitation";
 import { interactionCanAnswer } from "./format";
 import { apiOp } from "./ops";
-import { endInteraction, getSession, keepDelegated, useStore } from "./store";
+import { endInteraction, markCardAnswerQueued, getSession, keepDelegated, useStore } from "./store";
 import { isSecretHandoff, isSecretRun, secretRunInput } from "./tool-detail";
 import { isSessionReview } from "./types";
 import { supervisorHeld } from "./supervisor-held";
@@ -168,6 +168,12 @@ export function usePendingLine(ix: Interaction): { pending: boolean; line: strin
     const timer = setTimeout(() => setLate(true), PENDING_LINE_MS);
     return () => clearTimeout(timer);
   }, [answer]);
+  switch (ix.answer_delivery) {
+    case "queued": return { pending: true, line: t("chat-interactions.answer_queued") };
+    case "unconfirmed": return { pending: true, line: t("chat-interactions.answer_unconfirmed") };
+    case "input_draft": return { pending: !!answer, line: t("chat-interactions.answer_draft") };
+    case "dialog_open": return { pending: !!answer, line: t("chat-interactions.answer_dialog") };
+  }
   if (!answer || !(offline || late)) return { pending: !!answer, line: "" };
   const words = answerLines(ix, answer).map((l) => l.answer).join(t("lib-answered.separator"));
   return { pending: true, line: t(offline ? "chat-interactions.pending_offline" : "chat-interactions.pending_sending", { answer: words }) };
@@ -177,8 +183,13 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
   try {
     // one op id for this answer: sent again through a gap (a hub restart), it is taken once
     const occurrence = ix.created_at ? { "X-Persona-Interaction-Created-At": ix.created_at } : undefined;
+    const delivery = ix.can_queue_answer ? { Prefer: "respond-async" } : undefined;
     const res = await apiOp<ResolveResult>(`/interactions/${enc(ix.id)}/resolve`, { method: "POST", json: body,
-      headers: occurrence || headers ? { ...occurrence, ...headers } : undefined });
+      headers: delivery || occurrence || headers ? { ...delivery, ...occurrence, ...headers } : undefined });
+    if (res?.status === "queued") {
+      markCardAnswerQueued(ix);
+      return { ok: true, already: false };
+    }
     // Answered already (here, its event missed; or elsewhere): the hub says with what, and the card shows that.
     const already = res?.already === true;
     const r: Resolution = already ? (res.resolution ?? {}) : redacted(ix, body);
@@ -194,6 +205,10 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
     endInteraction(ix.id, { ix, resolution: r, already, handedBack });
     return { ok: true, already };
   } catch (e) {
+    if (e instanceof ApiError && e.code === "codex_answer_gone") {
+      endInteraction(ix.id, undefined, ix.created_at);
+      return { ok: false, error: t("chat-interactions.answer_gone") };
+    }
     if (e instanceof ApiError && e.status === 410) {
       endInteraction(ix.id, undefined, ix.created_at); // over (expired, withdrawn, handed back): nothing left to answer
       return { ok: false, error: endedText(e.body.status) };

@@ -7,12 +7,11 @@
   "reason_runtime_not_ready": "\"{runtime}\" is not set up on {machine} yet.",
   "reason_channel_not_ready": "{machine} has no such sign-in or launcher for \"{runtime}\".",
   "reason_channel_out_of_scope": "Channel \"{channel}\" is not shared with {machine}.",
-  "reason_no_launcher": "No launcher runs \"{runtime}\" on channel \"{channel}\" yet. Add a binding for it in the channel first.",
   "reason_bridged_experimental": "Channel \"{channel}\" reaches this through a compatibility bridge (experimental). It may have known issues and is not a default recommendation.",
   "reason_bridge_warning": "Compatibility bridge note: {warning}",
   "reason_effort_clamped": "{model} does not take thinking level {effort}; it will run at {clamped}.",
   "reason_effort_ignored": "\"{runtime}\" takes no thinking level, so {effort} has no effect.",
-  "reason_model_unlisted": "Channel \"{channel}\" lists no models, so whether {model} works is only known when it runs.",
+  "reason_model_unlisted": "Channel \"{channel}\" doesn't list {model}; it is passed through as given, so whether it works is only known when it runs.",
   "reason_machine_offline": "{machine} is offline; it runs once the computer is back.",
   "reason_readiness_unknown": "What is installed on {machine} is not known yet; it is confirmed after its next sync.",
   "err_role": "Changing channels needs full access.",
@@ -25,7 +24,10 @@
   "err_channel_name_taken": "\"{name}\" is already a launcher's name. Choose another channel name, or fold that launcher into the channel.",
   "err_channel_quota": "The usage source of channel \"{channel}\" is not valid: give a source and the claude or codex provider.",
   "err_alias_taken": "Launcher name \"{launcher}\" is already used by \"{channel}\". Choose another alias.",
-  "err_replace": "\"{launcher}\" can't be folded into channel \"{channel}\": it must be a launcher of its own with a binding of the same name in the channel.",
-  "err_runtime_unmanaged": "\"{runtime}\" can't run as a managed launcher, so it can't be bound to a channel.",
-  "err_no_last_good": "This conversation has no record of a run that went well yet."
+  "err_replace": "\"{launcher}\" can't be folded into channel \"{channel}\": it must be a launcher of its own whose runtime speaks one of the channel's protocols (or a direct API it serves), at most one per runtime, at the same address.",
+  "err_no_last_good": "This conversation has no record of a run that went well yet.",
+  "err_channel_key_is_reference": "Channel \"{channel}\": the key field takes the key itself, not a secret reference. Put the reference in the reference field, and it is read once while you save.",
+  "reason_runtime_unmanaged": "\"{runtime}\" can't run as a managed launcher, so it can't use channel \"{channel}\".",
+  "err_channel_runs_nothing": "No runtime speaks what channel \"{channel}\" offers ({offers}), and it has no direct API endpoint.",
+  "err_rotate_manual": "Channel \"{channel}\" has a key typed in, not one read from a secret provider, so there is nothing to read again. Enter the new key to replace it."
 }

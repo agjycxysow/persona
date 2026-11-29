@@ -14,10 +14,11 @@ import { mailSummary, type MailAccount } from "../../../lib/agent-settings";
 import { errorText } from "../../../lib/api";
 import { capabilityText, channelStateText, settingsTarget, type ChannelDetail } from "../../../lib/channels";
 import {
-  connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine, feedsFooter,
-  githubAuth, githubMachineLine, githubMachineWarns, githubOptions, githubScopeAdvice, isEnabled, isSignedIn,
-  setConnector, setGitHubAuth, signsInHere, storesData, switchFooter, switchLabel, undescribed,
-  type ConnectorTone, type GitHubAuth, type HubConnector,
+  connectorState, connectorTone, deleteConnectorArchive, deleteConnectorData, deletedLine, deleteIMessageData,
+  feedsFooter, githubAuth, githubMachineLine, githubMachineWarns, githubOptions, githubScopeAdvice,
+  imessageAIFooter, imessageStatus, isEnabled, isSignedIn, setConnector, setGitHubAuth, setIMessageAI,
+  signsInHere, storesData, switchFooter, switchLabel, undescribed,
+  type ConnectorTone, type GitHubAuth, type HubConnector, type IMessageStatus,
 } from "../../../lib/connectors";
 import { ago } from "../../../lib/format";
 import { accountTitle } from "../../../lib/lark-accounts";
@@ -1087,5 +1088,265 @@ export function LarkCLIIntegratedBanner({
         {t("settings-integrations.larkcli_open_feishu_bot")}
       </Button>
     </div>
+  );
+}
+
+// ── 6. Messages (iMessage) built-in connector (§3.10) ───────────────────────────────────
+
+export function IMessageBuiltinDetail({
+  resourceKey,
+  target,
+  projection,
+  manager,
+  onBack,
+  onSwitchAssistant,
+  onSettings,
+}: BuiltinDetailCommonProps) {
+  const shown = useShownManager();
+  const effectiveManager = manager ?? shown;
+  const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", "imessage");
+  const { connectors, loaded: connectorsLoaded, load: loadConnector, loading: connectorLoading, error: connectorReadError } =
+    useDetailConnectors(["imessage"], manager, !!projection);
+  const connector: HubConnector | undefined = connectors[0];
+  const connectorError = connectorReadError || (connectorsLoaded && !connector ? t("settings-hubconnector.not_on_hub") : "");
+
+  const editConnection = !projection || projectedSections(projection, "connection", "connector").some(editableSection);
+  const editInbox = !projection || projectedSections(projection, "inbox_and_sync", "connector").some(editableSection);
+  const showExternalSources = !projection || projectedSections(projection, "external_sources").some(editableSection);
+
+  const [st, setSt] = useState<IMessageStatus | null>(null);
+  const [aiBusy, setAiBusy] = useState<"" | "ai" | "delete">("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletedNotice, setDeletedNotice] = useState("");
+  const [imsgError, setImsgError] = useState("");
+
+  const loadIMessage = useCallback(() => {
+    imessageStatus(client).then(setSt, () => setSt(null));
+  }, [client]);
+
+  useEffect(() => {
+    loadIMessage();
+  }, [loadIMessage]);
+
+  const reloadFresh = useCallback(() => loadConnector({ fresh: true }), [loadConnector]);
+  const actions = useActions("imessage", reloadFresh, client);
+  const bindingSummary = useExternalBindingSummary(effectiveManager, "imessage");
+
+  const refreshAll = () => {
+    projection?.refresh();
+    void loadConnector({ fresh: true });
+    loadIMessage();
+  };
+
+  const toggleAI = async (on: boolean) => {
+    setAiBusy("ai");
+    try {
+      setSt(await setIMessageAI(on, client));
+      setDeletedNotice("");
+      setImsgError("");
+    } catch (e) {
+      setImsgError(t("settings-hubconnector.imessage_ai_failed", { error: errorText(e) }));
+    } finally {
+      setAiBusy("");
+    }
+  };
+
+  const confirmDeleteData = async () => {
+    setAiBusy("delete");
+    try {
+      setDeletedNotice(deletedLine(await deleteIMessageData(client)));
+      setImsgError("");
+      setConfirmDelete(false);
+    } catch (e) {
+      setImsgError(t("settings-hubconnector.imessage_delete_failed", { error: errorText(e) }));
+      setConfirmDelete(false);
+    } finally {
+      setAiBusy("");
+    }
+  };
+
+  const statusParts = connector
+    ? [
+        connectorState(connector),
+        connector.via || connector.account || "",
+        connector.last_sync ? ago(connector.last_sync) : "",
+      ].filter(Boolean)
+    : [];
+
+  const status = connector ? (
+    <>
+      <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", CONN_DOT[connectorTone(connector)])} />
+      <span className="truncate">{statusParts.join(" · ")}</span>
+    </>
+  ) : projection ? (
+    <ProjectedStatus projection={projection} />
+  ) : undefined;
+
+  const showMasterSwitch = Boolean(editConnection && connector && (signsInHere(connector) || undescribed(connector)));
+  const heroControl = showMasterSwitch && connector ? (
+    <div className="flex items-center gap-2">
+      {actions.busy === "enabled" && <Spinner />}
+      <Switch
+        on={isEnabled(connector)}
+        disabled={!!actions.busy}
+        label={switchLabel(connector)}
+        onChange={(on) => void actions.run("enabled", () => setConnector(connector.id, { enabled: on }, connector.manager, client))}
+      />
+    </div>
+  ) : undefined;
+
+  const ai = st?.ai;
+  const showKnowledgeScope = Boolean(connector && (connector.archive !== undefined || connector.capabilities?.includes("history")));
+  const hasInboxCard = Boolean(
+    connectorError ||
+    !connector ||
+    (editConnection && ai !== undefined) ||
+    (editInbox && (connector.inbox !== undefined || connector.archive !== undefined)) ||
+    showKnowledgeScope,
+  );
+  const showDanger = Boolean(editConnection && ai !== undefined);
+  const readOnlyNotice = projection && !editConnection
+    ? `${t("settings-integrations.projection_read_only")} · ${t("settings-integrations.read_only_admin_hint")}`
+    : undefined;
+
+  const inboxSlot = hasInboxCard ? (
+    <>
+      {connectorError && (
+        <ConnectorReadError error={connectorError} onRetry={() => void loadConnector({ fresh: true })} loading={connectorLoading} />
+      )}
+      {!connector && !connectorError && (
+        <Group><div className="px-4 py-3"><Loading /></div></Group>
+      )}
+      {connector && (
+        <Group
+          anchor="imessage-inbox-handling"
+          footer={ai !== undefined ? imessageAIFooter(ai) : (editInbox ? feedsFooter(connector) || undefined : undefined)}
+        >
+          {editConnection && ai !== undefined && (
+            <div className="flex items-center gap-3 px-4 py-2.5">
+              <Icon name="spark" size={15} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.imessage_ai")}</span>
+              {aiBusy === "ai" && <Spinner />}
+              <Switch on={ai} disabled={!!aiBusy} label={t("settings-hubconnector.imessage_ai")} onChange={(on) => void toggleAI(on)} />
+            </div>
+          )}
+          {editInbox && connector.inbox !== undefined && (
+            <div className="flex items-center gap-3 px-4 py-2.5">
+              <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.to_inbox")}</span>
+              {actions.busy === "inbox" && <Spinner />}
+              <Switch
+                on={connector.inbox}
+                disabled={!!actions.busy}
+                label={t("settings-hubconnector.to_inbox")}
+                onChange={(v) => void actions.run("inbox", () => setConnector(connector.id, { inbox: v }, connector.manager, client))}
+              />
+            </div>
+          )}
+          {editInbox && connector.archive !== undefined && (
+            <div className="flex items-center gap-3 px-4 py-2.5">
+              <span className="min-w-0 flex-1 truncate text-meta text-ink">{t("settings-hubconnector.to_knowledge")}</span>
+              {actions.busy === "archive" && <Spinner />}
+              <Switch
+                on={connector.archive}
+                disabled={!!actions.busy}
+                label={t("settings-hubconnector.to_knowledge")}
+                onChange={(v) => void actions.run("archive", () => setConnector(connector.id, { archive: v }, connector.manager, client))}
+              />
+            </div>
+          )}
+          {showKnowledgeScope && <KnowledgeScopeRow manager={manager} onSettings={onSettings} />}
+          {imsgError && <SettingsHint alert>{imsgError}</SettingsHint>}
+        </Group>
+      )}
+    </>
+  ) : undefined;
+
+  const externalSourcesSlot = showExternalSources && !isExternalSourcesUnsupported(bindingSummary.error) ? (
+    <ConnectedWorkGroup
+      manager={effectiveManager}
+      provider="imessage"
+      summary={bindingSummary}
+      hideEmpty
+      separateFinishedSection
+    />
+  ) : undefined;
+
+  const dangerSlot = showDanger ? (
+    <DangerZone
+      title={t("settings-integrations.danger_data_title")}
+      footer={deletedNotice || undefined}
+    >
+      <Row label={t("settings-hubconnector.imessage_delete")}>
+        <Button
+          tone="quiet"
+          size="sm"
+          disabled={ai || !!aiBusy}
+          className="whitespace-nowrap text-red"
+          onClick={() => setConfirmDelete(true)}
+        >
+          {t("settings-hubconnector.delete")}
+        </Button>
+      </Row>
+    </DangerZone>
+  ) : undefined;
+
+  const dialogs = (
+    <Dialog
+      open={confirmDelete}
+      onClose={() => aiBusy !== "delete" && setConfirmDelete(false)}
+      title={t("settings-hubconnector.imessage_delete_title")}
+      width={420}
+      footer={
+        <>
+          <Button tone="quiet" onClick={() => setConfirmDelete(false)} disabled={aiBusy === "delete"}>
+            {t("common.cancel")}
+          </Button>
+          <Button tone="danger" busy={aiBusy === "delete"} onClick={() => void confirmDeleteData()}>
+            {t("settings-hubconnector.delete")}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-meta leading-relaxed text-ink-2">{t("settings-hubconnector.imessage_delete_message")}</p>
+    </Dialog>
+  );
+
+  return (
+    <IntegrationDetailShell
+      id={target.id}
+      kind="builtin"
+      resourceKey={resourceKey}
+      manager={manager}
+      onBack={onBack}
+      onSwitchAssistant={onSwitchAssistant}
+      onRefresh={refreshAll}
+      refreshDisabled={connectorLoading || projection?.loading}
+      mark={<BuiltinMark id="imessage" />}
+      title={target.name ?? connector?.name ?? "Messages"}
+      badge={originBadgeLabel(projection?.detail.item.origin, "builtin")}
+      status={status}
+      headerLoading={connectorLoading && !connector}
+      headerBody={<p className="text-meta leading-relaxed text-ink-2">{t("settings-hubconnector.imessage_read_only")}</p>}
+      heroControl={heroControl}
+      heroActionStrip={connector?.error ? (
+        <div role="alert" className="flex items-start gap-2 text-label text-red">
+          <Icon name="info" size={14} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 break-words select-text">{connector.error}</span>
+        </div>
+      ) : undefined}
+      heroActionTone={connector?.error ? "danger" : undefined}
+      readOnlyNotice={readOnlyNotice}
+      projection={projection}
+      slots={{
+        inbox: inboxSlot,
+        externalSources: externalSourcesSlot,
+        danger: dangerSlot,
+      }}
+      sectionTitles={{
+        inbox: t("settings-integrations.imessage_section_inbox"),
+        management: "",
+      }}
+      dialogs={dialogs}
+    />
   );
 }

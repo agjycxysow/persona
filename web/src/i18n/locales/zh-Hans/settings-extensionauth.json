@@ -20,5 +20,11 @@
   "copy_link": "复制链接",
   "link_copied": "已复制链接",
   "copy_failed": "复制失败",
-  "qr_other_phone": "也可以使用另一台手机扫码打开"
+  "qr_other_phone": "也可以使用另一台手机扫码打开",
+  "waiting_callback": "正在等待浏览器完成授权回调…",
+  "loopback_remote_hint": "远程访问无法自动接收本机回调。你可以在已配对的手机 App 中一键授权并自动同步，也可以打开下方链接后在此粘贴完成登录。",
+  "loopback_denied": "授权已取消或被拒绝，请重新开始以重试。",
+  "loopback_expired": "本次登录会话已过期，请重新开始以获取新链接。",
+  "loopback_failed": "处理授权回调失败，请重新开始以重试。",
+  "start_again": "重新开始"
 }

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prompt-cache.schema.json",
+  "title": "Prompt cache",
+  "description": "When an idle Agent's prompt cache most likely expires and how much the next message writes to it again (#18249, docs/integrations/claude-integration.md \"Expired prompt cache\"), which the node sends as Session.prompt_cache for a large context.",
+  "x-out": {
+    "go": "server/internal/proto/prompt_cache_gen.go",
+    "ts": "web/src/lib/prompt-cache-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/PromptCacheWire.swift"
+  },
+  "x-guard": ["kotlin", "arkts", "rust"],
+  "$defs": {
+    "PromptCacheTTL": {
+      "type": "string",
+      "enum": [
+        "five_minutes",
+        "one_hour",
+        "unreported"
+      ],
+      "x-enum": "closed",
+      "description": "How long the provider keeps the cache after a request, as the agent's own record of its latest cache write says: five minutes, one hour, or unreported (the record does not say, as through some gateways; Persona then assumes an hour)."
+    },
+    "PromptCache": {
+      "type": "object",
+      "description": "An Agent's prompt cache, sent only while its context is large enough that a cold cache costs much more than usual (proto.PromptCacheMinTokens). Clients show it in an Agent's chat once expires_at has passed and the Agent is not working; not in the assistant's conversations, whose cache keepalive can refresh it (#12786).",
+      "required": [
+        "expires_at",
+        "ttl",
+        "rewrite_tokens"
+      ],
+      "properties": {
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the cache most likely expires: the agent's latest main-thread reply plus ttl (an hour when unreported)."
+        },
+        "ttl": {
+          "$ref": "#/$defs/PromptCacheTTL"
+        },
+        "rewrite_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "About how many tokens the next message writes to the cache again once it has expired: what the model saw in the latest reply (Session.context_tokens)."
+        }
+      }
+    }
+  }
+}

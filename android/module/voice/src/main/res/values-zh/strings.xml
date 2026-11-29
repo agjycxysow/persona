@@ -55,4 +55,5 @@
     <string name="voice_current_voice">当前音色</string>
     <string name="voice_menu_chat">语音对话</string>
     <string name="voice_demo_unavailable">体验模式没有语音对话</string>
+    <string name="voice_speaker_interrupt_hint">轻点「打断」即可停止 Persona 讲话。</string>
 </resources>

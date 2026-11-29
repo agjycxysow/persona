@@ -17,9 +17,12 @@ export function AgentsDisplayRow() {
       {value ? <Switch on={value.show_botmux} disabled={saving} onChange={(on) => void saveAgentsDisplay(on)} label={t("settings.show_botmux")} /> : !error && <Spinner />}
     </Row>
     <SettingsHint>{t("settings.show_botmux_inventory")} <a className="text-accent hover:underline" href={href({ name: "machines" })}>{t("settings.show_botmux_computers")}</a></SettingsHint>
-    {value?.show_botmux && value.botmux_owner_union_id !== undefined && <Suspense fallback={null}>
-      <BotmuxOwnerField saved={value.botmux_owner_union_id} disabled={saving} />
-    </Suspense>}
+    {value?.show_botmux && value.botmux_owner_union_id !== undefined && <details>
+      <summary className="touch-hit cursor-pointer px-4 py-2 text-meta text-ink-2">{t("settings.botmux_owner_details")}</summary>
+      <Suspense fallback={null}>
+        <BotmuxOwnerField saved={value.botmux_owner_union_id} disabled={saving} />
+      </Suspense>
+    </details>}
     {value?.use_herdr_tab_name !== undefined && <Row label={t("settings.use_herdr_tab_name")} hint={t("settings.use_herdr_tab_name_hint")} wrapHint anchor="herdr-tab-session-name">
       <Switch on={value.use_herdr_tab_name} disabled={saving} onChange={(on) => void saveAgentsDisplay({ use_herdr_tab_name: on })} label={t("settings.use_herdr_tab_name")} />
     </Row>}

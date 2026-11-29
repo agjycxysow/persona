@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -186,11 +187,23 @@ type RuntimeCapability struct {
 	EffortVia EffortVia `json:"effort_via,omitempty"`
 	// Efforts are the efforts it takes, weakest first; empty is unknown (any).
 	Efforts []string `json:"efforts,omitempty"`
-	// LiveSwitch are the dimensions a running session can change for its next turn ("model", "effort", "channel").
+	// LiveSwitch are the dimensions a running session changes for its next turn without a restart ("model",
+	// "effort"), as its adapter was measured to do. Only the switch classifier and the node's adapters read it.
 	LiveSwitch []string `json:"live_switch,omitempty"`
-	// Managed: a managed launcher runs it, so a managed channel can bind it.
+	// ResumeAcrossChannel: after a restart on another channel of a protocol it speaks, the runtime resumes the same
+	// session id (its transcript is its own, not the upstream's).
+	ResumeAcrossChannel bool `json:"resume_across_channel,omitempty"`
+	// StartOnly are the settings it takes only when it starts ("base_url", "key", "headers", "proxy").
+	StartOnly []string `json:"start_only,omitempty"`
+	// Families are the model families it was made for ("claude", "gpt", "gemini"); a model of another family runs
+	// on it only through an experimental bridge. Empty: any family.
+	Families []string `json:"families,omitempty"`
+	// Managed: a managed launcher runs it, so it runs on every managed channel that serves a protocol it speaks.
 	Managed bool `json:"managed,omitempty"`
 }
+
+// CanLiveSwitch reports whether a running session of the runtime changes dim without a restart.
+func (c RuntimeCapability) CanLiveSwitch(dim string) bool { return slices.Contains(c.LiveSwitch, dim) }
 
 // Speaks reports whether the runtime speaks p.
 func (c RuntimeCapability) Speaks(p WireProtocol) bool { return slices.Contains(c.Protocols, p) }
@@ -209,6 +222,127 @@ type ChannelEdge struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
+// ModelCaps are what a model can do, as its channel declares it; nil: unknown.
+type ModelCaps struct {
+	// Tools: it calls tools.
+	Tools bool `json:"tools,omitempty"`
+	// Thinking: it thinks before it answers.
+	Thinking bool `json:"thinking,omitempty"`
+	// ThinkingText: its thinking comes back as text.
+	ThinkingText bool `json:"thinking_text,omitempty"`
+	// Images: it reads images.
+	Images bool `json:"images,omitempty"`
+}
+
+// EffortWire is how a channel takes a model's thinking effort on the wire.
+type EffortWire struct {
+	// Via is param (the runtime's own effort setting), model_suffix (the effort folded into the model id) or none.
+	Via EffortVia `json:"via"`
+	// Map is the wire model id of each effort for model_suffix; a level it leaves out is "<model>-<level>".
+	Map map[string]string `json:"map,omitempty"`
+}
+
+// EffortParam is an effort the runtime passes in its own setting (EffortWire.Via).
+const EffortParam EffortVia = "param"
+
+// WireModel is the model id model takes at effort over a model_suffix wire.
+func (w EffortWire) WireModel(model, effort string) string {
+	if id := w.Map[effort]; id != "" {
+		return id
+	}
+	return model + "-" + effort
+}
+
+// ModelPolicyMode is how a channel treats a model it does not list.
+type ModelPolicyMode string
+
+// ModelPolicyFixed runs only the listed models.
+const ModelPolicyFixed ModelPolicyMode = "fixed"
+
+// ModelPolicyPassthrough runs any model id; the list is a recommendation.
+const ModelPolicyPassthrough ModelPolicyMode = "passthrough"
+
+// Valid reports whether m is one of the modes.
+func (m ModelPolicyMode) Valid() bool { return m == ModelPolicyFixed || m == ModelPolicyPassthrough }
+
+// ModelDiscover is where the hub reads a channel's models from (reserved: no reader yet).
+type ModelDiscover struct {
+	// Path is the upstream's model list path ("/v1/models").
+	Path string `json:"path"`
+	// Protocol is the protocol the list is read over.
+	Protocol WireProtocol `json:"protocol,omitempty"`
+	// Refresh is how often it is read again ("save", "manual", a duration).
+	Refresh string `json:"refresh,omitempty"`
+}
+
+// ModelPolicy is how a channel declares its models.
+type ModelPolicy struct {
+	// Mode is fixed or passthrough.
+	Mode ModelPolicyMode `json:"mode"`
+	// Discover, when set, is where the model list is read from.
+	Discover *ModelDiscover `json:"discover,omitempty"`
+}
+
+// EffectiveModelPolicy is the mode a channel with policy p and models runs under: p's own, else passthrough for a
+// channel that lists none and fixed for one that lists some (how channels saved before the policy behaved).
+func EffectiveModelPolicy(p *ModelPolicy, models []ChannelModel) ModelPolicyMode {
+	if p != nil && p.Mode.Valid() {
+		return p.Mode
+	}
+	if len(models) == 0 {
+		return ModelPolicyPassthrough
+	}
+	return ModelPolicyFixed
+}
+
+// ChannelEndpoint is one protocol a managed channel serves.
+type ChannelEndpoint struct {
+	// Protocol is the protocol.
+	Protocol WireProtocol `json:"protocol"`
+	// BaseURL is where it is served when not at the channel's Base URL.
+	BaseURL string `json:"base_url,omitempty"`
+	// API: the manager's own direct API calls may use it too (Messages, Responses or Chat Completions).
+	API bool `json:"api,omitempty"`
+}
+
+// UnmarshalJSON reads an endpoint given as its protocol alone, as channels saved before endpoints had fields were.
+func (e *ChannelEndpoint) UnmarshalJSON(b []byte) error {
+	var p WireProtocol
+	if err := json.Unmarshal(b, &p); err == nil {
+		*e = ChannelEndpoint{Protocol: p}
+		return nil
+	}
+	type plain ChannelEndpoint
+	return json.Unmarshal(b, (*plain)(e))
+}
+
+// EndpointProtocols are the protocols of endpoints, in order.
+func EndpointProtocols(endpoints []ChannelEndpoint) []WireProtocol {
+	out := make([]WireProtocol, 0, len(endpoints))
+	for _, e := range endpoints {
+		out = append(out, e.Protocol)
+	}
+	return out
+}
+
+// ModelFamily is the family a model belongs to: its declared one, else what its canonical id starts with
+// ("claude", "gpt" for gpt-* and o<digit>…, "gemini"); "" when neither says.
+func ModelFamily(m ChannelModel, id string) string {
+	if m.Family != "" {
+		return m.Family
+	}
+	id = strings.ToLower(id)
+	switch {
+	case strings.HasPrefix(id, "claude"):
+		return "claude"
+	case strings.HasPrefix(id, "gemini"):
+		return "gemini"
+	case strings.HasPrefix(id, "gpt"), len(id) > 1 && id[0] == 'o' && id[1] >= '0' && id[1] <= '9':
+		return "gpt"
+	}
+	return ""
+}
+
 // ChannelModel is one model a channel offers, by its canonical id.
 type ChannelModel struct {
 	// Canonical is the canonical model id (no effort suffix).
@@ -223,6 +357,12 @@ type ChannelModel struct {
 	ContextWindow int `json:"context_window,omitempty"`
 	// MaxOutputTokens is the longest reply it writes; 0 is unknown.
 	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
+	// Family is the model's family ("claude", "gpt", "gemini"); empty: read from its id (ModelFamily).
+	Family string `json:"family,omitempty"`
+	// Caps are what it can do; nil: unknown.
+	Caps *ModelCaps `json:"caps,omitempty"`
+	// EffortWire is how the channel takes its effort; nil: as its edges say (the runtime's own setting by default).
+	EffortWire *EffortWire `json:"effort_wire,omitempty"`
 	// QuotaPool names the model pool of the channel's quota source it draws on (a per-model usage window's name);
 	// empty: the model's own id.
 	QuotaPool string `json:"quota_pool,omitempty"`
@@ -247,16 +387,20 @@ type ChannelSupply struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// Kind is how it reaches its upstream.
 	Kind ChannelKind `json:"kind"`
-	// Runtimes are the runtimes that run on it today, through a launcher alias or as its own sign-in.
+	// Runtime is the one runtime a native sign-in, a shell launcher or a Persona-managed launcher of its own runs;
+	// empty for a managed channel, which runs every runtime that speaks one of its protocols.
+	Runtime string `json:"runtime,omitempty"`
+	// Runtimes are the runtimes that run on it: Runtime, or, for a managed channel, the runtimes that speak one of
+	// its protocols (computed by the hub from the declarations, never stored).
 	Runtimes []string `json:"runtimes,omitempty"`
 	// Endpoints are the protocols it serves; empty for a native or shell channel (its runtime's own).
 	Endpoints []WireProtocol `json:"endpoints,omitempty"`
-	// Models are the models it offers; empty is unknown (not listed).
+	// Models are the models it offers; under a passthrough policy, the ones it recommends.
 	Models []ChannelModel `json:"models,omitempty"`
+	// ModelPolicy is how it treats a model it does not list; nil: EffectiveModelPolicy's default.
+	ModelPolicy *ModelPolicy `json:"model_policy,omitempty"`
 	// Quota is the usage source its accounts draw on; nil: none declared.
 	Quota *ChannelQuota `json:"quota,omitempty"`
-	// Aliases are the launcher names that stand for it (each with one runtime).
-	Aliases []string `json:"aliases,omitempty"`
 	// Rev changes whenever the channel is saved.
 	Rev string `json:"rev,omitempty"`
 }
@@ -270,25 +414,6 @@ func (c ChannelSupply) Model(id string) (ChannelModel, bool) {
 	return c.Models[i], true
 }
 
-// ChannelBinding is one runtime a managed channel runs, under the launcher alias older clients and
-// `personad launch <alias>` know it by.
-type ChannelBinding struct {
-	// Runtime is the runtime.
-	Runtime string `json:"runtime"`
-	// Alias is the launcher name of this runtime on the channel.
-	Alias string `json:"alias"`
-	// API is the direct API protocol of a direct API connection ("messages", "responses", "chat"); empty for a
-	// launcher.
-	API string `json:"api,omitempty"`
-	// BaseURL overrides the channel's Base URL for this runtime (a gateway that serves each protocol at a path of its
-	// own); empty: the channel's.
-	BaseURL string `json:"base_url,omitempty"`
-	// Model is the alias's default model; empty: the runtime's own default.
-	Model string `json:"model,omitempty"`
-	// Effort is the alias's default effort; empty: the model's default.
-	Effort string `json:"effort,omitempty"`
-}
-
 // ChannelConfig is one managed channel as Settings shows and edits it. The key and headers are write-only: a view
 // says only whether there are any.
 type ChannelConfig struct {
@@ -298,10 +423,23 @@ type ChannelConfig struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// BaseURL is the gateway's address.
 	BaseURL string `json:"base_url"`
-	// APIKey (write-only): the key or a secret reference; empty on an update keeps the one there.
+	// APIKey (write-only): the key itself; empty on an update keeps the one there. A secret reference here is
+	// refused: it goes in APIKeyReference.
 	APIKey string `json:"api_key,omitempty"`
+	// APIKeyReference (write-only): a secret reference (op://vault/item/field) the key is read from once, now, while
+	// the owner saves; the channel keeps the value sealed, and only an explicit rotation asks the reference again.
+	APIKeyReference string `json:"api_key_reference,omitempty"`
 	// HasKey says the channel has a key.
 	HasKey bool `json:"has_key,omitempty"`
+	// KeySource is where the key came from: "manual" (typed in) or "reference" (read from a secret provider); empty
+	// for no key, or one saved before the channel recorded it.
+	KeySource string `json:"key_source,omitempty"`
+	// KeyProvider is the provider extension a "reference" key was read from.
+	KeyProvider string `json:"key_provider,omitempty"`
+	// KeyFingerprintShort tells keys apart without showing one: a keyed hash of the value, cut short.
+	KeyFingerprintShort string `json:"key_fp_short,omitempty"`
+	// KeyRotatedAt is when the key was last entered or rotated.
+	KeyRotatedAt time.Time `json:"key_rotated_at,omitzero"`
 	// Headers (write-only): extra request headers, one "Name: value" a line; empty on an update keeps them.
 	Headers string `json:"headers,omitempty"`
 	// HasHeaders says the channel has headers.
@@ -318,18 +456,25 @@ type ChannelConfig struct {
 	ScopeMachines []string `json:"scope_machines,omitempty"`
 	// Delivery is how computers get its key: "on_demand" or "push".
 	Delivery string `json:"delivery,omitempty"`
-	// Endpoints are the protocols it serves.
-	Endpoints []WireProtocol `json:"endpoints"`
-	// Models are the models it offers; empty is unknown.
+	// Endpoints are the protocols it serves, each where it is served; every managed runtime that speaks one runs on
+	// the channel.
+	Endpoints []ChannelEndpoint `json:"endpoints"`
+	// Models are the models it offers; under a passthrough policy, the ones it recommends.
 	Models []ChannelModel `json:"models,omitempty"`
+	// ModelPolicy is how it treats a model it does not list; nil: EffectiveModelPolicy's default.
+	ModelPolicy *ModelPolicy `json:"model_policy,omitempty"`
 	// Quota is the usage source its accounts draw on.
 	Quota *ChannelQuota `json:"quota,omitempty"`
-	// Bindings are the runtimes it runs, each under its launcher alias.
-	Bindings []ChannelBinding `json:"bindings"`
-	// ReplaceLaunchers (write-only): managed launchers folded into this channel by this save. Each must be the alias
-	// of one of its bindings; their key and scope seed the channel's when it has none, and the launchers themselves
-	// go, their names living on as aliases.
+	// Aliases (read-only) are the launcher names the hub gives the channel's runtimes and direct APIs, for older
+	// clients, older computers and `personad launch <alias>`.
+	Aliases []LauncherAlias `json:"aliases,omitempty"`
+	// ReplaceLaunchers (write-only): managed launchers folded into this channel by this save, each of a runtime that
+	// speaks one of its protocols, or a direct API it serves; their key and scope seed the channel's when it has none,
+	// and the launchers themselves go, their names living on as the aliases of their runtimes.
 	ReplaceLaunchers []string `json:"replace_launchers,omitempty"`
+	// LegacyBindings (write-only) are the bindings an older client still sends (execspec_compat.go); a save reads
+	// their alias names and Base URLs and keeps none of them.
+	LegacyBindings []LegacyChannelBinding `json:"bindings,omitempty"`
 	// Rev changes whenever it is saved.
 	Rev string `json:"rev,omitempty"`
 	// Updated is when it was last saved.
@@ -342,7 +487,7 @@ type ChannelRevision struct {
 	Revision int64 `json:"revision"`
 	// At is when the change that replaced it was made.
 	At time.Time `json:"at"`
-	// Action is that change: "save", "delete" or "rollback".
+	// Action is that change: "save", "delete", "rollback" or "rotate" (a key read again from its reference).
 	Action string `json:"action"`
 	// Channel is the channel that change was about; empty for a rollback.
 	Channel string `json:"channel,omitempty"`
@@ -411,8 +556,8 @@ const (
 	ReasonChannelNotReady CombinationReasonCode = "channel_not_ready"
 	// ReasonChannelOutOfScope blocks: the managed channel's device scope leaves the computer out.
 	ReasonChannelOutOfScope CombinationReasonCode = "channel_out_of_scope"
-	// ReasonNoLauncher blocks: no launcher runs the runtime on the channel, so nothing could start it.
-	ReasonNoLauncher CombinationReasonCode = "no_launcher"
+	// ReasonRuntimeUnmanaged blocks: no managed launcher runs the runtime, so it runs on no managed channel.
+	ReasonRuntimeUnmanaged CombinationReasonCode = "runtime_unmanaged"
 	// ReasonBridgedExperimental notes an experimental cross-protocol bridge.
 	ReasonBridgedExperimental CombinationReasonCode = "bridged_experimental"
 	// ReasonBridgeWarning notes one of the channel's own words about the edge.
@@ -433,7 +578,7 @@ const (
 func (c CombinationReasonCode) Blocks() bool {
 	switch c {
 	case ReasonRuntimeUnknown, ReasonChannelUnknown, ReasonNoCommonProtocol, ReasonModelNotOffered,
-		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelOutOfScope, ReasonNoLauncher:
+		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelOutOfScope, ReasonRuntimeUnmanaged:
 		return true
 	}
 	return false
@@ -463,7 +608,8 @@ type CombinationVerdict struct {
 	WireModel string `json:"wire_model,omitempty"`
 	// WireEffort is the effort the runtime gets (after clamping); empty: the model's default.
 	WireEffort string `json:"wire_effort,omitempty"`
-	// Launcher is the launcher alias that runs it, for clients and starts that know only launchers.
+	// Launcher is the launcher alias that runs it, for clients and starts that know only launchers; empty when none
+	// does (it never decides the level).
 	Launcher string `json:"launcher,omitempty"`
 	// Recommended says it belongs in the default (everyday) recommendations: not blocked and not experimental.
 	Recommended bool `json:"recommended"`

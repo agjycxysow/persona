@@ -29,6 +29,9 @@ func setTaskViewer(t *testing.T, s *Service, machine, session string, viewing bo
 func TestTaskReviewRefusesOwnerActivityWithoutSideEffects(t *testing.T) {
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
 		for _, activity := range []string{"message", "message bus", "view", "recent read"} {
+			if verdict == reviewCancelled && activity == "view" {
+				continue // an open page alone does not hold a cancellation: TestMainConversationCancelIgnoresAnOpenPage
+			}
 			t.Run(verdict+"/"+activity, func(t *testing.T) {
 				s, f := newTaskService(t)
 				setSettings(t, s, func(v *Settings) { v.Main = "conv1" })

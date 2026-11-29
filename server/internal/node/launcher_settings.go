@@ -1,17 +1,33 @@
 package node
 
 import (
+	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const (
+	workflowSubagentModelEnv      = "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"
+	claudeInheritedModelRoutesEnv = "PERSONA_CLAUDE_INHERITED_MODEL_ROUTES"
+)
+
+var overrideModelEnvVars = append(slices.Clone(tierModelVars), workflowSubagentModelEnv)
 
 var nativeClaudeModel = lazyre.New(`(?i)(?:^|[/:.@_-])claude(?:[-_]|$)`)
 
@@ -24,20 +40,23 @@ func nonClaudeDispatchModel(models ...string) string {
 	return "deepseek-chat"
 }
 
-func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model string) string {
+func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model string, defaults map[string]string) string {
 	get := func(key string) string {
 		value, _ := env[key].(string)
 		return value
 	}
 	configured := nonClaudeDispatchModel(get("ANTHROPIC_MODEL"), model)
 	for _, key := range tierModelVars {
+		if _, inherits := defaults[key]; defaults != nil && !inherits && key != "ANTHROPIC_MODEL" {
+			continue
+		}
 		env[key] = nonClaudeDispatchModel(get(key), configured)
 	}
 	for key, value := range aliases.Env() {
 		env[key] = value
 	}
-	if aliases["subagent_model"] == "" {
-		env["CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"] = get("CLAUDE_CODE_SUBAGENT_MODEL")
+	if _, set := env[workflowSubagentModelEnv]; !set {
+		env[workflowSubagentModelEnv] = get("CLAUDE_CODE_SUBAGENT_MODEL")
 	}
 	env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
 	return configured
@@ -65,14 +84,45 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 	if env == nil {
 		env = map[string]any{}
 	}
+	get := func(key string) string { value, _ := env[key].(string); return value }
 	model, _ := merged["model"].(string)
-	configured := dispatchClaudeEnv(env, aliases, model)
-	selected := resolveTier(planTier(requested), func(key string) string {
-		value, _ := env[key].(string)
-		return value
-	})
+	var defaults map[string]string
+	var launcherDefault string
+	if managed, ok := n.managedLauncher(launcher); ok {
+		launchEnv := managedEnv(managed)
+		defaults = managedClaudeModelDefaults(managed, launchEnv)
+		launcherDefault = claudeLauncherDefaultModel(managed.Model, launchEnv)
+	}
+	settingsInherited, previous := claudeSettingsRouteHistory(env, model, launcherDefault)
+	explicit := aliases.Env()
+	inherited := make([]string, 0, len(defaults))
+	if defaults != nil || settingsInherited != nil {
+		for _, key := range overrideModelEnvVars {
+			if _, set := explicit[key]; !set && key != "ANTHROPIC_MODEL" && claudeRouteInherits(key, get(key), defaults, settingsInherited, previous) {
+				inherited = append(inherited, key)
+			}
+		}
+	}
+	configured := dispatchClaudeEnv(env, aliases, model, defaults)
+	selected := resolveTier(planTier(requested), get)
 	if selected == "" || isTierAlias(selected) || strings.EqualFold(proto.TrimModelWindow(selected), "claude") {
 		selected = withMarker(requested, configured)
+	}
+	if requested != "" && !isDefaultAlias(requested) {
+		for key, value := range claudeOverrideEnv(selected, get, func(key string) bool {
+			if defaults != nil || settingsInherited != nil {
+				return slices.Contains(inherited, key)
+			}
+			_, set := explicit[key]
+			return !set && get(key) == configured
+		}) {
+			env[key] = value
+		}
+	}
+	if defaults != nil || settingsInherited != nil {
+		// Dispatch can replace inherited values with its fallback, and an explicit alias can equal the default.
+		slices.Sort(inherited)
+		env[claudeInheritedModelRoutesEnv] = strings.Join(inherited, ",")
 	}
 	env["ANTHROPIC_MODEL"] = selected
 	merged["model"], merged["env"] = selected, env
@@ -80,8 +130,229 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 	if err != nil {
 		return "", "", errors.New("cannot encode Claude settings for model_aliases")
 	}
-	path, err := writeSettings(n.dir, "model-aliases-"+newUUID()+".json", raw)
+	path, err := writeModelSettings(n.dir, "model-aliases", raw)
 	return path, selected, err
+}
+
+func claudeLauncherDefaultModel(model string, env []string) string {
+	get := func(key string) string { return envValue(env, key) }
+	return resolveTier(cmp.Or(model, get("ANTHROPIC_MODEL")), get)
+}
+
+func claudeSettingsRouteHistory(env map[string]any, model, launcherDefault string) (inherited, previous []string) {
+	if keys, ok := env[claudeInheritedModelRoutesEnv].(string); ok {
+		return strings.Split(keys, ","), nil
+	}
+	envModel, _ := env["ANTHROPIC_MODEL"].(string)
+	// A prior --model can replace both saved main models while inherited routes still use the dispatch fallback.
+	return nil, []string{model, envModel, nonClaudeDispatchModel(envModel, model), launcherDefault, nonClaudeDispatchModel(launcherDefault)}
+}
+
+// A current launcher declaration pins its explicit routes. A settings file with provenance can also pin routes
+// that otherwise inherit from the launcher. In a legacy file, a route matching the rendered launcher default
+// or a previous main model is inferred to inherit, even if the file originally set that same value explicitly.
+func claudeRouteInherits(key, value string, defaults map[string]string, inherited, previous []string) bool {
+	original, known := defaults[key]
+	if defaults != nil && !known {
+		return false
+	}
+	if inherited != nil {
+		return slices.Contains(inherited, key)
+	}
+	value = proto.TrimModelWindow(value)
+	if known && value == proto.TrimModelWindow(original) {
+		return true
+	}
+	if value == "" {
+		return key == "CLAUDE_CODE_SUBAGENT_MODEL" || key == workflowSubagentModelEnv
+	}
+	return slices.ContainsFunc(previous, func(model string) bool {
+		return value == proto.TrimModelWindow(model)
+	})
+}
+
+// managedClaudeModelDefaults records which routes actually inherit Model and their rendered default values.
+// A present empty map means all routes were configured. An older node omits the field entirely.
+func managedClaudeModelDefaults(l proto.ManagedLauncher, env []string) map[string]string {
+	explicit := map[string]bool{}
+	for _, kv := range launcherEnvVars(l.Env) {
+		explicit[kv[0]] = true
+	}
+	gateway := !anthropicEndpoint(managedBaseURL(l))
+	defaults := map[string]string{}
+	for _, key := range tierModelVars {
+		if key != "ANTHROPIC_MODEL" && !explicit[key] && configuredClaudeRoute(l, key, gateway) == "" {
+			defaults[key] = envValue(env, key)
+		}
+	}
+	if subagent, inherits := defaults["CLAUDE_CODE_SUBAGENT_MODEL"]; inherits && !explicit[workflowSubagentModelEnv] {
+		defaults[workflowSubagentModelEnv] = subagent
+	}
+	return defaults
+}
+
+// claudeOverrideEnv moves the model and its inherited routes together. For a native tier request, Claude keeps
+// its tier definitions and subagents follow the selected tier through its own inherit setting.
+func claudeOverrideEnv(model string, get func(string) string, inherits func(string) bool) map[string]string {
+	nativeTier := isTierAlias(model) && anthropicEndpoint(get("ANTHROPIC_BASE_URL"))
+	model = resolveTier(model, get)
+	out := map[string]string{"ANTHROPIC_MODEL": model}
+	for _, key := range overrideModelEnvVars {
+		if key == "ANTHROPIC_MODEL" || !inherits(key) {
+			continue
+		}
+		subagent := key == "CLAUDE_CODE_SUBAGENT_MODEL" || key == workflowSubagentModelEnv
+		if get(key) == "" && key != "CLAUDE_CODE_SUBAGENT_MODEL" {
+			continue
+		}
+		if !nativeTier && !isTierAlias(model) {
+			out[key] = model
+		} else if subagent {
+			out[key] = "inherit"
+		}
+	}
+	return out
+}
+
+// managedClaudeLaunchOverride aligns the child's environment and Persona's final settings before exec. Resume
+// commands can still refer to a shared settings file written before the model override was applied.
+func managedClaudeLaunchOverride(args, env []string, defaultModel string, defaults map[string]string, nodeDir string) ([]string, []string, error) {
+	model := modelArg(args)
+	if model == "" || isDefaultAlias(model) {
+		return args, env, nil
+	}
+	path, index := settingsArgIndex(args)
+	get := func(key string) string { return envValue(env, key) }
+	// Older nodes still send the launcher Model separately from its env. The settings main model may already have
+	// been rewritten by a previous start, and the launcher's Env may independently override ANTHROPIC_MODEL.
+	launcherDefault := claudeLauncherDefaultModel(defaultModel, env)
+	var settingsInherited []string
+	legacyModels := []string{launcherDefault}
+	inherits := func(key string) bool {
+		return claudeRouteInherits(key, get(key), defaults, settingsInherited, legacyModels)
+	}
+	if filepath.Dir(path) != filepath.Join(nodeDir, "launcher-settings") {
+		return args, identity.Environment(env, envList(claudeOverrideEnv(model, get, inherits))...), nil
+	}
+	settings, err := readLauncherSettings(path, "", "")
+	if err != nil {
+		return nil, nil, errors.New("cannot read generated Claude settings for model override")
+	}
+	settingsEnv, _ := settings["env"].(map[string]any)
+	if settingsEnv == nil {
+		settingsEnv = map[string]any{}
+	}
+	get = func(key string) string {
+		if value, ok := settingsEnv[key].(string); ok {
+			return value
+		}
+		return envValue(env, key)
+	}
+	settingsModel, _ := settings["model"].(string)
+	settingsInherited, legacyModels = claudeSettingsRouteHistory(settingsEnv, settingsModel, launcherDefault)
+	models := claudeOverrideEnv(model, get, inherits)
+	changed := false
+	if current, ok := settings["model"].(string); ok && current != model {
+		settings["model"] = model
+		changed = true
+	}
+	for key, value := range models {
+		if settingsEnv[key] != value {
+			settingsEnv[key] = value
+			changed = true
+		}
+	}
+	for _, key := range overrideModelEnvVars {
+		if value, ok := settingsEnv[key].(string); ok {
+			models[key] = value
+		}
+	}
+	if changed {
+		settings["env"] = settingsEnv
+		out, err := json.Marshal(settings)
+		if err != nil {
+			return nil, nil, errors.New("cannot encode Claude settings for model override")
+		}
+		path, err = writeModelSettings(nodeDir, "model-override", out)
+		if err != nil {
+			return nil, nil, err
+		}
+		args = slices.Clone(args)
+		if strings.HasPrefix(args[index], "--settings=") {
+			path = "--settings=" + path
+		}
+		args[index] = path
+	}
+	return args, identity.Environment(env, envList(models)...), nil
+}
+
+func writeModelSettings(dir, kind string, out []byte) (string, error) {
+	key, err := loadModelSettingsKey(dir)
+	if err != nil {
+		// A process that cannot persist a key can still reuse its own settings paths safely.
+		key = processModelSettingsKey()
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(out)
+	return writeSettings(dir, fmt.Sprintf("%s-%x.json", kind, mac.Sum(nil)), out)
+}
+
+var processModelSettingsKey = sync.OnceValue(newModelSettingsKey)
+
+func newModelSettingsKey() []byte {
+	key := make([]byte, sha256.Size)
+	rand.Read(key)
+	return key
+}
+
+func loadModelSettingsKey(dir string) ([]byte, error) {
+	path := filepath.Join(dir, "model-settings.key")
+	key, err := readModelSettingsKey(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return key, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	key = newModelSettingsKey()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".model-settings.key-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(key)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Publish the complete 0600 file without replacing a key created by a concurrent launch.
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return readModelSettingsKey(path)
+		}
+		return nil, err
+	}
+	return key, nil
+}
+
+func readModelSettingsKey(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		return nil, errors.New("model settings key is not a private regular file")
+	}
+	key, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != sha256.Size {
+		return nil, errors.New("invalid model settings key length")
+	}
+	return key, nil
 }
 
 // A launcher alias can bring its own settings (`alias work="claude --settings ~/.claude/settings.work.json …"`, with

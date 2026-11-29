@@ -16,29 +16,14 @@ import { lazyDialog } from "../LazyOverlay";
 
 const NewMainDialog = lazyDialog(() => import("../assistant/NewMainDialog").then((m) => m.NewMainDialog));
 
-export function ContextRestartNotice({ session, assistant, isMain }: { session: Session; assistant?: boolean; isMain: boolean }) {
-  const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
-  const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
-  const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
-  const [dismissed, setDismissed] = useState(() => {
-    try { return localStorage.getItem(key) === "1"; } catch { return false; }
-  });
-  const [newMain, setNewMain] = useState(false);
+/** Continue in a new chat (POST …/continue-in-new-chat, docs/protocol/protocol.md): a fresh side conversation or Agent
+ *  that carries the chat's latest compact summary or its recent messages, opened when the page has not moved on, with a
+ *  toast to archive the previous one. `started` runs once it is open. The context restart notice and the expired prompt
+ *  cache notice (PromptCacheNotice) both offer it. */
+export function useContinueInNewChat(session: Session, assistant: boolean | undefined, started: () => void) {
   const [starting, setStarting] = useState(false);
   const operation = useRef<string | undefined>(undefined);
-  if (dismissed || session.archived || session.is_subagent || session.read_only_reason ||
-      session.space === "health" || supervisor ||
-      session.compaction?.state === "running" || (isMain && !canNewMain)) return null;
-
-  const dismiss = () => {
-    setDismissed(true);
-    try { localStorage.setItem(key, "1"); } catch { /* The notice stays dismissed while this chat is open. */ }
-  };
   const start = async () => {
-    if (isMain) {
-      setNewMain(true);
-      return;
-    }
     if (starting) return;
     const sourcePage = location.href;
     setStarting(true);
@@ -61,7 +46,7 @@ export function ContextRestartNotice({ session, assistant, isMain }: { session: 
         navigate(assistant ? conversationPage(next.session_id, next.machine_id, manager)
           : { name: "session", mid: next.machine_id, sid: next.session_id });
       }
-      dismiss();
+      started();
       toast(t("chat-contextrestart.started"), "info", {
         label: t("chat-contextrestart.archive"),
         sticky: true,
@@ -81,6 +66,33 @@ export function ContextRestartNotice({ session, assistant, isMain }: { session: 
     } finally {
       setStarting(false);
     }
+  };
+  return { start, starting };
+}
+
+export function ContextRestartNotice({ session, assistant, isMain }: { session: Session; assistant?: boolean; isMain: boolean }) {
+  const supervisor = useStore((s) => isBackgroundSupervisor(s.assistant, session.session_id));
+  const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
+  const key = "context-restart-dismissed:" + JSON.stringify([session.manager, session.machine_id, session.session_id]);
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(key) === "1"; } catch { return false; }
+  });
+  const [newMain, setNewMain] = useState(false);
+  const dismiss = () => {
+    setDismissed(true);
+    try { localStorage.setItem(key, "1"); } catch { /* The notice stays dismissed while this chat is open. */ }
+  };
+  const { start: continueInNewChat, starting } = useContinueInNewChat(session, assistant, dismiss);
+  if (dismissed || session.archived || session.is_subagent || session.read_only_reason ||
+      session.space === "health" || supervisor ||
+      session.compaction?.state === "running" || (isMain && !canNewMain)) return null;
+
+  const start = async () => {
+    if (isMain) {
+      setNewMain(true);
+      return;
+    }
+    await continueInNewChat();
   };
   const action = isMain ? t("assistant-assistantchat.new_main_ellipsis")
     : starting ? t("chat-contextrestart.starting") : t("chat-contextrestart.continue");

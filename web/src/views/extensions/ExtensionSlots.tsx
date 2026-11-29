@@ -100,13 +100,14 @@ export function ExtensionNavPage({ extension, ui, onToggleSidebar }: { extension
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
         <IconButton icon="sidebar" label={t("extensions-extensionslots.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
-        <NavPageIcon
-          icon={navIcon(place?.icon ?? (pages ? "chart" : undefined))}
-          iconUrl={place?.icon_url}
-          size={14}
-          frameClassName="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-2"
-          logoClassName="size-7 rounded-[8px] bg-field text-ink-2"
-        />
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-2">
+          <NavPageIcon
+            icon={navIcon(place?.icon ?? (pages ? "chart" : undefined))}
+            navIconUrl={place?.nav_icon_url}
+            size={14}
+            templateSize={15}
+          />
+        </span>
         {owned ? (
           <div className="min-w-0">
             {heading}

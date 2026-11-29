@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,19 +19,31 @@ import (
 //
 // This file is pure: execDecl is built by execDecl (execution_decl.go) and judged here.
 
+// startOnly are the settings a managed launcher gives a runtime only when it starts.
+var startOnly = []string{"base_url", "key", "headers", "proxy"}
+
 // builtinRuntimeCaps are the built-in adapters' own declarations: the protocols each runtime speaks to a gateway, how
-// it takes an effort, the efforts it takes and what a running session can switch for its next turn. A runtime that is
-// not here (a plugin's) declares itself in assistant.execution; until it does it runs only on its own sign-in or
-// shell launchers.
+// it takes an effort, the efforts it takes, what a running session switches without a restart, whether a restart on
+// another channel resumes the same session and the model families it was made for. A runtime that is not here (a
+// plugin's) declares itself in assistant.execution; until it does it runs only on its own sign-in or shell launchers.
+//
+// LiveSwitch is what each adapter was measured to do (docs/assistant/execution-spec.md "Runtime declarations"):
+// Claude Code's stream-json takes control_request set_model (it probes the new model first and answers
+// check_rejected, keeping the old one, when the probe fails) and apply_flag_settings{effortLevel} for the next turn,
+// with no set_effort; Codex's app-server takes thread/settings/update{model, effort}; Antigravity's ACP takes
+// session/set_model.
 func builtinRuntimeCaps() []proto.RuntimeCapability {
 	return []proto.RuntimeCapability{
 		{Runtime: "claude", Protocols: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, EffortVia: proto.EffortCLIFlag,
-			Efforts: slices.Clone(proto.EffortLevels), LiveSwitch: []string{"model", "effort"}, Managed: true},
-		{Runtime: "omp", Protocols: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, EffortVia: proto.EffortNone, Managed: true},
+			Efforts: slices.Clone(proto.EffortLevels), LiveSwitch: []string{"model", "effort"}, ResumeAcrossChannel: true,
+			StartOnly: slices.Clone(startOnly), Families: []string{"claude"}, Managed: true},
+		{Runtime: "omp", Protocols: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, EffortVia: proto.EffortNone,
+			StartOnly: slices.Clone(startOnly), Managed: true},
 		{Runtime: "codex", Protocols: []proto.WireProtocol{proto.ProtocolOpenAIResponses}, EffortVia: proto.EffortCLIFlag,
-			Efforts: slices.Clone(proto.CodexEffortLevels), LiveSwitch: []string{"model", "effort"}, Managed: true},
+			Efforts: slices.Clone(proto.CodexEffortLevels), LiveSwitch: []string{"model", "effort"}, ResumeAcrossChannel: true,
+			StartOnly: slices.Clone(startOnly), Families: []string{"gpt"}, Managed: true},
 		{Runtime: "agy", Protocols: []proto.WireProtocol{proto.ProtocolGeminiNative}, EffortVia: proto.EffortACPConfig,
-			LiveSwitch: []string{"model"}, Managed: true},
+			LiveSwitch: []string{"model"}, StartOnly: slices.Clone(startOnly), Families: []string{"gemini"}, Managed: true},
 		{Runtime: "pi", Protocols: []proto.WireProtocol{proto.ProtocolAnthropicMessages, proto.ProtocolOpenAIResponses}},
 	}
 }
@@ -72,7 +85,8 @@ func (d execDecl) alias(name string) (execAlias, bool) {
 	return d.aliases[i], true
 }
 
-// launcherFor is the launcher alias that runs runtime on channel, the first by name; "" when none does.
+// launcherFor is the launcher alias that runs runtime on channel, the first by name, for the records and clients
+// that still name launchers; "" when none does. It never decides whether a combination runs.
 func (d execDecl) launcherFor(runtime, channel string) string {
 	for _, a := range d.aliases {
 		if a.spec.Runtime == runtime && a.spec.Channel == channel {
@@ -307,7 +321,9 @@ func protocolList(ps []proto.WireProtocol) string {
 }
 
 // judge is the verdict of exactly in (every dimension it names; an empty model is the channel's default, an empty
-// effort the model's) on machine ("" judges no readiness).
+// effort the model's) on machine ("" judges no readiness). What runs is computed from the declarations alone: the
+// runtime's protocols against the channel's, the channel's model policy, the model's family against the runtime's,
+// and the computer's readiness. No launcher is consulted.
 func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 	s := in.Trimmed()
 	v := execVerdict{spec: s}
@@ -329,12 +345,21 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 			v.spec.Effort = suffixEffort
 		}
 	}
-	if s.Model != "" && !listed && len(ch.Models) > 0 {
+	if s.Model != "" && !listed && proto.EffectiveModelPolicy(ch.ModelPolicy, ch.Models) == proto.ModelPolicyFixed {
 		v.add(proto.ReasonModelNotOffered, "model", i18n.Args{"channel": label, "model": s.Model})
+		return v
+	}
+	if ch.Runtime != "" && ch.Runtime != s.Runtime {
+		v.add(proto.ReasonNoCommonProtocol, "channel", i18n.Args{"runtime": s.Runtime, "channel": label,
+			"needs": protocolList(rc.Protocols), "offers": ch.Runtime})
 		return v
 	}
 	var edge proto.ChannelEdge
 	if ch.Kind == proto.ChannelManaged {
+		if ch.Runtime == "" && !rc.Managed {
+			v.add(proto.ReasonRuntimeUnmanaged, "runtime", i18n.Args{"runtime": s.Runtime, "channel": label})
+			return v
+		}
 		e, ok := bestEdge(rc, ch, m)
 		if !ok {
 			offers := ch.Endpoints
@@ -348,16 +373,17 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 				"needs": protocolList(rc.Protocols), "offers": protocolList(offers)})
 			return v
 		}
+		if len(m.Edges) == 0 && len(rc.Families) > 0 && e.Tier.Rank() < proto.EdgeBridgedExperimental.Rank() {
+			// a model of another family than the runtime's, over an edge the channel did not declare for it
+			if fam := proto.ModelFamily(m, v.spec.Model); fam != "" && !slices.Contains(rc.Families, fam) {
+				e.Tier = proto.EdgeBridgedExperimental
+			}
+		}
 		edge, v.tier, v.protocol = e, e.Tier, e.Protocol
-		if s.Model != "" && len(ch.Models) == 0 {
+		if s.Model != "" && !listed {
 			v.add(proto.ReasonModelUnlisted, "model", i18n.Args{"channel": label, "model": s.Model})
 		}
 	} else {
-		if !slices.Contains(ch.Runtimes, s.Runtime) {
-			v.add(proto.ReasonNoCommonProtocol, "channel", i18n.Args{"runtime": s.Runtime, "channel": label,
-				"needs": protocolList(rc.Protocols), "offers": strings.Join(ch.Runtimes, ", ")})
-			return v
-		}
 		v.tier = proto.EdgeNative
 	}
 	if v.tier == proto.EdgeBridgedExperimental {
@@ -366,37 +392,49 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 	for _, w := range edge.Warnings {
 		v.add(proto.ReasonBridgeWarning, "channel", i18n.Args{"warning": i18n.Verbatim(w)})
 	}
+	wire, suffixed := suffixWire(m, edge)
 	if e := v.spec.Effort; e != "" && e != "auto" {
 		supported := rc.Efforts
 		if listed && len(m.Efforts) > 0 {
 			supported = m.Efforts
 		}
 		switch {
-		case rc.EffortVia == proto.EffortNone:
+		case suffixed:
+			v.wireEffort = clampEffort(e, supported)
+		case rc.EffortVia == proto.EffortNone || listed && m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone:
 			v.add(proto.ReasonEffortIgnored, "effort", i18n.Args{"runtime": s.Runtime, "effort": e})
 		default:
 			v.wireEffort = clampEffort(e, supported)
-			if v.wireEffort != e {
-				v.add(proto.ReasonEffortClamped, "effort", i18n.Args{"model": cmp.Or(v.spec.Model, label), "effort": e,
-					"clamped": v.wireEffort})
-			}
+		}
+		if v.wireEffort != "" && v.wireEffort != e {
+			v.add(proto.ReasonEffortClamped, "effort", i18n.Args{"model": cmp.Or(v.spec.Model, label), "effort": e,
+				"clamped": v.wireEffort})
 		}
 	}
-	v.wireModel = v.spec.Model
-	switch {
-	case edge.WireModel != "":
-		v.wireModel = edge.WireModel
-	case edge.EffortVia == proto.EffortModelSuffix && v.wireEffort != "" && v.spec.Model != "":
-		v.wireModel = v.spec.Model + "-" + v.wireEffort
+	v.wireModel = cmp.Or(edge.WireModel, v.spec.Model)
+	if suffixed && v.wireEffort != "" && v.spec.Model != "" {
+		// the effort is the model id's suffix: the runtime gets the suffixed id and no effort of its own
+		v.wireModel, v.wireEffort = wire.WireModel(v.wireModel, v.wireEffort), ""
 	}
-	if v.launcher = d.launcherFor(s.Runtime, s.Channel); v.launcher == "" {
-		v.add(proto.ReasonNoLauncher, "runtime", i18n.Args{"runtime": s.Runtime, "channel": label})
-		return v
-	}
+	v.launcher = d.launcherFor(v.spec.Runtime, v.spec.Channel)
 	if machine != "" {
 		d.judgeMachine(&v, ch, label, machine)
 	}
 	return v
+}
+
+// suffixWire is how a channel takes m's effort when it is a model id suffix: the model's own declaration, else the
+// edge's; false when the effort goes in the runtime's own setting.
+func suffixWire(m proto.ChannelModel, edge proto.ChannelEdge) (proto.EffortWire, bool) {
+	if m.EffortWire != nil {
+		return *m.EffortWire, m.EffortWire.Via == proto.EffortModelSuffix
+	}
+	if edge.EffortVia == proto.EffortModelSuffix || slices.ContainsFunc(m.Edges, func(e proto.ChannelEdge) bool {
+		return e.Protocol == edge.Protocol && e.EffortVia == proto.EffortModelSuffix
+	}) {
+		return proto.EffortWire{Via: proto.EffortModelSuffix}, true
+	}
+	return proto.EffortWire{}, false
 }
 
 // judgeMachine adds what machine's readiness says of v.
@@ -426,20 +464,35 @@ func (d execDecl) judgeMachine(v *execVerdict, ch proto.ChannelSupply, label, ma
 	}
 }
 
-// resolve judges in with its empty runtime or channel filled as the hub would run it: of the launcher aliases that
-// agree with what in names, the best one that runs (silent before noticed, the better edge, then by name). With every
-// dimension named, or nothing that runs, it is in's own verdict (or the first candidate's), with alternatives when
-// blocked.
+// execPair is one (runtime, channel) the declarations run.
+type execPair struct{ runtime, channel string }
+
+// pairs are every (runtime, channel) the declarations run, by channel then runtime name: each channel with every
+// runtime that runs on it (its own, or for a managed channel each managed runtime that speaks one of its protocols).
+func (d execDecl) pairs() []execPair {
+	var out []execPair
+	for _, name := range slices.Sorted(maps.Keys(d.channels)) {
+		for _, r := range slices.Sorted(slices.Values(d.channels[name].Runtimes)) {
+			out = append(out, execPair{runtime: r, channel: name})
+		}
+	}
+	return out
+}
+
+// resolve judges in with its empty runtime or channel filled as the hub would run it: of the runtimes × channels
+// that agree with what in names, the best one that runs (silent before noticed, the better edge, then by channel and
+// runtime name). With every dimension named, or nothing that runs, it is in's own verdict (or the first candidate's),
+// with alternatives when blocked.
 func (d execDecl) resolve(in proto.ExecutionSpec, machine string) execVerdict {
 	s := in.Trimmed()
 	if s.Runtime == "" || s.Channel == "" {
 		var best, first *execVerdict
-		for _, a := range d.aliases {
-			if s.Runtime != "" && a.spec.Runtime != s.Runtime || s.Channel != "" && a.spec.Channel != s.Channel {
+		for _, a := range d.pairs() {
+			if s.Runtime != "" && a.runtime != s.Runtime || s.Channel != "" && a.channel != s.Channel {
 				continue
 			}
 			c := s
-			c.Runtime, c.Channel = a.spec.Runtime, a.spec.Channel
+			c.Runtime, c.Channel = a.runtime, a.channel
 			v := d.judge(c, machine)
 			if first == nil {
 				first = &v
@@ -465,8 +518,8 @@ func (d execDecl) resolve(in proto.ExecutionSpec, machine string) execVerdict {
 // maxAlternatives bounds a blocked verdict's suggestions.
 const maxAlternatives = 3
 
-// alternatives are up to maxAlternatives combinations that run the same model and effort instead of s: other launcher
-// aliases' (runtime, channel), the ones sharing a dimension with s first, then the better verdict.
+// alternatives are up to maxAlternatives combinations that run the same model and effort instead of s: other
+// (runtime, channel) pairs, the ones sharing a dimension with s first, then the better verdict.
 func (d execDecl) alternatives(s proto.ExecutionSpec, machine string) []proto.ExecutionSpec {
 	type alt struct {
 		spec proto.ExecutionSpec
@@ -474,12 +527,12 @@ func (d execDecl) alternatives(s proto.ExecutionSpec, machine string) []proto.Ex
 		rank int
 	}
 	var alts []alt
-	for _, a := range d.aliases {
-		if a.spec.Runtime == s.Runtime && a.spec.Channel == s.Channel {
+	for _, a := range d.pairs() {
+		if a.runtime == s.Runtime && a.channel == s.Channel {
 			continue
 		}
 		c := s
-		c.Runtime, c.Channel = a.spec.Runtime, a.spec.Channel
+		c.Runtime, c.Channel = a.runtime, a.channel
 		if slices.ContainsFunc(alts, func(x alt) bool { return x.spec.Runtime == c.Runtime && x.spec.Channel == c.Channel }) {
 			continue
 		}
@@ -488,7 +541,7 @@ func (d execDecl) alternatives(s proto.ExecutionSpec, machine string) []proto.Ex
 			continue
 		}
 		near := 1
-		if a.spec.Runtime == s.Runtime || a.spec.Channel == s.Channel {
+		if a.runtime == s.Runtime || a.channel == s.Channel {
 			near = 0
 		}
 		alts = append(alts, alt{spec: v.spec, near: near, rank: v.rank()})

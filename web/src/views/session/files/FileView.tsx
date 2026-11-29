@@ -2,7 +2,7 @@
 // rendered (or its source), code with line numbers and a little coloring, JSON indented, images, PDFs, folders.
 // Text files come a page (2 MB) at a time; only the lines on screen are rendered, so big files stay smooth.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { api, enc, errorText, fileDownloadURL, fileThumbURL, isAbort } from "../../../lib/api";
+import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, isAbort } from "../../../lib/api";
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
 import {
   base64Bytes,
@@ -24,10 +24,11 @@ import { extendStates, languageOf, lexLine, type Lang, type LexState, type Token
 import { addCodeComment, commentKey, markedLines } from "../../../lib/comment-target";
 import { codeQuote, rangeLabel, relativeTo } from "../../../lib/comments";
 import { useQuotes } from "../../../lib/drafts";
-import { bytes, shortPath } from "../../../lib/format";
+import { bytes, shortPath, WINDOWS_PATH } from "../../../lib/format";
 import { Button, copyText, cx, IconButton, Loading, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { Markdown, MarkdownFileLinks } from "../../../ui/Markdown";
+import { scrollBehavior } from "../../../ui/stream/motion";
 import { ImageViewer, type ViewerImage } from "../../chat/ImageViewer";
 import { PanelHeader } from "../../../ui/PanelHeader";
 import { TOKEN_CLASS } from "./file-data";
@@ -71,6 +72,8 @@ function inlineSrc(mid: string, f: FileContent, cwd?: string): string {
 export interface FileDoc {
   file: FileContent | null;
   error: string;
+  /** The hub said the file, or a folder above it, is not on the computer (404 not_found, #18227). */
+  missing: boolean;
   /** A later page proved that the file changed. Only reload can resume this read. */
   changed: boolean;
   /** A retryable continuation failure; already accepted pages remain available. */
@@ -94,7 +97,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
   const s = useMemo(() => ({
     mid, path, cwd, reloads,
     gen: 0, active: true, file: null as FileContent | null, pages: [] as string[], next: 0,
-    pending: null as Promise<boolean> | null, complete: false, revision: "", changed: false, error: "", pageError: "",
+    pending: null as Promise<boolean> | null, complete: false, revision: "", changed: false, error: "", missing: false, pageError: "",
   }), [mid, path, cwd, reloads]);
 
   useEffect(() => {
@@ -117,6 +120,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
       .catch((e) => {
         if (!isAbort(e) && s.active && gen === s.gen) {
           s.error = errorText(e);
+          s.missing = e instanceof ApiError && e.status === 404 && e.code === "not_found";
           bump();
         }
       });
@@ -194,7 +198,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
     setReloads((n) => n + 1);
   }, [s]);
   const text = useMemo(() => s.pages.join(""), [s.pages]);
-  return { file: s.file, error: s.error, changed: s.changed, pageError: s.pageError, text, next: s.next, loadingMore: !!s.pending, more, read, all, reload };
+  return { file: s.file, error: s.error, missing: s.missing, changed: s.changed, pageError: s.pageError, text, next: s.next, loadingMore: !!s.pending, more, read, all, reload };
 }
 
 // ── the viewer ────────────────────────────────────────────
@@ -245,6 +249,7 @@ export function FileView({
   // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
   const canWrite = !readOnly && hubHas(useStore((s) => s.features), FILE_WRITE_FEATURE);
   const [editing, setEditing] = useState(false);
+  const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
 
   // JSON is indented from the whole text: read the rest first (as the app does), up to a cap.
   const cap = kind === "notebook" ? MAX_NOTEBOOK : kind === "html" ? MAX_HTML : MAX_JSON;
@@ -313,6 +318,8 @@ export function FileView({
 
   const name = f?.name || fileName(path);
   const full = f?.path || path;
+  // Where the file was asked for: a path the conversation gave relative is in its folder.
+  const askedAt = !cwd || /^[/~]/.test(path) || WINDOWS_PATH.test(path) ? path : joinPath(cwd, path);
   const comment = !readOnly && f && commentKey(mid, sid) ? { path: full, mid, sid, cwd } : undefined;
   const where = kind === "directory" ? shortPath(full) : shortPath(dirName(full)) || full; // the name is the title
   const actions = (
@@ -341,6 +348,10 @@ export function FileView({
   if (doc.changed) {
     body = <Empty icon="info" title={t("session-files-fileview.file_changed")} detail={t("session-files-fileview.file_changed_detail")}
       action={<Button icon="retry" onClick={doc.reload}>{t("session-files-fileview.reload")}</Button>} />;
+  } else if (doc.missing) {
+    // A file that is gone (#18227): say so and where it was, with no Retry; trying again would not bring it back.
+    body = <Empty icon="file" title={t("session-files-fileview.open_failed")}
+      detail={<>{t("lib-file-ops.not_found")}<br />{machineName ?? mid} · {shortPath(askedAt)}</>} />;
   } else if (doc.error) {
     body = (
       <Empty
@@ -551,6 +562,15 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source }: { doc:
         <LineBox
           where={`${relativeTo(where.cwd, file.path)}:${rangeLabel(pick.range.from, pick.range.to)}`}
           anchor={pick.anchor}
+          bounds={pick.bounds}
+          onJumpToSource={
+            pick.anchor
+              ? undefined
+              : () => {
+                  const el = scroller.current;
+                  if (el && pick.range) el.scrollTo({ top: Math.max(0, PAD + (pick.range.from - 1) * LH - el.clientHeight / 3), behavior: scrollBehavior() });
+                }
+          }
           onCancel={pick.clear}
           onAdd={(body) => {
             const r = pick.range!;
@@ -564,7 +584,7 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source }: { doc:
   );
 }
 
-const NO_PICK: LinePick = { range: null, anchor: null, sweeping: null, down: () => {}, enter: () => {}, clear: () => {} };
+const NO_PICK: LinePick = { range: null, anchor: null, bounds: null, sweeping: null, down: () => {}, enter: () => {}, clear: () => {} };
 
 function CodeRow({ n, digits, text, tokens, cut, mark, picked, gutter }: { n: number; digits: number; text: string; tokens: Token[]; cut: boolean; mark: boolean; picked: boolean; gutter?: { pick: LinePick; marked?: number } }) {
   const parts: React.ReactNode[] = [];

@@ -16,8 +16,17 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 )
 
+const (
+	logoCacheControl    = "private, max-age=300"
+	navIconCacheControl = "private, max-age=31536000, immutable"
+)
+
 func installedIconURL(id, version string) string {
 	return "/api/v1/extensions/" + url.PathEscape(id) + "/-/icon?v=" + url.QueryEscape(version)
+}
+
+func installedNavIconURL(id, version string) string {
+	return "/api/v1/extensions/" + url.PathEscape(id) + "/-/nav-icon?v=" + url.QueryEscape(version)
 }
 
 func catalogIconURL(mid string, e *extension.MarketEntry) string {
@@ -44,28 +53,33 @@ func (h *Manager) extensionLogoRoutes(api *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
 	}
-	api.HandleFunc("GET /api/v1/extensions/{id}/-/icon", func(w http.ResponseWriter, r *http.Request) {
-		if !allow(w, r) {
-			return
+	installed := func(read func(string) ([]byte, error), cacheControl string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !allow(w, r) {
+				return
+			}
+			id := r.PathValue("id")
+			p := h.extensions.reg.GetExact(id)
+			if p == nil || p.Dir == "" || r.URL.Query().Get("v") != p.Record.Version {
+				missing(w, r)
+				return
+			}
+			release, err := h.images.slot(r.Context(), "-installed-logos")
+			if err != nil {
+				missing(w, r)
+				return
+			}
+			defer release()
+			data, err := read(p.Dir)
+			if err != nil || h.extensions.reg.GetExact(id) != p {
+				missing(w, r)
+				return
+			}
+			serveLogo(w, r, data, cacheControl)
 		}
-		p := h.extensions.reg.GetExact(r.PathValue("id"))
-		if p == nil || p.Dir == "" || r.URL.Query().Get("v") != p.Record.Version {
-			missing(w, r)
-			return
-		}
-		release, err := h.images.slot(r.Context(), "-installed-logos")
-		if err != nil {
-			missing(w, r)
-			return
-		}
-		defer release()
-		data, err := extension.ReadIcon(p.Dir)
-		if cur := h.extensions.reg.GetExact(r.PathValue("id")); err != nil || cur != p {
-			missing(w, r)
-			return
-		}
-		serveLogo(w, r, data)
-	})
+	}
+	api.HandleFunc("GET /api/v1/extensions/{id}/-/icon", installed(extension.ReadIcon, logoCacheControl))
+	api.HandleFunc("GET /api/v1/extensions/{id}/-/nav-icon", installed(extension.ReadNavIcon, navIconCacheControl))
 	api.HandleFunc("GET /api/v1/extensions/-/catalog/{mid}/{id}/icon", func(w http.ResponseWriter, r *http.Request) {
 		if !allow(w, r) {
 			return
@@ -98,16 +112,16 @@ func (h *Manager) extensionLogoRoutes(api *http.ServeMux) {
 			missing(w, r)
 			return
 		}
-		serveLogo(w, r, data)
+		serveLogo(w, r, data, logoCacheControl)
 	})
 }
 
-func serveLogo(w http.ResponseWriter, r *http.Request, data []byte) {
+func serveLogo(w http.ResponseWriter, r *http.Request, data []byte, cacheControl string) {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`
 	hd := w.Header()
 	hd.Set("Content-Type", "image/png")
-	hd.Set("Cache-Control", "private, max-age=300")
+	hd.Set("Cache-Control", cacheControl)
 	hd.Set("ETag", etag)
 	hd.Set("X-Content-Type-Options", "nosniff")
 	hd.Set("Content-Security-Policy", "default-src 'none'")

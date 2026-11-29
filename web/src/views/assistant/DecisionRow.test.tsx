@@ -353,33 +353,76 @@ describe("a decision in the Needs you tray", () => {
     expect(row().querySelector("[data-decision-done]")).toBeNull();
   });
 
-  it("opens the originating conversation with this decision routed to its composer from Other…", async () => {
+  it("answers Other in place, keeping an unrelated conversation draft route intact", async () => {
     await mount();
+    history.replaceState(null, "", "/todos");
+    setRoute(conversation, "another-task");
+    let release!: () => void;
+    postGate = new Promise<void>((done) => { release = done; });
     const other = [...row().querySelectorAll("button")].find((b) => b.textContent === t("assistant-decisionrow.another"))!;
     act(() => other.click());
-    expect(opened()).toBe("/persona/decision-demo");
-    expect(getFeedState().routes[conversation]).toEqual({ todoId: "decision-task", askedAt: at });
-    expect(getPanel()).toBeNull();
+    const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
+    expect(document.activeElement).toBe(input);
+    expect(other.getAttribute("aria-expanded")).toBe("true");
     expect(posts).toEqual([]);
+    const send = row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!;
+    expect(send.disabled).toBe(true);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "  Roll out on Thursday instead.  ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => { send.click(); send.click(); });
+    expect(row().querySelector("[role=status]")?.textContent).toBe(t("assistant-decisionrow.reply_sending"));
+    expect(posts).toEqual([{
+      path: `/api/v1/assistant/conversations/${conversation}/route`,
+      body: { todo_id: todo.id, asked_at: at, text: "Roll out on Thursday instead." },
+    }]);
+    await act(async () => release());
+    expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.answer_recorded"));
+    expect(opened()).toBe("/todos");
+    expect(getFeedState().routes[conversation]).toBe("another-task");
+    expect(getPanel()).toBeNull();
   });
 
-  it("opens the free-text answer rather than the Agent page from Other…, set to Full page (#5096)", async () => {
+  it("keeps the text and the current page after the hub refuses the reply", async () => {
     setAgentOpenMode("page");
     await mount();
+    status = 502;
+    refusal = { code: "node_unreachable", delivered: "none", error: "The computer is offline" };
     const other = [...row().querySelectorAll("button")].find((b) => b.textContent === t("assistant-decisionrow.another"))!;
     act(() => other.click());
+    const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Pause the rollout.");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!;
+    await act(async () => send.click());
+    expect(input.value).toBe("Pause the rollout.");
+    expect(send.disabled).toBe(false);
+    expect(row().querySelector("[role=alert]")?.textContent).toBe(t("assistant-decisionrow.failed", { error: t("lib-api.computer_offline") }));
+    expect(opened()).toBe("/");
     expect(getPanel()).toBeNull();
-    expect(opened()).toBe("/persona/decision-demo");
-    expect(getFeedState().routes[conversation]).toEqual({ todoId: "decision-task", askedAt: at });
   });
 
-  it("keeps the task-opening fallback when a decision has no originating conversation", async () => {
+  it("uses the projected decision's ask for an in-place reply when there is no originating conversation", async () => {
     await mount();
-    await act(async () => putTodo({ ...todo, origin: undefined }));
+    const own = { id: `todo:decision@${at}`, kind: "decision", home: "todo", round: at } as const;
+    await act(async () => putTodo({ ...todo, origin: undefined, view: { ...todo.view, asks: [own] } as Todo["view"] }));
+    history.replaceState(null, "", "/todos");
+    refusal = { outcome: "answered", ask: own.id, delivered: "none" };
     const other = [...row().querySelectorAll("button")].find((b) => b.textContent === t("assistant-decisionrow.another"))!;
     act(() => other.click());
-    expect(getPanel()).toMatchObject({ kind: "task", todo: "decision-task" });
-    expect(opened()).toBe("/");
+    const input = row().querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Try again tomorrow.");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
+    expect(posts).toEqual([{ path: `/api/v1/todos/${todo.id}/asks/${encodeURIComponent(own.id)}/answer`, body: { text: "Try again tomorrow." } }]);
+    expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_not_delivered"));
+    expect(getPanel()).toBeNull();
+    expect(opened()).toBe("/todos");
     expect(getFeedState().routes[conversation]).toBeUndefined();
   });
 

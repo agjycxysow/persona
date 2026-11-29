@@ -89,7 +89,7 @@ describe("settings sidebar groups", () => {
     expect(NAV_GROUPS.map((g) => g.key)).toEqual(["assistant", "device", "hub", "labs"]);
     expect(NAV_GROUPS.map((g) => g.tabs)).toEqual([
       ["models", "persona", "prompts", "integrations", "channels", "connectors", "sources", "extensions", "knowledge", "agents"],
-      ["general", "notifications", "shortcuts", "advanced"],
+      ["general", "appearance", "messaging", "notifications", "shortcuts", "advanced"],
       ["hub", "avatar"],
       ["labs"],
     ]);
@@ -105,22 +105,27 @@ describe("settings sidebar groups", () => {
     ]);
   });
 
-  it("keeps the default appearance in General and the non-default looks under Advanced (#13398)", () => {
-    expect(NAV_GROUPS.find((g) => g.key === "device")!.tabs).toEqual(["general", "notifications", "shortcuts", "advanced"]);
-    expect(settingsHref("advanced", null, false)).toBe("/settings?tab=advanced");
-    // the default look (Match system / Light / Dark) and text size stay in General
-    expect(searchSettings(t("settings.theme_dark")).groups).toContainEqual(expect.objectContaining({ tab: "general", anchor: "theme" }));
-    expect(searchSettings(t("ui-look.text_size")).groups).toContainEqual(expect.objectContaining({ tab: "general", anchor: "text-size" }));
-    // every opt-in look is reachable only from Advanced › Appearance
+  it("consolidates appearance controls under the dedicated Appearance tab and redirects legacy links (#18226)", () => {
+    expect(NAV_GROUPS.find((g) => g.key === "device")!.tabs).toEqual(["general", "appearance", "messaging", "notifications", "shortcuts", "advanced"]);
+    expect(navGroups(true).find((g) => g.key === "device")!.tabs).toContain("appearance");
+    expect(navGroups(false).find((g) => g.key === "device")!.tabs).toContain("appearance");
+    expect(settingsHref("appearance", null, false)).toBe("/settings?tab=appearance");
+    expect(redirectLegacySettings("?tab=advanced", "#theme-color")).toBe("/settings?tab=appearance#theme-color");
+    expect(redirectLegacySettings("?tab=general", "#text-size")).toBe("/settings?tab=appearance#text-size");
+
     for (const [query, anchor] of [
+      [t("settings.theme_dark"), "theme"],
+      [t("ui-look.text_size"), "text-size"],
       [t("ui-look.accent"), "theme-color"],
       [t("ui-extensionthemepicker.label"), "extension-theme"],
       [t("ui-look.font"), "font"],
+      [t("ui-look.agent_icon_backdrop"), "agent-icon-backdrop"],
+      [t("ui-look.agent_engine_badge"), "agent-engine-badge"],
       [t("ui-look.sidebar_icons"), "sidebar-icons"],
     ]) {
       const groups = searchSettings(query).groups;
-      expect(groups).toContainEqual(expect.objectContaining({ tab: "advanced", group: query, anchor }));
-      expect(groups.some((g) => g.tab === "general" && g.anchor === anchor)).toBe(false);
+      expect(groups).toContainEqual(expect.objectContaining({ tab: "appearance", anchor }));
+      expect(groups.some((g) => (g.tab === "general" || g.tab === "advanced") && g.anchor === anchor)).toBe(false);
     }
   });
 
@@ -269,7 +274,7 @@ describe("settings search", () => {
   });
   it("matches a page group by its heading", () => {
     const r = searchSettings("外观");
-    expect(r.groups.some((g) => g.tab === "general" && g.anchor === "appearance")).toBe(true);
+    expect(r.groups.some((g) => g.tab === "appearance" && g.anchor === "appearance")).toBe(true);
   });
   it("matches a models/agents section", () => {
     expect(searchSettings("Codex").groups.some((g) => g.tab === "agents" && g.anchor === "settings-codex")).toBe(true);
@@ -289,11 +294,13 @@ describe("settings search", () => {
     const { searchSettings } = await import("./search");
     const finds = (q: string, tab: string, anchor: string) => expect(searchSettings(q).groups).toContainEqual(expect.objectContaining({ tab, anchor }));
     finds(t("language.label"), "general", "language");
-    finds(t("ui-look.text_size"), "general", "text-size");
-    finds(t("ui-look.accent"), "advanced", "theme-color");
-    finds(t("ui-look.font"), "advanced", "font");
-    finds(t("ui-look.sidebar_icons"), "advanced", "sidebar-icons");
-    finds(t("settings.theme_dark"), "general", "theme");
+    finds(t("ui-look.text_size"), "appearance", "text-size");
+    finds(t("ui-look.accent"), "appearance", "theme-color");
+    finds(t("ui-look.font"), "appearance", "font");
+    finds(t("ui-look.agent_icon_backdrop"), "appearance", "agent-icon-backdrop");
+    finds(t("ui-look.agent_engine_badge"), "appearance", "agent-engine-badge");
+    finds(t("ui-look.sidebar_icons"), "appearance", "sidebar-icons");
+    finds(t("settings.theme_dark"), "appearance", "theme");
     finds(t("settings.reply_motion"), "general", "reply-motion");
     finds(t("settings.disconnect_browser"), "general", "disconnect");
     finds(t("disconnect.sign_out"), "general", "disconnect");

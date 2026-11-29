@@ -77,6 +77,8 @@
   "act_simulator": "Using the simulator",
   "act_search_code": "Searching code",
   "act_read_files": "Reading files",
+  "act_github_read": "Checking GitHub",
+  "act_github_read_what": "Checking {what}",
   "act_command": "Running a command",
   "act_read": "Reading",
   "act_read_what": "Reading {what}",

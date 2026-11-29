@@ -1,11 +1,14 @@
 package persona.platform.shortcuts
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import persona.core.contracts.FleetState
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -13,9 +16,9 @@ import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.InteractionCenter
-import persona.core.contracts.GroupKeys
 import persona.core.contracts.api.PairingService
 import persona.core.contracts.api.SessionsRepository
+import persona.core.domain.fleet.FleetSummary
 import persona.platform.notify.FleetFeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -30,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,7 +54,10 @@ class SurfacesRuntime internal constructor(
     private val sessions: SessionsRepository,
     private val assistant: AssistantRepository,
     private val interactions: InteractionCenter,
-    private val onlineWarmupGraceMillis: Long,
+    private val onlineWarmupGraceMillis: Long = ONLINE_WARMUP_GRACE_MILLIS,
+    private val redrawDebounceMillis: Long = REDRAW_DEBOUNCE_MILLIS,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val refreshHooks: WidgetRefreshHooks = WidgetRefreshHooks(),
 ) {
     @Inject constructor(
         @ApplicationContext context: Context,
@@ -57,9 +65,15 @@ class SurfacesRuntime internal constructor(
         sessions: SessionsRepository,
         assistant: AssistantRepository,
         interactions: InteractionCenter,
-    ) : this(context, fleet, sessions, assistant, interactions, ONLINE_WARMUP_GRACE_MILLIS)
+    ) : this(
+        context = context,
+        fleet = fleet,
+        sessions = sessions,
+        assistant = assistant,
+        interactions = interactions,
+        onlineWarmupGraceMillis = ONLINE_WARMUP_GRACE_MILLIS,
+    )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var started = false
     private val mutableMainChatLivePairing = MutableStateFlow<String?>(null)
 
@@ -76,10 +90,14 @@ class SurfacesRuntime internal constructor(
         ShortcutPublisher.publishFixed(context)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
-            combine(fleet.state, fleet.paired) { state, paired -> state to paired }.distinctUntilChanged().debounce(REDRAW_DEBOUNCE_MILLIS)
+            combine(fleet.state, fleet.paired) { state, paired ->
+                PersonaWidgetRenderSignature.from(paired = paired, state = state)
+            }
+                .distinctUntilChanged()
+                .debounce(redrawDebounceMillis)
                 .collect {
-                    PersonaWidget.refresh(context)
-                    PersonaTileService.refresh(context)
+                    refreshHooks.refreshPersona(context)
+                    refreshHooks.refreshTile(context)
                 }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -117,7 +135,7 @@ class SurfacesRuntime internal constructor(
                         observedPairing = null
                         repoReadiness = MainChatWidgetState.MainChatRepoReadiness()
                         mutableMainChatLivePairing.value = null
-                        MainChatWidgetStore.clear(context)
+                        refreshHooks.clearMainChatSnapshots(context)
                         return@onEach
                     }
 
@@ -171,55 +189,31 @@ class SurfacesRuntime internal constructor(
                         }
                     }
                 }
-                .debounce(REDRAW_DEBOUNCE_MILLIS)
-                .collect { obs ->
-                    if (!obs.paired) {
-                        MainChatWidgetStore.clear(context)
-                        MainChatWidget.refresh(context)
+                .map { obs -> buildMainChatRenderPayload(obs) }
+                .distinctUntilChanged()
+                .debounce(redrawDebounceMillis)
+                .collect { payload ->
+                    if (!payload.paired) {
+                        refreshHooks.clearMainChatSnapshots(context)
+                        refreshHooks.refreshMainChat(context)
                         return@collect
                     }
 
-                    val activePairing = obs.activePairing
-                    val liveSettled = MainChatWidgetState.isLiveSettled(
-                        paired = true,
-                        activePairing = activePairing,
-                        settledPairing = obs.settledPairing,
-                        assistant = obs.assistant,
-                        sessions = obs.sessions,
-                        interactions = obs.interactions,
-                    )
-                    val widgetSnapshot = MainChatWidgetState.build(
-                        paired = true,
-                        assistant = obs.assistant,
-                        sessions = obs.sessions,
-                        interactions = obs.interactions,
-                        resources = context.resources,
-                    )
-                    if (liveSettled && activePairing != null) {
-                        MainChatWidgetStore.save(context, activePairing, widgetSnapshot)
-                        ConversationWidgetPrefs.allBindings(context, activePairing).values
-                            .filterNot { it.isMain }
-                            .distinctBy { it.conversationKey }
-                            .forEach { binding ->
-                                val boundSnapshot = MainChatWidgetState.build(
-                                    paired = true,
-                                    assistant = obs.assistant,
-                                    sessions = obs.sessions,
-                                    interactions = obs.interactions,
-                                    resources = context.resources,
-                                    targetBinding = binding,
-                                )
-                                MainChatWidgetStore.save(context, activePairing, boundSnapshot, binding.conversationKey)
-                            }
+                    if (payload.liveSettled && payload.activePairing != null && payload.mainSnapshot != null) {
+                        refreshHooks.saveMainChatSnapshot(context, payload.activePairing, payload.mainSnapshot, ConversationWidgetPrefs.MAIN_CONVERSATION_KEY)
+                        payload.boundSnapshots.forEach { (conversationKey, boundSnapshot) ->
+                            refreshHooks.saveMainChatSnapshot(context, payload.activePairing, boundSnapshot, conversationKey)
+                        }
                     }
-                    MainChatWidget.refresh(context)
-                    AskPersonaWidget.refresh(context)
+                    refreshHooks.refreshMainChat(context)
                 }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
-            fleet.paired.debounce(REDRAW_DEBOUNCE_MILLIS)
-                .collect { AskPersonaWidget.refresh(context) }
+            fleet.paired
+                .drop(1)
+                .debounce(redrawDebounceMillis)
+                .collect { refreshHooks.refreshAskPersona(context) }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
@@ -230,6 +224,73 @@ class SurfacesRuntime internal constructor(
             }
                 .distinctUntilChanged { old, new -> old.map(::label) == new.map(::label) }
                 .collect { ShortcutPublisher.publishRecent(context, it) }
+        }
+    }
+
+    private fun buildMainChatRenderPayload(obs: MainChatObservation): MainChatRenderPayload {
+        if (!obs.paired) {
+            return MainChatRenderPayload(
+                paired = false,
+                activePairing = null,
+                liveSettled = false,
+                mainSnapshot = null,
+                boundSnapshots = emptyMap(),
+            )
+        }
+        val activePairing = obs.activePairing
+        val liveSettled = MainChatWidgetState.isLiveSettled(
+            paired = true,
+            activePairing = activePairing,
+            settledPairing = obs.settledPairing,
+            assistant = obs.assistant,
+            sessions = obs.sessions,
+            interactions = obs.interactions,
+        )
+        val mainSnapshot = MainChatWidgetState.build(
+            paired = true,
+            assistant = obs.assistant,
+            sessions = obs.sessions,
+            interactions = obs.interactions,
+            resources = context.resources,
+        )
+        val boundSnapshots = LinkedHashMap<String, MainChatWidgetSnapshot>()
+        if (activePairing != null) {
+            ConversationWidgetPrefs.allBindings(context, activePairing).values
+                .filterNot { it.isMain }
+                .distinctBy { it.conversationKey }
+                .forEach { binding ->
+                    boundSnapshots[binding.conversationKey] = MainChatWidgetState.build(
+                        paired = true,
+                        assistant = obs.assistant,
+                        sessions = obs.sessions,
+                        interactions = obs.interactions,
+                        resources = context.resources,
+                        targetBinding = binding,
+                    )
+                }
+        }
+        return MainChatRenderPayload(
+            paired = true,
+            activePairing = activePairing,
+            liveSettled = liveSettled,
+            mainSnapshot = mainSnapshot,
+            boundSnapshots = boundSnapshots,
+        )
+    }
+
+    /**
+     * Triggers the initial or reconfigured render for [appWidgetId] on the application-scoped [scope]
+     * so destroying [ConversationWidgetConfigureActivity] cannot cancel the Glance update.
+     * Targets the matching widget provider when known, or safely updates both configurable widgets otherwise.
+     */
+    fun refreshConfiguredWidget(appWidgetId: Int): Job = scope.launch {
+        when (refreshHooks.resolveWidgetProviderClass(context, appWidgetId)) {
+            MainChatWidgetReceiver::class.java.name -> refreshHooks.updateMainChatWidget(context, appWidgetId)
+            AskPersonaWidgetReceiver::class.java.name -> refreshHooks.updateAskPersonaWidget(context, appWidgetId)
+            else -> {
+                refreshHooks.updateMainChatWidget(context, appWidgetId)
+                refreshHooks.updateAskPersonaWidget(context, appWidgetId)
+            }
         }
     }
 
@@ -246,11 +307,94 @@ class SurfacesRuntime internal constructor(
         val settledPairing: String?,
     )
 
-    private companion object {
-        const val REDRAW_DEBOUNCE_MILLIS = 300L
+    private data class MainChatRenderPayload(
+        val paired: Boolean,
+        val activePairing: String?,
+        val liveSettled: Boolean,
+        val mainSnapshot: MainChatWidgetSnapshot?,
+        val boundSnapshots: Map<String, MainChatWidgetSnapshot>,
+    )
+
+    private data class PersonaWidgetVisibleItem(
+        val id: String,
+        val title: String,
+        val place: String,
+        val kind: String,
+        val detail: String,
+        val interaction: String?,
+    )
+
+    private data class PersonaWidgetRenderSignature(
+        val paired: Boolean,
+        val phase: String,
+        val needsYou: Int,
+        val working: Int,
+        val unread: Int,
+        val itemCount: Int,
+        val visibleItems: List<PersonaWidgetVisibleItem>,
+    ) {
+        companion object {
+            private const val MAX_VISIBLE_ROWS = 3
+
+            fun from(paired: Boolean, state: FleetState): PersonaWidgetRenderSignature {
+                if (!paired) {
+                    return PersonaWidgetRenderSignature(
+                        paired = false,
+                        phase = "",
+                        needsYou = 0,
+                        working = 0,
+                        unread = 0,
+                        itemCount = 0,
+                        visibleItems = emptyList(),
+                    )
+                }
+                return PersonaWidgetRenderSignature(
+                    paired = true,
+                    phase = FleetSummary.phase(state),
+                    needsYou = state.needsYou,
+                    working = state.working,
+                    unread = state.unread,
+                    itemCount = state.items.size,
+                    visibleItems = state.items.take(MAX_VISIBLE_ROWS).map { item ->
+                        PersonaWidgetVisibleItem(
+                            id = item.id,
+                            title = item.title,
+                            place = item.place,
+                            kind = item.kind,
+                            detail = item.detail,
+                            interaction = item.interaction,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    internal companion object {
+        const val REDRAW_DEBOUNCE_MILLIS = 1_200L
         const val ONLINE_WARMUP_GRACE_MILLIS = 3_000L
     }
 }
+
+/** Injectable side-effect hooks for [SurfacesRuntime] widget persistence and refresh calls. */
+internal class WidgetRefreshHooks(
+    val saveMainChatSnapshot: (Context, String, MainChatWidgetSnapshot, String) -> Unit = { ctx, pairing, snapshot, key ->
+        MainChatWidgetStore.save(ctx, pairing, snapshot, key)
+    },
+    val clearMainChatSnapshots: (Context) -> Unit = { ctx -> MainChatWidgetStore.clear(ctx) },
+    val refreshMainChat: suspend (Context) -> Unit = { ctx -> MainChatWidget.refreshData(ctx) },
+    val refreshPersona: suspend (Context) -> Unit = { ctx -> PersonaWidget.refreshData(ctx) },
+    val refreshAskPersona: suspend (Context) -> Unit = { ctx -> AskPersonaWidget.refreshData(ctx) },
+    val updateMainChatWidget: suspend (Context, Int) -> Unit = { ctx, id -> MainChatWidget.updateWidget(ctx, id) },
+    val updateAskPersonaWidget: suspend (Context, Int) -> Unit = { ctx, id -> AskPersonaWidget.updateWidget(ctx, id) },
+    val resolveWidgetProviderClass: (Context, Int) -> String? = { ctx, id ->
+        val appContext = ctx.applicationContext ?: ctx
+        runCatching {
+            AppWidgetManager.getInstance(appContext)?.getAppWidgetInfo(id)?.provider?.className
+        }.getOrNull()
+    },
+    val refreshTile: (Context) -> Unit = { ctx -> PersonaTileService.refresh(ctx) },
+)
 
 /** For the widget, the tile and the dialog, which the system creates outside Hilt's reach. */
 @EntryPoint

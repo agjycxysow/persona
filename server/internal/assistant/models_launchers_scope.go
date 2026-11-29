@@ -339,8 +339,9 @@ func (s *Service) openFor(ctx context.Context, l storedLauncher, keys []machineK
 	if err != nil {
 		return m, err
 	}
-	// A reference resolves here, for this computer (launcher_secrets.go); one that does not refuses with its words.
-	if m.APIKey, err = s.openLauncherKey(ctx, s.keySealedFor(l, keys, machine), l.Name, machine); err != nil {
+	// A channel's own key opens as the channel's, the same for every computer and asking no provider; a reference
+	// resolves here, for this computer (launcher_secrets.go); one that does not refuses with its words.
+	if m.APIKey, err = s.openManagedKey(ctx, l, s.keySealedFor(l, keys, machine), machine); err != nil {
 		return m, err
 	}
 	m.Rev = l.rev()

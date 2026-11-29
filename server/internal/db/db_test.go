@@ -781,6 +781,39 @@ func TestPhoneToolsRevokedCredentialKeepsPreviousTools(t *testing.T) {
 	}
 }
 
+// A reinstall keeps the credential but starts a new push id: the new registration replaces the old id's rows, and
+// leaves other credentials' and credential-less rows alone.
+func TestPhoneToolsNewDeviceIDReplacesTheSameCredentialsOlderRegistration(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	for _, id := range []string{"credential-phone", "credential-pad"} {
+		if err := d.CreateDeviceToken(ctx, DeviceToken{ID: id, Name: "Device", Kind: "phone", Role: "full"}, "hash-"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	health := []proto.Tool{{Name: "phone_device_info"}, {Name: "phone_health_summary"}}
+	for _, r := range []PhoneToolRegistration{
+		{DeviceID: "old-push-id", Platform: "ios", CredentialID: "credential-phone", Tools: health},
+		{DeviceID: "pad-push-id", Platform: "ios", CredentialID: "credential-pad", Tools: health},
+		{DeviceID: "legacy", Tools: health},
+		{DeviceID: "new-push-id", Platform: "ios", CredentialID: "credential-phone", Tools: []proto.Tool{{Name: "phone_device_info"}}},
+	} {
+		if err := d.ReplacePhoneTools(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.PhoneTools(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices := map[string]int{}
+	for _, r := range got {
+		devices[r.DeviceID] = len(r.Tools)
+	}
+	if want := map[string]int{"new-push-id": 1, "pad-push-id": 2, "legacy": 2}; fmt.Sprint(devices) != fmt.Sprint(want) {
+		t.Fatalf("registrations = %v, want %v", devices, want)
+	}
+}
+
 func jsonEqual(t *testing.T, a, b string) bool {
 	t.Helper()
 	var x, y any

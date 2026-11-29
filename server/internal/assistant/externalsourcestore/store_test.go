@@ -231,7 +231,8 @@ func TestExternalLookupProjectsExistingRepositoryLinksAndLiveEdits(t *testing.T)
 	for _, id := range []string{delivery, referenced, enterprise} {
 		createTodo(t, d, id)
 	}
-	seed, _, err := d.ImportTodoRepositoryLinks(ctx, delivery, []string{url, issue}, "legacy")
+	// A verified report saves the default (delivery) role; a legacy import now saves a PR as a reference (#18206).
+	seed, _, err := d.ImportTodoRepositoryLinks(ctx, delivery, []string{url, issue}, repositorystore.VerifiedReportSource)
 	if err != nil {
 		t.Fatal(err)
 	}

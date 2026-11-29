@@ -122,8 +122,16 @@ func TestNetRates(t *testing.T) {
 	if rx == nil || *rx != 2000 || *tx != 100 {
 		t.Fatalf("rates %v %v", rx, tx)
 	}
+	if rx, tx := netRates(prev, netCounters{rx: 1000, tx: 500, at: t0.Add(10 * time.Second)}); rx == nil || *rx != 0 || tx == nil || *tx != 0 {
+		t.Fatalf("measured zero rates %v %v", rx, tx)
+	}
 	if rx, _ := netRates(netCounters{}, prev); rx != nil {
 		t.Fatal("first reading has a rate")
+	}
+	for _, at := range []time.Time{t0, t0.Add(-time.Second)} {
+		if rx, tx := netRates(prev, netCounters{rx: 21000, tx: 1500, at: at}); rx != nil || tx != nil {
+			t.Fatalf("non-positive time delta at %s produced rates %v %v", at, rx, tx)
+		}
 	}
 	// An interface went away: the sum dropped. No negative or wrapped spike.
 	if rx, _ := netRates(prev, netCounters{rx: 10, tx: 600, at: t0.Add(10 * time.Second)}); rx != nil {

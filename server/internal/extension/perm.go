@@ -18,6 +18,10 @@ import (
 // Permissions are what a plugin asks for (docs/plans/plan-extensions.md "Key decisions"). The vocabulary is closed: a manifest naming
 // a permission this hub does not know does not install, so nobody is shown one the hub cannot explain.
 type Permissions struct {
+	// Browser are the exact HTTPS origins browser.run may open in an extension's task space. Declared with
+	// {"browser":{"sites":[...]}}; a browser.run grant without it keeps the old all-site behavior for one
+	// compatibility release and is shown with a warning.
+	Browser *BrowserPermission `json:"browser,omitempty"`
 	// Network are the hosts it reaches ("api.example.com", "*.example.com"). Shown and recorded; the hub does not
 	// enforce them yet.
 	Network []string `json:"network,omitempty"`
@@ -55,6 +59,11 @@ var hostPattern = lazyre.New(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-
 
 func (p Permissions) validate() error {
 	var errs []error
+	if p.Browser != nil {
+		if err := validateBrowser(p.Browser, p.Hub); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, h := range p.Network {
 		if _, ok := ParseConfigNetwork(h); ok {
 			continue // a settings field, held to the schema by the manifest (checkConfigured)
@@ -75,9 +84,12 @@ func (p Permissions) validate() error {
 	return errors.Join(errs...)
 }
 
-// normalized is p with the hosts and scopes sorted and once each.
+// normalized is p with the browser origins, hosts and scopes sorted and once each.
 func (p Permissions) normalized() Permissions {
 	out := p
+	if p.Browser != nil {
+		out.Browser = normalizedBrowser(p.Browser)
+	}
 	out.Network = slices.Compact(slices.Sorted(slices.Values(p.Network)))
 	out.Hub = slices.Compact(slices.Sorted(slices.Values(p.Hub)))
 	out.Storage = p.Storage.normalized()
@@ -94,7 +106,7 @@ func (p Permissions) Covers(q Permissions) bool {
 	if q.FullHub() && !p.FullHub() || q.LauncherKeys && !p.LauncherKeys || q.GhLogin && !p.GhLogin ||
 		q.UsageGateways && !p.UsageGateways || q.AgentRuntimes && !p.AgentRuntimes || q.ErrorReports && !p.ErrorReports ||
 		q.RoutineFacts && !p.RoutineFacts ||
-		q.AuthRelay && !p.AuthRelay || !p.Storage.covers(q.Storage) {
+		q.AuthRelay && !p.AuthRelay || !p.Storage.covers(q.Storage) || !p.browserCovers(q) {
 		return false
 	}
 	for _, s := range q.Hub {
@@ -311,6 +323,51 @@ func repositoryProviderLine(l i18n.Lang, title string, hosts []string) Permissio
 		Detail: permissionText(l, "repository_provider_detail", i18n.Args{"hosts": strings.Join(hosts, permissionText(l, "list_separator"))})}
 }
 
+// browserSitesLine is the disclosure beside browser.run: the exact origins an extension declared, or the warning
+// for a legacy grant that has no declaration yet.
+func browserSitesLine(l i18n.Lang, p Permissions) (PermissionLine, bool) {
+	if !slices.Contains(p.normalized().Hub, ScopeBrowserRun) {
+		return PermissionLine{}, false
+	}
+	browser := p.normalized().Browser
+	if browser == nil {
+		return permissionLine(l, "browser_sites_legacy"), true
+	}
+	return PermissionLine{Key: "browser_sites", Title: permissionText(l, "browser_sites_title"),
+		Detail: permissionText(l, "browser_sites_detail", i18n.Args{"sites": strings.Join(browser.Sites, permissionText(l, "list_separator"))})}, true
+}
+
+// browserSitesAddedLine is what an upgrade adds or widens about browser.run's sites.
+func browserSitesAddedLine(l i18n.Lang, old, current Permissions) (PermissionLine, bool) {
+	old, current = old.normalized(), current.normalized()
+	if !slices.Contains(current.Hub, ScopeBrowserRun) {
+		return PermissionLine{}, false
+	}
+	if current.Browser == nil {
+		if slices.Contains(old.Hub, ScopeBrowserRun) && old.Browser == nil {
+			return PermissionLine{}, false
+		}
+		return permissionLine(l, "browser_sites_legacy"), true
+	}
+	if old.Browser == nil {
+		if slices.Contains(old.Hub, ScopeBrowserRun) {
+			return PermissionLine{}, false // a legacy all-site grant narrowed to named sites
+		}
+		return browserSitesLine(l, current)
+	}
+	var added []string
+	for _, site := range current.Browser.Sites {
+		if !slices.Contains(old.Browser.Sites, site) {
+			added = append(added, site)
+		}
+	}
+	if len(added) == 0 {
+		return PermissionLine{}, false
+	}
+	return PermissionLine{Key: "browser_sites", Title: permissionText(l, "browser_sites_more_title"),
+		Detail: permissionText(l, "browser_sites_detail", i18n.Args{"sites": strings.Join(added, permissionText(l, "list_separator"))})}, true
+}
+
 // nodeRunsCode is the line for a program that runs on the computers the user picks.
 func nodeRunsCode(l i18n.Lang, r *NodeRuntime) PermissionLine {
 	var on []string
@@ -393,6 +450,9 @@ func ExplainWith(l i18n.Lang, m *Manifest, config json.RawMessage) []PermissionL
 		out = append(out, permissionLine(l, "hub_api"))
 	} else if hub := m.Permissions.normalized().Hub; len(hub) > 0 {
 		out = append(out, hubLine(l, permissionText(l, "hub_title"), hub))
+	}
+	if line, ok := browserSitesLine(l, m.Permissions); ok {
+		out = append(out, line)
 	}
 	if m.Permissions.LauncherKeys {
 		out = append(out, permissionLine(l, "launcher_keys"))
@@ -563,6 +623,9 @@ func AddedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage) []Permissi
 		if len(more) > 0 {
 			out = append(out, hubLine(l, permissionText(l, "hub_more_title"), more))
 		}
+	}
+	if line, ok := browserSitesAddedLine(l, old.Permissions, m.Permissions); ok {
+		out = append(out, line)
 	}
 	if m.Permissions.LauncherKeys && !old.Permissions.LauncherKeys {
 		out = append(out, permissionLine(l, "launcher_keys"))

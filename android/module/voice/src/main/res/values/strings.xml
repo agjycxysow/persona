@@ -56,4 +56,5 @@
     <string name="voice_current_voice">Current voice</string>
     <string name="voice_menu_chat">Voice chat</string>
     <string name="voice_demo_unavailable">The demo has no voice chat</string>
+    <string name="voice_speaker_interrupt_hint">Tap Interrupt to stop Persona speaking.</string>
 </resources>

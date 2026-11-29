@@ -99,5 +99,7 @@
   "end_target": "此对话不支持语音功能",
   "end_target_forbidden": "此浏览器无权在该对话中使用语音功能",
   "end_machine_offline": "这台电脑已离线",
-  "end_failed": "语音服务出现异常"
+  "end_failed": "语音服务出现异常",
+  "speaker_interrupt_hint": "扬声器模式下，轻点按钮即可打断。",
+  "text_not_sent": "语音连接中断，消息没有发出去。"
 }

@@ -59,10 +59,19 @@ function FormLoading() {
   );
 }
 
-export function ConfigurationFormView({ ctl, fieldBadge, afterFields, onReload = () => ctl.reload() }: {
+export function ConfigurationFormView({
+  ctl,
+  fieldBadge,
+  fieldExtra,
+  afterFields,
+  embedded = false,
+  onReload = () => ctl.reload(),
+}: {
   ctl: ConfigurationController;
   fieldBadge?: FieldBadge;
+  fieldExtra?: (field: ConfigurationField, ctl: ConfigurationController, s: FormState) => ReactNode;
   afterFields?: ReactNode;
+  embedded?: boolean;
   onReload?: () => void;
 }) {
   const s = useSyncExternalStore(ctl.subscribe, ctl.snapshot);
@@ -77,21 +86,13 @@ export function ConfigurationFormView({ ctl, fieldBadge, afterFields, onReload =
     previouslyConfirming.current = !!request;
   }, [request]);
   if (s.phase === "loading" || !s.doc) {
-    if (s.phase !== "failed") return <FormLoading />;
-    return (
-      <Group>
-        <RowFailed text={problemText(s.readError ?? { code: "failed" })} retry={t("settings-configuration.retry")} onRetry={onReload} />
-      </Group>
-    );
+    if (s.phase !== "failed") return embedded ? <div className="px-4 py-3"><Loading /></div> : <FormLoading />;
+    const failed = <RowFailed text={problemText(s.readError ?? { code: "failed" })} retry={t("settings-configuration.retry")} onRetry={onReload} />;
+    return embedded ? failed : <Group>{failed}</Group>;
   }
   const doc = s.doc;
-  return (
-    <section aria-label={doc.title} data-configuration={doc.id}>
-      <div className="mb-1.5 px-1">
-        <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>
-        {doc.description && <p className="mt-0.5 text-submeta leading-relaxed text-ink-3">{doc.description}</p>}
-        <Notes notes={ctl.guidance?.notes} />
-      </div>
+  const banners = (
+    <>
       {!s.writable && <Banner tone="caution">{t("settings-configuration.unsupported_version")}</Banner>}
       {s.blocked && (
         <Banner tone="alert" action={<Button size="sm" icon="retry" onClick={onReload}>{t("settings-configuration.reload")}</Button>}>
@@ -104,30 +105,73 @@ export function ConfigurationFormView({ ctl, fieldBadge, afterFields, onReload =
         </Banner>
       )}
       {s.formError && <Banner tone="alert">{problemText(s.formError)}</Banner>}
+    </>
+  );
+  const confirmDialog = request ? (
+    <Dialog open title={request.copy.title} describedBy={descriptionId} onClose={() => ctl.cancel(request)}
+      footer={<div className="flex min-w-0 max-w-full flex-wrap justify-end gap-2">
+        <Button onClick={() => ctl.cancel(request)}>{t("settings-configuration.cancel")}</Button>
+        <Button tone="primary" className="max-w-full" onClick={() => ctl.confirm(request)}>
+          <span className="truncate">{request.copy.confirmLabel}</span>
+        </Button>
+      </div>}>
+      <p id={descriptionId} className="text-meta leading-relaxed text-ink">{request.copy.body}</p>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-submeta leading-relaxed">
+        <Detail term={t("settings-labs.scope")}>{request.copy.scope}</Detail>
+        <Detail term={t("settings-labs.impact")}>{request.copy.impact}</Detail>
+        <Detail term={t("settings-labs.activation")}>{request.copy.activation}</Detail>
+      </dl>
+    </Dialog>
+  ) : null;
+
+  if (embedded) {
+    return (
+      <div data-configuration={doc.id} className="divide-y divide-line">
+        {banners}
+        {doc.groups.map((g, i) => (
+          <div key={g.id} className="divide-y divide-line">
+            {g.fields.map((f) => (
+              <FieldRow
+                key={f.id}
+                ctl={ctl}
+                s={s}
+                field={f}
+                badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
+                extra={fieldExtra?.(f, ctl, s)}
+              />
+            ))}
+            {i === doc.groups.length - 1 ? afterFields : null}
+          </div>
+        ))}
+        {confirmDialog}
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label={doc.title} data-configuration={doc.id}>
+      <div className="mb-1.5 px-1">
+        <h2 ref={heading} tabIndex={-1} className="text-label font-medium text-ink-3">{doc.title}</h2>
+        {doc.description && <p className="mt-0.5 text-submeta leading-relaxed text-ink-3">{doc.description}</p>}
+        <Notes notes={ctl.guidance?.notes} />
+      </div>
+      {banners}
       {doc.groups.map((g, i) => (
         <Group key={g.id} title={g.title || undefined} footer={g.description} anchor={`configuration-${doc.id}-${g.id}`}>
           {g.fields.map((f) => (
-            <FieldRow key={f.id} ctl={ctl} s={s} field={f} badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined} />
+            <FieldRow
+              key={f.id}
+              ctl={ctl}
+              s={s}
+              field={f}
+              badge={fieldBadge?.id === f.id ? fieldBadge.content : undefined}
+              extra={fieldExtra?.(f, ctl, s)}
+            />
           ))}
           {i === doc.groups.length - 1 ? afterFields : null}
         </Group>
       ))}
-      {request && (
-        <Dialog open title={request.copy.title} describedBy={descriptionId} onClose={() => ctl.cancel(request)}
-          footer={<div className="flex min-w-0 max-w-full flex-wrap justify-end gap-2">
-            <Button onClick={() => ctl.cancel(request)}>{t("settings-configuration.cancel")}</Button>
-            <Button tone="primary" className="max-w-full" onClick={() => ctl.confirm(request)}>
-              <span className="truncate">{request.copy.confirmLabel}</span>
-            </Button>
-          </div>}>
-          <p id={descriptionId} className="text-meta leading-relaxed text-ink">{request.copy.body}</p>
-          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-submeta leading-relaxed">
-            <Detail term={t("settings-labs.scope")}>{request.copy.scope}</Detail>
-            <Detail term={t("settings-labs.impact")}>{request.copy.impact}</Detail>
-            <Detail term={t("settings-labs.activation")}>{request.copy.activation}</Detail>
-          </dl>
-        </Dialog>
-      )}
+      {confirmDialog}
     </section>
   );
 }
@@ -160,7 +204,7 @@ function valueText(field: KnownField, v: FieldValue): string {
   }
 }
 
-function FieldRow({ ctl, s, field, badge }: { ctl: ConfigurationController; s: FormState; field: ConfigurationField; badge?: ReactNode }) {
+function FieldRow({ ctl, s, field, badge, extra }: { ctl: ConfigurationController; s: FormState; field: ConfigurationField; badge?: ReactNode; extra?: ReactNode }) {
   const titleId = useId();
   const descId = useId();
   const countId = useId();
@@ -207,6 +251,7 @@ function FieldRow({ ctl, s, field, badge }: { ctl: ConfigurationController; s: F
           <BlockControl ctl={ctl} field={known} shown={shown} fs={fs} can={can} editable={editable} titleId={titleId} descId={described} dirty={typedDirty} />
         </div>
       )}
+      {extra}
       {fs.error && <p role="alert" className="mt-1.5 text-submeta leading-snug text-red">{problemText(fs.error)}</p>}
       <Notes notes={guidance?.notes} />
       {known && invalidConditions(known, guidance?.rules) && <Note tone="caution">{t("settings-configuration.invalid_guidance")}</Note>}

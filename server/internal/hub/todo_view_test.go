@@ -18,10 +18,31 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The To-dos view across managers (todo_view.go, #10226): the hub adds the managers' counts up and joins their places,
 // lists the features only while every manager whose to-dos it merges names them, and never computes a view itself.
+
+func TestMergeSharedTodoBlockersKeepsResolvedTarget(t *testing.T) {
+	available := json.RawMessage(`[{"key":"todo:todo_release","kind":"todo","label":"Write release notes",
+		"target_todo_id":"todo_release","target_status":"done","todo_ids":["todo_a","todo_b"],"count":2}]`)
+	unavailable := json.RawMessage(`[{"key":"todo:todo_release","kind":"todo","label":"Related to-do",
+		"todo_ids":["todo_c","todo_d"],"count":2}]`)
+	for _, input := range [][]json.RawMessage{{available, unavailable}, {unavailable, available}} {
+		raw, ok := mergeSharedBlockers(input)
+		var groups []assistantwire.TodoSharedBlocker
+		if !ok || json.Unmarshal(raw, &groups) != nil || len(groups) != 1 {
+			t.Fatalf("expected one merged blocker: %s", raw)
+		}
+		group := groups[0]
+		if group.Kind != assistantwire.TodoSharedBlockerKindTodo || group.Label != "Write release notes" || group.TargetTodoID != "todo_release" ||
+			group.TargetStatus != assistantwire.TodoBlockerTargetDone ||
+			group.Count != 4 || !slices.Equal(group.TodoIDs, []wireids.TodoID{"todo_a", "todo_b", "todo_c", "todo_d"}) {
+			t.Fatalf("resolved prerequisite metadata was lost: %+v", group)
+		}
+	}
+}
 
 // todoReplies is what a test manager answers GET /api/v1/todos and GET /api/v1/todos/places with, and any other path
 // it is given a body for (items).

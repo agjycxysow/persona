@@ -330,6 +330,8 @@ object PersonaIcons {
     val space: PhIcon get() = PhIcons.Stack
     /** SF Symbol `square.stack.3d.up.fill`. */
     val spaceFilled: PhIcon get() = PhIcons.Stack
+    /** SF Symbol `bolt.fill`. */
+    val speed: PhIcon get() = PhIcons.Lightning
     /** SF Symbol `key.horizontal`. */
     val sshKey: PhIcon get() = PhIcons.Key
     /** SF Symbol `stop.circle`. */

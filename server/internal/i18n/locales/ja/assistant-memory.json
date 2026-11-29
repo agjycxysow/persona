@@ -11,5 +11,8 @@
   "merge_report_kept_copy": "もう一方のバージョン（{copy_time} 更新）を残し、このメモリのバージョン（{memory_time} 更新）を置き換えました。",
   "merge_report_kept_memory": "このメモリのバージョン（{memory_time} 更新）を残し、もう一方のバージョン（{copy_time} 更新）は使いませんでした。",
   "merge_report_other": "残さなかったバージョン：",
-  "merge_report_truncated": "上の内容は途中までです。ファイル全体はバックアップにあります。"
+  "merge_report_truncated": "上の内容は途中までです。ファイル全体はバックアップにあります。",
+  "invalid": "タイトル、カテゴリー、内容を確認して、もう一度保存してください。",
+  "changed": "編集中にこのメモリが更新されました。編集内容をコピーしてから、開き直してください。",
+  "unavailable": "Persona はこのメモリを安全に変更できませんでした。"
 }

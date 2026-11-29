@@ -234,13 +234,60 @@ func TestAdvanceTaskReplyPreservesDeliveryBinding(t *testing.T) {
 		t.Fatalf("explicit replacement PR = %q, want %q", got, replacement)
 	}
 	roles := linkRoles(t, s, todo.ID)
+	if len(roles) != 2 {
+		t.Fatalf("incidental mentions changed the link set: %v", roles)
+	}
 	for u, want := range map[string]string{
 		delivery: repository.LinkRoleDelivery, replacement: repository.LinkRoleDelivery,
-		english: repository.LinkRoleReference, chinese: repository.LinkRoleReference,
 	} {
 		if roles[u] != want {
 			t.Errorf("role of %s = %q, want %q", u, roles[u], want)
 		}
+	}
+}
+
+func TestIncidentalPRMentionsDoNotPollOrRoute(t *testing.T) {
+	const pr = "https://github.com/example/project/pull/17"
+	const other = "https://github.com/example/project/pull/18"
+	for _, tc := range []struct{ name, text string }{
+		{"English", "The tests now pass with changes from " + pr + " and " + other + "."},
+		{"Chinese", "用上游编译修复 PR " + pr + " 和 " + other + " 后，测试已通过。"}, // i18n-ignore: report and notes fixture
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := repositorystore.New(todoTestDB(t))
+			times := superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+			s, f := newQuietServiceTimed(t, st, times)
+			todo := agentTask(t, s, f)
+			setNotes(s, todo.ID, tc.text)
+			artifactNodeProof(f, pr, "contributor", "contributor", "local/integration", "fix/17", "abc", "abc")
+			a := todo.Agents[0]
+			now := artifactTurnAt(todo)
+			s.advanceTaskReplyAt(ctx, todo, a.MachineID, a.SessionID, tc.text, now)
+			set, urls := savedArtifactURLs(t, st, todo.ID)
+			if set.Revision != 0 || len(urls) != 0 {
+				t.Errorf("unowned report wrote repository associations: %v", urls)
+			}
+			cur := todoNow(s, todo.ID)
+			if cur.PRURL != "" || len(cur.PRs) != 0 {
+				t.Errorf("unowned report changed stage PRs: %q, %v", cur.PRURL, cur.PRs)
+			}
+			forge := &statusForge{status: TodoPRStatus{State: "merged", HeadOID: "abc"}}
+			s.deploy.forge = forge
+			s.sweepPRStatuses(ctx, now)
+			if forge.statusCalls != 0 {
+				t.Errorf("polled the unowned PR %d times", forge.statusCalls)
+			}
+			if wake, ok := pendingPRMerged(s, todo.ID, pr); ok {
+				t.Errorf("unowned PR queued pr_merged: %+v", wake)
+			}
+			it := githubItem("github:upstream", "pull", "17")
+			putItems(s, it)
+			s.linkInboxTaskURLs(ctx)
+			if id := linkedTo(s, it); id != "" {
+				t.Errorf("unowned PR in task notes linked the Inbox item to %s", id)
+			}
+		})
 	}
 }
 
@@ -250,7 +297,11 @@ func TestAdvanceTaskReplyLegacyDeliveryAfterReferences(t *testing.T) {
 	const delivery = "https://github.com/example/project/pull/14"
 	s, todo, _ := linkRoleTask(t)
 	ctx := t.Context()
-	s.advanceTaskReply(ctx, todo, "", "", reference+" and "+other)
+	if _, _, err := s.store().(todoRepositoryLinkDetailsStore).ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
+		{URL: reference, Role: repository.LinkRoleReference}, {URL: other, Role: repository.LinkRoleReference},
+	}, "explicit"); err != nil {
+		t.Fatal(err)
+	}
 	s.advanceTaskReply(ctx, todo, "", "", reference)
 	if got := todoNow(s, todo.ID).PRURL; got != "" {
 		t.Fatalf("prose selected a saved reference as the PR: %q", got)

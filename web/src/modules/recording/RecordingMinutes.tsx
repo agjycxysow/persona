@@ -69,7 +69,7 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
   };
   // A summary-card line's source the same way; one whose time did not read shows none.
   const overviewCite = (item: OverviewCite) => item.photo ? <PhotoCite n={item.photo} at={item.at} rec={rec} photos={photos} onJump={onJump} /> : item.at === undefined ? null : time(item.at);
-  const actions = (level: 3 | 4) => <ActionItems level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
+  const actions = (level: 3 | 4) => <ActionItems key={`${detail.id}:${minutes?.version}`} level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
   const points = (title: string, items?: MinutesPoint[], itemId?: (index: number) => string) => items?.length ? (
     <div className="px-4 py-3.5">
       <h4 className="mb-2 text-[13px] font-semibold text-ink">{title}</h4>
@@ -314,7 +314,7 @@ export function PointList({ items, time, cite, itemId, highlighted }: {
   );
 }
 
-/** Suggested actions, each added to the to-dos only when the user confirms it (or all that are left). */
+/** Suggested actions become to-dos individually or in a batch. Unchecking a suggestion excludes it from that batch. */
 export function ActionItems<A extends MinutesAction>({ title, actions, disabled, time, onAdd, level = 3 }: {
   title: string;
   actions?: A[] | null;
@@ -324,24 +324,55 @@ export function ActionItems<A extends MinutesAction>({ title, actions, disabled,
   /** Its heading's level: 4 under the summary card's headline (#6563). */
   level?: 3 | 4;
 }) {
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   if (!actions?.length) return null;
   const remaining = actions.filter((action) => !action.todo_id);
+  const selected = remaining.filter((action) => !excluded.has(action.id));
   const Heading = level === 4 ? "h4" : "h3";
   return (
     <div className="px-4 py-3.5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <Heading className="text-[13px] font-semibold text-ink">{title}</Heading>
-        {remaining.length > 0 && <Button tone="quiet" disabled={disabled} onClick={() => onAdd(remaining.map((action) => action.id))}>{t("recording.minutes_add_all")}</Button>}
+        <Heading className="text-meta font-semibold text-ink">{title}</Heading>
+        {remaining.length > 0 && (
+          <Button tone="secondary" className="touch-hit" disabled={disabled || selected.length === 0} onClick={() => onAdd(selected.map((action) => action.id))}>
+            {t(selected.length === remaining.length ? "recording.minutes_add_all" : "recording.minutes_add_selected")}
+          </Button>
+        )}
       </div>
       <ul className="divide-y divide-line">
-        {actions.map((action) => <li key={action.id} className="py-2 first:pt-0 last:pb-0">
-          <p className="break-words text-[13px] leading-relaxed text-ink">{[action.who, action.what, action.by, action.due_date && t("recording.minutes_due", { date: action.due_date })].filter(Boolean).join(" · ")}</p>
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-            {time(action.at, action)}
-            {action.todo_id ? <TonePill>{t("recording.minutes_added")}</TonePill> :
-              <Button tone="secondary" disabled={disabled} onClick={() => onAdd([action.id])}>{t("recording.minutes_add_todo")}</Button>}
-          </div>
-        </li>)}
+        {actions.map((action) => {
+          const description = [action.who, action.what, action.by, action.due_date && t("recording.minutes_due", { date: action.due_date })].filter(Boolean).join(" · ");
+          return (
+            <li key={action.id} className="py-2 first:pt-0 last:pb-0">
+              {action.todo_id ? <p className="break-words text-meta leading-relaxed text-ink">{description}</p> : (
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 text-meta leading-relaxed text-ink">
+                  <input
+                    type="checkbox"
+                    aria-label={t("recording.minutes_include_in_batch", { action: description })}
+                    checked={!excluded.has(action.id)}
+                    disabled={disabled}
+                    onChange={(e) => {
+                      const included = e.target.checked;
+                      setExcluded((previous) => {
+                        const next = new Set(previous);
+                        if (included) next.delete(action.id);
+                        else next.add(action.id);
+                        return next;
+                      });
+                    }}
+                    className="size-3.5 shrink-0 accent-accent"
+                  />
+                  <span className="min-w-0 break-words">{description}</span>
+                </label>
+              )}
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                {time(action.at, action)}
+                {action.todo_id ? <TonePill>{t("recording.minutes_added")}</TonePill> :
+                  <Button tone="secondary" disabled={disabled} onClick={() => onAdd([action.id])}>{t("recording.minutes_add_todo")}</Button>}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

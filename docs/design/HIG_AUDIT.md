@@ -571,9 +571,9 @@ Each block lists: Severity, Platform, Location, Violates, Problem, Evidence, Fix
 - **Severity**: P2. **Platform**: iOS.
 - **Location**: `apple/Persona/Views/Chats/ChatsView.swift:2570`, `apple/Persona/Views/Chats/ChatsView.swift:2597`, `apple/Persona/Views/Settings/AssistantProactiveViews.swift:1063`, `apple/Persona/Views/Settings/AssistantProactiveViews.swift:1066`, `apple/Persona/Views/Assistant/AssistantSidebar.swift:1396`.
 - **Violates**: [Gestures][gest] and [Context menus](https://developer.apple.com/design/human-interface-guidelines/context-menus): every action also exists elsewhere.
-- **Problem**: Agents rows deliberately have no swipe, so Pin, Interrupt, Close and Mark as Seen live only in a long-press menu. Memory entries delete only by swipe on iOS (the menu copy is macOS only; a Delete in the detail view was not found). Swipe actions reach VoiceOver and Switch Control as custom actions, which limits the harm. Drawer Archive has swipe plus menu.
-- **Evidence**: `#if os(macOS)` around the memory context menu.
-- **Fix**: drop the macOS guard on the memory menu and add Delete to its detail; add Pin and Mark as Seen to the chat's More menu; add named accessibility actions on rows.
+- **Problem**: Agents rows deliberately have no swipe, so Pin, Interrupt, Close and Mark as Seen live only in a long-press menu. Memory entries now offer a visible Delete with confirmation in the detail view (#18015). Swipe actions reach VoiceOver and Switch Control as custom actions, which limits the harm. Drawer Archive has swipe plus menu.
+- **Evidence**: the Agents row still depends on its long-press menu.
+- **Remaining fix**: add Pin and Mark as Seen to the chat's More menu and add named accessibility actions on rows.
 
 #### HIG-061 Image viewer disables system dismiss, shows a back chevron as Close, no escape action
 - **Severity**: P2. **Platform**: iOS.

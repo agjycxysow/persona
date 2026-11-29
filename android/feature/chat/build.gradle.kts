@@ -13,9 +13,11 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
-                // The screenshot classes share one test process; full GCs left 498 MiB live on the 512 MB default,
-                // led by Robolectric resource/theme tables. Leave room for more captures, as the other screenshot modules do.
-                it.maxHeapSize = "1g"
+                // Robolectric resource/theme tables and Compose state grow across 300+ test classes; recycle the worker
+                // every 40 classes under a bounded 1.5 GiB heap (fits 2 parallel CI workers) and fail fast on OOM.
+                it.maxHeapSize = "1536m"
+                it.forkEvery = 40
+                it.jvmArgs("-XX:+ExitOnOutOfMemoryError")
             }
         }
     }

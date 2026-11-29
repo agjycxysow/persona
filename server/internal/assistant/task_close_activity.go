@@ -166,33 +166,49 @@ func (e *taskCloseHoldError) Error() string {
 }
 
 func (s *Service) taskCloseActivityError(ctx context.Context, t Todo, now time.Time) error {
+	return s.taskCloseActivityErrorExcept(ctx, t, now, taskCloseExempt{})
+}
+
+// taskCloseExempt narrows what holds a to-do open. The zero value narrows nothing.
+type taskCloseExempt struct {
+	// untouched is a first dispatch the user has only looked at (task_cancel_untouched.go).
+	untouched SessionRef
+	// viewers drops the hold for an app or web page that has an Agent open. A cancellation by the conversation that
+	// supervises the task (the main conversation or a side conversation, not the background supervisor) uses it: closing the to-do does not stop its Agents (they stop only once idle and the user has
+	// been inactive for 10 minutes), and an open page alone, which may sit in a background tab or on another device
+	// for hours, kept such to-dos open indefinitely. Viewing or messaging the Agent in the last 10 minutes still holds.
+	viewers bool
+}
+
+func (s *Service) taskCloseActivityErrorExcept(ctx context.Context, t Todo, now time.Time, exempt taskCloseExempt) error {
 	if t.DoneAt != nil {
 		return nil
 	}
 	_ = s.loadTaskActivity(ctx)
-	return s.taskCloseSnapshotError(t, now)
+	return s.taskCloseSnapshotErrorExcept(t, now, exempt)
 }
 
 func (s *Service) taskCloseSnapshotError(t Todo, now time.Time) error {
-	return s.taskCloseSnapshotErrorExcept(t, now, SessionRef{})
+	return s.taskCloseSnapshotErrorExcept(t, now, taskCloseExempt{})
 }
 
-func (s *Service) taskCloseSnapshotErrorExcept(t Todo, now time.Time, untouched SessionRef) error {
+func (s *Service) taskCloseSnapshotErrorExcept(t Todo, now time.Time, exempt taskCloseExempt) error {
 	if work := s.taskCloseWorkSnapshot(t, now); work != nil {
 		return &taskCloseHoldError{todo: t.ID, work: work}
 	}
-	return s.taskCloseActivitySnapshotErrorExcept(t, now, untouched)
+	return s.taskCloseActivitySnapshotErrorExcept(t, now, exempt)
 }
 
 // taskCloseActivitySnapshotError is safe inside a database transaction: cache reads only, with no storage lock or I/O.
 func (s *Service) taskCloseActivitySnapshotError(t Todo, now time.Time) error {
-	return s.taskCloseActivitySnapshotErrorExcept(t, now, SessionRef{})
+	return s.taskCloseActivitySnapshotErrorExcept(t, now, taskCloseExempt{})
 }
 
-func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, untouched SessionRef) error {
+func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, exempt taskCloseExempt) error {
 	if t.DoneAt != nil {
 		return nil
 	}
+	untouched := exempt.untouched
 	// Revalidate the same dispatch and its current review/delivery state at the write boundary.
 	if untouched.SessionID != "" && s.freshDispatchAgent(t, now) != untouched {
 		untouched = SessionRef{}
@@ -201,7 +217,7 @@ func (s *Service) taskCloseActivitySnapshotErrorExcept(t Todo, now time.Time, un
 		if a.ReleasedAt != nil || a.DismissedAt != nil || a.SessionID == "" {
 			continue
 		}
-		if why := s.sessionActivitySnapshotReasonExcept(a.MachineID, a.SessionID, now, untouched.SessionID == a.SessionID && untouched.MachineID == a.MachineID); why != "" {
+		if why := s.sessionActivitySnapshotReasonExcept(a.MachineID, a.SessionID, now, untouched.SessionID == a.SessionID && untouched.MachineID == a.MachineID, exempt.viewers); why != "" {
 			return &taskCloseHoldError{todo: t.ID, why: why}
 		}
 	}
@@ -256,15 +272,17 @@ func (s *Service) sessionActivityReason(ctx context.Context, machine, session st
 }
 
 func (s *Service) sessionActivitySnapshotReason(machine, session string, now time.Time) string {
-	return s.sessionActivitySnapshotReasonExcept(machine, session, now, false)
+	return s.sessionActivitySnapshotReasonExcept(machine, session, now, false, false)
 }
 
-func (s *Service) sessionActivitySnapshotReasonExcept(machine, session string, now time.Time, untouched bool) string {
+// sessionActivitySnapshotReasonExcept says why the user is still using an Agent, or "". With ignoreViewers an open
+// page alone is not a reason; the user's last view or message still is for 10 minutes (taskCloseExempt.viewers).
+func (s *Service) sessionActivitySnapshotReasonExcept(machine, session string, now time.Time, untouched, ignoreViewers bool) string {
 	activity, read, activityLoaded := s.taskUserActivityAt(machine, session)
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	for _, ref := range s.fleet.clients.Viewing {
-		if ref.MachineID == machine && ref.SessionID == session {
+		if !ignoreViewers && ref.MachineID == machine && ref.SessionID == session {
 			if untouched && activityLoaded && activity.IsZero() {
 				return "" // this is only a passive viewer; actual activity still wins
 			}

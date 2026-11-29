@@ -287,10 +287,16 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 	if runtime.GOOS == "windows" {
 		return errors.New("development builds require a Linux or macOS Hub")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	inspection := operation == "backup_scope" || operation == "backup_entries"
+	prefix := operation + "-"
+	if inspection {
+		// Read requests keep even their helper receipts and diagnostics out of
+		// the runtime and the snapshot store.
+		dir, prefix = "", "persona-"+prefix
+	} else if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp(dir, operation+"-")
+	work, err := os.MkdirTemp(dir, prefix)
 	if err != nil {
 		return err
 	}
@@ -302,6 +308,9 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 		}
 	}()
 	logPath := filepath.Join(dir, operation+".log")
+	if inspection {
+		logPath = filepath.Join(work, "inspection.log")
+	}
 	if operation == "backup" {
 		info, err := os.Lstat(logPath)
 		if err == nil && info.Size() > 0 {
@@ -378,18 +387,22 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 	limit := 45 * time.Minute
 	if operation == "resolve" {
 		limit = 30 * time.Second
+	} else if inspection {
+		limit = 2 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "python3", "-c", developmentHelper)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(data), log, log
 	cmd.ExtraFiles = extraFiles
-	// Interrupt lets the helper resume writers on cancellation. A killed helper leaves
-	// its durable coordination marker; a later attempt fails closed.
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	// Allow child-group escalation (6s) plus a fresh 60s resume deadline and
-	// its own escalation, with margin for journal syncing and process exit.
-	cmd.WaitDelay = 90 * time.Second
+	if !inspection {
+		// Interrupt lets the helper resume writers on cancellation. A killed helper
+		// leaves its durable coordination marker; a later attempt fails closed.
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+		// Allow child-group escalation (6s) plus a fresh 60s resume deadline and
+		// its own escalation, with margin for journal syncing and process exit.
+		cmd.WaitDelay = 90 * time.Second
+	}
 	err = cmd.Start()
 	if err == nil {
 		var drained chan struct{}
@@ -413,6 +426,9 @@ func DevelopmentRequest(ctx context.Context, config *DevelopmentConfig, dir, ope
 		return ctx.Err() // The helper and its child group have exited before work is removed.
 	}
 	if err != nil {
+		if inspection {
+			return errors.New("development backup inspection failed")
+		}
 		if operation == "backup" || operation == "preflight" {
 			var failure backupFailure
 			if ok, readErr := Load(filepath.Join(work, "failure.json"), &failure); ok && readErr == nil {

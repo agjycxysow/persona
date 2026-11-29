@@ -130,21 +130,47 @@ describe("recording minutes in Knowledge detail", () => {
     expect(new Headers(write.init.headers).get("Authorization")).toBe("Bearer synthetic-owner-a");
     expect(new Headers(write.init.headers).get("X-Persona-Manager")).toBe("assistant");
     expect(button("Regenerate").disabled).toBe(true);
-    expect(button("Add all").disabled).toBe(true);
+    expect(button("Add all to to-dos").disabled).toBe(true);
     const next = fixture(); next.detail.minutes!.actions![0].todo_id = "todo-new";
     await reply(write, { todos: [{ id: "todo-new" }], minutes: next.detail.minutes });
     expect(requests.at(-1)!.url).toBe(detailPath);
     expect(button("Add to to-dos").disabled).toBe(true);
     await reply(requests.at(-1)!, next);
     expect(button("Add to to-dos")).toBeUndefined();
-    expect(button("Add all")).toBeUndefined();
+    expect(button("Add all to to-dos")).toBeUndefined();
     expect(saved).toHaveBeenCalledOnce();
   });
 
   it("adds only the remaining actions in their existing order", async () => {
     const data = fixture(); data.detail.minutes!.actions!.push({ id: "a3", what: "Review tests", at: 50 });
-    await load(data); click("Add all");
+    await load(data); click("Add all to to-dos");
     expect(JSON.parse(writes()[0].init.body as string)).toEqual({ version: 2, actions: ["a1", "a3"] });
+  });
+
+  it("reverses an exclusion locally and confirms only the checked actions in one batch", async () => {
+    const data = fixture();
+    data.detail.minutes!.actions!.push({ id: "a3", what: "Review tests", at: 50 }, { id: "a4", what: "Draft next agenda", at: 55 });
+    await load(data);
+    const checks = [...section().querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(checks.map((check) => check.checked)).toEqual([true, true, true]);
+    act(() => checks.forEach((check) => check.click()));
+    expect(button("Add selected to to-dos").disabled).toBe(true);
+    act(() => { checks[0].click(); checks[2].click(); });
+    expect(writes()).toHaveLength(0);
+    expect(checks.map((check) => check.checked)).toEqual([true, false, true]);
+    click("Add selected to to-dos");
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse(writes()[0].init.body as string)).toEqual({ version: 2, actions: ["a1", "a4"] });
+    data.detail.minutes!.actions!.forEach((action) => {
+      if (action.id === "a1" || action.id === "a4") action.todo_id = `todo-${action.id}`;
+    });
+    await reply(writes()[0], { minutes: data.detail.minutes });
+    await reply(requests.at(-1)!, data);
+    const left = section().querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(left.getAttribute("aria-label")).toContain("Review tests");
+    expect(left.checked).toBe(false);
+    act(() => left.click());
+    expect(button("Add all to to-dos").disabled).toBe(false);
   });
 
   it("shows the writing hint without minutes", async () => {
@@ -528,7 +554,7 @@ describe("the minutes' summary card", () => {
     expect(JSON.parse(writes()[0].init.body as string)).toEqual({ version: 2, actions: ["a1"] });
     await reply(writes()[0], { todos: [{ id: "todo-new" }] });
     await reply(requests.at(-1)!, data);
-    click("Add all");
+    click("Add all to to-dos");
     expect(JSON.parse(writes()[1].init.body as string)).toEqual({ version: 2, actions: ["a1", "a3"] });
   });
 

@@ -35,6 +35,7 @@ var Routes = []string{
 	"/api/v1/agents/",
 	// The concrete Agents patterns also let scoped devices authorize against the hub's real relay mux.
 	"GET /api/v1/agents",
+	"GET /api/v1/agents/accounts/{source}/{accountId}/avatar",
 	"GET /api/v1/agents/sessions",
 	"GET /api/v1/agents/sessions/{id}",
 	"GET /api/v1/agents/sessions/{id}/messages",
@@ -86,8 +87,9 @@ const (
 	HeaderScopes     = "X-Persona-Scopes"      // its scopes, comma-separated
 	HeaderOwner      = "X-Persona-Owner"       // "1": the master token over loopback (installing runs code here)
 	HeaderAdmin      = "X-Persona-Admin"       // "1": a signed-in admin session (the admin UI's routes)
-	HeaderRemote     = "X-Persona-Remote"      // the caller's address
-	HeaderLang       = wire.HeaderLang         // the language the hub would answer it in
+	HeaderRemote         = "X-Persona-Remote"          // the caller's address
+	HeaderLoopbackOrigin = "X-Persona-Loopback-Origin" // loopback http://<host>:<port> origin, set only by the hub for local plaintext requests
+	HeaderLang           = wire.HeaderLang             // the language the hub would answer it in
 )
 
 // Hub → manager.
@@ -115,6 +117,8 @@ var (
 const (
 	// HubGitHubLogin: {} → {login}: the GitHub connector's signed-in login (the persona tiers).
 	HubGitHubLogin = "github_login"
+	// HubExtensionAuthLoopbackCallback: LoopbackAuthCallbackParams → LoopbackAuthCallbackResult.
+	HubExtensionAuthLoopbackCallback = "extension_auth_loopback_callback"
 )
 
 // Manager → hub.

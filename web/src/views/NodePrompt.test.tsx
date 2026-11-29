@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-// The node commands' rename and close questions (lib/node-ask.ts): the sidebar's NodePrompt stays on the first screen,
-// its dialogs come from a chunk of their own (#17142) and still answer each question.
+// The interface's rename, close and two-choice questions (lib/node-ask.ts): the app shell's NodePrompt stays on the first
+// screen, its dialogs come from a chunk of their own (#17142) and still answer each question.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
-import { askConfirm, askText, getAsk } from "../lib/node-ask";
+import { askChoice, askConfirm, askText, getAsk } from "../lib/node-ask";
 import { NodePrompt } from "./NodePrompt";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,6 +70,15 @@ describe("NodePrompt", () => {
     await flush();
     act(() => dialogButton(t("common.cancel"))!.click());
     await expect(no).resolves.toBe(false);
+  });
+
+  it("offers two safe choices and answers the one picked", async () => {
+    let answer: Promise<"primary" | "secondary" | null> | undefined;
+    act(() => { answer = askChoice("Send with attachments?", "Choose where they go.", "Send to Persona", "Open task chat"); });
+    await flush();
+    expect(document.querySelector("[role=dialog]")?.textContent).toContain("Choose where they go.");
+    act(() => dialogButton("Open task chat")!.click());
+    await expect(answer).resolves.toBe("secondary");
   });
 
   it("keeps the dialogs out of the first screen's module", () => {

@@ -26,6 +26,29 @@ func logicalRefusal(ctx context.Context, code string) error {
 	return &rpc.Error{Code: wire, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: json.RawMessage(`{"delivered":"none"}`)}
 }
 
+// logicalSwitchingReason is the reason a send refused while its conversation moves to another launcher carries
+// (logicalSwitchingRefusal), so a client can say so instead of a generic "busy".
+const logicalSwitchingReason = "switching"
+
+// logicalSwitchUnderWay: machine's conversation id is a logical conversation whose switch has not activated yet.
+func (s *Service) logicalSwitchUnderWay(ctx context.Context, machine, id string) bool {
+	st, ok := s.store().(logicalConversationStore)
+	if !ok {
+		return false
+	}
+	c, err := st.LogicalConversation(ctx, machine, id)
+	return err == nil && c != nil && !c.Deleted && c.Switch != nil && c.Switch.Phase != "active"
+}
+
+// logicalSwitchingRefusal refuses a send that could not even be queued because its conversation's switch held it at
+// that moment. It stays a busy refusal (409, code busy: the hub keeps the owner's message and sends it once the
+// conversation takes messages again), says plainly why, and marks itself retryable: nothing went in, and the same
+// message can go again. A switch that never finishes is rolled back within logicalSwitchPrepareLimit.
+func logicalSwitchingRefusal(ctx context.Context) error {
+	return &rpc.Error{Code: assistantwire.CodeConversationBusy, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments.switching"),
+		Data: json.RawMessage(`{"delivered":"none","reason":"` + logicalSwitchingReason + `","retryable":true}`)}
+}
+
 type logicalTransportKey struct{}
 
 // This is the single raw source boundary. Its callers have already resolved and
@@ -195,7 +218,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		p["text"] = diagnostic.plain
 	}
 	dispatched := false
-	err = withEpoch(ctx, machine, id, c.Epoch, func(current *db.LogicalConversation) error {
+	deliver := func(current *db.LogicalConversation) error {
 		active, ok = current.Active()
 		if !ok {
 			return logicalRefusal(ctx, "unavailable")
@@ -344,8 +367,23 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 			}
 		}
 		return e
-	})
+	}
+	epoch := c.Epoch
+	err = withEpoch(ctx, machine, id, epoch, deliver)
+	if logicalSendMethod(method) && !dispatched && errors.Is(err, db.ErrConversationEpoch) {
+		// A switch activated between the read above and the lock: the message is not refused for that. It goes once more
+		// at the conversation's new epoch, where the queue or the new segment takes it (the 409s a switch used to cause).
+		if next, rerr := st.LogicalConversation(ctx, machine, id); rerr == nil && next != nil && !next.Deleted && next.Epoch != epoch {
+			c, epoch = next, next.Epoch
+			err = withEpoch(ctx, machine, id, epoch, deliver)
+		}
+	}
 	if errors.Is(err, db.ErrConversationEpoch) || errors.Is(err, db.ErrConversationSwitchBusy) {
+		if logicalSendMethod(method) || a2aDeliveryMethod(method) {
+			if s.logicalSwitchUnderWay(ctx, machine, id) {
+				return nil, true, logicalSwitchingRefusal(ctx)
+			}
+		}
 		return nil, true, logicalRefusal(ctx, "busy")
 	}
 	if err != nil {

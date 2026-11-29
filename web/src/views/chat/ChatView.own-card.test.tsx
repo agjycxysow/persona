@@ -44,6 +44,7 @@ const question = {
   questions: [{ question: "Which mock change should ship?", header: "Mock choice", options: [{ label: "Use mock", description: "Local fixture only" }] }],
   created_at: "2020-01-01T00:01:00Z",
 } as Interaction;
+const skippableQuestion = { ...question, id: "ix_question_skip", can_cancel: true } as Interaction;
 
 // A worker folded under the chat (#5120) asks too: its cards do not hold the chat's turn (lib/turn-asks.ts).
 const workerBash = { ...bash, id: "ix_worker_bash", session_id: "w1", session_title: "Worker", folded_under: "c1", folded_as: "worker" } as Interaction;
@@ -316,16 +317,42 @@ describe("a Persona conversation's own approval card (#4883)", () => {
 // An approval the chat's own turn waits on starts in the visible decision pager. Needs you does not need a second copy.
 // A worker's or side session's card does not hold the turn and stays folded in the stack and behind Needs you.
 describe("cards the chat's own turn waits on", () => {
-  it("keeps an unavailable skip outside the answers and hand-back available without Skip", async () => {
+  it("keeps unavailable-Skip copy and screen cards free of implementation jargon", () => {
+    for (const key of ["chat-interactions.decision_skip_terminal", "chat-interactions.decision_skip_terminal_chat",
+      "chat-interactions.decision_skip_permission", "chat-interactions.decision_skip_plan", "chat-interactions.screen_kicker",
+      "chat-interactions.unsupported_form"]) {
+      expect(t(key)).not.toMatch(/terminal|终端|ターミナル/i);
+    }
+  });
+
+  it("does not name a hand-back action in unsupported-form copy in any language", () => {
+    for (const copy of [zh, en, ja]) {
+      expect(copy.unsupported_form).not.toMatch(/Leave to computer|交给电脑处理|コンピューターに任せる/);
+    }
+  });
+
+  it("omits unavailable Skip, keeps the plain reason, and leaves hand-back available", async () => {
     Object.assign(getState(), { interactions: [bash, question], answered: {} });
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
-    const disabledSkip = card(bash.id)?.querySelector<HTMLButtonElement>("[data-decision-actions] button[disabled]");
-    expect(disabledSkip).not.toBeNull();
-    expect(disabledSkip?.hasAttribute("data-card-answer")).toBe(false);
+    const skip = () => [...(card(bash.id)?.querySelectorAll<HTMLButtonElement>("[data-decision-actions] button") ?? [])].find((b) => b.textContent?.trim() === t("chat-interactions.decision_skip_label"));
+    expect(skip()).toBeUndefined();
+    expect(card(bash.id)?.textContent).toContain(t("chat-interactions.decision_skip_permission"));
+    expect(card(bash.id)?.textContent?.toLowerCase()).not.toContain("terminal");
     expect(card(bash.id)?.querySelector(`[aria-label="${t("chat-interactions.hand_back")}"]`)).not.toBeNull();
     act(() => above()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.next_decision")}"]`)!.click());
     expect(card(question.id)?.querySelector(`[aria-label="${t("chat-interactions.hand_back")}"]`)).not.toBeNull();
+  });
+
+  it("still offers Skip when the card can be skipped", async () => {
+    Object.assign(getState(), { interactions: [bash, skippableQuestion], answered: {} });
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
+    await flush();
+    act(() => above()!.querySelector<HTMLButtonElement>(`[aria-label="${t("assistant-tasks.next_decision")}"]`)!.click());
+    const skip = [...(card(skippableQuestion.id)?.querySelectorAll<HTMLButtonElement>("[data-decision-actions] button") ?? [])]
+      .find((b) => b.textContent?.trim() === t("chat-interactions.decision_skip_label"));
+    expect(skip).toBeDefined();
+    expect(skip?.disabled).toBe(false);
   });
 
   it("hands an approval back from the pager when Skip is unavailable", async () => {

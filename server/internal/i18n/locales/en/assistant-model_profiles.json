@@ -30,6 +30,8 @@
   "err_no_active_profile": "no model profile is in use: switch to one with model_profile_switch, or leave tier out",
   "err_tier_not_found": "the model profile in use ({profile}) has no tier {tier}; its tiers: {tiers}",
   "err_tier_model": "Tier {tier}: {model} is not a model ID. Start with a letter or digit, then use only letters, digits and . _ - / : @ [ ].",
+  "err_tier_model_not_listed": "Provider {launcher} does not list model {model}.",
+  "err_tier_models": "Tier {tier} has no usable model: {reasons}",
   "err_tier_description": "The description of tier {tier} must be at most {max} characters on one line.",
   "tier_core": "The main chat's model when this profile was made: core design and implementation, review and hard problems.",
   "tier_dev": "The New Agent model when this profile was made: development, debugging and research.",

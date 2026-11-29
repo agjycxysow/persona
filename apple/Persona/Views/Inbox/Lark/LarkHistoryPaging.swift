@@ -71,15 +71,26 @@ struct LarkHistoryPaging {
 }
 
 extension APIClient {
-    /// The response must belong to the account that owns the open chat. Older
-    /// Hubs ignore this query; the missing owner is an upgrade prompt, never data.
-    func larkOlderMessages(_ feed: String, before: String, account: String, topic: Bool) async throws -> LarkMessages {
+    /// Loads messages older than `before`. Interactive and legacy chats verify the owning `account` so an account
+    /// switch never stitches another user's history into the open window. Read-only `contributes.messaging` sources
+    /// carry no outbox account identity and need not implement `GET /me`, so `account` may be `nil` and the `GET /me`
+    /// identity check is skipped for them.
+    func larkOlderMessages(_ feed: String, before: String, account: String?, topic: Bool) async throws -> LarkMessages {
         if let source = messagingSource {
-            // The account is the source's (`account` echoed); the user it is now must still be the one the chat opened for.
             let page = try await messagingMessages(source, feed, before: before, after: nil, around: nil, topic: topic)
+            if messagingCapabilities?.isReadOnly == true {
+                return page
+            }
+            guard let account, !account.isEmpty else {
+                throw APIError(status: 409, message: String(localized: "Lark account changed"), fields: ["code": "lark_account_changed"])
+            }
+            // The account is the source's (`account` echoed); the user it is now must still be the one the chat opened for.
             let now = try await messagingCall { try await messagingUser(source, refresh: true) }
             guard now == account else { throw APIError(status: 409, message: String(localized: "Lark account changed"), fields: ["code": "lark_account_changed"]) }
             return page
+        }
+        guard let account, !account.isEmpty else {
+            throw APIError(status: 409, message: String(localized: "Lark account changed"), fields: ["code": "lark_account_changed"])
         }
         let page: LarkMessages = try await getDecodedOffMain("/api/v1/lark/conversations/\(feed)/messages",
             query: ["before": before, "limit": "40", "topic": topic ? "1" : "", "account_id": account])

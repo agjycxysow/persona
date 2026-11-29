@@ -8,6 +8,7 @@ struct LarkThreadView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.larkAccount) private var account
+    @Environment(\.messagingSource) private var messagingSource
     @Environment(\.larkManager) private var manager
     @Environment(\.larkGroup) private var group
     var root: LarkMessage
@@ -17,7 +18,7 @@ struct LarkThreadView: View {
     var focusBox = false
     var pinTarget: LarkChatPinTarget? = nil
     var pinAPI: APIClient? = nil
-    private var api: APIClient? { pinAPI ?? model.larkAPI(group: group, manager: manager, account: account) }
+    private var api: APIClient? { pinAPI ?? model.larkAPI(group: group, manager: manager, account: account, source: messagingSource) }
     /// Opened from a topic group's card: Topic Details, From <the group> (the Lark gateway's topic page).
     var chatName: String? = nil
     @State private var person: LarkPersonRef?
@@ -195,7 +196,7 @@ struct LarkThreadView: View {
             // A reply is a change in its chat: follow only in front, and catch up once after the first start (#10337).
             .tabActiveTask(id: feedID) {
                 guard let feedID else { return }
-                let changes = LarkSync.shared.changes(of: LarkConversation.key(feedID, account: account))
+                let changes = LarkSync.shared.changes(of: LarkConversation.key(feedID, account: account, sourceID: messagingSource))
                 if followed {
                     await refreshLatest()
                     guard !Task.isCancelled else { return }

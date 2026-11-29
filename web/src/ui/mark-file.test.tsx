@@ -58,12 +58,11 @@ describe("mark files", () => {
     const avatar = () => host.querySelector<HTMLElement>("[data-coding-agent-avatar]")!;
     const badge = () => host.querySelector<HTMLElement>("[data-engine-badge]")!;
     expect(avatar().dataset.codingAgentAvatar).toBe("claude");
-    expect(badge().querySelector("img")).not.toBeNull();
+    expect(badge().textContent).toBe("");
     fail("claude.svg");
     fail("herdr.svg");
     expect(avatar().dataset.codingAgentAvatar).toBe("letter");
     expect(avatar().style.width).toBe("24px");
-    expect(badge().querySelector("img")).toBeNull();
     expect(badge().textContent).toBe("H");
   });
 

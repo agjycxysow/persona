@@ -344,9 +344,12 @@ func TestExplicitUnmergedDeliveryStillBlocksWithRelatedReferences(t *testing.T) 
 			deliveryOn(t, s)
 			if recorded != "" {
 				ref := "https://github.com/o/r/pull/" + recorded
+				if err := s.importTodoRepositoryLinks(ctx, todo.ID, []string{ref}, repositorystore.VerifiedReportSource); err != nil {
+					t.Fatal(err)
+				}
 				s.setTaskStage(ctx, todo.ID, "review", ref)
-				// The legacy stage still points to an incidental reference. Only the reported PR is delivery. Mirrored
-				// keeps the default-role link setTaskStage saved for it, which is still only the stage's own record.
+				// The legacy stage still points to an incidental reference. The mirrored case keeps the older
+				// report link with its delivery role and unbound provenance.
 				if !tc.mirrored {
 					setTestTodoLinkRole(t, s, todo.ID, ref, repository.LinkRoleReference)
 				}

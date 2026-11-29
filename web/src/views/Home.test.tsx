@@ -477,6 +477,24 @@ describe("an offline computer's line on the overview (#4038)", () => {
 // Tasks in progress (#6450): every open task with its stage, PR and held delivery, above the working agents; none, no section.
 describe("tasks in progress", () => {
   const todo = (id: string, o: Partial<Todo> = {}): Todo => ({ id, title: `task ${id}`, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", ...o });
+  const parentAgent = { machine_id: "mac", session_id: "parent-agent", linked_at: "x" };
+  const childAgent = { machine_id: "mac", session_id: "child-agent", linked_at: "x" };
+  const summary = { done: 0, total: 1, working: 1, open: 1, needs_you: 0 };
+  const workingView: Todo["view"] = { phase: "working", section: "working", reason: "agent_running", rank: 0, steps: { done: 0, total: 1 } };
+
+  function renderTask(tasks: Todo[], sessions: Session[]): string {
+    fake.todos = tasks;
+    try {
+      const html = render(sessions);
+      const start = html.indexOf(`data-task="${tasks[0]!.id}"`);
+      expect(start).toBeGreaterThan(-1);
+      const next = html.indexOf('data-task="', start + 1);
+      return html.slice(start, next < 0 ? undefined : next);
+    } finally {
+      fake.todos = [];
+    }
+  }
+
   it("lists open tasks with their stage, PR and delivery", () => {
     fake.todos = [
       todo("a", { stage: "review", pr_url: "https://example.com/o/r/pull/42", agents: [{ machine_id: "mac", session_id: "w", linked_at: "x" }] }),
@@ -497,6 +515,50 @@ describe("tasks in progress", () => {
     expect(html).not.toContain("查看全部");
     expect(html).toContain("已合入，未上线");
   });
+
+  it.each<[string, Partial<Todo>, Todo[]]>([
+    ["the v2 child summary", { child_summary: summary }, []],
+    ["the rolled-up view without v2", { view: workingView }, []],
+    ["linked children on an older hub", {}, [todo("child", { part_of: "parent", agents: [childAgent] })]],
+  ])("shows child work and its completion count from %s while the parent's Agent is idle", (_source, projection, children) => {
+    const parent = todo("parent", { ...projection, agents: [parentAgent] });
+    const html = renderTask([parent, ...children], [agent(1, 0, "idle", parentAgent), agent(2, 0, "working", childAgent)]);
+    expect(html).toMatch(/class="[^"]*text-orange" data-testid="task-status">子任务进行中</);
+    expect(html).toContain("子任务 · 0/1");
+    expect(html).not.toContain("待跟进");
+  });
+
+  it("shows partial completion without counting a working child as done", () => {
+    const parent = todo("parent", { child_summary: { ...summary, done: 1, total: 3, open: 2 } });
+    const html = renderTask([parent], []);
+    expect(html).toContain('data-testid="task-status">子任务进行中<');
+    expect(html).toContain("子任务 · 1/3");
+  });
+
+  it("returns a parent with a stopped Agent to follow-up when the last child completes", () => {
+    const parent = todo("parent", { child_summary: summary, agents: [parentAgent] });
+    const sessions = [agent(1, 0, "idle", parentAgent)];
+    expect(renderTask([parent], sessions)).toContain('data-testid="task-status">子任务进行中<');
+    const html = renderTask([{ ...parent, child_summary: { ...summary, done: 1, working: 0, open: 0 } }], sessions);
+    expect(html).toContain('data-testid="task-status">待跟进<');
+    expect(html).toContain("子任务 · 1/1");
+    expect(html).not.toContain("子任务进行中");
+  });
+
+  it.each<[string, Session["state"], Partial<Todo>, string]>([
+    ["an Agent that needs you", "needs_you", {}, "需要你"],
+    ["its own working Agent", "working", {}, "工作中"],
+    ["an owner decision", "idle", { ask: { verdict: "Choose an option", outcome: "decide", asked_at: "2026-11-02T00:00:00Z" } }, t("work-entry.pending")],
+    ["pending review", "idle", { supervision: { state: "pending_review", supervisor: "lead" } }, t("assistant-tasks.review_pending")],
+    ["owner verification", "idle", { supervision: { state: "user_check", supervisor: "lead" } }, "待你验收"],
+    ["a PR hold", "idle", { wait: { kind: "pr_merge" } }, t("todos.status_pr_waiting_merge")],
+  ])("keeps the parent's status for %s while its child works", (_reason, state, facts, label) => {
+    const parent = todo("parent", { ...facts, child_summary: summary, agents: [parentAgent] });
+    const html = renderTask([parent], [agent(1, 0, state, parentAgent)]);
+    expect(html).toContain(`data-testid="task-status">${label}<`);
+    expect(html).not.toContain("子任务进行中");
+  });
+
   it("labels a concern beside its existing status, without labelling an ordinary task", () => {
     fake.todos = [todo("concern", { kind: "concern" }), todo("ordinary")];
     const html = render([]);

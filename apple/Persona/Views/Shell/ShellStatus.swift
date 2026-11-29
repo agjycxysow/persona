@@ -166,8 +166,9 @@ struct ShellWindowHooks: UIViewRepresentable {
         w.backgroundColor = .clear
         // Settings › Appearance › Light & Dark reaches every window of the scene as it changes (`ColorSchemeChoice`); this one starts as the shell's.
         w.overrideUserInterfaceStyle = shell.overrideUserInterfaceStyle
-        let host = UIHostingController(rootView: ToastWindowRoot(model: AppModel.shared, notices: notices) { hit.rect = $0 })
+        let host = ToastWindowHost(rootView: ToastWindowRoot(model: AppModel.shared, notices: notices) { hit.rect = $0 })
         host.view.backgroundColor = .clear
+        host.shell = shell
         w.rootViewController = host
         w.isHidden = false
         window = w
@@ -192,6 +193,40 @@ struct ShellWindowHooks: UIViewRepresentable {
             return super.hitTest(point, with: event)
         }
     }
+}
+
+/// The toast window's controller. Its window is above the shell's, so it decides the status bar: it decides as UIKit
+/// would in the shell's window alone, from the root, the presented controllers that are full screen or capture the
+/// status bar (a sheet, a popover or a cover that does not capture leaves it to the page under it), and their
+/// `childForStatusBarHidden` / `Style`. A plain hosting controller kept the status bar shown whatever the page asked:
+/// the image viewer with its bars hidden, the system's full-screen video player (#18225).
+private final class ToastWindowHost: UIHostingController<ToastWindowRoot> {
+    weak var shell: UIWindow?
+
+    #if os(iOS)
+    /// The controller deciding the status bar in the shell's window.
+    private var decider: UIViewController? {
+        var decider = shell?.rootViewController
+        var next = decider?.presentedViewController
+        while let p = next, !p.isBeingDismissed {
+            if p.modalPresentationStyle == .fullScreen || p.modalPresentationCapturesStatusBarAppearance { decider = p }
+            next = p.presentedViewController
+        }
+        return decider
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        var vc = decider
+        while let child = vc?.childForStatusBarHidden { vc = child }
+        return vc?.prefersStatusBarHidden ?? false
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        var vc = decider
+        while let child = vc?.childForStatusBarStyle { vc = child }
+        return vc?.preferredStatusBarStyle ?? .default
+    }
+    #endif
 }
 
 /// A toast window (`ToastWindow`, no link pill) over the regular-width tabs (iPad and iPhone

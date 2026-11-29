@@ -310,4 +310,15 @@ class NoMagnifier {
     @Implementation fun show(sourceCenterX: Float, sourceCenterY: Float, magnifierCenterX: Float, magnifierCenterY: Float) {}
     @Implementation fun dismiss() {}
     @Implementation fun update() {}
+
+    @Test fun loopbackOAuthStepViewRequiresSafeLinkAndState() {
+        val valid = BindPrompt(step = "oauth", kind = "loopback_oauth", url = "https://accounts.example.com/authorize", state = "csrf-1")
+        assertEquals(StepView.LoopbackOAuth, StepView.of(valid))
+        assertEquals(false, StepView.of(valid).asksAgain)
+        assertEquals(StepView.LoopbackOAuth, StepView.of(valid.copy(url = "http://127.0.0.1:8080/auth")))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(state = null)))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(state = "   ")))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "http://example.com/auth")))
+        assertEquals(StepView.Incomplete, StepView.of(valid.copy(url = "javascript:alert(1)")))
+    }
 }

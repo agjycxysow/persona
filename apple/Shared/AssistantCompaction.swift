@@ -159,6 +159,22 @@ nonisolated enum MainClearCommand {
     }
 }
 
+/// The three risky states before a main-chat clear (#18013). Any one asks in the app; none keeps the reversible action
+/// immediate.
+nonisolated enum MainClearGuard {
+    static func needsConfirmation(running: Bool, pendingCards: Int, attachments: Int) -> Bool {
+        running || pendingCards > 0 || attachments > 0
+    }
+}
+
+/// The route endpoint carries text only. An attachment while a task is selected must ask instead of falling back to
+/// Persona (#18013).
+nonisolated enum RouteAttachmentGuard {
+    static func needsChoice(hasRoute: Bool, attachments: Int) -> Bool {
+        hasRoute && attachments > 0
+    }
+}
+
 extension APIClient {
     private struct CompactBody: Encodable {
         var machineID: String?

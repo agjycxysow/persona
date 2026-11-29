@@ -7,10 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
+import persona.core.contracts.ServiceTier
 import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.generated.AgentPhase
+import persona.core.contracts.generated.AgentView
+import persona.core.contracts.generated.ReasonBackground
+import persona.core.contracts.generated.ReasonTurn
 
 /**
  * An Agent chat's pill and panel (the web's `lib/session-panel.test.ts`, #5055): the providers, the switch to another
@@ -270,5 +275,151 @@ class AgentModelPanelTest {
         assertTrue(AgentModelPanel.switchRefused(409, "switch_failed"))
         assertFalse(AgentModelPanel.switchRefused(409, "input_draft"))
         assertFalse(AgentModelPanel.switchRefused(400, "switch_stale"))
+    }
+
+    @Test fun liveAgentSpeedAdvertisesTiersAndOmitsStandardOrOlderHub() {
+        val tiers = listOf(
+            persona.core.contracts.ServiceTier("default", "Standard"),
+            persona.core.contracts.ServiceTier("priority", "Fast"),
+            persona.core.contracts.ServiceTier("ultrafast", "Ultrafast"),
+        )
+        val codex = agent.copy(
+            agent = "codex",
+            sourceKind = "codex_app_server",
+            launcher = "cx",
+            model = "gpt-5.5",
+            effort = "high",
+            efforts = listOf("low", "medium", "high"),
+            capabilities = SessionCapabilities(read = true, send = true),
+            serviceTiers = tiers,
+        )
+        val panel = AgentModelPanel.panel(codex, launchers, ::read, emptySet())
+        val cxModel = panel.providers.first { it.id == "cx" }.models!!.single()
+        assertEquals(listOf("standard", "fast", "ultrafast"), cxModel.speeds.map { it.id })
+        assertNull("pill hides speed at standard/unreported", AgentModelPanel.pill(codex, read("cx"), launchers).setup.speed)
+        assertEquals("fast", AgentModelPanel.pill(codex.copy(serviceTier = "priority"), read("cx"), launchers).setup.speed)
+        assertEquals("ultrafast", AgentModelPanel.pill(codex.copy(serviceTier = "ultrafast"), read("cx"), launchers).setup.speed)
+
+        // Default standard is omitted; switching speed sends standalone ModeStep.Speed.
+        assertEquals(emptyList<ModeStep>(), AgentModelPanel.pickPlan(codex, PanelConfig("cx", "gpt-5.5", "high", speed = "standard"), { lists[it] }, emptySet()))
+        assertEquals(listOf(ModeStep.Speed("priority")), AgentModelPanel.pickPlan(codex, PanelConfig("cx", "gpt-5.5", "high", speed = "fast"), { lists[it] }, emptySet()))
+        assertEquals(listOf(ModeStep.Speed("default")), AgentModelPanel.pickPlan(codex.copy(serviceTier = "priority"), PanelConfig("cx", "gpt-5.5", "high", speed = "standard"), { lists[it] }, emptySet()))
+
+        // Older hub (no service_tiers): no speeds offered, no speed step emitted.
+        val oldCodex = codex.copy(serviceTiers = emptyList())
+        assertTrue(AgentModelPanel.panel(oldCodex, launchers, ::read, emptySet()).providers.first { it.id == "cx" }.models!!.single().speeds.isEmpty())
+        assertEquals(emptyList<ModeStep>(), AgentModelPanel.pickPlan(oldCodex, PanelConfig("cx", "gpt-5.5", "high", speed = "fast"), { lists[it] }, emptySet()))
+    }
+
+    @Test fun terminalAgyResolvesAgyLauncherAndSupportsLiveModelAndEffortSwitching() {
+        val agyCatalog = LauncherModels("agy", listOf(
+            AgentModel("gemini-4-neon", "Gemini 4 Neon", isDefault = true, efforts = listOf("low", "medium", "high")),
+            AgentModel("gemini-4-flash", "Gemini 4 Flash", efforts = listOf("low", "high")),
+        ))
+        val agyLaunchers = launchers + AgentLauncher("agy", agentType = "agy", displayName = "Antigravity CLI")
+        val agyTerminal = Session(
+            machineId = "box",
+            sessionId = "s-agy-term",
+            agent = "agy",
+            status = "idle",
+            state = "idle",
+            paneId = "herdr:w1:p1",
+            model = "gemini-4-neon",
+            effort = "high",
+            efforts = listOf("low", "medium", "high"),
+            capabilities = SessionCapabilities(read = true, send = true, modes = false, model = true),
+        )
+        assertEquals("agy", AgentModelPanel.launcher(agyTerminal))
+        assertNull("terminal agy uses default local CLI host", AgentModelPanel.modelHost(agyTerminal))
+        assertEquals("agy", AgentModelPanel.modelHost(agyTerminal.copy(sourceKind = "runtime", sourceInstanceId = "agy")))
+        assertTrue(AgentModelPanel.canSwitchModel(agyTerminal))
+        assertEquals(true to true, AgentModelPanel.switches(agyTerminal))
+        assertNull("background-waiting terminal agy is not busy (#14889)", AgentModelPanel.busy(agyTerminal.copy(status = "working", state = "working", backgroundWorking = true, backgroundWaiting = true)))
+        assertEquals(PanelReason.Busy, AgentModelPanel.busy(agyTerminal.copy(status = "working", state = "working")))
+        assertEquals(PanelReason.Busy, AgentModelPanel.busy(agyTerminal.copy(status = "blocked", state = "needs_you")))
+        assertFalse(AgentModelPanel.canSwitchModel(agyTerminal.copy(status = "offline", state = "offline")))
+        assertFalse(AgentModelPanel.canSwitchModel(agyTerminal.copy(capabilities = agyTerminal.capabilities!!.copy(model = false))))
+
+        val listFor = { name: String -> if (name == "agy") agyCatalog else lists[name] }
+        val panel = AgentModelPanel.panel(agyTerminal, agyLaunchers, { name -> ModelList(read = true, list = listFor(name)) }, emptySet())
+        val agyProvider = panel.providers.first { it.id == "agy" }
+        assertNull(agyProvider.unavailable)
+        assertEquals(listOf("low", "medium", "high"), agyProvider.models!!.first().efforts)
+        assertEquals(
+            listOf(ModeStep.Model("gemini-4-flash"), ModeStep.Effort("low")),
+            AgentModelPanel.pickPlan(agyTerminal, PanelConfig("agy", "gemini-4-flash", "low"), listFor, emptySet()),
+        )
+    }
+
+    @Test fun backgroundWaitingWithoutBackgroundWorkingAllowsModelEffortAndSpeedSwitching() {
+        val tiers = listOf(
+            ServiceTier("default", "Standard"),
+            ServiceTier("priority", "Fast"),
+        )
+        val agyCatalog = LauncherModels("agy", listOf(
+            AgentModel("gemini-4-neon", "Gemini 4 Neon", isDefault = true, efforts = listOf("low", "high"), serviceTiers = tiers),
+            AgentModel("gemini-4-flash", "Gemini 4 Flash", efforts = listOf("low", "high"), serviceTiers = tiers),
+        ))
+        val agyLaunchers = launchers + AgentLauncher("agy", agentType = "agy", displayName = "Antigravity CLI")
+        val listFor = { name: String -> if (name == "agy") agyCatalog else lists[name] }
+
+        // Node/runtime row shape: background_waiting=true with background_working omitted (null).
+        val waitingWithoutFlag = Session(
+            machineId = "box",
+            sessionId = "s-bg-wait",
+            agent = "agy",
+            status = "working",
+            state = "working",
+            backgroundWorking = null,
+            backgroundWaiting = true,
+            paneId = "herdr:w1:p2",
+            model = "gemini-4-neon",
+            effort = "high",
+            efforts = listOf("low", "high"),
+            serviceTiers = tiers,
+            capabilities = SessionCapabilities(read = true, send = true, modes = false, model = true),
+        )
+        assertNull("background_waiting without background_working is not busy", AgentModelPanel.busy(waitingWithoutFlag))
+        assertNull(
+            "panel state clears busy for background-waiting row",
+            AgentModelPanel.panel(waitingWithoutFlag, agyLaunchers, { ModelList(read = true, list = listFor(it)) }, emptySet()).state.busy,
+        )
+        assertEquals(
+            listOf(ModeStep.Model("gemini-4-flash"), ModeStep.Effort("low")),
+            AgentModelPanel.pickPlan(waitingWithoutFlag, PanelConfig("agy", "gemini-4-flash", "low"), listFor, emptySet()),
+        )
+        assertEquals(
+            listOf(ModeStep.Speed("priority")),
+            AgentModelPanel.pickPlan(waitingWithoutFlag, PanelConfig("agy", "gemini-4-neon", "high", speed = "fast"), listFor, emptySet()),
+        )
+
+        // View-driven background waiting clears busy even when legacy booleans are absent.
+        val viewWaiting = waitingWithoutFlag.copy(
+            backgroundWaiting = false,
+            view = AgentView(phase = AgentPhase.Working, reason = ReasonBackground(waiting = true), rank = 22),
+        )
+        assertNull("view reason background(waiting=true) is not busy", AgentModelPanel.busy(viewWaiting))
+
+        // Active non-waiting background work, foreground turn view, explicit background_working=false, and needs_you remain busy.
+        assertEquals(
+            PanelReason.Busy,
+            AgentModelPanel.busy(waitingWithoutFlag.copy(backgroundWorking = true, backgroundWaiting = false)),
+        )
+        assertEquals(
+            PanelReason.Busy,
+            AgentModelPanel.busy(waitingWithoutFlag.copy(backgroundWorking = false, backgroundWaiting = true)),
+        )
+        assertEquals(
+            PanelReason.Busy,
+            AgentModelPanel.busy(viewWaiting.copy(view = AgentView(phase = AgentPhase.Working, reason = ReasonBackground(waiting = null), rank = 21))),
+        )
+        assertEquals(
+            PanelReason.Busy,
+            AgentModelPanel.busy(waitingWithoutFlag.copy(view = AgentView(phase = AgentPhase.Working, reason = ReasonTurn(), rank = 20))),
+        )
+        assertEquals(
+            PanelReason.Busy,
+            AgentModelPanel.busy(waitingWithoutFlag.copy(status = "blocked", state = "needs_you")),
+        )
     }
 }

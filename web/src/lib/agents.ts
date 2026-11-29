@@ -150,6 +150,8 @@ export interface AgentAccount {
   displayName?: string;
   status?: string;
   sessionCount?: number;
+  hasAvatar?: boolean;
+  avatarVersion?: string;
 }
 
 const SETUP_HINTS: Record<string, string> = {
@@ -298,6 +300,30 @@ export function accountGroup(id: string, sources: readonly AgentSourceStatus[] |
   }
   const provider = sessions.find((s) => s.accountId === id && s.provider)?.provider ?? "";
   return provider ? { name: providerLabel(provider), provider } : { name: id, provider: "" };
+}
+
+export type AccountAvatarTarget =
+  | { kind: "account"; source: string; accountId: string; avatarVersion?: string }
+  | { kind: "session"; id: string; avatarVersion?: string };
+
+/** Where a personal account's proxied avatar comes from: the account's own hub-proxied avatar when `/agents` reports
+ *  one, else a loaded session of that account that carries one (preferring a main session), else null. */
+export function accountAvatar(
+  id: string,
+  sources: readonly AgentSourceStatus[] | null | undefined,
+  sessions: readonly Pick<AgentSession, "id" | "accountId" | "kind" | "hasAvatar" | "avatarVersion">[],
+): AccountAvatarTarget | null {
+  for (const src of sources ?? []) {
+    if (!src.source) continue;
+    for (const a of Array.isArray(src.accounts) ? src.accounts : []) {
+      if (a && typeof a === "object" && a.accountId === id && a.hasAvatar) {
+        return { kind: "account", source: src.source, accountId: id, avatarVersion: a.avatarVersion };
+      }
+    }
+  }
+  const match = sessions.find((s) => s.accountId === id && s.hasAvatar && s.kind === "main")
+    ?? sessions.find((s) => s.accountId === id && s.hasAvatar);
+  return match ? { kind: "session", id: match.id, avatarVersion: match.avatarVersion } : null;
 }
 
 export const totalUnread = (list: AgentSession[]) => list.reduce((n, s) => n + (s.unreadCount || 0), 0);

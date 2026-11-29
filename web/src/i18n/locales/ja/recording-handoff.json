@@ -2,6 +2,8 @@
   "title": "エージェントに任せる",
   "open_dialog": "エージェントに任せる…",
   "pick": "エージェントを選ぶ",
+  "search": "エージェントを検索",
+  "no_matches": "一致するエージェントがありません",
   "ask_label": "何をしてほしいか",
   "ask_placeholder": "何をしてほしいか（任意）",
   "transcript": "文字起こしも付ける",

@@ -532,7 +532,6 @@ struct FeishuConnectorView: View {
     /// the current assistant's.
     var manager: String? = nil
     @Environment(AppModel.self) private var model
-    @Bindable private var larkHome = LarkHomePreference.shared
     @State private var status: LarkStatus?
     @State private var accounts: APIClient.LarkAccounts?
     @State private var loading = true
@@ -586,20 +585,16 @@ struct FeishuConnectorView: View {
             }
 
             Section {
-                Toggle("Show Messages on Home", isOn: $larkHome.enabled)
-                .accessibilityIdentifier("feishu-home-enabled")
-                if larkHome.enabled {
-                    Toggle(String(localized: "lark.messages.agentsToggle", defaultValue: "AI Assistants in Messages",
-                                  comment: "Settings switch: list personal AI assistants with the Lark chats on the Messages page"),
-                           isOn: $larkHome.agentsInMessages)
-                    .accessibilityIdentifier("feishu-home-agents")
-                    Toggle(String(localized: "lark.messages.codingAgentsToggle", defaultValue: "Coding Agents in Messages",
-                                  comment: "Settings switch: list active coding Agents with the Lark chats on the Messages page"),
-                           isOn: $larkHome.codingAgentsInMessages)
-                    .accessibilityIdentifier("feishu-home-coding-agents")
+                NavigationLink(value: SettingsPage.messages) {
+                    SettingsRow(title: String(localized: "messages.settings.shortcut", defaultValue: "Messages Settings",
+                                              comment: "Shortcut row from connector settings to independent Settings › Messages"),
+                                symbol: Theme.Icon.conversation, tint: Theme.accent)
                 }
+                .accessibilityIdentifier("feishu-messages-settings-link")
             } footer: {
-                Text("Adds a Messages entry on Home to browse all direct and group chats. It shares accounts and chat history with the Inbox.")
+                Text(String(localized: "messages.settings.movedFooter",
+                            defaultValue: "Manage the Messages tab on Home, messaging sources, AI assistants, and coding Agents in Settings › Messages.",
+                            comment: "Note explaining Messages tab switches moved to Settings › Messages"))
             }
 
             if !absent {

@@ -80,6 +80,7 @@
   "more": "More preview options",
   "mode_stream": "View through the computer",
   "mode_direct": "View directly",
+  "return_direct": "Return to direct view",
   "direct_fallback": "Couldn't show the page directly, so it's shown through the computer.",
   "direct_connecting": "Opening the page…",
   "switched_for_pick": "Switched to viewing through the computer to pick an element.",

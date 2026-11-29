@@ -24,12 +24,18 @@ ROOT = Path(__file__).resolve().parents[2]
 DESIGN = ROOT / "docs/extensions/telegram-mtproto-session-transport.md"
 CONTRACT = ROOT / "schema/extension/telegram-mtproto-session-transport.contract.json"
 MODEL = ROOT / "scripts/test/synthetic_mtproto_model.py"
+INDEX = "docs/README.md"
 ALLOWED_CHANGES = {
-    "CLAUDE.md",
+    INDEX,
     "docs/extensions/telegram-mtproto-session-transport.md",
     "schema/extension/telegram-mtproto-session-transport.contract.json",
     "scripts/test/synthetic_mtproto_model.py",
     "scripts/test/test_telegram_mtproto_design.py",
+}
+DESIGN_CHANGES = {
+    "docs/extensions/telegram-mtproto-session-transport.md",
+    "schema/extension/telegram-mtproto-session-transport.contract.json",
+    "scripts/test/synthetic_mtproto_model.py",
 }
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic_mtproto_model import SyntheticError, SyntheticMTProtoModel  # noqa: E402
@@ -42,7 +48,7 @@ def load_contract():
 
 
 def telegram_index_entries(text):
-    # A CLAUDE.md table cell lists several documents on one line, separated by middle dots.
+    # A docs/README.md table cell lists several documents on one line, separated by middle dots.
     design_path = DESIGN.relative_to(ROOT).as_posix()
     return sorted(entry.strip() for entry in re.split(r"[|·\n]", text) if design_path in entry)
 
@@ -57,12 +63,14 @@ def design_inventory_violations(root):
     untracked = git("ls-files", "--others", "--exclude-standard", "-z")
     changed = set(filter(None, os.fsdecode(tracked + untracked).split("\0")))
     outside = changed - ALLOWED_CHANGES
-    if not outside or changed & (ALLOWED_CHANGES - {"CLAUDE.md"}):
+    if not outside:
+        return set()
+    if changed & DESIGN_CHANGES:
         return outside
-    if "CLAUDE.md" in changed:
-        index = root / "CLAUDE.md"
-        in_base = git("ls-tree", "--name-only", base, "--", "CLAUDE.md")
-        before = git("show", f"{base}:CLAUDE.md").decode("utf-8") if in_base else ""
+    if INDEX in changed:
+        index = root / INDEX
+        in_base = git("ls-tree", "--name-only", base, "--", INDEX)
+        before = git("show", f"{base}:{INDEX}").decode("utf-8") if in_base else ""
         after = index.read_text(encoding="utf-8") if index.is_file() else ""
         if telegram_index_entries(before) != telegram_index_entries(after):
             return outside
@@ -739,9 +747,9 @@ class DesignInventoryScopeTests(unittest.TestCase):
         isolated_git.start()
         self.addCleanup(isolated_git.stop)
         self.git("init", "-q")
-        for name in ALLOWED_CHANGES - {"CLAUDE.md"}:
+        for name in ALLOWED_CHANGES - {INDEX}:
             self.write(name, "original\n")
-        self.write("CLAUDE.md", self.index)
+        self.write(INDEX, self.index)
         self.write(self.outside, "original\n")
         self.git("add", ".")
         self.git("commit", "-qm", "fixture base")
@@ -769,7 +777,7 @@ class DesignInventoryScopeTests(unittest.TestCase):
         self.assertEqual(set(), design_inventory_violations(self.root), "committed")
 
     def test_each_dedicated_file_activates_the_inventory(self):
-        for name in sorted(ALLOWED_CHANGES - {"CLAUDE.md"}):
+        for name in sorted(DESIGN_CHANGES):
             with self.subTest(name=name):
                 self.write(name, "design change")
                 self.assertEqual(set(), design_inventory_violations(self.root))
@@ -779,11 +787,11 @@ class DesignInventoryScopeTests(unittest.TestCase):
 
     def test_shared_index_compares_the_telegram_entry(self):
         self.write(self.outside, "outside change")
-        self.write("CLAUDE.md", self.index.replace("neighbor", "updated neighbor"))
+        self.write(INDEX, self.index.replace("neighbor", "updated neighbor"))
         self.assertEqual(set(), design_inventory_violations(self.root))
         for entry in ("", self.entry + " revised", f"{self.entry} · {self.entry}"):
             with self.subTest(entry=entry):
-                self.write("CLAUDE.md", self.index.replace(self.entry, entry))
+                self.write(INDEX, self.index.replace(self.entry, entry))
                 self.assertEqual({self.outside}, design_inventory_violations(self.root))
 
     def test_committed_design_reports_an_untracked_path(self):

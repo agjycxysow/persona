@@ -89,7 +89,8 @@ func taskRunCompatibilityEvidence(ctx context.Context, run *ScheduleRun) {
 func (s *Service) failTaskRun(ctx context.Context, t Task, run ScheduleRun, err error, unknown bool) (proto.Session, error) {
 	taskRunCompatibilityEvidence(ctx, &run)
 	run.Status, run.Error, run.DeliveryUnknown = runFailed, err.Error(), unknown
-	s.recordRun(run)
+	id, streak := s.recordRunResult(run)
+	run.ID = id
 	if t.PageID != "" {
 		s.pageChanged(t.PageID, pageStatus)
 		return proto.Session{}, err
@@ -101,6 +102,11 @@ func (s *Service) failTaskRun(ctx context.Context, t Task, run ScheduleRun, err 
 	if unknown {
 		s.oneOffFailed(ctx, t, run)
 	} else {
+		// A confirmed failure before dispatch is an actual run outcome: one alert per error, with the order and
+		// recovery bookkeeping that ordinary watched runs get. One-offs, manual runs and briefings keep their paths.
+		if failureNoticeTracked(t, run) {
+			s.settleFailureNoticeFailure(ctx, t, run, run.Error, streak)
+		}
 		s.oneOffNotStarted(ctx, t, run, err)
 	}
 	return proto.Session{}, err

@@ -904,19 +904,24 @@ export function sortTodos(todos: Todo[], lookup?: SessionLookup): Todo[] {
   return [...todos].sort((a, b) => {
     const rA = todoRank(a, todoStatus(a, lookup));
     const rB = todoRank(b, todoStatus(b, lookup));
-    if ((rA <= 2 || rB <= 2) && rA !== rB) return rA - rB;
-    if (!a.done_at && !b.done_at) {
-      const dA = todoDueBy(a);
-      const dB = todoDueBy(b);
-      if (dA !== undefined && dB !== undefined && dA !== dB) return dA - dB;
-      if ((dA === undefined) !== (dB === undefined)) return dA === undefined ? 1 : -1;
-    }
-    if (rA !== rB) return rA - rB;
-
-    const created = byTime(b.created_at, a.created_at);
-    if (created) return created;
-    return a.id.localeCompare(b.id);
+    return compareRankedTodos(a, b, rA, rB);
   });
+}
+
+/** The Tasks page's ordering with ranks already computed for the rows. */
+export function compareRankedTodos(a: Todo, b: Todo, rA: number, rB: number): number {
+  if ((rA <= 2 || rB <= 2) && rA !== rB) return rA - rB;
+  if (!a.done_at && !b.done_at) {
+    const dA = todoDueBy(a);
+    const dB = todoDueBy(b);
+    if (dA !== undefined && dB !== undefined && dA !== dB) return dA - dB;
+    if ((dA === undefined) !== (dB === undefined)) return dA === undefined ? 1 : -1;
+  }
+  if (rA !== rB) return rA - rB;
+
+  const created = byTime(b.created_at, a.created_at);
+  if (created) return created;
+  return a.id.localeCompare(b.id);
 }
 
 /** The local midnight starting a todo's due_date ("YYYY-MM-DD"), in ms; undefined without a readable one. */

@@ -238,11 +238,6 @@ func (d *DB) AppendDraftFeed(ctx context.Context, f FeedRow) (bool, error) {
 }
 
 func (d *DB) appendDraftFeed(ctx context.Context, f FeedRow, deduplicate bool) (bool, error) {
-	body := []byte(f.Body)
-	if len(body) == 0 {
-		body = []byte("{}")
-	}
-	// sent_at mirrors body.sent_at (0390) so that Feed finds the sent cards by index.
 	inserted := false
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := lockFeedRef(ctx, tx, f.Kind, f.Ref); err != nil {
@@ -255,20 +250,33 @@ func (d *DB) appendDraftFeed(ctx context.Context, f FeedRow, deduplicate bool) (
 				AND body->>'todo_id' = $2::jsonb->>'todo_id'
 				AND COALESCE(body->>'message_version', '') = COALESCE($2::jsonb->>'message_version', '')
 				AND (COALESCE($2::jsonb->>'progress_version', '') = ''
-					OR body->>'progress_version' = $2::jsonb->>'progress_version'))`, f.Ref, body).Scan(&ignored); err != nil {
+					OR body->>'progress_version' = $2::jsonb->>'progress_version'))`, f.Ref, feedBody(f)).Scan(&ignored); err != nil {
 				return err
 			}
 			if ignored {
 				return nil
 			}
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
-			VALUES ($1, $2, $3, $4, $5, $6, ($6::jsonb->>'sent_at')::timestamptz)`,
-			f.ID, f.Conversation, f.At, f.Kind, f.Ref, body)
+		err := insertFeed(ctx, tx, f)
 		inserted = err == nil
 		return err
 	})
 	return inserted && err == nil, err
+}
+
+func feedBody(f FeedRow) []byte {
+	if len(f.Body) == 0 {
+		return []byte("{}")
+	}
+	return f.Body
+}
+
+func insertFeed(ctx context.Context, tx pgx.Tx, f FeedRow) error {
+	// sent_at mirrors body.sent_at (0390) so that Feed finds the sent cards by index.
+	_, err := tx.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6, ($6::jsonb->>'sent_at')::timestamptz)`,
+		f.ID, f.Conversation, f.At, f.Kind, f.Ref, feedBody(f))
+	return err
 }
 
 // Feed lists a conversation's items after since (zero: from the start), oldest first, at most limit, and the

@@ -53,7 +53,12 @@ func TestReviewTodoCommitsLedgerAndClosureTogether(t *testing.T) {
 				}
 				refused := errors.New("owner became active before commit")
 				checked := false
-				row, closed, err := d.ReviewTodo(ctx, before.ID, "Reviewed", accepted, at.Add(time.Second), next, func() error {
+				var notice *FeedRow
+				if accepted {
+					notice = &FeedRow{ID: "result", Conversation: before.Origin, At: at.Add(time.Second), Kind: "notice", Ref: before.ID,
+						Body: json.RawMessage(`{"text":"The two samples match."}`)}
+				}
+				row, closed, err := d.ReviewTodo(ctx, before.ID, "Reviewed", accepted, at.Add(time.Second), next, notice, func() error {
 					checked = true
 					return refused
 				})
@@ -68,7 +73,12 @@ func TestReviewTodoCommitsLedgerAndClosureTogether(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(ledgerBefore, ledgerAfter) {
 					t.Fatalf("ledger escaped rollback: before=%+v after=%+v err=%v", ledgerBefore, ledgerAfter, err)
 				}
-				row, closed, err = d.ReviewTodo(ctx, before.ID, "Reviewed", accepted, at.Add(2*time.Second), next, func() error { return nil })
+				if accepted {
+					if result, err := d.FeedItem(ctx, notice.ID); err != nil || result != nil {
+						t.Fatalf("result notice escaped rollback: %+v, %v", result, err)
+					}
+				}
+				row, closed, err = d.ReviewTodo(ctx, before.ID, "Reviewed", accepted, at.Add(2*time.Second), next, notice, func() error { return nil })
 				want := DoneByCancelled
 				if accepted {
 					want = DoneByReview
@@ -81,6 +91,11 @@ func TestReviewTodoCommitsLedgerAndClosureTogether(t *testing.T) {
 					ledgerAfter[0].SupervisorSource != next.SupervisorSource || ledgerAfter[0].CardlessToldAt != nil) ||
 					!ledger && len(ledgerAfter) != 0 {
 					t.Fatalf("successful commit lost the ledger: %+v %v", ledgerAfter, err)
+				}
+				if accepted {
+					if result, err := d.FeedItem(ctx, notice.ID); err != nil || result == nil || result.Ref != before.ID {
+						t.Fatalf("successful commit lost the result notice: %+v, %v", result, err)
+					}
 				}
 			})
 		}

@@ -263,7 +263,7 @@ const mayHaveGone = (e: unknown) => isTransient(e) || (e instanceof ApiError && 
 
 /** The offered agent at "<machine>/<session>", if it is still offered. */
 function listedAgent(sessions: Record<string, Session[]>, machines: Machine[], path: string): Session | undefined {
-  return handOffAgents(sessions, machines).find((s) => `${s.machine_id}/${s.session_id}` === path);
+  return handOffAgents(Object.values(sessions).flat(), machines).find((s) => `${s.machine_id}/${s.session_id}` === path);
 }
 
 const sameSession = (a: Session, b: Session) => a.machine_id === b.machine_id && a.session_id === b.session_id;
@@ -290,7 +290,7 @@ export function HandOffDialog({ item, onClose }: { item: InboxItem; onClose: () 
 
   // The 8 agents worked on most recently, on computers that are online now, and the one this source went to last time.
   const agents = useMemo(() => {
-    const latest = handOffAgents(sessions, machines).slice(0, 8);
+    const latest = handOffAgents(Object.values(sessions).flat(), machines).slice(0, 8);
     return lastAgent && !latest.some((s) => sameSession(s, lastAgent)) ? [lastAgent, ...latest] : latest;
   }, [sessions, machines, lastAgent]);
   const isLast = (t: "main" | "new" | Session) =>

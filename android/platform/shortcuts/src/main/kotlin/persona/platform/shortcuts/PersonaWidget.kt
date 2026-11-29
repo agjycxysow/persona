@@ -1,8 +1,13 @@
 package persona.platform.shortcuts
 
 import persona.core.designsystem.resolve
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.util.Log
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -169,11 +174,41 @@ class PersonaWidget : GlanceAppWidget() {
     }
 
     companion object {
-        /** Redraws every placed widget (cheap when none is placed). */
-        suspend fun refresh(context: Context) {
-            WidgetLook.invalidate()
-            val _ = runCatching { PersonaWidget().updateAll(context.applicationContext) }
+        private const val TAG = "PersonaWidget"
+
+        /** Redraws placed widgets for data changes without invalidating cached appearance tokens. */
+        suspend fun refreshData(context: Context) {
+            refreshDataInternal(context)
         }
+
+        internal suspend fun refreshDataInternal(
+            context: Context,
+            hasPlaced: (Context) -> Boolean = { hasPlacedAppWidgets(it, PersonaWidgetReceiver::class.java) },
+            updateAll: suspend (Context) -> Unit = { PersonaWidget().updateAll(it) },
+        ) {
+            if (!hasPlaced(context)) return
+            val appContext = context.applicationContext ?: context
+            runWidgetUpdateSafely(TAG) { updateAll(appContext) }
+        }
+
+        /** Invalidates appearance tokens and redraws placed widgets when style, color, or persona changes. */
+        suspend fun refreshAppearance(context: Context) {
+            refreshAppearanceInternal(context)
+        }
+
+        internal suspend fun refreshAppearanceInternal(
+            context: Context,
+            hasPlaced: (Context) -> Boolean = { hasPlacedAppWidgets(it, PersonaWidgetReceiver::class.java) },
+            updateAll: suspend (Context) -> Unit = { PersonaWidget().updateAll(it) },
+        ) {
+            WidgetLook.invalidate()
+            if (!hasPlaced(context)) return
+            val appContext = context.applicationContext ?: context
+            runWidgetUpdateSafely(TAG) { updateAll(appContext) }
+        }
+
+        /** Redraws every placed widget (no-op when none is placed). */
+        suspend fun refresh(context: Context) = refreshData(context)
 
         /**
          * Emits whenever widget appearance changes: interface style, theme color, or (when [ThemeColor.Persona] is
@@ -192,6 +227,65 @@ class PersonaWidget : GlanceAppWidget() {
 
 class PersonaWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = PersonaWidget()
+}
+
+/**
+ * Returns true when at least one widget instance is currently bound for [providerClass].
+ * Falls back to false if [AppWidgetManager] is unavailable or throws in restricted/test environments.
+ */
+internal fun hasPlacedAppWidgets(context: Context, providerClass: Class<*>): Boolean {
+    val appContext = context.applicationContext ?: context
+    val ids = runCatching {
+        val manager = AppWidgetManager.getInstance(appContext) ?: return false
+        manager.getAppWidgetIds(ComponentName(appContext, providerClass))
+    }.getOrNull() ?: return false
+    return ids.isNotEmpty()
+}
+
+/**
+ * Runs a Glance widget update, always rethrowing [CancellationException] so cooperative coroutine
+ * cancellation is never swallowed while logging non-cancellation failures safely.
+ */
+internal suspend inline fun runWidgetUpdateSafely(tag: String, action: () -> Unit) {
+    try {
+        action()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Log.w(tag, "Widget update failed", e)
+    }
+}
+
+/**
+ * Updates a specific widget instance by [appWidgetId], bypassing [hasPlacedAppWidgets] so newly
+ * configured widgets render before the launcher finalizes placement.
+ * Falls back to [updateAll] if [GlanceAppWidgetManager.getGlanceIdBy] throws [IllegalArgumentException].
+ */
+internal suspend fun updateGlanceWidgetById(
+    context: Context,
+    appWidgetId: Int,
+    tag: String,
+    resolveGlanceId: suspend (Context, Int) -> GlanceId = { ctx, id ->
+        GlanceAppWidgetManager(ctx).getGlanceIdBy(id)
+    },
+    updateById: suspend (Context, GlanceId) -> Unit,
+    updateAll: suspend (Context) -> Unit,
+) {
+    val appContext = context.applicationContext ?: context
+    runWidgetUpdateSafely(tag) {
+        val glanceId = try {
+            resolveGlanceId(appContext, appWidgetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        if (glanceId != null) {
+            updateById(appContext, glanceId)
+        } else {
+            updateAll(appContext)
+        }
+    }
 }
 
 /** System widget corner radius on Android 12+, falling back to the design system's panel radius on Android 11. */

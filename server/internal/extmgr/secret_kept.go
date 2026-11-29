@@ -305,6 +305,13 @@ func (h *Manager) RefreshLauncherSecret(ctx context.Context, reference, launcher
 	return nil
 }
 
+// ChannelSecret is reference's value for managed channel's key, asked of its provider now and kept nowhere here: the
+// channel keeps the value sealed itself (internal/assistant execution_channel_credentials.go). Called only while the
+// owner saves or rotates that key, so the provider may ask them. Errors are *SecretError.
+func (h *Manager) ChannelSecret(ctx context.Context, reference, channel string) (string, error) {
+	return h.ResolveSecret(ctx, reference, wire.SecretPurpose{Kind: "launcher", ID: channel}, "settings")
+}
+
 func (h *Manager) keepSecret(ctx context.Context, key keptKey, v string, gen uint64) {
 	prov, ok := h.SecretProviderOf(key.reference)
 	if ok && h.extensions.kept.put(key, v, prov.Extension, gen) {

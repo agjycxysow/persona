@@ -318,13 +318,11 @@ final class InboxStore {
         save()
     }
 
-    /// The current assistant's open items that still need the user, including ones already read: the Inbox widget's
-    /// Need You and the dot on the persona's face. The tab's badge and the sidebar's Inbox row count only the unread ones
-    /// (`unreadCount`).
+    /// The Inbox widget's Needs You count includes the current assistant's read and unread open action items.
     var actionCount: Int { scopedItems.filter { !$0.isDone && $0.triage == .action }.count }
 
     /// Unread open items in Needs you. Counted once per change of the items or of the current assistant and kept: the
-    /// sidebar's Inbox row reads it in its body, and a turn of an iPhone Duo in the background drew that body many times
+    /// avatar dot and the sidebar's Inbox row both read it. A turn of an iPhone Duo in the background drew that row many times
     /// over; a Debug build filtering (and copying) every item each time ran out of the scene's 10 seconds (0x8BADF00D,
     /// #4206). Reading `items` and the scope here keeps the readers redrawn when either changes.
     var unreadCount: Int {

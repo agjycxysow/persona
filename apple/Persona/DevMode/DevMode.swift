@@ -137,7 +137,7 @@ final class DevMode {
         case .chats: "agents"
         case .mail: "inbox"
         case .settings: "settings"
-        case .feishu: "feishu"
+        case .messages: "messages"
         }
     }
 

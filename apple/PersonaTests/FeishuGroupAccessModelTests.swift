@@ -45,6 +45,19 @@ import Testing
         #expect(m.loadError == nil && m.error == nil)
     }
 
+    @Test func sharingDisclosureSpeaksItsModeAndState() {
+        let names = FeishuGroupAccessMode.allCases.map(FeishuGroupAccessText.modeName)
+        #expect(Set(names).count == 3)
+        for mode in FeishuGroupAccessMode.allCases {
+            let expanded = FeishuGroupAccessText.shareAccessibilityValue(mode, expanded: true)
+            let collapsed = FeishuGroupAccessText.shareAccessibilityValue(mode, expanded: false)
+            #expect(expanded.contains(FeishuGroupAccessText.modeName(mode)))
+            #expect(expanded.contains(String(localized: "Expanded")))
+            #expect(collapsed.contains(FeishuGroupAccessText.modeName(mode)))
+            #expect(collapsed.contains(String(localized: "Collapsed")))
+        }
+    }
+
     /// A missing list or bounds is empty or the default, and an unknown mode is owner only.
     @Test func aSparseAnswerStillDecodes() throws {
         let json = """
@@ -59,6 +72,31 @@ import Testing
         #expect(FeishuGroupAccessText.validID("ou x") == nil && FeishuGroupAccessText.validID("") == nil)
         #expect(FeishuGroupAccessText.hourlyChoices(20) == [5, 10, 20, 40, 60, 120])
         #expect(FeishuGroupAccessText.hourlyChoices(7) == [5, 7, 10, 20, 40, 60, 120])
+        let clean = FeishuGroupAccessPolicy(
+            mode: .ownerOnly, allowedUsers: [], allowedChats: [], blockedUsers: [], blockedChats: [],
+            guestTools: [], perChatHourly: 20)
+        #expect(!clean.sharingConfigured)
+    }
+
+    @Test func ownerOnlySavedListsDoNotAutoOpenButRemainReachable() {
+        let saved = FeishuGroupAccessPolicy(
+            mode: .ownerOnly,
+            allowedUsers: [FeishuGroupUser(openID: "ou_x", name: "Teammate A")],
+            allowedChats: [FeishuGroupChat(chatID: "oc_x", name: "Project")],
+            blockedUsers: [], blockedChats: [], guestTools: ["wiki_search"], perChatHourly: 20)
+        #expect(!saved.sharingConfigured, "owner-only saved allowlists and tools do not auto-open hidden controls")
+        #expect(saved.showsAllowedGroups)
+        #expect(saved.showsAllowedPeople)
+        #expect(saved.showsGuestTools)
+
+        let groupMode = FeishuGroupAccessPolicy(
+            mode: .everyoneInAllowedChats, allowedUsers: [], allowedChats: [], blockedUsers: [], blockedChats: [],
+            guestTools: [], perChatHourly: 20)
+        #expect(groupMode.sharingConfigured)
+        let blocked = FeishuGroupAccessPolicy(
+            mode: .ownerOnly, allowedUsers: [], allowedChats: [FeishuGroupChat(chatID: "oc_x")],
+            blockedUsers: [FeishuGroupUser(openID: "ou_blocked")], blockedChats: [], guestTools: [], perChatHourly: 20)
+        #expect(blocked.sharingConfigured)
     }
 
     /// An older hub (404): nothing is drawn, and nothing is wrong. Anything else is a real failure.
@@ -91,7 +129,7 @@ import Testing
         let m = model(hub)
         await m.load()
 
-        await m.setMode(.everyoneInAllowedChats)
+        await m.setAccessMode(.everyoneInAllowedChats)
         await m.setPerChatHourly(40)
         await m.setTool("docs_read", on: true)
         await m.setTool("wiki_search", on: false)
@@ -142,7 +180,7 @@ import Testing
         hub.on("PUT", Self.path) { _ in throw APIError(status: 409, message: "changed", fields: ["code": "group_access_conflict"]) }
         let m = model(hub)
         await m.load()
-        await m.setMode(.ownerOnly)
+        await m.setAccessMode(.ownerOnly)
         #expect(m.access?.revision == 9 && m.access?.policy.mode == .allowlist, "the page shows what the hub has, not the change")
         #expect(reads == 2)
         #expect(m.error?.isEmpty == false)

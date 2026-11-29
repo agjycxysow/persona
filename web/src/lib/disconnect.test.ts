@@ -145,13 +145,24 @@ describe("signing out without the revoke", () => {
     expect(stored).toEqual({});
   });
 
-  it("clears the old account's native notifications and notch island before returning to sign-in", () => {
+  it("clears the old account's native badge, notifications, and notch island before returning to sign-in", () => {
+    const pageAtBadgeReset: string[] = [];
+    const setBadge = vi.fn((_count: number) => { pageAtBadgeReset.push(location.href); });
     const clearNotifications = vi.fn();
     const setIslandState = vi.fn();
-    vi.stubGlobal("window", { personaDesktop: { clearNotifications, setIslandState } });
+    vi.stubGlobal("window", { personaDesktop: { setBadge, clearNotifications, setIslandState } });
     signOutHere("dev_browser");
+    expect(setBadge.mock.calls).toEqual([[0]]);
+    expect(pageAtBadgeReset).toEqual(["/settings"]);
     expect(clearNotifications).toHaveBeenCalledOnce();
     expect(setIslandState).toHaveBeenCalledWith({ needsYou: 0, working: 0, unread: 0, rows: [], summary: "" });
+    expect(location.href).toBe("/");
+  });
+  it("still signs out when the native badge bridge has closed", () => {
+    const setBadge = vi.fn(() => { throw new Error("Renderer closed"); });
+    vi.stubGlobal("window", { personaDesktop: { setBadge } });
+    expect(() => signOutHere()).not.toThrow();
+    expect(setBadge).toHaveBeenCalledWith(0);
     expect(location.href).toBe("/");
   });
   it("signs out when an older desktop lacks notification cleanup", () => {

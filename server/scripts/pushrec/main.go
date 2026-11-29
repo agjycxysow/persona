@@ -26,7 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 )
 
-const usage = "usage: pushrec <duration> <file>, e.g. pushrec 20m ~/push.jsonl (run it on the hub's machine)"
+const usage = "usage: pushrec <duration> <new-file>, e.g. pushrec 20m ~/push.jsonl (run it on the hub's machine)"
 
 func main() {
 	if len(os.Args) != 3 {
@@ -105,7 +105,10 @@ func record(dur time.Duration, path string) error {
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("choose a new output path; pushrec will not overwrite a recording: %w", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -120,7 +123,7 @@ func record(dur time.Duration, path string) error {
 	switch {
 	case errors.As(err, &cut):
 		fmt.Printf("recorded %d messages, %d KB\n", n, size/1024)
-		return fmt.Errorf("the hub closed the connection after %s of %s (%v): %s has only that part, record again for a full run",
+		return fmt.Errorf("the hub closed the connection after %s of %s (%v): %s has only that part, record again to a new file for a full run",
 			time.Since(start).Round(time.Second), dur, cut.err, path)
 	case err != nil:
 		return err

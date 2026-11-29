@@ -29,9 +29,15 @@ func checkResidentReplacement(ctx context.Context, path, program string) (*nodeu
 }
 
 func preflightResidentReload(ctx context.Context, logger *log.Logger, path, program string) error {
+	_, err := preflightResidentReplacement(ctx, logger, path, program)
+	return err
+}
+
+// preflightResidentReplacement is preflightResidentReload with the replacement's check, for what it can take over.
+func preflightResidentReplacement(ctx context.Context, logger *log.Logger, path, program string) (*nodeupdate.Check, error) {
 	check, err := checkResidentReplacement(ctx, path, program)
 	if err == nil {
-		return nil
+		return check, nil
 	}
 	var identity string
 	if check != nil {
@@ -39,7 +45,7 @@ func preflightResidentReload(ctx context.Context, logger *log.Logger, path, prog
 			check.Version, check.OS, check.Arch, check.Program, check.ResidentHandover)
 	}
 	logger.Printf("resident reload: replacement did not pass preflight; keeping the current node: %v%s", err, identity)
-	return err
+	return check, err
 }
 
 // residentReplacementInfo returns the reported identity even if it fails validation.
@@ -58,10 +64,11 @@ func residentReplacementInfo(ctx context.Context, path, program string) (*nodeup
 
 // Startup rollback has not served a connection yet. Legacy images must receive neither the listener nor the lock;
 // they reacquire both themselves. A capable image can use the normal descriptor handover.
-func prepareResidentRecovery(transport *node.ResidentTransport, handover bool) (*node.ResidentFiles, error) {
+// sockets: the image also takes node.sock's and runtime.sock's listeners (the ones this process inherited, if any).
+func prepareResidentRecovery(transport *node.ResidentTransport, handover, sockets bool) (*node.ResidentFiles, error) {
 	if !handover {
 		transport.Close()
 		return nil, nil
 	}
-	return transport.PrepareExec()
+	return transport.PrepareExec(sockets)
 }

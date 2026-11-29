@@ -480,6 +480,49 @@ func canProbeManagedDirectly(agent string) bool {
 	return err == nil
 }
 
+type launcherEnvResponse struct {
+	Agent         string            `json:"agent"`
+	Model         string            `json:"model"`
+	Effort        string            `json:"effort"`
+	Env           []string          `json:"env"`
+	Clear         []string          `json:"clear"` // what to drop from the shell's env first (envClearFor)
+	Args          []string          `json:"args"`
+	Error         string            `json:"error"`
+	Config        string            `json:"config_fingerprint"`
+	ModelDefaults map[string]string `json:"model_defaults"`
+	// the provider's models that take no thinking level: Effort is not passed when the session runs one
+	// (launchEffort); and its models' reported reply limits, for the limit of the model the session runs
+	// (sessionOutput). An older node sends neither: Effort and Env as before.
+	NoEffort  []string       `json:"no_effort"`
+	MaxOutput map[string]int `json:"max_output_tokens"`
+	// for a provider whose bypass list joins the inherited ones (mergesNoProxy): the user's settings env's lists, which
+	// come before the shell's. An older node does not send it: the provider's list alone.
+	NoProxyMerge map[string]string `json:"no_proxy_merge"`
+	// for a Codex provider whose gateway serves Codex's model catalog (codex_catalog.go): its URL, and the codex
+	// whose version the node checked. An older node sends neither: no catalog, as before.
+	CodexCatalogURL   string `json:"codex_catalog_url"`
+	CodexCatalogCodex string `json:"codex_catalog_codex"`
+	// the node's PERSONA_MODEL_SOURCE_HOSTS, which a pane's shell need not carry (adoptSourceHosts). An older node
+	// does not send it: the process's own, as before.
+	ModelSourceHosts string `json:"model_source_hosts"`
+}
+
+func (resp *launcherEnvResponse) claudeArgs(args []string, nodeDir string, warn func(string)) ([]string, error) {
+	// Translate gateway tiers before assembling the command, then use the arguments Claude will actually see.
+	args = gatewayModelArgs(args, resp.Env, warn)
+	launcherArgs := gatewayModelArgs(resp.Args, resp.Env, warn)
+	argv := launchArgv("claude", args, launcherArgs, "", "", nil, "")
+	argv, env, err := managedClaudeLaunchOverride(argv, resp.Env, resp.Model, resp.ModelDefaults, nodeDir)
+	if err != nil {
+		return nil, err
+	}
+	model := sessionModel(argv[1:], nil, env)
+	resp.Clear = withProviderToolSearch(resp.Clear, env)
+	resp.Env, resp.Clear = sessionOutput(env, resp.Clear, resp.MaxOutput, model)
+	effort := launchEffort(resp.Effort, resp.NoEffort, model)
+	return claudeEffortArgs(argv, len(argv)-len(args), effort), nil
+}
+
 // Launch is `personad launch [--ticket <ticket>] <name> [claude args…]`: the managed launcher's settings from the
 // local node, a hand-off's values with a ticket (secretenv.go), then claude.
 func Launch(ctx context.Context, name string, args []string, ticket string) error {
@@ -487,31 +530,7 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 	if err != nil {
 		return fmt.Errorf("personad launch %s: %w", name, err)
 	}
-	var resp struct {
-		Agent  string   `json:"agent"`
-		Model  string   `json:"model"`
-		Effort string   `json:"effort"`
-		Env    []string `json:"env"`
-		Clear  []string `json:"clear"` // what to drop from the shell's env first (envClearFor)
-		Args   []string `json:"args"`
-		Error  string   `json:"error"`
-		Config string   `json:"config_fingerprint"`
-		// the provider's models that take no thinking level: Effort is not passed when the session runs one
-		// (launchEffort); and its models' reported reply limits, for the limit of the model the session runs
-		// (sessionOutput). An older node sends neither: Effort and Env as before.
-		NoEffort  []string       `json:"no_effort"`
-		MaxOutput map[string]int `json:"max_output_tokens"`
-		// for a provider whose bypass list joins the inherited ones (mergesNoProxy): the user's settings env's lists, which
-		// come before the shell's. An older node does not send it: the provider's list alone.
-		NoProxyMerge map[string]string `json:"no_proxy_merge"`
-		// for a Codex provider whose gateway serves Codex's model catalog (codex_catalog.go): its URL, and the codex
-		// whose version the node checked. An older node sends neither: no catalog, as before.
-		CodexCatalogURL   string `json:"codex_catalog_url"`
-		CodexCatalogCodex string `json:"codex_catalog_codex"`
-		// the node's PERSONA_MODEL_SOURCE_HOSTS, which a pane's shell need not carry (adoptSourceHosts). An older node
-		// does not send it: the process's own, as before.
-		ModelSourceHosts string `json:"model_source_hosts"`
-	}
+	var resp launcherEnvResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return err
 	}
@@ -533,17 +552,17 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 			return fmt.Errorf("personad launch: %w", err)
 		}
 	}
-	var env []string
+	var argv, env []string
+	nodeDir := filepath.Dir(nodeclient.SocketPath())
 	if agent == "claude" {
 		if len(resp.Clear) == 0 {
 			resp.Clear = legacyEnvClear
 		}
-		// The last guard for a tier alias behind a gateway (#10365), wherever the --model came from (a terminal, an
-		// older node's start, the assistant's own Bash).
 		warn := func(msg string) { fmt.Fprintf(os.Stderr, "personad launch %s: %s\n", name, msg) }
-		args, resp.Args = gatewayModelArgs(args, resp.Env, warn), gatewayModelArgs(resp.Args, resp.Env, warn)
-		resp.Clear = withProviderToolSearch(resp.Clear, resp.Env)
-		resp.Env, resp.Clear = sessionOutput(resp.Env, resp.Clear, resp.MaxOutput, sessionModel(args, resp.Args, resp.Env))
+		argv, err = resp.claudeArgs(args, nodeDir, warn)
+		if err != nil {
+			return fmt.Errorf("personad launch %s: %w", name, err)
+		}
 		resp.Clear = inheritedOutputClear(resp.Clear, resp.Env, os.Getenv) // a session Persona launched runs this one
 		resp.Clear, resp.Env = launchEnvFor(resp.Clear, resp.Env, os.Getenv("PERSONA_ASSISTANT") == "1")
 		if resp.NoProxyMerge != nil { // the inherited bypasses still hold for what claude runs
@@ -553,6 +572,12 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 		// A proxy the shell still names that no longer answers would hold every request (deadproxy.go, #5953).
 		env = withoutDeadProxies(env, resp.Env, envValue(resp.Env, "ANTHROPIC_BASE_URL"),
 			func(msg string) { fmt.Fprintf(os.Stderr, "personad launch %s: %s\n", name, msg) })
+		if os.Getenv("PERSONA_ASSISTANT") == "1" {
+			argv, env, err = applyCacheProxyNoProxy(argv, env, resp.Clear, resp.NoProxyMerge, nodeDir, os.Getenv)
+			if err != nil {
+				return fmt.Errorf("personad launch %s: %w", name, err)
+			}
+		}
 		if err := approveClaudeAPIKey(env); err != nil { // apikeyapproval.go: else Claude asks whether to use the key, default No
 			fmt.Fprintf(os.Stderr, "personad launch %s: could not mark the API key as approved for Claude Code: %v\n", name, err)
 		}
@@ -578,9 +603,11 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 	if catalog != "" && !sameFile(exe, resp.CodexCatalogCodex) && !codexReadsCatalog(codexVersionAt(context.Background(), exe)) {
 		catalog = ""
 	}
-	argv := launchArgv(agent, args, resp.Args, launchEffort(resp.Effort, resp.NoEffort, sessionModel(args, resp.Args, resp.Env)), resp.Model, resp.Env, catalog)
+	if agent != "claude" {
+		argv = launchArgv(agent, args, resp.Args, "", resp.Model, resp.Env, catalog)
+	}
 	if agent == "claude" && resp.Config != "" && os.Getenv("PERSONA_ASSISTANT") != "1" {
-		stamp := managedLaunchStamp(name, resp.Config, settingsArg(argv), filepath.Dir(nodeclient.SocketPath()))
+		stamp := managedLaunchStamp(name, resp.Config, settingsArg(argv), nodeDir)
 		env = append(withoutEnv(env, []string{managedLaunchConfigEnv}), managedLaunchConfigEnv+"="+stamp)
 	}
 	if agent == "codex" && os.Getenv(codexBypassEnv) == "1" {
@@ -698,14 +725,10 @@ func launchArgv(agent string, args, respArgs []string, respEffort, respModel str
 	}
 	hasModelArg := false
 	hasSettingsArg := false
-	hasEffortArg := false
 	cleanRespArgs := slices.Clone(respArgs)
 	for _, arg := range args {
 		if arg == "--" {
 			break
-		}
-		if arg == "--effort" || strings.HasPrefix(arg, "--effort=") {
-			hasEffortArg = true
 		}
 		if arg == "-m" || arg == "--model" || strings.HasPrefix(arg, "--model=") {
 			hasModelArg = true
@@ -719,9 +742,6 @@ func launchArgv(agent string, args, respArgs []string, respEffort, respModel str
 		if arg == "--" {
 			break
 		}
-		if arg == "--effort" || strings.HasPrefix(arg, "--effort=") {
-			hasEffortArg = true
-		}
 		if arg == "-m" || arg == "--model" || strings.HasPrefix(arg, "--model=") {
 			hasModelArg = true
 		}
@@ -731,9 +751,7 @@ func launchArgv(agent string, args, respArgs []string, respEffort, respModel str
 	}
 	launchArgs := append([]string{agent}, cleanRespArgs...)
 	if agent == "claude" {
-		if respEffort != "" && !hasEffortArg {
-			launchArgs = append(launchArgs, "--effort", respEffort)
-		}
+		return claudeEffortArgs(append(launchArgs, args...), len(launchArgs), respEffort)
 	} else if agent == "codex" {
 		launchArgs = insertBeforeDashDash(launchArgs, codexProviderArgs(append(slices.Clone(cleanRespArgs), args...), respEnv, codexCatalog))
 		if respModel != "" && !hasModelArg {
@@ -751,6 +769,22 @@ func launchArgv(agent string, args, respArgs []string, respEffort, respModel str
 		}
 	}
 	return append(launchArgs, args...)
+}
+
+func claudeEffortArgs(argv []string, callerStart int, effort string) []string {
+	if effort == "" {
+		return argv
+	}
+	for i, arg := range argv {
+		if arg == "--" {
+			callerStart = min(i, callerStart)
+			break
+		}
+		if arg == "--effort" || strings.HasPrefix(arg, "--effort=") {
+			return argv
+		}
+	}
+	return slices.Insert(argv, callerStart, "--effort", effort)
 }
 
 // codexProviderArgs point a managed Codex launcher's codex at its gateway: a model provider of Persona's own, read
@@ -897,9 +931,11 @@ func (n *Node) launcherEnv(name string) map[string]any {
 	if strings.TrimSpace(l.Headers) != "" && !l.CustomHeadersSupported() {
 		return map[string]any{"error": "custom_headers_unsupported: this runtime cannot send provider headers on the selected model path; clear them in Settings › Model Providers"}
 	}
-	out := map[string]any{"env": managedEnv(l), "clear": envClearFor(l), "args": l.Args, "agent": l.AgentType(), "model": l.Model}
+	env := managedEnv(l)
+	out := map[string]any{"env": env, "clear": envClearFor(l), "args": l.Args, "agent": l.AgentType(), "model": l.Model}
 	if l.AgentType() == "claude" {
 		out["config_fingerprint"] = managedClaudeFingerprint(l)
+		out["model_defaults"] = managedClaudeModelDefaults(l, env)
 	}
 	if effort := launcherDefaultEffort(l); effort != "" {
 		out["effort"] = effort

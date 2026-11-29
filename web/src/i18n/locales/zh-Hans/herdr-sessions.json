@@ -1,5 +1,5 @@
 {
-  "title": "命名 herdr 会话",
+  "title": "显示或隐藏命名会话",
   "footer": "在所选电脑上选择需要在 Persona 中隐藏的命名 herdr 会话（herdr --session <name>）。屏蔽后，Persona 将不再显示该会话的标签页、空间、钩子、审批卡片、运行中的进程和已保存的对话记录，herdr 本身仍会继续运行。取消屏蔽即可重新显示。默认服务和 persona-* 数据目录会话由系统自动管理。",
   "machine": "电脑",
   "session": "会话名称",

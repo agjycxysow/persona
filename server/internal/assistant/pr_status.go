@@ -469,25 +469,45 @@ const prsPolled = 4
 // polledPRs retains the current PR and bounded earlier sample (#7935), then includes a typed wait's source if needed.
 // A bound source outside that sample adds at most one read, never displacing another open or unknown PR.
 func polledPRs(t Todo) []string {
-	out := []string{t.PRURL}
+	return polledPRsExcept(t, nil)
+}
+
+func todoParking(t Todo) *TaskReview {
+	if t.Supervision == nil {
+		return nil
+	}
+	return t.Supervision.parking()
+}
+
+func polledPRsExcept(t Todo, excluded map[string]bool) []string {
+	var out []string
+	if !excluded[normalizePRKey(t.PRURL)] {
+		out = append(out, t.PRURL)
+	}
 	known := map[string]TodoPRStatus{}
 	for _, f := range t.OtherPRs {
 		known[f.URL] = f
 	}
-	for i := len(t.PRs) - 1; i >= 0 && len(out) <= prsPolled; i-- {
+	limit := len(out) + prsPolled
+	for i := len(t.PRs) - 1; i >= 0 && len(out) < limit; i-- {
 		u := t.PRs[i]
-		if u == t.PRURL || !ciPRURL.MatchString(u) && !otherReviewLink(u) {
+		if u == t.PRURL || excluded[normalizePRKey(u)] || !ciPRURL.MatchString(u) && !otherReviewLink(u) {
 			continue
 		}
 		if f, ok := known[u]; ok && (f.State == "merged" || f.State == "closed") {
-			continue
+			// A reopened concern gets one fresh look at the terminal delivery PRs that made its previous
+			// generation ready. Once that look records a newer observation, the usual terminal skip resumes.
+			reopened := t.isConcern() && t.ReopenedAt != nil && f.CheckedAt.Before(*t.ReopenedAt)
+			if !reopened {
+				continue
+			}
 		}
 		out = append(out, u)
 	}
-	if r := t.Supervision.parking(); r != nil && r.Evidence != nil {
+	if r := todoParking(t); r != nil && r.Evidence != nil {
 		for i := len(t.PRs) - 1; i >= 0; i-- {
 			u := t.PRs[i]
-			if slices.Contains(out, u) || !parkWaitsOnPR(r, u) {
+			if excluded[normalizePRKey(u)] || slices.Contains(out, u) || !parkWaitsOnPR(r, u) {
 				continue
 			}
 			if f, ok := known[u]; !ok || f.State != "merged" && f.State != "closed" || f.CheckedAt.Before(r.At) {
@@ -533,7 +553,7 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	s.todos.mu.RLock()
 	var tasks []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && (t.PRURL != "" || len(t.PRs) > 0 || externalParkPRURL(t.Supervision.parking()) != "") && !isAskTodo(t.ID) {
+		if t.DoneAt == nil && (t.PRURL != "" || len(t.PRs) > 0 || externalParkPRURL(todoParking(*t)) != "") && !isAskTodo(t.ID) {
 			tasks = append(tasks, copyTodoLocked(t))
 		}
 	}
@@ -542,9 +562,14 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 		if t.DoneAt != nil || t.Cancelled() {
 			continue
 		}
-		held := t.Supervision.parking()
+		excluded, err := s.stagePRExclusions(ctx, t.ID)
+		if err != nil {
+			s.logf("task %s: read repository links for PR status: %v", t.ID, err)
+			continue
+		}
+		held := todoParking(t)
 		source := externalParkPRURL(held)
-		for _, url := range polledPRs(t) {
+		for _, url := range polledPRsExcept(t, excluded) {
 			m := ciPRURL.FindStringSubmatch(url)
 			var other codeHost
 			switch {
@@ -597,7 +622,7 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 				status, err = otherPRStatus(ctx, other, url)
 			} else {
 				number, _ := strconv.Atoi(m[2])
-				if canReadFeedback && url == t.PRURL && s.prEventsRouteToAgentOn(ctx) {
+				if canReadFeedback && url == t.PRURL && !excluded[normalizePRKey(url)] && s.prEventsRouteToAgentOn(ctx) {
 					status, err = g.readPRStatus(ctx, m[1], number, &feedback)
 				} else {
 					status, err = f.PRStatus(ctx, m[1], number)
@@ -626,36 +651,28 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	}
 }
 
-func (s *Service) isReferencePRLink(ctx context.Context, todoID, prURL string) bool {
+// stagePRExclusions lets saved link roles override old stage records when applying or routing PR facts.
+func (s *Service) stagePRExclusions(ctx context.Context, todoID string) (map[string]bool, error) {
 	st, ok := s.store().(todoRepositoryStore)
 	if !ok {
-		return false
-	}
-	want := normalizePRKey(prURL)
-	if want == "" {
-		return false
+		return nil, nil
 	}
 	set, err := st.TodoRepositories(ctx, todoID)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	for _, row := range set.Repositories {
-		for _, l := range row.Links {
-			if l.Kind != "pull_request" {
-				continue
-			}
-			if normalizePRKey(l.CanonicalURL) == want && l.Role == repository.LinkRoleReference {
-				return true
-			}
-		}
-	}
-	return false
+	return nonDeliveryPRKeys(set.Repositories), nil
+}
+
+func (s *Service) stagePRDelivers(ctx context.Context, todoID, prURL string) bool {
+	excluded, err := s.stagePRExclusions(ctx, todoID)
+	return err == nil && !excluded[normalizePRKey(prURL)]
 }
 
 func (s *Service) applyExternalParkOnlyPRStatus(ctx context.Context, t, current Todo, held *TaskReview, status TodoPRStatus) error {
 	conflictRouted, reviewRouted := false, false
 	if externalParkAcceptsStatus(current, held, status) && !needsUserWakeEligible(current) && s.prEventsRouteToAgentOn(ctx) {
-		conflictRouted, reviewRouted = s.routePREvents(ctx, current, todoStage{}, held, status, true)
+		conflictRouted, reviewRouted = s.routePREvents(ctx, current, todoStage{}, held, status)
 	}
 	_, err := s.applyExternalParkPRStatus(ctx, t, status, conflictRouted, reviewRouted)
 	return err
@@ -663,7 +680,7 @@ func (s *Service) applyExternalParkOnlyPRStatus(ctx context.Context, t, current 
 
 func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus) error {
 	// The wait belongs to the snapshot taken before the forge request, not a park created while it was in flight.
-	held := t.Supervision.parking()
+	held := todoParking(t)
 	status.Title = repository.ObservedLinkTitle(status.Title)
 	externalSource := externalParkPRURL(held)
 	isExternalParkPR := externalSource != "" && externalSource == triageNormalizePRURL(status.URL)
@@ -682,6 +699,13 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	current, ok := s.todoNow(t.ID)
 	if !ok || current.DoneAt != nil {
 		reconcileEarlyTerminal()
+		return nil
+	}
+	excluded, roleErr := s.stagePRExclusions(ctx, current.ID)
+	if excluded[normalizePRKey(status.URL)] || roleErr != nil && isExternalParkPR {
+		if isExternalParkPR {
+			return s.applyExternalParkOnlyPRStatus(ctx, t, current, held, status)
+		}
 		return nil
 	}
 	if current.PRURL != status.URL && !slices.Contains(current.PRs, status.URL) {
@@ -757,7 +781,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		reconcileEarlyTerminal()
 		return nil // a new Agent reply replaced the PR while the request was in flight
 	}
-	if t.hasTaskRuntime() && (previous == nil || !status.sameRuntimeFacts(*previous) ||
+	if roleErr == nil && t.hasTaskRuntime() && (previous == nil || !status.sameRuntimeFacts(*previous) ||
 		previous.CheckedAt.Before(cur.RuntimeAt) && !status.CheckedAt.Before(cur.RuntimeAt)) {
 		cur.refreshRuntimeFromProviders(status.CheckedAt, checksReason, completionMode)
 	}
@@ -768,6 +792,12 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	}
 	b.mu.Unlock()
 	s.publishRuntimeStage(t.ID, cur)
+	if roleErr != nil {
+		b.stageWriting.Unlock()
+		// The observation can be reused after storage recovers. Role-dependent effects wait for the binding read.
+		s.logf("task %s: kept PR observation while repository links are unavailable: %v", t.ID, roleErr)
+		return nil
+	}
 	// Keep title writes in observation order, even if two polls for the same PR finish together.
 	if st, ok := s.store().(todoPRLinkTitleStore); ok && status.Title != "" {
 		if err := st.SetTodoPRLinkTitle(ctx, t.ID, triageNormalizePRURL(status.URL), status.Title); err != nil {
@@ -787,10 +817,9 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 		if status.State == "open" && status.Draft && status.Own && status.HeadOID != "" && t.Supervision != nil {
 			s.signal(superviseSignal{Todo: t.ID, Kind: sigDraftPR, PRURL: status.URL, Key: status.URL + "@" + status.HeadOID})
 		}
-		refPR := status.Conflicts && !isExternalParkPR && s.isReferencePRLink(ctx, t.ID, status.URL)
 		conflictRouted, reviewRouted := false, false
-		if s.prEventsRouteToAgentOn(ctx) {
-			conflictRouted, reviewRouted = s.routePREvents(ctx, t, cur, held, status, !refPR)
+		if t.Supervision != nil && s.prEventsRouteToAgentOn(ctx) {
+			conflictRouted, reviewRouted = s.routePREvents(ctx, t, cur, held, status)
 		}
 		externalParkWoke := false
 		if isExternalParkPR {
@@ -806,7 +835,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 				}
 			}
 		}
-		if !conflictRouted && !refPR && !externalParkWoke &&
+		if !conflictRouted && !externalParkWoke &&
 			status.State == "open" && status.Conflicts && status.HeadOID != "" &&
 			t.Supervision != nil && !t.Supervision.externalPRConflictWoke(status.URL, status.HeadOID) {
 			s.signal(superviseSignal{Todo: t.ID, Kind: sigPRConflict, PRURL: status.URL, Key: status.URL + "@" + status.HeadOID,
@@ -830,7 +859,7 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 					return false
 				}
 				if terminal {
-					if !parkPRsResolved(now, p, status.URL) {
+					if !parkPRsResolved(now, p, status.URL, excluded) {
 						return false
 					}
 				} else if f.HeadOID != status.HeadOID || !parkReviewChangeRequested(p, *f) ||
@@ -919,14 +948,17 @@ func (s *Service) stageFollows(id, url string) bool {
 
 // parkPRsResolved retains the multi-PR gate, using current facts under the supervision write lock. A bound earlier
 // PR may already be terminal and no longer polled: keep its source available when the last other PR resolves.
-func parkPRsResolved(t Todo, r *TaskReview, observed string) bool {
-	for _, u := range polledPRs(t) {
+func parkPRsResolved(t Todo, r *TaskReview, observed string, excluded map[string]bool) bool {
+	for _, u := range polledPRsExcept(t, excluded) {
 		if f := prFacts(t, u); f == nil || f.State != "merged" && f.State != "closed" {
 			return false
 		}
 	}
 	var terminal []string
 	for _, u := range append([]string{t.PRURL}, t.PRs...) {
+		if excluded[normalizePRKey(u)] {
+			continue
+		}
 		// An old terminal receipt is not evidence that this wait's source has stayed resolved.
 		if f := prFacts(t, u); f != nil && (f.State == "merged" || f.State == "closed") &&
 			(r.Evidence == nil || u == observed || !f.CheckedAt.Before(r.At)) {

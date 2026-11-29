@@ -21,6 +21,7 @@ struct LarkReplyHandler {
 struct LarkComposer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.larkAccount) private var larkAccount
+    @Environment(\.messagingSource) private var messagingSource
     @Environment(\.larkManager) private var larkManager
     @Environment(\.larkGroup) private var larkGroup
     var placeholder: String
@@ -152,7 +153,7 @@ struct LarkComposer: View {
             let found: [LarkMember]
             if let findPeople {
                 found = try await findPeople(query)
-            } else if let feed = mentionFeed, let api = model.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount) {
+            } else if let feed = mentionFeed, let api = model.larkAPI(group: larkGroup, manager: larkManager, account: larkAccount, source: messagingSource) {
                 found = try await api.larkMembers(feed, query: query).members
             } else {
                 return

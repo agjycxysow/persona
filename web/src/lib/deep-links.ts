@@ -33,7 +33,7 @@ export const DEEP_KB_KINDS = ["projects", "topics", "chats", "people", "docs", "
 /** Settings tabs and the query key that names an item of the ones that have one (views/settings/nav.ts; a test keeps
  *  the two the same). */
 export const DEEP_SETTINGS_TABS: Record<string, string | null> = {
-  general: null, persona: null, prompts: null, notifications: null, models: "purpose", agents: null, channels: "channel",
+  general: null, appearance: null, persona: null, prompts: null, notifications: null, models: "purpose", agents: null, channels: "channel",
   connectors: "connector", sources: "state", extensions: "extension", integrations: "integration", shortcuts: null, advanced: null, devices: null, hub: null,
   managers: null, knowledge: null, avatar: null, labs: null,
 };

@@ -21,6 +21,7 @@ const (
 	MethodOffloadCancel     = "offload.cancel"
 	MethodMemoryEntries     = "memory.entries"
 	MethodAuthStatus        = "auth.status"
+	MethodAuthStep          = "auth.step"
 	MethodAuthLogout        = "auth.logout"
 
 	MethodUIPageDispose        = "ui.page.dispose"
@@ -47,6 +48,7 @@ var (
 	MemoryEntriesMethod = buswire.Method[wire.MemoryEntriesParams, json.RawMessage]{Name: MethodMemoryEntries}
 
 	AuthStatusMethod = buswire.Method[buswire.None, wire.AuthStatus]{Name: MethodAuthStatus}
+	AuthStepMethod   = buswire.Method[wire.AuthStepParams, wire.AuthPrompt]{Name: MethodAuthStep}
 	AuthLogoutMethod = buswire.Method[buswire.None, wire.AuthStatus]{Name: MethodAuthLogout}
 
 	UIPageDisposeMethod   = buswire.Method[UIPageSessionParams, buswire.None]{Name: MethodUIPageDispose}

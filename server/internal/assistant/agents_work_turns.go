@@ -497,6 +497,9 @@ func carryCounts(e *db.SessionWork, last db.SessionWork, c proto.Session) {
 		}
 	case last.Work.On == w.On:
 		e.Retries, e.Wakes = last.Retries, last.Wakes
+		if !desyncCarries(c, last.Work.Wait) {
+			e.Retries = 0
+		}
 	}
 }
 
@@ -555,6 +558,8 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 			line := workT(l, "transient_retrying")
 			if c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable {
 				line = clip(oneLine(workT(l, "upstream_unavailable_retrying", i18n.Args{"error": e})), 120)
+			} else if runtimeStepDesync(c) {
+				line = workT(l, "runtime_step_desync_retrying")
 			}
 			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: line,
 				Wait: clip(oneLine(e), 200)}, "rule", false
@@ -640,6 +645,9 @@ func turnErrorTransient(c proto.Session) bool {
 	}
 	if code := sessionTurnErrorCode(c); code == proto.TurnErrorModelFallbackUnavailable || code == proto.TurnErrorImagesTooLarge {
 		return false
+	}
+	if runtimeStepDesync(c) {
+		return true // the runtime says it cancelled its own steps: CANCELED in the text is no one's cancel (#18239)
 	}
 	switch c.TurnErrorKind {
 	case proto.TurnErrorTransient:

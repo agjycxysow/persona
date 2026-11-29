@@ -51,9 +51,14 @@ func (h *Hub) scopedDeviceRoute(r *http.Request) string {
 	return extwire.RouteScopes[pattern]
 }
 
+// deviceAgentScope: a scope a scoped device token may hold. Besides the Agent integration's, health.archive.read lets
+// a consumer read the Health archive and nothing else (docs/assistant/health-archive.md "Credentials for a consumer").
+// Each token is its own row: a new one leaves the old working until the owner revokes it, so a consumer rotates
+// without a gap.
 func deviceAgentScope(scope string) bool {
 	switch scope {
-	case extwire.ScopeAgentsRead, extwire.ScopeAgentsControl, extwire.ScopeAgentsPermissionMode, assistantwire.ScopeA2A:
+	case extwire.ScopeAgentsRead, extwire.ScopeAgentsControl, extwire.ScopeAgentsPermissionMode, assistantwire.ScopeA2A,
+		extwire.ScopeHealthArchiveRead:
 		return true
 	default:
 		return false

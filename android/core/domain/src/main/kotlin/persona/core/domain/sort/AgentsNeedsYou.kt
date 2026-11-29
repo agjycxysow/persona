@@ -18,13 +18,26 @@ data class NeedsYouRow(val key: SessionKey, val cards: List<Interaction>, val si
         get() = cards.singleOrNull()?.takeIf { it.sessionId.isEmpty() }?.let { "card:${it.id}" } ?: "agent:${key.path}"
 }
 
-/** The Agents tab lists one authoritative card per request, none of the Persona tab's own conversations. */
+/** A hidden session or its hidden home cannot add a pending card to a visible list or count. */
+fun Interaction.isDirectoryVisible(sessions: Map<SessionKey, Session>): Boolean =
+    sessions[sessionKey]?.hiddenByDirectory != true && sessions[homeKey]?.hiddenByDirectory != true
+
+/** Hidden rows and rows folded under them contribute no waiting state. */
+fun directoryVisibleSessions(sessions: List<Session>): List<Session> {
+    val hidden = sessions.filter(Session::hiddenByDirectory).mapTo(HashSet(), Session::key)
+    if (hidden.isEmpty()) return sessions
+    return sessions.filterNot { it.hiddenByDirectory || it.foldedUnderKey?.let(hidden::contains) == true }
+}
+
+/** The Agents tab lists one authoritative card per request from visible agents outside the Persona tab. */
 fun needsYouCards(cards: List<Interaction>, sessions: Map<SessionKey, Session>): List<Interaction> =
-    cards.filter { !it.isDisplayMirror && (sessions[it.homeKey] ?: sessions[it.sessionKey])?.assistant != true }
+    cards.filter {
+        !it.isDisplayMirror && it.isDirectoryVisible(sessions) && (sessions[it.homeKey] ?: sessions[it.sessionKey])?.assistant != true
+    }
 
 /** The sessions that wait for the user whether or not a card was read; never the Persona tab's own conversations. */
 fun needsYouWaiting(sessions: List<Session>): List<Session> =
-    foldedSessions(sessions).filter { !it.assistant && it.agentState == AgentState.NeedsYou }
+    foldedSessions(directoryVisibleSessions(sessions)).filter { !it.assistant && it.agentState == AgentState.NeedsYou }
 
 /**
  * The rows for [cards] (pending) and [waiting] (sessions in Needs you): a session's cards under it, oldest first, the

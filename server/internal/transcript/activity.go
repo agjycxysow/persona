@@ -130,6 +130,7 @@ type commandRule struct {
 // go build && go test), releases before builds (release.sh archives).
 var commandRules = []commandRule{
 	{lazyre.New(`\bgh\s+(pr\s+checks|run\s+(watch|view|list))\b|statuscheckrollup|\bgh\s+pr\s+view\b.*\bchecks\b`), "在等 CI"},
+	{lazyre.New(`\bgh\s+(pr\s+(view|status|list)|issue\s+(view|list))\b`), "在查"},
 	{lazyre.New(`\bgh\s+pr\s+create\b`), "在提 PR"},
 	{lazyre.New(`\bgh\s+pr\s+merge\b`), "在合并 PR"},
 	{lazyre.New(`\b(release|publish)\.(sh|py)\b|\b(npm|cargo)\s+publish\b|\basc_testflight\.py\b`), "在发版"},
@@ -154,6 +155,9 @@ func commandActivity(cmd, desc string) string {
 	low := strings.ToLower(cmd)
 	for _, r := range commandRules {
 		if r.re.MatchString(low) {
+			if r.says == "在查" {
+				return join(r.says, cmd)
+			}
 			return r.says
 		}
 	}
@@ -200,7 +204,7 @@ var (
 	activityVerbs = map[string]string{
 		"在读": "act_read", "在改": "act_edit", "在写": "act_write", "在搜": "act_grep", "在找文件": "act_glob", "在看目录": "act_ls",
 		"在看网页": "act_fetch", "在搜网页": "act_web_search", "在派子任务": "act_subtask", "在联系子任务": "act_subtask_message",
-		"子任务完成": "act_subtask_done", "在用技能": "act_skill", "在调用": "act_tool",
+		"子任务完成": "act_subtask_done", "在用技能": "act_skill", "在调用": "act_tool", "在查": "act_github_read",
 		"在跑": "act_run",
 	}
 )

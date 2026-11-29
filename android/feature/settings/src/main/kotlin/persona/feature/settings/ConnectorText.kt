@@ -107,6 +107,25 @@ internal class ConnectorSignInModel(
     /** "Cancel": the step goes away. */
     fun cancel() = update { BindState() }
 
+    /** Marks an externally orchestrated sign-in (such as loopback OAuth) as starting. */
+    fun beginExternal(): Boolean {
+        if (state.value.bind.sending) return false
+        update { it.copy(sending = true, error = null) }
+        return true
+    }
+
+    /** Publishes a prompt produced by an externally orchestrated sign-in step. */
+    fun applyPrompt(prompt: BindPrompt) {
+        if (prompt.done) mutable.update { ConnectorSignIn(signedInAs = prompt.account.orEmpty()) }
+        else update { BindState(prompt, if (it.prompt?.step == prompt.step) it.values else emptyMap()) }
+    }
+
+    /** Records an error from an externally orchestrated sign-in step and clears any active loopback sheet prompt. */
+    fun failExternal(error: ResText) = update {
+        val keepPrompt = it.prompt?.takeUnless { p -> p.kind == persona.core.contracts.api.ExtensionAuth.FlowLoopbackOAuth }
+        it.copy(prompt = keepPrompt, sending = false, error = error)
+    }
+
     /**
      * While a code is on screen, asks the hub again every interval until the answer is another step or done; a failed
      * ask is tried again next time. Returns when there is nothing to wait on.

@@ -11,6 +11,7 @@
   "preparing_images": "画像を準備中…",
   "remove": "コメントを削除",
   "jump": "コメントした場所へ移動",
+  "jump_to_source": "引用箇所へ戻る",
   "jump_text_gone": "その箇所はもう画面にありません",
   "jump_code_gone": "その変更はもう diff にありません",
   "omitted": "ほかに {count} 行は含まれていません",

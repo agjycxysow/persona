@@ -1,14 +1,20 @@
 # Extension point `messaging`: message sources (#2138)
 
-The App's **Messages** entry (conversation list, chat, sending, pinning, threads, reactions, read state…) is provided by extensions: the App has just one set of **generic native messaging components**,
-and the **data and actions** come from an extension that contributes `messaging`. The first source is Lark (the extension that connects to Lark); other IMs later (Telegram…) use the same protocol.
+**Messages** is a **first-class surface** in Persona alongside **Assistant** and **Inbox**. Enabled per device/browser from the independent **Settings › Messages** page (off by default to keep fresh installs uncluttered), it appears at peer navigation level alongside Assistant and Inbox on both Web (sidebar, collapsed rail, phone tab bar, narrow shell switch, ⌘K, Start page) and Apple clients (home switch / tab bar / Merged sidebar right beside Inbox), independent of any single connector or optional feature module.
+
+Messages aggregates three kinds of conversations in one chronological stream:
+1. Any enabled third-party or built-in extension that contributes `messaging` (`GET /api/v1/messaging`).
+2. Personal AI assistants (`/api/v1/agents/sessions`, on by default).
+3. Active coding Agents (opt-in, off by default).
+
+The App has one set of **generic native messaging components**, and the **data and actions** for each external messaging source come from extensions that contribute `messaging`.
 
 Why not a web page / shipped code: iOS enforces code signing at runtime (App Store, TestFlight and ad-hoc alike), so native code cannot be downloaded from an extension and run. Web / JavaScript can be shipped,
 but a heavily interactive UI like chat feels bad that way, and the extension code would run on the phone with access to the App's credentials, which conflicts with "extensions don't run code in the App" (`docs/extensions/extensions.md` ("Declarative UI")).
 So this follows the same idea as declarative UI: **the extension supplies only data and actions, and the App draws them with its own design system**; the "components" here are just message-level (conversations, messages, segments, composer modes).
 
 This document is the protocol spec; the data format is defined by `schema/extension/messaging.schema.json` (the types for all four clients are generated from it, see `schema/extension/README.md`). Type names here leave out the `Messaging` prefix that the schema and the generated types carry: `Outgoing` is `MessagingOutgoing`.
-The plan and phases are in #2138; the Lark implementation of this protocol lives in the repository of the extension that connects to Lark.
+The plan and phases are in #2138.
 
 ## 1. Overview
 
@@ -16,7 +22,7 @@ The plan and phases are in #2138; the Lark implementation of this protocol lives
 | --- | --- |
 | Extension | Contributes `messaging` in its manifest (one entry per source); implements the endpoints below on its HTTP side; sends `messaging.changed` when data changes; all vendor-specific handling (decoding, encryption / decryption, card conversion, display settings) stays in the extension |
 | hub | Lists sources; authenticates `/api/v1/messaging/{source}/…` and forwards it to the extension; checks the extension's answers against the schema and withholds non-conforming ones from the App; wraps writes in send receipts; pushes events to online Apps |
-| App | Shows the **Messages** entry when there is a source (name and icon come from the source); conversation list, chat, composer, outbox, drafts, cache, offline and notifications are all generic; the source's `capabilities` decide which actions are shown |
+| App | Renders **Messages** as a first-class surface alongside Assistant and Inbox when turned on in **Settings › Messages**, independent of any single connector; discovers all enabled sources from `GET /api/v1/messaging`, interleaves them with personal AI assistants and optional coding Agents, and gates write/read/pin/thread actions on each source's `capabilities` |
 
 **Not in this protocol**: settings pages use the existing declarative UI (`ui`'s `extension_page`, pointed to by the source's `settings_ui`); Inbox items stay with connectors (an item carries the conversation's location, see "9");
 assistant tools and knowledge-base archiving stay with connectors / `assistant`.
@@ -52,13 +58,37 @@ assistant tools and knowledge-base archiving stay with connectors / `assistant`.
 | `links` | Links to these hosts tapped in the App are handed to this source: `opens` is `document` (document reader, needs `documents`), `post` (post, needs `posts`) or `ui:<id>` (a full-page UI of the same extension, with the link in `context.item.url`); `paths?` can further restrict by path prefix. **The first match in list order wins** (put specific ones first). `document` and `post` hand the whole link to the extension: `GET documents?url=<link>`, `GET posts/<escaped link>` (see "10") |
 
 Requirements: `runtime.http` (endpoints go to the extension's HTTP side, as with `api`), and `activation_events` includes `on_startup` (needed for live push).
-One extension can contribute several sources (for example, a work account and a personal account on two separate systems); the v1 App shows only the first enabled source; a multi-source entry comes later.
+One extension can contribute several sources, and multiple extensions can each contribute messaging sources; the Messages tab discovers every enabled source from `GET /api/v1/messaging`, lets users toggle each source individually in **Settings › Messages**, and interleaves their conversations alongside personal AI assistants and optional coding Agents.
 
-## 3. Capabilities (`capabilities`)
+## 3. Capabilities (`capabilities`) and Minimal Profile
+
+Any third-party messaging, direct-message, or community-chat extension can plug into Persona's **Messages** tab without implementing heavy features. Only three read routes are required for the **Minimal Profile**:
+
+- `GET /api/v1/messaging/{source}/status`
+- `GET /api/v1/messaging/{source}/conversations`
+- `GET /api/v1/messaging/{source}/conversations/{id}/messages`
+
+Every other route is capability-gated: clients do not call optional endpoints or render unsupported controls when the matching capability is absent.
+
+```json
+"contributes": {
+  "messaging": [{
+    "id": "community_dm",
+    "name": "Community DM",
+    "icon": "chat",
+    "capabilities": ["read_only"]
+  }]
+}
+```
+
+For Go extensions, `sdk/go/ext` provides `ext.MessagingProvider` (the three minimal methods) plus optional interfaces (`ext.MessagingSender`, `ext.MessagingReadReporter`, `ext.MessagingPinnedProvider`, `ext.MessagingAccountsProvider`, `ext.MessagingIdentityProvider`, `ext.MessagingMediaProvider`), `ext.MessagingCapabilities`, `ext.MessagingHandler`, and `ext.MountMessaging`. Unimplemented optional routes return HTTP `501` with `{"code": "unsupported"}`.
 
 | Capability | Enables |
 | --- | --- |
-| `accounts` | Several accounts under one source: `GET accounts`, every endpoint takes `account`, account switcher at the top of the list |
+| `send` | Sending text messages: `POST conversations/{id}/messages`. For backward compatibility, existing v1 sources that omit `send` and `read_only` but declare legacy write capabilities (`mentions`, `attachments`, `attachment_replies`, `reactions`, `chat_pins`) or `composer_modes` continue to allow sending; minimal sources that omit `send` are rendered read-only. |
+| `read` | Reporting read position: `POST conversations/{id}/read`. Minimal sources without `read` never receive read-report POSTs. |
+| `read_only` | Explicitly marks the source as read-only: clients hide the composer and show a read-only notice even if other capabilities are listed. |
+| `accounts` | Several accounts under one source: `GET accounts`, `GET me`, every endpoint takes `account`, account switcher at the top of the list |
 | `pinned` | Pinned conversations: `GET pinned`, pinned bar at the top of the list |
 | `mentions` | @-mentions in the composer: `GET conversations/{id}/members` |
 | `attachments` | Sending images and files |
@@ -250,10 +280,10 @@ The App draws it natively, with tapping comments and commenting on selected text
 
 ## 11. Entry points in the App
 
-- When `GET /api/v1/messaging` has a source (and the user has not turned it off in settings), the tab bar / shell gets one more entry, with the source's name and icon; with no source there is none. The old **Show Messages on Home** switch migrates to "Show <source name>".
-- Under **Settings › Connectors**, the row of the connector matching the source leads to `settings_ui` (a declarative page) and the account list.
+- **Independent Messages settings**: **Settings › Messages** (device/browser-local, independent of any single connector) controls **Show Messages on Home / in sidebar** (off by default), individual on/off switches for every source discovered from `GET /api/v1/messaging` (on by default), **Show AI assistants in Messages** (on by default), and **Show coding Agents in Messages** (off by default). Turning on **Messages** works even when no connector extension is installed: enabled messaging sources, personal AI assistants, and coding Agents are interleaved by recent activity, and an empty state links back to **Settings › Messages** when nothing is active.
+- Under **Settings › Connectors**, a connector matching a source leads to `settings_ui` (a declarative page) and any account list; the Messages home switches live in **Settings › Messages**.
 - Tapped links listed in `links` are handed to the source (document reader, post, or the extension's full-page UI).
-- The App no longer contains any source's name, error codes, event types or paths; cache, drafts and outbox are split into directories by `source`.
+- Generic multi-source views route each conversation by `source.id` (e.g. `/messages/source/<source>/<id>` on web, `LarkConversation.sourceID` on Apple), gate actions by `capabilities`, and isolate caches, drafts, and outbox entries by `source`.
 
 ## 12. Versions and compatibility
 

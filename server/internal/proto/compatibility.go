@@ -18,12 +18,15 @@ type sessionJSON Session
 type sessionWire struct {
 	*sessionJSON
 	*SessionHierarchy
-	LegacyStarted bool `json:"started_by_jarvis"`
+	// CurrentSummary is derived from the row while encoding: it is not stored on Session and costs the row no size.
+	CurrentSummary string `json:"current_summary,omitempty"`
+	LegacyStarted  bool   `json:"started_by_jarvis"`
 }
 
 // wireOf is s as sent (sessionWire).
 func wireOf(s *sessionJSON) *sessionWire {
-	return &sessionWire{sessionJSON: s, SessionHierarchy: s.Hierarchy, LegacyStarted: s.StartedByPersona}
+	return &sessionWire{sessionJSON: s, SessionHierarchy: s.Hierarchy,
+		CurrentSummary: currentSummary((*Session)(s)), LegacyStarted: s.StartedByPersona}
 }
 
 // legacyStartedMember is sessionWire's legacy key as appendSession (session_wire.go) writes it: the literal stays in

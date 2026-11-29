@@ -136,6 +136,9 @@ type Settings struct {
 	WorkGuide              *bool    `json:"work_guide,omitempty"`
 	// TodosV2 enables the unified experimental New To-dos & Tasks experience (#14538, #14584). nil is off (the default).
 	TodosV2 *bool `json:"todos_v2,omitempty"`
+	// RestartAutoResume resumes only supervised sessions proven interrupted by a manager or node restart.
+	// nil is off (the default). It is independent of todos_v2; when both are on this stricter path is used.
+	RestartAutoResume *bool `json:"restart_auto_resume,omitempty"`
 	// TodosV2AutoSeen controls whether autonomously completed to-dos auto-clear unseen badges under todos_v2=true (#16098):
 	// "off", "subtasks" (part_of children only), or "all_autonomous" (default when empty).
 	TodosV2AutoSeen string `json:"todos_v2_auto_seen,omitempty"`
@@ -464,8 +467,11 @@ func (s *Service) memoryExtensionStandingBytes(ctx context.Context) int {
 	return v.memoryExtensionStandingBytes()
 }
 
-func (v Settings) workGuideOn() bool      { return v.WorkGuide != nil && *v.WorkGuide }
-func (v Settings) todosV2On() bool        { return v.TodosV2 != nil && *v.TodosV2 }
+func (v Settings) workGuideOn() bool { return v.WorkGuide != nil && *v.WorkGuide }
+func (v Settings) todosV2On() bool   { return v.TodosV2 != nil && *v.TodosV2 }
+func (v Settings) restartAutoResumeOn() bool {
+	return v.RestartAutoResume != nil && *v.RestartAutoResume
+}
 func (v Settings) integrationsV2On() bool { return v.IntegrationsV2 == nil || *v.IntegrationsV2 }
 
 func (v Settings) todosV2AutoSeenMode() string {
@@ -1225,7 +1231,11 @@ func (s *Service) profileRoutes() {
 	})
 	s.handle("GET /api/v1/assistant/memory", func(w http.ResponseWriter, r *http.Request) {
 		var res json.RawMessage
-		if err := s.memory(r.Context(), map[string]any{"op": "list", "space": r.URL.Query().Get("space")}, &res); err != nil {
+		op := map[string]any{"op": "list", "space": r.URL.Query().Get("space")}
+		if r.URL.Query().Get("view") == "cards" {
+			op["cards"] = true
+		}
+		if err := s.memory(r.Context(), op, &res); err != nil {
 			apierr.Call(w, err)
 			return
 		}
@@ -1250,6 +1260,7 @@ func (s *Service) profileRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"ok": true})
 	})
+	s.handle("PATCH /api/v1/assistant/memory/{name}", s.patchMemoryCard)
 	s.handle("DELETE /api/v1/assistant/memory/{name}", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change memory"))

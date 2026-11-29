@@ -154,7 +154,7 @@ func (s *Service) probeTarget(ctx context.Context, in probeInput) (probeTarget, 
 		}
 		l := list[i]
 		stored = &l.ManagedLauncher
-		key, err := s.openLauncherKey(ctx, l.KeySealed, l.Name, "")
+		key, err := s.openManagedKey(ctx, l, l.KeySealed, "")
 		if err != nil {
 			if _, ref := s.keyReference(l.KeySealed); ref {
 				return t, err // the provider extension's words

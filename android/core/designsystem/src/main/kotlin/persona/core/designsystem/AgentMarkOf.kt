@@ -3,11 +3,11 @@ package persona.core.designsystem
 import persona.core.contracts.Session
 
 /**
- * The mark of a session's agent (#6390), the same reading as iOS `AgentKind` and the web's `sessionAgent`: a Codex
- * thread from an app-server or history is Codex whatever it reports; "" (an older hub) is Claude Code; an agent the app
- * does not know by its id (a runtime's; Paseo's other providers, all "paseo") takes the mark its launcher or its label
- * names ([knownAgentMark], #8143), else it is named by [Session.agentLabel] and drawn as its letter. Persona's own
- * conversations get none.
+ * The mark of a session's agent (#6390), matching Web `resolveCodingAgentAvatar` and Apple `CodingAgentIdentity`:
+ * known Agents (`claude`, `codex`, `trae`, `agy`, `gemini`, `opencode`, `cursor`, `pi`, `grok`, `kimi`, `dsh`, `copilot`,
+ * and Paseo providers whose launcher/label names a known Agent) ALWAYS keep their own mark and name regardless of
+ * `session.model` (Principle 5). Only unrecognized Agents (or bare Paseo without a branded launcher/label) fall back to
+ * resolving a model vendor mark from [Session.model], and finally to an uppercase letter.
  */
 val Session.agentMark: AgentMarkSpec?
     get() {
@@ -17,14 +17,46 @@ val Session.agentMark: AgentMarkSpec?
             "cli" -> AgentSurface.Cli
             else -> null
         }
+        val engine = HostingEngine.of(this)
         return when {
-            isCodex -> AgentMarkSpec(AgentMarkKind.Codex, "Codex", surface)
-            agent == "traex" || agent == "traecli" || agent == "trae-cli" -> AgentMarkSpec(AgentMarkKind.Trae, agentLabel, surface)
-            agent.equals("trae", ignoreCase = true) -> AgentMarkSpec(AgentMarkKind.Trae, "TRAE", surface)
-            isClaude -> AgentMarkSpec(AgentMarkKind.Claude, "Claude Code", surface)
-            else -> AgentMarkSpec(knownAgentMark(agent) ?: knownAgentMark(launcher) ?: knownAgentMark(agentLabelHint), agentLabel, surface)
+            isCodex -> AgentMarkSpec(AgentMarkKind.Codex, "Codex", surface, engine)
+            agent == "traex" || agent == "traecli" || agent == "trae-cli" -> AgentMarkSpec(AgentMarkKind.Trae, agentLabel, surface, engine)
+            agent.equals("trae", ignoreCase = true) -> AgentMarkSpec(AgentMarkKind.Trae, "TRAE", surface, engine)
+            isClaude -> AgentMarkSpec(AgentMarkKind.Claude, "Claude Code", surface, engine)
+            else -> {
+                val resolved = knownAgentMark(agent) ?: knownAgentMark(launcher) ?: knownAgentMark(agentLabelHint)
+                if (resolved != null) {
+                    AgentMarkSpec(resolved, agentLabel, surface, engine)
+                } else {
+                    val vendor = resolveModelVendorMark(model)
+                    if (vendor != null) {
+                        AgentMarkSpec(vendor.first, vendor.second, surface, engine)
+                    } else {
+                        AgentMarkSpec(null, agentLabel, surface, engine)
+                    }
+                }
+            }
         }
     }
+
+/**
+ * Fallback-only model vendor mark lookup for unrecognized Agents or bare Paseo sessions without a branded launcher/label.
+ */
+internal fun resolveModelVendorMark(model: String?): Pair<AgentMarkKind, String>? {
+    val raw = model?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    val withoutContext = if (raw.endsWith("]") && '[' in raw) raw.substringBeforeLast('[') else raw
+    val base = withoutContext.substringBefore(':').trim()
+    return MODEL_VENDORS.firstOrNull { (regex, _) -> regex.containsMatchIn(base) }?.second
+}
+
+private val MODEL_VENDORS: List<Pair<Regex, Pair<AgentMarkKind, String>>> = listOf(
+    Regex("(?:^|/)(?:anthropic/|claude[^/]*$)") to (AgentMarkKind.Claude to "Claude"),
+    Regex("(?:^|/)(?:openai/|(?:gpt|chatgpt|codex|o[134](?:$|-|\\.))[^/]*$)") to (AgentMarkKind.Codex to "OpenAI"),
+    Regex("(?:^|/)gemini") to (AgentMarkKind.Gemini to "Gemini"),
+    Regex("(?:^|/)deepseek") to (AgentMarkKind.Dsh to "DeepSeek"),
+    Regex("(?:^|/)(?:moonshot/|kimi)") to (AgentMarkKind.Kimi to "Kimi"),
+    Regex("(?:^|/)(?:xai/|grok)") to (AgentMarkKind.Grok to "Grok"),
+)
 
 /**
  * The mark the design system has for an agent named [name] (an agent's id, a launcher's name, a provider's label), by

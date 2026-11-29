@@ -1932,7 +1932,7 @@ func TestPRFeedbackConcurrentAndRestartDedup(t *testing.T) {
 	if err := restarted.applyPRStatus(t.Context(), todoNow(restarted, task.ID), status); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := restarted.prFeedbackTarget(task.ID, status.URL, status.HeadOID, status.CheckedAt); !ok {
+	if _, ok := restarted.prFeedbackTarget(t.Context(), task.ID, status.URL, status.HeadOID, status.CheckedAt); !ok {
 		t.Fatalf("task or PR binding was not restored for feedback: %+v", todoNow(restarted, task.ID))
 	}
 	if err := restarted.routePRFeedback(t.Context(), task.ID, status, forge, observed); err != nil {
@@ -1982,7 +1982,7 @@ func TestPREventsRouteStoppedAgentNotResumedForPlainCommentedReview(t *testing.T
 		t.Fatalf("expected one durable supervisor batch: %+v", entries)
 	}
 	for _, signal := range entries {
-		if signal.PREventID == "" || !strings.Contains(signal.Detail, prEventUntrustedOpenTag) || !s.prEventSignalStillHolds(todoNow(s, task.ID), signal) {
+		if signal.PREventID == "" || !strings.Contains(signal.Detail, prEventUntrustedOpenTag) || !s.prEventSignalStillHolds(t.Context(), todoNow(s, task.ID), signal) {
 			t.Errorf("post-approval supervisor notification cannot be delivered: %+v", signal)
 		}
 		for _, want := range []string{"#pullrequestreview-2", "#pullrequestreview-3"} {

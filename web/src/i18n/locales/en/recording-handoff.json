@@ -2,6 +2,8 @@
   "title": "Hand to Agent",
   "open_dialog": "Hand to Agent…",
   "pick": "Pick an Agent",
+  "search": "Search Agents",
+  "no_matches": "No matching Agents",
   "ask_label": "What should it do?",
   "ask_placeholder": "What should it do? (optional)",
   "transcript": "Include the transcript",

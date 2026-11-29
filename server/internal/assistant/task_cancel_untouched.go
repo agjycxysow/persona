@@ -28,7 +28,7 @@ func (s *Service) freshDispatchAgent(t Todo, now time.Time) SessionRef {
 // The original plan prompt is allowed to be present before the Agent starts work.
 func (s *Service) untouchedDispatch(ctx context.Context, t Todo) SessionRef {
 	ref := s.freshDispatchAgent(t, time.Now())
-	if ref.SessionID == "" || s.sessionActivitySnapshotReasonExcept(ref.MachineID, ref.SessionID, time.Now(), true) != "" {
+	if ref.SessionID == "" || s.sessionActivitySnapshotReasonExcept(ref.MachineID, ref.SessionID, time.Now(), true, false) != "" {
 		return SessionRef{}
 	}
 	plan, err := s.loadPlan(ctx, t.PlanID)

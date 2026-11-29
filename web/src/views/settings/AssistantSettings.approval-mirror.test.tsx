@@ -45,7 +45,7 @@ beforeEach(async () => {
     }
     if (url === "/assistant") return json(assistant);
     if (url === "/assistant/tasks") return json({ tasks: [] });
-    if (url === "/assistant/memory") return json({ files: [] });
+    if (url === "/assistant/memory?view=cards") return json({ files: [] });
     throw new Error(`Unexpected path: ${url}`);
   }));
 });

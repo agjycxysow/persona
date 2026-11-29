@@ -610,6 +610,9 @@ func (s *Service) readinessModel(ctx context.Context, lang i18n.Lang, d Device, 
 	}
 	if newest != nil {
 		code := newest.code
+		if code == proto.TurnErrorRuntimeStepDesync {
+			code = "" // the runtime cancelled its own tool steps: nothing about the model's setup (#18239)
+		}
 		if code == "" {
 			code = turnErrorCode(newest.text)
 		}

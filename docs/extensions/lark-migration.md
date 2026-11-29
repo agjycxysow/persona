@@ -8,9 +8,8 @@ Build on Persona's native Inbox, hub authentication, chat page, outbox and live 
 
 ## Entry point
 
-Reuse **Settings → Connectors → Lark**, and while the account is connected add a **Show Messages on Home** switch, off by default.
-When on, the top of the iPhone home screen shows **Assistant / Agents / Messages**; when off, it goes back to the original two pages. The setting is stored on the device and survives restarts.
-The regular-width iPad gets a matching **Messages** tab; it shares the hub's Lark account, so no second sign-in is needed.
+**Messages** is now a **first-class surface** alongside **Assistant** and **Inbox**, configured from the vendor-neutral **Settings → Messages** page rather than inside any single connector. **Settings → Messages** holds **Show Messages on Home / in sidebar** (off by default), individual switches for every discovered `contributes.messaging` source, **Show AI assistants in Messages** (on by default), and **Show coding Agents in Messages** (off by default). Legacy **Settings → Connectors → Lark** keeps a shortcut link to **Settings → Messages** and migrates previously saved browser/device keys (`lark.homeMessages`, `lark.messagesAgents`, `lark.messagesCodingAgents` on web; `integrations.lark.*` on Apple) to the vendor-neutral `messages.*` keys.
+When enabled, Messages sits at peer navigation level beside Assistant and Inbox on both Web (sidebar, collapsed rail, phone tab bar, narrow top switch) and Apple (iPhone top switch **Assistant / Agents / Messages**, regular-width iPad **Messages** tab, and Merged sidebar immediately after **Inbox**), even when no Lark extension is installed or `module.lark` is disabled. When off, navigation returns to its default uncluttered layout. The setting is stored locally per browser/device and survives restarts.
 On the retired native Mac, the same switch added a **Messages** section above the Inbox in the sidebar: chat list on the left, chat on the right (#3162, [mac.md](../archive/apple/mac.md), "Main window").
 
 On Android, the same device-local switch adds **Messages** to the shared Assistant sidebar rather than creating a third primary destination. It is visible while the selected hub provides native Lark chats; a real pairing's initial null repository is loading and preserves any process-restored route until DI publishes it. Demo mode has no repository and offers neither the switch nor the destination. The page keeps the original default-account, server-order direct / group chat browser with cursor pagination and opens the existing native `LarkScreen`; Back stays on the Messages host. Loading, empty and failed first reads differ, refresh is atomic over the loaded window, and refresh / tail failure retains rows. Disabling the switch forgets only Messages and its drill-downs without erasing the saved preference or changing other roots; the retained Assistant path is restored even while Agents is selected, without switching tabs. Account chips, the pinned shelf, All / Unread filters, deep search, a conversation-list disk cache and chat-body prefetch are not part of this Android slice. See `docs/android/android.md` "Optional Lark Messages on home (#511)".
@@ -31,18 +30,18 @@ chats. Each Agent row draws its own avatar (`/api/v1/agents/sessions/{id}/avatar
 title, its latest message (`previewText`; "Me:" before the user's own, `previewIsMine`), the time and its unread count.
 Who it serves: everyday people who talk to both their colleagues and their AI assistants and want one place to read them.
 
-- **Order without breaking Lark's paging.** The Lark rows keep the gateway's order and its cursor; each Agent goes before
-  the first chat older than it (`rankTimeMs` against `updated_at`). While Lark has a next page, an Agent older than the
+- **Order without breaking source paging.** Each messaging source keeps its own cursor and ordering; each Agent goes before
+  the first chat older than it (`rankTimeMs` against `updated_at`). While a source has a next page, an Agent older than the
   oldest chat loaded waits for that page, since a later page may hold newer chats and the Agent would jump up past them;
   an Agent without a time (`rankTimeMs <= 0`) is never put on top. With no next page, or while searching, every Agent that
-  matches is shown. The rule is pure logic in both apps: web `web/src/modules/lark/mixed-feed.ts`, iOS
+  matches is shown. The rule is pure logic in both apps: web `web/src/views/messages/mixed-feed.ts`, iOS
   `apple/Persona/Views/Inbox/Lark/LarkAgentFeed.swift`.
 - **Pinned.** An Agent pinned in the shared personal-Agent preferences (`pins`, `GET`/`PUT /api/v1/agents/prefs`) sits on
   the pinned shelf with the pinned chats, with its unread badge; the web pins and unpins it from the open conversation's
   title row, iOS from the row's context menu. On the web a pinned Agent leaves the list below; on iOS it stays in the
   list too, as pinned chats do there.
-- **Filter and switch.** With Agents present the page shows All / Lark / AI assistants on the web (iOS adds AI Assistants
-  beside All / Unread). Settings › Connectors › Lark › "AI assistants in Messages" turns the mixing off for that browser or
+- **Filter and switch.** With multiple streams present the page shows All / per-source chips / AI assistants on the web (iOS adds source pills and AI Assistants
+  beside All / Unread). **Settings › Messages › AI assistants in Messages** turns the mixing off for that browser or
   device (on by default; it changes nothing while there are no personal Agents).
 - **Opening one.** The web opens it on the page's right side at `/messages/agent/<session id>` (two segments, so no Lark
   chat id is read as an Agent), in the Agents page's conversation view without its own title row
@@ -54,8 +53,9 @@ Who it serves: everyday people who talk to both their colleagues and their AI as
 ### Coding Agents in Messages (opt-in)
 
 People who also work with coding Agents (Claude Code, Codex, Cursor, etc.) can opt in to mix active (non-archived,
-top-level) coding Agents into the same Messages feed via **Settings › Connectors › Lark › Show coding Agents in
-Messages** (`web/src/modules/lark/mix.ts` `lark.messagesCodingAgents`; Apple `LarkHomePreference.codingAgentsInMessages`).
+top-level) coding Agents into the same Messages feed via **Settings › Messages › Show coding Agents in
+Messages** (`web/src/lib/messages-prefs.ts` `messages.mixCodingAgents`; Apple `MessagesPreference.codingAgentsInMessages`,
+migrating legacy `lark.messagesCodingAgents` / `integrations.lark.messagesCodingAgents`).
 The switch is **off by default** on every client and stored locally per browser or device, so everyday Messages users
 see no change unless they opt in.
 

@@ -295,7 +295,7 @@ struct AssistantTopBar: View {
     /// face comes back. Only where the column stands beside the page (the iPad, the open iPhone Duo).
     private var faceInColumn: Bool {
         #if os(iOS)
-        sidebarIsColumn && sidebarShown && model.showsAssistantSwitcher
+        sidebarIsColumn && sidebarShown && model.showsAssistantHeader
         #else
         false
         #endif

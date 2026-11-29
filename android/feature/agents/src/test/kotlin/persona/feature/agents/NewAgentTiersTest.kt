@@ -332,6 +332,51 @@ class NewAgentTiersTest {
         } finally { model.viewModelScope.cancel() }
     }
 
+    @Test fun codexPresetKeepsItsExplicitDefaultModelAndEffort() {
+        val answer = """{
+            "launchers":[{"name":"codex","agent":"codex"}],
+            "default":{"provider":"codex","model":"gpt-6.2-sol","effort":"max"},
+            "tiers":[{"name":"codex-official","launcher":"codex","model":"gpt-6.2-sol","effort":"medium"}]
+        }"""
+        val codex = LauncherModels("codex", listOf(
+            AgentModel("gpt-6.2-sol", "GPT-6.2 Sol", isDefault = true, efforts = listOf("low", "medium", "high", "xhigh", "max")),
+        ))
+        val service = Service(answer, mapOf("codex" to codex))
+        val model = show(service)
+        try {
+            pick(model, "codex-official", "codex")
+            val request = start(model, service)
+            assertEquals("codex", request.launcher)
+            assertEquals("gpt-6.2-sol", request.model)
+            assertEquals("medium", request.effort)
+        } finally { model.viewModelScope.cancel() }
+    }
+
+    @Test fun deepSeekStandardAndStrongKeepFlashAtMax() {
+        for (tier in listOf("standard", "strong")) {
+            val answer = """{
+                "launchers":[{"name":"deepseek","agent":"claude"}],
+                "default":{"provider":"deepseek","model":"deepseek-flash","effort":"max"},
+                "tiers":[
+                    {"name":"standard","launcher":"deepseek","model":"deepseek-flash","effort":"max"},
+                    {"name":"strong","launcher":"deepseek","model":"deepseek-flash","effort":"max"}
+                ]
+            }"""
+            val deepseek = LauncherModels("claude", listOf(
+                AgentModel("deepseek-flash", "DeepSeek Flash", isDefault = true, efforts = listOf("low", "high", "max")),
+            ))
+            val service = Service(answer, mapOf("deepseek" to deepseek))
+            val model = show(service)
+            try {
+                pick(model, tier, "deepseek")
+                val request = start(model, service)
+                assertEquals(tier, "deepseek", request.launcher)
+                assertEquals(tier, "deepseek-flash", request.model)
+                assertEquals(tier, "max", request.effort)
+            } finally { model.viewModelScope.cancel() }
+        }
+    }
+
     @Test fun startingBeforeThePresetModelListAnswersKeepsLauncherModelAndEffort() {
         val gate = CompletableDeferred<Unit>()
         val service = service(fastGate = gate)

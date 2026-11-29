@@ -1,8 +1,6 @@
 import SwiftUI
 
-// "herdr isn't running on MacBook" with Start, at the top of the Agents list (#1916, docs/integrations/engines.md「When herdr is not running」): told
-// before a message to an agent there fails, not after. Only classic herdr (engines herdr and herdr-both): Herdr App's
-// herdr-core has no server for the node to start.
+// Runtime recovery rows at the top of the Agents list. Classic herdr can be restarted here; Orca is opened on its computer.
 
 /// Classic herdr's server on one machine, as its hub answers `GET /api/v1/machines/{mid}/herdr`. `known` false: the
 /// node could not say (offline, older, or driving Herdr App), which is not "it does not run".
@@ -18,7 +16,7 @@ nonisolated extension APIClient {
         try await get("/api/v1/machines/\(machine)/herdr", as: HerdrState.self)
     }
 
-    /// The row's Start: the node starts herdr's server whatever the switch says. The hub waits up to 40 s for it.
+    /// The row's Restart: the node starts herdr's server whatever the switch says. The hub waits up to 40 s for it.
     func startHerdr(machine: String) async throws -> HerdrState {
         try await post("/api/v1/machines/\(machine)/herdr/start", timeout: 45, as: HerdrState.self)
     }
@@ -37,34 +35,24 @@ nonisolated struct HerdrFailure: Equatable, Sendable {
 
     init(_ error: Error) {
         guard let e = error as? APIError else {
-            self.init(text: error.localizedDescription, detail: String(describing: error))
+            self.init(text: Self.says(error.localizedDescription), detail: String(describing: error))
             return
         }
-        var detail = e.message + "\nHTTP \(e.status)"
+        let original = e.fields["detail"] ?? e.message
+        var detail = original + "\nHTTP \(e.status)"
         if let id = e.requestID { detail += String(localized: "\\nRequest ID: \(id)") }
-        self.init(text: Self.says(e.message), detail: detail)
+        self.init(text: Self.says(original), detail: detail)
     }
 
-    /// The node's and the hub's known failures of herdr.server.start (server/internal/node/herdrstart.go) in words;
-    /// anything else as it came.
+    /// Keep the computer's own error available through Copy Details.
     static func says(_ message: String) -> String {
-        let m = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let r = m.range(of: "herdr server stopped right after starting") {
-            let why = m[r.upperBound...]
-            if let code = (why.firstMatch(of: /exit status (-?\d+)/)?.1).map(String.init) { return String(localized: "herdr exited right after starting (exit code \(code))") }
-            if let sig = (why.firstMatch(of: /signal: ([\w ]+)/)?.1).map(String.init) { return String(localized: "herdr was killed right after starting (\(sig))") }
-            return String(localized: "herdr exited right after starting")
-        }
-        if m.contains("herdr is not installed") { return String(localized: "herdr isn't installed on this computer (no herdr command in PATH or the login shell)") }
-        if m.contains("herdr did not answer on") {
-            if let s = (m.firstMatch(of: /within (\d+)s/)?.1).map(String.init) { return String(localized: "herdr started but didn't respond within \(s)s") }
-            return String(localized: "herdr started but never responded")
-        }
-        if m.contains("start herdr server:") { return String(localized: "Couldn't run the herdr command") }
-        if m.contains("unknown method herdr.server.start") { return String(localized: "Persona on this computer is too old to start herdr. Update it and try again.") }
-        if m.contains("machine is offline") { return String(localized: "This computer is offline") }
-        if APIError.isTimeoutText(m) { return String(localized: "herdr still isn't up after a long wait. Check back later.") }
-        return m
+        if message.contains("herdr server stopped right after starting") { return String(localized: "The agent service (herdr) closed right after starting.") }
+        if message.contains("herdr is not installed") { return String(localized: "The agent service (herdr) is missing on this computer.") }
+        if message.contains("herdr did not answer on") { return String(localized: "The agent service (herdr) didn't respond after starting.") }
+        if message.contains("unknown method herdr.server.start") { return String(localized: "Update Persona on this computer and try again.") }
+        if message.contains("machine is offline") { return String(localized: "This computer is offline.") }
+        if APIError.isTimeoutText(message) { return String(localized: "The agent service (herdr) is taking longer than usual. Check again in a moment.") }
+        return String(localized: "Couldn't restart the agent service (herdr). Try again.")
     }
 }
 
@@ -90,7 +78,7 @@ nonisolated struct HerdrFailure: Equatable, Sendable {
 
     /// A machine the row can be about: online, on classic herdr.
     nonisolated static func watched(_ m: Machine) -> Bool {
-        m.online && (m.engine == .herdr || m.engine == .herdrBoth)
+        m.online && (m.engineHosts?.contains(MachineEngine.herdr.rawValue) ?? (m.engine == .herdr || m.engine == .herdrBoth))
     }
 
     /// What starts the reading again: the machines it is about, not each heartbeat of theirs.
@@ -132,7 +120,7 @@ nonisolated struct HerdrFailure: Equatable, Sendable {
         if next != stopped { withAnimation(Theme.Motion.state) { stopped = next } }
     }
 
-    /// The row's Start. Not cancelled with the list: the start goes on when the row is scrolled away.
+    /// The row's Restart. Not cancelled with the list: the start goes on when the row is scrolled away.
     func start(_ m: Machine, api: APIClient) async {
         guard !starting.contains(m.ref) else { return }
         starting.insert(m.ref)
@@ -144,7 +132,7 @@ nonisolated struct HerdrFailure: Equatable, Sendable {
                 started.insert(m.ref)
                 withAnimation(Theme.Motion.state) { _ = stopped.remove(m.ref) }
             } else {
-                failures[m.ref] = HerdrFailure(text: String(localized: "Asked herdr to start, but it hasn't responded yet"), detail: "herdr.server.start: running false")
+                failures[m.ref] = HerdrFailure(text: String(localized: "The agent service (herdr) didn't respond after starting."), detail: "herdr.server.start: running false")
             }
         } catch {
             failures[m.ref] = HerdrFailure(error)
@@ -173,7 +161,7 @@ struct HerdrPolling: ViewModifier {
     }
 }
 
-/// One machine's "herdr isn't running" row: Start, then Starting…, and why when it did not start.
+/// One computer’s restart action and feedback.
 struct HerdrNoticeRow: View {
     @Environment(AppModel.self) private var model
     let machine: Machine
@@ -189,11 +177,11 @@ struct HerdrNoticeRow: View {
             // Square: the Mac's spinner asks for more height than it draws, and the row grew by a line while it starts.
             .scaledFrame(width: Theme.Size.iconS, height: Theme.Size.iconS)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(starting ? String(localized: "Starting herdr on \(machine.title)…") : String(localized: "herdr isn't running on \(machine.title)"))
+                Text(starting ? String(localized: "Restarting the agent service (herdr) on \(machine.title)…") : String(localized: "The agent service (herdr) on \(machine.title) has stopped."))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 if !starting, let failure = watch.failures[machine.ref] {
-                    Text("Didn't start: \(failure.text) [Herdr Notice f90f43]")
+                    Text(failure.text)
                         .foregroundStyle(Theme.danger)
                         .lineLimit(3)
                         .accessibilityIdentifier("herdrNotice.failure")
@@ -209,7 +197,7 @@ struct HerdrNoticeRow: View {
             Spacer(minLength: Theme.Space.s)
             // Kept while it starts, unseen: the row keeps its height (on the Mac it is over the list, which moved when
             // the row did).
-            Button("On [Herdr Notice 56410f]") {
+            Button("Restart") {
                 Haptics.tap()
                 press()
             }
@@ -242,4 +230,28 @@ struct HerdrNoticeRow: View {
     #if DEBUG
     private static var pressedForShots = false
     #endif
+}
+
+/// The computer reported that its agent app is installed but has stopped.
+struct OrcaNoticeRow: View {
+    let machine: Machine
+
+    nonisolated static func stopped(_ machine: Machine) -> Bool {
+        machine.online && (machine.engineHosts?.contains(MachineEngine.orca.rawValue) ?? (machine.engine == .orca))
+            && machine.engines.contains { $0.id == MachineEngine.orca.rawValue && $0.state == "stopped" }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.Space.s) {
+            ThemedIcon(Theme.Icon.error)
+                .foregroundStyle(Theme.caution)
+                .scaledFrame(width: Theme.Size.iconS, height: Theme.Size.iconS)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text("The agent app (Orca) on \(machine.title) has stopped.").foregroundStyle(.secondary)
+                Text("Open Orca on that computer to reconnect.").foregroundStyle(.secondary).font(Theme.Font.caption)
+            }
+        }
+        .font(Theme.Font.secondary)
+        .accessibilityElement(children: .combine)
+    }
 }

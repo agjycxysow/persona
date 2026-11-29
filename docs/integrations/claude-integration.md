@@ -990,6 +990,7 @@ Some computers run automation scripts launching Claude with a separate `CLAUDE_C
 - Rules in hub settings: `claude_dirs_blocked/<machine id>`, a string array. Each is a path or `filepath.Match` glob (`~/.automation/*`), starting with `/` or `~/` (`~` is that computer's home). Match directory itself or its ancestor; blocking `~/.automation` also blocks descendants. Shared hub / node function: `proto.ClaudeDirBlocked`.
 - Node (`node/claudedirs.go`): `node.configure` includes `claude_dirs_blocked`. `claudeConfigDirs()` skips matching directories, comparing original and resolved paths. It resolves each distinct expanded path spelling once per pass, even when many retained sessions share it. When a path contains a symlink followed by `..`, session and transcript discovery follows the link before looking up the parent. Live session readers reuse a quiet session file’s parsed contents while its identity, size and modification time match, and recheck the process on every pass. Every directory lookup (offline sessions, transcript by ID, usage, memory, settings page) uses it, so blocked directories are not read. Scanned directories remain in memory for immediate unblocking, but **are not reported**; unblocking reports previously withheld directories once. Node's default directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`) is never blocked; Persona-started sessions live there.
 - Hub (`devices/claudedirs.go`): remove blocked directories from `claude_dirs` sent to node (hub.json + remembered); do not store blocked `claude.dirs` reports (old nodes still report them). Rule changes remove blocked stored records, reconfigure online nodes, and fetch `sessions.list`; broadcasts update the app. Offline nodes receive configure on next connection.
+- Expired temporary roots (#17288): `node.configure` adds `claude_config_dirs`, the configured subset of the mixed `claude_dirs` list (always an array, including `[]`); older hubs omit it. Node hides an automatically found or remembered root below the system's temporary storage only after a fresh process scan — not a normal 30-second scan reusing the shared Linux process snapshot; the fresh result is reused within the normal scan window, while a normal scan never authorizes expiry. The forced refresh bypasses the shared Linux process-snapshot cache, and concurrent refreshes are coalesced by scan generation. Only a scan that completely read this user's process table, every command line, and every Claude environment, and found no live Claude using that root, permits hiding. Explicitly configured roots, roots named by another source (default, profile, start directory, retained session), live roots, non-temporary roots, an older hub's ambiguous mixed list, and every root when any part of the scan is unreadable stay. A Windows PEB/`UNICODE_STRING` short read or a command line that cannot be decomposed makes the scan incomplete. The same filter drives session, usage, and memory discovery and `claude.dirs.list`; health isolation deliberately uses the unfiltered roots, so a root hidden from discovery still contributes its `projects/<health-dir>` `Read` and `Edit` denies. Matching uses both the written and resolved path. This hides root discovery only and **does not delete or change any directory**.
 - Hides only; **does not delete files**. Unblocking returns sessions under the original rules (last 7 days, at most 80 offline sessions).
 - Limits: running Claude in herdr remains listed even with its config directory blocked—that is a terminal in use. Old nodes do not understand `claude_dirs_blocked`; hub can only avoid storing / sending directories, while scans still list sessions. Full effect needs updated node. Existing knowledge archives are unchanged.
 - APIs: `GET /api/v1/machines/{mid}/claude-dirs` (node `claude.dirs.list`: each directory, source, session count, running count, blocking rule; offline / old node falls back to hub records, `live: false`); `PUT /api/v1/machines/{mid}/claude-dirs/blocked {"blocked": [...]}` replaces all rules and returns new state.
@@ -1342,6 +1343,31 @@ After a turn, Claude Code may draw a dim (SGR 2) next-message suggestion in an e
 - Parser: `ClaudeInput(...).Suggestion` in `server/internal/screen`, multiline joined with spaces; fixture claude-2.1.312-suggestion-171.*.
 - Node (`node/suggestion.go`): on Claude working / blocked → idle / done, read visible screen at 0 / 2 / 5 / 10 seconds (2.1.312 suggestions usually appear within seconds). Stop once found, store `proto.Session.Suggestion`; stop if draft exists. Clear on working again or Persona send / key input. No extra high-frequency screen reads.
 - Short replies such as “ok” may lack suggestions; replies outlining next steps usually have one (tested “add all three to the README”).
+
+## Expired prompt cache (#18249)
+
+Claude Code's prompt cache lasts five minutes or an hour after the request that last read or wrote it. An Agent idle
+longer than that writes its whole context to the cache again with the next message: at the built-in catalog's prices
+a cache write is 1.25 times (five minutes) or twice (an hour) the input price, a cache hit a twentieth to a tenth of
+it, so a one-line follow-up into a large idle session costs many times a normal turn.
+
+- Node (`transcript.Meta.ContextAt` / `CacheTTL`, `node/contextwindow.go`): the latest main-thread reply's time and the
+  lifetime the latest reply that wrote to the cache reports in `message.usage.cache_creation` (any
+  `ephemeral_1h_input_tokens`: an hour; a split with none: five minutes; no split, as through some gateways:
+  `unreported`, taken as an hour). With a context of at least 100,000 tokens the session carries `prompt_cache`
+  (`docs/protocol/protocol.md`, `schema/wire/prompt-cache.schema.json`). Claude Code writes the hour only for
+  subscribers or with `ENABLE_PROMPT_CACHING_1H` (#13879); an API key or a gateway gets five minutes.
+- Clients (`web/src/views/chat/PromptCacheNotice.tsx`, `apple/Persona/Views/Chat/PromptCacheNote.swift`): in an Agent's
+  chat, never the assistant's conversations (their cache keepalive refreshes the main and lead conversations, #12786),
+  once `expires_at` has passed and the Agent is not working: one line over the composer that says how long it idled,
+  about how many tokens the next message rewrites and, when the catalog prices the model, about how much more it costs
+  (the rewrite at the lifetime's write price minus the same tokens read; an unreported lifetime at the cheaper
+  five-minute price). Nothing blocks sending. Continue in a new chat (`POST …/continue-in-new-chat`, no model call) is
+  the cheapest way on; Compact first sends `/compact`, which reads the whole context once too and pays off over a long
+  continuation; × hides the line on that device until a later reply's cache expires. `spec/fixtures/prompt-cache` pins
+  the expiry and the estimate for both clients. It replaces the context restart notice while it shows.
+- Later runtimes: a node that reads another agent's cache lifetime (Codex's `cached_input_tokens` and its own expiry)
+  fills the same `prompt_cache`; the clients need no change.
 
 ## Refusal fallback notices and unavailable models (#2203)
 

@@ -260,7 +260,7 @@ func TestPRFeedbackRetryKeepsDiscussionWhenTheReviewHeadMoves(t *testing.T) {
 		t.Fatalf("expected one retried supervisor signal: %+v", pending)
 	}
 	for _, g := range pending {
-		if !s.prEventSignalStillHolds(todoNow(s, task.ID), g) || !strings.Contains(g.Detail, "#issuecomment-41") || strings.Contains(g.Detail, "#pullrequestreview-41") {
+		if !s.prEventSignalStillHolds(t.Context(), todoNow(s, task.ID), g) || !strings.Contains(g.Detail, "#issuecomment-41") || strings.Contains(g.Detail, "#pullrequestreview-41") {
 			t.Errorf("retry should contain only the discussion after the head moved: %+v", g)
 		}
 	}

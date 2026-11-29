@@ -6,6 +6,35 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 )
 
+func init() {
+	Routes = append(Routes, "PATCH /api/v1/assistant/memory/{name}")
+}
+
+// MemoryCard is the app's structured view of one memory on the assistant's computer.
+// Revision is absent when that particular note cannot be edited.
+type MemoryCard struct {
+	Title        string `json:"title"`
+	Category     string `json:"category,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Body         string `json:"body"`
+	Revision     string `json:"revision,omitempty"`
+	EditMetadata bool   `json:"edit_metadata,omitempty"`
+}
+
+// MemoryEdit updates only fields the user touched and uses the revision the editor opened with.
+type MemoryEdit struct {
+	Revision string  `json:"revision"`
+	Title    *string `json:"title,omitempty"`
+	Category *string `json:"category,omitempty"`
+	Body     *string `json:"body,omitempty"`
+}
+
+const (
+	MemoryEditInvalid         = "memory_edit_invalid"
+	MemoryEditConflict        = "memory_edit_conflict"
+	MemoryMetadataUnavailable = "memory_metadata_unavailable"
+)
+
 // MethodAssistantMemory lists the assistant's memory entries for an extension granted assistant.memory.read
 // (docs/extensions/extensions.md "Assistant memory"): the hub checks the grant and forwards it as it is; the manager,
 // which reaches the assistant's computer, answers it. Read-only, and only the assistant's own space: the health

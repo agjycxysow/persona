@@ -138,11 +138,12 @@ const InteractionCreatedAtHeader = "X-Persona-Interaction-Created-At"
 // FleetResolved is EventFleetResolved's params; AnsweredBy says the assistant answered it, Reason why and Answers
 // with what (docs/assistant/assistant.md "Assistant answers questions first").
 type FleetResolved struct {
-	ID         string            `json:"id"`
-	CreatedAt  time.Time         `json:"created_at,omitempty"`
-	AnsweredBy string            `json:"answered_by,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	Answers    map[string]string `json:"answers,omitempty"`
+	ID             string            `json:"id"`
+	CreatedAt      time.Time         `json:"created_at,omitempty"`
+	AnsweredBy     string            `json:"answered_by,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	Answers        map[string]string `json:"answers,omitempty"`
+	AnswerDelivery string            `json:"answer_delivery,omitempty"`
 }
 
 // FleetInteractions is EventFleetInteractions' params, oldest first.

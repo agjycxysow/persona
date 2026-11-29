@@ -283,7 +283,7 @@ func (r *runner) Start(ctx context.Context, task modapi.BriefTaskInfo, now time.
 			}
 		}
 	}
-	run := &modapi.BriefRun{Facts: r.FactsAt(ctx, now, task.ID), Label: task.Label}
+	run := &modapi.BriefRun{Facts: r.FactsAt(ctx, now, task.ID), Label: task.Label, FallbackLabel: task.FallbackLabel}
 	run.Facts.Contributions = task.Contributions
 	if r.tasks != nil {
 		// What the briefs say since the last briefing, told once: only a real run moves the mark, not a look at the facts.

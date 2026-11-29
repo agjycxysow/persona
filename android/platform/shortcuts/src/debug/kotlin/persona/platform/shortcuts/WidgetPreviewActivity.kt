@@ -4,6 +4,7 @@ import android.app.Activity
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
 import android.util.TypedValue
@@ -42,6 +43,11 @@ class WidgetPreviewActivity : Activity() {
             else -> listOf(PersonaWidgetReceiver::class.java to AGENT_SIZES)
         }
         host = AppWidgetHost(this, HOST_ID)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { host.appWidgetIds }.getOrNull()?.forEach { staleId ->
+                val _ = runCatching { host.deleteAppWidgetId(staleId) }
+            }
+        }
         host.startListening()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

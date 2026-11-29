@@ -6,7 +6,7 @@ final class BotmuxMessagesUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-showBotmuxSample", "YES", "-chat.botmuxMode", "decode",
                                "-AppleLanguages", "(en)", "-ui.language", "en"]
-        app.launch()
+        app.launchPinned()
         let card = app.staticTexts["botmux.card-sent"]
         XCTAssertTrue(card.waitForExistence(timeout: 20))
         XCTAssertFalse(app.staticTexts["BOTMUX_NOTHING_TO_SEND"].exists)

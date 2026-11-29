@@ -28,7 +28,7 @@ async function fixture(t, models, configured = 'Gemini Carbon (High)') {
   chmodSync(bin, 0o755)
   const n = await startFakeNode(t)
   const logs = []
-  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, personadBin: join(home, 'no-personad'), jarvisdBin: join(home, 'no-personad'), stateHome: join(home, '.persona'), socketPath: n.path, log: (m) => logs.push(m) })
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, personadBin: join(home, 'no-personad'), jarvisdBin: join(home, 'no-personad'), stateHome: join(home, '.persona'), socketPath: n.path, catalogIdleMs: 50, log: (m) => logs.push(m) })
   t.after(() => runtime.stop())
   runtime.start()
   await n.ready
@@ -144,14 +144,21 @@ test('a sign-in seen during a running turn replaces the process only after the t
   const f = await fixture(t, FULL)
   const end = await runningTurn(f)
   f.account({ error: 'Please sign in' })
-  await assert.rejects(f.n.peer.call('launchers.models', { refresh: true }), /Please sign in/)
+  const before = f.discoveries()
+  // While the turn runs, a refresh serves the cached catalog and starts no agy models: another agy process can revive
+  // the running conversation and cancel its queued tool steps (agy 1.5.19).
+  assert.equal((await f.n.peer.call('launchers.models', { refresh: true })).models.length, FULL.length)
   await assert.rejects(f.check(), /Please sign in/)
-  f.account({ models: FULL })
-  await f.n.peer.call('launchers.models', { refresh: true })
-  await assert.rejects(f.check(), /Please sign in/)
+  assert.equal(f.discoveries(), before)
   assert.equal(f.processes().length, 1)
 
   await end()
+  // Once the turn is idle the deferred discovery runs and finds the CLI signed out.
+  await until('the deferred discovery', () => f.discoveries() === before + 1)
+  await until('the failed discovery', () => f.logs.some((line) => /agy model discovery error: Please sign in/.test(line)))
+  f.account({ models: FULL })
+  await f.n.peer.call('launchers.models', { refresh: true })
+  await until('the replacement', () => f.logs.some((line) => /replacing the process \(the Antigravity CLI signed in again\)/.test(line)))
   assert.equal((await f.check()).ok, true)
   assert.equal(f.processes().length, 2)
 })

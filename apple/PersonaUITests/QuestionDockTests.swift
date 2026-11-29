@@ -112,8 +112,8 @@ final class QuestionDockTests: XCTestCase {
 
             app.buttons["question-dock.next"].tap()
             expectPosition("3 / 5", "permission (\(look))")
-            XCTAssertTrue(dock.buttons["question-skip-unavailable"].exists, "the approval's Skip is not greyed (\(look))")
-            XCTAssertFalse(dock.buttons["question-skip-unavailable"].isEnabled, "the approval's Skip can be tapped (\(look))")
+            XCTAssertFalse(dock.buttons["question-skip"].exists, "the approval still draws Skip (\(look))")
+            XCTAssertFalse(dock.buttons["question-skip-unavailable"].exists, "the approval still draws disabled Skip (\(look))")
             XCTAssertTrue(dock.staticTexts["interaction-no-skip"].exists, "the approval does not say why it can't be skipped (\(look))")
             shot("permission-\(look)")
 
@@ -121,6 +121,7 @@ final class QuestionDockTests: XCTestCase {
             expectPosition("4 / 5", "terminal (\(look))")
             XCTAssertTrue(text("旧文章的固定链接").waitForExistence(timeout: 3), "the last card is not the terminal's question (\(look))")
             XCTAssertTrue(dock.staticTexts["interaction-no-skip"].exists, "the terminal's question does not say why (\(look))")
+            XCTAssertFalse(dock.buttons["question-skip"].exists, "the terminal question still draws Skip (\(look))")
             shot("terminal-\(look)")
             // The network tests' build approval (MOCK_AGENTS), the newest, last.
             app.buttons["question-dock.next"].tap()
@@ -171,7 +172,8 @@ final class QuestionDockTests: XCTestCase {
         // Answer the task's question: the approval takes its place, four left.
         text("XCTest").tap()
         expectPosition("2 / 4", "answered")
-        XCTAssertTrue(dock.buttons["question-skip-unavailable"].waitForExistence(timeout: 3), "after the answer, not on the approval")
+        XCTAssertTrue(dock.staticTexts["interaction-no-skip"].waitForExistence(timeout: 3), "after the answer, not on the approval")
+        XCTAssertFalse(dock.buttons["question-skip-unavailable"].exists, "the approval draws disabled Skip")
         XCTAssertTrue(entry.label.contains("4"), "after the answer the entry says \(entry.label)")
         shot("answered-dark")
     }

@@ -65,6 +65,8 @@ struct HubSwitcher: View {
     @Environment(AppModel.self) private var model
     /// Only the group's icon and name, for a bar; the full label elsewhere.
     var compact = false
+    /// Let the name shrink and truncate to the parent's width instead of reserving its ideal width.
+    var fitsWidth = false
 
     var body: some View {
         if model.isMultiHub, let current = model.hub?.group {
@@ -77,12 +79,15 @@ struct HubSwitcher: View {
             } label: {
                 HStack(spacing: Theme.Space.xs) {
                     ThemedIcon(Theme.Icon.hubGroup)
-                    Text(model.groupName(current)).lineLimit(1)
+                    Text(model.groupName(current))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.75)
                     ThemedIcon(Theme.Icon.expand).font(Theme.Font.labelHeavy)
                 }
                 .font(compact ? Theme.Font.label : Theme.Font.secondaryStrong)
                 .foregroundStyle(Color.secondary)
-                .fixedSize()
+                .fixedSize(horizontal: !fitsWidth, vertical: true)
             }
             .accessibilityIdentifier("hub.switcher")
             .accessibilityLabel("Current hub: \(model.groupName(current))")

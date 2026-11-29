@@ -174,7 +174,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			continue
 		}
 		card.Body = raw
-		s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": card.Conversation, "item": *card})
+		s.broadcastFeedItem(ctx, card.Conversation, *card)
 		s.decisionsChanged(ctx, b.TodoID, at)
 		return *card, nil
 	}

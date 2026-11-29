@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Use the public tool's JSON contract so these tests still compile against the pre-change production code.
@@ -272,6 +273,7 @@ func TestParkEvidenceMechanicalWaitDoesNotInventReceipt(t *testing.T) {
 }
 
 func TestParkSelfTodoURLRefusesOwnTaskURL(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
 	for _, tc := range []struct {
 		name string
 		url  string
@@ -284,12 +286,15 @@ func TestParkSelfTodoURLRefusesOwnTaskURL(t *testing.T) {
 		{"worker session page", "https://hub.example.com/s/box/sess_1", false},
 		{"external run", "https://github.com/org/repo/actions/runs/123", false},
 	} {
-		if got := parkSelfTodoURL("todo_abc", tc.url); got != tc.want {
-			t.Fatalf("%s: parkSelfTodoURL(%q) = %v, want %v", tc.name, tc.url, got, tc.want)
+		target, err := s.resolveParkTarget(t.Context(), todo, &ParkEvidence{Kind: "external_event", URL: tc.url})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyParkTarget(Todo{ID: "todo_abc"}, target); (err != nil) != tc.want {
+			t.Fatalf("%s: URL %q gave %v, want refusal %v", tc.name, tc.url, err, tc.want)
 		}
 	}
 
-	s, f, todo := newSupervisedService(t)
 	before := todoNow(s, todo.ID).Supervision
 	pushes, notices, sends := len(f.pushed()), len(f.notices()), len(sentToAgent(f))
 	a := parkEvidenceArgs("external_event")
@@ -303,5 +308,131 @@ func TestParkSelfTodoURLRefusesOwnTaskURL(t *testing.T) {
 	}
 	if len(f.pushed()) != pushes || len(f.notices()) != notices || len(sentToAgent(f)) != sends {
 		t.Fatal("refused self-URL parking notified someone or sent the Agent an instruction")
+	}
+}
+
+func TestExternalEventParkRefusesOwnWorkerURL(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	worker := todo.Agents[0]
+	const tabMachine, tabSession = "machine-b", "tab-worker"
+	if err := s.linkTodoAgent(t.Context(), todo.ID, tabMachine, tabSession, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"session", "/s/" + worker.MachineID + "/" + worker.SessionID},
+		{"session under a base path", "/prefix/base/s/" + worker.MachineID + "/" + worker.SessionID + "/?view=chat#latest"},
+		{"tab session", "/t/" + tabMachine + "/space/slot/" + tabSession},
+		{"tab under a base path", "/prefix/base/t/" + tabMachine + "/space%2Fname/slot%2Fname/" + tabSession + "/?view=term#latest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := todoNow(s, todo.ID).Supervision
+			a := parkEvidenceArgs("external_event")
+			delete(a, "until")
+			a["evidence"].(map[string]any)["url"] = "https://example.org" + tc.path
+			if _, err := reviewErr(s, todo.ID, a); err == nil || !strings.Contains(err.Error(), "own Agent conversation") {
+				t.Fatalf("expected the park to refuse its own Agent conversation, got %v", err)
+			}
+			if after := todoNow(s, todo.ID).Supervision; !reflect.DeepEqual(before, after) {
+				t.Fatalf("the refused park changed supervision: %+v", after)
+			}
+		})
+	}
+}
+
+func TestExternalEventParkAllowsUnrelatedTabURL(t *testing.T) {
+	s, f := newQuietService(t)
+	todo := Todo{ID: "todo_1", Agents: []TodoAgent{{MachineID: "machine-a", SessionID: "worker"}}}
+	f.setSessions("machine-a",
+		proto.Session{SessionID: "worker", SpaceID: "space/name", SlotID: "slot/name"},
+		proto.Session{SessionID: "worker-other", SpaceID: "space/name", SlotID: "slot/name"},
+	)
+	for _, path := range []string{
+		"/t/machine-a/space/worker",
+		"/t/machine-a/space/slot/worker-other",
+		"/t/machine-b/space/slot/worker",
+		"/t/machine-a/space%2Fname/slot%2Fname/worker-other",
+		"/t/machine-a/space/name/slot/name",
+		"/t/machine-a/space%2Fname/slot%2Fname/../../different/tab",
+		"/persona%5Cworker",
+	} {
+		evidence := &ParkEvidence{Kind: "external_event", URL: "https://example.test" + path}
+		target, err := s.resolveParkTarget(t.Context(), todo, evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyParkTarget(todo, target); err != nil {
+			t.Errorf("unrelated URL %s was refused: %v", path, err)
+		}
+	}
+}
+
+func TestExternalEventParkRefusesNormalizedInternalURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"todo traversal", "/base/todos/./other/%2e%2e/{todo}?view=board"},
+		{"todo query", "/base/extra/../todos?id={todo}#latest"},
+		{"session traversal", "/base/s/machine-a/extra/../%2e/worker/trailing?view=chat"},
+		{"session traversal over empty segment", "/base/s/machine-a//../worker"},
+		{"tab traversal", "/base/t/machine-a/space%2Fname/extra/%2E%2e/slot%2Fname/./worker/trailing"},
+		{"tab without session ID", "/base/t/machine-a/space%2Fname/slot%2Fname?view=term"},
+		{"tab without a recognized session ID", "/base/t/machine-a/space%2Fname/slot%2Fname/missing"},
+		{"tab after the worker's session ID changes", "/base/t/machine-a/space/old-slot/current-worker"},
+		{"origin conversation", "/persona/origin-conversation?at=message-1#latest"},
+		{"origin conversation with backslash", `/base/persona\origin-conversation?at=message-1`},
+		{"supervisor conversation traversal", "/base/extra/%2e%2e/persona/extra/../conv1/trailing?at=message-2#latest"},
+		{"worker conversation", "/base/persona/worker?at=message-3"},
+		{"legacy conversation", "/base/j/origin-conversation?at=message-4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, todo := newSupervisedService(t)
+			todo.Origin = "origin-conversation"
+			putTodo(s, todo)
+			if err := s.linkTodoAgent(t.Context(), todo.ID, "machine-a", "worker", "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			worker := proto.Session{MachineID: "machine-a", SessionID: "current-worker", SpaceID: "space/name", SlotID: "slot/name"}
+			worker.SetAliases([]string{"worker"})
+			f.setSessions("machine-a", worker)
+			before := todoNow(s, todo.ID).Supervision
+			a := parkEvidenceArgs("external_event")
+			a["evidence"].(map[string]any)["url"] = "https://example.test" + strings.ReplaceAll(tc.path, "{todo}", todo.ID)
+			if _, err := reviewErr(s, todo.ID, a); err == nil || !strings.Contains(err.Error(), "evidence.url") {
+				t.Fatalf("internal evidence URL was not refused: %v", err)
+			}
+			if after := todoNow(s, todo.ID).Supervision; !reflect.DeepEqual(before, after) {
+				t.Fatalf("refused evidence changed supervision: %+v", after)
+			}
+		})
+	}
+}
+
+func TestExternalEventParkRequiresWorkerTabLookup(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	worker := todo.Agents[0]
+	f.mu.Lock()
+	f.sessionsFail[worker.MachineID] = 1
+	f.mu.Unlock()
+	a := parkEvidenceArgs("external_event")
+	a["evidence"].(map[string]any)["url"] = "https://example.test/t/" + worker.MachineID + "/space/slot"
+	before := todoNow(s, todo.ID).Supervision
+	if _, err := reviewErr(s, todo.ID, a); err == nil || !strings.Contains(err.Error(), "could not be verified") {
+		t.Fatalf("park admitted an unresolved tab on the worker's machine: %v", err)
+	}
+	if after := todoNow(s, todo.ID).Supervision; !reflect.DeepEqual(before, after) {
+		t.Fatalf("refused evidence changed supervision: %+v", after)
+	}
+}
+
+func TestAutomaticCloseoutRefusesOriginConversationEvidence(t *testing.T) {
+	a := parkEvidenceArgs("external_event")
+	a["evidence"].(map[string]any)["url"] = "https://example.test/base/persona/extra/%2e%2e/conv1?at=message-1"
+	s, _, todo, worker, now := automaticFixture(t, automaticCloseout("upstream check run 42", "", a))
+	if s.parkCloseout(t.Context(), todo, worker, now) {
+		t.Fatal("automatic closeout parked on the task's origin conversation")
 	}
 }

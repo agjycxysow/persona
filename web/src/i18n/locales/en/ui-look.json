@@ -63,5 +63,13 @@
   "surface_default": "Default",
   "surface_liquid_glass": "Frosted Glass",
   "glass_translucency": "Glass translucency",
-  "glass_translucency_hint": "Adjusts surface opacity and backdrop blur depth for Frosted Glass. Saved in this browser only."
+  "glass_translucency_hint": "Adjusts surface opacity and backdrop blur depth for Frosted Glass. Saved in this browser only.",
+  "typography": "Text & Fonts",
+  "icons_and_nav": "Icons & Navigation",
+  "agent_icon_backdrop": "Agent icon backdrop",
+  "agent_icon_backdrop_hint": "Show bare colored coding Agent icons or place each inside a circular card well. Saved in this browser only.",
+  "agent_icon_backdrop_none": "Bare",
+  "agent_icon_backdrop_circle": "Circle",
+  "agent_engine_badge": "Hosting engine corner badge",
+  "agent_engine_badge_hint": "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom-right corner of Agent icons. Saved in this browser only."
 }

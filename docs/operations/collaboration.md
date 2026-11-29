@@ -1,7 +1,7 @@
 # Working with other people and Agents: claim the issue before you start
 
 Several people work in this repository, each alongside their own Agents. Two people have fixed the same bug, and someone has found halfway through a fix that it was already fixed. So:
-**claim the issue before you start, and every PR must link an issue**. The overall flow (branching, English PRs, merging after local verification passes) is in `CLAUDE.md` ("Development workflow"); this page has the claiming details, comment templates and commands you can copy.
+**claim the issue before you start, and every PR must link an issue**. The overall flow (branching, English PRs, merging after local verification passes) is in `docs/operations/development-workflow.md` ("Development workflow"); this page has the claiming details, comment templates and commands you can copy.
 
 ## Rules
 

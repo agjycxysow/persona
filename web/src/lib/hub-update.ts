@@ -128,6 +128,49 @@ export interface HubUpdateBackup {
   updated_at: string;
   created_at: string;
 }
+
+export interface HubBackupBrowseEntry {
+  name: string;
+  /** Logical path returned by the hub. Pass it back unchanged to open a directory. */
+  path: string;
+  kind: "dir" | "file" | "symlink" | "program" | "database";
+  /** Bytes on disk for live files and saved artifacts, or uncompressed file bytes for a saved subtree. */
+  size?: number;
+  /** Regular file payloads stored in a saved subtree, excluding links. */
+  file_count?: number;
+  included: boolean;
+  hub_version_coupled: boolean;
+  category: "programs" | "databases" | "config" | "state" | "excluded";
+  purpose_key: string;
+  /** English fallback for the policy explanation identified by purpose_key. */
+  purpose: string;
+  /** Live directories can be opened without probing them for children first. */
+  has_children: boolean;
+  /** An included live folder has rules excluding parts of its subtree. */
+  has_nested_exclusions: boolean;
+}
+
+export interface HubBackupBreadcrumb {
+  name: string;
+  path: string;
+}
+
+interface HubBackupBrowseTree {
+  /** The empty string denotes the root. */
+  path: string;
+  parent: string;
+  breadcrumbs: HubBackupBreadcrumb[];
+  entries: HubBackupBrowseEntry[];
+}
+
+export interface HubBackupScopeResponse extends HubBackupBrowseTree {
+  policy_version: number;
+}
+
+export interface HubBackupEntriesResponse extends HubBackupBrowseTree {
+  backup: HubUpdateBackup & { policy_version?: number };
+}
+
 export const skills = (manager?: string) => api<{ machine_id: string; machine?: string; skills: Skill[] | null }>("/skills", { headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
 
 /** Titles shared by the sidebar notice and the Settings progress row. */

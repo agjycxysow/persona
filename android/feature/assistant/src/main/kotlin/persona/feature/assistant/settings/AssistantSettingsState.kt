@@ -7,9 +7,12 @@ import persona.feature.assistant.R
 import persona.core.contracts.Machine
 import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantConfigUpdate
+import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantRefused
 import persona.core.contracts.api.AssistantSkills
+import persona.core.contracts.api.MemoryEdit
 import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.SavedPlace
 import persona.core.contracts.parseTime
@@ -33,7 +36,7 @@ internal interface AssistantSettingsApi {
     suspend fun config(): AssistantConfig
     suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig
     suspend fun memory(): List<MemoryFile>
-    suspend fun saveMemory(name: String, content: String)
+    suspend fun editMemory(name: String, edit: MemoryEdit): MemoryFile = throw UnsupportedOperationException("Memory editing unavailable")
     suspend fun deleteMemory(name: String)
     suspend fun places(): List<SavedPlace> = emptyList()
     suspend fun savePlace(place: SavedPlace): SavedPlace = throw UnsupportedOperationException("Saved places unavailable")
@@ -46,8 +49,8 @@ internal fun AssistantManagement.settingsApi(): AssistantSettingsApi {
     return object : AssistantSettingsApi {
         override suspend fun config() = management.config()
         override suspend fun updateConfig(update: AssistantConfigUpdate) = management.updateConfig(update)
-        override suspend fun memory() = management.memory()
-        override suspend fun saveMemory(name: String, content: String) = management.saveMemory(name, content)
+        override suspend fun memory() = management.memoryCards()
+        override suspend fun editMemory(name: String, edit: MemoryEdit) = management.editMemory(name, edit)
         override suspend fun deleteMemory(name: String) = management.deleteMemory(name)
         override suspend fun places() = management.places()
         override suspend fun savePlace(place: SavedPlace) = management.savePlace(place)
@@ -126,7 +129,6 @@ internal data class SettingsNotice(val text: SettingsText, val error: Boolean)
 
 internal data class MemoryState(
     val entries: List<MemoryEntry>? = null,
-    val index: MemoryFile? = null,
     val loading: Boolean = false,
     val failed: Boolean = false,
 )
@@ -381,6 +383,57 @@ internal class AssistantSettingsState(
         if (!ok) set { copy(config = this.config?.copy(mainSupervisesOwnTasks = !on)) }
     }
 
+    /** Automatic supervision messages (#16475): confirmed by hub echo; older hubs write the boolean switch. */
+    suspend fun setAutoSupervisionMode(mode: AutoSupervisionMode) {
+        val config = state.value.config ?: return
+        val current = config.effectiveSupervisionMode ?: return
+        if (state.value.busy || current == mode || mode !in config.supervisionModeChoices) return
+        val update = if (config.supportsSupervisionOutcomes) {
+            AssistantConfigUpdate(autoSupervisionMode = mode)
+        } else {
+            AssistantConfigUpdate(autoSupervisionMessages = mode != AutoSupervisionMode.Off)
+        }
+        confirmConfigUpdate(update, SettingsText(R.string.assistant_settings_auto_supervision_mode_unconfirmed)) {
+            it.effectiveSupervisionMode == mode
+        }
+    }
+
+    /** Memory extension standing memory budget (#17862): confirmed by hub echo. */
+    suspend fun setStandingMemoryBytes(bytes: StandingMemoryBytes) {
+        val config = state.value.config ?: return
+        val current = config.memoryExtensionStandingBytes ?: return
+        if (state.value.busy || current == bytes || bytes !in StandingMemoryBytes.OPTIONS) return
+        confirmConfigUpdate(
+            AssistantConfigUpdate(memoryExtensionStandingBytes = bytes),
+            SettingsText(R.string.assistant_settings_standing_memory_unconfirmed),
+        ) { it.memoryExtensionStandingBytes == bytes }
+    }
+
+    private suspend fun confirmConfigUpdate(
+        update: AssistantConfigUpdate,
+        unconfirmed: SettingsText,
+        matches: (AssistantConfig) -> Boolean,
+    ) {
+        val config = state.value.config ?: return
+        val revision = configRevision
+        if (state.value.busy) return
+        var confirmed = true
+        val ok = perform(SettingsText(R.string.assistant_settings_save_failed), preferMessage = true) {
+            val updated = api.updateConfig(update)
+            currentCoroutineContext().ensureActive()
+            if (revision != configRevision) return@perform
+            val ownerMatches = config.manager == null || updated.manager == config.manager
+            if (!ownerMatches || !matches(updated)) {
+                confirmed = false
+                return@perform
+            }
+            set { copy(config = updated) }
+        }
+        if (ok && !confirmed && revision == configRevision) {
+            set { copy(notice = SettingsNotice(unconfirmed, error = true)) }
+        }
+    }
+
     /**
      * "Close an Agent's terminal when it ends" (#10355): off by default. Moves at once; a failure puts it back and says
      * so.
@@ -469,8 +522,8 @@ internal class AssistantSettingsState(
     suspend fun loadMemory() {
         set { copy(memory = memory.copy(loading = true, failed = false)) }
         try {
-            val (entries, index) = memoryEntries(api.memory())
-            set { copy(memory = MemoryState(entries, index)) }
+            val entries = memoryEntries(api.memory())
+            set { copy(memory = MemoryState(entries)) }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { set { copy(memory = memory.copy(loading = false, failed = true)) } }
     }
@@ -488,15 +541,10 @@ internal class AssistantSettingsState(
         }
     }
 
-    suspend fun saveMemory(name: String, content: String): Boolean {
-        val saved = perform(SettingsText(R.string.assistant_settings_save_failed)) {
-            api.saveMemory(name, content)
-            // Show the edit right away; the reload below picks up anything else that changed meanwhile.
-            set {
-                val files = memory.entries.orEmpty().map { it.file } + listOfNotNull(memory.index)
-                val (entries, index) = memoryEntries(files.map { if (it.name == name) it.copy(content = content) else it })
-                copy(memory = memory.copy(entries = entries, index = index))
-            }
+    suspend fun saveMemory(name: String, edit: MemoryEdit): Boolean {
+        val saved = perform(SettingsText(R.string.assistant_settings_save_failed), preferMessage = true) {
+            val updated = api.editMemory(name, edit)
+            set { copy(memory = memory.copy(entries = memory.entries?.map { if (it.file.name == name) parseMemory(updated) else it })) }
             done(SettingsText(R.string.assistant_settings_memory_saved))
         }
         if (saved) loadMemory()
@@ -596,7 +644,7 @@ internal class AssistantSettingsState(
 
 internal const val MEMORY_INDEX = "MEMORY.md"
 
-/** One memory file: its front matter (`---` … `---`: name, description, type) and the text after it. */
+/** A memory card, with display-only parsing for older hubs. */
 internal data class MemoryEntry(
     val file: MemoryFile,
     val title: String,
@@ -604,25 +652,28 @@ internal data class MemoryEntry(
     val type: String?,
     val body: String,
 ) {
-    /** The kind of memory in the page's language; a kind the app does not know is shown as written. */
-    fun typeLabel(resources: Resources): String? = when (type) {
-        null -> null
-        "user" -> resources.getString(R.string.assistant_settings_memory_type_user)
-        "feedback" -> resources.getString(R.string.assistant_settings_memory_type_feedback)
-        "project" -> resources.getString(R.string.assistant_settings_memory_type_project)
-        "reference" -> resources.getString(R.string.assistant_settings_memory_type_reference)
-        else -> type
-    }
+    fun typeLabel(resources: Resources): String = resources.getString(memoryCategoryLabel(type.orEmpty()))
     val updated: Instant? get() = parseTime(file.updatedAt)
 }
 
-/** The memory files newest first, titled from the index where it has a line for them, and the index itself. */
-internal fun memoryEntries(files: List<MemoryFile>): Pair<List<MemoryEntry>, MemoryFile?> {
+internal val memoryCategories = listOf("", "user", "feedback", "project", "reference")
+
+@StringRes
+internal fun memoryCategoryLabel(category: String): Int = when (category) {
+    "" -> R.string.assistant_settings_memory_uncategorized
+    "user" -> R.string.assistant_settings_memory_type_user
+    "feedback" -> R.string.assistant_settings_memory_type_feedback
+    "project" -> R.string.assistant_settings_memory_type_project
+    "reference" -> R.string.assistant_settings_memory_type_reference
+    else -> R.string.assistant_settings_memory_other_category
+}
+
+/** The memories newest first. Older hubs include their table of contents in the response. */
+internal fun memoryEntries(files: List<MemoryFile>): List<MemoryEntry> {
     val index = files.firstOrNull { it.name == MEMORY_INDEX }
     val titles = index?.let { memoryIndexLines(it.content) }.orEmpty()
-    val entries = files.filter { it.name != MEMORY_INDEX }.map { parseMemory(it, titles[it.name]) }
+    return files.filter { it.name != MEMORY_INDEX }.map { parseMemory(it, titles[it.name]) }
         .sortedWith(compareByDescending<MemoryEntry> { it.updated ?: Instant.EPOCH }.thenBy { it.file.name })
-    return entries to index
 }
 
 /** The index's lines `- [title](file.md) — description`, by file. */
@@ -639,8 +690,11 @@ internal fun memoryIndexLines(content: String): Map<String, Pair<String, String?
 }
 
 internal fun parseMemory(file: MemoryFile, indexed: Pair<String, String?>? = null): MemoryEntry {
-    val lines = file.content.lines()
-    val end = if (lines.firstOrNull()?.trim() == "---") lines.drop(1).indexOfFirst { it.trim() == "---" } + 1 else 0
+    file.card?.let { return MemoryEntry(file, it.title, it.description, it.category, it.body) }
+    val lines = file.content.removePrefix("\uFEFF").lines()
+    val end = if (lines.firstOrNull()?.trimEnd() == "---") {
+        lines.drop(1).indexOfFirst { it.trimEnd() in listOf("---", "...") } + 1
+    } else 0
     val fields = mutableMapOf<String, String>()
     if (end > 0) for (line in lines.subList(1, end)) {
         val colon = line.indexOf(':').takeIf { it > 0 } ?: continue
@@ -649,11 +703,11 @@ internal fun parseMemory(file: MemoryFile, indexed: Pair<String, String?>? = nul
         var value = line.substring(colon + 1).trim()
         if (value.length >= 2 && (value.first() == '"' || value.first() == '\'') && value.last() == value.first())
             value = value.substring(1, value.length - 1)
-        if (value.isNotEmpty() && key in setOf("name", "description", "type")) fields.putIfAbsent(key, value)
+        if (value.isNotEmpty() && key in setOf("name", "title", "description", "type")) fields.putIfAbsent(key, value)
     }
     val body = (if (end > 0) lines.drop(end + 1) else lines).joinToString("\n").trim()
     return MemoryEntry(
-        file, title = indexed?.first ?: fields["name"] ?: file.name.removeSuffix(".md"),
+        file, title = indexed?.first ?: fields["title"] ?: fields["name"] ?: file.name.removeSuffix(".md").replace('-', ' ').replace('_', ' '),
         description = fields["description"] ?: indexed?.second, type = fields["type"], body = body,
     )
 }

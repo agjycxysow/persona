@@ -187,7 +187,7 @@ struct FileViewer: View {
                         SheetClose(id: "file-close") { dismiss() }
                     }
                     #if os(iOS)
-                    if page?.kind != .directory {
+                    if page?.kind != .directory, page?.missing != true { // a file that is gone has nothing to save
                         ToolbarItem(placement: .primaryAction) { download }
                     }
                     #endif
@@ -325,11 +325,24 @@ struct FileViewer: View {
                 EmptyStateView(symbol: Theme.Icon.missingFile, title: String(localized: "Can't Preview"),
                                message: "\(file.mime ?? String(localized: "Binary file")) · \(file.size.storageText)")
             }
-        } else if let error = page?.error {
-            EmptyStateView(symbol: Theme.Icon.error, title: String(localized: "Can't Open This File"), message: error)
+        } else if let page, let error = page.error {
+            EmptyStateView(symbol: page.missing ? Theme.Icon.missingFile : Theme.Icon.error, title: String(localized: "Can't Open This File"),
+                           message: page.missing ? missingText : error)
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// What a file that is gone says (#18227): that it is gone, then the computer and the path it was at (against the
+    /// conversation's folder when the message gave it relative); never a failure to try again.
+    private var missingText: String {
+        var path = ref.path
+        if let cwd = ref.cwd, !cwd.isEmpty, !path.hasPrefix("/"), !path.hasPrefix("~") {
+            path = (cwd as NSString).appendingPathComponent(path)
+        }
+        let machine = model.machine(ref.machineRef)
+        return String(localized: "This file isn’t there anymore. It may have been deleted or moved.")
+            + "\n" + "\(machine?.name ?? ref.machineID) · \(Fmt.path(path, home: machine?.home))"
     }
 
     #if os(iOS)
@@ -576,6 +589,9 @@ final class FileViewerModel {
     @ObservationIgnored private let stream: Bool
     private(set) var file: FileContent?
     private(set) var error: String?
+    /// The hub said the file, or a folder above it, is not on the computer (404 not_found, #18227): the page says it is
+    /// gone and where it was, not the hub's words.
+    private(set) var missing = false
     private(set) var kind: Kind = .code
     private(set) var video: VideoFileModel?
     private(set) var preview: QuickLookFileModel?
@@ -647,7 +663,7 @@ final class FileViewerModel {
         do {
             f = try await api.file(machine: ref.machineID, path: ref.path, cwd: ref.cwd, stream: stream)
         } catch {
-            self.error = error.shown
+            failed(error)
             return
         }
         perf.mark("fetched", bytes: f.text?.utf8.count ?? 0)
@@ -668,7 +684,7 @@ final class FileViewerModel {
             f = try await resolveText(f, api: api)
         } catch {
             file = nil
-            self.error = error.shown
+            failed(error)
             return
         }
         file = f
@@ -760,6 +776,11 @@ final class FileViewerModel {
     }
 
     private static let maxTextFallbackBytes: Int64 = 2 << 20
+
+    private func failed(_ error: Error) {
+        self.error = error.shown
+        missing = (error as? APIError).map { $0.status == 404 && $0.code == "not_found" } ?? false
+    }
 
     /// Opened at a line (a message's `path:12`): the source, read up to that line, with the line marked. Rendered
     /// Markdown, a JSON outline, a table have no lines to go to.

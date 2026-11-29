@@ -195,7 +195,7 @@ function ArchivedRow({ s, now, machine, busy, onRestore }: { s: Session; now: nu
   return (
     <div className="group relative flex items-center gap-2 pr-3 transition-colors hover:bg-hover">
       <a href={href(route)} onClick={(e) => onLinkClick(e, route)} title={[title, s.cwd].filter(Boolean).join("\n")} className="flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-4 focus-visible:-outline-offset-2 focus-visible:outline-accent">
-        <CodingAgentAvatar session={s} size={36} ring="surface" />
+        <CodingAgentAvatar session={s} size={26} markSize={23} ring="surface" />
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-baseline gap-2">
             <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{title}</span>

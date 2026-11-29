@@ -325,15 +325,8 @@ const (
 	planDismissed = "dismissed"
 )
 
-// FeedItem is one item the hub inserted into an assistant conversation; clients merge them with the transcript by At.
-type FeedItem struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	At           time.Time       `json:"at"`
-	Kind         string          `json:"kind"` // feedPlan, feedTask, feedAnswered, feedReceipt, feedRouted
-	Ref          string          `json:"ref,omitempty"`
-	Body         json.RawMessage `json:"body,omitempty"`
-}
+// FeedItem is the conversation feed item shared by live events and feed reads.
+type FeedItem = assistantwire.FeedItem
 
 const (
 	feedPlan     = "plan"     // ref: the plan id
@@ -665,11 +658,24 @@ func (s *Service) appendFeedItem(ctx context.Context, id string, once bool, conv
 			return FeedItem{}, false, err
 		}
 	}
-	s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": conversation, "item": s.presentPlanFeed(ctx, it)})
+	s.broadcastFeedItem(ctx, conversation, s.presentPlanFeed(ctx, it))
 	if kind == feedReceipt {
 		s.interruptsSoon() // a task went on after being cut off (interruptions.go)
 	}
 	return it, true, nil
+}
+
+// broadcastFeedItem tells the apps of a feed item, unless its conversation is deleted (as event does). The message is a
+// literal with its event type, so the hub's TestBroadcastTypes reads it.
+func (s *Service) broadcastFeedItem(ctx context.Context, conversation string, item FeedItem) {
+	if s.conversationIDAvailable(ctx, conversation) != nil {
+		return
+	}
+	s.broadcastEvent(ctx, assistantwire.FeedEvent{
+		Conversation: conversation,
+		Item:         item,
+		Type:         assistantwire.FeedItemChanged,
+	})
 }
 
 const feedPage = 500

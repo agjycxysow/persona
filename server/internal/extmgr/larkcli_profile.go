@@ -278,6 +278,7 @@ func (h *Manager) newLarkCLIConnector(profile string) cliport.Connector {
 	var lc cliport.Connector
 	lc = cliport.NewConnector(cliwire.Config{Bin: cli.Bin, Profile: profile,
 		InboxPoll: cli.InboxPoll(), InboxPageLimit: cli.InboxPageLimit,
+		OwnBotAppID: h.botAppCredentialsID, // the channel config's bot: its own messages never return to Inbox
 		ResolveProfile: func(ctx context.Context) (string, error) {
 			if h.connectors.Get(cliwire.ConnectorID) != lc {
 				return "", errBotSettingsUnread // a retired instance never owns current-account calls

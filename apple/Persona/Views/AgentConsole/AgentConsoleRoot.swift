@@ -29,7 +29,7 @@ import os
         switch tab {
         case .assistant, .chats, .settings:
             front = tab
-        case .feishu:
+        case .messages:
             front = .chats
             model.selectedTab = .chats
         case .mail:
@@ -52,10 +52,10 @@ struct AgentConsoleRoot: View {
 
     // Keep the TabView out of View.Body's associated-type witness (the iOS 27 TestFlight abort is in BodyAccessor).
     @ViewBuilder private var content: some View {
-        // A relaunch can restore .feishu or .mail from before the template. The console has neither tab; map it before
+        // A relaunch can restore .messages or .mail from before the template. The console has neither tab; map it before
         // TabView reads the selection rather than letting UIKit see a value its current tab set does not contain.
         let selected: AppTab = switch model.selectedTab {
-        case .chats, .feishu: .chats
+        case .chats, .messages: .chats
         case .settings: .settings
         default: .assistant
         }

@@ -719,7 +719,13 @@ export function LarkReadSection({ connector, status, waitsForApp, autoStart, rel
 
 
 /** Group policies use the same acknowledged save as the other bot settings. */
-export function TopicGroups({ status, saving, save }: { status: FeishuBotStatus; saving: boolean; save: (groups: BotTopicChat[]) => Promise<boolean> }) {
+export function TopicGroups({ status, saving, save, title, prependRows }: {
+  status: FeishuBotStatus;
+  saving: boolean;
+  save: (groups: BotTopicChat[]) => Promise<boolean>;
+  title?: string;
+  prependRows?: React.ReactNode;
+}) {
   const groups = status.topic_chats ?? [];
   const [adding, setAdding] = useState(false);
   const [chatID, setChatID] = useState("");
@@ -734,7 +740,8 @@ export function TopicGroups({ status, saving, save }: { status: FeishuBotStatus;
     }
   };
   return (
-    <Group title={t("settings-feishubot.topic_groups")} footer={t("settings-feishubot.topic_policy_footer")} anchor="topic-groups">
+    <Group title={title ?? t("settings-feishubot.topic_groups")} footer={t("settings-feishubot.topic_policy_footer")} anchor="topic-groups">
+      {prependRows}
       <Row label={t("settings-feishubot.topic_home")} hint={t("settings-feishubot.topic_home_hint")} wrapHint stackOnNarrow>
         <select aria-label={t("settings-feishubot.topic_home")} className={settingsInputClass} disabled={saving || !groups.length} value={groups.find((g) => g.home)?.chat_id ?? ""}
           onChange={(e) => void save(groups.map((g) => ({ ...g, home: g.chat_id === e.target.value })))}>

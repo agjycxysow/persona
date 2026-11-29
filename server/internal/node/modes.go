@@ -212,6 +212,12 @@ func (n *Node) persistModes(id, mode, effort string, explicit ...bool) {
 	n.state.put(id, st)
 }
 
+// claudeResumeRecord: st is a terminal Claude Agent's record whose AppMode is the explicit mode it resumes in
+// (backfillMode, #18250).
+func claudeResumeRecord(st sessionState) bool {
+	return st.AppModeExplicit && st.Pane != "" && st.Launcher != "" && launcherAgentType(st.Launcher) == "claude"
+}
+
 // currentModes is the session's mode and effort: from its transcript, or what the app set since.
 func (n *Node) currentModes(id string, m quickMeta) (mode, effort string) {
 	return n.currentModesWithEffort(id, m, "", time.Time{})
@@ -226,7 +232,9 @@ func (n *Node) currentModesWithEffort(id string, m quickMeta, confirmed string, 
 	// only the node changes them, and a transcript keeps recording the mode it was started in until the next prompt.
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok {
-			if st.AppMode != "" {
+			// A terminal Claude Agent's AppMode is only its resume mode (backfillMode, #18250): what its transcript
+			// records since is newer.
+			if st.AppMode != "" && (mode == "" || !claudeResumeRecord(st) || n.isAssistantSession(id)) {
 				mode = st.AppMode
 			}
 			if st.AppEffort != "" {
@@ -497,6 +505,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			return err
 		}
 		n.noteModes(id, mode, "")
+		n.followClaudeResumeMode(id, mode, true) // a herdr restore resumes it in the owner's pick (#18250)
 		if modeChanged {
 			applied = true
 		}

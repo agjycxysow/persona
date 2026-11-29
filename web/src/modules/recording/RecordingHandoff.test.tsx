@@ -41,7 +41,7 @@ const site = agent("site", { title: "Website redesign", updated_at: "2026-11-15T
 const board = agent("board", { title: "Data board" });
 
 const render = (props: { hasTranscript?: boolean; again?: MeetingHandoff } = {}) => act(() => root.render(
-  <RecordingHandoffDialog id={ID} hasTranscript={props.hasTranscript ?? true} auth={{ headers: {} }} again={props.again} onClose={closed} onDone={done} />,
+  <RecordingHandoffDialog id={ID} agents={meetingAgents(Object.values(world.sessions).flat() as Session[], machines)} hasTranscript={props.hasTranscript ?? true} auth={{ headers: {} }} again={props.again} onClose={closed} onDone={done} />,
 ));
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label)!;
 const radios = () => [...document.querySelectorAll<HTMLButtonElement>("[role=radio]")];
@@ -88,7 +88,7 @@ describe("the Agents a meeting is offered to (#8852)", () => {
       ],
       off: [agent("away", { machine_id: "off" })],
     };
-    expect(meetingAgents(sessions, machines).map((s) => s.session_id)).toEqual(["site", "sends"]);
+    expect(meetingAgents(Object.values(sessions).flat(), machines).map((s) => s.session_id)).toEqual(["site", "sends"]);
   });
 
   it("reads the latest hand-off from the detail, skipping what it can't read", () => {
@@ -108,6 +108,28 @@ describe("the Agents a meeting is offered to (#8852)", () => {
 });
 
 describe("handing a meeting to an Agent on the web (#8852)", () => {
+  it("searches every eligible Agent and lets a result past the eighth receive the meeting", async () => {
+    world.sessions = { mac: [site, ...Array.from({ length: 10 }, (_, i) => agent(`number-${i}`)), agent("last", { title: "Delivery reviewer", space_name: "Release workspace" })] };
+    await render();
+    expect(radios()).toHaveLength(12);
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="Search Agents"]')!;
+    const setQuery = (text: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, text);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    setQuery("missing");
+    expect(radios()).toHaveLength(0);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe("No matching Agents");
+    expect(button("Send").disabled).toBe(true);
+    setQuery("  RELEASE WORKSPACE  ");
+    expect(radios()).toHaveLength(1);
+    expect(radios()[0].textContent).toContain("Delivery reviewer");
+    expect(button("Send").disabled).toBe(true);
+    act(() => radios()[0].click());
+    act(() => button("Send").click());
+    expect(JSON.parse(String(requests[0].init.body))).toMatchObject({ session_id: "last", title: "Delivery reviewer" });
+  });
+
   it("picks the latest Agent and sends the minutes without the transcript unless asked", async () => {
     await render();
     expect(radios().map((r) => r.textContent)).toEqual([expect.stringContaining("Website redesign"), expect.stringContaining("Data board")]);

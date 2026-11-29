@@ -10,6 +10,8 @@ import { chosenManager, defaultManager, pinManager, resetManagerChoice, setRoste
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const path = "/api/v1/extensions/notes/-/icon?v=1.0.0";
 const apiPath = path.slice("/api/v1".length);
+const navPath = "/api/v1/extensions/notes/-/nav-icon?v=1.0.0";
+const navApiPath = navPath.slice("/api/v1".length);
 const catalog = `/api/v1/extensions/-/catalog/official/notes/icon?sha256=${"a".repeat(64)}`;
 let host: HTMLDivElement, root: Root;
 let created: ReturnType<typeof vi.fn>, revoked: ReturnType<typeof vi.fn>;
@@ -26,12 +28,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 it("authenticates only exact raw hub icon routes, including HTTP and proxy prefixes", () => {
-  for (const value of [path, catalog]) expect(extensionLogoSource(value)).toEqual({ path: value.slice(7) });
+  for (const value of [path, navPath, catalog]) expect(extensionLogoSource(value)).toEqual({ path: value.slice(7) });
   expect(extensionLogoSource(`http://hub.example/prefix${path}`, "http://hub.example", "/prefix")).toEqual({ path: apiPath });
+  expect(extensionLogoSource(`http://hub.example/prefix${navPath}`, "http://hub.example", "/prefix")).toEqual({ path: navApiPath });
   expect(extensionLogoSource(`https://hub.example${path}`, "https://hub.example")).toEqual({ path: apiPath });
+  expect(extensionLogoSource(`https://hub.example${navPath}`, "https://hub.example")).toEqual({ path: navApiPath });
   expect(extensionLogoSource(`https://other.example${path}`, "https://hub.example")).toHaveProperty("publicURL");
   expect(extensionLogoSource("https://images.example/logo.png")).toEqual({ publicURL: "https://images.example/logo.png" });
   for (const value of [undefined, "", "//other.example" + path, "/logo.png", path + "&token=anything", path + "#fragment",
+    navPath + "&token=anything", navPath + "#fragment", navPath.replace("nav-icon", "other-icon"),
     path.replace("notes", ".."), path.replace("notes", "%2e%2e"), path.replace("notes", "notes/../notes"),
     path.replace("notes", "notes%2fextra"), path.replace("/-/", "/"), path.replace("/notes/", "/notes\\/"),
     "data:image/png;base64,AAA", "http://other.example/logo.png", "https://user:pass@hub.example" + path]) {

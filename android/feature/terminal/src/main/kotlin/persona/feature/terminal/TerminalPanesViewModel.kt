@@ -10,6 +10,7 @@ import persona.core.contracts.api.PanesResponse
 import persona.core.contracts.api.SessionsRepository
 import persona.core.contracts.api.TerminalAddress
 import persona.core.contracts.api.TerminalPanes
+import persona.core.domain.engines.HostAbilities
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -79,11 +80,16 @@ class TerminalPanesViewModel(private val panes: TerminalPanes, private val sessi
         if (preview.closed.isEmpty()) _events.emit(TerminalPanesEvent.NoFinished)
         else {
             val bySession = sessions.sessions.value.filter { it.machineId == machineId }.associateBy { it.sessionId }
-            val listed = listing.value[machineId]?.response?.hosts.orEmpty().flatMap { it.panes }.associateBy { it.pane }
+            val hosts = listing.value[machineId]?.response?.hosts.orEmpty()
+            val listed = hosts.flatMap { it.panes }.associateBy { it.pane }
+            val abilitiesByPane = hosts.flatMap { host ->
+                val hostAbilities = HostAbilities.of(host)
+                host.panes.map { it.pane to hostAbilities }
+            }.toMap()
             val rows = preview.closed.map { candidate ->
                 val item = (listed[candidate.pane] ?: PaneItem(candidate.pane)).copy(
                     agent = null, sessionId = null, agentSession = candidate.sessionId)
-                pane(machineId, item, bySession[candidate.sessionId], null)
+                pane(machineId, item, bySession[candidate.sessionId], null, abilitiesByPane[candidate.pane] ?: HostAbilities.ALL)
             }
             _confirmation.value = FinishedConfirmation(machineId, preview, rows)
         }

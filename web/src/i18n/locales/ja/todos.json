@@ -266,7 +266,6 @@
   "calendar_close": "閉じる",
   "ask_ok": "OK",
   "ask_answer": "チャットで答える",
-  "ask_answer_hint": "おすすめがないので、元の会話で答えてください。",
   "ask_failed": "できませんでした：{error}",
   "ask_resend": "もう一度送信",
   "ask_held": "次のブリーフィングで届きます",

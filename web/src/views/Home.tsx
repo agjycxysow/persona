@@ -36,7 +36,7 @@ import { useRoster } from "../lib/managers";
 import { sessionLauncher } from "../lib/model-switch";
 import { effortTitle } from "../lib/session-actions";
 import { modelList, pillView, useModelLists } from "../lib/session-models";
-import { heldDelivery, makeSessionLookup, orphanedLine, TODO_TONE_CLASS } from "../lib/todos";
+import { heldDelivery, makeSessionLookup, orphanedLine, TODO_STATUS_INFO, TODO_TONE_CLASS } from "../lib/todos";
 import { todoLook } from "../lib/todo-wait-reason";
 import { BUSY_MOTION, spinStyle } from "../lib/busy-motion";
 import type { AgentState, Interaction, Machine, Session } from "../lib/types";
@@ -402,9 +402,11 @@ function taskAgentLine({ agents, lead }: Pick<HomeTask, "agents" | "lead">, mach
 // delivery, then who works on it (taskAgentLine). The PR link is beside the title link, not inside it. On a touch
 // screen the title link's overlay spans the card, so a tap anywhere on it opens the task; the PR link sits above it.
 function TaskCard({ task, machine }: { task: HomeTask; machine: (mid: string) => string }) {
-  const { todo, status } = task;
+  const { todo, status, subtasks, subtasksWorking } = task;
   // its state word and tone; a waiting one's say what it waits on, attention only on the owner (#11090)
-  const look = todoLook(todo, status, task.wait, status);
+  const look = subtasksWorking
+    ? { label: t("home.task_subtasks_working"), tone: TODO_STATUS_INFO.working.tone }
+    : todoLook(todo, status, task.wait, status);
   useModelLists(); // a model list the pill reads later names the model here too
   const to: Route = { name: "todos", id: todo.id };
   const held = heldDelivery(todo);
@@ -422,13 +424,14 @@ function TaskCard({ task, machine }: { task: HomeTask; machine: (mid: string) =>
       </div>
       <TodoStageBar stage={todo.stage} stageKind={todo.stage_kind} prURL={todo.pr_url} done={todo.stage_done} />
       {/* the lines under the stage bar sit at the card's bottom, so a row of cards of one height lines up */}
-      {(line || orphan) && (
+      {(line || subtasks || orphan) && (
         <div className="mt-auto flex flex-col gap-2">
-          {/* the other agents' count stays when the line is cut short */}
-          {line && (
-            <p data-task-agents className={cx("flex min-w-0 gap-1 text-[11.5px]", held ? "text-orange" : "text-ink-3")}>
-              <span className="truncate">{line}</span>
+          {/* The Agent and subtask counts stay when the metadata is cut short. */}
+          {(line || subtasks) && (
+            <p data-task-agents={line ? true : undefined} className={cx("flex min-w-0 gap-1 text-[11.5px]", held ? "text-orange" : "text-ink-3")}>
+              {line && <span className="truncate">{line}</span>}
               {more > 0 && <span className="shrink-0 tabular-nums">{t("home.task_agents_more", { count: more })}</span>}
+              {subtasks && <span className="ml-auto shrink-0 tabular-nums text-ink-3">{t("todos.detail_subtasks_section", { done: subtasks.done, total: subtasks.total })}</span>}
             </p>
           )}
           {/* nobody is working on it (#3618): the hub's finding and why; a card that waits for the user says that instead */}
@@ -690,11 +693,11 @@ function FailedOutboxRow({ item, i, machine }: { item: ActionableOutbox; i: numb
         title={title}
         tags={rowTags(title, [machine, session.space_name, tabLabel(session)])}
         detail={t(entry.inDoubt ? "home.outbox_uncertain" : "home.outbox_failed", { reason })}
-        pill={<Pill>{t(entry.inDoubt ? "chat-outboxbubbles.check" : "home.not_sent")}</Pill>}
+        pill={!entry.inDoubt || entry.checkFailed ? <Pill>{t(entry.inDoubt ? "chat-outboxbubbles.check" : "home.not_sent")}</Pill> : undefined}
         actions={
           <div className="flex flex-wrap gap-1.5 px-3 pb-2 pl-10.5">
             {entry.inDoubt ? (
-              <Button testId="outbox-check" busy={busy} onClick={() => void run(async () => {
+              entry.checkFailed && <Button testId="outbox-check" busy={busy} onClick={() => void run(async () => {
                 if (await checkOutbox(mid, sid, entry.id) === "unknown") toast(t(heldOnComputer(entry) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
               })}>{t("chat-outboxbubbles.check")}</Button>
             ) : (

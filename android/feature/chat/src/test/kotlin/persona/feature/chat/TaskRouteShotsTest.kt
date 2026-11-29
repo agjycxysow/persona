@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -64,6 +65,7 @@ import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.DraftUploadState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.InteractionCenter
 import persona.core.contracts.api.MessageSender
@@ -99,10 +101,12 @@ class TaskRouteShotsTest {
         Todo("task-web", web.title, origin = "main", createdAt = "2026-11-12T09:00:00Z", agents = listOf(TodoAgent(web.machineId, web.sessionId, cwd = web.cwd))),
         Todo("task-release", release.title, origin = "main", createdAt = "2026-11-12T09:10:00Z",
             agents = listOf(TodoAgent(release.machineId, release.sessionId, cwd = release.cwd))),
+        Todo("task-empty", "Write a launch note", origin = "main", createdAt = "2026-11-12T09:20:00Z"),
         Todo("task-old", "Rotate the signing keys", origin = "main", createdAt = "2026-11-11T09:00:00Z", doneAt = "2026-11-11T10:00:00Z"),
     )
 
     private val routed = mutableListOf<Triple<String, String, String>>()
+    private val opened = mutableListOf<SessionKey>()
     private var routeHandler: suspend (String, String, String) -> FeedItem = { _, _, _ -> error("not used") }
     private val api = object : TasksApi {
         override suspend fun todos() = todos
@@ -165,6 +169,12 @@ class TaskRouteShotsTest {
         File(output, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    private fun dialogShot(name: String) {
+        val image = rule.onNode(isDialog()).captureToImage().asAndroidBitmap()
+        val output = File("build/task-route-shots").also { it.mkdirs() }
+        File(output, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     @Test fun aDisconnectedRoutedSendKeepsTheDraftAndRouteForRetry() {
         val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
         tasks.setRoute("main", "task-release")
@@ -177,7 +187,7 @@ class TaskRouteShotsTest {
         rule.setContent {
             PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
                 ChatScreen(main, chats, sender, interactions, sessions, {},
-                    chrome = ChatChromeBindings(tasks = tasks, onOpenSession = {}),
+                    chrome = ChatChromeBindings(tasks = tasks, onOpenSession = { opened += it }),
                     renderStyle = ChatRenderStyle.Assistant, composerState = composer,
                     onDraftChanged = { observed += it }, embedded = true, showTopBar = false)
             }
@@ -215,6 +225,91 @@ class TaskRouteShotsTest {
         assertTrue(ordinarySends.isEmpty())
     }
 
+    @Test fun aRoutedAttachmentAsksAndCanGoThroughPersonaInstead() {
+        val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
+        tasks.setRoute("main", "task-release")
+        val composer = ChatComposerState(ChatComposerDraft("Look at this", listOf(
+            ComposerAttachment("a", "notes.pdf", "", image = false, path = "/uploads/notes.pdf",
+                uploadState = DraftUploadState.Uploaded),
+        )))
+        var dark by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(400.dp).height(760.dp).background(PersonaTheme.palette.background).testTag("task-route-shot")) {
+                    ChatScreen(main, chats, sender, interactions, sessions, {},
+                        chrome = ChatChromeBindings(tasks = tasks, onOpenSession = { opened += it }),
+                        renderStyle = ChatRenderStyle.Assistant, composerState = composer, embedded = true, showTopBar = false)
+                }
+            }
+        }
+        settle()
+
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Attachments can't be sent straight to this task yet. Send through Persona to forward, or open the task chat and attach them there.").assertExists()
+        for (isDark in listOf(false, true)) {
+            dark = isDark
+            settle()
+            dialogShot("route-attachment-dialog-glass-${if (isDark) "dark" else "light"}")
+        }
+        rule.onNodeWithText("Send to Persona").performClick()
+        rule.waitUntil(10_000) { ordinarySends.isNotEmpty() }
+        settle()
+        assertEquals(emptyMap<String, String>(), tasks.routes.value)
+        assertTrue(routed.isEmpty())
+    }
+
+    @Test fun aRoutedAttachmentOpensTheTasksLeadChat() {
+        val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
+        tasks.setRoute("main", "task-release")
+        val composer = ChatComposerState(ChatComposerDraft("Look at this", listOf(
+            ComposerAttachment("a", "notes.pdf", "", image = false, path = "/uploads/notes.pdf",
+                uploadState = DraftUploadState.Uploaded),
+        )))
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(400.dp).height(760.dp)) {
+                    ChatScreen(main, chats, sender, interactions, sessions, {},
+                        chrome = ChatChromeBindings(tasks = tasks, onOpenSession = { opened += it }),
+                        renderStyle = ChatRenderStyle.Assistant, composerState = composer, embedded = true, showTopBar = false)
+                }
+            }
+        }
+        settle()
+
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Open task chat").performClick()
+        settle()
+        assertEquals(listOf(SessionKey("computer-b", "release")), opened)
+        assertEquals("task-release", tasks.routes.value["main"])
+        assertTrue(routed.isEmpty())
+        assertTrue(ordinarySends.isEmpty())
+    }
+
+    @Test fun aRoutedAttachmentFallsBackToTheTaskDetailWithoutALeadAgent() {
+        val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
+        tasks.setRoute("main", "task-empty")
+        val composer = ChatComposerState(ChatComposerDraft("Look at this", listOf(
+            ComposerAttachment("a", "notes.pdf", "", image = false, path = "/uploads/notes.pdf",
+                uploadState = DraftUploadState.Uploaded),
+        )))
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(400.dp).height(760.dp)) {
+                    ChatScreen(main, chats, sender, interactions, sessions, {},
+                        chrome = ChatChromeBindings(tasks = tasks, onOpenSession = { opened += it }),
+                        renderStyle = ChatRenderStyle.Assistant, composerState = composer, embedded = true, showTopBar = false)
+                }
+            }
+        }
+        settle()
+
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Open task chat").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("Starting the agent").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(opened.isEmpty())
+        assertEquals("task-empty", tasks.routes.value["main"])
+    }
+
     @Test fun theRouteChipAndTheTaskListInEveryStyle() {
         val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
         val composer = ChatComposerState()
@@ -232,7 +327,7 @@ class TaskRouteShotsTest {
                 PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                     Box(Modifier.width(400.dp).height(760.dp).background(PersonaTheme.palette.background).testTag("task-route-shot")) {
                         ChatScreen(main, chats, sender, interactions, sessions, {},
-                            chrome = ChatChromeBindings(tasks = tasks, onOpenSession = {}),
+                            chrome = ChatChromeBindings(tasks = tasks, onOpenSession = { opened += it }),
                             renderStyle = ChatRenderStyle.Assistant, composerState = composer, embedded = true, showTopBar = false)
                     }
                 }

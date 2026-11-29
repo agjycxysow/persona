@@ -20,7 +20,9 @@ final class MessagePersonaActionButtonTests: XCTestCase {
     }
 
     @MainActor private var springboard: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.springboard") }
-    @MainActor private var settings: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.Preferences") }
+    /// The Settings app: another app, with no style to pin (`UITestStyleTests` reads `let … = XCUIApplication(bundleIdentifier:`).
+    private static let settingsID = "com.apple.Preferences"
+    @MainActor private var settings: XCUIApplication { XCUIApplication(bundleIdentifier: Self.settingsID) }
 
     @MainActor private func shot(_ name: String) {
         guard let dir = ProcessInfo.processInfo.environment["PERSONA_SHOTS"] else { return }
@@ -48,7 +50,7 @@ final class MessagePersonaActionButtonTests: XCTestCase {
 
     /// Settings › Action Button on `mode`'s page (swiped to, the page's title says it).
     @MainActor private func actionButtonPage(_ mode: String) {
-        let settings = settings
+        let settings = XCUIApplication(bundleIdentifier: Self.settingsID)
         settings.terminate()
         // English whatever the simulator's language, so the pages and pickers are found by their titles.
         settings.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]

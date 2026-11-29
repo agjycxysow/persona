@@ -2,9 +2,11 @@ package voice
 
 import (
 	"encoding/json"
-	"github.com/coder/websocket"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // readApp pumps the app's frames until it hangs up.
@@ -44,11 +46,12 @@ func (c *conversation) readApp() {
 			continue
 		}
 		var msg struct {
-			Type       string `json:"type"`
-			Text       string `json:"text"`
-			ID         string `json:"id"`
-			ClearDraft string `json:"clear_draft"`
-			On         bool   `json:"on"`
+			Type             string `json:"type"`
+			Text             string `json:"text"`
+			ID               string `json:"id"`
+			ClearDraft       string `json:"clear_draft"`
+			On               bool   `json:"on"`
+			EchoCancellation *bool  `json:"echo_cancellation"`
 		}
 		if json.Unmarshal(b, &msg) != nil {
 			continue
@@ -88,7 +91,11 @@ func (c *conversation) readApp() {
 			}
 			c.mu.Unlock()
 			if !held && !c.sendUp(-1, w.text(text)) {
-				c.fail("语音会话还没连上，这句没发出去", false)
+				c.failCode(codeTextNotSent, i18n.T(c.language(), "voice-session.text_not_sent"), false)
+			}
+		case "audio_capabilities":
+			if c.version >= 2 && msg.EchoCancellation != nil {
+				c.updateEchoCancellation(*msg.EchoCancellation)
 			}
 		case "talk":
 			c.talkFrame(msg.On) // a Talk span opens or closes (meeting.go)
@@ -101,6 +108,16 @@ func (c *conversation) readApp() {
 				c.runs.resend(msg.ID, msg.ClearDraft)
 			}
 		}
+	}
+}
+
+func (c *conversation) updateEchoCancellation(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gate.echoes != !on {
+		c.gate.echoes = !on
+		c.gate.caption = time.Time{}
+		c.barge = barge{}
 	}
 }
 

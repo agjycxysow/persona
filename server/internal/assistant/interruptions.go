@@ -517,7 +517,7 @@ func (s *Service) refreshInterruptions(ctx context.Context) {
 				continue // the apps have it: sent before, or as stored
 			}
 			it.Body = body
-			s.event(ctx, map[string]any{"type": "assistant_feed", "conversation": conv, "item": it})
+			s.broadcastFeedItem(ctx, conv, it)
 		}
 	}
 }

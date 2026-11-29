@@ -30,6 +30,15 @@ func TestParsePSEnv(t *testing.T) {
 	}
 }
 
+func TestParsePSEnvChecked(t *testing.T) {
+	if _, complete := parsePSEnvChecked("  101 claude CLAUDE_CONFIG_DIR=/p/a\n"); !complete {
+		t.Fatal("a well-formed process line made the scan incomplete")
+	}
+	if _, complete := parsePSEnvChecked("  101 claude CLAUDE_CONFIG_DIR=/p/a\ngarbage\n"); complete {
+		t.Fatal("an unparsed non-empty line was treated as complete")
+	}
+}
+
 func TestParsePSEnvLauncherVars(t *testing.T) {
 	out := parsePSEnv("" +
 		"  201 claude --resume x ANTHROPIC_BASE_URL=https://gw.example.com/api ANTHROPIC_MODEL=model-a HOME=/home/me\n" +

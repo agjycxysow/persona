@@ -124,4 +124,15 @@ class SummaryRowsTest {
         assertNull(afterCompleteClear.startErrorCode)
         assertNull(afterCompleteClear.startErrorArgs)
     }
+
+    @Test fun summaryRowPreservesServiceTierAndServiceTiersFromCompleteRow() {
+        val tiers = listOf(
+            persona.core.contracts.ServiceTier("default", "Standard"),
+            persona.core.contracts.ServiceTier("priority", "Fast"),
+        )
+        val old = full.copy(serviceTier = "priority", serviceTiers = tiers)
+        val kept = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false).keepingDetails(old)
+        assertEquals("priority", kept.serviceTier)
+        assertEquals(tiers, kept.serviceTiers)
+    }
 }

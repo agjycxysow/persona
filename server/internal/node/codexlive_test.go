@@ -52,6 +52,7 @@ func TestLiveCodexCards(t *testing.T) {
 		run  func(*liveCodex, int) error
 	}{
 		{"async", (*liveCodex).caseAsync},
+		{"async-busy", (*liveCodex).caseAsyncBusy},
 		{"async-draft", (*liveCodex).caseAsyncDraft},
 		{"async-pane", (*liveCodex).caseAsyncPane},
 		{"async-at-computer", (*liveCodex).caseAsyncAtComputer},
@@ -379,7 +380,7 @@ func serviceError(plain string) string {
 	return ""
 }
 
-func ask(q string, opts ...string) string {
+func liveCodexAsk(q string, opts ...string) string {
 	return fmt.Sprintf("Use request_user_input_async to ask me exactly one question: %q with the options %s. Do nothing else, and end your turn right after asking.",
 		q, strings.Join(opts, ", "))
 }
@@ -397,7 +398,7 @@ func code(err error) string { return refusalCode(err) }
 // --- cases ---
 
 func (lc *liveCodex) caseAsync(n int) error {
-	if err := lc.type_(ask("Which fruit should the demo use?", "Apple", "Pear", "Plum")); err != nil {
+	if err := lc.type_(liveCodexAsk("Which fruit should the demo use?", "Apple", "Pear", "Plum")); err != nil {
 		return err
 	}
 	c, err := lc.card(proto.IxQuestion, true, 90*time.Second)
@@ -424,8 +425,46 @@ func (lc *liveCodex) caseAsync(n int) error {
 }
 
 // A draft at the computer: refused with it untouched; once it is cleared the answer goes in.
+func (lc *liveCodex) caseAsyncBusy(_ int) error {
+	prompt := "Use request_user_input_async to ask me which fruit to use (options Apple, Pear, Plum). " +
+		"Then immediately run sleep 30 as a shell command with a 30 second yield. Wait for it to finish and end the turn."
+	if err := lc.type_(prompt); err != nil {
+		return err
+	}
+	c, err := lc.card(proto.IxQuestion, true, 90*time.Second)
+	if err != nil {
+		return err
+	}
+	if err := lc.until(20*time.Second, "the sleeping command", func() bool {
+		plain := lc.plain()
+		return strings.Contains(plain, "background te") && codexWorking(plain)
+	}); err != nil {
+		return err
+	}
+	off := lc.size()
+	began := time.Now()
+	if err := lc.n.codexAnswerAtMode(bg, lc.id, c.ix.ID, c.ix.CreatedAt, answer(c, "Pear"), true); code(err) != proto.CodexAnswerBusy {
+		return fmt.Errorf("busy answer: %v (%s)", err, code(err))
+	}
+	lc.t.Logf("LIVE busy question refused before typing in %s", time.Since(began))
+	if err := lc.idle(90 * time.Second); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(bg, 45*time.Second)
+	defer cancel()
+	began = time.Now()
+	if err := lc.n.codexAnswerAtMode(ctx, lc.id, c.ix.ID, c.ix.CreatedAt, answer(c, "Pear"), true); err != nil {
+		return fmt.Errorf("idle answer: %w", err)
+	}
+	lc.t.Logf("LIVE idle answer confirmed in %s", time.Since(began))
+	if err := lc.rolloutAfter(off, time.Second, "send_user_message_question_reply", "Pear", c.ask.CallID); err != nil {
+		return err
+	}
+	return lc.noCards(5 * time.Second)
+}
+
 func (lc *liveCodex) caseAsyncDraft(n int) error {
-	if err := lc.type_(ask("Which port should the server use?", "8080", "9090")); err != nil {
+	if err := lc.type_(liveCodexAsk("Which port should the server use?", "8080", "9090")); err != nil {
 		return err
 	}
 	c, err := lc.card(proto.IxQuestion, true, 90*time.Second)
@@ -491,7 +530,7 @@ func (lc *liveCodex) caseAsyncPane(n int) error {
 
 // Answered at the computer first: the card goes, and the phone's answer is refused with nothing typed.
 func (lc *liveCodex) caseAsyncAtComputer(n int) error {
-	if err := lc.type_(ask("Which color should the footer be?", "Gray", "Black")); err != nil {
+	if err := lc.type_(liveCodexAsk("Which color should the footer be?", "Gray", "Black")); err != nil {
 		return err
 	}
 	c, err := lc.card(proto.IxQuestion, true, 90*time.Second)

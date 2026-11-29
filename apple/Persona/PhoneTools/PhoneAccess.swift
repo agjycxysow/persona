@@ -174,7 +174,20 @@ enum HealthAccess {
 
     static func cachedStatus() -> PhoneAuthStatus {
         guard HKHealthStore.isHealthDataAvailable() else { return .notNeeded }
-        return UserDefaults.standard.bool(forKey: askedKey) ? .granted : .notDetermined
+        if UserDefaults.standard.bool(forKey: askedKey) { return .granted }
+        // The flag lives in UserDefaults, which a reinstall or a restore can empty while HealthKit keeps Persona's
+        // answers. Health asks only from Settings (`PhoneDataSource.asksWhenUsed`), so a lost flag used to drop every
+        // health tool from the registration without a word: the hub then answered "not connected" for a phone that was
+        // open. HealthKit's own write statuses say whether the user saw the sheet `request()` shows.
+        guard askedByHealthKit() else { return .notDetermined }
+        UserDefaults.standard.set(true, forKey: askedKey)
+        return .granted
+    }
+
+    /// Whether HealthKit has an answer for any type `request()` asks to write: the user saw Persona's Health sheet.
+    /// (Read access is never reported, but a write status is, granted or denied.) Tests replace it.
+    static var askedByHealthKit: () -> Bool = {
+        HealthTool.writeTypes.contains { store.authorizationStatus(for: $0) != .notDetermined }
     }
 
     static func request() async -> PhoneAuthStatus {

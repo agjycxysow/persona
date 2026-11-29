@@ -1048,6 +1048,19 @@ func (s *Service) relayToTask(ctx context.Context, conversation, todoID, text st
 	return s.routeToTaskAs(ctx, conversation, todoID, text, routedRelay, guard)
 }
 
+func filterTaskRouteAgents(agents []proto.Session, restricted bool) (live []proto.Session, last proto.Session) {
+	if restricted {
+		agents = slices.DeleteFunc(agents, func(c proto.Session) bool {
+			return c.IsSubagent && (c.Status == proto.StatusDone || c.Status == proto.StatusOffline || c.Status == proto.StatusInterrupted)
+		})
+	}
+	live, last = liveTaskAgents(agents)
+	if restricted {
+		live = slices.DeleteFunc(live, func(c proto.Session) bool { return c.Capabilities != nil && !c.Capabilities.Send })
+	}
+	return live, last
+}
+
 // routeToTaskAs is routeToTaskChecked; relay marks the routed item it leaves ("": the owner's own words).
 func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text, relay string, guard func(Todo) bool) (FeedItem, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -1060,21 +1073,25 @@ func (s *Service) routeToTaskAs(ctx context.Context, conversation, todoID, text,
 	if !ok || t.Origin != conversation {
 		return FeedItem{}, i18n.Err("assistant-tasks.route_no_task")
 	}
-	agents := s.taskAgents(ctx, t)
-	if len(agents) == 0 {
-		// A failed session list is not an answer. Retry with reachability before deciding that the task genuinely has
-		// no Agent, or a transient lookup could end a decision as if the Agent were gone.
+	restricted := relay != "" || guard != nil
+	live, last := filterTaskRouteAgents(s.taskAgents(ctx, t), restricted)
+	if len(live) == 0 && (restricted || last.SessionID == "") {
+		// A stopped Agent on one machine cannot establish whether a worker on another machine can take the decision.
 		reachedAgents, reached := s.taskAgentsReached(ctx, t)
-		if !reached {
+		var currentLast proto.Session
+		live, currentLast = filterTaskRouteAgents(reachedAgents, restricted)
+		if !reached && (!restricted || len(live) == 0) {
 			return FeedItem{}, i18n.Err("assistant-tasks.route_offline")
 		}
-		agents = reachedAgents
+		// A checked route can still use the stopped Agent's launch settings if its row disappeared on the recheck.
+		if currentLast.SessionID != "" || relay != "" {
+			last = currentLast
+		}
 	}
-	if len(agents) == 0 {
-		return FeedItem{}, agentUnavailable("assistant-tasks.route_no_agent")
-	}
-	live, last := liveTaskAgents(agents)
 	if len(live) == 0 { // every agent has stopped (read-only, #4754): the user's message starts a new one (tasks_successor.go)
+		if last.SessionID == "" {
+			return FeedItem{}, agentUnavailable("assistant-tasks.route_no_agent")
+		}
 		if guard != nil {
 			cur, ok := s.todoNow(todoID)
 			if !ok || !guard(cur) {

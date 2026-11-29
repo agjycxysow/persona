@@ -121,6 +121,9 @@ func (c *conversation) connect(woken bool) error {
 		}
 		c.started, c.outRate = true, outRate
 		ready := map[string]any{"type": "ready", "input_rate": p.inputRate(), "output_rate": outRate, "model": c.modelID, "voice": nilIfEmpty(voice)}
+		if !c.dictation {
+			ready["streaming_tts"] = c.tts != nil
+		}
 		if c.dictation {
 			ready["protocol"], ready["features"], ready["voice"] = infoProtocol, features, nil
 		} else if c.version >= 2 {

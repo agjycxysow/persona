@@ -14,6 +14,7 @@ data class ExtensionAuth(
     val title: String = "",
     val description: String? = null,
     val page: String? = null,
+    val flows: List<String>? = null,
     val state: String = "",
     val account: String? = null,
     val message: String? = null,
@@ -23,6 +24,8 @@ data class ExtensionAuth(
     val signedIn: Boolean get() = state == SignedIn
     /** Not signed in, or no longer: the list says so and installing leads to signing in. */
     val needsSignIn: Boolean get() = state == SignedOut || state == Expired
+    /** Whether the extension declares loopback OAuth support (`manifest.auth.flows` contains `loopback_oauth`). */
+    val supportsLoopbackOAuth: Boolean get() = flows?.contains(FlowLoopbackOAuth) == true
 
     companion object {
         const val Unknown = "unknown"
@@ -31,6 +34,8 @@ data class ExtensionAuth(
         const val SignedIn = "signed_in"
         const val Expired = "expired"
         const val Error = "error"
+        const val FlowSteps = "steps"
+        const val FlowLoopbackOAuth = "loopback_oauth"
     }
 }
 

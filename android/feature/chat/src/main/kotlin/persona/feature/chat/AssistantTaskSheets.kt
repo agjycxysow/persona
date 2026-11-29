@@ -74,6 +74,8 @@ import persona.core.domain.answer.askingLine
 import persona.core.domain.answer.waitingCard
 import persona.core.domain.tasks.TaskNow
 import persona.core.domain.tasks.TaskState
+import persona.core.domain.tasks.indexPendingCards
+import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.isRemovable
 import persona.core.domain.tasks.orphanedLine
 import persona.core.domain.tasks.planTaskOf
@@ -143,12 +145,14 @@ private fun TaskDetailSheet(todoId: String, host: AssistantTaskHost, onDismiss: 
             TaskGone()
             return@JSheet
         }
-        val state = host.tasks.stateOf(todo, host.sessions)
+        val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
+        val state = host.tasks.stateOf(todo, host.sessions, host.pending)
+        val supervisorHandling = todo.isSupervisorHandling(state, pendingCards)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             TaskMark(state)
             Column(Modifier.weight(1f)) {
                 Text(todo.title, style = PersonaTheme.type.title, color = PersonaTheme.palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(taskStateLine(todo, state).text(), style = PersonaTheme.type.caption,
+                Text(if (supervisorHandling) stringResource(R.string.chat_tray_supervisor_handling) else taskStateLine(todo, state).text(), style = PersonaTheme.type.caption,
                     color = if (taskStateLineCautions(todo, state)) PersonaTheme.palette.cautionText else PersonaTheme.palette.status(state.status()).text,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -166,11 +170,15 @@ private fun TaskDetailPage(todoId: String, host: AssistantTaskHost, onDismiss: (
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
     LaunchedEffect(todoId) { host.tasks.reloadTodos() }
     val todo = todos.firstOrNull { it.id == todoId }
-    val state = todo?.let { host.tasks.stateOf(it, host.sessions) }
+    val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
+    val state = todo?.let { host.tasks.stateOf(it, host.sessions, host.pending) }
+    val supervisorHandling = todo != null && state != null && todo.isSupervisorHandling(state, pendingCards)
     var menu by remember(todoId) { mutableStateOf(false) }
     JPage(
         title = todo?.title ?: stringResource(R.string.chat_task_detail_gone),
-        subtitle = if (todo != null && state != null) taskStateLine(todo, state).text() else null,
+        subtitle = if (todo != null && state != null) {
+            if (supervisorHandling) stringResource(R.string.chat_tray_supervisor_handling) else taskStateLine(todo, state).text()
+        } else null,
         onBack = onDismiss,
         actions = {
             if (state != null && state.isRemovable) TaskMoreButton { menu = true }
@@ -508,7 +516,8 @@ private fun TaskDetailActionRow(
 @Composable
 private fun TaskBoardSheet(host: AssistantTaskHost, onDismiss: () -> Unit) {
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
-    val rows = todos.filter { it.origin == host.conversation }.map { it to host.tasks.stateOf(it, host.sessions) }
+    val pendingCards = remember(host.pending) { indexPendingCards(host.pending) }
+    val rows = todos.filter { it.origin == host.conversation }.map { it to host.tasks.stateOf(it, host.sessions, host.pending) }
     val agents = host.tasks.agentsOf(host.conversation, host.sessions)
     var removing by remember { mutableStateOf<Todo?>(null) }
     JSheet(onDismiss, title = stringResource(R.string.chat_task_board_title), scrollable = true) {
@@ -522,9 +531,10 @@ private fun TaskBoardSheet(host: AssistantTaskHost, onDismiss: () -> Unit) {
             JSectionHeader(stringResource(title), count = count)
             tasks.forEachIndexed { index, (todo, state) ->
                 JGroupItem(GroupPosition.of(index, count)) {
-                    val lead = host.tasks.lead(todo, host.sessions)
+                    val lead = host.tasks.lead(todo, host.sessions, host.pending)
                     val asks = if (state == TaskState.NeedsYou) todo.waitingCard(lead, host.cards)?.askLine()?.text() else null
-                    JRow(todo.title, subtitle = boardSubtitle(todo, state, host, lead, asks).ifBlank { state.label.text() }, leading = { TaskMark(state) },
+                    val supervisorLabel = if (todo.isSupervisorHandling(state, pendingCards)) stringResource(R.string.chat_tray_supervisor_handling) else null
+                    JRow(todo.title, subtitle = boardSubtitle(todo, state, host, lead, asks, supervisorLabel).ifBlank { supervisorLabel ?: state.label.text() }, leading = { TaskMark(state) },
                         onClick = { host.sheet.value = TaskSheet.Task(todo.id) },
                         onLongClick = if (state.isRemovable) ({ removing = todo }) else null)
                 }
@@ -562,8 +572,15 @@ private val Todo.startFailure: String?
  * why it did not start, or what it is on now. A waiting task's card comes first: an agent that once failed to start
  * must not hide what the one now waiting asks (as the task card).
  */
-private fun boardSubtitle(todo: Todo, state: TaskState, host: AssistantTaskHost, lead: Session?, asks: String? = null): String {
-    val after = asks ?: todo.startFailure?.trim() ?: TaskNow.of(lead, state == TaskState.Working)?.text
+private fun boardSubtitle(
+    todo: Todo,
+    state: TaskState,
+    host: AssistantTaskHost,
+    lead: Session?,
+    asks: String? = null,
+    supervisorLabel: String? = null,
+): String {
+    val after = asks ?: todo.startFailure?.trim() ?: supervisorLabel ?: TaskNow.of(lead, state == TaskState.Working)?.text
     return listOfNotNull(todo.place(host, lead), after).filter(String::isNotBlank).joinToString(" · ")
 }
 

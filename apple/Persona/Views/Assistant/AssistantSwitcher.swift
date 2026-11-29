@@ -1,16 +1,15 @@
 import SwiftUI
 
-// The assistant switcher (docs/assistant/managers.md "Clients"): whenever the hub supplies a roster with an installed
-// current assistant, including a single assistant, the sidebar's header names it (the interface's word for a manager)
-// with whether it is online and where it runs, and opens the hub's assistants as a list: one row each with its state, the
-// current one checked, the default marked only when there are several installed assistants, one still installing with its
-// code's time left, and beside every other one than the current how much waits for the user there (`AssistantBadges`: its
-// agents waiting and its inbox's Needs You), then New Assistant and Manage Assistants… (Settings › Assistants). A
-// single-assistant roster therefore has one row without Default, followed by those two actions. The built-in assistant
-// has no row while the hub marks it `hidden` (#9055). The header's face carries a mark while another assistant has
-// something waiting. Picking one makes it the current assistant on this device (`AppModel.selectAssistantManager`, kept
-// for each hub across launches); picking one still installing shows how to install it. Without a roster, or without an
-// installed current assistant, the sidebar keeps the old Persona header.
+// The assistant header (docs/assistant/managers.md "Clients"): whenever the hub supplies a roster with an installed
+// current assistant, the sidebar names it (the interface's word for a manager) with whether it is online and where it
+// runs. One installed assistant is a static title; with several, the title opens the hub's assistants as a list: one row
+// each with its state, the current one checked, the default marked, one still installing with its code's time left, and
+// beside every other one than the current how much waits for the user there (`AssistantBadges`: its agents waiting and
+// its inbox's Needs You), then New Assistant and Manage Assistants… (Settings › Assistants). The built-in assistant has
+// no row while the hub marks it `hidden` (#9055). The header's face carries a mark while another assistant has something
+// waiting. Picking one makes it the current assistant on this device (`AppModel.selectAssistantManager`, kept for each hub
+// across launches); picking one still installing shows how to install it. Without a roster, or without an installed
+// current assistant, the sidebar keeps the old Persona header.
 //
 // With several hubs (docs/protocol/multi-hub.md, #12594) the list starts with them: one row per group, the current hub
 // checked, then the current hub's assistants under its name, so the switcher picks "hub › its assistants" in one place.
@@ -150,6 +149,56 @@ struct AssistantWaitingDot: View {
             .overlay(Circle().strokeBorder(ring, lineWidth: Theme.Size.lineMedium))
             .scaledFrame(width: Theme.Size.dotXL, height: Theme.Size.dotXL)
             .accessibilityHidden(true)
+    }
+}
+
+/// The sidebar's header with exactly one installed assistant: the same face, name and state as the switcher, without a
+/// control that has nothing to switch to. A second installed assistant replaces it with `AssistantSwitcherHeader`; adding
+/// one stays reachable in Settings › Assistants.
+struct AssistantStaticHeader: View {
+    var manager: HubManager
+    var nameFont: Font
+    var faceGap = Theme.Space.m
+
+    var body: some View {
+        HStack(spacing: faceGap) {
+            PersonaAvatar(size: Theme.Size.avatar)
+                .overlay(alignment: .bottomTrailing) {
+                    AssistantStateDot(tone: ManagersText.status(manager, now: .now).tone)
+                }
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                Text(manager.name)
+                    .font(nameFont)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.s) {
+                        Text(AssistantSwitcherText.line(manager, now: .now))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        HubSwitcher(compact: true)
+                    }
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(AssistantSwitcherText.line(manager, now: .now))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HubSwitcher(compact: true, fitsWidth: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scaledFrame(minHeight: Theme.Size.tapTarget)
+        .accessibilityIdentifier("assistant-title")
     }
 }
 

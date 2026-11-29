@@ -57,9 +57,11 @@ func (m *Machine) nodeHome() string {
 	return m.info.Home
 }
 
-// claudeDirs: the directories the node is told to look in — configured, then remembered — without blocked ones.
-func (m *Machine) claudeDirs(ctx context.Context) []string {
-	dirs := slices.Clone(m.cfg.ClaudeConfigDirs)
+// claudeDirsParams returns the mixed directories the node is told to look in — configured, start, then remembered —
+// without blocked ones, and the configured subset of that list. Both are computed from one blocked-pattern read so a
+// concurrent rule change cannot make the subset disagree with the mixed list.
+func (m *Machine) claudeDirsParams(ctx context.Context) (dirs, configured []string) {
+	dirs = slices.Clone(m.cfg.ClaudeConfigDirs)
 	// Where Persona's own claudes keep their sessions is looked in too, even before one of them runs.
 	if d := m.cfg.ClaudeStartDir; d != "" && !slices.Contains(dirs, d) {
 		dirs = append(dirs, d)
@@ -75,7 +77,19 @@ func (m *Machine) claudeDirs(ctx context.Context) []string {
 		}
 	}
 	blocked, home := m.blockedClaudeDirs(ctx), m.nodeHome()
-	return slices.DeleteFunc(dirs, func(d string) bool { return proto.ClaudeDirBlocked(d, home, blocked) })
+	configured = []string{}
+	for _, d := range m.cfg.ClaudeConfigDirs {
+		if !proto.ClaudeDirBlocked(d, home, blocked) {
+			configured = append(configured, d)
+		}
+	}
+	return slices.DeleteFunc(dirs, func(d string) bool { return proto.ClaudeDirBlocked(d, home, blocked) }), configured
+}
+
+// claudeDirs: the directories the node is told to look in — configured, then remembered — without blocked ones.
+func (m *Machine) claudeDirs(ctx context.Context) []string {
+	dirs, _ := m.claudeDirsParams(ctx)
+	return dirs
 }
 
 // withClaudeDirs is a node.configure's params with the config directories added when they name neither claude_dirs
@@ -96,7 +110,8 @@ func (m *Machine) withClaudeDirs(ctx context.Context, params any) any {
 	if dirs || keep {
 		return params
 	}
-	list, err := json.Marshal(m.claudeDirs(ctx))
+	listDirs, configured := m.claudeDirsParams(ctx)
+	list, err := json.Marshal(listDirs)
 	if err != nil {
 		return params
 	}
@@ -104,6 +119,11 @@ func (m *Machine) withClaudeDirs(ctx context.Context, params any) any {
 		fields = map[string]json.RawMessage{}
 	}
 	fields["claude_dirs"] = list
+	explicit, err := json.Marshal(configured)
+	if err != nil {
+		return params
+	}
+	fields["claude_config_dirs"] = explicit
 	return fields
 }
 
@@ -126,7 +146,8 @@ func (m *Machine) usageWindows() bool { return m.cfg.UsageWindows == nil || *m.c
 // connected: it is done again when it is), then, when own, the manager's own (Options.NodeCalls: the managed launchers
 // with their keys; not on a machine the hub says is another manager's now).
 func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *devicewire.ConnectedReply, own bool) {
-	params := map[string]any{"machine_id": m.cfg.ID, "claude_dirs": m.claudeDirs(ctx),
+	dirs, configured := m.claudeDirsParams(ctx)
+	params := map[string]any{"machine_id": m.cfg.ID, "claude_dirs": dirs, "claude_config_dirs": configured,
 		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),
 		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx),
 		"botmux":                 m.botmux(ctx), "claude_start_dir": m.cfg.ClaudeStartDir,
@@ -303,7 +324,8 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 	defer cancel()
 	// botmux too: this can come between the connection and its own node.configure, and the session list that follows
 	// must not be the node's first word on it (an older hub's, node/hostbotmux.go useBotmux).
-	if err := m.call(ctx, "node.configure", map[string]any{"claude_dirs": m.claudeDirs(ctx),
+	dirs, configured := m.claudeDirsParams(ctx)
+	if err := m.call(ctx, "node.configure", map[string]any{"claude_dirs": dirs, "claude_config_dirs": configured,
 		"claude_dirs_blocked": m.blockedClaudeDirsParam(ctx), "agent_dirs_blocked": m.blockedAgentDirsParam(ctx),
 		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(ctx),
 		"botmux":                 m.botmux(ctx)}, nil); err != nil {

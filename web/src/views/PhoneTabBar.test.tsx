@@ -40,4 +40,13 @@ describe("the phone's tab bar", () => {
     expect(renderToStaticMarkup(<PhoneTabBarView tab="assistant" waiting={2} />)).toContain('aria-label="Agents，2 个需要你"');
     expect(renderToStaticMarkup(<PhoneTabBarView tab="assistant" waiting={0} />)).not.toContain("需要你");
   });
+
+  it("includes Messages as a first-class tab only when Messages on Home is enabled", () => {
+    expect(phoneTabOf({ name: "messages", path: [] }, undefined, false)).toBeUndefined();
+    expect(phoneTabOf({ name: "messages", path: [] }, undefined, true)).toBe("messages");
+    expect(phoneTabOf({ name: "messages", path: ["source", "community_dm", "c1"] }, undefined, true)).toBeUndefined();
+    const html = renderToStaticMarkup(<PhoneTabBarView tab="messages" waiting={0} showMessages />);
+    expect(html).toMatch(/<a href="\/messages" aria-current="page" aria-label="消息"/);
+    expect(html.match(/<a /g)).toHaveLength(5);
+  });
 });

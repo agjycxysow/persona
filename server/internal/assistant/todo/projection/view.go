@@ -66,11 +66,11 @@ func (r *reading) place() placement {
 		p.Reason = assistantwire.TodoReasonPrOpen
 		p.Line = line(assistantwire.TodoLineKeyPrOpen)
 		p.wait = copyWait(*r.f.RepoGate)
-	case len(r.f.ActiveBlockers) > 0:
-		b := r.f.ActiveBlockers[0]
+	case len(r.f.BlockerWaits) > 0:
+		b := r.f.BlockerWaits[0]
 		p.Reason = assistantwire.TodoReasonParked
 		p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, b.WaitingOn)
-		if remaining := len(r.f.ActiveBlockers) - 1; remaining > 0 {
+		if remaining := len(r.f.BlockerWaits) - 1; remaining > 0 {
 			p.Line = withArg(p.Line, "remaining", strconv.Itoa(remaining))
 		}
 		p.wait = copyWait(b)
@@ -627,11 +627,15 @@ func (r *reading) parked() (placement, bool) {
 		reason = assistantwire.TodoReasonSomeoneElse
 	}
 	p := r.at(assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, reason)
-	p.Line = line(assistantwire.TodoLineKeyParked, "reason", sv.Parked.Reason, assistantwire.TodoLineArgUntil, stamp(sv.Parked.Until))
+	p.wait = buildParkedWait(sv)
+	label := sv.Parked.Reason
+	if sv.Parked.TargetTodo != nil && p.wait.Kind == assistantwire.TodoWaitKindTodoHandoff {
+		label = p.wait.WaitingOn
+	}
+	p.Line = line(assistantwire.TodoLineKeyParked, "reason", label, assistantwire.TodoLineArgUntil, stamp(sv.Parked.Until))
 	if rv := latestReview(sv); rv != nil && rv.Verdict == reviewParked {
 		p.Since = utc(rv.At)
 	}
-	p.wait = buildParkedWait(sv)
 	p.wake = sv.Parked.Until
 	return p, true
 }
@@ -642,8 +646,16 @@ func (r *reading) structuredWait() (placement, bool) {
 		return placement{}, false
 	}
 	p := r.at(assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoReasonParked)
-	p.wait = buildRuntimeWait(w, r.f.RuntimeAt)
-	p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, p.wait.Reason, assistantwire.TodoLineArgUntil, stamp(p.wait.Until))
+	var blockers []assistantwire.TodoActiveBlocker
+	if r.f.TodosV2 {
+		blockers = r.f.ActiveBlockers
+	}
+	p.wait = buildRuntimeWait(w, r.f.RuntimeAt, blockers)
+	label := p.wait.Reason
+	if r.f.TodosV2 && p.wait.Kind == assistantwire.TodoWaitKindTodoHandoff && label == "" {
+		label = p.wait.WaitingOn
+	}
+	p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, label, assistantwire.TodoLineArgUntil, stamp(p.wait.Until))
 	p.Since, p.wake = p.wait.Since, p.wait.Until
 	return p, true
 }

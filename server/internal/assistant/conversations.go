@@ -248,6 +248,9 @@ type relayMsg struct {
 	Title string `json:"title,omitempty"`
 	// Card identifies the card behind a quiet task's needs notice or a standalone permission relay.
 	Card string `json:"card,omitempty"`
+	// CardRouted ties a digest card to its current ladder rung.
+	CardRouted  bool `json:"card_routed,omitempty"`
+	CardRetried bool `json:"card_retried,omitempty"`
 	// Internal marks a message meant only for the assistant, such as a card-ledger report or a card routed away
 	// from the owner. queuedRelays leaves it out of the queue shown above the composer; delivery is unchanged. A
 	// version that does not know it drops it on its next save: the relay then shows above the composer until it is
@@ -321,6 +324,8 @@ type relayHop struct {
 
 // relayState is what is saved: the queued messages and how far each conversation's current work is from the user.
 type relayState struct {
+	CardWakes map[string]cardWake `json:"card_wakes,omitempty"`
+
 	Queue map[string][]relayMsg `json:"queue,omitempty"` // by receiver
 	Hops  map[string]relayHop   `json:"hops,omitempty"`  // by conversation: the hop of the message it is working on
 	// SupervisePending: gathered supervision signals not yet delivered or admitted to Queue. It closes the restart
@@ -352,14 +357,15 @@ type relayState struct {
 }
 
 type relayBook struct {
-	mu       sync.Mutex
-	loaded   bool
-	st       relayState
-	sent     map[[2]string][]time.Time // (from, to) -> when; in memory: a restart only resets the rate
-	draining map[string]bool
-	doubted  map[string]time.Time   // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
-	holds    map[string]*time.Timer // by conversation: drains its queue again when the hold for the owner ends
-	stuck    map[string]relayMsg    // by conversation: the message that could not go in at the last drain (pickLocked)
+	cardWakeActions cardLocks // serialized transcript reconciliation, by conversation
+	mu              sync.Mutex
+	loaded          bool
+	st              relayState
+	sent            map[[2]string][]time.Time // (from, to) -> when; in memory: a restart only resets the rate
+	draining        map[string]bool
+	doubted         map[string]time.Time   // by relayMsgID: when a try that ended in doubt began, its line not found then (relay_once.go)
+	holds           map[string]*time.Timer // by conversation: drains its queue again when the hold for the owner ends
+	stuck           map[string]relayMsg    // by conversation: the message that could not go in at the last drain (pickLocked)
 	// failedAt: by conversation, when a delivery into it last failed because it did not take the message (it did not
 	// start, its computer was away): that message, when nothing else may go, waits relayRetryGap for its next try. A
 	// role-change refusal instead holds every message (roleChange below): passing over the last failed message must not
@@ -519,6 +525,11 @@ func (s *Service) saveRelayLocked() error {
 	}
 	now := time.Now()
 	s.pruneRelayLaterLocked(now)
+	for id, wake := range s.relays.st.CardWakes {
+		if now.Sub(wake.Msg.At) >= cardWakeKeep {
+			delete(s.relays.st.CardWakes, id)
+		}
+	}
 	s.relays.st.Fanout = s.sendFanout.snapshot(now)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -971,6 +982,9 @@ func (s *Service) relayWaitingFor(id string) (bool, bool) {
 }
 
 func (msg relayMsg) source() *proto.MessageSource {
+	if msg.watchesCardWake() {
+		return &proto.MessageSource{Kind: proto.SourceNotice, Title: "Persona"}
+	}
 	switch msg.Tool {
 	case "conversation_send", "conversation_new":
 		return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: msg.From, Title: msg.FromTitle}
@@ -1010,10 +1024,11 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	}
 	text := relayDeliveryText(msg)
 	source, onceID := msg.source(), relayMsgID(to, msg)
+	cardWakes := s.cardWakesForRelay(to, onceID, msg)
 	if block := s.agyRelayBlock(ctx, machine, to, msg); block != "" {
 		ctx = context.WithValue(ctx, agyRelayContextKey{}, agyRelayContext{machine: machine, session: to, onceID: onceID, block: block})
 	}
-	if strings.TrimSpace(text) != "" && relayWords(text) == "" {
+	if len(cardWakes) > 0 || strings.TrimSpace(text) != "" && relayWords(text) == "" {
 		text = prompts.RelayMessageText(text, source, onceID)
 	}
 	hold := s.shouldHoldSupervisionPushes(ctx, to, msg)
@@ -1069,6 +1084,11 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		// deliveries retain the same protection as immediate ones.
 		s.justMeSent(machine, to)
 	}
+	if len(cardWakes) > 0 {
+		if err := s.keepCardWakes(ctx, cardWakes); err != nil {
+			return superviseRoundReply{}, false, beforeNodeWrite(DeviceAssistantSend, err)
+		}
+	}
 	// A hand-over of the owner's words into a lead holds its writable plans from before the send (relay_lead_hold.go).
 	handed := s.holdForHandover(to, msg)
 	// Background, scheduled, supervision, and extension-event turns do not originate from a user's device;
@@ -1091,7 +1111,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 // relayDeliveryText is what a relayed message says in the conversation: a notice, a supervision message and an answer
 // are their own text; a message from another conversation says where it comes from.
 func relayDeliveryText(msg relayMsg) string {
-	if msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == prFollowupTool ||
+	if msg.CardRetried || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == prFollowupTool ||
 		msg.Tool == chatReplyTool || msg.Tool == relayRefusedTool || msg.Tool == extensionEventTool {
 		return msg.Text
 	}
@@ -1251,12 +1271,14 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	}
 	leads := s.queueLeads(context.Background())
 	placeholders := make([]bool, len(list))
+	undeliveredWaiting := make([]bool, len(list))
 	for i := range list {
 		if list[i].LogicalPlaceholder {
 			placeholders[i] = true
 		} else if list[i].Assistant && list[i].Cwd == "" && list[i].Space == "" {
 			placeholders[i] = s.isLogicalOfflineRow(list[i])
 		}
+		undeliveredWaiting[i] = s.hasWaitingUndelivered(list[i].SessionID)
 	}
 	b := &s.relays
 	b.mu.Lock()
@@ -1274,7 +1296,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 	now := time.Now()
 	for i, c := range list {
 		id := c.SessionID
-		if len(b.st.Queue[id]) == 0 || b.draining[id] || b.replacing[id] {
+		if len(b.st.Queue[id]) == 0 || b.draining[id] || b.replacing[id] || undeliveredWaiting[i] {
 			continue
 		}
 		placeholder := placeholders[i]

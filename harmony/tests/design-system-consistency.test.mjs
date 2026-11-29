@@ -121,6 +121,11 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'components/PhonePairingForm.ets',
     'components/PhoneFirstRun.ets',
     'components/PhoneMessageLift.ets',
+    'components/SpacesSheet.ets',
+    'components/DirectionsSheet.ets',
+    'components/PushInterceptsSheet.ets',
+    'components/OwnerApprovalSheet.ets',
+    'components/StorageUsageSheet.ets',
     'models/KnowledgeListPresentation.ets'
   ];
 
@@ -383,4 +388,21 @@ test('Wave 9: Phone recording detail, Todo detail footer fog, Assistant tray edg
   const search = readEts('components/AssistantSearchSheet.ets');
   assert.match(search, /formatSearchSnippet\(/);
   assert.match(search, /searchHitRanges\(/);
+});
+
+test('Wave 10: Spaces, Directions, PushIntercepts, OwnerApproval, and StorageUsage sheets use normalized primitives and >=44vp targets', () => {
+  const sheets = [
+    ['components/SpacesSheet.ets', 'spaces.sheet.close'],
+    ['components/DirectionsSheet.ets', 'directions.sheet.close'],
+    ['components/PushInterceptsSheet.ets', 'push.intercepts.close'],
+    ['components/OwnerApprovalSheet.ets', 'owner.approval.close'],
+    ['components/StorageUsageSheet.ets', 'storage.map.close']
+  ];
+  for (const [rel, closeId] of sheets) {
+    const src = readEts(rel);
+    assert.match(src, /PersonaSheetHeader\(/, `${rel} uses PersonaSheetHeader`);
+    assert.match(src, new RegExp(`closeIdentity:\\s*'${closeId.replace(/\./g, '\\.')}'`), `${rel} closeIdentity`);
+    assert.match(src, /Tokens\.control(?:Bar|Touch)/, `${rel} enforces >=44vp touch targets`);
+    assert.doesNotMatch(src, /#[0-9A-Fa-f]{6,8}\b/, `${rel} contains zero hardcoded hex literals`);
+  }
 });

@@ -43,6 +43,10 @@ async function show(state: HerdrSessionsState = initial) {
 describe("HerdrSessions", () => {
   it("loads detected named sessions and blocks or unblocks one", async () => {
     await show();
+    const disclosure = host.querySelector<HTMLDetailsElement>("#settings-herdr-sessions")!;
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.querySelector("summary")?.textContent).toBe(t("herdr-sessions.title"));
+    disclosure.open = true;
     expect(calls[0].path).toBe("/machines/computer/herdr/sessions");
     expect(host.textContent).toContain("agent");
     expect(host.textContent).toContain(t("herdr-sessions.running_visible"));

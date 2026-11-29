@@ -1,15 +1,16 @@
-// The sidebar's bottom (#2432, docs/server/usage-windows.md): the two accounts with lowest remaining headroom as thin bars;
-// a click opens a popover with every window of every account, its reset countdown, protection reserve, unified reset timeline,
-// and adaptive multi-column layout. Hidden entirely while the hub has no data.
+// The sidebar's bottom (#2432, docs/server/usage-windows.md): while remaining headroom is no longer green, the accounts or
+// pinned windows that need attention as thin bars. A click opens a popover with every window of every account, its reset
+// countdown, protection reserve, unified reset timeline, and adaptive multi-column layout. Below that band it stays hidden;
+// Settings keeps every account reachable.
 import { useSidebarUsageShown } from "../lib/sidebar-usage";
-import { type ComponentType, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t as tr } from "../i18n";
-import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
 import { lazyDialog } from "./LazyOverlay";
+import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
 const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; onClose: () => void }>(() => import("./UsagePopover").then((m) => m.UsagePopover));
-let LoadedUnconnected: ComponentType<{ accounts: UsageAccount[]; onChange: (next: readonly UnconnectedProvider[]) => void }> | undefined;
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
 const shown = (p: number) => `${Math.round(p)}%`;
@@ -33,14 +34,14 @@ function StripMeter({ remaining, barClass, label }: { remaining: number; barClas
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** The sidebar's strip. `accounts` as the hub gave them; `unconnected` lists active providers without usage data yet. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now() }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const pinnedIds = usePinnedUsageAccounts();
   const live = liveAccounts(accounts, now);
-  const { items } = selectSidebarUsageItems(live, pinnedIds);
-  const notices = !items.length ? live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2) : [];
+  const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
+  const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
   useEffect(() => {
     if (!open) return;
@@ -135,25 +136,19 @@ export function SidebarUsage() {
 }
 
 function SidebarUsageShown() {
-  return <SidebarUsageInner accounts={useUsageWindows()} />;
-}
-
-function SidebarUsageInner({ accounts }: { accounts: UsageAccount[] }) {
-  const [, setLoaded] = useState(() => Boolean(LoadedUnconnected));
+  const accounts = useUsageWindows();
+  const pinned = usePinnedUsageAccounts();
   const [unconnected, setUnconnected] = useState(EMPTY_UNCONNECTED);
-  useEffect(() => {
-    if (LoadedUnconnected) return;
-    let active = true;
-    void import("./UsageUnconnected").then((m) => {
-      LoadedUnconnected = m.UsageUnconnected;
-      if (active) setLoaded(true);
-    });
-    return () => { active = false; };
-  }, []);
+  const hasLiveAccounts = liveAccounts(accounts).length > 0;
+  const shown = sidebarUsageNeedsAttention(accounts, pinned) || (!hasLiveAccounts && unconnected.length > 0);
   return (
     <>
-      {LoadedUnconnected && <LoadedUnconnected accounts={accounts} onChange={setUnconnected} />}
-      <UsageBars accounts={accounts} unconnected={unconnected} />
+      <UsageUnconnectedLoader accounts={accounts} onChange={setUnconnected} />
+      {shown && <SidebarUsageInner accounts={accounts} unconnected={unconnected} />}
     </>
   );
+}
+
+function SidebarUsageInner({ accounts, unconnected }: { accounts: UsageAccount[]; unconnected: readonly UnconnectedProvider[] }) {
+  return <UsageBars accounts={accounts} unconnected={unconnected} attentionOnly />;
 }

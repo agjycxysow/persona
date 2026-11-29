@@ -890,6 +890,7 @@ struct DockPillLabel<Marks: View>: View {
 struct RouteChip: View {
     var conversation: String
     private var store: TasksStore { .shared }
+    static let closeTapTarget = Theme.Size.tapTarget
 
     var body: some View {
         if let id = store.routes[conversation], let todo = store.todos[id] {
@@ -899,8 +900,7 @@ struct RouteChip: View {
                     withAnimation(Theme.Motion.state) { store.routes[conversation] = nil }
                 } label: {
                     ThemedIcon(Theme.Icon.close).font(Theme.Font.labelStrong)
-                        .scaledFrame(width: Theme.Size.badge, height: Theme.Size.badge)
-                        .contentShape(.circle)
+                        .tapTargetFrame()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Hand to Persona")

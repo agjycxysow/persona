@@ -32,6 +32,13 @@ type (
 		HealthIntakeImport(context.Context, []assistantwire.HealthIntakeRow) (int, error)
 		HealthIntakeFinishWaterImport(ctx context.Context, settings, reminder, receipt any) error
 	}
+	healthArchiveStore = interface {
+		HealthArchiveWrite(context.Context, assistantwire.HealthArchiveBatch, time.Time) (assistantwire.HealthArchiveBatchResult, error)
+		HealthArchiveBatchStatus(context.Context, assistantwire.HealthArchiveBatchID) (assistantwire.HealthArchiveBatchStatus, bool, error)
+		HealthArchiveChanges(context.Context, assistantwire.HealthArchiveSeq, int, []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error)
+		HealthArchiveSamples(context.Context, assistantwire.HealthArchiveSampleQuery) (assistantwire.HealthArchiveSamplePage, error)
+		HealthArchiveStatus(context.Context) (assistantwire.HealthArchiveStatus, error)
+	}
 	waterExtensions = interface {
 		WaterExtension(ctx context.Context, withState bool) (*assistantwire.WaterExtension, error)
 		DisableWaterExtension(w http.ResponseWriter, r *http.Request, storageKey string) bool
@@ -48,6 +55,7 @@ type Host interface {
 	CardChanged(context.Context, assistantwire.StrengthCard)
 	PageLink(context.Context, string, string) string
 	ImportStore() healthWaterImportStore
+	ArchiveStore() healthArchiveStore
 	WaterExtensions() waterExtensions
 	Event(ctx context.Context, ev map[string]any)
 	Lang(ctx context.Context) i18n.Lang
@@ -66,6 +74,8 @@ type Service struct {
 	// intakeMu serializes health items, intake settings, reminder state and local intake mutations.
 	intakeMu   sync.Mutex
 	strengthMu sync.Mutex
+	// archiveMu serializes the Health archive's switch.
+	archiveMu sync.Mutex
 }
 
 // New makes the module's layer on h.
@@ -74,6 +84,7 @@ func New(h Host) *Service { return &Service{h: h} }
 // Routes registers the module's HTTP routes through handle.
 func (s *Service) Routes(handle func(pattern string, fn http.HandlerFunc)) {
 	s.intakeRoutes(handle)
+	s.archiveRoutes(handle)
 	handle("GET /api/v1/assistant/health/items", s.getHealthItems)
 	handle("PUT /api/v1/assistant/health/items", s.putHealthItems)
 }

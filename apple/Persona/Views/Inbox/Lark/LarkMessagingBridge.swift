@@ -6,11 +6,86 @@ import PersonaWire
 /// messaging source, the `lark…` requests of APIClient go to `/api/v1/messaging/<source>/…` and what comes back is
 /// history by the display settings, cards) is the extension's now; this only reshapes. Stage 3a of the migration:
 /// the screens move onto the generic models next, and this goes with the old API.
+/// Resolved capability flags for a `contributes.messaging` source (mirrors web `resolveMessagingCapabilities`).
+nonisolated struct MessagingCapabilities: Hashable, Sendable {
+    var canSend: Bool
+    var canRead: Bool
+    var isReadOnly: Bool
+    var hasAccounts: Bool
+    var hasPinned: Bool
+    var hasMentions: Bool
+    var hasAttachments: Bool
+    var hasAttachmentReplies: Bool
+    var hasThreads: Bool
+    var hasTopics: Bool
+    var hasReactions: Bool
+    var hasReadReceipts: Bool
+    var hasChatPins: Bool
+    var hasProfiles: Bool
+    var hasURLPreviews: Bool
+
+    private static let legacyWriteCaps: Set<String> = [
+        ExtensionMessagingCapability.mentions,
+        ExtensionMessagingCapability.attachments,
+        ExtensionMessagingCapability.attachmentReplies,
+        ExtensionMessagingCapability.reactions,
+        ExtensionMessagingCapability.chatPins,
+    ]
+
+    init(capabilities: [String], hasComposerModes: Bool = false) {
+        let caps = Set(capabilities)
+        let explicitReadOnly = caps.contains(ExtensionMessagingCapability.readOnly)
+        let hasLegacyWrite = !caps.isDisjoint(with: Self.legacyWriteCaps) || hasComposerModes
+        let send = !explicitReadOnly && (caps.contains(ExtensionMessagingCapability.send) || hasLegacyWrite)
+        let read = caps.contains(ExtensionMessagingCapability.read) || hasLegacyWrite
+        self.canSend = send
+        self.canRead = read
+        self.isReadOnly = !send
+        self.hasAccounts = caps.contains(ExtensionMessagingCapability.accounts)
+        self.hasPinned = caps.contains(ExtensionMessagingCapability.pinned)
+        self.hasMentions = send && caps.contains(ExtensionMessagingCapability.mentions)
+        self.hasAttachments = send && caps.contains(ExtensionMessagingCapability.attachments)
+        self.hasAttachmentReplies = send && caps.contains(ExtensionMessagingCapability.attachmentReplies)
+        self.hasThreads = caps.contains(ExtensionMessagingCapability.threads)
+        self.hasTopics = caps.contains(ExtensionMessagingCapability.topics)
+        self.hasReactions = caps.contains(ExtensionMessagingCapability.reactions)
+        self.hasReadReceipts = caps.contains(ExtensionMessagingCapability.readReceipts)
+        self.hasChatPins = caps.contains(ExtensionMessagingCapability.chatPins)
+        self.hasProfiles = caps.contains(ExtensionMessagingCapability.profiles)
+        self.hasURLPreviews = caps.contains(ExtensionMessagingCapability.urlPreviews)
+    }
+
+    init(source: ExtensionMessagingSource) {
+        self.init(capabilities: source.capabilities ?? [], hasComposerModes: !(source.composerModes ?? []).isEmpty)
+    }
+}
+
 nonisolated enum MessagingSources {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var byHub: [String: String] = [:]
+    nonisolated(unsafe) private static var allByHub: [String: [ExtensionMessagingSource]] = [:]
     nonisolated(unsafe) private static var byManager: [String: String] = [:]
     nonisolated(unsafe) private static var users: [String: (user: String, at: Date)] = [:]
+
+    /// All messaging sources registered on this hub, in hub order.
+    static func sources(for hub: URL) -> [ExtensionMessagingSource] {
+        lock.lock(); defer { lock.unlock() }
+        return allByHub[key(hub)] ?? []
+    }
+
+    /// Look up one registered messaging source by id on this hub.
+    static func source(id: String, for hub: URL) -> ExtensionMessagingSource? {
+        lock.lock(); defer { lock.unlock() }
+        return (allByHub[key(hub)] ?? []).first { $0.id == id }
+    }
+
+    /// Records the full list of sources discovered from `GET /api/v1/messaging` and updates the primary source.
+    @discardableResult static func setSources(_ list: [ExtensionMessagingSource], for hub: URL) -> Bool {
+        lock.lock()
+        allByHub[key(hub)] = list
+        lock.unlock()
+        return set(list.first?.id, for: hub)
+    }
 
     /// The source the Feishu screens use on this hub, if it has one. Kept across launches: a launch that opens a chat
     /// before the hub's hello is read already asks the source, not the old /api/v1/lark.
@@ -77,8 +152,20 @@ nonisolated enum MessagingSources {
 }
 
 extension APIClient {
-    /// The messaging source the Feishu requests go to, the named manager's own; nil: the old /api/v1/lark.
-    var messagingSource: String? { MessagingSources.source(for: config.url, manager: managerID) }
+    /// The messaging source this client routes to: explicit source first, else the hub/manager's primary source; nil: legacy /api/v1/lark.
+    var messagingSource: String? { explicitMessagingSource ?? MessagingSources.source(for: config.url, manager: managerID) }
+
+    /// Metadata of the active messaging source, if discovered on this hub.
+    var messagingSourceMeta: ExtensionMessagingSource? {
+        guard let id = messagingSource else { return nil }
+        return MessagingSources.source(id: id, for: config.url)
+    }
+
+    /// Resolved capabilities for the active messaging source (nil when talking to legacy /api/v1/lark).
+    var messagingCapabilities: MessagingCapabilities? {
+        guard let meta = messagingSourceMeta else { return nil }
+        return MessagingCapabilities(source: meta)
+    }
 
     /// Reads the named manager's sources through it before its Feishu screens read anything, until one is found this launch
     /// (the default's are the hub's, `HubLink.refreshMessagingSources`). `features`: the hub's at its last hello.
@@ -104,17 +191,20 @@ extension APIClient {
         return q
     }
 
-    /// By hub, account and manager: two managers may be signed in as two users. The default's names none.
-    private var userKey: String { config.url.absoluteString + "#" + (larkAccount.map(String.init) ?? "") + (managerID.map { "@" + $0 } ?? "") }
+    /// By hub, source, account and manager: two messaging sources or managers on the same hub may sign in as different users.
+    private func userKey(for source: String) -> String {
+        config.url.absoluteString + "#" + source + "#" + (larkAccount.map(String.init) ?? "") + (managerID.map { "@" + $0 } ?? "")
+    }
 
     /// The account's user (`GET me`), kept for the run (or read again once older than `maxAge`): the old screens'
     /// `account_id`.
     func messagingUser(_ source: String, refresh: Bool = false, maxAge: TimeInterval = .infinity) async throws -> String {
-        if !refresh, let u = MessagingSources.user(userKey, maxAge: maxAge) { return u }
+        let key = userKey(for: source)
+        if !refresh, let u = MessagingSources.user(key, maxAge: maxAge) { return u }
         let raw = try await request("GET", messagingPath(source, "me"), query: messagingQuery())
         guard let me = try JSONSerialization.jsonObject(with: raw) as? [String: Any], let user = me["user_id"] as? String, !user.isEmpty
         else { throw LarkOutboxIdentity.Failure.unavailable }
-        MessagingSources.remember(user, userKey)
+        MessagingSources.remember(user, key)
         return user
     }
 
@@ -509,21 +599,43 @@ extension APIClient {
 
     func messagingConversations(_ source: String, cursor: String?, pinned: Bool) async throws -> LarkConversations {
         try await messagingCall {
-            // Whose list it is: the old API said so with every list; asked again when older than half a minute, so
-            // another person signed in on the same account is not taken for the one before.
-            let user = try await messagingUser(source, maxAge: cursor == nil ? 30 : .infinity)
+            let meta = MessagingSources.source(id: source, for: config.url)
+            let caps = meta.map(MessagingCapabilities.init(source:))
+            if pinned, caps?.hasPinned == false {
+                return LarkConversations(conversations: [], nextCursor: nil, accountID: source)
+            }
+            // Minimal single-account sources do not have to implement GET /me; fall back to the source id as owner.
+            let user: String
+            if caps?.hasAccounts == true || caps?.canSend == true || caps == nil {
+                user = (try? await messagingUser(source, maxAge: cursor == nil ? 30 : .infinity)) ?? source
+            } else {
+                user = source
+            }
             let account = messagingAccount
-            return try await messagingGet(source, pinned ? "pinned" : "conversations",
-                                          query: pinned ? [:] : ["cursor": cursor ?? "", "limit": "60"]) {
+            var page: LarkConversations = try await messagingGet(source, pinned ? "pinned" : "conversations",
+                                                                 query: pinned ? [:] : ["cursor": cursor ?? "", "limit": "60"]) {
                 MessagingShape.conversations($0, source: source, account: account, user: user)
             }
+            let sourceName = meta?.name
+            for i in page.conversations.indices {
+                page.conversations[i].sourceID = source
+                page.conversations[i].sourceName = sourceName
+            }
+            return page
         }
     }
 
     func messagingMessages(_ source: String, _ id: String, before: String?, after: String?, around: String?, topic: Bool,
                            thread: Bool = false, limit: Int = 40) async throws -> LarkMessages {
         try await messagingCall {
-            let user = try await messagingUser(source)
+            let meta = MessagingSources.source(id: source, for: config.url)
+            let caps = meta.map(MessagingCapabilities.init(source:))
+            let user: String
+            if caps?.hasAccounts == true || caps?.canSend == true || caps == nil {
+                user = (try? await messagingUser(source)) ?? source
+            } else {
+                user = source
+            }
             let account = messagingAccount
             let rest = thread ? "messages/\(id)/thread" : "conversations/\(id)/messages"
             return try await messagingGetOffMain(source, rest, query: ["before": before ?? "", "after": after ?? "", "around": around ?? "",

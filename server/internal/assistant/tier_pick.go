@@ -41,6 +41,10 @@ type tierFacts struct {
 	Profile *ModelProfile // nil: the profile in use; a trial (#14702) passes one that is not
 	// Keep is the previous Agent's dispatch of the same task and what the re-pick rule reads (nil: a first start).
 	Keep *tierKeep
+	// Launcher and Model are the start's explicit fields, applied before candidate validation: a different
+	// launcher bypasses the tier, while an explicit model replaces the saved candidate model for the check.
+	Launcher string
+	Model    string
 }
 
 // tierPick is the candidate chosen for a start on a tier, and why.
@@ -57,15 +61,20 @@ type tierPick struct {
 	Scores []candidateScore
 	// Args are the reason's arguments beyond the passed-over list: the kept candidate, the rule that switched.
 	Args map[string]any
+	// Bypass leaves an explicitly named launcher alone: the tier neither validates nor fills this start.
+	Bypass bool
+	// ResolvedModel is the caller's explicit model as accepted by the launcher's catalog (its resolved spelling).
+	ResolvedModel string
 }
 
 // tierCandidateCheck is one candidate as the pick judged it (several candidates only).
 type tierCandidateCheck struct {
-	Index     int    `json:"index"`
-	Launcher  string `json:"launcher"`
-	Model     string `json:"model,omitempty"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	Index         int    `json:"index"`
+	Launcher      string `json:"launcher"`
+	Model         string `json:"model,omitempty"`
+	Available     bool   `json:"available"`
+	ModelRejected bool   `json:"model_rejected,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 // tierRankInput is what a ranker is given: the tier, the computer, and every candidate as judged, the usable ones
@@ -101,16 +110,16 @@ func (s *Service) pickTierCandidate(ctx context.Context, tier string, facts tier
 		}
 		active = true
 	}
-	return s.pickTierCandidateKeeping(ctx, p, active, tier, facts.Machine, facts.Keep)
+	return s.pickTierCandidateKeeping(ctx, p, active, tier, facts)
 }
 
 // pickTierCandidateIn is pickTierCandidate in profile p, which is the one in use when active.
 func (s *Service) pickTierCandidateIn(ctx context.Context, p *ModelProfile, active bool, tier, machine string) (tierPick, error) {
-	return s.pickTierCandidateKeeping(ctx, p, active, tier, machine, nil)
+	return s.pickTierCandidateKeeping(ctx, p, active, tier, tierFacts{Machine: machine})
 }
 
 // pickTierCandidateKeeping is pickTierCandidateIn for a start that may keep its previous Agent's candidate (keep).
-func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile, active bool, tier, machine string, keep *tierKeep) (tierPick, error) {
+func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile, active bool, tier string, facts tierFacts) (tierPick, error) {
 	name, ok := p.lookupTier(tier)
 	if !ok {
 		return tierPick{}, i18n.ErrEnglish("assistant-model_profiles.err_tier_not_found", i18n.Args{
@@ -119,23 +128,44 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 		})
 	}
 	t := p.Tiers[name]
-	list := s.reprojectCandidates(ctx, t.list())
+	configured := slices.Clone(s.reprojectCandidates(ctx, t.list()))
+	list := slices.Clone(configured)
 	pick := tierPick{Profile: p.ID, Active: active, Name: name, Of: len(list), Reason: tierReasonOnly}
-	if !s.keepTierCandidate(ctx, p, machine, keep, &pick, list) && len(list) > 1 {
-		s.chooseTierCandidate(ctx, machine, &pick, list, -1)
+	if facts.Launcher != "" && facts.Launcher != list[0].Launcher {
+		pick.Candidate, pick.Bypass = -1, true
+		return pick, nil
+	}
+	if facts.Model != "" {
+		for i := range list {
+			list[i].Model = facts.Model
+		}
+	}
+	if !s.keepTierCandidate(ctx, p, facts.Machine, facts.Keep, &pick, list) && len(list) > 1 {
+		usable := s.chooseTierCandidate(ctx, facts.Machine, &pick, list, -1)
+		if !usable && allTierModelsRejected(pick.Checks) {
+			return tierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
+		}
+	}
+	if pick.Candidate < 0 || pick.Candidate >= len(list) {
+		return tierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
 	}
 	c := list[pick.Candidate]
 	if proto.IsExternalLauncher(c.Launcher) {
 		return tierPick{}, i18n.Err("external-adapter.purpose_unsupported")
+	}
+	if facts.Model != "" {
+		pick.ResolvedModel = c.Model
+		c = configured[pick.Candidate]
 	}
 	pick.Tier = t.on(c)
 	return pick, nil
 }
 
 // chooseTierCandidate judges every candidate of a tier with several on machine and takes the first usable one in
-// order (the scorer, or tierRank when set, may take another usable one); with none usable, the first. exclude (-1:
-// none) is a candidate a continuation switched away from, judged unusable for this pick.
-func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick *tierPick, list []TierCandidate, exclude int) {
+// order (the scorer, or tierRank when set, may take another usable one); with none usable, the first one no catalog
+// refused, so a health detour can explain it. exclude (-1: none) is a candidate a continuation switched away from,
+// judged unusable for this pick.
+func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick *tierPick, list []TierCandidate, exclude int) bool {
 	avail := s.availabilityOn(machine)
 	usable := -1
 	for i, c := range list {
@@ -146,6 +176,16 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 			check.Reason = "the previous Agent's candidate, switched away from"
 		} else {
 			check.Available, check.Reason, _ = avail.check(ctx, c.Launcher)
+			if check.Available && strings.TrimSpace(c.Model) != "" {
+				resolved, offered := s.resolveLauncherModel(ctx, machine, c.Launcher, c.Model)
+				if offered {
+					list[i].Model, check.Model = resolved, resolved
+				} else {
+					check.Available, check.ModelRejected = false, true
+					check.Reason = i18n.T(s.lang(ctx), "assistant-model_profiles.err_tier_model_not_listed",
+						i18n.Args{"launcher": i18n.Verbatim(c.Launcher), "model": i18n.Verbatim(c.Model)})
+				}
+			}
 		}
 		pick.Checks = append(pick.Checks, check)
 		if check.Available && usable < 0 {
@@ -154,8 +194,20 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 	}
 	switch {
 	case usable < 0:
-		pick.Candidate, pick.Reason = 0, tierReasonFirst
-		return
+		// Never fall back to a model a non-empty catalog refused. If another candidate is only unhealthy, keep the
+		// existing first-candidate path so the start's own health detour says why; when every candidate is refused by
+		// a catalog, the caller turns this into the tier diagnostic.
+		pick.Candidate, pick.Reason = -1, tierReasonFirst
+		for i, check := range pick.Checks {
+			if !check.ModelRejected {
+				pick.Candidate = i
+				break
+			}
+		}
+		if pick.Candidate < 0 {
+			pick.Candidate = 0
+		}
+		return false
 	case usable == 0:
 		pick.Candidate, pick.Reason = 0, tierReasonFirst
 	default:
@@ -168,11 +220,36 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 		if i := choice.Index; i >= 0 && i < len(list) && pick.Checks[i].Available {
 			pick.Candidate, pick.Reason = i, choice.Reason
 		}
-		return
+		return true
 	}
 	if i, reason, ok := s.tierRank(ctx, in); ok && i >= 0 && i < len(list) && pick.Checks[i].Available && reason != "" {
 		pick.Candidate, pick.Reason = i, reason
 	}
+	return true
+}
+
+// allTierModelsRejected is true when every candidate was ruled out by a non-empty authoritative model catalog,
+// rather than by a missing launcher or health check. That exhaustion is a model-selection refusal with its own
+// diagnostic; launcher/health exhaustion keeps the existing first-candidate path.
+func allTierModelsRejected(checks []tierCandidateCheck) bool {
+	return len(checks) > 0 && slices.ContainsFunc(checks, func(c tierCandidateCheck) bool { return c.ModelRejected }) &&
+		!slices.ContainsFunc(checks, func(c tierCandidateCheck) bool { return !c.ModelRejected })
+}
+
+// tierCandidatesRejected names the tier and every catalog refusal. The caller never starts a probe conversation for it.
+func (s *Service) tierCandidatesRejected(ctx context.Context, tier string, checks []tierCandidateCheck) error {
+	reasons := make([]string, 0, len(checks))
+	for _, c := range checks {
+		reason := c.Reason
+		if reason == "" {
+			reason = i18n.T(s.lang(ctx), "assistant-model_profiles.err_tier_model_not_listed",
+				i18n.Args{"launcher": i18n.Verbatim(c.Launcher), "model": i18n.Verbatim(c.Model)})
+		}
+		reasons = append(reasons, c.Launcher+"/"+cmp.Or(c.Model, "-")+": "+reason)
+	}
+	return i18n.Err("assistant-model_profiles.err_tier_models", i18n.Args{
+		"tier": i18n.Verbatim(tier), "reasons": i18n.Verbatim(strings.Join(reasons, "; ")),
+	})
 }
 
 // ---- a start's pick, carried through resolveStart ----

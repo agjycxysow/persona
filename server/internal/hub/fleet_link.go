@@ -223,6 +223,9 @@ func init() {
 			h.push.withdraw(ix.ID, ix.CreatedAt) // a suspended app hears it by push (#4349)
 			h.push.resolvedPushOver(ix.ID)
 			event := interactionResolvedEvent(ix)
+			if p.AnswerDelivery != "" {
+				event["answer_delivery"] = p.AnswerDelivery
+			}
 			if p.AnsweredBy != "" {
 				event["answered_by"] = p.AnsweredBy // the app marks a question the assistant answered (docs/assistant/assistant.md)
 				if p.Reason != "" {

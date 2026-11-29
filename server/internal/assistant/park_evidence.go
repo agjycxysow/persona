@@ -1,8 +1,10 @@
 package assistant
 
 import (
+	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // nextActorExternal is the evidence.next_actor of a wait on a third party, a system or a date: no owner action.
@@ -176,32 +180,155 @@ func parkSourceURL(raw string) bool {
 		u.Path != "" && u.Path != "/"
 }
 
-// parkSelfTodoURL rejects evidence URLs that point back to the task's own page (e.g. /todos/<todoID> or
-// /api/v1/todos/<todoID>), because an internal task cannot act as its own external wait event.
-func parkSelfTodoURL(todoID, raw string) bool {
-	todoID = strings.TrimSpace(todoID)
-	raw = strings.TrimSpace(raw)
-	if todoID == "" || raw == "" {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
-	for i := 0; i+1 < len(segs); i++ {
-		if segs[i] == "todos" && segs[i+1] == todoID {
-			return true
-		}
-	}
-	return false
+type parkTarget struct {
+	segments []string
+	queryID  string
+	lists    machineSessions
 }
 
-func verifyParkTarget(todoID string, e *ParkEvidence) error {
-	if e != nil && e.Kind == "external_event" && parkSelfTodoURL(todoID, e.URL) {
-		return fmt.Errorf("parked is refused: evidence.url points to task %s's own page, not an observable external event; owner/internal waits cannot be parked. %s", todoID, parkElse)
+// resolveParkTarget reads tab sessions outside the supervision write lock. Admission checks the current todo
+// against those lists inside the write boundary.
+func (s *Service) resolveParkTarget(ctx context.Context, t Todo, e *ParkEvidence) (parkTarget, error) {
+	if e == nil || e.Kind != "external_event" {
+		return parkTarget{}, nil
+	}
+	u, err := url.Parse(e.URL)
+	if err != nil {
+		return parkTarget{}, err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return parkTarget{}, nil
+	}
+	path := u.EscapedPath()
+	if strings.Contains(u.RawPath, `\`) {
+		// Browsers treat literal backslashes in HTTP paths as separators and keep escaped ones in their segment.
+		path = strings.ReplaceAll(u.RawPath, `\`, "/")
+	}
+	target := parkTarget{segments: parkPathSegments(path), queryID: u.Query().Get("id")}
+	refs := parkSessionRefs(t)
+	for i, segment := range target.segments {
+		if segment != "t" || i+3 >= len(target.segments) {
+			continue
+		}
+		machine := target.segments[i+1]
+		if !slices.ContainsFunc(refs, func(ref SessionRef) bool { return ref.MachineID == machine }) {
+			continue
+		}
+		if target.lists == nil {
+			target.lists = make(machineSessions)
+		}
+		if _, ok := target.lists[machine]; !ok {
+			list, err := s.sessions(ctx, machine)
+			target.lists[machine] = machineList{list: list, err: err}
+		}
+	}
+	return target, nil
+}
+
+func parkPathSegments(path string) []string {
+	// The browser normalizes dot segments before the router drops empty segments and decodes escaped slashes.
+	var segments []string
+	for segment := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || !utf8.ValidString(decoded) {
+			decoded = segment // decodeURIComponentSafe in the web router
+		}
+		switch decoded {
+		case ".":
+		case "..":
+			if len(segments) > 0 {
+				segments = segments[:len(segments)-1]
+			}
+		default:
+			segments = append(segments, decoded)
+		}
+	}
+	return slices.DeleteFunc(segments, func(segment string) bool { return segment == "" })
+}
+
+func parkSessionRefs(t Todo) []SessionRef {
+	refs := make([]SessionRef, 0, len(t.Agents))
+	for _, a := range t.Agents {
+		refs = append(refs, SessionRef{MachineID: a.MachineID, SessionID: a.SessionID})
+	}
+	if r := t.Responsible; r != nil && r.Kind == db.ResponsibleSession && r.SessionID != "" {
+		refs = append(refs, SessionRef{MachineID: r.MachineID, SessionID: r.SessionID})
+	}
+	return refs
+}
+
+func verifyParkTarget(t Todo, target parkTarget) error {
+	if len(target.segments) == 0 {
+		return nil
+	}
+	refs := parkSessionRefs(t)
+	var supervisor string
+	if t.Supervision != nil {
+		supervisor = t.Supervision.Supervisor
+	}
+	for i, segment := range target.segments {
+		// The hub may be served below a base path, and the web router ignores extra trailing segments.
+		p := target.segments[i:]
+		switch segment {
+		case "todos":
+			if t.ID != "" && (len(p) > 1 && p[1] == t.ID || len(p) == 1 && target.queryID == t.ID) {
+				return fmt.Errorf("parked is refused: evidence.url points to task %s's own page, not an observable external event; owner/internal waits cannot be parked. %s", t.ID, parkElse)
+			}
+		case "persona", "j":
+			if len(p) < 2 || p[1] == "new" && len(p) == 2 {
+				continue
+			}
+			id := p[1]
+			if id == t.Origin || id == supervisor || slices.ContainsFunc(refs, func(ref SessionRef) bool { return ref.SessionID == id }) {
+				return fmt.Errorf("parked is refused: evidence.url points to a Persona conversation linked to task %s. %s", t.ID, parkElse)
+			}
+		case "s":
+			if len(p) >= 3 && slices.Contains(refs, SessionRef{MachineID: p[1], SessionID: p[2]}) {
+				return parkAgentTargetError(t.ID)
+			}
+		case "t":
+			if len(p) >= 4 {
+				if err := verifyParkTab(t.ID, refs, p, target.lists); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
+}
+
+func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machineSessions) error {
+	machine, space, slot := path[1], path[2], path[3]
+	if !slices.ContainsFunc(refs, func(ref SessionRef) bool { return ref.MachineID == machine }) {
+		return nil
+	}
+	list, loaded := lists[machine]
+	var id string
+	if len(path) >= 5 {
+		id = path[4]
+		if slices.Contains(refs, SessionRef{MachineID: machine, SessionID: id}) {
+			return parkAgentTargetError(todoID)
+		}
+	}
+	if !loaded || list.err != nil {
+		return fmt.Errorf("parked is refused: evidence.url's Agent tab could not be verified for task %s. %s", todoID, parkElse)
+	}
+	// resolveTab opens a known non-assistant session ID even if the tab IDs changed.
+	asked := id != "" && slices.ContainsFunc(list.list, func(c proto.Session) bool { return !c.Assistant && c.SessionID == id })
+	for _, ref := range refs {
+		if ref.MachineID != machine {
+			continue
+		}
+		c, ok := findListedSession(list.list, ref.SessionID)
+		if ok && !c.Assistant && (asked && c.SessionID == id || !asked && c.SpaceID == space && c.SlotID == slot) {
+			return parkAgentTargetError(todoID)
+		}
+	}
+	return nil
+}
+
+func parkAgentTargetError(todoID string) error {
+	return fmt.Errorf("parked is refused: evidence.url points to task %s's own Agent conversation. %s", todoID, parkElse)
 }
 
 func parkReviewURL(raw string) bool {

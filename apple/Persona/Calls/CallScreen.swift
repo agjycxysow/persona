@@ -151,6 +151,9 @@ struct CallScreen: View {
             }
             CallScreenMiddle(call: call, state: state, page: height, covered: details != nil) { details = $0 }
             CallScreenControls(call: call, route: calls.route)
+            if let voice = call.voice {
+                SpeakerInterruptionHint(call: voice)
+            }
         }
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.l)

@@ -30,6 +30,8 @@
   "err_no_active_profile": "使用中のモデルプロファイルがありません。model_profile_switchでプロファイルを選択するか、tierを指定しないでください。",
   "err_tier_not_found": "使用中のモデルプロファイル「{profile}」には階層{tier}がありません。利用可能な階層：{tiers}。",
   "err_tier_model": "プリセット {tier}：{model} はモデル ID ではありません。英字か数字で始め、英数字と . _ - / : @ [ ] だけを使ってください。",
+  "err_tier_model_not_listed": "プロバイダー {launcher} はモデル {model} を提供していません。",
+  "err_tier_models": "階層 {tier} に使用できるモデルがありません：{reasons}",
   "err_tier_description": "プリセット {tier} の説明は 1 行、{max} 文字以内にしてください。",
   "tier_core": "このプロファイル作成時のメインチャットのモデル：中核の設計と実装、レビュー、難しい問題。",
   "tier_dev": "このプロファイル作成時の新規 Agent のモデル：開発、調査、リサーチ。",

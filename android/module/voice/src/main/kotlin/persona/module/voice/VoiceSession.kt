@@ -128,7 +128,11 @@ internal class VoiceSession(
             end(text.microphone)
             return
         }
-        mutable.update { if (it.phase == VoiceState.Phase.Connecting && !stopped) it.copy(phase = VoiceState.Phase.Live) else it }
+        mutable.update {
+            if (it.phase == VoiceState.Phase.Connecting && !stopped) {
+                it.copy(phase = VoiceState.Phase.Live, mustTapToInterrupt = ready.streamingTts)
+            } else it
+        }
     }
 
     fun setMuted(on: Boolean) {

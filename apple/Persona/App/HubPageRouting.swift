@@ -220,6 +220,7 @@ extension AppModel {
         case "avatar": [.persona]
         case "models": [.models]
         case "agents": [.agents]
+        case "appearance": [.appearance]
         case "channels": [.channels] + (item.map { [.channel($0)] } ?? [])
         case "connectors": item.map { [.connector($0)] } ?? []
         case "sources": [.inboxSources]

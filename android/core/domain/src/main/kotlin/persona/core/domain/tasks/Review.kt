@@ -1,5 +1,7 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.AgentState
+import persona.core.contracts.Interaction
 import persona.core.contracts.Supervision
 import persona.core.contracts.TaskReview
 import persona.core.contracts.Todo
@@ -60,19 +62,44 @@ fun Todo.waitsForOwner(): Boolean =
     !isDone && (reviewState == "user_check" || !decisionDismissed() && (reviewState == "needs_user" || openAsk?.outcome == "decide" || openAsk?.outcome == "cannot"))
 
 /** Delivered work at rest still awaits acceptance; `live` alone never means done (#5732). */
-fun Todo.deliveredAwaitingReview(lookup: (SessionKey) -> Session?, now: Long = System.currentTimeMillis()): Boolean {
+fun Todo.deliveredAwaitingReview(
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+): Boolean {
     if (isDone || waitsForOwner()) return false
-    val atRest = triageStatus(lookup, now) in setOf(TriageStatus.FollowUp, TriageStatus.Unread, TriageStatus.NotStarted)
+    val atRest = triageStatus(lookup, now, pendingCards) in setOf(TriageStatus.FollowUp, TriageStatus.Unread, TriageStatus.NotStarted)
     val reviewRequired = reviewState == "pending_review" || openAsk != null || (kind != "concern" && delivery?.state == "live")
     return atRest && reviewRequired
 }
 
 /** The agent-state mark for the same effective delivery state ([state] for ordinary work). */
-fun Todo.shownState(lookup: (SessionKey) -> Session?, now: Long = System.currentTimeMillis()): TodoState = when {
-    acceptedAtRest(lookup, now) -> TodoState.Done
+fun Todo.shownState(
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+): TodoState = when {
+    acceptedAtRest(lookup, now, pendingCards) -> TodoState.Done
     waitsForOwner() -> TodoState.NeedsYou
-    deliveredAwaitingReview(lookup, now) -> TodoState.Unread
-    else -> state(lookup)
+    deliveredAwaitingReview(lookup, now, pendingCards) -> TodoState.Unread
+    pendingCards.isEmpty() -> state(lookup)
+    else -> {
+        if (isDone) TodoState.Done
+        else {
+            val cur = currentAgents
+            if (cur.isEmpty()) TodoState.NotStarted
+            else {
+                val states = cur.map { todoAgentState(it.key, lookup(it.key), pendingCards) }
+                val isStarting = cur.any { lookup(it.key)?.starting == true }
+                when {
+                    states.any { it == AgentState.NeedsYou } -> TodoState.NeedsYou
+                    states.any { it == AgentState.Unread } -> TodoState.Unread
+                    isStarting || states.any { it == AgentState.Working } -> TodoState.Working
+                    else -> TodoState.FollowUp
+                }
+            }
+        }
+    }
 }
 
 /** A review's verdict as a stage (a review line in the conversation); null for one it does not know. */

@@ -37,7 +37,7 @@ var bgSlot = make(chan struct{}, 1)
 
 // bgMarkers name the lines that can start or finish a background task; scanBackground looks for them together with
 // transcript's goal, ultracode and plan markers (bgMatch).
-var bgMarkers = [][]byte{[]byte("ScheduleWakeup"), []byte("Next wakeup scheduled"), []byte("CronCreate"), []byte("CronDelete"),
+var bgMarkers = [][]byte{[]byte("ScheduleWakeup"), []byte("Next wakeup scheduled"), []byte("CronCreate"), []byte("CronDelete"), []byte("task_fire"),
 	[]byte("run_in_background"), []byte("in background with ID"), []byte("moved to the background"), []byte("manually ba"), []byte("Async agent launched"),
 	[]byte("task-notification"), []byte(`"name":"Agent"`), []byte(`"name":"Task"`), []byte(`"TaskStop"`), []byte(`"Kill`),
 	[]byte(`"name":"Workflow"`), []byte("Workflow launched in background"), []byte(`"name":"Monitor"`), []byte("Monitor started")}
@@ -86,18 +86,22 @@ func (n *Node) backgroundTasks(path string) (tasks []proto.BackgroundTask, loop 
 			tasks = append(tasks, t)
 		}
 	}
-	if l := sc.meta.Loop; l != nil {
-		// A wakeup loop whose next tick is long overdue died with its claude; cron jobs live until deleted.
-		if l.Kind == "cron" || l.NextAt.IsZero() || time.Since(l.NextAt) < 15*time.Minute {
-			c := *l
-			loop = &c
-		}
-	}
+	loop = activeLoop(sc.meta.Loop, time.Now())
 	if g := sc.meta.Goal; g != nil {
 		c := *g
 		goal = &c
 	}
 	return tasks, loop, goal, false
+}
+
+// activeLoop keeps recurring crons and finite wakes through the existing overdue grace period. The now argument makes
+// cache-hit retention use the same rule as a fresh scan without changing the transcript parser's deterministic clock.
+func activeLoop(l *proto.LoopInfo, now time.Time) *proto.LoopInfo {
+	if l == nil || l.Kind != "cron" && !l.NextAt.IsZero() && now.Sub(l.NextAt) >= 15*time.Minute {
+		return nil
+	}
+	c := *l
+	return &c
 }
 
 // bgWorkflows is the workflow runs the last backgroundTasks scan of path found, and their script files.

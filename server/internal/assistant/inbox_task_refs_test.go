@@ -8,9 +8,8 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 )
 
-// GitHub items link to the one open task naming their number within their repository (#6507): bare #N in a task of
-// that repository, owner/repo#N, a PR the task's agents named before the current one, and an issue through the PR that
-// says it closes it. Nothing outside the repository (#6424) and nothing ambiguous.
+// GitHub issues may match legacy bare or qualified numbers in the task's repository (#6507). PRs match delivery
+// bindings or persisted stage PRs. An issue can also link through a delivery PR that closes it.
 
 // refsHub is a service whose Inbox is ready, with the twin off: only the deterministic pass links.
 func refsHub(t *testing.T) *Service {
@@ -56,20 +55,22 @@ func linkedTo(s *Service, it *InboxItem) string {
 
 func TestInboxTaskRefsBareNumberInTheRepository(t *testing.T) {
 	for _, c := range []struct {
-		name, notes string
-		want        bool
+		name, notes, kind string
+		want              bool
 	}{
-		{"bare number in a task naming the repository", "Follow example/project's PRs until merged: #4914, #4891.", true},
-		{"owner/repo#N", "Follow example/project#4914 until merged.", true},
-		{"bare number in a task of another repository", "Follow other/thing's PRs: #4914.", false},
-		{"bare number with no repository", "Look at #4914 again.", false},
-		{"a URL fragment is no number", "See https://example.com/page#4914 for the log.", false},
+		{"bare number in a task naming the repository", "Follow example/project's issues: #4914, #4891.", "issues", true},
+		{"owner/repo#N", "Follow example/project#4914 until closed.", "issues", true},
+		{"bare PR number", "Follow example/project's PRs: #4914, #4891.", "pull", false},
+		{"qualified PR number", "Follow example/project#4914 until merged.", "pull", false},
+		{"bare number in a task of another repository", "Follow other/thing's issues: #4914.", "issues", false},
+		{"bare number with no repository", "Look at #4914 again.", "issues", false},
+		{"a URL fragment is no number", "See https://example.com/page#4914 for the log.", "issues", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := refsHub(t)
 			task := supervisedTodo(t, s, "Follow up PRs")
 			setNotes(s, task.ID, c.notes)
-			it := githubItem("github:a", "pull", "4914")
+			it := githubItem("github:a", c.kind, "4914")
 			putItems(s, it)
 			s.handPass(context.Background())
 			if got := linkedTo(s, it) == task.ID; got != c.want {
@@ -88,8 +89,8 @@ func TestInboxTaskRefsAmbiguousBareNumber(t *testing.T) {
 	a := supervisedTodo(t, s, "Follow up PRs")
 	b := supervisedTodo(t, s, "Review the fix")
 	setNotes(s, a.ID, "example/project: #4914")
-	setNotes(s, b.ID, "https://github.com/example/project/pull/4914")
-	it := githubItem("github:a", "pull", "4914")
+	setNotes(s, b.ID, "https://github.com/example/project/issues/4914")
+	it := githubItem("github:a", "issues", "4914")
 	putItems(s, it)
 	s.handPass(context.Background())
 	if got := linkedTo(s, it); got != "" {
@@ -134,7 +135,7 @@ func TestInboxTaskRefsIssueThroughItsClosingPR(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := refsHub(t)
 			task := supervisedTodo(t, s, "Follow up PRs")
-			setNotes(s, task.ID, "example/project: #4891")
+			s.setTaskStage(context.Background(), task.ID, "review", "https://github.com/example/project/pull/4891")
 			pr := githubItem("github:pr", "pull", "4891")
 			pr.Context = c.prText
 			now := time.Now()
@@ -150,7 +151,7 @@ func TestInboxTaskRefsIssueThroughItsClosingPR(t *testing.T) {
 }
 
 func TestInboxTaskRefsKeepKindOffGitHub(t *testing.T) {
-	refs := inboxTaskRefs("https://git.example.com/example/project/pull/7 https://github.com/Example/Project/issues/7")
+	refs := inboxRefs("https://git.example.com/example/project/pull/7 https://github.com/Example/Project/issues/7", false)
 	if len(refs) != 2 || refs[0] != "git.example.com/example/project/pull/7" || refs[1] != "github.com/example/project#7" {
 		t.Fatalf("refs %v", refs)
 	}

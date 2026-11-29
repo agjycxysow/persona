@@ -289,7 +289,7 @@ export function useExtensionConfiguration(id: string, binding: ExtensionBinding,
   };
 
   return {
-    detail, draft, typed, saveBarLabel, problems, editable, fieldErrors, checkFailed,
+    detail, draft, typed, saveBarLabel, pendingCount, problems, editable, fieldErrors, checkFailed,
     error: state.readError && !isAbort(state.readError) ? errorText(state.readError) : "",
     loading: state.loading, saving: state.saving === "config", toggling: state.saving !== null && state.saving !== "config",
     canSave: editable && dirty && !Object.keys(problems).length && !state.saving && !state.unconfirmed,

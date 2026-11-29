@@ -168,8 +168,11 @@ data class HubLauncher(
     /** Main and per-computer stored references, absent from older hubs. */
     @SerialName("key_reference") val keyReference: SecretReference? = null,
     @SerialName("machine_key_references") val machineKeyReferences: Map<String, SecretReference> = emptyMap(),
+    /** Managed execution channel this launcher is a read-only alias of (docs/assistant/execution-spec.md). */
+    @SerialName("channel") val channel: String? = null,
 ) {
     val managed: Boolean get() = ProtocolCompatibility.managedProvider(source)
+    val isChannelAlias: Boolean get() = !channel.isNullOrBlank()
     val pathScript: Boolean get() = source == "path"
     val isApi: Boolean get() = kind == "api"
 

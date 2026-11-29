@@ -42,19 +42,32 @@ const AGENT_SETTINGS: { name: string; anchor: string; keys: string[] }[] = [
  *  labels, the settings on them (audit item 18), each in the page's own words, so every language finds them. Every
  *  static row label of the pages search.test.ts reads has an entry here. */
 const SHARED_INDEX: SearchGroup[] = [
-  // General › Appearance
-  { tab: "general", group: t("settings.appearance"), anchor: "appearance" },
-  { tab: "general", group: words(t("settings.theme_light"), t("settings.theme_dark")), hint: t("language.system"), anchor: "theme" },
-  { tab: "general", group: t("ui-look.text_size"), anchor: "text-size" },
+  // General
+  { tab: "general", group: t("settings-nav.tab_general"), anchor: "general-basics" },
   { tab: "general", group: t("language.label"), anchor: "language" },
   { tab: "general", group: t("settings.reply_motion"), anchor: "reply-motion" },
   { tab: "general", group: t("settings.starred_messages"), anchor: "starred-messages" },
   { tab: "general", group: t("ui-look.recent_chats"), anchor: "recent-chats" },
   { tab: "general", group: t("ui-look.sidebar_usage"), anchor: "sidebar-usage" },
+  { tab: "general", group: t("usage.title"), hint: t("usage.settings_hint"), anchor: "usage" },
   { tab: "general", group: t("settings.needs_you_auto_open"), anchor: "needs-you-auto-open" },
   { tab: "general", group: t("settings.start_page"), anchor: "start-page" },
   { tab: "general", group: t("settings.start_page_open_on"), hint: t("settings.start_page_main"), anchor: "open-on" },
   { tab: "general", group: t("settings.sidebar_pages"), anchor: "sidebar-pages" },
+  // Appearance
+  { tab: "appearance", group: t("settings.appearance"), anchor: "appearance" },
+  { tab: "appearance", group: words(t("settings.theme_light"), t("settings.theme_dark")), hint: t("language.system"), anchor: "theme" },
+  { tab: "appearance", group: t("ui-look.surface_style"), hint: words(t("ui-look.surface_default"), t("ui-look.surface_liquid_glass"), t("ui-look.glass_translucency")), anchor: "surface-style" },
+  { tab: "appearance", group: t("ui-look.accent"), anchor: "theme-color" },
+  { tab: "appearance", group: t("ui-extensionthemepicker.label"), anchor: "extension-theme" },
+  { tab: "appearance", group: t("ui-look.typography"), anchor: "typography" },
+  { tab: "appearance", group: t("ui-look.text_size"), anchor: "text-size" },
+  { tab: "appearance", group: t("ui-look.font"), hint: words(t("ui-look.font_sans"), t("ui-look.font_mono"), t("ui-look.font_browser")), anchor: "font" },
+  { tab: "appearance", group: t("ui-look.icons_and_nav"), anchor: "icons-nav" },
+  { tab: "appearance", group: t("ui-look.agent_icon_backdrop"), hint: words(t("ui-look.agent_icon_backdrop_none"), t("ui-look.agent_icon_backdrop_circle")), anchor: "agent-icon-backdrop" },
+  { tab: "appearance", group: t("ui-look.agent_engine_badge"), hint: t("ui-look.agent_engine_badge_hint"), anchor: "agent-engine-badge" },
+  { tab: "appearance", group: t("ui-look.sidebar_icons"), hint: words(t("ui-look.sidebar_icons_monochrome"), t("ui-look.sidebar_icons_colored")), anchor: "sidebar-icons" },
+  { tab: "appearance", group: t("ui-look.phone_nav"), hint: words(t("ui-look.phone_nav_switch"), t("ui-look.phone_nav_tabs")), anchor: "phone-nav" },
   // General › Translation (its language and what it translates show once it is on)
   { tab: "general", group: t("settings-nav.tab_translate"), anchor: "settings-translation" },
   { tab: "general", group: t("settings-translationsettings.auto"), anchor: "translate-auto" },
@@ -73,15 +86,8 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "general", group: t("settings.install_app"), anchor: "install-app" },
   { tab: "general", group: t("settings.disconnect_browser"), hint: t("disconnect.sign_out"), anchor: "disconnect" },
   { tab: "general", group: t("settings.source_code"), hint: t("settings.about_persona"), anchor: "about-persona" },
-  // Advanced › Appearance (#13398): the non-default looks. General keeps the default appearance and text size.
+  // Advanced
   { tab: "advanced", group: t("approval-impact.setting"), hint: t("approval-impact.hint"), anchor: "outward-confirmation" },
-  { tab: "advanced", group: t("settings.appearance"), anchor: "appearance" },
-  { tab: "advanced", group: t("ui-look.surface_style"), hint: words(t("ui-look.surface_default"), t("ui-look.surface_liquid_glass"), t("ui-look.glass_translucency")), anchor: "surface-style" },
-  { tab: "advanced", group: t("ui-look.accent"), anchor: "theme-color" },
-  { tab: "advanced", group: t("ui-extensionthemepicker.label"), anchor: "extension-theme" },
-  { tab: "advanced", group: t("ui-look.font"), hint: words(t("ui-look.font_sans"), t("ui-look.font_mono"), t("ui-look.font_browser")), anchor: "font" },
-  { tab: "advanced", group: t("ui-look.sidebar_icons"), hint: words(t("ui-look.sidebar_icons_monochrome"), t("ui-look.sidebar_icons_colored")), anchor: "sidebar-icons" },
-  { tab: "advanced", group: t("ui-look.phone_nav"), hint: words(t("ui-look.phone_nav_switch"), t("ui-look.phone_nav_tabs")), anchor: "phone-nav" },
   // the assistant's profile
   { tab: "persona", group: t("settings-assistantsettings.routines"), hint: t("settings-assistantsettings.proactive_title"), anchor: "routines" },
   { tab: "persona", group: t("settings-assistantsettings.quiet_tasks"), anchor: "quiet-tasks" },
@@ -164,6 +170,10 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "knowledge", group: t("settings-knowledge.items"), anchor: "knowledge-items" },
   { tab: "knowledge", group: t("settings-knowledge.messages"), hint: words(t("settings-knowledge.include_all"), t("settings-knowledge.context")), anchor: "knowledge-messages" },
   { tab: "knowledge", group: t("settings-knowledge.docs"), anchor: "knowledge-docs" },
+  // Messages (independent device-local Messages settings)
+  { tab: "messaging", group: t("settings-messages.entry_group"), hint: t("settings-messages.show_label"), anchor: "messages-entry" },
+  { tab: "messaging", group: t("settings-messages.sources_group"), anchor: "messages-sources" },
+  { tab: "messaging", group: t("settings-messages.agents_group"), hint: words(t("settings-messages.mix_label"), t("settings-messages.coding_mix_label")), anchor: "messages-agents" },
   // Notifications
   { tab: "notifications", group: t("settings-notifications.system_title"), anchor: "system" },
   { tab: "notifications", group: t("settings-notifications.system"), anchor: "notify-system" },
@@ -243,7 +253,7 @@ export function searchSettings(query: string, integrationsV2 = false, hasInboxSo
   const tabMatches = (k: Tab) => {
     const info = tabInfo(k);
     if (has(info.label, info.hint)) return true;
-    if (k === "advanced" && has(t("settings-nav.search_advanced_appearance"))) return true;
+    if (k === "appearance" && has(t("settings-nav.search_advanced_appearance"))) return true;
     // When integrations_v2 is enabled, searching legacy tab names ("Channels", "Connectors", "Extensions", "Inbox Sources") still finds Integrations.
     if (unifiedVisible && k === INTEGRATIONS_SETTINGS_REGISTRATION.id) {
       return has(...INTEGRATIONS_SETTINGS_REGISTRATION.searchKeywords());

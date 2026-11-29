@@ -340,6 +340,15 @@ shell helpers could send the Chinese placeholder `默认` instead. Every client 
 empty model: the launcher's own default applies, its existing localized Default presentation is used, and no placeholder
 is sent as a model pick. Explicit model IDs are unchanged in both directions.
 
+### Managed channel bindings (#18185)
+
+A managed channel no longer binds runtimes: it declares `endpoints` (`{protocol, base_url?, api?}`) and a
+`model_policy`, and every managed runtime that speaks one of its protocols runs on it. Older clients and channels
+stored before may still carry `bindings` (`proto.LegacyChannelBinding`) and bare protocol names in `endpoints`: the hub
+reads each binding's alias as the name of its runtime or direct API, its Base URL as its protocol's endpoint address,
+and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
+seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
+
 ### New omp sessions in herdr and Orca (#11964)
 
 Both old and new nodes can return an empty model list for `omp`. New clients request the launcher models for the

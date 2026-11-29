@@ -23,6 +23,7 @@ import persona.core.domain.inbox.orderHubInbox
 import persona.core.domain.sort.AgentPreferences
 import persona.core.domain.sort.NeedsYouRow
 import persona.core.domain.sort.sideHome
+import persona.core.domain.tasks.ownerPendingCards
 
 /** How many things the Persona home lists before it says how many more there are. */
 internal const val NeedsYouShown = 3
@@ -96,8 +97,9 @@ fun needsYou(
     shown: Int = NeedsYouShown,
 ): NeedsYou {
     val bySession = sessions.associateBy { it.key }
-    val foldedHomes = requests.filter { !it.foldedUnder.isNullOrBlank() }.mapTo(HashSet()) { it.homeKey }
-    val agents = requests.distinctBy { if (it.homeKey in foldedHomes) it.homeKey else it.id }.filter { request ->
+    val ownerRequests = requests.ownerPendingCards()
+    val foldedHomes = ownerRequests.filter { !it.foldedUnder.isNullOrBlank() }.mapTo(HashSet()) { it.homeKey }
+    val agents = ownerRequests.distinctBy { if (it.homeKey in foldedHomes) it.homeKey else it.id }.filter { request ->
         val session = bySession[request.homeKey]
         val space = session?.spaceName?.takeIf { it.isNotBlank() }?.let { "${request.machineId}/$it" }
         !isAssistant(request.homeKey) && session?.assistant != true && !mutes.mutes(request.homeKey.path, space)

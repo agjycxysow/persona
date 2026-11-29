@@ -65,6 +65,7 @@ const button = (text: string) => [...document.body.querySelectorAll<HTMLButtonEl
 const input = (label: string) => document.body.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
 const select = (label: string) => document.body.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
 const switchNamed = (label: string) => document.body.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+const share = () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("settings-feishubot.group_access_share")))!;
 const typeInto = (el: HTMLInputElement, value: string) =>
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
@@ -103,15 +104,57 @@ describe("FeishuGroupAccess", () => {
     expect(document.body.textContent).not.toContain(t("settings-feishubot.group_access_title"));
   });
 
-  it("hides the lists the mode does not use", async () => {
-    api.get.mockResolvedValue(access({ policy: policy({ mode: "owner_only" }) }));
+  it("hides the lists the mode does not use and folds blocked people/groups by default", async () => {
+    api.get.mockResolvedValue(access({
+      policy: policy({ mode: "owner_only", allowed_users: [], allowed_chats: [], guest_tools: [] }),
+      recent_requests: [],
+    }));
     await render();
+    expect(share().getAttribute("aria-expanded")).toBe("false");
+    expect(share().textContent).toContain(t("settings-feishubot.group_access_mode_owner_only"));
+    expect(document.body.querySelector(`select[aria-label="${t("settings-feishubot.group_access_mode")}"]`)).toBeNull();
+    click(share());
     expect(select(t("settings-feishubot.group_access_mode")).value).toBe("owner_only");
     const headings = [...document.body.querySelectorAll("h2")].map((h) => h.textContent);
     expect(headings).not.toContain(t("settings-feishubot.group_access_groups"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_people"));
     expect(headings).not.toContain(t("settings-feishubot.group_access_tools"));
-    expect(headings).toContain(t("settings-feishubot.group_access_blocked"));
+    expect(headings).not.toContain(t("settings-feishubot.group_access_blocked"));
+    expect(select(t("settings-feishubot.group_access_per_hour"))).toBeNull();
+    const blockedToggle = document.body.querySelector<HTMLButtonElement>('[data-disclosure-row="group-access-blocked"] > button')!;
+    expect(blockedToggle).not.toBeNull();
+    expect(blockedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(blockedToggle.textContent).toContain(t("settings-feishubot.group_access_blocked"));
+    expect(blockedToggle.textContent).toContain(t("settings-integrations.feishu_blocked_summary", { count: 0 }));
+    click(blockedToggle);
+    expect(blockedToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.textContent).toContain(t("settings-feishubot.group_access_blocked_people"));
+    expect(document.body.textContent).toContain(t("settings-feishubot.group_access_blocked_groups"));
+  });
+
+  it("auto-expands existing group sharing and keeps its values editable", async () => {
+    api.get.mockResolvedValue(access());
+    await render();
+    expect(share().getAttribute("aria-expanded")).toBe("true");
+    expect(select(t("settings-feishubot.group_access_mode")).value).toBe("allowlist");
+    expect(document.body.textContent).toContain("Teammate A");
+    expect(document.body.textContent).toContain("Project");
+    expect(button(t("settings-feishubot.group_access_add_group"))).toBeTruthy();
+    expect(switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Wiki", tool: "wiki_search" }))).toBeTruthy();
+  });
+
+  it("shows saved owner-only lists after manual expansion and keeps them editable", async () => {
+    api.get.mockResolvedValue(access({ policy: policy({ mode: "owner_only" }), recent_requests: [] }));
+    await render();
+    expect(share().getAttribute("aria-expanded")).toBe("false");
+
+    click(share());
+    expect(select(t("settings-feishubot.group_access_mode")).value).toBe("owner_only");
+    expect(document.body.textContent).toContain("Teammate A");
+    expect(document.body.textContent).toContain("Project");
+    expect(button(t("settings-feishubot.group_access_add_group"))).toBeTruthy();
+    expect(document.querySelector(`button[aria-label="${t("settings-feishubot.group_access_remove", { name: "Teammate A" })}"]`)).not.toBeNull();
+    expect(switchNamed(t("settings-feishubot.group_access_tool_label", { connector: "Wiki", tool: "wiki_search" }))).toBeTruthy();
   });
 
   it("changes the mode by putting the whole policy at the revision on screen", async () => {

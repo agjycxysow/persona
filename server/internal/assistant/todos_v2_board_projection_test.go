@@ -712,6 +712,10 @@ func TestTodosV2RepoGatePromotesBoundOpenPRToWaitingNotDraftOrRef(t *testing.T) 
 				Reason:         "reference_only",
 			},
 		},
+		{
+			Todo:     Todo{ID: "bound_placeholder", Title: "Future phase", CreatedAt: base},
+			RepoGate: &repoGate{State: repoGateMissingPR, TargetCount: 1, Reason: "missing_pr"},
+		},
 	}
 	facts := make([]projection.Facts, len(list))
 	for i, row := range list {
@@ -732,6 +736,9 @@ func TestTodosV2RepoGatePromotesBoundOpenPRToWaitingNotDraftOrRef(t *testing.T) 
 	}
 	if views[2].Section != assistantwire.TodoListSectionTodo || waits[2] != nil {
 		t.Fatalf("ref_only_repo unexpectedly promoted: view=%+v wait=%+v", views[2], waits[2])
+	}
+	if views[3].Section != assistantwire.TodoListSectionTodo || waits[3] != nil {
+		t.Fatalf("bound placeholder unexpectedly promoted: view=%+v wait=%+v", views[3], waits[3])
 	}
 
 	// Fallback classifyBoardSection (View == nil) orders open-PR repo_gate items ahead of unstarted items.

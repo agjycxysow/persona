@@ -42,7 +42,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	lang := s.commandInputLang(p.Interactions)
 	for _, ix := range p.Interactions {
 		// Display-copy identity is manager-owned at every node-controlled ingress.
-		ix.MirrorOf, ix.MirrorMain = "", false
+		ix.MirrorOf, ix.MirrorMain, ix.AnswerDelivery = "", false, ""
 		// A command-input card comes only from this list, in its own shape (fleet_ix_command.go).
 		input := proto.IsCommandInputCard(ix)
 		if reservedCard(ix) && !input {
@@ -82,6 +82,10 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		}
 		if _, ok := listed[id]; ok {
 			replaced[id] = true
+		} else if pd.answerDelivery == proto.AnswerQueued {
+			// A rollout receipt may withdraw the card before the in-flight node
+			// call returns. Let that call decide whether our answer delivered.
+			continue
 		}
 		// Either the card is gone or this is a same-ID replacement. Remove the
 		// old pointer before the replacement is installed; its finalization below
@@ -91,7 +95,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	}
 	var added []proto.Interaction
 	for _, ix := range listed {
-		if m[ix.ID] != nil {
+		if m[ix.ID] != nil || !ix.CreatedAt.IsZero() && s.fleet.codexAnswered[ix.ID].Equal(ix.CreatedAt) {
 			continue
 		}
 		pd := s.codexPending(machine, ix)
@@ -125,6 +129,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 	for id, at := range s.fleet.codexEnded { // on its own: an id no longer announced (handed back) is kept here too
 		if now.Sub(at) > codexAnnouncedFor {
 			delete(s.fleet.codexEnded, id)
+			delete(s.fleet.codexAnswered, id)
 		}
 	}
 	for _, old := range gone {

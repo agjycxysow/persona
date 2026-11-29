@@ -27,6 +27,8 @@ data class PanelModel(
     val providerDefault: Boolean = false,
     /** The current Desktop model reports its session value independently of saved choices. */
     val sessionEffortOnly: Boolean = false,
+    /** Ordered live speed choices offered for this model (#14495); empty on older hubs or when unsupported. */
+    val speeds: List<SpeedOption> = emptyList(),
 )
 
 /** Why a provider's rows can't be picked here, in the words the UI gives each. */
@@ -71,13 +73,27 @@ data class PanelProvider(
 )
 
 /** A setup: what a pick applies, what a favorite or a recent entry keeps. */
-data class PanelConfig(val provider: String, val model: String, val effort: String? = null, val fast: Boolean? = null) {
-    /** Without empty parts: no effort rather than "", no Fast rather than false. */
-    fun clean(): PanelConfig = PanelConfig(provider, model, effort?.takeIf(String::isNotEmpty), fast?.takeIf { it })
+data class PanelConfig(
+    val provider: String,
+    val model: String,
+    val effort: String? = null,
+    val fast: Boolean? = null,
+    val speed: String? = null,
+) {
+    /** Canonical speed id (`standard`, `fast`, `ultrafast`, …), accepting legacy saved `fast = true`. */
+    val effectiveSpeed: String? get() = speed?.takeIf(String::isNotEmpty)?.let(SessionSpeed::speedId)
+        ?: if (fast == true) SessionSpeed.FAST else null
 
-    /** The same setup: provider, model, effort and Fast all alike (an unset part and an empty one are alike). */
+    /** Without empty parts: no effort rather than "", no Fast rather than false, no empty speed. */
+    fun clean(): PanelConfig = PanelConfig(
+        provider, model, effort?.takeIf(String::isNotEmpty), fast?.takeIf { it },
+        speed?.takeIf(String::isNotEmpty)?.let(SessionSpeed::speedId),
+    )
+
+    /** The same setup: provider, model, effort and speed all alike (legacy unset speed equals `standard`). */
     fun same(other: PanelConfig?): Boolean = other != null && provider == other.provider && model == other.model &&
-        effort.orEmpty() == other.effort.orEmpty() && (fast == true) == (other.fast == true)
+        effort.orEmpty() == other.effort.orEmpty() &&
+        (effectiveSpeed ?: SessionSpeed.STANDARD) == (other.effectiveSpeed ?: SessionSpeed.STANDARD)
 }
 
 /** What the chat runs and may switch to right now. */
@@ -111,7 +127,10 @@ enum class PanelScope(val key: String) { Agent("agent"), Assistant("assistant") 
 data class PanelFavorite(val uid: String, val setup: PanelConfig)
 
 /** A model's own setup, changed in its Customize page: what a pick of its row sends instead of the recommended one. */
-data class PanelOverride(val effort: String? = null, val fast: Boolean? = null)
+data class PanelOverride(val effort: String? = null, val fast: Boolean? = null, val speed: String? = null) {
+    val effectiveSpeed: String? get() = speed?.takeIf(String::isNotEmpty)?.let(SessionSpeed::speedId)
+        ?: if (fast == true) SessionSpeed.FAST else null
+}
 
 /** What the panel keeps on the phone for one scope. */
 data class PanelPrefs(
@@ -133,9 +152,13 @@ data class PanelPrefs(
     fun setOverride(provider: String, model: String, patch: PanelOverride): PanelPrefs {
         val key = overrideKey(provider, model)
         val had = overrides[key]
-        val merged = PanelOverride(patch.effort ?: had?.effort, patch.fast ?: had?.fast)
-        val kept = PanelOverride(merged.effort?.takeIf(String::isNotEmpty), merged.fast)
-        return copy(overrides = if (kept.effort == null && kept.fast == null) overrides - key else overrides + (key to kept))
+        val merged = PanelOverride(patch.effort ?: had?.effort, patch.fast ?: had?.fast, patch.speed ?: had?.speed)
+        val kept = PanelOverride(
+            merged.effort?.takeIf(String::isNotEmpty),
+            merged.fast,
+            merged.speed?.takeIf(String::isNotEmpty)?.let(SessionSpeed::speedId),
+        )
+        return copy(overrides = if (kept.effort == null && kept.fast == null && kept.speed == null) overrides - key else overrides + (key to kept))
     }
 
     /** "Reset to recommended": the model's override goes. */
@@ -216,11 +239,13 @@ object ModelPanel {
     }
 
     private fun takes(model: PanelModel, effort: String?) = effort?.takeIf { it.isNotEmpty() && it in model.efforts }
+    private fun takesSpeed(model: PanelModel, speed: String?) = speed?.takeIf { s -> s.isNotEmpty() && model.speeds.any { it.id == s } }
 
     /**
      * The setup a model's row stands for, and what picking it sends. The model that runs now shows what runs (its
      * effort, else its override's unless the chat hasn't started); any other its override's effort, else the effort
-     * running now when it takes it, else none (its own default). Fast only where the model has it: as it runs, or its override.
+     * running now when it takes it, else none (its own default). Speed only where the model offers it: as it runs
+     * (defaulting to `standard` when unreported), or its override.
      */
     fun rowSetup(provider: PanelProvider, model: PanelModel, state: PanelState, override: PanelOverride?): PanelConfig {
         val current = state.current
@@ -229,12 +254,18 @@ object ModelPanel {
             else if (now) takes(model, current?.effort) ?: (if (state.starting) null else takes(model, override?.effort))
             else takes(model, override?.effort) ?: takes(model, current?.effort)
         val fast = if (now) current?.fast else override?.fast
-        return PanelConfig(provider.id, model.id, effort, fast).clean()
+        val speed = if (now) takesSpeed(model, current?.effectiveSpeed ?: SessionSpeed.STANDARD)
+            else takesSpeed(model, override?.effectiveSpeed)
+        return PanelConfig(provider.id, model.id, effort, fast, speed).clean()
     }
 
-    /** A saved copy as it applies to the model now: an effort it no longer takes is left out. A list not read yet keeps the copy. */
+    /** A saved copy as it applies to the model now: an effort or speed it no longer takes is left out. A list not read yet keeps the copy. */
     fun copySetup(copy: PanelConfig, model: PanelModel, listed: Boolean): PanelConfig =
-        if (!listed) copy.clean() else PanelConfig(copy.provider, model.id, takes(model, copy.effort), copy.fast).clean()
+        if (!listed) copy.clean() else PanelConfig(
+            copy.provider, model.id, takes(model, copy.effort),
+            copy.fast.takeIf { model.speeds.isEmpty() },
+            takesSpeed(model, copy.effectiveSpeed ?: SessionSpeed.STANDARD),
+        ).clean()
 
     /** The effort a setup runs at: its own, else the model's default (the row and the slider show this). */
     fun shownEffort(setup: PanelConfig, model: PanelModel): String = setup.effort ?: model.defaultEffort.orEmpty()
@@ -314,7 +345,7 @@ object ModelPanel {
                 }
                 val now = state.current
                 val current = now != null && runsNow(r.provider, r.model, now) && setup.effort.orEmpty() == now.effort.orEmpty() &&
-                    (setup.fast == true) == (now.fast == true)
+                    (setup.effectiveSpeed ?: SessionSpeed.STANDARD) == (now.effectiveSpeed ?: SessionSpeed.STANDARD)
                 PanelRow("recent:$i", PanelRow.Kind.Recent, r.provider, r.model, setup, starredUid = starred?.uid, current = current)
             }.take(PanelPrefs.RECENT_MAX)
             return if (rows.isEmpty()) emptyList() else listOf(PanelSection("recent", PanelSection.Kind.Recent, rows = rows))

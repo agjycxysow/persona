@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
 import {
-  allowRequest, blockRequest, groupAccess, hasMember, hourlyChoices, isGroupAccessConflict, modeDetail, usableTools, withMember, withMode,
+  allowRequest, blockRequest, groupAccess, hasMember, hourlyChoices, isGroupAccessConflict, modeDetail, modeLabel, sharingConfigured, usableTools, withMember, withMode,
   withoutMember, withTool, updateGroupAccess, type GroupAccessPolicy, type GroupRequest, type GroupUser,
 } from "./feishu-group-access";
 
@@ -104,6 +104,17 @@ describe("policy edits", () => {
   it("describes each mode", () => {
     expect(modeDetail("owner_only")).toBeTruthy();
     expect(modeDetail("allowlist")).not.toBe(modeDetail("everyone_in_allowed_chats"));
+    expect(modeLabel("owner_only")).not.toBe(modeLabel("allowlist"));
+  });
+
+  it("expands only when sharing or a saved exception exists", () => {
+    const clean = policy({ mode: "owner_only", allowed_users: [], allowed_chats: [], guest_tools: [] });
+    expect(sharingConfigured(clean)).toBe(false);
+    expect(sharingConfigured(policy({ mode: "owner_only" }))).toBe(false);
+    expect(sharingConfigured(policy())).toBe(true);
+    expect(sharingConfigured({ ...clean, mode: "allowlist" })).toBe(true);
+    expect(sharingConfigured({ ...clean, blocked_users: [{ open_id: "ou_b" }] })).toBe(true);
+    expect(sharingConfigured(clean, [request()])).toBe(true);
   });
 });
 

@@ -206,13 +206,14 @@ func dial(ctx context.Context, path string, req any, hangUpOnCancel bool) ([]byt
 
 // DialResumable sends req to the node and returns its answer line. When the node goes away while the phone is deciding
 // (it answers {"retry":true}, or the connection breaks) it reconnects to the next one with the same request, marked
-// Resume, for up to ResumeWait. The error is ErrNoNode when nothing listens at the first try.
+// Resume, for up to ResumeWait. The error is ErrNoNode when nothing listens at the first try (tried again for up to
+// RestartRetryWait while a node's restart mark is fresh).
 func DialResumable(ctx context.Context, dial Dialer, req Request) ([]byte, error) {
 	if req.CreatedAt == nil || req.CreatedAt.IsZero() {
 		now := time.Now().UTC()
 		req.CreatedAt = &now
 	}
-	line, err := dial(ctx, req)
+	line, err := dialThroughRestart(ctx, dial, req) // a node restarting as a new process gets a few seconds (restartmark.go)
 	if errors.Is(err, ErrNoNode) {
 		return nil, err
 	}

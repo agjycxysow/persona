@@ -22,7 +22,8 @@ type PhoneToolRegistration struct {
 	Tools        []proto.Tool
 }
 
-// ReplacePhoneTools replaces only this device's tools, including an empty list.
+// ReplacePhoneTools replaces only this device's tools, including an empty list, and drops the registrations it
+// replaces: the same credential's under another device id.
 func (d *DB) ReplacePhoneTools(ctx context.Context, registration PhoneToolRegistration) error {
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if registration.CredentialID != "" {
@@ -35,6 +36,11 @@ func (d *DB) ReplacePhoneTools(ctx context.Context, registration PhoneToolRegist
 		// phoneToolsMu on each announcement (about 26 tools per app).
 		var b pgx.Batch
 		b.Queue(`DELETE FROM phone_tools WHERE device_id = $1`, registration.DeviceID)
+		if registration.CredentialID != "" {
+			// The same device's older registrations under another device id (a reinstall keeps the credential and
+			// starts a new push id): their tools are no app's any more, yet they were listed and woken for.
+			b.Queue(`DELETE FROM phone_tools WHERE credential_id = $1 AND device_id <> $2`, registration.CredentialID, registration.DeviceID)
+		}
 		for i, t := range registration.Tools {
 			schema := t.InputSchema
 			// A missing schema can arrive as JSON null when a client marshals a nil RawMessage.

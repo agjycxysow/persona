@@ -15,3 +15,19 @@ internal fun mentionTasks(todos: List<Todo>, conversation: String, state: (Todo)
 /** The task the conversation's next message goes to: none without a route, or while its to-do is not listed (iOS `RouteChip`). */
 internal fun routedTask(routes: Map<String, String>, todos: List<Todo>, conversation: String): Todo? =
     routes[conversation]?.let { id -> todos.firstOrNull { it.id == id } }
+
+/** The choice offered when a routed message carries an attachment the route endpoint cannot send. */
+internal data class TaskRouteAttachmentPrompt(
+    val todoId: String,
+    val title: String,
+    val sendToPersona: () -> Unit,
+)
+
+/** Open the task's lead chat when it has an Agent; a task still starting has only its detail to open. */
+internal fun openTaskChatOrDetail(host: AssistantTaskHost?, todoId: String) {
+    if (host == null) return
+    val todo = host.tasks.todos.value.firstOrNull { it.id == todoId }
+    val lead = todo?.let { host.tasks.lead(it, host.sessions) }
+    if (lead != null) host.onOpen(lead.key)
+    else host.sheet.value = TaskSheet.Task(todoId)
+}

@@ -2,6 +2,8 @@ package persona.feature.agents
 
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canRenameTab
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +113,57 @@ class AgentsSessionRenamerTest {
         repository.onRefresh = { error("Refresh unavailable") }
         assertTrue(renamer.rename(repository.sessions.value.single(), "再改一次", null))
         assertEquals("再改一次", renamer.project(repository.sessions).first().single().title)
+    }
+
+    @Test fun renameHonorsReportedRenameAbilityForHostsOutsideLegacyFallback() = runTest {
+        val herdrCore = Session(
+            "machine", "hc-1", title = "旧会话", paneId = "herdr-core:t1",
+            spaceKind = "herdr-core", slotId = "t1", slotName = "旧标签",
+        )
+        val futureHost = Session(
+            "machine", "fm-1", title = "旧会话", paneId = "future-mux:1",
+            spaceKind = "future-mux", slotId = "t2", slotName = "旧标签",
+        )
+        val api = FakeOperations()
+        val repository = FakeSessions(herdrCore)
+        repository.sessions.value = listOf(herdrCore, futureHost, original)
+        val renamer = AgentsSessionRenamer(wiring(api), repository)
+        val reported = HostAbilitiesSnapshot.EMPTY.remember(
+            "machine",
+            PanesResponse(
+                listOf(
+                    PaneHost("herdr-core", abilities = PaneAbilities(rename = true)),
+                    PaneHost("future-mux", abilities = PaneAbilities(rename = true)),
+                    PaneHost("herdr", abilities = PaneAbilities(rename = false)),
+                ),
+            ),
+        )
+
+        // Tab-only rename on herdr-core succeeds when reported rename = true.
+        assertTrue(renamer.rename(herdrCore, null, "新标签", canRenameTab = herdrCore.canRenameTab(reported)))
+        assertEquals(Triple(herdrCore.key, null, "新标签"), api.calls.last())
+        assertEquals("新标签", renamer.project(repository.sessions).first().first { it.key == herdrCore.key }.slotName)
+
+        // Title + tab rename on herdr-core and an unknown future host preserves both fields.
+        assertTrue(renamer.rename(herdrCore, "新会话", "新标签2", canRenameTab = herdrCore.canRenameTab(reported)))
+        assertEquals(Triple(herdrCore.key, "新会话", "新标签2"), api.calls.last())
+        assertTrue(renamer.rename(futureHost, null, "未来标签", canRenameTab = futureHost.canRenameTab(reported)))
+        assertEquals(Triple(futureHost.key, null, "未来标签"), api.calls.last())
+        assertTrue(renamer.rename(futureHost, "未来会话", "未来标签2", canRenameTab = futureHost.canRenameTab(reported)))
+        assertEquals(Triple(futureHost.key, "未来会话", "未来标签2"), api.calls.last())
+
+        // Unified herdr rename on herdr-core honors canRenameTab = true and rejects false.
+        assertTrue(renamer.renameUnified(herdrCore, "统一名", canRenameTab = herdrCore.canRenameTab(reported)))
+        assertEquals(Triple(herdrCore.key, "统一名", "统一名"), api.calls.last())
+
+        val callsBeforeReject = api.calls.size
+        assertFalse(renamer.rename(herdrCore, null, "拒绝标签", canRenameTab = false))
+        assertFalse(renamer.renameUnified(herdrCore, "拒绝统一名", canRenameTab = false))
+        assertFalse(renamer.rename(original, null, "禁用标签", canRenameTab = original.canRenameTab(reported)))
+        assertEquals(callsBeforeReject, api.calls.size)
+
+        assertTrue(renamer.rename(herdrCore, "仅改标题", "拒绝标签", canRenameTab = false))
+        assertEquals(Triple(herdrCore.key, "仅改标题", null), api.calls.last())
     }
 
     private fun wiring(api: FakeOperations) = object : AgentsWiring {

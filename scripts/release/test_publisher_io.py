@@ -60,6 +60,22 @@ class PublisherIOTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'without an exit status'):
                 self.collect(Channel(code=-1))
 
+    def test_live_streams_keep_utf8_characters_split_across_reads(self):
+        for stdout, stderr in (("ready \u2603\n".encode(), "detail \U0001f680\n".encode()),
+                               (b"partial \xe2\x98", b"invalid \xff")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+                channel = Channel(output=stdout, errors=stderr)
+                channel.recv_ready = lambda: bool(channel.output)
+                out, err = io.StringIO(), io.StringIO()
+                with patch.object(publisher_io, 'READ_BYTES', 1), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(err):
+                    output, errors, code = self.collect(channel)
+                self.assertEqual(code, 0)
+                self.assertEqual(output, stdout.decode('utf-8', errors='replace'))
+                self.assertEqual(errors, stderr.decode('utf-8', errors='replace'))
+                self.assertEqual(out.getvalue(), output)
+                self.assertEqual(err.getvalue(), errors)
+
     def test_lost_channel_deadline_keeps_already_received_error(self):
         channel = Channel(output=b'', errors=b'original traceback\n')
         channel.exit_status_ready = lambda: False

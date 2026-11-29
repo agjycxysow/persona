@@ -6,15 +6,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type countingBlockerStore struct {
@@ -398,8 +400,8 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 		t.Fatalf("SharedBlockers = %+v, want exactly 1 deduplicated group", resp.SharedBlockers)
 	}
 	sb := resp.SharedBlockers[0]
-	wantKey := projection.SharedBlockerKindPullRequest + ":" + prURL
-	if sb.Key != wantKey || sb.Kind != projection.SharedBlockerKindPullRequest || sb.Label != "example/shared#42" || sb.URL != prURL {
+	wantKey := string(assistantwire.TodoSharedBlockerKindPullRequest) + ":" + prURL
+	if sb.Key != wantKey || sb.Kind != assistantwire.TodoSharedBlockerKindPullRequest || sb.Label != "example/shared#42" || sb.URL != prURL {
 		t.Fatalf("unexpected shared blocker metadata: %+v", sb)
 	}
 	if sb.Count != 4 || len(sb.TodoIDs) != 4 {
@@ -408,7 +410,7 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 	for _, id := range []string{todo1.ID, todo2.ID, todo3.ID, todo4.ID} {
 		found := false
 		for _, gotID := range sb.TodoIDs {
-			if gotID == id {
+			if gotID.String() == id {
 				found = true
 				break
 			}
@@ -494,5 +496,200 @@ func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 	}
 	if string(offBefore) != string(offAfter) {
 		t.Fatalf("todos_v2 rollback not byte-identical:\nbefore: %s\nafter:  %s", string(offBefore), string(offAfter))
+	}
+}
+
+func TestTodosV2PrerequisiteTargetsOnListAndDetail(t *testing.T) {
+	st := newMemBlockerStore()
+	s, _ := newQuietServiceOn(t, st)
+	e := &todoEnv{t: t, s: s}
+	dep := e.create("Prepare release checklist")
+	dependent := e.create("Use the release checklist")
+	parked := e.create("Publish the release notes")
+	for _, kind := range []string{todoBlockerKindTodoDone, todoBlockerKindTodoStage} {
+		if _, err := st.UpsertTodoBlocker(t.Context(), db.TodoBlockerRow{
+			ID: "blk_" + kind, TodoID: dependent.ID, Kind: kind, TargetRef: dep.ID, State: db.TodoBlockerStateActive,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	s.todos.mu.Lock()
+	s.todos.todos[dependent.ID].After = []string{dep.ID}
+	s.todos.todos[parked.ID].Supervision = &Supervision{State: reviewParked, Reviews: []TaskReview{{
+		At: now, Verdict: reviewParked, WaitingOn: parkExternalEvent,
+		Evidence: &ParkEvidence{Kind: parkExternalEvent, Target: dep.ID},
+		Reason:   "Waiting for " + dep.ID,
+		Until:    now.Add(time.Hour),
+	}}}
+	s.todos.mu.Unlock()
+
+	listPath := "/api/v1/todos?closed_limit=1"
+	before := e.must(http.MethodGet, listPath, "").Body.String()
+	detailPath := "/api/v1/todos/" + dependent.ID
+	beforeDetail := e.must(http.MethodGet, detailPath, "").Body.String()
+	setBlockersTodosV2Flag(t, s, true, false)
+
+	check := func(title, status string) {
+		t.Helper()
+		type row struct {
+			listedTodo
+			Blockers []map[string]any `json:"active_blockers"`
+		}
+		var resp struct {
+			Todos    []row            `json:"todos"`
+			Blockers []map[string]any `json:"shared_blockers"`
+		}
+		if err := json.Unmarshal(e.must(http.MethodGet, listPath, "").Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Blockers) != 1 {
+			t.Fatalf("expected one prerequisite group, got %+v", resp.Blockers)
+		}
+		group := resp.Blockers[0]
+		if group["kind"] != "todo" || group["label"] != title || group["target_todo_id"] != dep.ID ||
+			group["target_status"] != status || group["count"] != float64(2) {
+			t.Fatalf("unexpected prerequisite group: %+v", group)
+		}
+		checkWait := func(r row) {
+			t.Helper()
+			if r.Wait == nil || r.Wait.Kind != assistantwire.TodoWaitKindTodoHandoff || r.Wait.WaitingOn != title ||
+				r.Wait.HandoffTodoID != wireids.TodoID(dep.ID) || r.Wait.Reason != "" ||
+				r.View == nil || r.View.Line == nil || r.View.Line.Args["reason"] != title ||
+				r.View.Line.Args["remaining"] != "" {
+				t.Fatalf("expected one structured prerequisite wait on %q, got wait %+v, view %+v", title, r.Wait, r.View)
+			}
+		}
+		var listDependent, listParked row
+		for _, r := range resp.Todos {
+			switch r.ID {
+			case dependent.ID:
+				listDependent = r
+			case parked.ID:
+				listParked = r
+			}
+		}
+		checkWait(listDependent)
+		checkWait(listParked)
+		if !listParked.Wait.Until.Equal(now.Add(time.Hour)) || !listParked.Wait.Since.Equal(now) {
+			t.Fatalf("parked wait lost its timing: %+v", listParked.Wait)
+		}
+		if len(listDependent.Blockers) != 2 {
+			t.Fatalf("expected two blocker edges, got %+v", listDependent.Blockers)
+		}
+		for _, b := range listDependent.Blockers {
+			if b["target_ref"] != dep.ID || b["target_title"] != title || b["target_status"] != status {
+				t.Fatalf("unexpected active blocker target: %+v", b)
+			}
+		}
+		var detail struct{ Todo row }
+		if err := json.Unmarshal(e.must(http.MethodGet, detailPath, "").Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(listDependent.Blockers, detail.Todo.Blockers) ||
+			!reflect.DeepEqual(listDependent.Wait, detail.Todo.Wait) {
+			t.Fatalf("list and detail diverged: list=%+v, detail=%+v", listDependent, detail.Todo)
+		}
+	}
+	check(dep.Title, "open")
+
+	const renamed = "Review the release checklist"
+	e.must(http.MethodPatch, "/api/v1/todos/"+dep.ID, `{"title":"`+renamed+`"}`)
+	check(renamed, "open")
+
+	s.todos.mu.Lock()
+	s.todos.todos[dep.ID].DoneAt = &now
+	s.todos.mu.Unlock()
+	check(renamed, "done")
+	s.todos.mu.Lock()
+	s.todos.todos[dep.ID].CancelledAt = &now
+	s.todos.mu.Unlock()
+	check(renamed, "cancelled")
+	s.todos.mu.Lock()
+	s.todos.todos[dep.ID].DoneAt, s.todos.todos[dep.ID].CancelledAt = nil, nil
+	s.todos.mu.Unlock()
+
+	e.must(http.MethodPatch, "/api/v1/todos/"+dep.ID, `{"title":"`+dep.Title+`"}`)
+	setBlockersTodosV2Flag(t, s, false, true)
+	// Compare the projection of the dependent rows after rollback, ignoring the target's own updated_at.
+	readDependents := func(body string) []listedTodo {
+		t.Helper()
+		var result todosList
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(result.Todos, func(row listedTodo) bool { return row.ID == dep.ID })
+	}
+	after := e.must(http.MethodGet, listPath, "").Body.String()
+	if !reflect.DeepEqual(readDependents(before), readDependents(after)) ||
+		beforeDetail != e.must(http.MethodGet, detailPath, "").Body.String() {
+		t.Fatal("todos_v2 rollback changed the prerequisite dependents' legacy list or detail payload")
+	}
+}
+
+func TestTodosV2MissingPrerequisiteUsesLocalizedLabel(t *testing.T) {
+	st := newMemBlockerStore()
+	s, _ := newQuietServiceOn(t, st)
+	e := &todoEnv{t: t, s: s}
+	setBlockersTodosV2Flag(t, s, true, false)
+	const target = "todo_missing_target"
+	for _, kind := range []string{todoBlockerKindTodoStage, "external_target"} {
+		dependent := e.create("Prepare the release")
+		if _, err := st.UpsertTodoBlocker(t.Context(), db.TodoBlockerRow{
+			ID: "blk_" + kind, TodoID: dependent.ID, Kind: kind, TargetRef: target, State: db.TodoBlockerStateActive,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list todosList
+	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/todos", "").Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	fallback := i18n.T(s.lang(t.Context()), "assistant-tasks.linked_task")
+	if len(list.SharedBlockers) != 1 {
+		t.Fatalf("shared blockers = %+v, want one group for the missing prerequisite", list.SharedBlockers)
+	}
+	group := list.SharedBlockers[0]
+	if group.Kind != assistantwire.TodoSharedBlockerKindTodo || group.Label != fallback || group.TargetTodoID != "" || group.TargetStatus != "" {
+		t.Fatalf("missing prerequisite group = %+v, want a localized label without navigation or status", group)
+	}
+	for _, row := range list.Todos {
+		if len(row.ActiveBlockers) != 1 || row.ActiveBlockers[0].TargetRef != target ||
+			row.ActiveBlockers[0].TargetTitle != fallback || row.ActiveBlockers[0].TargetStatus != "" ||
+			row.Wait == nil || row.Wait.Kind != assistantwire.TodoWaitKindTodoHandoff ||
+			row.Wait.WaitingOn != fallback || row.Wait.HandoffTodoID != "" {
+			t.Fatalf("missing prerequisite should use the fallback in the edge and wait: %+v, wait=%+v", row.ActiveBlockers, row.Wait)
+		}
+	}
+}
+
+func TestTodosV2PrerequisiteTitlesRespectExtensionVisibility(t *testing.T) {
+	database := todoTestDB(t)
+	e := newTodoEnv(t, database)
+	e.sessions("server", scopeListed()...)
+	hidden, err := e.s.createTaskTodo(t.Context(), "Prepare a private note", "", "h0", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := e.create("Share general notes")
+	setBlockersTodosV2Flag(t, e.s, true, false)
+	if _, err := database.UpsertTodoBlocker(t.Context(), db.TodoBlockerRow{
+		ID: "blk_private_target", TodoID: visible.ID, Kind: todoBlockerKindTodoDone, TargetRef: hidden.ID,
+		State: db.TodoBlockerStateActive,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detailPath := "/api/v1/todos/" + visible.ID
+	device := e.must(http.MethodGet, detailPath, "").Body.String()
+	if !strings.Contains(device, `"target_title":"`+hidden.Title+`"`) {
+		t.Fatalf("device detail did not resolve prerequisite title: %s", device)
+	}
+	for _, path := range []string{"/api/v1/todos", detailPath} {
+		res := e.doAs(roleExtension, http.MethodGet, path, "")
+		fallback := i18n.T(e.s.lang(t.Context()), "assistant-tasks.linked_task")
+		if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"target_title":"`+fallback+`"`) {
+			t.Fatalf("extension %s should retain the visible dependent with a fallback label: %d %s", path, res.Code, res.Body)
+		}
+		noneOf(t, path, res.Body.Bytes(), hidden.Title, `"target_status"`, `"handoff_todo_id"`)
 	}
 }

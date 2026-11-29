@@ -78,6 +78,17 @@ func (df *delegateFleet) ask(ix proto.Interaction) <-chan proto.Resolution {
 	return out
 }
 
+// askWorkCard raises ix, one of the manager's own cards about an agent's turn, as ask does, with the card in the
+// manager's card table where openCard puts every such card: since #18157 an answer to it that sends the agent text is
+// delivered from there, inside the resolve.
+func (df *delegateFleet) askWorkCard(ix proto.Interaction) <-chan proto.Resolution {
+	df.s.work.mu.Lock()
+	df.s.work.init()
+	df.s.work.cards[ix.ID] = ix
+	df.s.work.mu.Unlock()
+	return df.ask(ix)
+}
+
 func answerOf(t *testing.T, ch <-chan proto.Resolution) proto.Resolution {
 	t.Helper()
 	select {
@@ -322,7 +333,7 @@ func TestDelegateLeavesAStatementToTheUser(t *testing.T) {
 	statement.ToolName = workCardTool
 	statement.Questions = []proto.Question{{Question: "等 runner 恢复和 0.14.0 发版",
 		Options: []proto.QuestionOption{{Label: answerOK}, {Label: answerSkip}}}}
-	df.ask(statement)
+	df.askWorkCard(statement)
 	waitDelegate(t, "the push", func() bool { return df.pushedFor(statement.ID) != nil })
 	if got := df.delegateCalls(); got != 0 {
 		t.Fatalf("a statement was delegated %d times", got)
@@ -332,14 +343,14 @@ func TestDelegateLeavesAStatementToTheUser(t *testing.T) {
 	asked.ToolName = workCardTool
 	asked.Questions = []proto.Question{{Question: "PR 还是 Draft，下一步？",
 		Options: []proto.QuestionOption{{Label: answerOK}, {Label: answerSkip}}}}
-	if res := answerOf(t, df.ask(asked)); res.AnsweredBy != proto.AnsweredByAssistant {
+	if res := answerOf(t, df.askWorkCard(asked)); res.AnsweredBy != proto.AnsweredByAssistant {
 		t.Fatalf("a question with a question mark: %+v", res)
 	}
 	options := delegateQuestion("work_opts")
 	options.ToolName = workCardTool
 	options.Questions = []proto.Question{{Question: "下一步走哪条路",
 		Options: []proto.QuestionOption{{Label: "先做 A"}, {Label: "先做 B"}, {Label: answerSkip}}}}
-	if res := answerOf(t, df.ask(options)); res.AnsweredBy != proto.AnsweredByAssistant {
+	if res := answerOf(t, df.askWorkCard(options)); res.AnsweredBy != proto.AnsweredByAssistant {
 		t.Fatalf("a question with options of its own: %+v", res)
 	}
 }
@@ -355,14 +366,14 @@ func TestDelegateDoesNotAnswerTheSameQuestionTwice(t *testing.T) {
 	first.ToolName = workCardTool
 	first.Questions = []proto.Question{{Question: "等 runner 恢复 + 0.14.0 发版，可以吗？",
 		Options: []proto.QuestionOption{{Label: answerOK}, {Label: answerSkip}}}}
-	if res := answerOf(t, df.ask(first)); res.AnsweredBy != proto.AnsweredByAssistant {
+	if res := answerOf(t, df.askWorkCard(first)); res.AnsweredBy != proto.AnsweredByAssistant {
 		t.Fatalf("first: %+v", res)
 	}
 	again := first
 	again.ID = "work_r2"
 	again.Questions = []proto.Question{{Question: "等 runner 恢复和 0.14.0 发版，可以吗？",
 		Options: []proto.QuestionOption{{Label: answerOK}, {Label: answerSkip}}}}
-	answered := df.ask(again)
+	answered := df.askWorkCard(again)
 	waitDelegate(t, "the push", func() bool { return df.pushedFor(again.ID) != nil })
 	if got := df.delegateCalls(); got != 1 {
 		t.Fatalf("asked the assistant %d times", got)

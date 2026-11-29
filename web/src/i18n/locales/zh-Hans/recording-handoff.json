@@ -2,6 +2,8 @@
   "title": "交给 Agent",
   "open_dialog": "交给 Agent…",
   "pick": "选择 Agent",
+  "search": "搜索 Agent",
+  "no_matches": "没有匹配的 Agent",
   "ask_label": "希望它做什么",
   "ask_placeholder": "希望它做什么（选填）",
   "transcript": "附上逐字稿",

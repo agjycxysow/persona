@@ -11,6 +11,7 @@ android { namespace = "persona.feature.terminal"
 
 dependencies {
     implementation(project(":core:contracts"))
+    implementation(project(":core:domain"))
     implementation(project(":core:terminal"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:navigation"))

@@ -44,6 +44,16 @@ class VoiceSessionTest {
         assertEquals("A second ready does not open the microphone again", 16000 to 24000, audio.rates)
     }
 
+    @Test fun streamingSpeechOffersTheExistingInterruptControl() {
+        session.start()
+        extensions.extension.onOpen()
+        assertFalse(state.mustTapToInterrupt)
+        extensions.extension.onText("""{"type":"ready","streaming_tts":true}""")
+        assertTrue(state.mustTapToInterrupt)
+        session.interrupt()
+        assertEquals(InterruptFrame, extensions.socket.texts.last())
+    }
+
     @Test fun theStartFrameGoesOnceEvenWhenTheSocketOpensBeforeStartHasIt() {
         extensions.openAtOnce = true
         session.start()

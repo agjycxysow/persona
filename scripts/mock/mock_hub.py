@@ -22299,8 +22299,9 @@ def mock_files(p, q):
     if what in ("file", "fs"):
         home, path = mock_abs(mid, arg("path"), arg("cwd"))
         rel = mock_rel(home, path)
-        if rel is None: return {"error": "open %s: no such file or directory" % path}, 502
-        if MOCK_LINKS.get(rel, ("", ""))[1] is None: return {"error": "open %s: no such file or directory" % path}, 502
+        # Not there (or a link to nothing): the node's not_found, which the hub answers 404 (#18227).
+        if rel is None or MOCK_LINKS.get(rel, ("", ""))[1] is None:
+            return {"error": "lstat %s: no such file or directory" % path, "code": "not_found", "retryable": False}, 404
         rel = link_real(rel)
         is_dir = rel == "" or rel.endswith("/")
         if what == "fs":
@@ -22710,6 +22711,31 @@ def lazy_images(items):
     return [dict(x, image=dict(x["image"], data="", lazy=True, size=len(x["image"]["data"]) * 3 // 4))
             if (x.get("image") or {}).get("data") else x for x in items]
 
+
+# MOCK_SENT_SHAPES=1: the blog conversation ends with three photos you sent one after another, each with a line of its
+# own (one square thumbnail per message): a very tall made-up page, a very wide banner, then a square diagram (#18234,
+# SentPhotoHitAreaTests: a thumbnail takes taps only inside its own tile). Each has a color of its own at its middle
+# (teal, blue, orange), which is what the viewer shows at the middle of the screen, so a test can tell which one opened.
+SENT_SHAPE_COLORS = {"tall": (13, 148, 136), "wide": (37, 99, 235), "square": (234, 88, 12)}
+if os.environ.get("MOCK_SENT_SHAPES"):
+    _white, _ink = (255, 255, 255), (30, 41, 59)
+    _sent_tall = mock_shot(1000, 4800, SENT_SHAPE_COLORS["tall"], _ink,
+                           [(0.08, y, 0.92, y + 0.03, _white) for y in (0.05, 0.12, 0.19, 0.26, 0.33, 0.41, 0.56, 0.63, 0.7, 0.77, 0.84, 0.91)],
+                           bar_h=0.02)
+    _sent_wide = mock_shot(4800, 1000, SENT_SHAPE_COLORS["wide"], _ink,
+                           [(0.0, 0.8, 1, 1, (22, 163, 74)), (0.88, 0.12, 0.92, 0.3, (250, 204, 21))] +
+                           [(x, 0.35, x + 0.03, 0.8, _white) for x in (0.06, 0.18, 0.3, 0.42, 0.55, 0.67, 0.79)], bar_h=0.06)
+    _sent_square = mock_shot(1932, 1932, SENT_SHAPE_COLORS["square"], _ink,
+                             _cards(0.12, 0.36, 3, _white) + _cards(0.64, 0.88, 2, _white) + [(0.06, 0.42, 0.3, 0.58, _white)],
+                             bar_h=0.06)
+    _sent = []
+    for _n, (_pic, _w, _h, _words) in enumerate(((_sent_tall, 1000, 4800, "首页的整页长截图"), (_sent_wide, 4800, 1000, "顶部横幅"),
+                                                  (_sent_square, 1932, 1932, "架构图"))):
+        # The text first: a message's photos are the image items after its text (`ChatLines.segments`), drawn above it.
+        _sent += [it("user", "text", 3 - _n, text=_words),
+                  it("user", "image", 3 - _n, image={"mime": "image/png", "data": _pic, "width": _w, "height": _h})]
+    ITEMS[BLOG] = ITEMS[BLOG] + _sent + [it("assistant", "text", 0, text="三张图都收到了：长截图是首页整页，横幅放在顶部，架构图我放进文档。")]
+
 if os.environ.get("MOCK_TURN_IMAGES"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import mock_office
@@ -22749,6 +22775,34 @@ if os.environ.get("MOCK_TURN_IMAGES"):
             "mcp__persona__computer_state", {"machine": "studio"}, "屏幕上：Safari（首页）、备忘录", 2, (SHOT_SCREEN, 504, 328)) + [
             it("assistant", "text", 1, text="Studio 上开着 Safari（博客首页）和备忘录，备忘录里是一张发布前的检查清单。")]
     ITEMS[BLOG] = ITEMS[BLOG] + _ask  # it() numbers lines in order: appended ones come after
+# MOCK_VIEWER_SHAPES=1: the blog conversation's last turn reads three large made-up pictures, for the image viewer's
+# zoom (#18225, ImageViewerZoomTests): a very tall one, a very wide one, and last a square one whose top half is a
+# diagram and whose bottom half is plain white. Each has a dark band along its top edge and a colored mark in every
+# corner, so a screenshot shows which edges are on screen. `-openViewedImage 3` opens the square one from the turn's
+# strip, with the zoom transition a tap has.
+def _viewer_shape(w, h, bg, blocks):
+    corner = 0.04 * min(w, h) / w, 0.04 * min(w, h) / h
+    marks = [(0, 0, corner[0], corner[1], (220, 38, 38)), (1 - corner[0], 0, 1, corner[1], (37, 99, 235)),
+             (0, 1 - corner[1], corner[0], 1, (22, 163, 74)), (1 - corner[0], 1 - corner[1], 1, 1, (234, 179, 8))]
+    return mock_shot(w, h, bg, (30, 41, 59), blocks + marks, bar_h=0.015 * min(w, h) / h)
+
+
+if os.environ.get("MOCK_VIEWER_SHAPES"):
+    _box = (255, 255, 255)
+    _square = _viewer_shape(1932, 1932, (255, 255, 255), [
+        (0.03, 0.04, 0.97, 0.47, (241, 237, 229))] + _cards(0.07, 0.13, 3, _box, x0=0.06, x1=0.94) + [
+        (0.06, 0.17, 0.94, 0.24, (169, 84, 64))] + _cards(0.28, 0.34, 2, _box, x0=0.06, x1=0.94) + [
+        (0.06, 0.38, 0.94, 0.44, _box), (0.06, 0.48, 0.5, 0.49, (148, 163, 184))])
+    _tall = _viewer_shape(1000, 4800, (250, 250, 250),
+                          [(0.06, 0.03 + i * 0.06, 0.94, 0.07 + i * 0.06, (228, 228, 231) if i % 3 else (20, 184, 166))
+                           for i in range(16)])
+    _wide = _viewer_shape(4800, 1000, (207, 229, 245),
+                          [(0.0, 0.62, 1, 1, (122, 162, 108))] + [(0.05 + i * 0.12, 0.3, 0.1 + i * 0.12, 0.62, (71, 85, 105))
+                                                                  for i in range(8)])
+    _shapes = [it("user", "text", 2, text="这三张图帮我看一下")]
+    for _name, _pic in (("long-page", (_tall, 1000, 4800)), ("banner", (_wide, 4800, 1000)), ("architecture", (_square, 1932, 1932))):
+        _shapes += looked("Read", {"file_path": "/Users/me/code/blog/design/%s.png" % _name}, "", 2, _pic)
+    ITEMS[BLOG] = ITEMS[BLOG] + _shapes + [it("assistant", "text", 1, text="看完了：长图是首页的整页截图，横幅图和架构图都在设计稿里。")]
 # MOCK_RENDER=1: formulas and a diagram (docs/apple/ios.md "Math and diagrams"): the last turn of the release-notes conversation, and the algorithm document fixture.
 RENDER_MD = ("降雨概率按逻辑回归估：$p = \\sigma(w^\\top x + b)$，其中 \\(\\sigma(z) = 1/(1+e^{-z})\\)。损失是交叉熵：\n\n"
              "$$\nL = -\\frac{1}{n}\\sum_{i=1}^{n} \\big[y_i \\log p_i + (1-y_i)\\log(1-p_i)\\big]\n$$\n\n"
@@ -27946,7 +28000,7 @@ class H(BaseHTTPRequestHandler):
             return
         if p.startswith("/api/v1/machines/") and p.endswith("/file") and FILES:
             f = file_read(q.get("path", [""])[0], q.get("cwd", [""])[0], int(q.get("offset", ["0"])[0] or 0), q.get("stream", [""])[0] == "1")
-            if not f: return self.send_json({"error": "stat %s: no such file or directory" % q.get("path", [""])[0]}, 404)
+            if not f: return self.send_json({"error": "stat %s: no such file or directory" % q.get("path", [""])[0], "code": "not_found", "retryable": False}, 404)
             return self.send_json(file_streamed(f, q))
         # Personal Agent entry fixtures expose setup and sessions consistently, with live availability changes.
         if p == "/api/v1/agents":

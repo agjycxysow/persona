@@ -27,7 +27,6 @@ const sampleCatalog: ExecutionCatalog = {
         { canonical: "m1", name: "Model One", efforts: ["low", "high"] },
         { canonical: "m2", efforts: [] },
       ],
-      aliases: ["gw-claude", "gw-codex"],
     },
     { name: "other", kind: "managed", runtimes: ["codex"], models: [{ canonical: "m3" }] },
   ],
@@ -121,8 +120,8 @@ describe("requests", () => {
   });
 
   it("writes a channel with its revision and never the secrets it did not type nor the read-only fields", async () => {
-    const stored = { name: "gw", base_url: "https://gw.example", endpoints: ["openai_responses"], bindings: [{ runtime: "codex", alias: "gw-codex" }], has_key: true, has_headers: true, rev: "r1", updated: "2026-11-27T00:00:00Z" };
-    expect(writableChannel({ ...stored, api_key: "", headers: " " })).toEqual({ name: "gw", base_url: "https://gw.example", endpoints: ["openai_responses"], bindings: [{ runtime: "codex", alias: "gw-codex" }] });
+    const stored = { name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }], aliases: [{ launcher: "gw-codex", spec: { runtime: "codex", channel: "gw" } }], has_key: true, has_headers: true, rev: "r1", updated: "2026-11-27T00:00:00Z" };
+    expect(writableChannel({ ...stored, api_key: "", headers: " " })).toEqual({ name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }] });
     await saveExecutionChannel({ ...stored, api_key: " sk-test " }, 3);
     expect(calls[0]).toMatchObject({ method: "PUT", body: { name: "gw", api_key: "sk-test", revision: 3 } });
     expect(calls[0].url).toMatch(/\/execution\/channels\/gw$/);

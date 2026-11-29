@@ -54,3 +54,39 @@ test("packaged setup loads through the registered persona-setup scheme without r
   assert.match(builder, /onlyLoadAppFromAsar:\s*true/);
   assert.match(builder, /enableEmbeddedAsarIntegrityValidation:\s*true/);
 });
+
+test("connection recovery keeps diagnostics behind the closed disclosure in all three languages", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const html = await source("setup.html");
+  assert.match(html, /<details id="error-tech-wrap"[^>]*>[\s\S]*id="error-tech-guidance"[\s\S]*id="error-tech-code"[\s\S]*<\/details>/);
+  const js = await source("setup.js");
+  const render = js.slice(js.indexOf("function showError("), js.indexOf("function syncLayout("));
+  for (const locale of ["en", "zh-Hans", "ja"]) {
+    const words: Record<string, string> = JSON.parse(await source(`locales/${locale}.json`));
+    const errorTitle = { textContent: "" };
+    const errorBody = { textContent: "" };
+    const errorTechWrap = { open: true, hidden: true };
+    const errorTechGuidance = { textContent: "", hidden: true };
+    const errorTechCode = { textContent: "", hidden: true };
+    const scope = {
+      response: { errorCode: "", technical: "ERR_SSL_PROTOCOL_ERROR", error: "personad TLS on 18660 or 18662" },
+      t: (key: string) => words[key] ?? key, errorTitle, errorBody, errorTechWrap, errorTechGuidance, errorTechCode,
+      errorCard: { hidden: true },
+    };
+    for (const code of ["invalid_url", "tls_protocol", "connection_refused", "cert_untrusted", "unknown", "retry_failed"]) {
+      scope.response.errorCode = code;
+      errorTechWrap.open = true;
+      runInNewContext(render + "\nshowError(response);", scope);
+      assert.doesNotMatch(errorTitle.textContent + errorBody.textContent, /\b(?:personad|TLS|18660|18662|ERR_SSL_PROTOCOL_ERROR)\b/);
+      assert.equal(errorTechWrap.open, false);
+      assert.equal(errorTechWrap.hidden, false);
+      assert.equal(errorTechCode.textContent, "ERR_SSL_PROTOCOL_ERROR");
+      if (code === "tls_protocol") assert.match(errorTechGuidance.textContent, /18660.*18662/);
+      if (code === "connection_refused" || code === "invalid_url") assert.match(errorTechGuidance.textContent, /personad/);
+    }
+    scope.response = { errorCode: "unknown", technical: "https://example.com/?token=fixture", error: "personad TLS on 18660" };
+    runInNewContext(render + "\nshowError(response);", scope);
+    assert.equal(errorTechWrap.hidden, true);
+    assert.equal(errorBody.textContent, words.err_unknown_body);
+  }
+});

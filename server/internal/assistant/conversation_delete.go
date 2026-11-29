@@ -459,7 +459,7 @@ func (s *Service) deletedConversationRequest(r *http.Request) error {
 
 func conversationContentEvent(kind string) bool {
 	switch kind {
-	case "assistant_feed", "assistant_view", "assistant_view_action", "assistant_view_block":
+	case string(assistantwire.FeedItemChanged), "assistant_view", "assistant_view_action", "assistant_view_block":
 		return true
 	}
 	return false

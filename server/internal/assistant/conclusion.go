@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -269,6 +270,13 @@ type conclusionInput struct {
 	// Verified: the supervisor checked the evidence (supervisorVerified): a done or cannot conclusion tells the owner and
 	// is not left for them to acknowledge (#3240).
 	Verified bool
+}
+
+// ownerResultNotice uses the ordinary conversation feed, which keeps notices outside supervision folds.
+func (s *Service) ownerResultNotice(ctx context.Context, t Todo, result string) *FeedItem {
+	title := i18n.T(s.lang(ctx), "assistant-reports.verdict_title", i18n.Args{"task": clip(oneLine(t.Title), 80)})
+	body, _ := json.Marshal(noticeBody{Text: title + "\n" + clip(result, 2000)})
+	return &FeedItem{ID: "feed_" + randomHex(8), Conversation: t.Origin, Kind: feedNotice, Ref: t.ID, Body: body}
 }
 
 // askConclusion keeps supervised task t's conclusion as its ask and posts its card when the bot can; true when the card

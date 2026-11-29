@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isWorktreePath, orderRecentFolders, pathBreadcrumbs } from "./folder-picker";
+import { isWindowsDriveRoot, isWorktreePath, normalizeWindowsFolder, orderRecentFolders, pathBreadcrumbs } from "./folder-picker";
 
 describe("pathBreadcrumbs", () => {
   it("shortens macOS, Linux, and data-home paths to ~ with full ancestor paths", () => {
@@ -34,6 +34,11 @@ describe("pathBreadcrumbs", () => {
       { label: "alice", path: "C:\\Users\\alice" },
       { label: "Code", path: "C:\\Users\\alice\\Code" },
     ]);
+    expect(pathBreadcrumbs("\\\\server\\share\\Code")).toEqual([
+      { label: "server", path: "\\\\server\\share" },
+      { label: "share", path: "\\\\server\\share" },
+      { label: "Code", path: "\\\\server\\share\\Code" },
+    ]);
     expect(pathBreadcrumbs("")).toEqual([]);
   });
 });
@@ -64,5 +69,17 @@ describe("orderRecentFolders", () => {
   it("handles empty or undefined input", () => {
     expect(orderRecentFolders(undefined)).toEqual([]);
     expect(orderRecentFolders([])).toEqual([]);
+  });
+});
+
+describe("Windows folder selection", () => {
+  it("recognizes drive roots and normalizes selected Windows paths", () => {
+    expect(isWindowsDriveRoot("C:\\")).toBe(true);
+    expect(isWindowsDriveRoot("d:/")).toBe(true);
+    expect(isWindowsDriveRoot("C:\\Users")).toBe(false);
+    expect(normalizeWindowsFolder("d:/code/project/")).toBe("D:\\code\\project");
+    expect(normalizeWindowsFolder("c:/")).toBe("C:\\");
+    expect(normalizeWindowsFolder("//server/share/")).toBe("\\\\server\\share");
+    expect(normalizeWindowsFolder("/srv/code/")).toBe("\\srv\\code");
   });
 });

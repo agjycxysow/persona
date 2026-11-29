@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,11 +17,13 @@ import (
 )
 
 // Managed channels (docs/assistant/execution-spec.md "Channels"): one gateway or API connection, its key, headers,
-// proxy and device scope kept once, run by every runtime it has a binding for. Each binding is a launcher alias the
-// older clients, the model configuration and `personad launch <alias>` know: withChannelAliases makes it a managed
-// launcher on every read of launchers.managed, so the delivery to the computers (catalog, pull, scope, the
-// computers' own keys) is the launchers' own and nothing is copied. The aliases are never stored as launchers
-// (persistedLaunchers) and are edited only through their channel.
+// proxy and device scope kept once, run by every managed runtime that speaks one of the protocols it serves. Nothing
+// binds a runtime to a channel: what runs where is the protocols' intersection (execution_spec.go). For the clients,
+// computers and `personad launch <alias>` that know only launchers, withChannelAliases makes a launcher alias of
+// each such runtime (and of each direct API endpoint) on every read of launchers.managed, so the delivery to the
+// computers (catalog, pull, scope, the computers' own keys) is the launchers' own and nothing is copied. The aliases
+// are never stored as launchers (persistedLaunchers) and are edited only through their channel; the names a channel
+// already had (an older save's bindings, launchers folded into it) are kept.
 //
 // Every change is a point of the channel ledger a rollback returns to, the launchers a change folded into a channel
 // included. Like a launcher's save, a change only updates the records and their revision and tells the computers:
@@ -45,8 +48,8 @@ const maxChannelPoints = 10
 // maxChannels bounds the catalog.
 const maxChannels = 64
 
-// maxChannelBindings bounds one channel's runtimes.
-const maxChannelBindings = 16
+// maxChannelAliasNames bounds the alias names one channel keeps.
+const maxChannelAliasNames = 16
 
 // maxChannelModels bounds one channel's models.
 const maxChannelModels = 256
@@ -57,6 +60,38 @@ const maxChannelEndpoints = 8
 // execChannelFresh is how long a read keeps the catalog it read (a change replaces it at once).
 const execChannelFresh = 5 * time.Second
 
+// channelAliasName is a launcher name a channel keeps for one of its runtimes or direct APIs, with that alias's
+// default model and effort: the name older clients and `personad launch <name>` know it by.
+type channelAliasName struct {
+	// Runtime is the runtime; empty for a direct API.
+	Runtime string `json:"runtime,omitempty"`
+	// API is the direct API ("messages", "responses", "chat"); empty for a runtime.
+	API string `json:"api,omitempty"`
+	// Name is the launcher name.
+	Name string `json:"name"`
+	// Model is the alias's default model; empty: the runtime's own.
+	Model string `json:"model,omitempty"`
+	// Effort is the alias's default effort; empty: the model's.
+	Effort string `json:"effort,omitempty"`
+	// SmallModel, CompactWindow and Args are the launch tuning of the launcher folded into this slot (Claude Code's
+	// small model and auto-compact window, a runtime's extra arguments such as Codex's): the alias carries them on, so
+	// folding a launcher into a channel, or an older computer reading the alias, starts the runtime as before. They
+	// tune the launch only; every runtime that speaks a channel protocol runs on it with or without them.
+	SmallModel    string   `json:"small_model,omitempty"`
+	CompactWindow int      `json:"compact_window,omitempty"`
+	Args          []string `json:"args,omitempty"`
+}
+
+// tuned says n carries launch tuning of its own.
+func (n channelAliasName) tuned() bool {
+	return n.SmallModel != "" || n.CompactWindow != 0 || len(n.Args) > 0
+}
+
+// sameSlot: n and o name the same runtime or the same direct API.
+func (n channelAliasName) sameSlot(o channelAliasName) bool {
+	return n.Runtime == o.Runtime && n.API == o.API
+}
+
 // storedChannel is a managed channel as kept: its key and headers sealed.
 type storedChannel struct {
 	// Name is the channel's name.
@@ -65,8 +100,13 @@ type storedChannel struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// BaseURL is the gateway's address.
 	BaseURL string `json:"base_url"`
-	// KeySealed is the key, sealed.
+	// KeySealed is the key, sealed: the value itself, which every use opens (execution_channel_credentials.go).
 	KeySealed string `json:"key_sealed,omitempty"`
+	// KeyReferenceSealed is the secret reference KeySealed was read from (extension.SealedReference), sealed: read
+	// again only by an explicit rotation. Empty for a key typed in.
+	KeyReferenceSealed string `json:"key_reference_sealed,omitempty"`
+	// Credential says where KeySealed came from; nil for a key saved before it was recorded.
+	Credential *channelCredential `json:"credential,omitempty"`
 	// HeadersSealed are the extra headers, sealed.
 	HeadersSealed string `json:"headers_sealed,omitempty"`
 	// Auth is api_key or bearer.
@@ -81,14 +121,20 @@ type storedChannel struct {
 	ScopeMachines []string `json:"scope_machines,omitempty"`
 	// Delivery is on_demand or push.
 	Delivery string `json:"delivery,omitempty"`
-	// Endpoints are the protocols it serves.
-	Endpoints []proto.WireProtocol `json:"endpoints"`
+	// Endpoints are the protocols it serves (a channel saved before they had fields keeps bare protocol names, which
+	// read the same).
+	Endpoints []proto.ChannelEndpoint `json:"endpoints"`
 	// Models are the models it offers.
 	Models []proto.ChannelModel `json:"models,omitempty"`
+	// ModelPolicy is how it treats a model it does not list; nil: proto.EffectiveModelPolicy's default.
+	ModelPolicy *proto.ModelPolicy `json:"model_policy,omitempty"`
 	// Quota is its usage source.
 	Quota *proto.ChannelQuota `json:"quota,omitempty"`
-	// Bindings are its runtimes and their aliases.
-	Bindings []proto.ChannelBinding `json:"bindings"`
+	// AliasNames are the launcher names it keeps for its runtimes and direct APIs.
+	AliasNames []channelAliasName `json:"alias_names,omitempty"`
+	// LegacyBindings are a channel's bindings as saved before endpoints and alias names: read once, by
+	// upgradeLegacy, and never written again.
+	LegacyBindings []proto.LegacyChannelBinding `json:"bindings,omitempty"`
 	// Created is when it was first saved.
 	Created time.Time `json:"created"`
 	// Updated is when it was last saved; its revision.
@@ -98,10 +144,148 @@ type storedChannel struct {
 // rev is what changes whenever the channel is saved; its aliases carry it.
 func (c storedChannel) rev() string { return strconv.FormatInt(c.Updated.UnixNano(), 36) }
 
-// supply is the channel's own declaration. The runtimes and aliases are added from its aliases (execDecl).
+// apiProtocol is the protocol of a direct API word ("" and "messages" are Messages).
+func apiProtocol(api string) proto.WireProtocol {
+	return managedProtocol(proto.ManagedLauncher{Kind: "api", API: api}, nil)
+}
+
+// apiWord is the direct API word of protocol p; "" for one no direct API speaks.
+func apiWord(p proto.WireProtocol) string {
+	switch p {
+	case proto.ProtocolAnthropicMessages:
+		return "messages"
+	case proto.ProtocolOpenAIResponses:
+		return "responses"
+	case proto.ProtocolOpenAIChat:
+		return "chat"
+	}
+	return ""
+}
+
+// protocols are the protocols the channel serves.
+func (c storedChannel) protocols() []proto.WireProtocol { return proto.EndpointProtocols(c.Endpoints) }
+
+// endpoint is the index of the channel's endpoint of protocol p; -1 when it serves none.
+func (c storedChannel) endpoint(p proto.WireProtocol) int {
+	return slices.IndexFunc(c.Endpoints, func(e proto.ChannelEndpoint) bool { return e.Protocol == p })
+}
+
+// runtimeProtocol is the protocol rc runs the channel over: the first it prefers that the channel serves.
+func (c storedChannel) runtimeProtocol(rc proto.RuntimeCapability) (proto.WireProtocol, bool) {
+	for _, p := range rc.Protocols {
+		if c.endpoint(p) >= 0 {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// keepAliasName records n as the channel's name for its slot, replacing the one there.
+// A name without launch tuning of its own (an older client's binding) keeps the tuning of the slot's name there.
+func (c *storedChannel) keepAliasName(n channelAliasName) {
+	if i := slices.IndexFunc(c.AliasNames, n.sameSlot); i >= 0 && !n.tuned() {
+		old := c.AliasNames[i]
+		n.SmallModel, n.CompactWindow, n.Args = old.SmallModel, old.CompactWindow, slices.Clone(old.Args)
+	}
+	c.AliasNames = slices.DeleteFunc(slices.Clone(c.AliasNames), n.sameSlot)
+	c.AliasNames = append(c.AliasNames, n)
+}
+
+// placeBaseURL serves protocol p at url when it differs from the channel's Base URL and the endpoint has none; false
+// when the endpoint already serves another address.
+func (c *storedChannel) placeBaseURL(p proto.WireProtocol, url string) bool {
+	i := c.endpoint(p)
+	if i < 0 {
+		return false
+	}
+	if url == "" || url == c.BaseURL || url == c.Endpoints[i].BaseURL {
+		return true
+	}
+	if c.Endpoints[i].BaseURL != "" {
+		return false
+	}
+	c.Endpoints = slices.Clone(c.Endpoints)
+	c.Endpoints[i].BaseURL = url
+	return true
+}
+
+// upgradeLegacy reads a channel saved with bindings (or a save from an older client) as endpoints and alias names:
+// each binding's name stays the name of its runtime or direct API, its Base URL that of its protocol's endpoint, a
+// direct API binding marks its endpoint for direct API use. The bindings themselves go.
+func (c storedChannel) upgradeLegacy(caps map[string]proto.RuntimeCapability) storedChannel {
+	if len(c.LegacyBindings) == 0 {
+		return c
+	}
+	c.Endpoints = slices.Clone(c.Endpoints)
+	for _, b := range c.LegacyBindings {
+		n := channelAliasName{Runtime: b.Runtime, Name: b.Alias, Model: b.Model, Effort: b.Effort}
+		var p proto.WireProtocol
+		if b.API != "" {
+			n.Runtime, n.API, p = "", b.API, apiProtocol(b.API)
+			if i := c.endpoint(p); i >= 0 {
+				c.Endpoints[i].API = true
+			}
+		} else if rc, ok := caps[b.Runtime]; ok {
+			p, _ = c.runtimeProtocol(rc)
+		}
+		if n.Name != "" && !slices.ContainsFunc(c.AliasNames, n.sameSlot) {
+			c.AliasNames = append(c.AliasNames, n)
+		}
+		c.placeBaseURL(p, b.BaseURL)
+	}
+	c.LegacyBindings = nil
+	return c
+}
+
+// channelRun is one runtime or direct API a channel runs, under its launcher alias.
+type channelRun struct {
+	channelAliasName
+	protocol proto.WireProtocol
+	baseURL  string
+}
+
+// runs are what the channel runs: a direct API per endpoint marked for it, and every managed runtime of caps that
+// speaks one of its protocols (by runtime name), each under the name the channel keeps for it, else
+// "<channel>-<runtime>" ("<channel>-api-<api>" for a direct API).
+func (c storedChannel) runs(caps map[string]proto.RuntimeCapability) []channelRun {
+	c = c.upgradeLegacy(caps)
+	named := func(n channelAliasName, fallback string) channelAliasName {
+		if i := slices.IndexFunc(c.AliasNames, n.sameSlot); i >= 0 {
+			return c.AliasNames[i]
+		}
+		n.Name = fallback
+		return n
+	}
+	var out []channelRun
+	for _, e := range c.Endpoints {
+		if word := apiWord(e.Protocol); e.API && word != "" {
+			n := named(channelAliasName{API: word}, c.Name+"-api-"+word)
+			out = append(out, channelRun{channelAliasName: n, protocol: e.Protocol, baseURL: cmp.Or(e.BaseURL, c.BaseURL)})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(caps)) {
+		rc := caps[name]
+		if !rc.Managed {
+			continue
+		}
+		p, ok := c.runtimeProtocol(rc)
+		if !ok {
+			continue
+		}
+		n := named(channelAliasName{Runtime: name}, c.Name+"-"+name)
+		out = append(out, channelRun{channelAliasName: n, protocol: p, baseURL: cmp.Or(c.Endpoints[c.endpoint(p)].BaseURL, c.BaseURL)})
+	}
+	return out
+}
+
+// supply is the channel's own declaration; the runtimes on it are computed by execDecl from the protocols.
 func (c storedChannel) supply() proto.ChannelSupply {
 	sup := proto.ChannelSupply{Name: c.Name, DisplayName: c.DisplayName, Kind: proto.ChannelManaged,
-		Endpoints: slices.Clone(c.Endpoints), Models: slices.Clone(c.Models), Rev: c.rev()}
+		Endpoints: c.protocols(), Models: slices.Clone(c.Models), Rev: c.rev()}
+	if c.ModelPolicy != nil {
+		p := *c.ModelPolicy
+		sup.ModelPolicy = &p
+	}
 	if c.Quota != nil {
 		q := *c.Quota
 		sup.Quota = &q
@@ -110,26 +294,32 @@ func (c storedChannel) supply() proto.ChannelSupply {
 }
 
 // view is the channel as Settings shows it: never the key or the headers.
-func (c storedChannel) view() proto.ChannelConfig {
+func (c storedChannel) view(caps map[string]proto.RuntimeCapability) proto.ChannelConfig {
+	c = c.upgradeLegacy(caps)
 	v := proto.ChannelConfig{Name: c.Name, DisplayName: c.DisplayName, BaseURL: c.BaseURL, HasKey: c.KeySealed != "",
 		HasHeaders: c.HeadersSealed != "", Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Delivery: c.Delivery, Endpoints: slices.Clone(c.Endpoints),
-		Models: slices.Clone(c.Models), Bindings: slices.Clone(c.Bindings), Rev: c.rev(), Updated: c.Updated}
+		Models: slices.Clone(c.Models), Rev: c.rev(), Updated: c.Updated, Aliases: []proto.LauncherAlias{}}
 	if v.Endpoints == nil {
-		v.Endpoints = []proto.WireProtocol{}
+		v.Endpoints = []proto.ChannelEndpoint{}
 	}
-	if v.Bindings == nil {
-		v.Bindings = []proto.ChannelBinding{}
+	if c.ModelPolicy != nil {
+		p := *c.ModelPolicy
+		v.ModelPolicy = &p
 	}
 	if c.Quota != nil {
 		q := *c.Quota
 		v.Quota = &q
 	}
+	for _, r := range c.runs(caps) {
+		v.Aliases = append(v.Aliases, proto.LauncherAlias{Launcher: r.Name,
+			Spec: proto.ExecutionSpec{Runtime: r.Runtime, Channel: c.Name, Model: r.Model, Effort: r.Effort}})
+	}
 	return v
 }
 
 // providerModels are the channel's models as a launcher lists them: by canonical id, and, where the upstream takes
-// the effort as a suffix, each "<model>-<effort>" too, so a runtime that reads only ids keeps finding them.
+// the effort as a suffix, each effort's wire id too, so a runtime that reads only ids keeps finding them.
 func (c storedChannel) providerModels() []proto.ProviderModel {
 	var out []proto.ProviderModel
 	for _, m := range c.Models {
@@ -140,9 +330,9 @@ func (c storedChannel) providerModels() []proto.ProviderModel {
 			pm.AllEfforts = slices.Clone(m.Efforts)
 		}
 		out = append(out, pm)
-		if slices.ContainsFunc(m.Edges, func(e proto.ChannelEdge) bool { return e.EffortVia == proto.EffortModelSuffix }) {
+		if w, ok := suffixWire(m, proto.ChannelEdge{}); ok {
 			for _, e := range m.Efforts {
-				out = append(out, proto.ProviderModel{ID: m.Canonical + "-" + e, ContextWindow: m.ContextWindow,
+				out = append(out, proto.ProviderModel{ID: w.WireModel(m.Canonical, e), ContextWindow: m.ContextWindow,
 					MaxOutputTokens: m.MaxOutputTokens, NoEffort: true})
 			}
 		}
@@ -150,18 +340,19 @@ func (c storedChannel) providerModels() []proto.ProviderModel {
 	return out
 }
 
-// alias is binding b of the channel as the managed launcher it stands for.
-func (c storedChannel) alias(b proto.ChannelBinding) storedLauncher {
-	agent := b.Runtime
+// alias is run r of the channel as the managed launcher it stands for.
+func (c storedChannel) alias(r channelRun) storedLauncher {
+	agent := r.Runtime
 	if agent == "claude" {
 		agent = "" // as a launcher made by hand names Claude Code
 	}
 	l := storedLauncher{KeySealed: c.KeySealed, HeadersSealed: c.HeadersSealed, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Created: c.Created, Updated: c.Updated, channelAlias: c.Name}
-	l.ManagedLauncher = proto.ManagedLauncher{Agent: agent, API: b.API, Name: b.Alias, BaseURL: cmp.Or(b.BaseURL, c.BaseURL),
-		Model: b.Model, Effort: b.Effort, Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Delivery: c.Delivery,
-		Channel: c.Name, Models: c.providerModels()}
-	if b.API != "" {
+	l.ManagedLauncher = proto.ManagedLauncher{Agent: agent, API: r.API, Name: r.Name, BaseURL: r.baseURL,
+		Model: r.Model, Effort: r.Effort, Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Delivery: c.Delivery,
+		Channel: c.Name, Models: c.providerModels(), SmallModel: r.SmallModel, CompactWindow: r.CompactWindow,
+		Args: slices.Clone(r.Args)}
+	if r.API != "" {
 		l.Kind = "api"
 	}
 	return l
@@ -169,7 +360,7 @@ func (c storedChannel) alias(b proto.ChannelBinding) storedLauncher {
 
 // withChannelAliases is the managed launchers as every reader sees them: real, then each channel's aliases in order.
 // A real launcher keeps its name: an alias of the same name (which a save refuses) is left out.
-func withChannelAliases(owned []storedLauncher, channels []storedChannel) []storedLauncher {
+func withChannelAliases(owned []storedLauncher, channels []storedChannel, caps map[string]proto.RuntimeCapability) []storedLauncher {
 	if len(channels) == 0 {
 		return owned
 	}
@@ -179,15 +370,33 @@ func withChannelAliases(owned []storedLauncher, channels []storedChannel) []stor
 		taken[l.Name] = true
 	}
 	for _, c := range channels {
-		for _, b := range c.Bindings {
-			if taken[b.Alias] {
+		for _, r := range c.runs(caps) {
+			if taken[r.Name] {
 				continue
 			}
-			taken[b.Alias] = true
-			out = append(out, c.alias(b))
+			taken[r.Name] = true
+			out = append(out, c.alias(r))
 		}
 	}
 	return out
+}
+
+// runtimeCaps are the runtime declarations: the built-in adapters' with assistant.execution's over them, kept as long
+// as the channel catalog is (every launcher read needs them to make the channels' aliases).
+func (s *Service) runtimeCaps(ctx context.Context) map[string]proto.RuntimeCapability {
+	b := &s.execChannels
+	b.mu.Lock()
+	if b.caps != nil && time.Since(b.capsAt) < execChannelFresh {
+		caps := b.caps
+		b.mu.Unlock()
+		return caps
+	}
+	b.mu.Unlock()
+	caps := mergeRuntimeCaps(builtinRuntimeCaps(), s.executionSettings(ctx).Runtimes)
+	b.mu.Lock()
+	b.caps, b.capsAt = caps, time.Now()
+	b.mu.Unlock()
+	return caps
 }
 
 // persistedLaunchers is list without the channels' aliases: what launchers.managed keeps.
@@ -214,6 +423,9 @@ type execChannelBook struct {
 	mu   sync.Mutex
 	at   time.Time
 	list []storedChannel
+	// caps are the runtime declarations read at capsAt (runtimeCaps); never written to by a reader.
+	caps   map[string]proto.RuntimeCapability
+	capsAt time.Time
 }
 
 func (b *execChannelBook) set(list []storedChannel) {
@@ -356,7 +568,7 @@ func (r *execChannelRecords) keepPoints() {
 // restore is the catalog and real launchers of the point at index i, and the names of the real launchers it brought
 // back; the point itself is taken out of the ledger. Restored channels get a new revision (now), so a computer
 // drops what it pulled of the version it replaces.
-func (r *execChannelRecords) restore(i int, now time.Time) (catalog []storedChannel, owned []storedLauncher, back []string, dropped []storedLauncher) {
+func (r *execChannelRecords) restore(i int, now time.Time, caps map[string]proto.RuntimeCapability) (catalog []storedChannel, owned []storedLauncher, back []string, dropped []storedLauncher) {
 	p := r.state.Points[i]
 	catalog = []storedChannel{}
 	for _, c := range r.ledger {
@@ -367,7 +579,7 @@ func (r *execChannelRecords) restore(i int, now time.Time) (catalog []storedChan
 		}
 	}
 	taken := map[string]bool{}
-	for _, l := range withChannelAliases(nil, catalog) {
+	for _, l := range withChannelAliases(nil, catalog, caps) {
 		taken[l.Name] = true
 	}
 	for _, l := range r.owned {
@@ -406,7 +618,7 @@ func (s *Service) storeChannelRecords(ctx context.Context, r execChannelRecords)
 	}
 	more := map[string]any{execChannelsKey: catalog, execChannelStateKey: r.state, execChannelLedgerKey: ledger,
 		execChannelLedgerLaunchersKey: launched}
-	if err := s.storeManagedAnd(ctx, withChannelAliases(r.owned, catalog), more); err != nil {
+	if err := s.storeManagedAnd(ctx, withChannelAliases(r.owned, catalog, s.runtimeCaps(ctx)), more); err != nil {
 		return err
 	}
 	s.execChannels.set(catalog)
@@ -434,22 +646,27 @@ func channelErr(err error) error {
 	return err
 }
 
-// checkChannel checks in as a channel to keep beside the others, the real launchers and the runtime declarations.
-func checkChannel(in proto.ChannelConfig, r execChannelRecords, caps map[string]proto.RuntimeCapability) error {
+// checkChannel checks in's own fields as a channel.
+func checkChannel(in proto.ChannelConfig) error {
 	bad := func(field string) error {
 		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": in.Name, "field": field})
 	}
 	if len(in.Name) > 64 || !managedLauncherName.MatchString(in.Name) {
 		return i18n.Err("assistant-execution.err_channel_name", i18n.Args{"name": in.Name})
 	}
-	if u, err := url.Parse(in.BaseURL); err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+	httpURL := func(raw string) bool {
+		u, err := url.Parse(raw)
+		return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+	}
+	if !httpURL(in.BaseURL) {
 		return bad("base_url")
 	}
 	if len(in.Endpoints) == 0 || len(in.Endpoints) > maxChannelEndpoints {
 		return bad("endpoints")
 	}
-	for i, p := range in.Endpoints {
-		if !p.WellFormed() || slices.Contains(in.Endpoints[:i], p) {
+	for i, e := range in.Endpoints {
+		if !e.Protocol.WellFormed() || slices.ContainsFunc(in.Endpoints[:i], func(o proto.ChannelEndpoint) bool { return o.Protocol == e.Protocol }) ||
+			e.BaseURL != "" && !httpURL(e.BaseURL) || e.API && apiWord(e.Protocol) == "" {
 			return bad("endpoints")
 		}
 	}
@@ -466,8 +683,10 @@ func checkChannel(in proto.ChannelConfig, r execChannelRecords, caps map[string]
 		return i18n.Err("assistant-execution.err_channel_quota", i18n.Args{"channel": in.Name})
 	case len(in.Models) > maxChannelModels:
 		return bad("models")
-	case len(in.Bindings) == 0 || len(in.Bindings) > maxChannelBindings:
-		return bad("bindings")
+	case in.ModelPolicy != nil && (!in.ModelPolicy.Mode.Valid() ||
+		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 ||
+		in.ModelPolicy.Discover != nil && !strings.HasPrefix(in.ModelPolicy.Discover.Path, "/")):
+		return bad("model_policy")
 	}
 	for i, m := range in.Models {
 		if m.Canonical == "" || checkModelID(m.Canonical) != nil ||
@@ -479,60 +698,86 @@ func checkChannel(in proto.ChannelConfig, r execChannelRecords, caps map[string]
 				return bad("models")
 			}
 		}
+		if w := m.EffortWire; w != nil && !slices.Contains([]proto.EffortVia{proto.EffortParam, proto.EffortModelSuffix, proto.EffortNone}, w.Via) {
+			return bad("models")
+		}
+	}
+	for _, b := range in.LegacyBindings {
+		if !slices.Contains([]string{"", "messages", "responses", "chat"}, b.API) {
+			return bad("bindings")
+		}
+	}
+	return nil
+}
+
+// checkChannelRuns checks what c runs beside the others and the real launchers: something runs on it, every alias
+// name is a launcher name of its own, none taken by a real launcher (unless folded in by this save) or by another
+// channel's alias.
+func checkChannelRuns(c storedChannel, r execChannelRecords, caps map[string]proto.RuntimeCapability, replaced []string) error {
+	runs := c.runs(caps)
+	if len(runs) == 0 {
+		return i18n.Err("assistant-execution.err_channel_runs_nothing", i18n.Args{"channel": cmp.Or(c.DisplayName, c.Name),
+			"offers": protocolList(c.protocols())})
+	}
+	if len(c.AliasNames) > maxChannelAliasNames {
+		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": c.Name, "field": "aliases"})
 	}
 	own := map[string]bool{}
 	for _, l := range r.owned {
 		own[l.Name] = true
 	}
-	if own[in.Name] && !slices.Contains(in.ReplaceLaunchers, in.Name) {
-		return i18n.Err("assistant-execution.err_channel_name_taken", i18n.Args{"name": in.Name})
+	if own[c.Name] && !slices.Contains(replaced, c.Name) {
+		return i18n.Err("assistant-execution.err_channel_name_taken", i18n.Args{"name": c.Name})
 	}
 	others := map[string]string{}
-	for _, c := range r.catalog {
-		if c.Name == in.Name {
+	for _, o := range r.catalog {
+		if o.Name == c.Name {
 			continue
 		}
-		for _, b := range c.Bindings {
-			others[b.Alias] = c.Name
+		for _, x := range o.runs(caps) {
+			others[x.Name] = o.Name
 		}
 	}
-	for i, b := range in.Bindings {
-		if !managedLauncherName.MatchString(b.Alias) || slices.Contains(reservedLauncherNames, b.Alias) ||
-			proto.IsExternalLauncher(b.Alias) || !slices.Contains([]string{"", "messages", "responses", "chat"}, b.API) {
-			return bad("bindings")
+	seen := map[string]bool{}
+	for _, x := range runs {
+		if !managedLauncherName.MatchString(x.Name) || len(x.Name) > 80 || slices.Contains(reservedLauncherNames, x.Name) ||
+			proto.IsExternalLauncher(x.Name) || seen[x.Name] {
+			return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": c.Name, "field": "aliases"})
 		}
-		if slices.ContainsFunc(in.Bindings[:i], func(o proto.ChannelBinding) bool {
-			return o.Alias == b.Alias || o.Runtime == b.Runtime && o.API == b.API
-		}) {
-			return bad("bindings")
-		}
-		if c, ok := others[b.Alias]; ok || own[b.Alias] && !slices.Contains(in.ReplaceLaunchers, b.Alias) {
-			return i18n.Err("assistant-execution.err_alias_taken", i18n.Args{"launcher": b.Alias, "channel": cmp.Or(c, b.Alias)})
-		}
-		if b.API != "" {
-			// a direct API connection of the channel: no runtime runs it, the API purposes call it
-			if b.Runtime != "" || !slices.Contains(in.Endpoints, managedProtocol(proto.ManagedLauncher{Kind: "api", API: b.API}, caps)) {
-				return bad("bindings")
-			}
-			continue
-		}
-		rc, ok := caps[b.Runtime]
-		if !ok {
-			return i18n.Err("assistant-execution.reason_runtime_unknown", i18n.Args{"runtime": b.Runtime})
-		}
-		if !rc.Managed {
-			return i18n.Err("assistant-execution.err_runtime_unmanaged", i18n.Args{"runtime": b.Runtime})
-		}
-		if !slices.ContainsFunc(in.Endpoints, rc.Speaks) {
-			return i18n.Err("assistant-execution.reason_no_common_protocol", i18n.Args{"runtime": b.Runtime,
-				"channel": cmp.Or(in.DisplayName, in.Name), "needs": protocolList(rc.Protocols), "offers": protocolList(in.Endpoints)})
+		seen[x.Name] = true
+		if o, ok := others[x.Name]; ok || own[x.Name] && !slices.Contains(replaced, x.Name) {
+			return i18n.Err("assistant-execution.err_alias_taken", i18n.Args{"launcher": x.Name, "channel": cmp.Or(o, x.Name)})
 		}
 	}
-	for _, name := range in.ReplaceLaunchers {
-		if !own[name] || !slices.ContainsFunc(in.Bindings, func(b proto.ChannelBinding) bool { return b.Alias == name }) {
-			return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": name, "channel": in.Name})
+	return nil
+}
+
+// foldLauncher folds the real launcher l into c: its name becomes the alias name of its runtime (or its direct API)
+// and its Base URL that of the protocol it speaks. Refused when no protocol of c serves it, or the slot is folded
+// twice.
+func (c *storedChannel) foldLauncher(l storedLauncher, caps map[string]proto.RuntimeCapability, folded []channelAliasName) error {
+	n := channelAliasName{Name: l.Name, Model: l.Model, Effort: l.Effort, SmallModel: l.SmallModel,
+		CompactWindow: l.CompactWindow, Args: slices.Clone(l.Args)}
+	var p proto.WireProtocol
+	if l.Kind == "api" {
+		n.API = cmp.Or(l.API, "messages")
+		p = apiProtocol(n.API)
+		if i := c.endpoint(p); i >= 0 {
+			c.Endpoints = slices.Clone(c.Endpoints)
+			c.Endpoints[i].API = true
+		} else {
+			p = ""
+		}
+	} else {
+		n.Runtime = l.AgentType()
+		if rc, ok := caps[n.Runtime]; ok && rc.Managed {
+			p, _ = c.runtimeProtocol(rc)
 		}
 	}
+	if p == "" || slices.ContainsFunc(folded, n.sameSlot) || !c.placeBaseURL(p, l.BaseURL) {
+		return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
+	}
+	c.keepAliasName(n)
 	return nil
 }
 
@@ -540,7 +785,17 @@ func checkChannel(in proto.ChannelConfig, r execChannelRecords, caps map[string]
 // revision (nil: whatever the catalog's is).
 func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revision *int64) error {
 	in = trimChannelConfig(in)
-	caps := mergeRuntimeCaps(builtinRuntimeCaps(), s.executionSettings(ctx).Runtimes)
+	now := time.Now().UTC()
+	if err := checkChannel(in); err != nil {
+		return err
+	}
+	// The key first, before models.mu: a reference is read from its provider, which may ask the owner.
+	key, err := s.readChannelKeyInput(ctx, in, now)
+	if err != nil {
+		return err
+	}
+	foldedKeys := s.readFoldedKeys(ctx, in) // the launchers' keys that are references, read now: the channel keeps values
+	caps := s.runtimeCaps(ctx)
 	s.models.mu.Lock()
 	defer s.models.mu.Unlock()
 	r, err := s.readChannelRecords(ctx)
@@ -554,24 +809,52 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 	if i < 0 && len(r.catalog) >= maxChannels {
 		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": in.Name, "field": "channels"})
 	}
-	if err := checkChannel(in, r, caps); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
 	c := storedChannel{Name: in.Name, DisplayName: in.DisplayName, BaseURL: in.BaseURL, Auth: in.Auth, Proxy: in.Proxy,
 		NoProxy: in.NoProxy, Share: in.Share, ScopeMachines: in.ScopeMachines, Delivery: in.Delivery,
-		Endpoints: in.Endpoints, Models: in.Models, Quota: in.Quota, Bindings: in.Bindings, Created: now, Updated: now}
+		Endpoints: in.Endpoints, Models: in.Models, ModelPolicy: in.ModelPolicy, Quota: in.Quota, Created: now, Updated: now}
 	if i >= 0 {
-		old := r.catalog[i]
+		old := r.catalog[i].upgradeLegacy(caps)
 		c.Created, c.KeySealed, c.HeadersSealed = old.Created, old.KeySealed, old.HeadersSealed
+		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
+		c.AliasNames = slices.Clone(old.AliasNames) // the names it had stay its names
+	}
+	// An older client's bindings say only names and Base URLs.
+	c.LegacyBindings = in.LegacyBindings
+	if up := c.upgradeLegacy(caps); len(in.LegacyBindings) > 0 {
+		for _, b := range in.LegacyBindings {
+			n := channelAliasName{Runtime: b.Runtime, Name: b.Alias, Model: b.Model, Effort: b.Effort}
+			if b.API != "" {
+				n.Runtime, n.API = "", b.API
+			}
+			if n.Name != "" {
+				up.keepAliasName(n)
+			}
+		}
+		c = up
 	}
 	var removed []storedLauncher
+	var folded []channelAliasName
 	for _, name := range in.ReplaceLaunchers {
 		j := slices.IndexFunc(r.owned, func(l storedLauncher) bool { return l.Name == name })
+		if j < 0 {
+			return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": name, "channel": in.Name})
+		}
 		l := r.owned[j]
+		if err := c.foldLauncher(l, caps, folded); err != nil {
+			return err
+		}
+		folded = append(folded, c.AliasNames[len(c.AliasNames)-1])
 		removed = append(removed, l)
-		if c.KeySealed == "" {
-			c.KeySealed = l.KeySealed
+		if fk, ok := foldedKeys[name]; ok && c.KeySealed == "" && fk.was == l.KeySealed {
+			// a reference: the channel keeps the value read for it, and the reference to rotate from
+			k, err := s.sealChannelKey(fk.value, "", channelCredential{Source: channelKeyReference, Provider: fk.provider}, now)
+			if err != nil {
+				return err
+			}
+			c.KeySealed, c.KeyReferenceSealed, c.Credential = k.keySealed, l.KeySealed, &k.credential
+		} else if c.KeySealed == "" && l.KeySealed != "" {
+			// a launcher's key moves into the channel as it is: the Hub-held key a launcher had stays the channel's
+			c.KeySealed, c.KeyReferenceSealed, c.Credential = l.KeySealed, "", s.foldedCredential(l.KeySealed, now)
 		}
 		if c.HeadersSealed == "" {
 			c.HeadersSealed = l.HeadersSealed
@@ -582,10 +865,12 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 		c.Auth, c.Proxy, c.NoProxy = cmp.Or(c.Auth, l.Auth), cmp.Or(c.Proxy, l.Proxy), cmp.Or(c.NoProxy, l.NoProxy)
 		c.Delivery = cmp.Or(c.Delivery, l.Delivery)
 	}
-	if in.APIKey != "" {
-		if c.KeySealed, err = s.sealKey(in.APIKey); err != nil {
-			return err
-		}
+	if err := checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
+		return err
+	}
+	if key != nil {
+		cred := key.credential
+		c.KeySealed, c.KeyReferenceSealed, c.Credential = key.keySealed, key.referenceSealed, &cred
 	}
 	if in.Headers != "" {
 		if c.HeadersSealed, err = s.sealKey(in.Headers); err != nil {
@@ -608,14 +893,21 @@ func (s *Service) saveChannel(ctx context.Context, in proto.ChannelConfig, revis
 // trimChannelConfig is in with the spaces around its words removed.
 func trimChannelConfig(in proto.ChannelConfig) proto.ChannelConfig {
 	in.Name, in.DisplayName, in.BaseURL = strings.TrimSpace(in.Name), strings.TrimSpace(in.DisplayName), strings.TrimSpace(in.BaseURL)
+	in.APIKeyReference = strings.TrimSpace(in.APIKeyReference)
 	in.APIKey, in.Auth, in.Proxy, in.NoProxy = strings.TrimSpace(in.APIKey), strings.TrimSpace(in.Auth), strings.TrimSpace(in.Proxy), strings.TrimSpace(in.NoProxy)
 	in.Share, in.Delivery = strings.TrimSpace(in.Share), strings.TrimSpace(in.Delivery)
-	in.Bindings = slices.Clone(in.Bindings)
-	for i := range in.Bindings {
-		b := &in.Bindings[i]
+	in.Endpoints = slices.Clone(in.Endpoints)
+	for i := range in.Endpoints {
+		e := &in.Endpoints[i]
+		e.Protocol, e.BaseURL = proto.WireProtocol(strings.TrimSpace(string(e.Protocol))), strings.TrimSpace(e.BaseURL)
+	}
+	in.LegacyBindings = slices.Clone(in.LegacyBindings)
+	for i := range in.LegacyBindings {
+		b := &in.LegacyBindings[i]
 		b.Runtime, b.Alias, b.API = strings.TrimSpace(b.Runtime), strings.TrimSpace(b.Alias), strings.TrimSpace(b.API)
 		b.BaseURL, b.Model, b.Effort = strings.TrimSpace(b.BaseURL), strings.TrimSpace(b.Model), strings.TrimSpace(b.Effort)
 	}
+	in.Aliases = nil // read-only
 	if in.Quota != nil {
 		q := proto.ChannelQuota{Source: strings.TrimSpace(in.Quota.Source), Provider: strings.TrimSpace(in.Quota.Provider)}
 		in.Quota = &q
@@ -661,7 +953,7 @@ func (s *Service) rollbackChannels(ctx context.Context, revision *int64) error {
 		return errChannelNoRollback
 	}
 	now := time.Now().UTC()
-	catalog, owned, back, dropped := r.restore(i, now)
+	catalog, owned, back, dropped := r.restore(i, now, s.runtimeCaps(ctx))
 	r.point(now, "rollback", "", dropped, back)
 	r.catalog, r.owned = catalog, owned
 	return s.storeChannelRecords(ctx, r)
@@ -679,9 +971,10 @@ func (s *Service) channelCatalogView(ctx context.Context) (proto.ChannelCatalogV
 			return proto.ChannelCatalogView{}, err
 		}
 	}
+	caps := s.runtimeCaps(ctx)
 	v := proto.ChannelCatalogView{Revision: state.Revision, Channels: []proto.ChannelConfig{}, Rollbacks: []proto.ChannelRevision{}}
 	for _, c := range catalog {
-		v.Channels = append(v.Channels, c.view())
+		v.Channels = append(v.Channels, s.channelConfigView(c, caps))
 	}
 	for i := len(state.Points) - 1; i >= 0; i-- {
 		p := state.Points[i]

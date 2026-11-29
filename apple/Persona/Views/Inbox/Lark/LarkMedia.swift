@@ -269,10 +269,11 @@ struct LarkAvatarImage: View {
     @Environment(\.larkAccount) private var chatAccount
     @Environment(\.larkManager) private var manager
     @Environment(\.larkGroup) private var group
+    @Environment(\.messagingSource) private var messagingSource
 
     var body: some View {
         let slot = Self.slot(account) ?? Self.slot(chatAccount)
-        let api = origin ?? AppModel.shared.larkAPI(group: group, manager: manager, account: slot)
+        let api = origin ?? AppModel.shared.larkAPI(group: group, manager: manager, account: slot, source: messagingSource)
         let picture = api.flatMap { api in url.flatMap { Self.cachedPicture($0, using: api, account: slot) } }
         ChatAvatar(url: picture, name: name, size: size * Theme.sizeScale(typeSize), origin: api)
     }

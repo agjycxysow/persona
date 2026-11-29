@@ -74,7 +74,7 @@ func TestBrowserDownloadDirectoryRequiresAbsoluteHome(t *testing.T) {
 func TestBrowserDownloadScriptConfiguresInitialAndNewPages(t *testing.T) {
 	const dir = "/tmp/dl"
 	const command = `p.cdp("Page.setDownloadBehavior", { behavior: "allow", downloadPath: __dlDir })`
-	run := browserScript("persona-1", "return 1;", false, false, false, "", dir)
+	run := browserScript("persona-1", "return 1;", false, false, false, "", dir, "", nil)
 	for _, want := range []string{
 		"const page = task.page(\"p1\");\nconst __dlDir = \"/tmp/dl\";",
 		command, "await __bindDl(page);", "task.newPage.bind(task)", "task.newPage = async", "await __bindDl(p);",
@@ -83,8 +83,8 @@ func TestBrowserDownloadScriptConfiguresInitialAndNewPages(t *testing.T) {
 			t.Errorf("missing %q from browser script:\n%s", want, run)
 		}
 	}
-	look := browserScript("persona-1", "", true, false, false, "", dir)
-	if strings.Contains(look, "Page.setDownloadBehavior") || strings.Contains(look, "task.newPage") {
+	look := browserScript("persona-1", "", true, false, false, "", dir, "", nil)
+	if strings.Contains(look, "Page.setDownloadBehavior") || strings.Contains(look, "__bindDl") {
 		t.Fatalf("look script configures downloads:\n%s", look)
 	}
 }

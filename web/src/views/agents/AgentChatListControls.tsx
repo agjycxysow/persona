@@ -399,10 +399,11 @@ export const AgentChatListRow = memo(function AgentChatListRow({
           active ? CURRENT_ROW : "hover:bg-hover",
         )}
       >
-        {/* Left: Contact-style model/vendor avatar + top-right live status + bottom-right hosting engine badge */}
+        {/* Left: Bare colored Agent mark + top-right live status + bottom-right cutout hosting engine badge */}
         <CodingAgentAvatar
           session={row}
-          size={40}
+          size={28}
+          markSize={25}
           ring="canvas"
           status={{ state: stateOf(row), awaiting, finished, waiting: backgroundWaiting(row) }}
           className="mt-0.5"

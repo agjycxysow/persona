@@ -197,7 +197,7 @@ func TestBusForwardsTheAssistantRoutes(t *testing.T) {
 		{"DELETE", "/api/v1/todos/t1/blockers/blk_1"},
 		{"PUT", "/api/v1/todos/t1/spaces/m1/group/alpha"}, {"GET", "/api/v1/assistant"}, {"PUT", "/api/v1/assistant"},
 		{"POST", "/api/v1/assistant/conversations"}, {"POST", "/api/v1/assistant/main/new"}, {"POST", "/api/v1/assistant/main/clear"},
-		{"DELETE", "/api/v1/assistant/memory/note.md"}} {
+		{"PATCH", "/api/v1/assistant/memory/note.md"}, {"DELETE", "/api/v1/assistant/memory/note.md"}} {
 		if resp, _ := do(c[0], c[1], ""); resp.StatusCode != 201 {
 			t.Fatalf("%s %s: %d", c[0], c[1], resp.StatusCode)
 		}

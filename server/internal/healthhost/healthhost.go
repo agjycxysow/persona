@@ -87,6 +87,16 @@ type StrengthStore = interface {
 	HealthStrengthDraftMove(context.Context, string, int64, json.RawMessage, assistantwire.StrengthCard) (assistantwire.StrengthDraft, error)
 }
 
+// ArchiveStore keeps the Health archive (docs/assistant/health-archive.md): raw HealthKit samples by uuid, with a
+// commit-ordered change feed.
+type ArchiveStore = interface {
+	HealthArchiveWrite(context.Context, assistantwire.HealthArchiveBatch, time.Time) (assistantwire.HealthArchiveBatchResult, error)
+	HealthArchiveBatchStatus(context.Context, assistantwire.HealthArchiveBatchID) (assistantwire.HealthArchiveBatchStatus, bool, error)
+	HealthArchiveChanges(context.Context, assistantwire.HealthArchiveSeq, int, []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error)
+	HealthArchiveSamples(context.Context, assistantwire.HealthArchiveSampleQuery) (assistantwire.HealthArchiveSamplePage, error)
+	HealthArchiveStatus(context.Context) (assistantwire.HealthArchiveStatus, error)
+}
+
 // WaterExtensions exposes only the legacy water extension's migration, never arbitrary extension files.
 type WaterExtensions = interface {
 	WaterExtension(ctx context.Context, withState bool) (*assistantwire.WaterExtension, error)
@@ -104,6 +114,8 @@ type Host interface {
 	CardChanged(context.Context, assistantwire.StrengthCard)
 	PageLink(context.Context, string, string) string
 	ImportStore() ImportStore
+	// ArchiveStore is nil when the manager's store keeps no Health archive.
+	ArchiveStore() ArchiveStore
 	// WaterExtensions is nil when the hub offers no water extension migration.
 	WaterExtensions() WaterExtensions
 	// Event sends an event to the open apps.

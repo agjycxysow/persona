@@ -8,5 +8,8 @@
   "list": "Inbox list",
   "detail": "Details",
   "select": "Select",
-  "select_done": "Done"
+  "select_done": "Done",
+  "source_problem": "Can't read {name}",
+  "reconnect_source": "Reconnect",
+  "dismiss_source_problem": "Dismiss source warning"
 }

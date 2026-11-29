@@ -97,7 +97,18 @@ fun EntryProviderScope<NavKey>.settingsDetailEntries(navigator: Navigator, servi
     }
     entry<persona.core.navigation.ModelProviderRoute> { route ->
         val machines by services.sessions.machines.collectAsState()
-        ProviderDetailPage(services.forCurrentAssistant().providers.takeUnless { demo }, route.name, machines, onBack = navigator::back)
+        ProviderDetailPage(
+            services.forCurrentAssistant().providers.takeUnless { demo },
+            route.name,
+            machines,
+            onBack = navigator::back,
+            onEditInChannels = services.execution.takeUnless { demo }?.let {
+                { channelName ->
+                    ExecutionChannelNavigation.requestOpen(channelName)
+                    navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.ModelConfig))
+                }
+            },
+        )
     }
     entry<LauncherRoute> { route ->
         // Only the machines' names (for "Quota"'s footer): their live metrics change all the time and would redraw the page.

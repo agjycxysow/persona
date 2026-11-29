@@ -265,7 +265,6 @@ describe("Settings category navigation", () => {
     await mount("/settings?tab=general");
     const hints: [string, string][] = [
       ["language", t("language.hint")],
-      ["text-size", t("ui-look.text_size_hint")],
       ["reply-motion", t("settings.reply_motion_hint")],
       ["needs-you-auto-open", t("settings.needs_you_auto_open_hint")],
       ["agent-details", t("context.details_hint")],
@@ -276,6 +275,12 @@ describe("Settings category navigation", () => {
       expect(hint, anchor).toBeTruthy();
       expect(hint!.classList.contains("truncate"), anchor).toBe(false);
     }
+
+    await act(async () => root.render(null));
+    await mount("/settings?tab=appearance");
+    const textSizeHint = [...host.querySelectorAll<HTMLElement>('[data-settings-row="text-size"] div')].find((d) => d.textContent === t("ui-look.text_size_hint"));
+    expect(textSizeHint, "text-size").toBeTruthy();
+    expect(textSizeHint!.classList.contains("truncate"), "text-size").toBe(false);
   });
 
   const managementItems = { devices: "Paired test browser", managers: "Test assistant" } as const;
@@ -397,23 +402,27 @@ describe("Settings category navigation", () => {
     expect(location.search).toBe("?tab=advanced");
   });
 
-  // #13398: General keeps the default appearance; the opt-in looks moved to Advanced › Appearance with no storage change
-  it("moves the non-default looks to Advanced and keeps an existing choice", async () => {
+  // #18226: All appearance controls live under the dedicated Appearance tab with no storage change
+  it("consolidates all appearance options under Appearance and keeps an existing choice", async () => {
     await mount("/settings?tab=general");
     let region = host.querySelector('[role="region"]')!;
-    expect(region.querySelector('[data-settings-row="theme"]')).not.toBeNull();
-    expect(region.querySelector('[data-settings-row="text-size"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="theme"]')).toBeNull();
+    expect(region.querySelector('[data-settings-row="text-size"]')).toBeNull();
     expect(region.querySelector('[data-settings-row="theme-color"]')).toBeNull();
     expect(region.querySelector('[data-settings-row="font"]')).toBeNull();
     expect(region.querySelector('[data-settings-row="sidebar-icons"]')).toBeNull();
 
-    await act(async () => category(t("settings-nav.tab_advanced")).click());
-    expect(location.search).toBe("?tab=advanced");
+    await act(async () => category(t("settings-nav.tab_appearance")).click());
+    expect(location.search).toBe("?tab=appearance");
     region = host.querySelector('[role="region"]')!;
-    expect(region.getAttribute("aria-label")).toBe(t("settings-nav.tab_advanced"));
+    expect(region.getAttribute("aria-label")).toBe(t("settings-nav.tab_appearance"));
     expect(region.querySelector('[data-settings-group="appearance"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="theme"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="text-size"]')).not.toBeNull();
     const color = region.querySelector('[data-settings-row="theme-color"]')!;
     expect(region.querySelector('[data-settings-row="font"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="agent-icon-backdrop"]')).not.toBeNull();
+    expect(region.querySelector('[data-settings-row="agent-engine-badge"]')).not.toBeNull();
     expect(region.querySelector('[data-settings-row="sidebar-icons"]')).not.toBeNull();
     // the default still stores nothing
     expect(color.querySelector('[aria-checked="true"]')?.getAttribute("aria-label")).toContain(t("ui-look.default"));
@@ -424,10 +433,10 @@ describe("Settings category navigation", () => {
     expect(localStorage.getItem("persona.accent")).toBe("coral");
     expect(document.documentElement.dataset.accent).toBe("coral");
 
-    // a reload lands on the same Advanced page with the same choice
+    // a reload lands on the same Appearance page with the same choice
     await act(async () => root.render(null));
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
-    expect(location.search).toBe("?tab=advanced");
+    expect(location.search).toBe("?tab=appearance");
     expect(radio(t("ui-look.coral")).getAttribute("aria-checked")).toBe("true");
 
     await act(async () => radio(t("ui-look.default")).click());

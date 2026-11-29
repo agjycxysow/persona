@@ -78,7 +78,9 @@ func decodePayloadForCompare(t *testing.T, raw json.RawMessage) (map[string]json
 
 func TestProcessRuntimeItemsPayloadSinglePassEquivalence(t *testing.T) {
 	const sid = "rt-singlepass-1"
-	t0 := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	// Relative to now: the echo log matches a send for only echoWithin (2 h) of wall-clock time, so a fixed date
+	// stopped echoing client_msg_id two hours after it.
+	t0 := time.Now().UTC().Truncate(time.Second)
 
 	sampleItems := []proto.Item{
 		{

@@ -74,6 +74,7 @@ class HttpChatActions internal constructor(
                     action.effort?.let { put("effort", it) }
                     action.ultracode?.let { put("ultracode", it) }
                     action.dismissUltracodeLost?.let { put("ultracode_dismiss_lost", it) }
+                    action.serviceTier?.takeIf(String::isNotBlank)?.let { put("service_tier", it) }
                 }
                 else -> buildJsonObject { }
             }
@@ -421,5 +422,18 @@ internal fun modesApplied(current: Session, action: ChatAction.Modes): Boolean {
         (action.effort == null || current.effort == action.effort) &&
         // a queued switch went through too: the node applies it after the turn
         (action.ultracode == null || current.ultracode == action.ultracode || current.ultracodePending) &&
-        (action.dismissUltracodeLost == null || current.ultracodeLostAt == null)
+        (action.dismissUltracodeLost == null || current.ultracodeLostAt == null) &&
+        (action.serviceTier?.let { sameSpeedTier(current.serviceTier, it) } != false)
+}
+
+private fun canonicalSpeedTier(tier: String?): String = when (tier?.trim()?.lowercase()) {
+    "default" -> "standard"
+    "priority" -> "fast"
+    else -> tier?.trim()?.lowercase().orEmpty()
+}
+
+private fun sameSpeedTier(current: String?, requested: String): Boolean {
+    val want = canonicalSpeedTier(requested)
+    val got = canonicalSpeedTier(current)
+    return got == want || (want == "standard" && got.isEmpty())
 }
