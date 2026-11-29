@@ -36,3 +36,9 @@ Keep the existing single channel model list, persist the effective mode, and tes
 Manual fields also need persistent ownership: equality with the first upstream snapshot does not make a manually
 configured value discovered. Store ownership separately from the previous snapshot so the next refresh cannot rename
 that value. A display placeholder such as `default` follows the selected launcher/runtime default, never a model route.
+
+A standalone route-fields test does not prove that a replacement picker exposes custom IDs. Exercise the actual
+Persona, Space and New Agent start paths, including fresh drafts. Carry `runtime` and `channel` through both the HTTP
+request and typed bus start DTO, then preserve their canonical spec for subsequent turns; an unknown JSON field can
+otherwise disappear without an error. Codex also has two start boundaries: terminal arguments and a shared daemon's
+`thread/start` parameters. A placeholder guard at only one leaves the other able to send an invalid model.
