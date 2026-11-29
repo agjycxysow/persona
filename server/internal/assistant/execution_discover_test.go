@@ -163,7 +163,7 @@ func TestProjectSpecNormalizesDefaultPlaceholder(t *testing.T) {
 	ch := d.channels["gw"]
 	ch.Models = nil
 	d.channels["gw"] = ch
-	for _, launcher := range []string{"", "gw-codex"} {
+	for _, launcher := range []string{"", "gw-codex", "unreported-codex"} {
 		spec := proto.ExecutionSpec{Model: "default"}
 		if launcher == "" {
 			spec.Runtime = "codex"

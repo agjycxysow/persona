@@ -90,6 +90,9 @@ func (d execDecl) projectSpec(launcher string, spec proto.ExecutionSpec, machine
 	if spec.Runtime == "" && spec.Channel == "" {
 		got, ok := d.specOfLauncher(launcher, spec.Model, spec.Effort)
 		if !ok {
+			if spec.Model == "default" {
+				spec.Model = ""
+			} // an unreported launcher has no declaration making this a real ID
 			return projected{spec: spec, launcher: launcher}, nil
 		}
 		if got.Model != "" {
