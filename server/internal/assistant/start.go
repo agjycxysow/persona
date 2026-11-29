@@ -860,7 +860,7 @@ func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Ses
 	p.Origin, p.OriginRef, p.OpenedBy = OriginUser, "", "" // the main conversation is the user's, whatever channel opened it
 	// A cleared main conversation's pick, unless this start names its own launcher or model.
 	carried := handoff.Pick
-	if carried != nil && (p.Launcher != "" || p.Model != "" || p.Runtime != "" || p.Channel != "") {
+	if carried != nil && (p.Launcher != "" || p.Model != "" || strings.TrimSpace(p.Runtime) != "" || strings.TrimSpace(p.Channel) != "") {
 		carried = nil
 	}
 	if carried != nil && p.ServiceTier != "" && p.Launcher == "" && p.Model == "" {
@@ -1300,7 +1300,7 @@ func (s *Service) startRoutes() {
 			}
 		}
 		if in.Purpose == "" && in.Guest == nil && in.Main && strings.TrimSpace(in.Runtime) == "" && strings.TrimSpace(in.Channel) == "" {
-			// Only the main conversation keeps its start as a per-conversation pick (#6911).
+			// Legacy launcher-only starts keep a per-conversation pick only for the main conversation (#6911).
 			s.keepStartPick(ctx, &sess, in.Launcher, in.Model, in.Effort, in.Main)
 		}
 		if in.ReportTasks && !in.Main {
