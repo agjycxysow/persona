@@ -54,7 +54,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		{"missing_data", `{}`, 200},
 		{"no_cursor", `{"data":[{"id":"m"}],"has_more":true}`, 200},
 		{"cycle", `{"data":[{"id":"m"}],"has_more":true,"last_id":"same"}`, 200},
-		{"size", strings.Repeat("x", discoveryMaxBytes+1), 200},
+		{"size", `{"data":[],"padding":"` + strings.Repeat("x", discoveryMaxBytes) + `"}`, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) }))
@@ -64,6 +64,17 @@ func TestDiscoveryBoundaries(t *testing.T) {
 			}
 		})
 	}
+	t.Run("total_size", func(t *testing.T) {
+		calls := 0
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			fmt.Fprintf(w, `{"data":[{"id":"m%d"}],"has_more":%t,"last_id":"m%d","padding":"%s"}`, calls, calls == 1, calls, strings.Repeat("x", discoveryMaxBytes/2))
+		}))
+		defer gateway.Close()
+		if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", ""); err != errModelDiscovery || calls != 2 {
+			t.Fatalf("cumulative response budget: calls=%d err=%v", calls, err)
+		}
+	})
 	t.Run("timeout", func(t *testing.T) {
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 		defer gateway.Close()
