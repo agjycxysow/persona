@@ -38,6 +38,16 @@ func TestConversationStartExecutionSpec(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := conversationSpecFixture(t)
+			if tc.space != "" {
+				fd := newFleetDevs()
+				node := fd.add("server", "Example computer")
+				node.home = f.devices[0].Home
+				node.call = func(method string, params json.RawMessage) (any, error) {
+					return f.DeviceCall(t.Context(), DeviceCall{Device: "server", Method: method, Params: params})
+				}
+				fd.setSessions("server", append([]proto.Session(nil), f.sessions["server"]...))
+				s.devs = spaceDevs{fleetDevs: fd} // the fixture announces support for track spaces and SPACE.md
+			}
 			if tc.carried {
 				if err := s.saveHandoff(t.Context(), mainHandoff{Pick: &modelPick{Launcher: "claude", Model: "carried-model"}}); err != nil {
 					t.Fatal(err)
