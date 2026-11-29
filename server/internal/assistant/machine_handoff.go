@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -26,7 +26,7 @@ const (
 	machineHandoffAttempt   = 8 * time.Minute
 )
 
-var machineHandoffRequestIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var machineHandoffRequestIDPattern = lazyre.New(`^[a-f0-9]{32}$`)
 
 type machineHandoffStore interface {
 	PendingMachineHandoffs(context.Context) ([]db.FeedRow, error)

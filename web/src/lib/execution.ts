@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError, enc } from "./api";
+import { modelName } from "./launcher-models";
 import type { ModelPick, Session } from "./types";
 
 // ── wire types (server/internal/proto/execspec.go) ───────────────────────────
@@ -178,32 +179,103 @@ export type SpecPick = ModelPick & { runtime?: string; channel?: string };
 
 // ── requests ─────────────────────────────────────────────────────────────────
 
-/** GET /execution/catalog (?machine= adds every pair's verdict on that computer). */
-export const executionCatalog = (machine?: string) =>
-  api<ExecutionCatalog>("/execution/catalog", machine ? { query: { machine } } : {});
+/** GET /execution/catalog (?machine= adds every pair's verdict on that computer; ?purpose= narrows to a surface). */
+export const executionCatalog = (machine?: string, purpose?: string) => {
+  const query: Record<string, string> = {};
+  if (machine) query.machine = machine;
+  if (purpose) query.purpose = purpose;
+  return api<ExecutionCatalog>("/execution/catalog", Object.keys(query).length ? { query } : {});
+};
 
 /** POST /execution/validate: one combination's verdict, its text in the request's language. */
-export const validateExecution = (spec: ExecutionSpec, machine?: string) =>
-  api<CombinationVerdict>("/execution/validate", { method: "POST", json: { spec: cleanSpec(spec), ...(machine ? { machine } : {}) } });
+export const validateExecution = (spec: ExecutionSpec, machine?: string, purpose?: string) =>
+  api<CombinationVerdict>("/execution/validate", {
+    method: "POST",
+    json: {
+      spec: cleanSpec(spec),
+      ...(machine ? { machine } : {}),
+      ...(purpose ? { purpose } : {}),
+    },
+  });
+
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+interface CatalogCacheEntry {
+  catalog: ExecutionCatalog | null;
+  at: number;
+}
+
+const catalogCache = new Map<string, CatalogCacheEntry>();
+const catalogInFlight = new Map<string, Promise<ExecutionCatalog | null>>();
+
+const catalogCacheKey = (machine?: string, purpose?: string) => `${machine ?? ""}\u0000${purpose ?? ""}`;
+
+/** Synchronously returns a fresh cached catalog (or null if 404/unsupported); undefined when not yet cached. */
+export function peekExecutionCatalog(machine?: string, purpose?: string): ExecutionCatalog | null | undefined {
+  const hit = catalogCache.get(catalogCacheKey(machine, purpose));
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > CATALOG_CACHE_TTL_MS) return hit.catalog; // return stale value immediately; caller refreshes in background
+  return hit.catalog;
+}
+
+/** Reads GET /execution/catalog with in-memory caching and deduplication across mounts. */
+export function readExecutionCatalog(machine?: string, purpose?: string, opts?: { force?: boolean }): Promise<ExecutionCatalog | null> {
+  const key = catalogCacheKey(machine, purpose);
+  const hit = catalogCache.get(key);
+  if (!opts?.force && hit && Date.now() - hit.at < CATALOG_CACHE_TTL_MS) {
+    return Promise.resolve(hit.catalog);
+  }
+  const existing = !opts?.force ? catalogInFlight.get(key) : undefined;
+  if (existing) return existing;
+  const req = executionCatalog(machine || undefined, purpose || undefined)
+    .then((c) => {
+      const normalized = c && Array.isArray(c.runtimes) ? c : null;
+      catalogCache.set(key, { catalog: normalized, at: Date.now() });
+      return normalized;
+    })
+    .catch((e) => {
+      if (e instanceof ApiError && e.status === 404) {
+        catalogCache.set(key, { catalog: null, at: Date.now() });
+        return null;
+      }
+      throw e;
+    })
+    .finally(() => {
+      catalogInFlight.delete(key);
+    });
+  catalogInFlight.set(key, req);
+  return req;
+}
+
+export function clearExecutionCatalogCache(): void {
+  catalogCache.clear();
+  catalogInFlight.clear();
+}
 
 export const executionChannels = () => api<ChannelCatalogView>("/execution/channels");
 
 /** PUT /execution/channels/{name}; `revision`: the catalog's revision the change was made on (409 when it moved). */
-export const saveExecutionChannel = (config: ChannelConfig, revision?: number) =>
-  api<{ ok: boolean; revision: number; channel?: ChannelConfig }>(`/execution/channels/${enc(config.name)}`, {
+export const saveExecutionChannel = (config: ChannelConfig, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number; channel?: ChannelConfig }>(`/execution/channels/${enc(config.name)}`, {
     method: "PUT",
     json: { ...writableChannel(config), ...(revision !== undefined ? { revision } : {}) },
   });
+};
 
-export const deleteExecutionChannel = (name: string, revision?: number) =>
-  api<{ ok: boolean; revision: number }>(`/execution/channels/${enc(name)}`, {
+export const deleteExecutionChannel = (name: string, revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number }>(`/execution/channels/${enc(name)}`, {
     method: "DELETE",
     ...(revision !== undefined ? { query: { revision: String(revision) } } : {}),
   });
+};
 
 /** POST /execution/channels/rollback: `revision` none is the newest point. */
-export const rollbackExecutionChannels = (revision?: number) =>
-  api<{ ok: boolean; revision: number }>("/execution/channels/rollback", { method: "POST", json: revision !== undefined ? { revision } : {} });
+export const rollbackExecutionChannels = (revision?: number) => {
+  clearExecutionCatalogCache();
+  return api<{ ok: boolean; revision: number }>("/execution/channels/rollback", { method: "POST", json: revision !== undefined ? { revision } : {} });
+};
 
 const conversationPath = (s: Pick<Session, "session_id">) => `/assistant/conversations/${enc(s.session_id)}/model`;
 
@@ -345,14 +417,14 @@ export function channelLabel(catalog: ExecutionCatalog | null | undefined, name:
   return name;
 }
 
-/** A model's name: the channel's word for it, else its id. */
+/** A model's name: the channel's word for it, else human-formatted from its id (GPT-6.2 Sol, etc.). */
 export function modelLabel(catalog: ExecutionCatalog | null | undefined, model: string): string {
   if (!model) return t("execution.model_default");
   for (const c of catalog?.channels ?? []) {
     const m = c.models?.find((x) => x.canonical === model);
-    if (m?.name) return m.name;
+    if (m?.name) return modelName({ id: model, name: m.name });
   }
-  return model;
+  return modelName({ id: model });
 }
 
 /** Whether a verdict carries the experimental bridge mark ("Compatibility bridge (experimental)"). */

@@ -71,13 +71,14 @@ func (s *Service) countedClient(purpose, operation, provider string, c ai.Config
 
 // modelUsageError is a failed call's reason as the model_usage line ends with it: ` error="…"`, the error's words on
 // one line, "" for an answered call. A failed call used to say result=error and nothing else, so a model that declined
-// its input read the same as an upstream that was down (#18444). An error holds what the upstream or the CLI said went
-// wrong, never the prompt.
+// its input read the same as an upstream that was down (#18444). A failed HTTP answer says its status and the
+// gateway's error code, never its body (ai.LogReason): the line is shared by every purpose, and a body can echo the
+// request, which Agent naming's failure logs promise never to show (#7337, #18514).
 func modelUsageError(err error) string {
 	if err == nil {
 		return ""
 	}
-	return fmt.Sprintf(" error=%q", textfmt.Clip(textfmt.OneLine(err.Error()), 300))
+	return fmt.Sprintf(" error=%q", textfmt.Clip(textfmt.OneLine(ai.LogReason(err)), 300))
 }
 
 // addModelUsage gives each listed purpose what its calls of the last modelUsageDays added up to: its own, and those of

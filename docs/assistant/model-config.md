@@ -215,8 +215,11 @@ only the prompt and the answer travel.
 - **Counting**: these runs leave no transcript on the computer, so the manager logs one `model_usage` line per
   completed purpose call on any route (`api`, `api_via_node`, `cli`): purpose, operation (Inbox event grouping is
   `inbox_group`), provider, model, result and input / output / cache read / cache write tokens (#10492), and for a
-  failed call `error="…"` with the reason on one line (the upstream's or the CLI's words, never the prompt or the
-  answer; #18444). A call that never ran (paused, nothing configured) is not logged. Extensions' `model.complete` calls are logged the same way, one
+  failed call `error="…"`, its reason on one line (#18444). A failed HTTP answer gives only its status and, when it is
+  a short identifier, the gateway's error code or type (`ai: HTTP 429 account_quota_exhausted`), never the response
+  body or message, which can echo the request (`ai.LogReason`, #18514; Agent naming's failure logs never show the
+  provider's words, #7337). Other failures (a declined text, a launcher's error line) keep their words; never the
+  prompt or the answer. A call that never ran (paused, nothing configured) is not logged. Extensions' `model.complete` calls are logged the same way, one
   line per request to the model. Each logged call is also added to the manager's `model_usage` table, one row per UTC
   day, purpose, route, provider and model (calls, failures, the four token sums); a write drops the days older than 60.
   `GET /api/v1/model-config` gives each listed purpose its last 7 UTC days as `usage` (its own calls and those of the

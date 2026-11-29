@@ -267,13 +267,23 @@ func (d execDecl) verdicts(machine string, lang i18n.Lang) []proto.CombinationVe
 	out := []proto.CombinationVerdict{}
 	for _, p := range d.pairs() {
 		base := proto.ExecutionSpec{Runtime: p.runtime, Channel: p.channel}
+		baseVerdict := d.judge(base, machine)
+		if baseVerdict.blocked() {
+			baseVerdict.alternatives = d.alternatives(baseVerdict.spec, machine)
+			out = append(out, baseVerdict.wire(lang))
+			continue
+		}
 		models := d.channels[p.channel].Models
 		if len(models) == 0 {
 			spec := base
 			if a, ok := d.alias(d.launcherFor(p.runtime, p.channel)); ok {
 				spec.Model, spec.Effort = a.spec.Model, a.spec.Effort
 			}
-			out = append(out, d.judge(spec, machine).wire(lang))
+			v := d.judge(spec, machine)
+			if v.blocked() {
+				v.alternatives = d.alternatives(v.spec, machine)
+			}
+			out = append(out, v.wire(lang))
 			continue
 		}
 		for _, m := range models {
@@ -284,7 +294,11 @@ func (d execDecl) verdicts(machine string, lang i18n.Lang) []proto.CombinationVe
 			for _, e := range efforts {
 				spec := base
 				spec.Model, spec.Effort = m.Canonical, e
-				out = append(out, d.judge(spec, machine).wire(lang))
+				v := d.judge(spec, machine)
+				if v.blocked() {
+					v.alternatives = d.alternatives(v.spec, machine)
+				}
+				out = append(out, v.wire(lang))
 			}
 		}
 	}

@@ -277,9 +277,6 @@ func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.Com
 	if prev := st.Delivery; prev == nil || prev.State != d.State || prev.Gate != d.Gate || prev.Unblock != d.Unblock {
 		st.Delivery = &d
 	}
-	if stage := deliveryStage(d.State); stageIndex(stage) > stageIndex(st.Stage) {
-		st.Stage = stage
-	}
 }
 
 func prNeedsWork(p TodoPRStatus) bool {

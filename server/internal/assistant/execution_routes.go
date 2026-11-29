@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"strconv"
@@ -161,7 +162,8 @@ func (s *Service) executionRoutes() {
 	}))
 
 	s.handle("GET /api/v1/execution/catalog", func(w http.ResponseWriter, r *http.Request) {
-		d := s.execDecl(r.Context())
+		purpose := strings.TrimSpace(r.URL.Query().Get("purpose"))
+		d := s.execDeclFor(r.Context(), purpose)
 		out := d.catalog()
 		if machine := strings.TrimSpace(r.URL.Query().Get("machine")); machine != "" {
 			out.Verdicts = d.verdicts(machine, s.requestLang(r))
@@ -174,7 +176,8 @@ func (s *Service) executionRoutes() {
 			writeBodyErr(w, err, err)
 			return
 		}
-		d := s.execDecl(r.Context())
+		purpose := cmp.Or(strings.TrimSpace(in.Purpose), strings.TrimSpace(r.URL.Query().Get("purpose")))
+		d := s.execDeclFor(r.Context(), purpose)
 		machine := strings.TrimSpace(in.Machine)
 		v := d.resolve(in.Spec, machine)
 		out := v.wire(s.requestLang(r))

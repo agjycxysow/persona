@@ -2,11 +2,11 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/stagegate"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -18,7 +18,7 @@ func setTodosV2Enabled(t *testing.T, s *Service, on bool) {
 	})
 }
 
-func TestTodosV2StageGateBypassWhenFlagOff(t *testing.T) {
+func TestTodoAfterReadinessWithLabsOff(t *testing.T) {
 	st := &memStore{}
 	s, _ := newTodoReadyService(t, st)
 	ctx := context.Background()
@@ -32,7 +32,7 @@ func TestTodosV2StageGateBypassWhenFlagOff(t *testing.T) {
 	pre := createRequestAndPiece(t, s, "conv1", "API contract", "[stage:contract_ready]\n[contract:api_contract]", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "Web client", "unlock_stage: contract_ready\nunlock_contracts: api_contract", root.ID, []string{pre.ID})
 
-	// Even with open PR + contract_ready markers, todos_v2=false must 100% bypass stagegate and wait for completion.
+	// Even with open PR + contract_ready markers, the legacy view still waits for completion.
 	s.todos.mu.Lock()
 	s.todos.todos[pre.ID].Stage = "review"
 	s.todos.todos[pre.ID].PRURL = "https://github.com/example/repo/pull/10"
@@ -58,7 +58,7 @@ func TestTodosV2StageGateBypassWhenFlagOff(t *testing.T) {
 	}
 }
 
-func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
+func TestTodoAfterReadinessUsesObservedMerge(t *testing.T) {
 	st := newMemBlockerQueueStore()
 	s, f := newTodoReadyService(t, st)
 	ctx := context.Background()
@@ -71,9 +71,7 @@ func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
 	root := createRequestAndPiece(t, s, "conv1", "Feature", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Backend PR", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "E2E verification", "", root.ID, []string{pre.ID})
-	if err := writeAfterBlockers(ctx, st, dep, dep.After, "pr_open", nil, time.Now()); err != nil {
-		t.Fatalf("save explicit stage binding: %v", err)
-	}
+	seedLegacyStageBlocker(t, s, dep.ID, pre.ID, `{"required_stage":"pr_open"}`)
 
 	// While upstream is only in develop (linked agent, no PR), dep waits.
 	s.todos.mu.Lock()
@@ -98,25 +96,30 @@ func TestTodosV2StageGateEarlyUnlockOnPROpenAndClosedPRRejected(t *testing.T) {
 		t.Fatalf("dep with closed unmerged PR = (%v, %v), want (false, nil)", ready, err)
 	}
 
-	// Opening the PR reaches StagePROpen and unlocks dep early under todos_v2=true.
+	// An open PR and the recorded stage are context. Completion comes from the forge observation.
 	s.todos.mu.Lock()
+	s.todos.todos[pre.ID].Stage = "verify"
 	s.todos.todos[pre.ID].PRStatus.State = "open"
 	s.todos.mu.Unlock()
+	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || ready {
+		t.Fatalf("dep with open PR = (%v, %v), want waiting", ready, err)
+	}
+	if g, _, err := s.todoReadySignal(ctx, dep); err != nil || g.Kind != "" {
+		t.Fatalf("open PR readiness wake = %+v, %v", g, err)
+	}
 
+	s.todos.mu.Lock()
+	s.todos.todos[pre.ID].PRStatus.State = "merged"
+	s.todos.mu.Unlock()
 	prereqs, ready, err := s.checkTodoAfterReady(ctx, dep)
-	if err != nil || !ready || len(prereqs) != 1 {
-		t.Fatalf("dep with open PR = (%+v, %v, %v), want ready", prereqs, ready, err)
+	if err != nil || !ready || len(prereqs) != 1 || prereqs[0].Reason != "pr_merged" {
+		t.Fatalf("dep with merged PR = (%+v, %v, %v), want ready with PR evidence", prereqs, ready, err)
 	}
-	if prereqs[0].Reason != "stage:pr_open" {
-		t.Fatalf("prereq reason = %q, want stage:pr_open", prereqs[0].Reason)
-	}
-
-	// evaluateTodoAfterDependents emits todo_ready wake to Main chat.
 	s.evaluateTodoAfterDependents(ctx, pre.ID)
-	waitFor(t, "todo_ready wake on pr_open", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
+	waitFor(t, "todo_ready wake on merge", func() bool { return len(sendsToConversation(f, "conv1")) == 1 })
 }
 
-func TestTodosV2StageGateIgnoresNotesAndBriefDeclarations(t *testing.T) {
+func TestTodoAfterReadinessIgnoresNotesAndBriefDeclarations(t *testing.T) {
 	s, _ := newTodoReadyService(t, &memStore{})
 	ctx := t.Context()
 	setTodosV2Enabled(t, s, true)
@@ -149,7 +152,7 @@ func TestTodosV2StageGateIgnoresNotesAndBriefDeclarations(t *testing.T) {
 	}
 }
 
-func TestTodosV2StageGatePlainAfterStillRequiresCompletionAndAcceptance(t *testing.T) {
+func TestTodoAfterReadinessHonorsRequiredAcceptance(t *testing.T) {
 	st := &memStore{}
 	s, _ := newTodoReadyService(t, st)
 	ctx := context.Background()
@@ -214,7 +217,7 @@ func TestTodosV2StageGatePlainAfterStillRequiresCompletionAndAcceptance(t *testi
 	}
 }
 
-func TestTodosV2StageGateFailsClosedOnCancelledFailedStartCyclesAndStoreError(t *testing.T) {
+func TestTodoAfterReadinessHandlesInvalidPrerequisitesAndStoreErrors(t *testing.T) {
 	repoStore := &todoReadyRepoStore{memStore: &memStore{}}
 	s, _ := newTodoReadyService(t, repoStore)
 	ctx := context.Background()
@@ -283,61 +286,53 @@ func TestTodosV2StageGateFailsClosedOnCancelledFailedStartCyclesAndStoreError(t 
 	}
 }
 
-func TestTodosV2StageGateLosslessRollbackToggle(t *testing.T) {
+func TestTodoAfterReadinessLegacyPlanMetadata(t *testing.T) {
 	st := newMemBlockerQueueStore()
 	s, _ := newTodoReadyService(t, st)
-	ctx := context.Background()
-
-	root := createRequestAndPiece(t, s, "conv1", "Rollback test", "", "", nil)
+	ctx := t.Context()
+	root := createRequestAndPiece(t, s, "conv1", "Rollout", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Upstream", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "Downstream", "", root.ID, []string{pre.ID})
-	url := "https://github.com/example/app/pull/41"
-	s.setTaskStage(ctx, pre.ID, "review", url)
-
-	// Flag off -> not ready.
-	setTodosV2Enabled(t, s, false)
-	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || ready {
-		t.Fatalf("flag=false initial = (%v, %v), want (false, nil)", ready, err)
-	}
-
-	// Flag on -> early unlock ready.
 	setTodosV2Enabled(t, s, true)
-	if err := writeAfterBlockers(ctx, st, dep, dep.After, "pr_open", nil, time.Now()); err != nil {
-		t.Fatalf("save explicit stage binding: %v", err)
+	const condition = `{"required_stage":"pr_open","required_contracts":["api_v1"]}`
+	legacy := seedLegacyStageBlocker(t, s, dep.ID, pre.ID, condition)
+	var task PlanTask
+	if err := json.Unmarshal([]byte(`{"unlock_stage":"pr_open","unlock_contracts":["api_v1"]}`), &task); err != nil {
+		t.Fatal(err)
 	}
-	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || !ready {
-		t.Fatalf("flag=true = (%v, %v), want (true, nil)", ready, err)
+	if task.UnlockStage != "pr_open" || len(task.UnlockContracts) != 1 || task.UnlockContracts[0] != "api_v1" {
+		t.Fatalf("legacy plan context = %+v", task)
 	}
 
-	// The saved stage rule still applies after the view rolls back.
-	setTodosV2Enabled(t, s, false)
-	if _, ready, err := s.checkTodoAfterReady(ctx, dep); err != nil || !ready {
-		t.Fatalf("flag=false after rollback = (%v, %v), want (true, nil)", ready, err)
+	const pr = "https://github.com/example/app/pull/41"
+	s.setTaskStage(ctx, pre.ID, "review", pr)
+	for _, enabled := range []bool{true, false, true} {
+		setTodosV2Enabled(t, s, enabled)
+		if got, err := s.taskTodoReadiness(ctx, dep, task); err != nil || got.ready() {
+			t.Fatalf("Labs %v with stage alone: %+v, %v", enabled, got, err)
+		}
+		rows, err := st.ListTodoBlockersByTodo(ctx, dep.ID)
+		if err != nil || len(rows) != 1 || rows[0].ID != legacy.ID || rows[0].ConditionJSON != condition {
+			t.Fatalf("Labs %v lost legacy metadata: %+v, %v", enabled, rows, err)
+		}
+	}
+	if err := s.applyPRStatus(ctx, todoNow(s, pre.ID), TodoPRStatus{URL: pr, State: "merged", CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false, true} {
+		setTodosV2Enabled(t, s, enabled)
+		got, err := s.taskTodoReadiness(ctx, dep, task)
+		if err != nil || !got.ready() || len(got.prerequisites) != 1 || got.prerequisites[0].Reason != "pr_merged" {
+			t.Fatalf("Labs %v after observed merge: %+v, %v", enabled, got, err)
+		}
 	}
 }
 
-func TestTodoStageGateNodeMapping(t *testing.T) {
-	todo := Todo{
-		ID:    "t1",
-		Notes: "notes\n[contract:api_v2]\nunlock_stage: pr_open\nunlock_contracts: schema_v1",
-		After: []string{"p2", "p1"},
-		PRStatus: &TodoPRStatus{
-			URL:   "https://github.com/example/repo/pull/99",
-			State: "open",
-		},
+func seedLegacyStageBlocker(t *testing.T, s *Service, todoID, target, condition string) *db.TodoBlockerRow {
+	t.Helper()
+	row, err := s.AddTodoBlocker(t.Context(), todoID, todoBlockerKindTodoStage, target, condition)
+	if err != nil || row == nil {
+		t.Fatalf("seed legacy stage blocker: %+v, %v", row, err)
 	}
-	node := todoStageGateNode(todo, todoAfterStageEdges(todo, true, nil), nil)
-
-	if node.Stage != stagegate.StagePROpen {
-		t.Fatalf("Stage = %q, want %q", node.Stage, stagegate.StagePROpen)
-	}
-	if len(node.Contracts) != 0 {
-		t.Fatalf("Contracts = %v, want no facts from notes", node.Contracts)
-	}
-	if len(node.After) != 2 || node.After[0].PrereqID != "p1" || node.After[1].PrereqID != "p2" {
-		t.Fatalf("After = %+v, want sorted edges [p1 p2]", node.After)
-	}
-	if node.After[0].Mode != stagegate.UnlockOnAccepted || node.After[0].RequiredStage != "" || !node.After[0].RequireAccepted {
-		t.Fatalf("After[0] = %+v, want structured acceptance edge", node.After[0])
-	}
+	return row
 }

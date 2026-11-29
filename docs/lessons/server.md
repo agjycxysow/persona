@@ -3343,3 +3343,9 @@ built-in connection, give its sessions an authority (here Orca's own update read
 the connection by something only the node knows (the bridge's hello instance), never by its runtime id or a zero peer
 PID. A test fixture with its own runtime registry does not show this: in production `n.runtimes` is the runtime
 host's registry (`node/runtimehost.go`).
+
+## Canonical to-do state during rolling upgrades (#18463)
+
+A legacy manager can still change a to-do after a canonical state is written. Keep the source facts for each state
+axis with the new value and compare them on read. Use the same to-do-first row lock order as repository binding writes
+before checking the repository revision, and lock the supervision row before writing its new round.

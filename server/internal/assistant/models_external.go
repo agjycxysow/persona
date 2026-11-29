@@ -504,6 +504,12 @@ func (s *Service) launchersChanged(machine string) {
 			delete(c.have, key)
 		}
 	}
+	for key := range c.rowsAt {
+		if strings.HasPrefix(key, machine+"\x00") {
+			delete(c.rowsAt, key)
+			delete(c.rows, key)
+		}
+	}
 	c.cacheMu.Unlock()
 	c.zshrcMu.Lock()
 	if c.zshrcRefreshing {

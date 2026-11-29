@@ -660,7 +660,61 @@ func (s *Service) askLauncherModels(ctx context.Context, machine, name string, r
 			res.Models[i].Price = c.Price
 		}
 	}
+	s.cacheLauncherModelRows(ctx, machine, name, res.Models)
 	return res, nil
+}
+
+const launcherModelRowsTTL = 30 * time.Minute
+
+func (s *Service) cacheLauncherModelRows(ctx context.Context, machine, launcher string, models []proto.AgentModel) {
+	if machine == "" || launcher == "" || len(models) == 0 {
+		return
+	}
+	copied := make([]proto.AgentModel, 0, len(models))
+	for _, m := range models {
+		if m.Custom || m.ID == "" {
+			continue
+		}
+		m.Efforts = slices.Clone(m.Efforts)
+		copied = append(copied, m)
+	}
+	if len(copied) == 0 {
+		return
+	}
+	key := launcherModelCacheKey(ctx, machine, launcher)
+	c := &s.models
+	c.cacheMu.Lock()
+	if c.rows == nil {
+		c.rows, c.rowsAt = map[string][]proto.AgentModel{}, map[string]time.Time{}
+	}
+	c.rows[key], c.rowsAt[key] = copied, time.Now()
+	c.cacheMu.Unlock()
+}
+
+// cachedLauncherModelRows returns previously fetched model rows for machine/launcher without calling any node.
+func (s *Service) cachedLauncherModelRows(ctx context.Context, machine, launcher string) []proto.AgentModel {
+	if machine == "" || launcher == "" {
+		return nil
+	}
+	keys := []string{launcherModelCacheKey(ctx, machine, launcher)}
+	base := machine + "\x00" + launcher
+	if purpose := launcherPurpose(ctx); purpose != "" {
+		keys = append(keys, base)
+	} else {
+		keys = append(keys, base+"\x00assistant")
+	}
+	c := &s.models
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if c.rows == nil || c.rowsAt == nil {
+		return nil
+	}
+	for _, k := range keys {
+		if at, ok := c.rowsAt[k]; ok && time.Since(at) < launcherModelRowsTTL && len(c.rows[k]) > 0 {
+			return slices.Clone(c.rows[k])
+		}
+	}
+	return nil
 }
 
 // launcherModelRows reads the target node's rows before the picker merges gateway models, routes and aliases.

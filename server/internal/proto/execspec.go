@@ -560,6 +560,8 @@ const (
 	ReasonChannelOutOfScope CombinationReasonCode = "channel_out_of_scope"
 	// ReasonRuntimeUnmanaged blocks: no managed launcher runs the runtime, so it runs on no managed channel.
 	ReasonRuntimeUnmanaged CombinationReasonCode = "runtime_unmanaged"
+	// ReasonNotAssistantCapable blocks: the runtime or launcher cannot run Persona assistant chats on this computer.
+	ReasonNotAssistantCapable CombinationReasonCode = "not_assistant_capable"
 	// ReasonBridgedExperimental notes an experimental cross-protocol bridge.
 	ReasonBridgedExperimental CombinationReasonCode = "bridged_experimental"
 	// ReasonBridgeWarning notes one of the channel's own words about the edge.
@@ -580,7 +582,8 @@ const (
 func (c CombinationReasonCode) Blocks() bool {
 	switch c {
 	case ReasonRuntimeUnknown, ReasonChannelUnknown, ReasonNoCommonProtocol, ReasonModelNotOffered,
-		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelOutOfScope, ReasonRuntimeUnmanaged:
+		ReasonMachineUnknown, ReasonRuntimeNotReady, ReasonChannelNotReady, ReasonChannelOutOfScope, ReasonRuntimeUnmanaged,
+		ReasonNotAssistantCapable:
 		return true
 	}
 	return false
@@ -655,6 +658,8 @@ type ExecutionValidateRequest struct {
 	Spec ExecutionSpec `json:"spec"`
 	// Machine is the computer to judge it on; empty: on none (no readiness checks).
 	Machine string `json:"machine,omitempty"`
+	// Purpose narrows validation to a specific product surface when given (for example "assistant").
+	Purpose string `json:"purpose,omitempty"`
 	// From is the execution a conversation runs now; given, the verdict says what switching from it takes.
 	From *ExecutionSpec `json:"from,omitempty"`
 }
