@@ -57,6 +57,9 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 		}
 		clearStandardSpeed(params)
 	} else {
+		if err := s.projectStartSpec(ctx, p.MachineID, params); err != nil {
+			return nil, badRequest(err, s.appLang(ctx, p.Lang))
+		}
 		if model, _ := params["model"].(string); model != "" {
 			params["explicit_model"] = model
 		}

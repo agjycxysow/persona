@@ -381,3 +381,31 @@ func TestDiscoveryKeepsImplicitPassthrough(t *testing.T) {
 		t.Fatal("discovery blocked custom models")
 	}
 }
+
+func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
+	s, mux := launcherTestService(t)
+	body := strings.Replace(testChannel, `"models":`, `"model_policy":{"mode":"passthrough"},"models":`, 1)
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", body); code != 200 {
+		t.Fatal(code, raw)
+	}
+	for _, model := range []string{"default", "custom-model"} {
+		params, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "gw", "model": model}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn, ok := params["exec"].(proto.ExecTurn)
+		expected := model
+		if model == "default" {
+			expected = ""
+		}
+		if !ok || turn.Spec.Runtime != "codex" || turn.Spec.Channel != "gw" || turn.Spec.Model != expected || params["launcher"] != "gw-codex" {
+			t.Fatalf("spec lost before start: %+v", params)
+		}
+		if params["runtime"] != nil {
+			t.Fatal("new execution runtime leaked into the legacy SDK runtime hint")
+		}
+	}
+	if _, err := s.AgentStartParams(t.Context(), AgentStartParams{Params: map[string]any{"runtime": "codex", "channel": "missing"}}); err == nil {
+		t.Fatal("unknown channel silently fell back")
+	}
+}

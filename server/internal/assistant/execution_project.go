@@ -301,3 +301,37 @@ func (s *Service) reportedLauncher(ctx context.Context, name string) bool {
 	}
 	return false
 }
+
+// projectStartSpec translates a new client's explicit dimensions at the start boundary. Clients need no alias
+// catalog. finishModel carries the resulting identity in exec and drops the old runtime hint for legacy nodes.
+func (s *Service) projectStartSpec(ctx context.Context, machine string, params map[string]any) error {
+	runtime, _ := params["runtime"].(string)
+	channel, _ := params["channel"].(string)
+	runtime, channel = strings.TrimSpace(runtime), strings.TrimSpace(channel)
+	if strings.TrimSpace(runtime) == "" && strings.TrimSpace(channel) == "" {
+		return nil
+	}
+	d := s.execDecl(ctx)
+	if channel == "" && (runtime == "agentsdk" || runtime == "cli") {
+		return nil
+	} // an older client's SDK/CLI runtime hint
+	launcher, _ := params["launcher"].(string)
+	model, _ := params["model"].(string)
+	effort, _ := params["effort"].(string)
+	pick, err := d.projectSpec(launcher, proto.ExecutionSpec{Runtime: runtime, Channel: channel, Model: model, Effort: effort}, machine)
+	if err != nil {
+		return err
+	}
+	params["launcher"], params["runtime"], params["channel"] = pick.launcher, pick.spec.Runtime, pick.spec.Channel
+	if pick.spec.Model != "" {
+		params["model"] = pick.spec.Model
+	} else {
+		delete(params, "model")
+	}
+	if pick.spec.Effort != "" {
+		params["effort"] = pick.spec.Effort
+	} else {
+		delete(params, "effort")
+	}
+	return nil
+}

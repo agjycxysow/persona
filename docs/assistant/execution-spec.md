@@ -115,6 +115,14 @@ Both sealed fields are listed in `db.SealedSettings` (for the catalog and the le
 them; the `credential` object holds nothing secret. None of this is a database migration: `execution.channels` is a
 JSON setting.
 
+### New Agent start boundary
+
+`POST /api/v1/sessions` accepts top-level `runtime` and `channel` alongside `model` and `effort`. The Hub relays them;
+the manager validates and projects the spec before applying Agent defaults. An explicit spec wins over an optional
+legacy launcher. The client never needs the alias catalog to submit the selection. The manager supplies the alias
+for older nodes and carries the canonical identity in `exec`; the old SDK `runtime` hint does not reach the node.
+Unknown explicit channels or runtimes are refused rather than silently using a previous launcher.
+
 ### Model discovery
 
 Audience: people configuring a connection in Settings › Models › Connections. The model selector keeps recommended

@@ -381,6 +381,9 @@ their launcher.
 
 ### Read-only execution aliases during P7
 
+`POST /api/v1/sessions` now accepts `runtime` and `channel`: the Hub relays them to the manager, which validates
+them and supplies the legacy launcher and `exec` for the node. An older client still submits only a launcher.
+
 The Web no longer reads `ExecutionCatalog.aliases` or a channel's read-only `aliases` to choose an execution spec.
 The Hub retains these two output projections during the rolling-upgrade window: the shipped Android
 `ExecutionRules.aliasSpec` and `aliasFor` still read the catalog projection, and older clients and
