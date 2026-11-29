@@ -489,7 +489,7 @@ type ChannelRevision struct {
 	Revision int64 `json:"revision"`
 	// At is when the change that replaced it was made.
 	At time.Time `json:"at"`
-	// Action is that change: "save", "delete", "rollback" or "rotate" (a key read again from its reference).
+	// Action is "save", "delete", "rollback", "discover" (models refreshed) or "rotate" (a key read again).
 	Action string `json:"action"`
 	// Channel is the channel that change was about; empty for a rollback.
 	Channel string `json:"channel,omitempty"`

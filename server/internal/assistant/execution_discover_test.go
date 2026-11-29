@@ -256,13 +256,13 @@ func TestDiscoverySelectedEndpointAndNoProviderCall(t *testing.T) {
 	calls := 0
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.URL.Path != "/v1/models" || r.Header.Get("x-api-key") != vaultChannelValue || r.Header.Get("X-Extra") != "configured" {
+		if r.URL.Path != "/gateway/v1/models" || r.Header.Get("x-api-key") != vaultChannelValue || r.Header.Get("X-Extra") != "configured" {
 			t.Error("discovery missed endpoint credentials or headers")
 		}
 		fmt.Fprint(w, `{"data":[{"id":"plain"}]}`)
 	}))
 	defer gateway.Close()
-	body := fmt.Sprintf(`{"base_url":"https://unused.example.com","auth":"api_key","api_key_reference":%q,"headers":"X-Extra: configured","endpoints":[{"protocol":"openai_responses","base_url":%q}],"model_policy":{"mode":"passthrough","discover":{"path":"/v1/models","protocol":"openai_responses","refresh":"manual"}}}`, vaultChannelRef, gateway.URL+"/v1")
+	body := fmt.Sprintf(`{"base_url":"https://unused.example.com","auth":"api_key","api_key_reference":%q,"headers":"X-Extra: configured","endpoints":[{"protocol":"openai_responses","base_url":%q}],"model_policy":{"mode":"passthrough","discover":{"path":"/v1/models","protocol":"openai_responses","refresh":"manual"}}}`, vaultChannelRef, gateway.URL+"/gateway/v1")
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", body); code != 200 {
 		t.Fatal(code, raw)
 	}
