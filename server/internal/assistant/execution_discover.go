@@ -44,7 +44,7 @@ type discoveredModel struct {
 
 func (m discoveredModel) model() proto.ChannelModel {
 	out := proto.ChannelModel{Canonical: strings.TrimSpace(m.Canonical), Name: m.Name, Family: m.Family,
-		ContextWindow: m.Input, MaxOutputTokens: m.Output, Caps: m.Caps}
+		ContextWindow: max(m.Input, 0), MaxOutputTokens: max(m.Output, 0), Caps: m.Caps}
 	for _, e := range m.Protocols {
 		if !e.Protocol.WellFormed() {
 			continue
@@ -137,7 +137,7 @@ func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, ke
 		}
 		for _, raw := range result.Data {
 			m := raw.model()
-			if m.Canonical == "" || seen[m.Canonical] {
+			if !proto.ValidModelID(m.Canonical) || seen[m.Canonical] {
 				continue
 			}
 			seen[m.Canonical] = true
