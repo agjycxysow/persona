@@ -127,45 +127,20 @@ func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
 	}
 }
 
-func TestTodosV2WakeupMergeTrainDigestWithActiveAgent(t *testing.T) {
-	s, f := newQuietServiceTimed(t, newMemBlockerStore(), heldSuperviseTimings())
-	setMergeTrainTodosV2Flag(t, s, true, false)
-	ctx := t.Context()
-	head := newMergeTrainTask(t, s, "Head of merge train", "https://github.com/example/app/pull/471")
-	next := newMergeTrainTask(t, s, "Next PR on merge train", "https://github.com/example/app/pull/472")
-	if err := s.linkTodoAgent(ctx, next.ID, "box", "worker-472", "Next PR", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	if !todoHasActiveAgent(todoNow(s, next.ID)) {
-		t.Fatal("the promoted to-do must already have an agent")
-	}
-	for _, task := range []Todo{head, next} {
-		if err := s.applyPRStatus(ctx, task, TodoPRStatus{URL: task.PRURL, State: "open", Review: "required", CheckedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.applyPRStatus(ctx, head, TodoPRStatus{URL: head.PRURL, State: "closed", CheckedAt: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
-	sendV2WakeupDigest(t, s)
-	got := wakeupDigests(f, "conv1", next.ID, "mergetrain_turn")
-	if len(got) != 1 || !strings.Contains(got[0], head.PRURL) || !strings.Contains(got[0], next.PRURL) {
-		t.Fatalf("promoted to-do with an active agent must receive a merge-train digest, got %q", sendsToConversation(f, "conv1"))
-	}
-
-	// The following task takes a turn and then leaves the train before the digest can go out.
-	follower := newMergeTrainTask(t, s, "PR leaving the train", "https://github.com/example/app/pull/473")
-	if err := s.applyPRStatus(ctx, follower, TodoPRStatus{URL: follower.PRURL, State: "open", CheckedAt: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
-	for _, task := range []Todo{next, follower} {
-		if err := s.applyPRStatus(ctx, task, TodoPRStatus{URL: task.PRURL, State: "closed", CheckedAt: time.Now().UTC()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sendV2WakeupDigest(t, s)
-	if got := wakeupDigests(f, "conv1", follower.ID, "mergetrain_turn"); len(got) != 0 {
-		t.Fatalf("a former merge-train head no longer has a turn, got %q", got)
+func TestTodosV2WakeupDiscardsPersistedMergeTrainPromotion(t *testing.T) {
+	st := newMemBlockerStore()
+	s, _ := newQuietServiceTimed(t, st, heldSuperviseTimings())
+	setTodosV2Enabled(t, s, true)
+	first := newMergeTrainTask(t, s, "First PR", "https://github.com/example/app/pull/471")
+	next := newMergeTrainTask(t, s, "Next PR", "https://github.com/example/app/pull/472")
+	observeMergeTrainPR(t, s, first, TodoPRStatus{State: "merged"})
+	observeMergeTrainPR(t, s, next, TodoPRStatus{State: "open"})
+	g := superviseSignal{Todo: next.ID, Kind: sigMergeTrainTurn, Key: "old-turn", PRURL: next.PRURL, To: "conv1",
+		MergeTrainTurn: &mergeTrainTurnWake{RepoKey: "github.com/example/app", PreviousPRURL: first.PRURL, PreviousState: "merged"}}
+	// Model an already-queued digest saved by an older manager.
+	msg := relayMsg{Tool: superviseTool, Signals: encodeDigestSignals([]superviseSignal{g}), Text: "Previous PR merged"}
+	if _, stale, keep, _ := s.recheckQueuedDigestDetailed(t.Context(), "conv1", msg); !stale || keep {
+		t.Fatalf("retired promotion: stale=%v keep=%v", stale, keep)
 	}
 }
 

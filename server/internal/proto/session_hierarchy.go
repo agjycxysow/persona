@@ -130,6 +130,10 @@ type SessionHierarchy struct {
 	// PromptCacheMinTokens. Here so ordinary Session rows stay inside their 1,536-byte allocation size class; encoded as
 	// top-level "prompt_cache". Use Session.PromptCache / SetPromptCache.
 	PromptCache *PromptCache `json:"prompt_cache,omitempty"`
+	// Routes lists the Persona-side routes reaching this session when more than one exists on its computer (#12604).
+	// Stored here so ordinary single-route rows stay inside Session's 1,536-byte allocation size class; encoded as
+	// the top-level "routes" key. Use Session.Routes / SetRoutes.
+	Routes []SessionRoute `json:"routes,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -245,7 +249,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && len(h.Routes) == 0
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -338,6 +342,7 @@ func (s *Session) hierarchy() SessionHierarchy {
 	h.Aliases = slices.Clone(h.Aliases)
 	h.BackgroundEnded = slices.Clone(h.BackgroundEnded)
 	h.ContextBreakdown = h.ContextBreakdown.Clone()
+	h.Routes = slices.Clone(h.Routes)
 	return h
 }
 

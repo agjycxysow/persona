@@ -190,8 +190,7 @@ type PlanTask struct {
 	PartOf      string   `json:"part_of,omitempty"`
 	After       []string `json:"after,omitempty"`
 	BlockedByPR []string `json:"blocked_by_pr,omitempty"`
-	// UnlockStage and UnlockContracts are the validated stage gate for After, kept with the plan so a saved plan
-	// retains it across a manager restart. Empty means the dependency is mirrored as todo_done.
+	// UnlockStage and UnlockContracts retain historical Agent context on saved plans.
 	UnlockStage     string   `json:"unlock_stage,omitempty"`
 	UnlockContracts []string `json:"unlock_contracts,omitempty"`
 	RequestGate     string   `json:"request_gate,omitempty"`
@@ -416,8 +415,9 @@ type tasksState struct {
 	// planEdits: a plan's lock, by its id, while one of its started tasks changes (patchPlanTask; kept only while held or
 	// waited on, as a card's). The tasks are one blob that movePlan writes whole, so two tasks changing at once (their
 	// starts failing together) would each write back the other's old fields.
-	planEdits cardLocks
-	reviews   cardLocks
+	planEdits  cardLocks
+	planStarts cardLocks
+	reviews    cardLocks
 	// trustMu serializes the read-modify-writes of tasks.trust (trustKinds, forgetTrust), so that two plans
 	// remembered at once, or a forget racing a remember, do not drop each other's kinds.
 	trustMu sync.Mutex
@@ -659,7 +659,7 @@ func (s *Service) appendFeedItem(ctx context.Context, id string, once bool, conv
 			return FeedItem{}, false, err
 		}
 	}
-	s.broadcastFeedItem(ctx, conversation, s.presentPlanFeed(ctx, it))
+	s.broadcastFeedItem(ctx, conversation, s.presentPlanFeed(ctx, it, nil))
 	if kind == feedReceipt {
 		s.interruptsSoon() // a task went on after being cut off (interruptions.go)
 	}
@@ -681,9 +681,8 @@ func (s *Service) broadcastFeedItem(ctx context.Context, conversation string, it
 
 const feedPage = 500
 
-// presentPlanFeed refreshes the duplicate plan in a feed body at the same read/event boundary as the plans map. Storage
-// keeps the body without TaskPlan.Start, so a restart or a later trust change cannot resurrect a stale presentation.
-func (s *Service) presentPlanFeed(ctx context.Context, it FeedItem) FeedItem {
+// presentPlanFeed projects an embedded plan from the current record when available.
+func (s *Service) presentPlanFeed(ctx context.Context, it FeedItem, current *TaskPlan) FeedItem {
 	if it.Kind != feedPlan || len(it.Body) == 0 {
 		return it
 	}
@@ -693,7 +692,12 @@ func (s *Service) presentPlanFeed(ctx context.Context, it FeedItem) FeedItem {
 	if err := json.Unmarshal(it.Body, &body); err != nil || body.Plan == nil {
 		return it
 	}
-	raw, err := json.Marshal(map[string]any{"plan": s.planWithSpace(ctx, body.Plan)})
+	if current != nil && current.Conversation == it.Conversation {
+		body.Plan = current
+	} else {
+		body.Plan = s.planWithSpace(ctx, body.Plan)
+	}
+	raw, err := json.Marshal(body)
 	if err != nil {
 		return it
 	}
@@ -709,7 +713,7 @@ func (s *Service) feedItems(ctx context.Context, conversation string, since time
 		return nil, err
 	}
 	for i, item := range items {
-		items[i] = s.presentPlanFeed(ctx, readTaskNotice(item))
+		items[i] = s.presentPlanFeed(ctx, readTaskNotice(item), nil)
 	}
 	s.settleCards(ctx, items)
 	s.fileCards(ctx, items)
@@ -723,7 +727,9 @@ func (s *Service) rawFeed(ctx context.Context, conversation string, since time.T
 		s.tasks.mu.Lock()
 		for _, it := range s.tasks.feed[conversation] {
 			at, changed := cardSentAt(it), cardChangedAt(it)
-			if it.At.After(since) || it.Kind == feedMessage && (at != nil && at.After(since) || changed != nil && changed.After(since)) {
+			plan := s.tasks.plans[it.Ref]
+			if it.At.After(since) || it.Kind == feedPlan && plan != nil && plan.UpdatedAt.After(since) ||
+				it.Kind == feedMessage && (at != nil && at.After(since) || changed != nil && changed.After(since)) {
 				items = append(items, it)
 			}
 		}
@@ -1399,6 +1405,13 @@ func (s *Service) taskRoutes() {
 		}
 		for id, p := range plans {
 			plans[id] = s.planWithSpace(r.Context(), s.planWithSuggestion(r.Context(), p, s.requestLang(r)))
+		}
+		// Extension visibility checks both the stored snapshot and the current plan.
+		// Replace the embedded snapshot only once the item has passed that check.
+		for i, item := range items {
+			if item.Kind == feedPlan && plans[item.Ref] != nil {
+				items[i] = s.presentPlanFeed(r.Context(), item, plans[item.Ref])
+			}
 		}
 		if items == nil {
 			items = []FeedItem{}

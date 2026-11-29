@@ -212,6 +212,10 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	if strings.TrimSpace(t.Notes) != "" {
 		b.WriteString("notes:\n" + clip(strings.TrimSpace(t.Notes), 4000) + "\n")
 	}
+	if n := t.Supervision.unconfirmedOwnerInstructions(t.Agents); t.DoneAt == nil && n > 0 &&
+		s.canReviewLedger(ctx, self, t, t.Supervision) {
+		fmt.Fprintf(&b, "unconfirmed_owner_instructions: %d\n", n)
+	}
 	if t.Supervision != nil {
 		b.WriteString("done_when (current reports, not a task acceptance):\n")
 		for i, c := range t.Supervision.Criteria {
@@ -311,8 +315,6 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		PartOf             json.RawMessage `json:"part_of"`
 		After              json.RawMessage `json:"after"`
 		BlockedByPR        []string        `json:"blocked_by_pr"`
-		UnlockStage        string          `json:"unlock_stage"`
-		UnlockContracts    []string        `json:"unlock_contracts"`
 		RepositoryBindings json.RawMessage `json:"repository_bindings"`
 		TopicMessageID     string          `json:"topic_message_id"`
 	}
@@ -326,7 +328,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	if a.TopicMessageID != "" {
 		if a.Due != "" || a.Remind != "" || a.Priority != "" || a.Project != "" || a.Kind != "" ||
 			a.Audience != "" || a.DirectionID != "" || a.PartOf != nil || a.After != nil || a.RepositoryBindings != nil ||
-			len(a.BlockedByPR) > 0 || a.UnlockStage != "" || len(a.UnlockContracts) > 0 {
+			len(a.BlockedByPR) > 0 {
 			return "", errors.New("creating a Lark topic to-do takes only title, notes and topic_message_id")
 		}
 		run, ok := s.decidingTopicRun(ctx, machine, self, a.TopicMessageID)
@@ -377,10 +379,6 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	blockers := todoBlockerBindings{mirrorAfter: cfg.todosV2On()}
 	if cfg.todosV2On() {
 		blockers.prs, err = parseBlockedByPRURLs(a.BlockedByPR)
-		if err != nil {
-			return "", err
-		}
-		blockers.unlock.stage, blockers.unlock.contracts, err = parseUnlockStageRule(a.UnlockStage, a.UnlockContracts)
 		if err != nil {
 			return "", err
 		}

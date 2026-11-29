@@ -248139,6 +248139,72 @@
         }
       }
     },
+    "Consolidate Preferences Into Memory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consolidate Preferences Into Memory"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好みをメモリに自動整理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动整理偏好记忆"
+          }
+        }
+      }
+    },
+    "Off by default. Runs at most once a day using your Information processing model, looking only at recent messages you wrote in the main chat (never Health, other chats, or tool output). You can edit or delete the resulting note here anytime.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. Runs at most once a day using your Information processing model, looking only at recent messages you wrote in the main chat (never Health, other chats, or tool output). You can edit or delete the resulting note here anytime."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトではオフです。「情報処理」モデルを使い、1日最大1回、メインチャットであなたが最近送ったメッセージのみを参照して整理します（ヘルスケア、他のチャット、ツール出力は参照しません）。作成されたメモリはいつでもここで編集・削除できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认关闭。每天最多使用「信息处理」模型运行一次，仅读取你在主对话中最近发送的文字（不会读取健康、其他对话或工具输出）。你可以随时在此编辑或删除生成的记忆。"
+          }
+        }
+      }
+    },
+    "The hub did not confirm the memory consolidation setting. Reload before trying again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The hub did not confirm the memory consolidation setting. Reload before trying again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハブがメモリ自動整理の設定を確認できませんでした。再読み込みしてからやり直してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hub 未确认偏好记忆整理设置，请刷新后重试。"
+          }
+        }
+      }
+    },
     "Sign In to This Computer's VNC": {
       "extractionState": "manual",
       "localizations": {

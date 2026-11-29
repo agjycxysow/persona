@@ -129,6 +129,29 @@ func (t *tree) typeNamed(dir, name string) (*typeDecl, error) {
 		files = p.Files
 	}
 	files = append(files[:len(files):len(files)], t.generated[dir]...)
+	return t.typeNamedIn(key, files, name)
+}
+
+// externalTypeNamed is typeNamed for a package in another module resolved through go.mod's local replace directives.
+// It returns read=false when path is not replaced locally in this tree.
+func (t *tree) externalTypeNamed(path, name string) (*typeDecl, bool, error) {
+	extDir, ok := t.replaceDir(path)
+	if !ok {
+		return nil, false, nil
+	}
+	key := path + " " + name
+	if td, cached := t.named[key]; cached {
+		return td, true, nil
+	}
+	files, err := t.externalFiles(path, extDir)
+	if err != nil {
+		return nil, true, err
+	}
+	td, err := t.typeNamedIn(key, files, name)
+	return td, true, err
+}
+
+func (t *tree) typeNamedIn(key string, files []*File, name string) (*typeDecl, error) {
 	var found *typeDecl
 	for _, f := range files {
 		if f.Test || found != nil {

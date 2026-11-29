@@ -564,11 +564,12 @@ of its core's.
 
 What the rule does not read is a review's to check, and the adapter's signature still names the domain value it starts
 from: `io.Writer` and `http.ResponseWriter`, which an answer is written to (`sinks` in
-`server/internal/archguard/domainrules/outside.go`); a contract of another module (`sdk/go/wire`, outside the server's
-tree), whose types pass as data; and, inside a contract's, `db`'s or `prompts`' type, a field or element of type `any`
-or `interface{}`, or of a type from a package that is none of these, read as data (`time.Time`) unless `knownInterfaces`
-in `server/internal/archguard/domainrules/core.go` lists it (`io.Reader`), in which case it is refused. #15088 tracks
-reading them.
+`server/internal/archguard/domainrules/outside.go`); a contract of another module that `server/go.mod` does not replace
+locally (contracts in locally replaced modules such as `sdk/go/wire` are resolved through `server/go.mod`'s `replace`
+directives and read like in-tree contracts); and, inside a contract's, `db`'s or `prompts`' type, a field or element of
+type `any` or `interface{}`, or of a type from a package that is none of these, read as data (`time.Time`) unless
+`knownInterfaces` in `server/internal/archguard/domainrules/core.go` lists it (`io.Reader`), in which case it is
+refused. #15088 tracks reading the remaining ones.
 
 ```go
 // FromWire is the session a wire reference names.
@@ -780,7 +781,7 @@ stated above; #15088 lists the ones known.
 | `out-log-use` | an adapter's `Log` result only as an argument of a logging call | the package it is in |
 | `recover-site` | every production `.go` file under `server/` that calls the builtin `recover()` has a line with its reason in `server/internal/archguard/testdata/recover_sites.txt`, and every line's file still calls it; archguard's `TestRecoverOnlyAtListedSites` checks it ("Validated and sealed") | fails at once |
 | `catch-site` | every production `.go` file under `server/` that refers to `defect.Catch` has a line with its reason in `server/internal/archguard/testdata/catch_sites.txt`, and every line's file still does; archguard's `TestCatchOnlyAtListedSites` checks it ("Validated and sealed") | fails at once |
-| `typed-visitor-impl` | a type that implements a core's `*Visitor` interface, whatever its methods' parameters are spelled, only in adapters, testkit and cores: read where it is declared in a package that reaches the core (imported, or through an adapter that hands out the core's values), and where such a package uses a type declared elsewhere, a generic one instantiated included | fails at once |
+| `typed-visitor-impl` | a type that implements a core's `*Visitor` interface, whatever its methods' parameters are spelled, only in adapters, testkit and cores: read across every non-adapter, non-testkit, non-core package of the tree (including helpers that reach no core and convert a concrete or embedded-struct visitor at run time inside generic code), and where a package that reaches the core uses a type declared elsewhere, a generic one instantiated included | fails at once |
 | `typed-discard` | no `outcome.Of` or failure dropped, by a call written as a statement or an assignment to `_`, outside cores | fails at once |
 | `typed-codec` | no core value, nor a value that holds one, passed to `fmt`, `log`, `slog`, `json.Marshal`, `MarshalIndent` or `Encode`, or a template's `Execute`, or passed to an `any` / `...any` parameter (such as a custom `logf func(string, ...any)`) or converted, assigned, returned, sent or placed into `any` (`context.WithValue`'s value argument aside) | fails at once |
 | `typed-map-range` | no range over a value whose type is a map in a core, a field or a named map type included | fails at once |

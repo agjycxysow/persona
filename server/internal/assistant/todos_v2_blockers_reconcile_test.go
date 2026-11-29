@@ -85,30 +85,9 @@ func (m *memBlockerStore) ListActiveTodoBlockers(_ context.Context) ([]db.TodoBl
 
 func (m *memBlockerStore) ListTodoReadinessBlockers(_ context.Context, todoIDs []string) ([]db.TodoBlockerRow, error) {
 	return m.listFiltered(func(r db.TodoBlockerRow) bool {
-		return slices.Contains(todoIDs, r.TodoID) && (r.State == db.TodoBlockerStateActive || r.Kind == todoBlockerKindTodoStage || r.Kind == todoBlockerKindExternalPR)
+		return slices.Contains(todoIDs, r.TodoID) && r.Kind != todoBlockerKindMergeTrain &&
+			(r.State == db.TodoBlockerStateActive || r.Kind == todoBlockerKindExternalPR)
 	}), nil
-}
-
-func (m *memBlockerStore) ListMergeTrainBlockers(context.Context) ([]db.TodoBlockerRow, error) {
-	return m.listFiltered(func(r db.TodoBlockerRow) bool { return r.Kind == todoBlockerKindMergeTrain }), nil
-}
-
-func (m *memBlockerStore) ListMergeTrainPRBlockers(_ context.Context, prURL, repoKey string) ([]db.TodoBlockerRow, error) {
-	return m.listFiltered(func(r db.TodoBlockerRow) bool {
-		return r.Kind == todoBlockerKindMergeTrain && (strings.EqualFold(r.TargetRef, prURL) || strings.EqualFold(r.TargetRef, repoKey))
-	}), nil
-}
-
-func (m *memBlockerStore) UpdateActiveTodoBlockerCondition(_ context.Context, id, condition string, at time.Time) (*db.TodoBlockerRow, error) {
-	m.bmu.Lock()
-	defer m.bmu.Unlock()
-	row, found := m.blockers[id]
-	if !found || row.State != db.TodoBlockerStateActive {
-		return nil, nil
-	}
-	row.ConditionJSON, row.UpdatedAt = condition, at
-	m.blockers[id] = row
-	return &row, nil
 }
 
 func (m *memBlockerStore) ListTodoBlockersByTodo(_ context.Context, todoID string) ([]db.TodoBlockerRow, error) {
@@ -332,63 +311,5 @@ func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sum3.UnblockedTodoIDs, []string{todoB.ID}) {
 		t.Fatalf("UnblockedTodoIDs = %v, want [%s]", sum3.UnblockedTodoIDs, todoB.ID)
-	}
-}
-
-func TestTodosV2MergeTrainLegacyAttemptsSurviveWithoutEscalation(t *testing.T) {
-	st := newMemBlockerStore()
-	s1, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s1, true, false)
-	ctx := context.Background()
-
-	headTask, err := s1.createTodo(ctx, "Merge queue head", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitTask, err := s1.createTodo(ctx, "Queued behind head", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := s1.addTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:            "blk_mt_1",
-		TodoID:        waitTask.ID,
-		Kind:          todoBlockerKindMergeTrain,
-		TargetRef:     headTask.ID,
-		ConditionJSON: `{"max_attempts":2}`,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	inc1, err := s1.incrementTodoBlockerAttempts(ctx, "blk_mt_1")
-	if err != nil || inc1 == nil || inc1.Attempts != 1 {
-		t.Fatalf("first increment = (%+v, %v), want attempts=1", inc1, err)
-	}
-
-	// Simulate full server restart: new Service instance backed by the same persistent store.
-	s2, _ := newQuietServiceOn(t, st)
-	if !s2.settings(ctx).todosV2On() {
-		setBlockersTodosV2Flag(t, s2, true, false)
-	}
-
-	// An old attempt count leaves the edge active.
-	sumBefore, err := s2.reconcilePersistedTodoBlockers(ctx, "")
-	if err != nil {
-		t.Fatalf("reconcile after restart (attempt 1): %v", err)
-	}
-	if sumBefore.Evaluated != 1 || len(sumBefore.ResolvedIDs) != 0 || len(sumBefore.EscalatedIDs) != 0 {
-		t.Fatalf("unexpected reconcile at attempt 1 after restart: %+v", sumBefore)
-	}
-
-	// The counter remains readable for older data. It no longer changes the queue.
-	inc2, err := s2.incrementTodoBlockerAttempts(ctx, "blk_mt_1")
-	if err != nil || inc2 == nil || inc2.Attempts != 2 {
-		t.Fatalf("second increment after restart = (%+v, %v), want attempts=2", inc2, err)
-	}
-	sumEsc, err := s2.reconcilePersistedTodoBlockers(ctx, "")
-	if err != nil {
-		t.Fatalf("reconcile after restart (attempt 2): %v", err)
-	}
-	if len(sumEsc.EscalatedIDs) != 0 || len(sumEsc.ResolvedIDs) != 0 {
-		t.Fatalf("historical attempts changed a durable blocker: %+v", sumEsc)
 	}
 }

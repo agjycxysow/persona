@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,7 +15,6 @@ import (
 	"time"
 	"weak"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/stagegate"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -33,13 +31,10 @@ type todoBlockerStore interface {
 	EnsureTodoBlocker(ctx context.Context, r db.TodoBlockerRow) (*db.TodoBlockerRow, error)
 	ListActiveTodoBlockers(ctx context.Context) ([]db.TodoBlockerRow, error)
 	ListTodoReadinessBlockers(ctx context.Context, todoIDs []string) ([]db.TodoBlockerRow, error)
-	ListMergeTrainPRBlockers(ctx context.Context, prURL, repoKey string) ([]db.TodoBlockerRow, error)
-	UpdateActiveTodoBlockerCondition(ctx context.Context, id, condition string, at time.Time) (*db.TodoBlockerRow, error)
 	ListTodoBlockersByTodo(ctx context.Context, todoID string) ([]db.TodoBlockerRow, error)
 	ListActiveTodoBlockersByTarget(ctx context.Context, targetRef string) ([]db.TodoBlockerRow, error)
 	ResolveTodoBlocker(ctx context.Context, id string, at time.Time) (*db.TodoBlockerRow, error)
 	CancelTodoBlocker(ctx context.Context, id string, at time.Time) (*db.TodoBlockerRow, error)
-	IncrementTodoBlockerAttempts(ctx context.Context, id string, at time.Time) (*db.TodoBlockerRow, error)
 }
 
 var _ todoBlockerStore = (*db.DB)(nil)
@@ -69,16 +64,6 @@ type todoBlockerReconcileSummary struct {
 	UnblockedTodoIDs []string
 	SharedGroups     []todoBlockerSharedGroup
 	cancelledMirrors int
-}
-
-type todoStageUnlockSpec struct {
-	stage     string
-	contracts []string
-}
-
-type todoStageBlockerCondition struct {
-	RequiredStage     string   `json:"required_stage,omitempty"`
-	RequiredContracts []string `json:"required_contracts,omitempty"`
 }
 
 type todoBlockerHooks struct {
@@ -228,14 +213,12 @@ func parseBlockedByPRURLs(raw []string) ([]string, error) {
 
 type todoBlockerBindings struct {
 	prs         []string
-	unlock      todoStageUnlockSpec
 	mirrorAfter bool
 }
 
 func (s *Service) approvedTaskBlockerBindings(ctx context.Context, task PlanTask) todoBlockerBindings {
 	return todoBlockerBindings{
-		prs: task.BlockedByPR, unlock: todoStageUnlockSpec{stage: task.UnlockStage, contracts: task.UnlockContracts},
-		mirrorAfter: s.settings(ctx).todosV2On() || task.UnlockStage != "" || len(task.UnlockContracts) > 0,
+		prs: task.BlockedByPR, mirrorAfter: s.settings(ctx).todosV2On(),
 	}
 }
 
@@ -256,62 +239,9 @@ func (b todoBlockerBindings) write(ctx context.Context, st todoBlockerWriter, to
 		}
 	}
 	if b.mirrorAfter {
-		return writeAfterBlockers(ctx, st, todo, todo.After, b.unlock.stage, b.unlock.contracts, at)
+		return writeAfterBlockers(ctx, st, todo.ID, todo.After, at)
 	}
 	return nil
-}
-
-// parseUnlockStageRule validates optional structured unlock_stage and unlock_contracts inputs.
-func parseUnlockStageRule(rawStage string, rawContracts []string) (string, []string, error) {
-	normStage := ""
-	if trimmed := strings.TrimSpace(rawStage); trimmed != "" {
-		st, ok := stagegate.NormalizeStage(trimmed)
-		if !ok {
-			return "", nil, fmt.Errorf("unlock_stage %q is invalid (valid: plan, contract_ready, develop, pr_open, merged, done)", rawStage)
-		}
-		normStage = string(st)
-	}
-	normContracts := stagegate.NormalizeContracts(rawContracts)
-	return normStage, normContracts, nil
-}
-
-func encodeTodoStageBlockerCondition(stage string, contracts []string) string {
-	cond := todoStageBlockerCondition{
-		RequiredStage:     strings.TrimSpace(stage),
-		RequiredContracts: stagegate.NormalizeContracts(contracts),
-	}
-	if cond.RequiredStage == "" && len(cond.RequiredContracts) == 0 {
-		return "{}"
-	}
-	b, err := json.Marshal(cond)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
-}
-
-func decodeTodoStageBlockerCondition(raw string) (todoStageUnlockRule, bool) {
-	var cond todoStageBlockerCondition
-	if err := decodeTodoBlockerCondition(raw, &cond); err != nil {
-		return todoStageUnlockRule{}, false
-	}
-	var rule todoStageUnlockRule
-	if st, ok := stagegate.NormalizeStage(cond.RequiredStage); ok {
-		rule.Stage = st
-	}
-	rule.Contracts = stagegate.NormalizeContracts(cond.RequiredContracts)
-	if rule.Stage == "" && len(rule.Contracts) == 0 {
-		return todoStageUnlockRule{}, false
-	}
-	return rule, true
-}
-
-func normalizeBlockerConditionJSON(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || s == "null" {
-		return "{}"
-	}
-	return s
 }
 
 type todoBlockerWriter interface {
@@ -321,11 +251,10 @@ type todoBlockerWriter interface {
 }
 
 // writeAfterBlockers keeps mirrors of the current prerequisite links and cancels stale mirrors.
-func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todo Todo, afterIDs []string, unlockStage string, unlockContracts []string, now time.Time) error {
+func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todoID string, afterIDs []string, now time.Time) error {
 	if st == nil {
 		return nil
 	}
-	todoID := todo.ID
 	existing, err := st.ListTodoBlockersByTodo(ctx, todoID)
 	if err != nil {
 		return err
@@ -335,51 +264,28 @@ func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todo Todo, af
 		existingByID[r.ID] = r
 	}
 
-	normStage := ""
-	if stVal, ok := stagegate.NormalizeStage(unlockStage); ok {
-		normStage = string(stVal)
-	}
-	normContracts := stagegate.NormalizeContracts(unlockContracts)
-	if normStage == "" && len(normContracts) == 0 {
-		for _, r := range existing {
-			if r.Kind == todoBlockerKindTodoStage && r.State != db.TodoBlockerStateCancelled {
-				if rule, hasRule := decodeTodoStageBlockerCondition(r.ConditionJSON); hasRule {
-					normStage = string(rule.Stage)
-					normContracts = rule.Contracts
-					break
-				}
-			}
-		}
-	}
-
-	kind := todoBlockerKindTodoDone
-	condJSON := "{}"
-	if normStage != "" || len(normContracts) > 0 {
-		kind = todoBlockerKindTodoStage
-		condJSON = encodeTodoStageBlockerCondition(normStage, normContracts)
-	}
-
 	deps := cleanIDs(afterIDs)
 	wantIDs := make(map[string]struct{}, len(deps))
 	for _, depID := range deps {
 		if depID == todoID {
 			continue
 		}
-		id := todoBlockerID(todoID, kind, depID)
-		wantIDs[id] = struct{}{}
-		if cur, ok := existingByID[id]; ok && cur.State == db.TodoBlockerStateResolved &&
-			normalizeBlockerConditionJSON(cur.ConditionJSON) == condJSON {
+		id := todoBlockerID(todoID, todoBlockerKindTodoDone, depID)
+		if cur, ok := existingByID[id]; ok && cur.State != db.TodoBlockerStateCancelled {
+			wantIDs[id] = struct{}{}
 			continue
 		}
+		// Keep a surviving legacy mirror intact. Its target still names the same dependency.
+		legacyID := todoBlockerID(todoID, todoBlockerKindTodoStage, depID)
+		if cur, ok := existingByID[legacyID]; ok && cur.State != db.TodoBlockerStateCancelled {
+			wantIDs[legacyID] = struct{}{}
+			continue
+		}
+		wantIDs[id] = struct{}{}
 		if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
-			ID:            id,
-			TodoID:        todoID,
-			Kind:          kind,
-			TargetRef:     depID,
-			ConditionJSON: condJSON,
-			State:         db.TodoBlockerStateActive,
+			ID: id, TodoID: todoID, Kind: todoBlockerKindTodoDone, TargetRef: depID, State: db.TodoBlockerStateActive,
 		}); err != nil {
-			return fmt.Errorf("mirror after blocker %s (%s): %w", depID, kind, err)
+			return fmt.Errorf("mirror after blocker %s: %w", depID, err)
 		}
 	}
 
@@ -387,7 +293,7 @@ func writeAfterBlockers(ctx context.Context, st todoBlockerWriter, todo Todo, af
 		if r.State != db.TodoBlockerStateActive {
 			continue
 		}
-		if r.Kind != todoBlockerKindTodoDone && r.Kind != todoBlockerKindTodoStage {
+		if !isTodoAfterMirror(r) {
 			continue
 		}
 		if _, keep := wantIDs[r.ID]; keep {
@@ -422,20 +328,8 @@ func (s *Service) reconcileTodoBlockersForPR(ctx context.Context, status TodoPRS
 	return s.reconcilePersistedTodoBlockers(ctx, norm)
 }
 
-// incrementTodoBlockerAttempts increments the persistent attempt counter for blocker id under todos_v2.
-func (s *Service) incrementTodoBlockerAttempts(ctx context.Context, id string) (*db.TodoBlockerRow, error) {
-	if s == nil || !s.settings(ctx).todosV2On() {
-		return nil, nil
-	}
-	st := s.todoBlockerDB()
-	if st == nil {
-		return nil, nil
-	}
-	return st.IncrementTodoBlockerAttempts(ctx, id, time.Now().UTC())
-}
-
 // cancelTodoBlocker cancels blocker id under todos_v2.
-func (s *Service) cancelTodoBlocker(ctx context.Context, id string) (*db.TodoBlockerRow, error) {
+func (s *Service) cancelTodoBlocker(ctx context.Context, blocker db.TodoBlockerRow) (*db.TodoBlockerRow, error) {
 	if s == nil || !s.settings(ctx).todosV2On() {
 		return nil, nil
 	}
@@ -444,12 +338,12 @@ func (s *Service) cancelTodoBlocker(ctx context.Context, id string) (*db.TodoBlo
 		return nil, nil
 	}
 	s.blockerReconcile.mu.Lock()
-	row, err := finishTodoBlocker(ctx, st, id, nil, true, time.Now().UTC())
-	s.blockerReconcile.mu.Unlock()
-	if row != nil && row.Kind == todoBlockerKindMergeTrain {
-		s.publishMergeTrainTurns(ctx)
+	defer s.blockerReconcile.mu.Unlock()
+	now := time.Now().UTC()
+	if blocker.Kind == todoBlockerKindMergeTrain {
+		return st.CancelTodoBlocker(ctx, blocker.ID, now)
 	}
-	return row, err
+	return finishTodoBlocker(ctx, st, blocker.ID, nil, true, now)
 }
 
 // sharedActiveTodoBlockerGroups returns active blockers aggregated by shared target_ref (count >= 2)
@@ -466,6 +360,7 @@ func (s *Service) sharedActiveTodoBlockerGroups(ctx context.Context) ([]todoBloc
 	if err != nil {
 		return nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(row db.TodoBlockerRow) bool { return row.Kind == todoBlockerKindMergeTrain })
 	return sharedActiveTodoBlockers(dbRowsToTodoBlockers(rows)), nil
 }
 
@@ -545,6 +440,7 @@ func (s *Service) reconcileBlockerRows(ctx context.Context, st todoBlockerStore,
 	if err != nil {
 		return todoBlockerReconcileSummary{}, nil, err
 	}
+	rows = slices.DeleteFunc(rows, func(row db.TodoBlockerRow) bool { return row.Kind == todoBlockerKindMergeTrain })
 	v2 := s.settings(ctx).todosV2On()
 	if !v2 && len(rows) > 0 {
 		if err := s.ensureTodosLoaded(ctx); err != nil {
@@ -568,7 +464,7 @@ func (s *Service) reconcileBlockerRows(ctx context.Context, st todoBlockerStore,
 		h.mu.RUnlock()
 	}
 	result := reconcileTodoBlockers(active, facts, reg)
-	mirrors, mirrorErr := s.todoAfterMirrorVerdicts(ctx, rows)
+	mirrors, mirrorErr := s.todoAfterMirrorVerdicts(ctx, rows, v2)
 	now := time.Now().UTC()
 	summary := todoBlockerReconcileSummary{Evaluated: len(active)}
 	lastByTodo := make(map[string]todoBlockerWake)
@@ -639,7 +535,7 @@ type todoAfterMirrorVerdict struct {
 }
 
 // todoAfterMirrorVerdicts gives persisted after edges the same live verdict used by projection and dispatch.
-func (s *Service) todoAfterMirrorVerdicts(ctx context.Context, rows []db.TodoBlockerRow) (map[string]todoAfterMirrorVerdict, error) {
+func (s *Service) todoAfterMirrorVerdicts(ctx context.Context, rows []db.TodoBlockerRow, v2 bool) (map[string]todoAfterMirrorVerdict, error) {
 	byTodo := make(map[string][]db.TodoBlockerRow)
 	for _, row := range rows {
 		if isTodoAfterMirror(row) {
@@ -657,7 +553,7 @@ func (s *Service) todoAfterMirrorVerdicts(ctx context.Context, rows []db.TodoBlo
 		todo.After = cleanIDs(slices.Concat(todo.After, task.After))
 		var readiness todoReadiness
 		if err == nil {
-			readiness, err = s.evaluateTodoAfter(ctx, todo, task, attached, true)
+			readiness, err = s.evaluateTodoAfter(ctx, todo, task, v2)
 		}
 		readErr = errors.Join(readErr, err)
 		for _, row := range attached {
@@ -797,6 +693,9 @@ func (s *Service) replayTodoBlockerWakes(ctx context.Context, st todoBlockerRece
 // The live After path and the blocker path use the same todo_ready key when both apply.
 func (s *Service) queueTodoBlockerWake(ctx context.Context, wake todoBlockerWake) (bool, error) {
 	last := wake.last
+	if last.Kind == todoBlockerKindMergeTrain {
+		return true, nil
+	}
 	todo, ok := s.todoNow(last.TodoID)
 	if !ok {
 		return false, nil // the row can be committed just before it enters the local to-do book
@@ -862,7 +761,7 @@ func (s *Service) blockerUnblockStillHolds(ctx context.Context, g superviseSigna
 	}
 	var latest db.TodoBlockerRow
 	for _, row := range rows {
-		if laterBlockerResolution(row, latest) {
+		if row.Kind != todoBlockerKindMergeTrain && laterBlockerResolution(row, latest) {
 			latest = row
 		}
 	}
@@ -884,9 +783,8 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 
 	asks := s.todoAsks(ctx)
 	facts := todoBlockerFactSnapshot{
-		Todos:       make(map[string]todoBlockerTodoFact),
-		PRs:         make(map[string]todoBlockerPRFact),
-		MergeTrains: make(map[string]todoBlockerMergeTrainFact),
+		Todos: make(map[string]todoBlockerTodoFact),
+		PRs:   make(map[string]todoBlockerPRFact),
 	}
 	keepPR := func(fact todoBlockerPRFact) {
 		key := externalPRObservationKey(fact.URL)
@@ -895,18 +793,9 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 		}
 	}
 
-	stageTargets := make(map[string]Todo)
-	for _, blocker := range active {
-		if blocker.Kind == todoBlockerKindTodoStage {
-			stageTargets[strings.TrimSpace(blocker.TargetRef)] = Todo{}
-		}
-	}
 	s.todos.mu.RLock()
 	for id, t := range s.todos.todos {
 		cp := copyTodoLocked(t)
-		if _, needed := stageTargets[id]; needed {
-			stageTargets[id] = cp
-		}
 		cancelled := cp.Cancelled()
 		_, hasAsk := asks[id]
 		fact := todoBlockerTodoFact{
@@ -930,37 +819,6 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 	}
 	s.todos.mu.RUnlock()
 
-	for id, todo := range stageTargets {
-		if todo.ID == "" || todo.Cancelled() || todo.StartError != "" {
-			continue
-		}
-		var merged []string
-		if todo.DoneAt == nil {
-			var err error
-			merged, err = s.todoPrerequisiteMergedPRs(ctx, todo, true)
-			if err != nil {
-				s.logf("todo %s: read stage delivery facts: %v", id, err)
-				continue
-			}
-		}
-		fact := facts.Todos[id]
-		fact.Stage = string(todoPrerequisiteStage(todo, len(merged) > 0))
-		facts.Todos[id] = fact
-	}
-
-	var trainReconciliation bool
-	for _, row := range active {
-		if row.Kind == todoBlockerKindMergeTrain {
-			trainReconciliation = true
-			break
-		}
-	}
-	if trainReconciliation {
-		if err := s.collectMergeTrainFacts(ctx, facts.MergeTrains); err != nil {
-			return todoBlockerFactSnapshot{}, err
-		}
-	}
-
 	// Merge local and network observations by their source times. Merged is irreversible.
 	now := time.Now()
 	for _, b := range active {
@@ -973,29 +831,6 @@ func (s *Service) buildBlockerFactSnapshot(ctx context.Context, active []todoBlo
 	}
 
 	return facts, nil
-}
-
-func (s *Service) collectMergeTrainFacts(ctx context.Context, facts map[string]todoBlockerMergeTrainFact) error {
-	snap, _, err := s.readMergeTrain(ctx)
-	if err != nil {
-		return err
-	}
-	for _, repo := range snap.Repos {
-		mt := todoBlockerMergeTrainFact{
-			RepoKey: repo.RepoKey,
-		}
-		if repo.Head != nil {
-			mt.HeadTodoID = repo.Head.TodoID
-			mt.HeadState = string(repo.Head.State)
-			mt.ActiveTodoIDs = append(mt.ActiveTodoIDs, repo.Head.TodoID)
-		}
-		for _, q := range repo.Queue {
-			mt.ActiveTodoIDs = append(mt.ActiveTodoIDs, q.TodoID)
-		}
-		facts[repo.RepoKey] = mt
-	}
-
-	return nil
 }
 
 func (s *Service) fetchBlockerPRFact(ctx context.Context, targetRef string) (todoBlockerPRFact, bool) {

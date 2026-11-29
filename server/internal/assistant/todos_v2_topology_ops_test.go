@@ -290,7 +290,7 @@ func TestTodosV2TopologyMerge(t *testing.T) {
 		s.todos.mu.Lock()
 		s.todos.todos[downstream.ID].After = []string{source.ID}
 		s.todos.mu.Unlock()
-		if err := writeAfterBlockers(ctx, s.todoBlockerDB(), downstream, []string{source.ID}, "", nil, time.Now()); err != nil {
+		if err := writeAfterBlockers(ctx, s.todoBlockerDB(), downstream.ID, []string{source.ID}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 

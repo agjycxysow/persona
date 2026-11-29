@@ -20,7 +20,12 @@ const plantedDir = "testdata/domainrules/planted"
 var plantedBareIDs = map[string]bool{}
 
 // plantedContracts is contracts.txt for the planted tree.
-var plantedContracts = []string{"internal/assistantwire", "internal/badwire", "internal/listedlib"}
+var plantedContracts = []string{
+	"github.com/nwverse/persona/sdk/go/wire",
+	"internal/assistantwire",
+	"internal/badwire",
+	"internal/listedlib",
+}
 
 // plantedFiles is the planted tree's files, by path under its root, and the domain kit's production files and hooks
 // from the server, under internal/domainkit.
@@ -52,6 +57,22 @@ func plantedFiles(t *testing.T) map[string]string {
 	read(filepath.Join(serverDir, "internal", "domainkit"), "internal/domainkit/", func(rel string) bool {
 		return !strings.HasSuffix(rel, "_test.go") || strings.HasSuffix(rel, "/rules_test.go")
 	})
+	files["go.mod"] = "module " + serverModule + "\n\nreplace github.com/nwverse/persona/sdk/go => ../sdk/go\n"
+	files["../sdk/go/wire/agentpage.go"] = `package wire
+
+// AgentPageTitleRules holds a Fold callback, mirroring sdk/go/wire/agentpage.go.
+type AgentPageTitleRules struct {
+	Reserved []string
+	Owner    bool
+	Fold     func(string) string
+}
+
+// AgentPageSummary is plain data in another module's contract.
+type AgentPageSummary struct {
+	Title string
+	Owner bool
+}
+`
 	return files
 }
 
@@ -158,6 +179,8 @@ var plantedWant = []string{
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/contracts.go:32",
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/contracts.go:42",
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/contracts.go:47",
+	"adapter-exported-result internal/assistant/fleetcount/badadapt/extcontract.go:16",
+	"adapter-exported-result internal/assistant/fleetcount/badadapt/extcontract.go:9",
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/foreign.go:14",
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/foreign.go:19",
 	"adapter-exported-result internal/assistant/fleetcount/badadapt/foreign.go:24",

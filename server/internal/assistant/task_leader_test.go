@@ -441,7 +441,10 @@ func TestWritableTaskPlanNeedsNoExplicitPermission(t *testing.T) {
 			t.Fatalf("%s, read-only: %v", self, err)
 		}
 	}
-	if got := len(s.tasks.plans); got != 14 {
+	s.tasks.mu.Lock()
+	got := len(s.tasks.plans)
+	s.tasks.mu.Unlock()
+	if got != 14 {
 		t.Fatalf("plans saved: %d", got)
 	}
 }
@@ -471,13 +474,14 @@ func TestTaskPlanRoleFromAnyConversation(t *testing.T) {
 	if _, err := s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("boss")); err == nil || !strings.Contains(err.Error(), `"boss" is not one`) {
 		t.Fatalf("a made-up role: %v", err)
 	}
-	if _, err := s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("leader")); err != nil {
+	res, err = s.toolTaskPlan(ctx, "conv1", leaderPlanArgs("leader"))
+	if err != nil {
 		t.Fatalf("the main conversation's leader: %v", err)
 	}
 	// A client's edit on the card can change what the user may, never the role.
-	p := &TaskPlan{}
-	for _, pl := range s.tasks.plans {
-		p = pl
+	p, err := s.loadPlan(ctx, planIDRe.FindString(res))
+	if err != nil {
+		t.Fatal(err)
 	}
 	task := p.Tasks[0]
 	applyPlanEdit(&task, PlanTask{Role: "", Parent: "todo_x", Machine: "box"})

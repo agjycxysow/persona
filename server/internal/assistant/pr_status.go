@@ -549,8 +549,6 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 	if s.ensureTodosLoaded(ctx) != nil {
 		return
 	}
-	// A persisted head departure may have committed before its promotion wake was queued.
-	defer s.publishMergeTrainTurns(ctx)
 	s.followLinkedDeliveryPRs(ctx, now) // delivery PRs only in repository links (#14049)
 	s.todos.mu.RLock()
 	var tasks []Todo
@@ -688,15 +686,11 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 			s.logf("task %s: reconcile blockers for PR %s: %v", t.ID, status.URL, err)
 		}
 	}
-	reconcileEarlyTerminal := func() {
-		if terminalState {
-			s.onPRStatusMergeTrain(ctx, t, status, false)
-			reconcileTerminalBlockers()
-		}
-	}
 	current, ok := s.todoNow(t.ID)
 	if !ok || current.DoneAt != nil {
-		reconcileEarlyTerminal()
+		if terminalState {
+			reconcileTerminalBlockers()
+		}
 		return nil
 	}
 	bound, roleErr := s.todoRepositoryBindings(ctx, current.ID)
@@ -713,7 +707,9 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 				return err
 			}
 		}
-		reconcileEarlyTerminal()
+		if terminalState {
+			reconcileTerminalBlockers()
+		}
 		return nil
 	}
 	t = current
@@ -778,7 +774,9 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 				return err
 			}
 		}
-		reconcileEarlyTerminal()
+		if terminalState {
+			reconcileTerminalBlockers()
+		}
 		return nil // a new Agent reply replaced the PR while the request was in flight
 	}
 	if roleErr == nil && (v2 || len(cur.MergeTrain) > 0) {
@@ -903,14 +901,13 @@ func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus
 	} else if status.URL == t.PRURL && status.State == "merged" && stageIndex(t.Stage) < stageIndex("merge") {
 		s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, status.URL)
 	}
-	s.onPRStatusMergeTrain(ctx, t, status, terminal && (prevPR == nil || prevPR.State == "open"))
 	if terminalState {
 		reconcileTerminalBlockers()
 	}
-	if v2 {
-		// Structured stage prerequisites can become ready when delivery facts change.
+	if v2 && terminalState {
+		// A terminal observation can complete a prerequisite's bound delivery.
 		if _, err := s.ReconcileTodoBlockers(ctx, t.ID); err != nil {
-			s.logf("task %s: reconcile PR stage prerequisites: %v", t.ID, err)
+			s.logf("task %s: reconcile PR delivery prerequisites: %v", t.ID, err)
 		}
 	}
 	if strings.EqualFold(status.State, "merged") {

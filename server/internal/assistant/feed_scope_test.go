@@ -213,3 +213,36 @@ func TestFeedOfAHealthChatUnderASessionStartedUnderItsID(t *testing.T) {
 		}
 	})
 }
+
+func TestFeedPlanRefreshChecksStoredVisibilityBeforeProjection(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	e.sessions("server", scopeListed()...)
+	ctx := t.Context()
+	at := time.Now().UTC()
+	plan := &TaskPlan{ID: "plan_changed_scope", Conversation: "conv1", State: planOpen, CreatedAt: at, UpdatedAt: at,
+		Tasks: []PlanTask{{Title: "Check the private diary", Cwd: identity.HealthDir("/home/owner")}}}
+	if err := e.s.savePlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	item, err := e.s.appendFeedAt(ctx, plan.Conversation, feedPlan, plan.ID, map[string]any{"plan": plan}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Tasks[0] = PlanTask{Title: "Check the public checklist", Cwd: "/home/owner/checklist"}
+	plan.State = planStarted
+	if moved, err := e.s.movePlan(ctx, plan, planOpen); err != nil || !moved {
+		t.Fatalf("update plan: %v %v", moved, err)
+	}
+	for _, query := range []string{"", "?paginate=1"} {
+		path := "/api/v1/assistant/conversations/conv1/feed" + query
+		device := e.must("GET", path, "").Body.Bytes()
+		if !bytes.Contains(device, []byte(item.ID)) || bytes.Contains(device, []byte("Check the private diary")) {
+			t.Fatalf("device should see the updated card: %s", device)
+		}
+		w := e.doAs(roleExtension, "GET", path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("extension feed: %d %s", w.Code, w.Body)
+		}
+		noneOf(t, "extension feed", w.Body.Bytes(), item.ID, "Check the private diary")
+	}
+}

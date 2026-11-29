@@ -36,6 +36,13 @@ type planInvalid struct{ error }
 // itself from now on (scheduleGranting, #8045), each task's kind is added to that schedule's grant; never in the
 // health space.
 func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, remember bool) (*TaskPlan, error) {
+	return s.startPlanWithRelease(ctx, id, edits, remember, nil)
+}
+
+func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, release *TaskPlan) (*TaskPlan, error) {
+	// An automatic start and a delayed tap must share one admission and its saved result.
+	s.tasks.planStarts.acquire(id)
+	defer s.tasks.planStarts.release(id)
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
@@ -43,8 +50,17 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 	if err != nil {
 		return nil, err
 	}
+	if ownerStarts(ctx) && p.State == planStarted {
+		return p, nil
+	}
 	if p.State != planOpen {
 		return nil, errPlanNotOpen
+	}
+	if release != nil {
+		if !p.UpdatedAt.Equal(release.UpdatedAt) {
+			return nil, errPlanNotOpen
+		}
+		p.Tasks = release.Tasks
 	}
 	supervisors := make([]string, len(p.Tasks))
 	for i := range p.Tasks {
@@ -196,6 +212,15 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 		return nil, err
 	}
 	if !ok {
+		if ownerStarts(ctx) {
+			current, err := s.loadPlan(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if current.State == planStarted {
+				return current, nil
+			}
+		}
 		return nil, errPlanNotOpen
 	}
 	planOwners := map[string]Todo{}

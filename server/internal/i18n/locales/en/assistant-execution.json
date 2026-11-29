@@ -29,6 +29,8 @@
   "err_no_alias": "{runtime} can't run on \"{channel}\" on this computer yet: it has no launcher for it.",
   "err_channel_key_is_reference": "Channel \"{channel}\": the key field takes the key itself, not a secret reference. Put the reference in the reference field, and it is read once while you save.",
   "reason_runtime_unmanaged": "\"{runtime}\" can't run as a managed launcher, so it can't use channel \"{channel}\".",
+  "reason_not_assistant_capable": "\"{runtime}\" cannot run Persona assistant chats on {machine}.",
+  "reason_not_assistant_capable_general": "\"{runtime}\" cannot run Persona assistant chats.",
   "err_channel_runs_nothing": "No runtime speaks what channel \"{channel}\" offers ({offers}), and it has no direct API endpoint.",
   "err_rotate_manual": "Channel \"{channel}\" has a key typed in, not one read from a secret provider, so there is nothing to read again. Enter the new key to replace it.",
   "err_pool_role": "Changing execution pools needs full access.",

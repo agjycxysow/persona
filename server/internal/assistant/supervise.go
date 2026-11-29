@@ -106,9 +106,8 @@ type Supervision struct {
 	// names the review a task waits for.
 	Progress      *TaskProgress          `json:"progress,omitempty"`
 	Investigation *investigationFindings `json:"investigation_findings,omitempty"`
-	// OwnerWork is server-only evidence for the close guard (#15406): the latest owner-authored instruction and the
-	// latest Persona assignment per linked Agent session. Keeping it out of the wire shape prevents another Agent or
-	// an ordinary to-do reader from seeing an excerpt meant for the owner and the responsible supervisor.
+	// OwnerWork keeps the latest authenticated owner instruction and Persona assignment per linked Agent session.
+	// The instruction excerpts stay private to the ledger.
 	OwnerWork []ownerSessionWork `json:"-"`
 }
 
@@ -152,6 +151,8 @@ type TaskReview struct {
 	// "Please verify" waits for them instead of being passed by the supervisor (acceptance_supervisor.go, #3240).
 	UserCheck bool   `json:"user_check,omitempty"`
 	Link      string `json:"link,omitempty"` // Deliverable named by the supervisor for owner verification.
+	// UnconfirmedOwnerInstructions records the number of linked sessions with an owner instruction outside the last assignment.
+	UnconfirmedOwnerInstructions int `json:"unconfirmed_owner_instructions,omitempty"`
 	// DeferredScope and FollowUpTodoID record what an accepted review handed back or assigned separately.
 	DeferredScope  string `json:"deferred_scope,omitempty"`
 	FollowUpTodoID string `json:"follow_up_todo_id,omitempty"`

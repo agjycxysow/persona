@@ -213,5 +213,7 @@
   "machine_fallback_minutes_unchanged": "The offline failover threshold is unchanged.",
   "machine_fallback_minutes_saved": "Offline failover threshold saved as {value} minutes.",
   "title_memory_extension_standing_bytes": "Memory extension's always-on memory size",
-  "change_memory_extension_standing_bytes": "Memory extension's always-on memory size: {before} KB → {after} KB. Applies from the next message; a larger size adds up to that much text to every main-chat message."
+  "change_memory_extension_standing_bytes": "Memory extension's always-on memory size: {before} KB → {after} KB. Applies from the next message; a larger size adds up to that much text to every main-chat message.",
+  "title_memory_dreaming": "Consolidate preferences into memory",
+  "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}"
 }

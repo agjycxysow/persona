@@ -304,14 +304,6 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
-	// A bare accept still needs to settle any outstanding owner instruction or request.
-	// An outcome of cannot and an explicit needs_user withdrawal have their own closure rules.
-	if verdict == reviewAccepted && t.DoneAt == nil && !a.UserCheck {
-		if _, why := s.ownerInstructionBlock(ctx, t); why != "" {
-			return "", errors.New("bare accepted refused: " + why + ". Ask the Agent to address it and report, revise " +
-				"done_when with task_scope and re-review, or use accepted with user_check so the owner explicitly confirms the result")
-		}
-	}
 	if verdict == reviewAccepted && a.Outcome != outcomeCannot && !withdraw && !a.UserCheck {
 		if err := s.acceptOpenDecisionError(t); err != nil {
 			return "", err
@@ -496,6 +488,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, UserCheck: a.UserCheck,
 				DeferredScope: a.DeferredScope, FollowUpTodoID: a.FollowUpTodoID, WithdrewNeedsUser: withdraw}
+			if verdict == reviewAccepted && t.DoneAt == nil {
+				r.UnconfirmedOwnerInstructions = v.unconfirmedOwnerInstructions(t.Agents)
+			}
 			if r.UserCheck {
 				r.Reason, r.Link = strings.TrimSpace(a.Reason), validWebURL(a.Link)
 			}

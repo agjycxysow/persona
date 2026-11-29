@@ -62,10 +62,7 @@ func verifyReason(l i18n.Lang, delivery *TodoDelivery) string {
 	case deliveryMerged:
 		return i18n.T(l, "assistant-reports.verdict_verify_merged")
 	case deliveryOff:
-		if hasDefaultOffGate(delivery.Gate) {
-			return i18n.T(l, "assistant-reports.verdict_verify_off")
-		}
-		return i18n.T(l, "assistant-reports.verdict_verify")
+		return i18n.T(l, "assistant-reports.verdict_verify_off")
 	default:
 		return i18n.T(l, "assistant-reports.verdict_verify")
 	}

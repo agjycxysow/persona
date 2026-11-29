@@ -23,20 +23,16 @@ import (
 //   - off: close strictly on done_when with no delivery gate.
 //   - merged (default): tasks with linked PR(s) (t.PRURL, review link, or repository pull_request links) or linked
 //     issue(s) (repository issue links) stay open until every PR is merged and every linked issue is closed, unless
-//     outcome is "cannot". A brief without a completion mode keeps the legacy read-only and PR-only exceptions.
+//     outcome is "cannot".
 //   - live (legacy done_needs_delivery=true): in addition to merged + linked issue closure, a GitHub PR must also be
 //     contained in the running hub (the deploy check, deploy_check.go), or at least merged where the running hub cannot
-//     be checked against. PR-only criteria do not override live (#6428).
+//     be checked against.
 //
 // A review request or issue on another host is read by the code host claiming that host (code_host.go): refused while
 // readably open/unmerged, accepted once merged/closed. A host no code host reads, or one that cannot answer now, never
 // holds the task: note says its delivery was not checked, for the supervisor's reply.
 
-var (
-	ciIssueURL            = lazyre.New(`https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)\b`)
-	prOnlyScopeRe         = lazyre.New(`(?i)\b(?:pr[\s-]only|draft[\s-]only|draft\s+pr\s+only|only\s+(?:open|create|submit)\s+(?:a\s+)?(?:draft\s+)?pr|stop\s+at\s+(?:the\s+)?(?:draft\s+)?pr)\b|(?:只|仅|只需|只要)(?:开|提|提交|创建)(?:草稿\s*)?(?:PR|合并请求)|(?:只|仅)(?:做|停)到\s*(?:草稿\s*)?PR|仅\s*PR|只\s*PR`) // i18n-ignore: matches PR-only scope text
-	mergeCloseCriterionRe = lazyre.New(`(?i)\b(?:merged?|close[sd]?\s+(?:the\s+)?(?:linked\s+)?issue|issue\s+closed)\b|合入|合并|关闭\s*(?:关联\s*)?issue|issue\s*(?:已)?关闭`)                                                                                                                            // i18n-ignore: matches merge/issue criteria text
-)
+var ciIssueURL = lazyre.New(`https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)\b`)
 
 func (s *Service) deliveryGateForMode(ctx context.Context, mode assistantwire.CompletionMode) string {
 	switch mode {
@@ -57,24 +53,11 @@ func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outco
 	if outcome == outcomeCannot || t.DoneAt != nil {
 		return "", nil
 	}
-	brief, hasBrief := s.committedBriefOfTodo(t.ID)
+	brief, _ := s.committedBriefOfTodo(t.ID)
 	gate := s.deliveryGateForMode(ctx, brief.CompletionModeNow)
 	if gate == deliveryGateOff {
 		return "", nil
 	}
-	if gate == deliveryGateMerged && brief.CompletionModeNow == "" {
-		var briefPtr *TaskBrief
-		if hasBrief {
-			briefPtr = &brief
-		}
-		if s.taskIsReadonly(ctx, t) && !hasMergeCloseCriterion(briefPtr, t) {
-			return "", nil
-		}
-		if prOnlyScoped(briefPtr, t) {
-			return "", nil
-		}
-	}
-
 	pr := t.PRURL
 	explicitLinkPR := ciPRURL.MatchString(link) || otherReviewLink(link)
 	if explicitLinkPR {
@@ -84,15 +67,16 @@ func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outco
 	if err != nil {
 		return "", err
 	}
-	// Saved delivery bindings precede closeout recovery, including bindings for a PR that the stage also names.
-	legacyPR := !explicitLinkPR && len(repoIssues) == 0 &&
-		!slices.ContainsFunc(repoPRs, func(link repository.TaskLink) bool { return !stageMirrorsLink(t.PRURL, t.PRs, link) })
-	if legacyPR {
+	// Older tasks can recover a missing delivery binding from a verified legacy artifact.
+	stageFallback := !explicitLinkPR && len(repoIssues) == 0 && !slices.ContainsFunc(repoPRs, func(link repository.TaskLink) bool {
+		return link.Provenance == repository.LinkProvenanceExplicit || !stageMirrorsLink(t.PRURL, t.PRs, link)
+	})
+	legacyRecovery := stageFallback && !t.hasStructuredDelivery(brief)
+	if legacyRecovery {
 		replacement, noPR, err := s.reportedTaskPR(ctx, t, pr)
 		if err != nil {
-			return "", err
-		}
-		if noPR || replacement != "" && replacement != pr {
+			s.logf("task %s: delivery artifact recovery skipped: %v", t.ID, err)
+		} else if noPR || replacement != "" && replacement != pr {
 			if err := s.forgetTaskPR(ctx, t.ID, pr, replacement); err != nil {
 				return "", err
 			}
@@ -129,7 +113,7 @@ func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outco
 		seenPR[key] = true
 		prs = append(prs, u)
 	}
-	if legacyPR && !referencePRs[normalizePRKey(pr)] {
+	if stageFallback && !referencePRs[normalizePRKey(pr)] {
 		addPR(pr) // the recovered stage PR first, so a disproved PR's leftover mirror cannot answer for it
 	}
 	for _, link := range repoPRs {
@@ -140,9 +124,7 @@ func (s *Service) acceptedDeliveryError(ctx context.Context, t Todo, link, outco
 	}
 
 	var notes []string
-	allowLegacyCleanup := legacyPR && !slices.ContainsFunc(repoPRs, func(link repository.TaskLink) bool {
-		return link.Provenance == repository.LinkProvenanceExplicit
-	})
+	allowLegacyCleanup := legacyRecovery
 	for _, curPR := range prs {
 		allowNonPRCleanup := allowLegacyCleanup && curPR == t.PRURL
 		var n string
@@ -268,30 +250,6 @@ func (s *Service) tryForgetNonPR(ctx context.Context, t Todo, pr, repo string, n
 	return true, note, err
 }
 
-// tryForgetOwnedNonPR applies a task-owned, completed non-PR closeout even when the stale PR exists and is unmerged.
-// It removes only the disproved association, then checks all remaining delivery evidence again.
-func (s *Service) tryForgetOwnedNonPR(ctx context.Context, t Todo, pr, outcome string) (handled bool, note string, err error) {
-	replacement, noPR, err := s.reportedTaskPR(ctx, t, pr)
-	if err != nil || (!noPR && replacement == "") {
-		return false, "", nil
-	}
-	if !noPR && replacement == pr {
-		return false, "", nil
-	}
-	if err := s.forgetTaskPR(ctx, t.ID, pr, replacement); err != nil {
-		return true, "", err
-	}
-	current, ok := s.todoNow(t.ID)
-	if !ok {
-		return true, "", fmt.Errorf("task %s no longer exists", t.ID)
-	}
-	if current.PRURL != replacement {
-		return true, "", fmt.Errorf("task %s: its delivery record changed during verification; retry the review", t.ID)
-	}
-	note, err = s.acceptedDeliveryError(ctx, current, "", outcome)
-	return true, note, err
-}
-
 // checkIssueDelivery verifies that a linked repository issue is closed before closing the task.
 func (s *Service) checkIssueDelivery(ctx context.Context, t Todo, issueURL, gate string) (string, error) {
 	if m := ciIssueURL.FindStringSubmatch(issueURL); m != nil {
@@ -396,72 +354,6 @@ func (s *Service) todoLinkedDeliveryRefs(ctx context.Context, id, pr string) (pr
 		}
 	}
 	return prs, issues, referencePRs, nil
-}
-
-// taskIsReadonly reports whether task t was planned as a read-only task.
-func (s *Service) taskIsReadonly(ctx context.Context, t Todo) bool {
-	if t.PlanID == "" {
-		return false
-	}
-	p, err := s.loadPlan(ctx, t.PlanID)
-	if err != nil || p == nil {
-		return false
-	}
-	for _, pt := range p.Tasks {
-		if pt.TodoID == t.ID || pt.ReuseTodo == t.ID {
-			return pt.Readonly
-		}
-	}
-	return false
-}
-
-// activeCriteria returns the task's current acceptance criteria (ledger DoneWhen, else brief Criteria).
-func activeCriteria(brief *TaskBrief, t Todo) []string {
-	if t.Supervision != nil && len(t.Supervision.DoneWhen) > 0 {
-		return t.Supervision.DoneWhen
-	}
-	if brief != nil && len(brief.Criteria) > 0 {
-		return brief.Criteria
-	}
-	return nil
-}
-
-// hasMergeCloseCriterion reports whether any active criterion explicitly requires PR merge or issue closure.
-func hasMergeCloseCriterion(brief *TaskBrief, t Todo) bool {
-	for _, c := range activeCriteria(brief, t) {
-		if mergeCloseCriterionRe.MatchString(c) {
-			return true
-		}
-	}
-	return false
-}
-
-// prOnlyScoped reports whether the task's authoritative scope explicitly opts out of merging (PR-only / draft-only).
-// Any active acceptance criterion requiring merge or issue closure takes precedence and returns false.
-func prOnlyScoped(brief *TaskBrief, t Todo) bool {
-	if hasMergeCloseCriterion(brief, t) {
-		return false
-	}
-	criteria := activeCriteria(brief, t)
-	texts := make([]string, 0, len(criteria)+3)
-	texts = append(texts, criteria...)
-	texts = append(texts, t.Title)
-	if brief != nil {
-		texts = append(texts, brief.Goal)
-		if brief.Request != nil {
-			texts = append(texts, brief.Request.Text)
-		}
-	}
-	for _, text := range texts {
-		for _, sentence := range kindSentences(text) {
-			for _, clause := range kindClauses(sentence) {
-				if firstUnnegated(prOnlyScopeRe, clause) >= 0 {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // notMergedError refuses accepting t under delivery_gate=merged while its PR is not merged yet.

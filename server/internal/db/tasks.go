@@ -296,8 +296,7 @@ func insertFeed(ctx context.Context, tx pgx.Tx, f FeedRow) error {
 }
 
 // Feed lists a conversation's items after since (zero: from the start), oldest first, at most limit, and the
-// message cards put in before since but sent after it (their body changed, not their time). Each half reads its own
-// index (assistant_feed_conversation, assistant_feed_sent): one OR over both read every row of the conversation.
+// older message, plan, and machine handoff cards that changed after since, at their original positions.
 func (d *DB) Feed(ctx context.Context, conversation string, since time.Time, limit int) ([]FeedRow, error) {
 	q := `SELECT id, conversation, at, kind, ref, body FROM assistant_feed
 		WHERE conversation = $1 AND at > $2 ORDER BY at, id LIMIT $3`
@@ -311,6 +310,10 @@ func (d *DB) Feed(ctx context.Context, conversation string, since time.Time, lim
 		(SELECT id, conversation, at, kind, ref, body FROM assistant_feed
 			WHERE conversation = $1 AND kind = 'message' AND updated_at > $2 AND at <= $2
 			AND (sent_at IS NULL OR sent_at <= $2))
+		UNION ALL
+		(SELECT f.id, f.conversation, f.at, f.kind, f.ref, f.body FROM task_plans p
+			JOIN assistant_feed f ON f.ref = p.id AND f.conversation = p.conversation
+			WHERE p.conversation = $1 AND f.kind = 'plan' AND f.at <= $2 AND p.updated_at > $2)
 		UNION ALL
 		(SELECT id, conversation, at, kind, ref, body FROM assistant_feed
 			WHERE conversation = $1 AND kind = 'machine_handoff' AND updated_at > $2 AND at <= $2)

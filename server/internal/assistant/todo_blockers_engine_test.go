@@ -62,42 +62,21 @@ func TestTodoBlockersEngineBuiltinResolvers(t *testing.T) {
 		}
 	})
 
-	t.Run("todo_stage", func(t *testing.T) {
-		facts := todoBlockerFactSnapshot{
-			Todos: map[string]todoBlockerTodoFact{
-				"t_api":       {ID: "t_api", Stage: "contract_ready", Contracts: []string{"api_v1"}},
-				"t_cancelled": {ID: "t_cancelled", Stage: "done", Contracts: []string{"api_v1"}, Cancelled: true},
-			},
-		}
+	t.Run("legacy todo_stage", func(t *testing.T) {
+		facts := todoBlockerFactSnapshot{Todos: map[string]todoBlockerTodoFact{
+			"upstream": {ID: "upstream"},
+		}}
 		r, _ := reg.lookup(todoBlockerKindTodoStage)
-
-		res, err := r.Resolve(todoBlockerRecord{
-			ID: "s1", TodoID: "web", Kind: todoBlockerKindTodoStage, TargetRef: "t_api",
-			ConditionJSON: `{"required_stage":"contract_ready","required_contracts":["api_v1"]}`,
-		}, facts)
+		blocker := todoBlockerRecord{ID: "s1", TodoID: "child", Kind: todoBlockerKindTodoStage, TargetRef: "upstream",
+			ConditionJSON: `{"required_stage":"contract_ready","required_contracts":["api_v1"]}`}
+		res, err := r.Resolve(blocker, facts)
+		if err != nil || res.Resolved {
+			t.Fatalf("waiting prerequisite: got (%+v, %v)", res, err)
+		}
+		facts.Todos["upstream"] = todoBlockerTodoFact{ID: "upstream", Done: true}
+		res, err = r.Resolve(blocker, facts)
 		if err != nil || !res.Resolved {
-			t.Fatalf("matching stage+contracts: got (%+v, %v)", res, err)
-		}
-		res, err = r.Resolve(todoBlockerRecord{
-			ID: "s2", TodoID: "web", Kind: todoBlockerKindTodoStage, TargetRef: "t_api",
-			ConditionJSON: `{"required_stage":"pr_open"}`,
-		}, facts)
-		if err != nil || res.Resolved {
-			t.Fatalf("stage not reached: got (%+v, %v)", res, err)
-		}
-		res, err = r.Resolve(todoBlockerRecord{
-			ID: "s3", TodoID: "web", Kind: todoBlockerKindTodoStage, TargetRef: "t_api",
-			ConditionJSON: `{"required_contracts":["api_v1","schema_frozen"]}`,
-		}, facts)
-		if err != nil || res.Resolved {
-			t.Fatalf("missing contract: got (%+v, %v)", res, err)
-		}
-		res, err = r.Resolve(todoBlockerRecord{
-			ID: "s4", TodoID: "web", Kind: todoBlockerKindTodoStage, TargetRef: "t_cancelled",
-			ConditionJSON: `{"required_stage":"contract_ready"}`,
-		}, facts)
-		if err != nil || res.Resolved || !res.Escalate {
-			t.Fatalf("cancelled stage prereq: got (%+v, %v)", res, err)
+			t.Fatalf("completed prerequisite: got (%+v, %v)", res, err)
 		}
 	})
 
@@ -150,47 +129,6 @@ func TestTodoBlockersEngineBuiltinResolvers(t *testing.T) {
 		}
 	})
 
-	t.Run("merge_train", func(t *testing.T) {
-		facts := todoBlockerFactSnapshot{
-			MergeTrains: map[string]todoBlockerMergeTrainFact{
-				"github.com/example/repo": {
-					RepoKey:       "github.com/example/repo",
-					HeadTodoID:    "t_head",
-					HeadState:     "active",
-					ActiveTodoIDs: []string{"t_head", "t_next"},
-				},
-				"github.com/example/done-repo": {
-					RepoKey:    "github.com/example/done-repo",
-					HeadTodoID: "t_old",
-					HeadState:  "merged",
-				},
-			},
-		}
-		r, _ := reg.lookup(todoBlockerKindMergeTrain)
-
-		res, err := r.Resolve(todoBlockerRecord{
-			ID: "m1", TodoID: "t_next", Kind: todoBlockerKindMergeTrain, TargetRef: "t_head",
-			ConditionJSON: `{"repo_key":"github.com/example/repo"}`, Attempts: 1,
-		}, facts)
-		if err != nil || res.Resolved || res.Escalate {
-			t.Fatalf("waiting merge train: got (%+v, %v)", res, err)
-		}
-		res, err = r.Resolve(todoBlockerRecord{
-			ID: "m2", TodoID: "t_next", Kind: todoBlockerKindMergeTrain, TargetRef: "t_head",
-			ConditionJSON: `{"repo_key":"github.com/example/repo"}`, Attempts: 2,
-		}, facts)
-		if err != nil || res.Resolved || res.Escalate {
-			t.Fatalf("legacy attempts incorrectly changed the merge train: got (%+v, %v)", res, err)
-		}
-		res, err = r.Resolve(todoBlockerRecord{
-			ID: "m3", TodoID: "t_next", Kind: todoBlockerKindMergeTrain, TargetRef: "t_old",
-			ConditionJSON: `{"repo_key":"github.com/example/done-repo"}`, Attempts: 0,
-		}, facts)
-		if err != nil || !res.Resolved {
-			t.Fatalf("cleared merge train: got (%+v, %v)", res, err)
-		}
-	})
-
 	t.Run("owner_decision", func(t *testing.T) {
 		facts := todoBlockerFactSnapshot{
 			Todos: map[string]todoBlockerTodoFact{
@@ -233,7 +171,6 @@ func TestTodoBlockersEngineCustomResolverAndReconcile(t *testing.T) {
 	}
 
 	active := []todoBlockerRecord{
-		{ID: "b_c1", TodoID: "todo_c", Kind: todoBlockerKindMergeTrain, TargetRef: "dep_open", State: todoBlockerStateActive, Attempts: 2},
 		{ID: "b_b2", TodoID: "todo_b", Kind: todoBlockerKindTodoDone, TargetRef: "dep_open", State: todoBlockerStateActive},
 		{ID: "b_a2", TodoID: "todo_a", Kind: kindCustomCI, TargetRef: "dep_done", State: todoBlockerStateActive},
 		{ID: "b_b1", TodoID: "todo_b", Kind: todoBlockerKindExternalPR, TargetRef: "https://github.com/example/repo/pull/9", State: todoBlockerStateActive},

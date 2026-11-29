@@ -26,15 +26,13 @@ const (
 	todoBlockerKindTodoStage     = "todo_stage"
 	todoBlockerKindExternalPR    = "external_pr"
 	todoBlockerKindWriteConflict = "write_conflict"
-	todoBlockerKindMergeTrain    = "merge_train"
+	todoBlockerKindMergeTrain    = "merge_train" // retired automatic blockers in older databases
 	todoBlockerKindOwnerDecision = "owner_decision"
 
 	// Persisted lifecycle states for a blocker edge.
 	todoBlockerStateActive    = "active"
 	todoBlockerStateResolved  = "resolved"
 	todoBlockerStateCancelled = "cancelled"
-
-	// Default attempt threshold before a merge_train blocker escalates.
 )
 
 var (
@@ -55,14 +53,12 @@ type todoBlockerRecord struct {
 }
 
 type todoBlockerTodoFact struct {
-	ID              string   `json:"id"`
-	Done            bool     `json:"done,omitempty"`
-	Accepted        bool     `json:"accepted,omitempty"`
-	Cancelled       bool     `json:"cancelled,omitempty"`
-	Stage           string   `json:"stage,omitempty"`
-	Contracts       []string `json:"contracts,omitempty"`
-	HasActiveAgent  bool     `json:"has_active_agent,omitempty"`
-	HasOpenDecision bool     `json:"has_open_decision,omitempty"`
+	ID              string `json:"id"`
+	Done            bool   `json:"done,omitempty"`
+	Accepted        bool   `json:"accepted,omitempty"`
+	Cancelled       bool   `json:"cancelled,omitempty"`
+	HasActiveAgent  bool   `json:"has_active_agent,omitempty"`
+	HasOpenDecision bool   `json:"has_open_decision,omitempty"`
 	reopenedAt      time.Time
 }
 
@@ -77,17 +73,9 @@ func (f todoBlockerPRFact) merged() bool {
 	return f.Merged || strings.EqualFold(strings.TrimSpace(f.State), "merged")
 }
 
-type todoBlockerMergeTrainFact struct {
-	RepoKey       string   `json:"repo_key"`
-	HeadTodoID    string   `json:"head_todo_id,omitempty"`
-	HeadState     string   `json:"head_state,omitempty"`
-	ActiveTodoIDs []string `json:"active_todo_ids,omitempty"`
-}
-
 type todoBlockerFactSnapshot struct {
-	Todos       map[string]todoBlockerTodoFact       `json:"todos,omitempty"`
-	PRs         map[string]todoBlockerPRFact         `json:"prs,omitempty"`
-	MergeTrains map[string]todoBlockerMergeTrainFact `json:"merge_trains,omitempty"`
+	Todos map[string]todoBlockerTodoFact `json:"todos,omitempty"`
+	PRs   map[string]todoBlockerPRFact   `json:"prs,omitempty"`
 }
 
 type todoBlockerResolution struct {
@@ -120,10 +108,10 @@ func newBlockerRegistry() *blockerRegistry {
 func defaultBlockerRegistry() *blockerRegistry {
 	r := newBlockerRegistry()
 	_ = r.register(todoBlockerKindTodoDone, blockerResolverFunc(resolveTodoDoneBlocker))
-	_ = r.register(todoBlockerKindTodoStage, blockerResolverFunc(resolveTodoStageBlocker))
+	// Older rows still bind a prerequisite. The saved stage and contract names are context.
+	_ = r.register(todoBlockerKindTodoStage, blockerResolverFunc(resolveTodoDoneBlocker))
 	_ = r.register(todoBlockerKindExternalPR, blockerResolverFunc(resolveExternalPRBlocker))
 	_ = r.register(todoBlockerKindWriteConflict, blockerResolverFunc(resolveWriteConflictBlocker))
-	_ = r.register(todoBlockerKindMergeTrain, blockerResolverFunc(resolveMergeTrainBlocker))
 	_ = r.register(todoBlockerKindOwnerDecision, blockerResolverFunc(resolveOwnerDecisionBlocker))
 	return r
 }
@@ -403,86 +391,6 @@ func resolveTodoDoneBlocker(b todoBlockerRecord, facts todoBlockerFactSnapshot) 
 	return todoBlockerResolution{Resolved: false, Reason: "todo_not_done"}, nil
 }
 
-var todoBlockerStageRank = map[string]int{
-	"plan":           0,
-	"contract_ready": 1,
-	"develop":        2,
-	"pr_open":        3,
-	"merged":         4,
-	"done":           5,
-}
-
-func normalizeTodoBlockerStage(raw string) (string, int, bool) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	rank, ok := todoBlockerStageRank[s]
-	return s, rank, ok
-}
-
-func resolveTodoStageBlocker(b todoBlockerRecord, facts todoBlockerFactSnapshot) (todoBlockerResolution, error) {
-	var cond struct {
-		RequiredStage     string   `json:"required_stage"`
-		RequiredContracts []string `json:"required_contracts"`
-	}
-	if err := decodeTodoBlockerCondition(b.ConditionJSON, &cond); err != nil {
-		return todoBlockerResolution{}, fmt.Errorf("todo_stage condition_json: %w", err)
-	}
-
-	reqStageRaw := strings.TrimSpace(cond.RequiredStage)
-	var reqContracts []string
-	for _, c := range cond.RequiredContracts {
-		if norm := strings.ToLower(strings.TrimSpace(c)); norm != "" {
-			reqContracts = append(reqContracts, norm)
-		}
-	}
-	if reqStageRaw == "" && len(reqContracts) == 0 {
-		return todoBlockerResolution{Resolved: false, Reason: "empty_stage_condition"}, nil
-	}
-
-	target := strings.TrimSpace(b.TargetRef)
-	todo, ok := facts.Todos[target]
-	if !ok {
-		return todoBlockerResolution{Resolved: false, Reason: "todo_not_found"}, nil
-	}
-	if todo.Cancelled {
-		return todoBlockerResolution{Resolved: false, Escalate: true, Reason: "prerequisite_cancelled"}, nil
-	}
-
-	if reqStageRaw != "" {
-		_, reqRank, ok := normalizeTodoBlockerStage(reqStageRaw)
-		if !ok {
-			return todoBlockerResolution{Resolved: false, Reason: "unknown_required_stage"}, nil
-		}
-		curStage := todo.Stage
-		if todo.Done && curStage == "" {
-			curStage = "done"
-		}
-		_, curRank, curOK := normalizeTodoBlockerStage(curStage)
-		if todo.Done && (!curOK || curRank < todoBlockerStageRank["done"]) {
-			curRank = todoBlockerStageRank["done"]
-			curOK = true
-		}
-		if !curOK || curRank < reqRank {
-			return todoBlockerResolution{Resolved: false, Reason: "stage_not_reached"}, nil
-		}
-	}
-
-	if len(reqContracts) > 0 && !todo.Done {
-		have := make(map[string]struct{}, len(todo.Contracts))
-		for _, c := range todo.Contracts {
-			if norm := strings.ToLower(strings.TrimSpace(c)); norm != "" {
-				have[norm] = struct{}{}
-			}
-		}
-		for _, req := range reqContracts {
-			if _, present := have[req]; !present {
-				return todoBlockerResolution{Resolved: false, Reason: "missing_contracts"}, nil
-			}
-		}
-	}
-
-	return todoBlockerResolution{Resolved: true, Reason: "stage_satisfied"}, nil
-}
-
 func normalizeTodoBlockerPRRef(raw string) string {
 	s := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if s == "" {
@@ -572,62 +480,6 @@ func resolveWriteConflictBlocker(b todoBlockerRecord, facts todoBlockerFactSnaps
 		return todoBlockerResolution{Resolved: true, Reason: "write_scope_released"}, nil
 	}
 	return todoBlockerResolution{Resolved: false, Reason: "write_scope_held"}, nil
-}
-
-func resolveMergeTrainBlocker(b todoBlockerRecord, facts todoBlockerFactSnapshot) (todoBlockerResolution, error) {
-	var cond struct {
-		RepoKey string `json:"repo_key"`
-		PRURL   string `json:"pr_url"`
-	}
-	if err := decodeTodoBlockerCondition(b.ConditionJSON, &cond); err != nil {
-		return todoBlockerResolution{}, fmt.Errorf("merge_train condition_json: %w", err)
-	}
-	target := strings.TrimSpace(b.TargetRef)
-	prURL := strings.TrimSpace(cond.PRURL)
-	if prURL == "" && strings.Contains(target, "://") &&
-		(strings.Contains(target, "/pull/") || strings.Contains(target, "/merge_requests/")) {
-		prURL = target
-	}
-	if prURL != "" {
-		if pr, ok := lookupTodoBlockerPRFact(facts.PRs, prURL); ok &&
-			(pr.Merged || strings.EqualFold(pr.State, "merged") || strings.EqualFold(pr.State, "closed")) {
-			return todoBlockerResolution{Resolved: true, Reason: "merge_train_pr_cleared"}, nil
-		}
-		// PR-specific rows written by earlier versions counted observations. Only this
-		// PR's status can clear the wait, regardless of the repository's current head.
-		return todoBlockerResolution{Resolved: false, Reason: "merge_train_waiting"}, nil
-	}
-
-	repoKey := strings.TrimSpace(cond.RepoKey)
-	if repoKey == "" {
-		repoKey = target
-	}
-
-	if train, ok := facts.MergeTrains[repoKey]; ok {
-		headState := strings.ToLower(strings.TrimSpace(train.HeadState))
-		if headState == "merged" || headState == "cancelled" {
-			return todoBlockerResolution{Resolved: true, Reason: "merge_train_head_cleared"}, nil
-		}
-		if target != "" && target != repoKey && train.HeadTodoID != target && !slices.Contains(train.ActiveTodoIDs, target) {
-			return todoBlockerResolution{Resolved: true, Reason: "merge_train_head_cleared"}, nil
-		}
-		if train.HeadTodoID == "" && len(train.ActiveTodoIDs) == 0 {
-			return todoBlockerResolution{Resolved: true, Reason: "merge_train_empty"}, nil
-		}
-	}
-
-	if pr, ok := lookupTodoBlockerPRFact(facts.PRs, target); ok {
-		state := strings.ToLower(strings.TrimSpace(pr.State))
-		if pr.Merged || state == "merged" || state == "closed" {
-			return todoBlockerResolution{Resolved: true, Reason: "merge_train_pr_cleared"}, nil
-		}
-	}
-
-	if todo, ok := facts.Todos[target]; ok && (todo.Done || todo.Cancelled) {
-		return todoBlockerResolution{Resolved: true, Reason: "merge_train_todo_cleared"}, nil
-	}
-
-	return todoBlockerResolution{Resolved: false, Reason: "merge_train_waiting"}, nil
 }
 
 func resolveOwnerDecisionBlocker(b todoBlockerRecord, facts todoBlockerFactSnapshot) (todoBlockerResolution, error) {
