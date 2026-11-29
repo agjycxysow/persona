@@ -409,3 +409,23 @@ func TestAgentStartCarriesSpecWithoutClientAliases(t *testing.T) {
 		t.Fatal("unknown channel silently fell back")
 	}
 }
+
+func TestDiscoveryBoundsExpandedEffortMetadata(t *testing.T) {
+	var raw discoveredModel
+	body := fmt.Sprintf(`{"id":"model","effort":{"levels":["high","xhigh"],"via":"model_suffix","suffix_format":%q}}`, strings.Repeat("{id}", proto.MaxModelIDLen))
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	m := raw.model()
+	if m.EffortWire == nil || len(m.EffortWire.Map) != 0 {
+		t.Fatal("expanded an oversized suffix template")
+	}
+	raw.Effort.Suffix = "{id}-{level}"
+	raw.Effort.Levels = nil
+	for i := 0; i < 100; i++ {
+		raw.Effort.Levels = append(raw.Effort.Levels, fmt.Sprintf("level%d", i))
+	}
+	if got := raw.model(); len(got.Efforts) != discoveryMaxEfforts || len(got.EffortWire.Map) != discoveryMaxEfforts {
+		t.Fatal("effort metadata was not bounded")
+	}
+}

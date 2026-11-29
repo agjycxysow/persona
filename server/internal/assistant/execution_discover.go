@@ -22,6 +22,7 @@ const discoveryPageLimit = 100
 const discoveryMaxPages = 16
 const discoveryMaxBytes = 4 << 20
 const discoveryTimeout = 15 * time.Second
+const discoveryMaxEfforts = 16
 
 // Discovery failures intentionally contain no upstream URLs, bodies, headers or credentials.
 var errModelDiscovery = i18n.Err("assistant-execution.err_discovery")
@@ -58,13 +59,27 @@ func (m discoveredModel) model() proto.ChannelModel {
 		out.Edges = append(out.Edges, e)
 	}
 	if m.Effort != nil {
-		out.Efforts, out.DefaultEffort = m.Effort.Levels, m.Effort.Default
+		for _, level := range m.Effort.Levels {
+			level = strings.TrimSpace(level)
+			if len(out.Efforts) == discoveryMaxEfforts {
+				break
+			}
+			if level != "" && len(level) <= 32 && !slices.Contains(out.Efforts, level) {
+				out.Efforts = append(out.Efforts, level)
+			}
+		}
+		if len(m.Effort.Default) <= 32 {
+			out.DefaultEffort = m.Effort.Default
+		}
 		if via := m.Effort.Via; via == proto.EffortParam || via == proto.EffortNone || via == proto.EffortModelSuffix {
 			out.EffortWire = &proto.EffortWire{Via: via}
-			if via == proto.EffortModelSuffix && m.Effort.Suffix != "" {
+			if via == proto.EffortModelSuffix && m.Effort.Suffix != "" && len(m.Effort.Suffix) <= proto.MaxModelIDLen {
 				out.EffortWire.Map = map[string]string{}
 				for _, level := range out.Efforts {
-					out.EffortWire.Map[level] = strings.ReplaceAll(strings.ReplaceAll(m.Effort.Suffix, "{id}", out.Canonical), "{level}", level)
+					wire := strings.ReplaceAll(strings.ReplaceAll(m.Effort.Suffix, "{id}", out.Canonical), "{level}", level)
+					if proto.ValidModelID(wire) {
+						out.EffortWire.Map[level] = wire
+					}
 				}
 			}
 		}
@@ -136,8 +151,12 @@ func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, ke
 			return nil, errModelDiscovery
 		}
 		for _, raw := range result.Data {
+			raw.Canonical = strings.TrimSpace(raw.Canonical)
+			if !proto.ValidModelID(raw.Canonical) || seen[raw.Canonical] {
+				continue
+			}
 			m := raw.model()
-			if !proto.ValidModelID(m.Canonical) || seen[m.Canonical] {
+			if seen[m.Canonical] {
 				continue
 			}
 			seen[m.Canonical] = true
