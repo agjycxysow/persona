@@ -153,5 +153,6 @@
   "models_page_pools_hint": "What runs by default, and the pools to choose from.",
   "models_page_connections_hint": "Where models come from: the accounts, keys and gateways you connected.",
   "models_page_computers_hint": "What each computer can run, and how your computers are grouped.",
-  "models_page_uses_hint": "Give a single use its own model."
+  "models_page_uses_hint": "Give a single use its own model.",
+  "pool_conflict_kept": "Execution pools changed elsewhere. Your edits are kept: check them against the latest version and save again."
 }

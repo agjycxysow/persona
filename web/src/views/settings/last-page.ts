@@ -1,5 +1,6 @@
 import { BASE } from "../../lib/base";
 import { integrationManager, integrationQuery, readIntegrationsAddress } from "./integrations-route";
+import { MODELS_VIEW_PARAM, requestedModelsPage } from "./models-pages";
 import { ASSISTANT_TABS, itemIsPage, settingsAt, settingsHref, type Tab } from "./nav";
 
 // Separate hubs served under different proxy prefixes on the same origin.
@@ -37,6 +38,10 @@ export function sanitizeSettingsDestination(path: string, search: string) {
   const item = (itemIsPage(tab) && view?.kind !== "list") || sourcePage ? sub : null;
   const href = settingsHref(tab, item, true, owner);
   const extras = new URLSearchParams();
+  // Settings › Models is pages (models-pages.ts): the page stays, named, even where only the open use (dropped above,
+  // so its dialog does not reopen) said which it was.
+  const modelsPage = tab === "models" ? requestedModelsPage(search, "", sub) : null;
+  if (modelsPage) extras.set(MODELS_VIEW_PARAM, modelsPage);
   if (integration) {
     if (query.has("filter")) extras.set("filter", integration.filter);
     if (view?.kind === "data-flow" && view.tab && query.has("flow")) extras.set("flow", view.tab);

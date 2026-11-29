@@ -151,5 +151,6 @@
   "models_page_pools_hint": "默认用什么来运行，以及可以选的能力池。",
   "models_page_connections_hint": "模型从哪里来：你接入的账号、Key 和网关。",
   "models_page_computers_hint": "每台电脑能运行什么，以及电脑怎么分组。",
-  "models_page_uses_hint": "给某一种用途单独指定模型。"
+  "models_page_uses_hint": "给某一种用途单独指定模型。",
+  "pool_conflict_kept": "能力池刚在别处改过。你的修改还在：对照最新版本检查后再保存一次。"
 }

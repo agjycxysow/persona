@@ -218,7 +218,8 @@ describe("remembering the last Settings page", () => {
     expect(host.querySelector('[data-page="model-config"]')?.getAttribute("data-open")).toBe("agent.triage");
     await leave();
     await enter();
-    expect(currentHref()).toBe("/settings?tab=models");
+    // back on the page the use was on (By use), with its dialog closed (#18442)
+    expect(currentHref()).toBe("/settings?tab=models&view=uses");
     expect(host.querySelector('[data-page="model-config"]')?.hasAttribute("data-open")).toBe(false);
   });
 
@@ -280,7 +281,8 @@ describe("remembering the last Settings page", () => {
     viewport.selected = undefined;
     await act(async () => root.render(settings()));
     expect(currentHref()).toBe("/settings?tab=models#settings-providers");
-    expect(host.querySelector('[data-page="model-config"]')).not.toBeNull();
+    // Models opened on the page that holds the providers (#18378)
+    expect(document.getElementById("settings-providers")).not.toBeNull();
   });
 
   it.each([

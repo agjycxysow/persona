@@ -214,6 +214,11 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+  // The catalog revision the draft being edited started from: a save is checked against it, not against whatever
+  // revision a later reload (a default slot's change) brought, so another device's change is never overwritten
+  // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
+  const editBase = useRef<number | null>(null);
+  const rebaseOnLoad = useRef(false);
 
   const reload = () => setRound((n) => n + 1);
 
@@ -246,6 +251,16 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   }, [round]);
 
   useEffect(() => {
+    if (!dirty) editBase.current = null;
+    else if (editBase.current === null && view) editBase.current = view.revision;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty]);
+
+  useEffect(() => {
+    if (view && rebaseOnLoad.current) {
+      rebaseOnLoad.current = false;
+      editBase.current = view.revision;
+    }
     if (!view || dirty) return;
     if (selectedID && view.pools.some((p) => p.id === selectedID)) {
       const found = view.pools.find((p) => p.id === selectedID);
@@ -338,15 +353,16 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     };
     setBusy(true);
     try {
-      await saveExecutionPool(cfg, view.revision);
+      await saveExecutionPool(cfg, editBase.current ?? view.revision);
       setDirty(false);
       setSelectedID(id);
       toast(t("execution.pool_saved", { pool: cfg.name || id }));
       reload();
     } catch (e) {
       if (isRevisionConflict(e)) {
-        toast(t("execution.pool_conflict"));
-        setDirty(false);
+        // what was typed stays; the save after the reload is checked against the revision it brings
+        toast(t("execution.pool_conflict_kept"));
+        rebaseOnLoad.current = true;
         reload();
       } else {
         toast(errorText(e));

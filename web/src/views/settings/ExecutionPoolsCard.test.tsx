@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import type { ExecutionPoolCatalogView } from "../../lib/execution-pools";
+import { MANAGER_HEADER, pinManager } from "../../lib/manager-choice";
 import { ExecutionPoolsCard } from "./ExecutionPoolsCard";
 
 const toast = vi.hoisted(() => vi.fn());
@@ -25,9 +26,11 @@ vi.mock("../execution/hooks", () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Call = { url: string; method: string; body?: Record<string, unknown> };
+type Call = { url: string; method: string; body?: Record<string, unknown>; manager?: string | null };
 let calls: Call[];
 let poolsStatus: number;
+/** The answers the next pool saves get, in order; a 200 once it is empty. */
+let poolSaves: number[];
 let view: ExecutionPoolCatalogView;
 let host: HTMLDivElement;
 let root: Root;
@@ -44,6 +47,7 @@ beforeEach(async () => {
   toast.mockClear();
   calls = [];
   poolsStatus = 200;
+  poolSaves = [];
   view = {
     revision: 3,
     default_slots: { chat: "claude-local", agent: "core" },
@@ -79,7 +83,11 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const call: Call = { url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
-    calls.push(call);
+    calls.push({ ...call, manager: new Headers(init?.headers).get(MANAGER_HEADER) });
+    if (call.method === "PUT" && /\/execution\/pools\/(?!slots)[^/?]+$/.test(url) && poolSaves.length) {
+      const status = poolSaves.shift()!;
+      if (status !== 200) return json({ error: "revision changed" }, status);
+    }
     if (call.method === "GET" && url.endsWith("/execution/pools")) {
       return poolsStatus === 200 ? json(view) : json({ error: "not found" }, poolsStatus);
     }
@@ -400,4 +408,64 @@ describe("ExecutionPoolsCard", () => {
     expect(calls.filter((c) => c.method === "PUT" && c.url.includes("/execution/pools/") && !c.url.endsWith("/slots"))).toHaveLength(0);
   });
 
+  const typeName = async (value: string) => {
+    const input = host.querySelector('input[placeholder="Coding Pool"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+  };
+  const save = async () => {
+    const button = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === t("execution.pool_save"));
+    await act(async () => { button!.click(); });
+    await flush();
+  };
+  const poolPuts = () => calls.filter((c) => c.method === "PUT" && /\/execution\/pools\/(?!slots)[^/?]+$/.test(c.url));
+
+  it("keeps a pool draft through a revision conflict and saves it against the revision the reload brings", async () => {
+    await act(async () => { root.render(<ExecutionPoolsCard />); });
+    await flush();
+    await typeName("Renamed while someone else saved");
+    poolSaves = [409];
+    view = { ...view, revision: 7 }; // what the reload after the conflict reads
+    await save();
+    expect(poolPuts()).toHaveLength(1);
+    expect(poolPuts()[0].body).toMatchObject({ revision: 3 });
+    expect((host.querySelector('input[placeholder="Coding Pool"]') as HTMLInputElement).value).toBe("Renamed while someone else saved");
+    await save();
+    expect(poolPuts()).toHaveLength(2);
+    expect(poolPuts()[1].body).toMatchObject({ name: "Renamed while someone else saved", revision: 7 });
+  });
+
+  it("checks a save against the revision its draft started from, not one a default slot's change brought", async () => {
+    await act(async () => { root.render(<ExecutionPoolsCard />); });
+    await flush();
+    await typeName("Edited before the slot change");
+    view = { ...view, revision: 9 }; // the reload after the slot change reads a newer catalog
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${t("execution.pool_slot_agent")}"]`)!;
+    await act(async () => {
+      select.value = "";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect((host.querySelector('input[placeholder="Coding Pool"]') as HTMLInputElement).value).toBe("Edited before the slot change");
+    await save();
+    expect(poolPuts()[0].body).toMatchObject({ revision: 3 });
+  });
+
+  it("sends its reads and writes to the assistant Settings is showing", async () => {
+    const unpin = pinManager("/execution", "work");
+    try {
+      await act(async () => { root.render(<ExecutionPoolsCard />); });
+      await flush();
+      await typeName("Work pool");
+      await save();
+      const ours = calls.filter((c) => c.url.includes("/execution/"));
+      expect(ours.length).toBeGreaterThan(1);
+      for (const c of ours) expect(c.manager, `${c.method} ${c.url}`).toBe("work");
+    } finally {
+      unpin();
+    }
+  });
 });

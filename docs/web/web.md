@@ -3301,7 +3301,7 @@ runtime, channel, model, effort). A hub without the routes (404) keeps the launc
   route the editor does not show (its launcher, effort, speed and permission mode); changing a route's mode, runtime or
   channel drops its launcher, which the hub names again on save, and clicking the mode a route already has changes
   nothing. A new pool gets an ID nothing uses (`-2`, `-3` after a name already taken; never `slots`, `rollback` or
-  `resolve`), and a typed ID that exists is refused before anything is sent. Writes carry the loaded revision. With no
+  `resolve`), and a typed ID that exists is refused before anything is sent. A save is checked against the revision its draft started from, not one a later reload (a default slot's change) brought; a conflict keeps what was typed and the next save is checked against the revision the reload brings. Every request under `/execution` and `/entities` goes to the assistant Settings shows (`views/settings/assistant-prefixes.ts`). With no
   pool at all, the empty state offers **Add a model provider**, which opens Connections.
 - **Settings › Models › Computers › Computer groups** (`views/settings/TopologyZonesCard.tsx`, anchor
   `#settings-execution-zones`): the topology zones, out of the pools card and always open. A group lists its computers

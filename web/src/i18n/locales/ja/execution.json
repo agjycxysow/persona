@@ -151,5 +151,6 @@
   "models_page_pools_hint": "既定で何を使って動かすか、そして選べるプール。",
   "models_page_connections_hint": "モデルの接続元：追加したアカウント、キー、ゲートウェイ。",
   "models_page_computers_hint": "各コンピューターで動かせるものと、コンピューターのグループ分け。",
-  "models_page_uses_hint": "用途ごとに個別のモデルを指定します。"
+  "models_page_uses_hint": "用途ごとに個別のモデルを指定します。",
+  "pool_conflict_kept": "プールはほかの場所で変更されました。編集内容は残っています。最新の内容と見比べてから、もう一度保存してください。"
 }
