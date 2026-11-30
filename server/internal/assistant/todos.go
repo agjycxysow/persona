@@ -173,9 +173,12 @@ type Todo struct {
 	Lineage []LineageStep `json:"lineage,omitempty"`
 	// Images are metadata and private media URLs only. The storeless service keeps their bytes separately; a database
 	// reload reconstructs the same metadata without reading those bytes in the to-do list.
-	Images     []TodoImage `json:"images,omitempty"`
-	imageData  map[string][]byte
-	mergeTrain map[string]mergeTrainTiming
+	Images []TodoImage `json:"images,omitempty"`
+	// ExternalRun is the opt-in generic workflow-run binding (#16160); nil unless one is linked. It is additive to
+	// older clients, and no row without one changes shape.
+	ExternalRun *assistantwire.TodoExternalRun `json:"external_run,omitempty"`
+	imageData   map[string][]byte
+	mergeTrain  map[string]mergeTrainTiming
 }
 
 // todoStore is what the todos keep in the database (internal/db). A Store without it (the unit tests' memStore) keeps
@@ -213,6 +216,8 @@ type todoStore interface {
 	ListTodoThreads(ctx context.Context) (map[string]db.TodoThread, error)
 	SetTodoThread(ctx context.Context, todoID string, th db.TodoThread, at time.Time) error
 	ClearTodoThread(ctx context.Context, todoID string, at time.Time) (bool, error)
+	SetTodoExternalRun(ctx context.Context, id string, run assistantwire.TodoExternalRun, at time.Time) (*db.TodoRow, error)
+	ClearTodoExternalRun(ctx context.Context, id string, at time.Time) (*db.TodoRow, error)
 	ListTodoSources(ctx context.Context) (map[string]db.TodoSource, error)
 	SetTodoSource(ctx context.Context, todoID string, src db.TodoSource) error
 	StopTodoSourceReport(ctx context.Context, todoID string, at time.Time) (bool, error)
@@ -386,23 +391,24 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	for _, tr := range tlist {
 		images, imageData := todoImageMetadata(tr.ID, tr.Images)
 		tmap[tr.ID] = &Todo{
-			ID:         tr.ID,
-			Title:      tr.Title,
-			Notes:      tr.Notes,
-			DoneAt:     tr.DoneAt,
-			CreatedAt:  tr.CreatedAt,
-			UpdatedAt:  tr.UpdatedAt,
-			Origin:     tr.Origin,
-			PlanID:     tr.PlanID,
-			StartError: tr.StartError,
-			DoneBy:     tr.DoneBy,
-			DoneReason: tr.DoneReason,
-			ReopenedAt: tr.ReopenedAt,
-			Quiet:      tr.Quiet,
-			Spaces:     make([]TodoSpace, 0),
-			Agents:     make([]TodoAgent, 0),
-			Images:     images,
-			imageData:  imageData,
+			ID:          tr.ID,
+			Title:       tr.Title,
+			Notes:       tr.Notes,
+			DoneAt:      tr.DoneAt,
+			CreatedAt:   tr.CreatedAt,
+			UpdatedAt:   tr.UpdatedAt,
+			Origin:      tr.Origin,
+			PlanID:      tr.PlanID,
+			StartError:  tr.StartError,
+			DoneBy:      tr.DoneBy,
+			DoneReason:  tr.DoneReason,
+			ReopenedAt:  tr.ReopenedAt,
+			Quiet:       tr.Quiet,
+			Spaces:      make([]TodoSpace, 0),
+			Agents:      make([]TodoAgent, 0),
+			Images:      images,
+			imageData:   imageData,
+			ExternalRun: cloneExternalRun(tr.ExternalRun),
 		}
 		tmap[tr.ID].setPlan(tr)
 	}
@@ -777,7 +783,8 @@ func (s *Service) addTodoRowLocked(row db.TodoRow) Todo {
 	id := row.ID
 	images, imageData := todoImageMetadata(id, row.Images)
 	t := &Todo{ID: id, Title: row.Title, Notes: row.Notes, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Origin: row.Origin,
-		PlanID: row.PlanID, Quiet: row.Quiet, Spaces: []TodoSpace{}, Agents: []TodoAgent{}, Images: images, imageData: imageData}
+		PlanID: row.PlanID, Quiet: row.Quiet, Spaces: []TodoSpace{}, Agents: []TodoAgent{}, Images: images, imageData: imageData,
+		ExternalRun: cloneExternalRun(row.ExternalRun)}
 	t.setPlan(row)
 	s.todos.todos[id] = t
 	return formatTodo(copyTodoLocked(t))
@@ -845,6 +852,7 @@ func copyTodoLocked(t *Todo) Todo {
 		src := *t.Source
 		out.Source = &src
 	}
+	out.ExternalRun = cloneExternalRun(t.ExternalRun)
 	out.Responsible = cloneResponsible(t.Responsible)
 	return out
 }
@@ -1127,6 +1135,7 @@ func (s *Service) todoRoutes() {
 	s.todoAskRoutes()
 	s.todoTimelineRoutes()
 	s.todoCausalTraceRoutes()
+	s.todoExternalRunRoute()
 	// GET /api/v1/todos: list all todos (newest created_at first), agents sorted (active first, then released); a todo
 	// waiting for the owner carries its ask (todo_ask.go), an open one nobody works on why (tasks_orphan.go); each its
 	// view, and the list its counts (todo_view_routes.go); to an extension's token without the to-dos it is not shown,
@@ -1875,6 +1884,7 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	t.DoneAt = row.DoneAt
 	t.StartError = row.StartError
 	t.DoneBy, t.DoneReason, t.ReopenedAt = row.DoneBy, row.DoneReason, row.ReopenedAt
+	t.ExternalRun = cloneExternalRun(row.ExternalRun)
 	t.resetReopenedUserCheck(row.UpdatedAt)
 	if reopened {
 		t.Check = nil // the work it judged is over (task_check.go)

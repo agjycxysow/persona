@@ -238,5 +238,9 @@
   "overview_open_agent": "Agent",
   "overview_open_agent_label": "Open Agent for \"{title}\"",
   "overview_open_task_label": "Open task \"{title}\"",
-  "overview_standalone_agents": "Standalone Agents"
+  "overview_standalone_agents": "Standalone Agents",
+  "overview_summary_queued_one": "{count} queued",
+  "overview_summary_queued_other": "{count} queued",
+  "overview_queued_group": "Queued · {count}",
+  "overview_status_queued": "Queued"
 }

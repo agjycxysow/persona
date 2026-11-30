@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "todo-external-run.schema.json",
+  "title": "To-do external run",
+  "description": "A generic external workflow run linked to a to-do (#16160): its stable source and run id, the state its runner reports, and optional owner-facing context. The binding carries no runner-specific fields; extensions and runtime adapters translate their own APIs into this shape.",
+  "x-out": {
+    "go": "server/internal/assistantwire/todo_external_run_gen.go",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/TodoExternalRunWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/TodoExternalRunWire.kt",
+    "ts": "web/src/lib/todo-external-run-wire.ts",
+    "arkts": "harmony/entry/src/main/ets/models/TodoExternalRunWire.ets"
+  },
+  "x-guard": ["rust"],
+  "$defs": {
+    "TodoExternalRunID": {
+      "description": "The opaque run identifier within source. It is passed through unchanged and compared case-sensitively.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "x-id": "TodoExternalRunID"
+    },
+    "TodoExternalRunStatus": {
+      "description": "The run's observed state. running and waiting are active work; done, failed and cancelled are terminal. A terminal run does not change again; a later attempt uses a new run_id. Closed: a client decodes a newer value as unknown and counts it.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "running",
+        "waiting",
+        "done",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "TodoExternalRun": {
+      "description": "A generic external run bound to a to-do. source and run_id identify it, updated_at orders updates from its runner, and the remaining optional fields are display context. The binding is additive to a to-do and absent unless a run is linked.",
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "source",
+        "run_id",
+        "status",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "description": "The run's source, as a stable lowercase slug chosen by its adapter (for example workflow, ci or an extension id)."
+        },
+        "run_id": {
+          "$ref": "#/$defs/TodoExternalRunID"
+        },
+        "status": {
+          "$ref": "#/$defs/TodoExternalRunStatus"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional one-line context from the runner, shown only on a to-do that carries the binding."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional HTTP(S) URL to inspect the run. Omitted when the source has no web page for it."
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Absolute RFC 3339 time of this observed run state. A repeated value is idempotent only with identical fields; an older value never replaces a newer one."
+        }
+      }
+    }
+  }
+}

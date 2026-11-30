@@ -145,5 +145,8 @@ describe("startupMatcher", () => {
     expect(typeof newAgentMessages.start_refused).toBe("string");
     expect(configured("lib-new-agent.start_refused")).toBe(false);
     expect(configured("terminal-full.cmd_terminal_mode")).toBe(false);
+    for (const key of ["chat-interactions.reason_deny_submit", "chat-interactions.reason_blocks_allow", "chat-interactions.clear_deny_note"]) {
+      expect(configured(key), key).toBe(false);
+    }
   });
 });

@@ -46,7 +46,7 @@ func todoCarriedByParent(t Todo, parentUnclosed bool) bool {
 // todoTriageFromProjectionView maps a projection TodoSummary into todoTriage so server consumers
 // (direction_tree, leader_reports, tasks_snapshot) follow todo/projection under todos_v2=true.
 func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, look triageLookup) todoTriage {
-	last := triageLastActivity(t, look, time.Time{})
+	last := triageLastActivity(t, look, time.Time{}, true)
 	if last.IsZero() && !v.Since.IsZero() {
 		last = v.Since
 	}

@@ -148,6 +148,14 @@ def todo_waits():
             yield "TodoWait", f"{where}.expected.wait", wait
 
 
+def todo_external_runs():
+    """(definition, sample) of every external run todo-external-run expects (#16160)."""
+    for where, c in domain_cases("todo-external-run"):
+        run = c["expected"].get("run")
+        if run is not None:
+            yield "TodoExternalRun", f"{where}.expected.run", run
+
+
 def integrations_projections():
     """Catalog and detail samples for the owning assistant's Integrations API."""
     for where, c in domain_cases("integrations-projection"):
@@ -179,6 +187,7 @@ SAMPLES = {"agent-view.schema.json": agent_views, "counts.schema.json": counts_v
            "inbox-sources.schema.json": inbox_sources, "integrations-projection.schema.json": integrations_projections,
            "machine-handoff.schema.json": machine_handoffs, "plan-start.schema.json": plan_starts, "prompt-cache.schema.json": prompt_caches,
            "recents.schema.json": recent_setups,
+           "todo-external-run.schema.json": todo_external_runs,
            "todo-view.schema.json": todo_views, "todo-wait.schema.json": todo_waits}
 
 

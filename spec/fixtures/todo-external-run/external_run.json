@@ -1,0 +1,66 @@
+{
+  "cases": [
+    {
+      "name": "running",
+      "expected": {
+        "run": {
+          "source": "workflow",
+          "run_id": "run-1001",
+          "status": "running",
+          "summary": "Build and test all release targets",
+          "url": "https://runner.example.com/runs/1001",
+          "updated_at": "2026-11-30T08:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "waiting",
+      "expected": {
+        "run": {
+          "source": "workflow",
+          "run_id": "run-1001",
+          "status": "waiting",
+          "summary": "Waiting for a release approver",
+          "updated_at": "2026-11-30T08:05:00Z"
+        }
+      }
+    },
+    {
+      "name": "done",
+      "expected": {
+        "run": {
+          "source": "workflow",
+          "run_id": "run-1001",
+          "status": "done",
+          "summary": "Release targets passed",
+          "url": "https://runner.example.com/runs/1001",
+          "updated_at": "2026-11-30T08:15:00Z"
+        }
+      }
+    },
+    {
+      "name": "failed",
+      "expected": {
+        "run": {
+          "source": "workflow",
+          "run_id": "run-1001",
+          "status": "failed",
+          "summary": "The release job failed",
+          "url": "https://runner.example.com/runs/1001",
+          "updated_at": "2026-11-30T08:15:00Z"
+        }
+      }
+    },
+    {
+      "name": "cancelled",
+      "expected": {
+        "run": {
+          "source": "workflow",
+          "run_id": "run-1001",
+          "status": "cancelled",
+          "updated_at": "2026-11-30T08:15:00Z"
+        }
+      }
+    }
+  ]
+}

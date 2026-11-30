@@ -23,6 +23,8 @@ var todoRoutes = []string{
 	"GET /api/v1/todos/{id}/trace",                         // read-only causal audit trace under todos_v2 (todo_causal_trace.go, #16433)
 	"POST /api/v1/todos/{id}/split",                        // atomically split a todo into child todos under todos_v2 (todo_topology_ops.go, #16433)
 	"POST /api/v1/todos/{id}/merge",                        // atomically merge source todo into target todo under todos_v2 (todo_topology_ops.go, #16433)
+	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
+	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }

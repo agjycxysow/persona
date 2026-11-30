@@ -1,9 +1,9 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { needsYouBySupervisor, type AssistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
-import { loadRunningTrayMode, saveRunningTrayMode, type RunningTrayMode } from "../../lib/assistant-overview";
+import { loadRunningTrayMode, partitionRunningDetails, sanitizeOneLine, saveRunningTrayMode, type QueuedRunningTask, type RunningTrayMode } from "../../lib/assistant-overview";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { field } from "../../lib/feed";
+import { field, useFeed } from "../../lib/feed";
 import { sessionTitle } from "../../lib/format";
 import { openAgent, openTask } from "../../lib/handoff";
 import { interactionKicker } from "../../lib/row-line";
@@ -156,6 +156,35 @@ function RunningAgentRow({ session, activity }: { session: Session; activity?: B
   );
 }
 
+/** An open task with no active Agent waiting for a slot or unmet `after` prerequisites (Details Queued section). */
+function QueuedTaskRow({ entry }: { entry: QueuedRunningTask }) {
+  const { item, waitingAfter } = entry;
+  const detail = waitingAfter ?? sanitizeOneLine(item.todo.notes);
+  return (
+    <button
+      type="button"
+      data-task-slot={item.card.id}
+      data-counts-open={item.countsOpen ? "true" : "false"}
+      onClick={() => openTask(item.todo.id)}
+      className="flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left hover:bg-hover"
+    >
+      <span data-task-mark="queued" className="flex w-4 shrink-0 justify-center">
+        <StatusMark state="idle" size="sm" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-semibold" title={item.todo.title}>{item.todo.title}</div>
+        {detail && <p data-task-queued-detail className="truncate text-xs text-ink-2" title={detail}>{detail}</p>}
+      </div>
+      <span data-task-status="queued" className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">
+        {t("assistant-tasks.overview_status_queued")}
+      </span>
+      <span className="flex w-4 shrink-0 justify-center">
+        <Icon name="chevronRight" className="text-ink-3" />
+      </span>
+    </button>
+  );
+}
+
 /** One of the conversation's own cards in Needs you (#4883): the card itself is in the chat above the composer, as on
  *  iOS (ActionTrayContent's asks); its row says what it waits for and closes the tray onto it. */
 function OwnAskRow({ ix, onOpen }: { ix: Interaction; onOpen: () => void }) {
@@ -204,6 +233,11 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
     () => (useSummaries ? sessionSummaries : Object.values(sessionsByMachine).flat()),
     [useSummaries, sessionSummaries, sessionsByMachine],
   );
+  const plans = useFeed((s) => s.plans);
+  const runningDetails = useMemo(
+    () => (tray === "running" ? partitionRunningDetails({ running: entries.running, todos, sessions, plans }) : undefined),
+    [tray, entries.running, todos, sessions, plans],
+  );
   const [runningMode, setRunningMode] = useState<RunningTrayMode>(() => loadRunningTrayMode());
   const changeRunningMode = (next: RunningTrayMode) => {
     setRunningMode(next);
@@ -237,13 +271,24 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
             entries={entries}
             todos={todos}
             sessions={sessions}
+            plans={plans}
             conversation={conversation}
             showShelved={showShelved}
             toggleShelved={toggleShelved}
           />
         )}
         {tray === "running" && runningMode === "details" && <div className="divide-y divide-line">
-          {entries.running.map((item) => item.kind === "task" ? <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} /> : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
+          {(runningDetails?.working ?? entries.running).map((item) => item.kind === "task" ? <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity} countsOpen={item.countsOpen} /> : <RunningAgentRow key={item.key} session={item.session} activity={item.activity} />)}
+          {runningDetails && runningDetails.queued.length > 0 && (
+            <div data-details-queued className="divide-y divide-line">
+              <div data-details-queued-header className="px-3 py-1.5 text-submeta font-medium text-ink-3">
+                {t("assistant-tasks.overview_queued_group", { count: runningDetails.queued.length })}
+              </div>
+              {runningDetails.queued.map((entry) => (
+                <QueuedTaskRow key={entry.item.key} entry={entry} />
+              ))}
+            </div>
+          )}
           {!entries.running.length && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_progress")}</p>}
           {entries.shelved.length > 0 && (
             <button type="button" data-progress-shelved aria-expanded={showShelved} onClick={toggleShelved} title={t("assistant-tasks.tray_shelved_hint")} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-ink-2 hover:bg-hover">

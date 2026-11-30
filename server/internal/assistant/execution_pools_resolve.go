@@ -309,7 +309,7 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 	// 3. Sticky machine hit (when online & healthy headroom)
 	// 4. Verdict quality (allowed before notice, native before bridged)
 	// 5. Declared candidate order
-	// 6. Higher known headroom H
+	// 6. Known headroom before unknown, and higher known H first
 	// 7. Machine ID (stable deterministic tie-break)
 	slices.SortStableFunc(viable, func(a, b option) int {
 		aExhausted := a.headroom.Known && a.headroom.H <= 0
@@ -338,11 +338,16 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 		if c := cmp.Compare(a.candIdx, b.candIdx); c != 0 {
 			return c
 		}
-		if a.headroom.Known && b.headroom.Known && a.headroom.H != b.headroom.H {
-			if a.headroom.H > b.headroom.H {
+		if a.headroom.Known != b.headroom.Known {
+			if a.headroom.Known {
 				return -1
 			}
 			return 1
+		}
+		if a.headroom.Known {
+			if c := cmp.Compare(b.headroom.H, a.headroom.H); c != 0 {
+				return c
+			}
 		}
 		return cmp.Compare(a.machine, b.machine)
 	})

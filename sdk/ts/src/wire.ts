@@ -6719,17 +6719,60 @@ export interface TodoEventResponsible {
 }
 
 /**
+ * The opaque workflow run identifier within source.
+ */
+export type TodoEventExternalRunID = string & { readonly __brand: "TodoEventExternalRunID" };
+/** A TodoEventExternalRunID from its raw string. */
+export function todoEventExternalRunID(raw: string): TodoEventExternalRunID {
+  return raw as TodoEventExternalRunID;
+}
+
+/**
+ * The state observed by the runner.
+ */
+export type TodoEventExternalRunStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
+export const TODO_EVENT_EXTERNAL_RUN_STATUSES: readonly TodoEventExternalRunStatus[] = ["running", "waiting", "done", "failed", "cancelled"];
+
+/** A TodoEventExternalRunStatus this app does not know, kept as it came. */
+export interface UnknownTodoEventExternalRunStatus {
+  unknown: string;
+}
+
+/** A raw TodoEventExternalRunStatus: one this app knows, or UnknownTodoEventExternalRunStatus with the raw value. */
+export function parseTodoEventExternalRunStatus(raw: string): TodoEventExternalRunStatus | UnknownTodoEventExternalRunStatus {
+  const known = TODO_EVENT_EXTERNAL_RUN_STATUSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownTodoEventExternalRunStatus = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A generic external workflow run bound to the to-do: its stable source and run id, observed status, optional context
+ * and the runner's state time.
+ */
+export interface TodoEventExternalRun {
+  source: string;
+  run_id: TodoEventExternalRunID;
+  status: TodoEventExternalRunStatus;
+  summary?: string;
+  url?: string;
+  updated_at: string;
+}
+
+/**
  * event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed to start), its
- * supervisor, the thread it is bound to, or its external responsible party changed. Changes within about a second of
- * each other are told once, as the to-do is at the end of them. title, thread, done and responsible are as after the
- * change (the last ones for a deleted to-do); thread and responsible are left out when the to-do has none, done
- * unless the to-do is done (closed, or its task failed to start). supervisor is the conversation that supervises it
- * (the main conversation or a leader, see leaders.schema.json), left out when none does; a change of supervisor (the
- * task moved to another leader) sends it too. kind is concern for something the owner raised in the main conversation
- * and wants an answer to; such a to-do is done only once its outcome was reported to the owner (an
- * event.todo.decision of source reported comes with it), never on its own; kind is left out for a to-do or a task and
- * never changes. Notes, agents and decisions changing do not send it (decisions have event.todo.decision). Read the
- * to-do again if it matters.
+ * supervisor, the thread it is bound to, its external responsible party or its external workflow run changed. Changes
+ * within about a second of each other are told once, as the to-do is at the end of them. title, thread, done,
+ * responsible and external_run are as after the change (the last ones for a deleted to-do); thread, responsible and
+ * external_run are left out when the to-do has none, done unless the to-do is done (closed, or its task failed to
+ * start). supervisor is the conversation that supervises it (the main conversation or a leader, see
+ * leaders.schema.json), left out when none does; a change of supervisor (the task moved to another leader) sends it
+ * too. kind is concern for something the owner raised in the main conversation and wants an answer to; such a to-do
+ * is done only once its outcome was reported to the owner (an event.todo.decision of source reported comes with it),
+ * never on its own; kind is left out for a to-do or a task and never changes. Notes, agents and decisions changing do
+ * not send it (decisions have event.todo.decision). Read the to-do again if it matters.
  */
 export interface TodoChangedEvent {
   id: string;
@@ -6739,6 +6782,7 @@ export interface TodoChangedEvent {
   supervisor?: string;
   kind?: string;
   responsible?: TodoEventResponsible;
+  external_run?: TodoEventExternalRun;
   what: string;
 }
 

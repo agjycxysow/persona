@@ -19,10 +19,18 @@ describe("remembered Settings destinations", () => {
   beforeEach(() => localStorage.removeItem(key));
   afterEach(() => vi.restoreAllMocks());
 
+  it("keeps the Models page a section's anchor opened, without the anchor (#18442)", () => {
+    expect(sanitizeSettingsDestination("/settings", "?tab=models", "#settings-runtimes")?.href).toBe("/settings?tab=models&view=computers");
+  });
+
   it.each([
     ["/settings/?tab=persona#repositories", "/settings?tab=persona"],
-    ["/settings?tab=models&purpose=agent.triage#settings-model-config", "/settings?tab=models"],
-    ["/settings?tab=models&launcher=example&add=1", "/settings?tab=models"],
+    // Models keeps its page (#18442): the use's page without its dialog, the providers' page without the wizard
+    ["/settings?tab=models&purpose=agent.triage#settings-model-config", "/settings?tab=models&view=uses"],
+    ["/settings?tab=models&launcher=example&add=1", "/settings?tab=models&view=connections"],
+    ["/settings?tab=models&view=computers", "/settings?tab=models&view=computers"],
+    ["/settings?tab=models&view=elsewhere", "/settings?tab=models"],
+    ["/settings?tab=models", "/settings?tab=models"],
     ["/settings?tab=hub&page=recovery&manager=work", "/settings?tab=hub&page=recovery&manager=work"],
     ["/settings?tab=hub&page=unknown", "/settings?tab=hub"],
     ["/settings?tab=extensions&extension=example&set=proposal&startSignIn=example&code=code&state=nonce#auth",

@@ -223,5 +223,9 @@
   "overview_open_agent": "Agent 详情",
   "overview_open_agent_label": "打开「{title}」对应的 Agent 详情",
   "overview_open_task_label": "打开「{title}」任务详情",
-  "overview_standalone_agents": "独立运行中的 Agent"
+  "overview_standalone_agents": "独立运行中的 Agent",
+  "overview_summary_queued_one": "排队中 {count} 项",
+  "overview_summary_queued_other": "排队中 {count} 项",
+  "overview_queued_group": "排队中 · {count} 项",
+  "overview_status_queued": "排队中"
 }

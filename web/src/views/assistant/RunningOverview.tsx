@@ -8,6 +8,7 @@ import {
   type RunningTrayMode,
 } from "../../lib/assistant-overview";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
+import type { TaskPlan } from "../../lib/feed";
 import { sessionTitle } from "../../lib/format";
 import { openAgent, openTask } from "../../lib/handoff";
 import { stateName } from "../../lib/state-labels";
@@ -60,7 +61,7 @@ export function RunningModeToggle({
 function StepRow({ step }: { step: OverviewStep }) {
   const done = step.state === "done";
   return (
-    <div data-overview-step={step.todoId} className="flex items-center gap-2 py-1.5 pl-6 pr-3">
+    <div data-overview-step={step.todoId} data-overview-step-state={step.state} className="flex items-center gap-2 py-1.5 pl-6 pr-3">
       <span className="flex w-4 shrink-0 justify-center">
         {done ? (
           <Icon name="check" size={13} className="text-green" />
@@ -86,6 +87,11 @@ function StepRow({ step }: { step: OverviewStep }) {
           </div>
         )}
       </button>
+      {step.state === "queued" && (
+        <span data-overview-step-queued className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
+          {t("assistant-tasks.overview_status_queued")}
+        </span>
+      )}
       {step.agent && (
         <button
           type="button"
@@ -114,8 +120,9 @@ function OverviewGroupRow({
   const progressLabel = group.progress
     ? t("assistant-tasks.progress_count", { value: group.progress.done, total: group.progress.total })
     : undefined;
+  const groupState = group.externalWaiting ? "external" : group.queued ? "queued" : "active";
   return (
-    <div data-overview-group={group.todoId}>
+    <div data-overview-group={group.todoId} data-overview-group-state={groupState}>
       <button
         type="button"
         data-overview-group-toggle={group.todoId}
@@ -131,6 +138,11 @@ function OverviewGroupRow({
             <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={group.title}>
               {group.title}
             </span>
+            {group.queued && (
+              <span data-overview-queued-badge className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
+                {t("assistant-tasks.overview_status_queued")}
+              </span>
+            )}
             {progressLabel && (
               <span data-overview-progress-text className="shrink-0 text-xs text-ink-2 tabular-nums">
                 {progressLabel}
@@ -154,7 +166,7 @@ function OverviewGroupRow({
                 className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field"
               >
                 <span
-                  className={cx("block h-full origin-left rounded-full", group.externalWaiting ? "bg-ink-3" : "bg-accent")}
+                  className={cx("block h-full origin-left rounded-full", group.externalWaiting || group.queued ? "bg-ink-3" : "bg-accent")}
                   style={{ width: `${Math.max(0, Math.min(100, group.progress.ratio * 100))}%` }}
                 />
               </div>
@@ -230,6 +242,7 @@ export function RunningOverviewList({
   entries,
   todos,
   sessions,
+  plans,
   conversation,
   showShelved,
   toggleShelved,
@@ -237,13 +250,14 @@ export function RunningOverviewList({
   entries: AssistantEntries;
   todos: readonly Todo[];
   sessions: readonly Session[];
+  plans?: Record<string, TaskPlan>;
   conversation: string;
   showShelved: boolean;
   toggleShelved: () => void;
 }) {
   const overview = useMemo(
-    () => buildRunningOverview({ running: entries.running, todos, sessions }),
-    [entries.running, todos, sessions],
+    () => buildRunningOverview({ running: entries.running, todos, sessions, plans }),
+    [entries.running, todos, sessions, plans],
   );
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [showExternal, setShowExternal] = useState(false);
@@ -256,17 +270,20 @@ export function RunningOverviewList({
     });
 
   const activeCount = overview.active.length;
+  const queuedCount = overview.queued.length;
   const externalCount = overview.external.length;
   const standaloneCount = overview.standaloneAgents.length;
-  const hasAny = activeCount > 0 || externalCount > 0 || standaloneCount > 0;
+  const hasAny = activeCount > 0 || queuedCount > 0 || externalCount > 0 || standaloneCount > 0;
 
   let summaryText: string | undefined;
-  if (activeCount > 0 && externalCount > 0) {
+  if (queuedCount === 0 && activeCount > 0 && externalCount > 0) {
     summaryText = t("assistant-tasks.overview_summary_both", { active: activeCount, external: externalCount });
-  } else if (activeCount > 0) {
-    summaryText = t("assistant-tasks.overview_summary_active", { count: activeCount });
-  } else if (externalCount > 0) {
-    summaryText = t("assistant-tasks.overview_summary_external", { count: externalCount });
+  } else {
+    const parts: string[] = [];
+    if (activeCount > 0) parts.push(t("assistant-tasks.overview_summary_active", { count: activeCount }));
+    if (queuedCount > 0) parts.push(t("assistant-tasks.overview_summary_queued", { count: queuedCount }));
+    if (externalCount > 0) parts.push(t("assistant-tasks.overview_summary_external", { count: externalCount }));
+    if (parts.length > 0) summaryText = parts.join(" · ");
   }
 
   return (
@@ -295,6 +312,21 @@ export function RunningOverviewList({
           </div>
           {overview.standaloneAgents.map((item) => (
             <StandaloneAgentRow key={item.key} session={item.session} activity={item.activity} />
+          ))}
+        </div>
+      )}
+      {overview.queued.length > 0 && (
+        <div data-overview-queued className="divide-y divide-line">
+          <div data-overview-queued-header className="px-3 py-1.5 text-submeta font-medium text-ink-3">
+            {t("assistant-tasks.overview_queued_group", { count: overview.queued.length })}
+          </div>
+          {overview.queued.map((group) => (
+            <OverviewGroupRow
+              key={group.key}
+              group={group}
+              open={expandedGroups.has(group.key)}
+              onToggle={() => toggleGroup(group.key)}
+            />
           ))}
         </div>
       )}

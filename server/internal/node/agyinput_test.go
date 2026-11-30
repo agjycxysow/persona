@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -411,15 +410,11 @@ func TestReadAgyProcEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("agy's environment is not read on Windows")
 	}
-	cmd := exec.Command("sleep", "30")
-	cmd.Env = append(os.Environ(), agyLSAddressEnv+"=127.0.0.1:43210", agyLSTokenEnv+"=csrf-env-token")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	// The test binary kept idle, not sleep: macOS's ps -E shows no environment for its own system binaries.
+	pid, _ := idleTerminalTestProcess(t, agyLSAddressEnv+"=127.0.0.1:43210", agyLSTokenEnv+"=csrf-env-token")
 	var env map[string]string
 	waitFor(t, "the child's environment", func() bool {
-		env = readAgyProcEnv(cmd.Process.Pid)
+		env = readAgyProcEnv(pid)
 		return env[agyLSTokenEnv] != ""
 	})
 	if env[agyLSAddressEnv] != "127.0.0.1:43210" || env[agyLSTokenEnv] != "csrf-env-token" {

@@ -144,6 +144,7 @@ func triageAgentWaits(s proto.Session) bool {
 
 // triageStatus is the to-do's status as the apps work it out (the web's todoStatus): failed, done, needs_you,
 // interrupted, usage_limit, unread, working, waiting, follow_up, not_started.
+// The legacy triage runs only when todos_v2 is off; external runs are projected by todo/projection.
 func triageStatus(t Todo, look triageLookup, now time.Time) string {
 	if t.StartError != "" {
 		return "failed"
@@ -269,7 +270,7 @@ func later(a time.Time, b *time.Time) time.Time {
 
 // triageLastActivity is the last moment the to-do or any of its agents moved (the web's lastActivity); a restore from
 // Shelved counts as one.
-func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time) time.Time {
+func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time, todosV2 bool) time.Time {
 	last := later(t.UpdatedAt, &t.CreatedAt)
 	last = later(last, t.ReopenedAt)
 	last = later(last, t.DoneAt)
@@ -287,6 +288,9 @@ func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time) t
 	}
 	if t.Ask != nil {
 		last = later(last, &t.Ask.AskedAt)
+	}
+	if todosV2 && t.ExternalRun != nil {
+		last = later(last, &t.ExternalRun.UpdatedAt)
 	}
 	last = later(last, &restoredAt)
 	for _, a := range triageAgents(t.Todo) {
@@ -454,7 +458,7 @@ func triageExecuting(t Todo, look triageLookup) bool {
 }
 
 func triageTodo(t listedTodo, look triageLookup, now, restoredAt time.Time, loc *time.Location, superseded bool) todoTriage {
-	last := triageLastActivity(t, look, restoredAt)
+	last := triageLastActivity(t, look, restoredAt, false)
 	status := triageStatus(t.Todo, look, now)
 	// Seen files an unsupervised finished turn (#5707), never a task that still needs its supervisor's acceptance (#5732).
 	// Explicit closure and acceptance are already Done; Seen does not move them through awaiting review.

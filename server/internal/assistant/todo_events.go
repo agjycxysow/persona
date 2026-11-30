@@ -62,6 +62,8 @@ type todoMark struct {
 	kind           string
 	hasResponsible bool
 	responsible    TodoResponsible
+	hasExternalRun bool
+	externalRun    assistantwire.TodoExternalRun
 }
 
 func markOf(t *Todo) todoMark {
@@ -74,6 +76,9 @@ func markOf(t *Todo) todoMark {
 	}
 	if t.Responsible != nil {
 		m.hasResponsible, m.responsible = true, *t.Responsible
+	}
+	if t.ExternalRun != nil {
+		m.hasExternalRun, m.externalRun = true, *t.ExternalRun
 	}
 	return m
 }
@@ -94,6 +99,16 @@ func (m todoMark) eventResponsible() *assistantwire.TodoEventResponsible {
 		Name:      m.responsible.Name,
 		MachineID: m.responsible.MachineID,
 		SessionID: m.responsible.SessionID,
+	}
+}
+
+func (m todoMark) eventExternalRun() *assistantwire.TodoEventExternalRun {
+	if !m.hasExternalRun {
+		return nil
+	}
+	return &assistantwire.TodoEventExternalRun{
+		Source: m.externalRun.Source, RunID: m.externalRun.RunID, Status: m.externalRun.Status,
+		Summary: m.externalRun.Summary, URL: m.externalRun.URL, UpdatedAt: m.externalRun.UpdatedAt,
 	}
 }
 
@@ -278,13 +293,16 @@ func (s *Service) todoFlush() {
 		switch {
 		case there && !known:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind, Responsible: now.eventResponsible(), What: assistantwire.TodoCreated}})
+				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind,
+				Responsible: now.eventResponsible(), ExternalRun: now.eventExternalRun(), What: assistantwire.TodoCreated}})
 		case there && now != was:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind, Responsible: now.eventResponsible(), What: assistantwire.TodoUpdated}})
+				ID: id, Title: now.title, Thread: now.eventThread(), Done: now.done, Supervisor: now.supervisor, Kind: now.kind,
+				Responsible: now.eventResponsible(), ExternalRun: now.eventExternalRun(), What: assistantwire.TodoUpdated}})
 		case !there:
 			s.todoQueue(todoNotice{assistantwire.EventTodoChanged, assistantwire.TodoChangedEvent{
-				ID: id, Title: was.title, Thread: was.eventThread(), Done: was.done, Supervisor: was.supervisor, Kind: was.kind, Responsible: was.eventResponsible(), What: assistantwire.TodoDeleted}})
+				ID: id, Title: was.title, Thread: was.eventThread(), Done: was.done, Supervisor: was.supervisor, Kind: was.kind,
+				Responsible: was.eventResponsible(), ExternalRun: was.eventExternalRun(), What: assistantwire.TodoDeleted}})
 		}
 	}
 	if dropped > 0 {

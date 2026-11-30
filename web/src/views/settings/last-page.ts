@@ -1,5 +1,6 @@
 import { BASE } from "../../lib/base";
 import { integrationManager, integrationQuery, readIntegrationsAddress } from "./integrations-route";
+import { MODELS_VIEW_PARAM, requestedModelsPage } from "./models-pages";
 import { ASSISTANT_TABS, itemIsPage, settingsAt, settingsHref, type Tab } from "./nav";
 
 // Separate hubs served under different proxy prefixes on the same origin.
@@ -23,7 +24,7 @@ function isSourcePageState(state: string): boolean {
 }
 
 /** Build an allowlisted href from a settled Settings location. The fragment only scrolls the page. */
-export function sanitizeSettingsDestination(path: string, search: string) {
+export function sanitizeSettingsDestination(path: string, search: string, hash = "") {
   if (path !== "/settings" && path !== "/settings/") return null;
   const { tab, sub } = settingsAt(search);
   if (!tab) return null;
@@ -37,6 +38,10 @@ export function sanitizeSettingsDestination(path: string, search: string) {
   const item = (itemIsPage(tab) && view?.kind !== "list") || sourcePage ? sub : null;
   const href = settingsHref(tab, item, true, owner);
   const extras = new URLSearchParams();
+  // Settings › Models is pages (models-pages.ts): the page stays, named, even where only the open use (dropped above,
+  // so its dialog does not reopen) or a section's anchor (not stored) said which it was.
+  const modelsPage = tab === "models" ? requestedModelsPage(search, hash, sub) : null;
+  if (modelsPage) extras.set(MODELS_VIEW_PARAM, modelsPage);
   if (integration) {
     if (query.has("filter")) extras.set("filter", integration.filter);
     if (view?.kind === "data-flow" && view.tab && query.has("flow")) extras.set("flow", view.tab);
@@ -76,8 +81,8 @@ export function lastSettingsHref(page: LastSettingsPage, picked: string | null):
   return page.href;
 }
 
-export function writeLastSettingsPage(path: string, search: string, picked: string | null) {
-  const page = sanitizeSettingsDestination(path, search);
+export function writeLastSettingsPage(path: string, search: string, picked: string | null, hash = "") {
+  const page = sanitizeSettingsDestination(path, search, hash);
   if (!page) return;
   try {
     const manager = page.followsAssistant ? picked : undefined;

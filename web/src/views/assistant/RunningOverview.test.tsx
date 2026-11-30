@@ -222,6 +222,10 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
       "overview_open_agent_label",
       "overview_open_task_label",
       "overview_standalone_agents",
+      "overview_status_queued",
+      "overview_summary_queued_one",
+      "overview_summary_queued_other",
+      "overview_queued_group",
     ] as const;
 
     for (const key of requiredKeys) {
@@ -229,5 +233,110 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
       expect(jaLocale[key], `ja missing ${key}`).toBeTruthy();
       expect(zhHansLocale[key], `zh-Hans missing ${key}`).toBeTruthy();
     }
+  });
+
+  it("renders native Queued rows with unmet after hints in both Details and Overview without conflicting with Working, External, or 48h Shelved", async () => {
+    const nowIso = new Date().toISOString();
+    const staleIso = new Date(Date.now() - 72 * 3600_000).toISOString();
+
+    const activeTask = makeTodo({
+      id: "run-1",
+      title: "Build backend API",
+      agents: [{ machine_id: "m1", session_id: "s-api", linked_at: nowIso }],
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    const queuedAfterTask = makeTodo({
+      id: "queued-1",
+      title: "Wire frontend drawer",
+      after: ["run-1"],
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    const externalTask = makeTodo({
+      id: "ext-1",
+      title: "Upstream PR review",
+      pr_status: { url: "https://example.com/pr/99", state: "open", draft: false, review: "required", checks: "success", conflicts: false, checked_at: nowIso },
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    const shelvedTask = makeTodo({
+      id: "shelved-1",
+      title: "Old inactive task",
+      created_at: staleIso,
+      updated_at: staleIso,
+    });
+    const liveSession = makeSession({ machine_id: "m1", session_id: "s-api", title: "API Worker", state: "working", updated_at: nowIso });
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ todos: [activeTask, queuedAfterTask, externalTask, shelvedTask] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    await refreshTodos();
+    upsertSession(liveSession);
+
+    const entries: AssistantEntries = {
+      needsYou: [],
+      verify: [],
+      running: [
+        {
+          kind: "task",
+          key: "task:run-1",
+          card: { id: "task:run-1", todo_id: "run-1", state: "working", at: nowIso, updated_at: nowIso },
+          todo: activeTask,
+          status: "working",
+          countsOpen: true,
+        },
+        {
+          kind: "task",
+          key: "task:queued-1",
+          card: { id: "task:queued-1", todo_id: "queued-1", state: "not_started", at: nowIso, updated_at: nowIso },
+          todo: queuedAfterTask,
+          status: "not_started",
+          countsOpen: true,
+        },
+        {
+          kind: "task",
+          key: "task:ext-1",
+          card: { id: "task:ext-1", todo_id: "ext-1", state: "waiting", at: nowIso, updated_at: nowIso },
+          todo: externalTask,
+          status: "waiting",
+          countsOpen: true,
+        },
+      ],
+      shelved: [
+        {
+          kind: "task",
+          key: "task:shelved-1",
+          card: { id: "task:shelved-1", todo_id: "shelved-1", state: "not_started", at: staleIso, updated_at: staleIso },
+          todo: shelvedTask,
+          status: "not_started",
+          countsOpen: false,
+        },
+      ],
+      parked: [],
+      review: [],
+      finished: [],
+    };
+
+    await renderRunningTray(entries);
+
+    // Details view: queued section renders separately with Queued status and unmet after hint, while 48h shelved stays folded.
+    const detailsQueued = host.querySelector("[data-details-queued]")!;
+    expect(detailsQueued).not.toBeNull();
+    expect(detailsQueued.querySelector("[data-details-queued-header]")?.textContent).toContain("1");
+    expect(detailsQueued.querySelector("[data-task-slot='task:queued-1'] [data-task-status='queued']")?.textContent).toBeTruthy();
+    expect(detailsQueued.textContent).toContain("Build backend API");
+    expect(host.querySelector("[data-progress-shelved]")?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-task-slot='task:shelved-1']")).toBeNull();
+
+    // Switch to Overview: active, queued, and external counts are all accurately separated and shelved remains folded.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-running-view=overview]")!.click());
+    const overviewQueued = host.querySelector("[data-overview-queued]")!;
+    expect(overviewQueued).not.toBeNull();
+    expect(overviewQueued.querySelector("[data-overview-group='queued-1']")?.getAttribute("data-overview-group-state")).toBe("queued");
+    expect(overviewQueued.querySelector("[data-overview-queued-badge]")).not.toBeNull();
+    expect(overviewQueued.querySelector("[data-overview-group-summary]")?.textContent).toContain("Build backend API");
+    expect(host.querySelector("[data-overview-active] [data-overview-group='run-1']")).not.toBeNull();
+    expect(host.querySelector("[data-overview-external]")).toBeNull();
+    expect(host.querySelector("[data-overview-external-toggle]")?.textContent).toContain("1");
+    expect(host.querySelector("[data-progress-shelved]")?.getAttribute("aria-expanded")).toBe("false");
   });
 });

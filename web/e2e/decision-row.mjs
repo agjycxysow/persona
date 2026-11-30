@@ -293,16 +293,14 @@ async function run(browser, size, theme, language) {
       await page.locator('[data-tray-entry="needs"]').click();
       await openFolded(page);
     }
-    // Other opens in place both in the tray and on the to-do's own page (#18012).
+    // Inline custom instruction input is immediately visible in both the tray and the to-do's own page.
     const trayURL = page.url();
-    await custom.locator("button[aria-expanded=false]").click();
     await custom.locator("[data-decision-reply] textarea").waitFor();
     assert.equal(page.url(), trayURL);
     assert.equal(writes.length, 0);
     const todoURL = base + "/todos/demo-custom";
     await page.goto(todoURL);
     const askPanel = page.getByTestId("todo-ask-panel");
-    await askPanel.locator("button[aria-expanded=false]").click();
     await askPanel.locator("[data-decision-reply] textarea").fill("先 Resume，但把提醒改到周四");
     await page.screenshot({ path: name("custom-answer") });
     let releaseAnswer;

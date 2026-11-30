@@ -1,13 +1,13 @@
 // A decision in the Needs you tray that can be answered on its row (#3804, docs/assistant/todos.md "Waiting for the
 // owner"): what is to be decided, where the task came from and where it stands in one line, what each option leads to,
-// the options as buttons (the recommended one first, the only solid one), what happens when nobody answers, and
-// "Other…", which expands a composer for an answer in words.
+// the options as buttons (the recommended one first, the only solid one), what happens when nobody answers, and an
+// inline custom-instruction input right under the options.
 // The answers that are no option — "You decide", "This isn't what I
 // asked for", "Tell me the background first" — and the options that do not fit the row are in its ⋯ menu. Option answers
 // go through POST /todos/{id}/accept (lib/feed acceptBrief), as the recommendation's OK always did; a written answer uses
 // the decision's ask or routed answer on an older hub (DecisionReply).
 import { openTask } from "../../lib/handoff";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { EvidenceLink } from "./EvidenceLink";
@@ -15,9 +15,9 @@ import { DecisionReply, decisionReplyTarget } from "./DecisionReply";
 import { acceptBrief, type AskAnswer } from "../../lib/feed";
 import { clock } from "../../lib/format";
 import { navigate } from "../../lib/router";
-import { refreshTodos } from "../../lib/store";
+import { hubHas, refreshTodos, useStore } from "../../lib/store";
 import { askOptions, type AskOption, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
-import { Button, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
+import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import type { MenuItem } from "../../ui/menu-model";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { BriefingMark } from "./BriefingMark";
@@ -107,24 +107,66 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   const options = askOptions(ask);
   const responses = askResponses(ask);
   const [answering, setAnswering] = useState<Answering>({ state: "idle" });
-  const [replyDone, setReplyDone] = useState(false);
+  const [replyBusyRound, setReplyBusyRound] = useState<string | null>(null);
+  const [replyUncertainRound, setReplyUncertainRound] = useState<string | null>(null);
+  const [replyActive, setReplyActive] = useState(false);
+  const [pointerInActions, setPointerInActions] = useState(false);
+  const holdingPointer = useRef(false);
+  const releaseFrame = useRef<number | null>(null);
+  const clearPointerHold = useRef<() => void>(() => {});
+  const [replyDoneRound, setReplyDoneRound] = useState<string | null>(null);
+  const replyBusy = replyBusyRound === ask.asked_at;
+  const replyUncertain = replyUncertainRound === ask.asked_at;
+  const replyDone = replyDoneRound === ask.asked_at;
   const [blocker, setBlocker] = useState<Blocker>();
-  const [replyOpen, setReplyOpen] = useState(false);
   const replyId = useId();
-  const replyButton = useRef<HTMLButtonElement>(null);
-  const replyTarget = decisionReplyTarget(todo, ask);
+  const todoAsks = useStore((s) => hubHas(s.features, "todo_asks"));
+  const replyTarget = decisionReplyTarget(todo, ask, todoAsks);
   // Admit one answer synchronously, before React disables the other buttons.
   const ownAdmission = useRef(false);
   const admitted = admission ?? ownAdmission;
   const menu = useMenu();
   const { row, fit } = useFitting(options.length, ask.asked_at);
   const busy = answering.state === "busy";
-  const disabled = busy || blocked || replyOpen;
+  const disabled = busy || blocked || replyBusy || replyUncertain;
   const open = () => openTask(todo.id);
-  const closeReply = () => {
-    setReplyOpen(false);
-    requestAnimationFrame(() => replyButton.current?.focus());
+
+  // Hold sticky off while a pointer press started inside the unstuck action area so textarea blur on mousedown
+  // never jumps sibling buttons away before mouseup/click completes.
+  const holdStickyDuringPointer = () => {
+    if (!footer || (!replyActive && !holdingPointer.current)) return;
+    if (releaseFrame.current !== null) {
+      cancelAnimationFrame(releaseFrame.current);
+      releaseFrame.current = null;
+    }
+    if (holdingPointer.current) return;
+    holdingPointer.current = true;
+    setPointerInActions(true);
+    const scheduleRelease = () => {
+      if (releaseFrame.current !== null) return;
+      releaseFrame.current = requestAnimationFrame(() => {
+        clearPointerHold.current();
+        setPointerInActions(false);
+      });
+    };
+    const detach = () => {
+      window.removeEventListener("pointerup", scheduleRelease, true);
+      window.removeEventListener("pointercancel", scheduleRelease, true);
+      window.removeEventListener("mouseup", scheduleRelease, true);
+      window.removeEventListener("blur", scheduleRelease);
+      if (releaseFrame.current !== null) {
+        cancelAnimationFrame(releaseFrame.current);
+        releaseFrame.current = null;
+      }
+      holdingPointer.current = false;
+    };
+    clearPointerHold.current = detach;
+    window.addEventListener("pointerup", scheduleRelease, true);
+    window.addEventListener("pointercancel", scheduleRelease, true);
+    window.addEventListener("mouseup", scheduleRelease, true);
+    window.addEventListener("blur", scheduleRelease);
   };
+  useEffect(() => () => clearPointerHold.current(), []);
 
   const answer = (key: string, body: AskAnswer, done: string) => {
     if (disabled || admitted.current || answering.state !== "idle") return;
@@ -220,10 +262,10 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           {t("assistant-decisionrow.responded")}
         </p>
       )}
-      {terminal && !ask.terminal_option && answering.state === "idle" && (
+      {terminal && !ask.terminal_option && answering.state === "idle" && !replyDone && (
         <Button tone="secondary" onClick={openTerminal}>{t("assistant-decisionrow.open_terminal")}</Button>
       )}
-      {blocker && answering.state === "idle" && (
+      {blocker && answering.state === "idle" && !replyDone && (
         <div data-decision-blocked role="alert" className="flex min-w-0 items-center gap-2 rounded-control bg-orange-tint px-2.5 py-1.5 text-label text-orange">
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {blocker.dialog ? t("assistant-decisionrow.dialog_open", { dialog: blocker.dialog }) : t("assistant-decisionrow.dialog_open_unnamed")}
@@ -235,56 +277,68 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           )}
         </div>
       )}
-      <div className={footer && !replyOpen ? "sticky -bottom-2.5 bg-field" : undefined}>
+      <div
+        onPointerDownCapture={holdStickyDuringPointer}
+        onMouseDownCapture={holdStickyDuringPointer}
+        className={cx("flex min-w-0 flex-col gap-1.5", Boolean(footer) && !replyActive && !pointerInActions && "sticky -bottom-2.5 bg-field")}
+      >
       {answering.state === "done" ? (
         <p data-decision-done className="truncate text-[12.5px] text-ink-2" title={answering.text}>
           {answering.text}
         </p>
       ) : (
-        // the padding keeps the buttons' rings and shadows inside what the row clips
-        <div ref={row} className="-m-1 flex min-w-0 items-center gap-2 overflow-hidden p-1">
-          {options.slice(0, fit).map((o, i) => (
-            <Button
-              key={i}
-              tone={i === 0 ? "primary" : "secondary"}
-              busy={busy && answering.key === `option:${i}`}
-              disabled={disabled}
-              title={i === 0 ? t("assistant-decisionrow.choose_recommended", { option: o.label, title: todo.title }) : t("assistant-decisionrow.choose", { option: o.label, title: todo.title })}
-              onClick={() => choose(o, i)}
-              // alone and still wider than the row, the button gives way and cuts its label; it never wraps
-              className={fit === 1 ? "min-w-0 shrink!" : ""}
-            >
-              <span data-decision-option={i} data-decision-armed={armed === i ? "" : undefined} className="truncate">
-                {armed === i ? t("assistant-decisionrow.confirm", { option: o.label }) : o.label}
-              </span>
-            </Button>
-          ))}
-          {replyTarget && <span data-decision-tail className="flex shrink-0">
-            <Button ref={replyButton} tone="quiet" className="touch-hit" disabled={disabled} expanded={replyOpen} aria-controls={replyOpen ? replyId : undefined} title={t("assistant-decisionrow.another_row", { title: todo.title })} onClick={() => { setBlocker(undefined); setReplyOpen(true); }}>
-              {t("assistant-decisionrow.another")}
-            </Button>
-          </span>}
-          {items.length > 0 && (
-            <span data-decision-tail className="flex shrink-0">
-              <IconButton icon="more" label={t("assistant-decisionrow.more")} onClick={menu.open} active={Boolean(menu.anchor)} disabled={disabled} size={32} />
-            </span>
+        <>
+          {!replyDone && (options.length > 0 || items.length > 0) && (
+            // the padding keeps the buttons' rings and shadows inside what the row clips
+            <div ref={row} className="-m-1 flex min-w-0 items-center gap-2 overflow-hidden p-1">
+              {options.slice(0, fit).map((o, i) => (
+                <Button
+                  key={i}
+                  tone={i === 0 ? "primary" : "secondary"}
+                  busy={busy && answering.key === `option:${i}`}
+                  disabled={disabled}
+                  title={i === 0 ? t("assistant-decisionrow.choose_recommended", { option: o.label, title: todo.title }) : t("assistant-decisionrow.choose", { option: o.label, title: todo.title })}
+                  onClick={() => choose(o, i)}
+                  // alone and still wider than the row, the button gives way and cuts its label; it never wraps
+                  className={fit === 1 ? "min-w-0 shrink!" : ""}
+                >
+                  <span data-decision-option={i} data-decision-armed={armed === i ? "" : undefined} className="truncate">
+                    {armed === i ? t("assistant-decisionrow.confirm", { option: o.label }) : o.label}
+                  </span>
+                </Button>
+              ))}
+              {items.length > 0 && (
+                <span data-decision-tail className="flex shrink-0">
+                  <IconButton icon="more" label={t("assistant-decisionrow.more")} onClick={menu.open} active={Boolean(menu.anchor)} disabled={disabled} size={32} />
+                </span>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      {replyOpen && replyTarget && (
-        <DecisionReply
-          id={replyId}
-          todo={todo}
-          ask={ask}
-          target={replyTarget}
-          admission={admitted}
-          onBusyChange={onBusyChange}
-          onAnswered={() => {
-            setReplyDone(true);
-            onAnswered?.();
-          }}
-          onCancel={closeReply}
-        />
+          {replyTarget && (
+            <DecisionReply
+              key={`${todo.id}:${ask.asked_at}`}
+              id={replyId}
+              todo={todo}
+              ask={ask}
+              target={replyTarget}
+              admission={admitted}
+              disabled={busy || (blocked && !replyBusy)}
+              onBusyChange={(next) => {
+                setReplyBusyRound((prev) => (next ? ask.asked_at : prev === ask.asked_at ? null : prev));
+                onBusyChange?.(next);
+              }}
+              onUncertainChange={(next) =>
+                setReplyUncertainRound((prev) => (next ? ask.asked_at : prev === ask.asked_at ? null : prev))
+              }
+              onActiveChange={setReplyActive}
+              onFocus={() => setBlocker(undefined)}
+              onAnswered={() => {
+                setReplyDoneRound(ask.asked_at);
+                onAnswered?.();
+              }}
+            />
+          )}
+        </>
       )}
       {footer}
       </div>

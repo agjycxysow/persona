@@ -131,6 +131,21 @@ function candidateFromRoute(r: RouteRow, kind: ExecutionPoolKind): ExecutionPool
   };
 }
 
+/** After a conflict: the fields the person changed since `base` (the version they started from) stay theirs; every
+ *  other field takes `latest`, so a save does not put back what another device changed meanwhile. `clash` says a
+ *  field both changed, differently (the routes are one field): the person's version is kept there, and they are told. */
+export function rebaseDraft(mine: PoolDraft, base: PoolDraft, latest: PoolDraft): { draft: PoolDraft; clash: boolean } {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const next = { ...latest };
+  let clash = false;
+  for (const key of Object.keys(mine) as (keyof PoolDraft)[]) {
+    if (same(mine[key], base[key])) continue;
+    (next as Record<string, unknown>)[key] = mine[key];
+    if (!same(latest[key], base[key]) && !same(latest[key], mine[key])) clash = true;
+  }
+  return { draft: next, clash };
+}
+
 function draftFromPool(p: ExecutionPoolView): PoolDraft {
   const kind: ExecutionPoolKind = p.kind || "node";
   const rawCands: ExecutionPoolCandidate[] =
@@ -214,6 +229,18 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [resolving, setResolving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
+  // The catalog revision the draft being edited started from: a save is checked against it, not against whatever
+  // revision a later reload (a default slot's change) brought, so another device's change is never overwritten
+  // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
+  const editBase = useRef<number | null>(null);
+  const rebaseOnLoad = useRef(false);
+  // The server's version of the pool the draft started from: what a rebase after a conflict compares against.
+  const shown = useRef<PoolDraft | null>(null);
+  const showPool = (p: ExecutionPoolView) => {
+    const d = draftFromPool(p);
+    shown.current = d;
+    setDraft(d);
+  };
 
   const reload = () => setRound((n) => n + 1);
 
@@ -246,15 +273,40 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   }, [round]);
 
   useEffect(() => {
+    if (!dirty) editBase.current = null;
+    else if (editBase.current === null && view) editBase.current = view.revision;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty]);
+
+  useEffect(() => {
+    if (view && rebaseOnLoad.current) {
+      rebaseOnLoad.current = false;
+      editBase.current = view.revision;
+      const latest = draft && !draft.isNew ? view.pools.find((p) => p.id === draft.id) : undefined;
+      if (draft && latest && shown.current) {
+        const next = draftFromPool(latest);
+        const rebased = rebaseDraft(draft, shown.current, next);
+        setDraft(rebased.draft);
+        shown.current = next;
+        toast(t(rebased.clash ? "execution.pool_conflict_clash" : "execution.pool_conflict_kept"));
+      } else if (draft && !draft.isNew) {
+        // deleted elsewhere: what was typed stays, and saving it is creating the pool again, as the card says
+        setDraft({ ...draft, isNew: true });
+        shown.current = null;
+        toast(t("execution.pool_deleted_elsewhere"));
+      } else {
+        toast(t("execution.pool_conflict_kept"));
+      }
+    }
     if (!view || dirty) return;
     if (selectedID && view.pools.some((p) => p.id === selectedID)) {
       const found = view.pools.find((p) => p.id === selectedID);
-      if (found) setDraft(draftFromPool(found));
+      if (found) showPool(found);
       return;
     }
     if (view.pools.length > 0) {
       setSelectedID(view.pools[0].id);
-      setDraft(draftFromPool(view.pools[0]));
+      showPool(view.pools[0]);
     } else if (!draft?.isNew) {
       setSelectedID(null);
       setDraft(null);
@@ -338,15 +390,15 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     };
     setBusy(true);
     try {
-      await saveExecutionPool(cfg, view.revision);
+      await saveExecutionPool(cfg, editBase.current ?? view.revision);
       setDirty(false);
       setSelectedID(id);
       toast(t("execution.pool_saved", { pool: cfg.name || id }));
       reload();
     } catch (e) {
       if (isRevisionConflict(e)) {
-        toast(t("execution.pool_conflict"));
-        setDirty(false);
+        // what was typed stays; the reload says what changed, and the next save is checked against its revision
+        rebaseOnLoad.current = true;
         reload();
       } else {
         toast(errorText(e));
@@ -461,7 +513,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                     type="button"
                     onClick={() => {
                       setSelectedID(p.id);
-                      setDraft(draftFromPool(p));
+                      showPool(p);
                       setDirty(false);
                       setResolveResult(null);
                     }}

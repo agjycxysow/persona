@@ -721,9 +721,9 @@ func (s *Service) saveExecutionPool(ctx context.Context, in proto.ExecutionPoolC
 
 	// Preserve legacy_ref when materializing a previously synthesized legacy pool or updating an existing one.
 	if idx >= 0 {
-		checked.LegacyRef = cmp.Or(checked.LegacyRef, r.catalog[idx].LegacyRef)
-	} else if legacyRef := s.detectLegacyPoolRef(ctx, checked.ID.String()); legacyRef != "" {
-		checked.LegacyRef = legacyRef
+		checked.LegacyRef = r.catalog[idx].LegacyRef
+	} else {
+		checked.LegacyRef = s.detectLegacyPoolRef(ctx, checked.ID.String())
 	}
 	checked.Source = proto.PoolSourceExplicit
 	checked.Updated = now

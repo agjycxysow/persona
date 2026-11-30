@@ -121,8 +121,9 @@ func TestOrcaNewTerminalOpensInTheFolder(t *testing.T) {
 	if len(creates) != 1 {
 		t.Fatalf("terminal.create %v", o.Trace("terminal.create"))
 	}
-	if got := creates[0]["command"]; got != "cd "+shellQuote(sub) {
-		t.Errorf("command = %v, want cd into %s", got, sub)
+	// The folder by its physical path, as the read guard resolved it (on macOS t.TempDir() is behind a link).
+	if got, want := creates[0]["command"], "cd "+shellQuote(resolved(t, sub)); got != want {
+		t.Errorf("command = %v, want %s", got, want)
 	}
 	if got := creates[0]["startupCommandDelivery"]; got != "shell-ready" {
 		t.Errorf("startupCommandDelivery = %v", got)
@@ -169,7 +170,7 @@ func TestOrcaNewTerminalOutsideAWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	creates := o.Params("terminal.create")
-	if len(creates) != 1 || creates[0]["worktree"] != "id:wt-proj" || creates[0]["command"] != "cd "+shellQuote(other) {
+	if len(creates) != 1 || creates[0]["worktree"] != "id:wt-proj" || creates[0]["command"] != "cd "+shellQuote(resolved(t, other)) {
 		t.Errorf("terminal.create %v", o.Trace("terminal.create"))
 	}
 }

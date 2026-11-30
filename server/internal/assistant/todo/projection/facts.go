@@ -57,6 +57,8 @@ type Facts struct {
 	SeenAt          *time.Time   `json:"seen_at,omitempty"`
 	PartOf          string       `json:"part_of,omitempty"`
 	After           []string     `json:"after,omitempty"`
+	// ExternalRun is the generic workflow run bound to the to-do (#16160); nil unless one is linked.
+	ExternalRun *assistantwire.TodoExternalRun `json:"external_run,omitempty"`
 	// Ask is the to-do's own open ask, DecisionReview its decision round and whether the owner chose Don't handle on it.
 	Ask            *Ask            `json:"ask,omitempty"`
 	DecisionReview *DecisionReview `json:"decision_review,omitempty"`

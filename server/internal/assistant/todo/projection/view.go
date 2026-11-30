@@ -564,6 +564,16 @@ func (r *reading) canWait() (placement, bool) {
 // retries its moment's model failure; within each kind the first such run in the list's order (the newest link first)
 // decides. queued needs the start's admission queue, which the plan keeps and the list does not carry yet.
 func (r *reading) working() (placement, bool) {
+	if r.f.TodosV2 && r.f.ExternalRun != nil &&
+		(r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusRunning || r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting) {
+		text := r.f.ExternalRun.Summary
+		if text == "" {
+			text = string(r.f.ExternalRun.Status)
+		}
+		p := r.at(assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning)
+		p.Line, p.Since = line(assistantwire.TodoLineKeyWorking, "run", r.f.ExternalRun.Source, "text", text), utc(r.f.ExternalRun.UpdatedAt)
+		return p, true
+	}
 	for _, rn := range r.runs {
 		if rn.kind != runRunning && rn.kind != runPersona {
 			continue
@@ -687,6 +697,9 @@ func (r *reading) finish() (time.Time, *assistantwire.TodoLine, bool) {
 		}
 		return at, line(assistantwire.TodoLineKeyFinished, "run", rn.title()), true
 	}
+	if r.f.TodosV2 && r.f.ExternalRun != nil && r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusDone {
+		return r.f.ExternalRun.UpdatedAt, line(assistantwire.TodoLineKeyFinished, "run", r.f.ExternalRun.Source), true
+	}
 	if rn, ok := firstRun(r.runs, runUnread); ok {
 		return rn.since(), line(assistantwire.TodoLineKeyFinished, "run", rn.title()), true
 	}
@@ -805,6 +818,10 @@ func (r *reading) someday() (placement, bool) {
 func (r *reading) rest() placement {
 	f := r.f
 	p := r.at(assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo, assistantwire.TodoReasonRest)
+	if f.TodosV2 && f.ExternalRun != nil &&
+		(f.ExternalRun.Status == assistantwire.TodoExternalRunStatusFailed || f.ExternalRun.Status == assistantwire.TodoExternalRunStatusCancelled) {
+		p.Line, p.Since = line(assistantwire.TodoLineKeyFinished, "run", f.ExternalRun.Source), utc(f.ExternalRun.UpdatedAt)
+	}
 	failed := f.StartError != ""
 	linked := slices.ContainsFunc(f.Agents, func(a Agent) bool { return a.DismissedAt == nil })
 	if f.Unreached || !failed && (f.Kind == kindConcern || !linked && f.Origin == "") {

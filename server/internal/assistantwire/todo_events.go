@@ -1,5 +1,7 @@
 package assistantwire
 
+import "time"
+
 const (
 	// EventTodoChanged travels from the assistant to the hub; extensions receive event.todo.changed with todos.read.
 	EventTodoChanged = "todo.changed"
@@ -24,6 +26,16 @@ type TodoEventResponsible struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
+// TodoEventExternalRun is the generic workflow run bound to the to-do, as extensions are told of it (#16160).
+type TodoEventExternalRun struct {
+	Source    string                `json:"source"`
+	RunID     TodoExternalRunID     `json:"run_id"`
+	Status    TodoExternalRunStatus `json:"status"`
+	Summary   string                `json:"summary,omitempty"`
+	URL       string                `json:"url,omitempty"`
+	UpdatedAt time.Time             `json:"updated_at"`
+}
+
 // The kinds of change a TodoChangedEvent says.
 const (
 	TodoCreated = "created"
@@ -38,7 +50,8 @@ const (
 // it changes too when the task is moved to another; left out for a todo nobody supervises. Kind is "concern" for
 // something the owner raised in the main conversation (#3561), which is done only once its outcome was reported to
 // them (a decision of source reported); left out for a to-do or a task. It never changes. Responsible is the external
-// responsible party when set (#12712); nil when none is set.
+// responsible party when set (#12712); nil when none is set. ExternalRun is the generic workflow run binding when
+// present (#16160); nil when none is linked.
 type TodoChangedEvent struct {
 	ID          string                `json:"id"`
 	Title       string                `json:"title"`
@@ -47,6 +60,7 @@ type TodoChangedEvent struct {
 	Supervisor  string                `json:"supervisor,omitempty"`
 	Kind        string                `json:"kind,omitempty"`
 	Responsible *TodoEventResponsible `json:"responsible,omitempty"`
+	ExternalRun *TodoEventExternalRun `json:"external_run,omitempty"`
 	What        string                `json:"what"`
 }
 

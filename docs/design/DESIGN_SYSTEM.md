@@ -2608,11 +2608,11 @@ is busy. Its choices are disabled while delivery is pending. A confirmed answer 
 answer keeps the question visible for checking in the terminal. If the question or Agent goes away before delivery,
 the app explains why the answer could not be delivered.
 
-Web task decisions open **Other…** inside the card on To-dos and Needs you (#18012). The field gets focus and the card
-keeps the question visible. **Cancel** returns focus to **Other…**, and **Send answer** shows **Sending answer…** before
-the hub replies. A refusal leaves the draft in place. The decision's round travels with the answer, and the hub's
-receipt distinguishes an answer it recorded from one it could not deliver. **Ask in main chat** is still available
-for discussing the question.
+Web task decisions render a compact inline custom-instruction input directly beneath the options on To-dos and Needs you
+(#18012). The field stays idle without stealing focus on mount, keeps the question visible while composing, and **Send**
+(or `Enter` / `Cmd/Ctrl+Enter`, guarded against IME composition) shows **Sending answer…** before the hub replies. A
+refusal leaves the draft in place. The decision's round travels with the answer, and the hub's receipt distinguishes an
+answer it recorded from one it could not deliver. **Ask in main chat** is still available for discussing the question.
 
 Expired assistant questions (#9731) keep one home on their question to-do. The shared `ask` payload puts them in **Needs you**, not **In progress**, without inventing an Agent or supervisor. On the web, the existing question card displays the original choices and descriptions inside that row: a single choice sends on one tap, while several questions or multiple selections keep the existing complete-form submission. Its answer goes through the to-do's late-answer route, not the expired interaction. **Later** defers only this browser's current question round; opening the to-do preserves its existing explicit close/drop controls. A failed answer keeps the original form usable. This adds no style, typography token or pending-request list.
 

@@ -543,6 +543,8 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/todos/{id}/decisions":                 "manager",
 		"PUT /api/v1/todos/{id}/agents/{mid}/{sid}":         "path",
 		"DELETE /api/v1/todos/{id}/agents/{mid}/{sid}":      "path",
+		"PUT /api/v1/todos/{id}/external-run":               "manager",
+		"DELETE /api/v1/todos/{id}/external-run":            "manager",
 		"PUT /api/v1/todos/{id}/spaces/{mid}/{space...}":    "path",
 		"DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}": "path",
 		"POST /api/v1/extensions/-/self/market/refresh":     "manager",
