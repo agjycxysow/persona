@@ -1,4 +1,11 @@
 {
+  "dictate_starting": "正在启动麦克风…",
+  "dictate_listening": "正在聆听…",
+  "dictate": "开始语音输入",
+  "dictate_stop": "结束语音输入",
+  "dictate_finishing": "正在完成转写",
+  "dictate_permission": "请允许使用麦克风后再试。",
+  "dictate_retry": "语音转写未完成，请重试。",
   "skills_changed": "执行环境已变化，草稿已保留。请移除所选技能并重新选择。",
   "reference_load_failed": "无法加载引用。草稿已保留，请重试。",
   "cmd_continue_word": "/继续",
@@ -39,5 +46,10 @@
   "see_files": "请查看附件",
   "confirm_run_title": "执行 {word}？",
   "confirm_ok": "确定",
-  "confirm_cancel": "取消"
+  "confirm_cancel": "取消",
+  "dictate_cancel": "取消语音输入（Esc）",
+  "dictate_speech_permission": "请允许使用语音识别后再试。",
+  "dictate_no_mic": "未检测到可用的麦克风。",
+  "dictate_network": "浏览器语音服务不可用。",
+  "dictate_service_unavailable": "语音转写服务不可用，请检查设置后重试。"
 }

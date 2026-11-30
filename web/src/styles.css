@@ -1038,3 +1038,10 @@ select:not([multiple], [size], .appearance-none) {
 
 /* The phone's tab bar (views/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
 :root[data-kb] [data-phone-tabs] { display: none; }
+
+/* The recording indicator respects the system motion preference. */
+
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-recording-dot { animation: dictation-dot 1.8s ease-in-out infinite; }
+}
+@keyframes dictation-dot { 50% { opacity: .5; } }

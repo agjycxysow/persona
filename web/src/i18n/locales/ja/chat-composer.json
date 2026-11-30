@@ -1,4 +1,11 @@
 {
+  "dictate_starting": "マイクを起動中…",
+  "dictate_listening": "聞き取り中…",
+  "dictate": "音声入力を開始",
+  "dictate_stop": "音声入力を終了",
+  "dictate_finishing": "文字起こしを完了中",
+  "dictate_permission": "音声入力にはマイクの使用を許可してください。",
+  "dictate_retry": "音声入力を完了できませんでした。もう一度お試しください。",
   "skills_changed": "実行環境が変わりました。下書きは保持されています。選択したスキルを削除して選び直してください。",
   "reference_load_failed": "参照を読み込めませんでした。下書きは残っています。もう一度お試しください。",
   "cmd_continue_word": "/続行",
@@ -39,5 +46,10 @@
   "see_files": "添付ファイルを見てください",
   "confirm_run_title": "{word} を実行しますか？",
   "confirm_ok": "確定",
-  "confirm_cancel": "キャンセル"
+  "confirm_cancel": "キャンセル",
+  "dictate_cancel": "音声入力をキャンセル（Esc）",
+  "dictate_speech_permission": "音声認識の使用を許可してください。",
+  "dictate_no_mic": "使用できるマイクがありません。",
+  "dictate_network": "ブラウザの音声サービスを利用できません。",
+  "dictate_service_unavailable": "音声文字起こしサービスを利用できません。設定を確認してもう一度お試しください。"
 }
