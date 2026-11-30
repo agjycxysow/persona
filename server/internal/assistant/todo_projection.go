@@ -210,6 +210,15 @@ func (s *Service) applyTodoReadiness(ctx context.Context, row *listedTodo, readi
 	slices.SortFunc(readiness.active, func(a, b db.TodoBlockerRow) int {
 		return strings.Compare(a.ID, b.ID)
 	})
+	if v2 && s.todoBlockerDB() != nil {
+		row.After = nil
+		for _, blocker := range readiness.active {
+			if blocker.Kind == todoBlockerKindTodoDone {
+				row.After = append(row.After, blocker.TargetRef)
+			}
+		}
+		row.After = cleanIDs(row.After)
+	}
 	var waitedOn map[wireids.TodoID]bool
 	for _, b := range readiness.active {
 		view := assistantwire.TodoActiveBlocker{
@@ -668,14 +677,6 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 	f.RepoGate = repoGateProjection(t.RepoGate)
 	f.ActiveBlockers = t.ActiveBlockers
 	f.BlockerWaits = t.readinessWaits
-	if t.ActiveBlockers != nil {
-		f.After = nil
-		for _, edge := range t.ActiveBlockers {
-			if edge.Kind == assistantwire.TodoActiveBlockerKindTodoDone {
-				f.After = append(f.After, edge.TargetRef)
-			}
-		}
-	}
 	if f.BlockerWaits == nil {
 		for _, b := range t.ActiveBlockers {
 			f.BlockerWaits = append(f.BlockerWaits, activeBlockerWait(b))

@@ -192,7 +192,7 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	}
 	v, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(live Todo) bool {
 		t = live
-		return live.DoneAt == nil
+		return !live.closedForGood()
 	}, func(v *Supervision) bool {
 		if requireSupervisor != "" {
 			cur := cmp.Or(v.Supervisor, t.Origin)

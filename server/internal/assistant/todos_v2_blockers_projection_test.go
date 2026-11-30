@@ -625,6 +625,28 @@ func TestTodosV2PrerequisiteTargetsOnListAndDetail(t *testing.T) {
 	}
 }
 
+func TestTodosV2CanonicalTodoDoneEdgeProjectsIntoAfter(t *testing.T) {
+	st := newMemBlockerStore()
+	s, _ := newQuietServiceOn(t, st)
+	e := &todoEnv{t: t, s: s}
+	dep := e.create("Prepare release checklist")
+	dependent := e.create("Use the release checklist")
+	setBlockersTodosV2Flag(t, s, true, false)
+	if _, err := s.AddTodoBlocker(t.Context(), dependent.ID, todoBlockerKindTodoDone, dep.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var list todosList
+	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/todos", "").Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range list.Todos {
+		if row.ID == dependent.ID && !slices.Equal(row.After, []string{dep.ID}) {
+			t.Fatalf("canonical prerequisite did not reach the listed after projection: %+v", row.After)
+		}
+	}
+}
+
 func TestTodosV2MissingPrerequisiteUsesLocalizedLabel(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
