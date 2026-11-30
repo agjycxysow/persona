@@ -1638,13 +1638,17 @@ Use an invalidation revision as the task key and handle the flag after completio
   Run on every build, such a stage also makes everything that reads the plist (App Intents, the signature) run again on
   every build, so the stamp runs in Release only ("What a development build redid with nothing changed", #10713).
 
-### iOS 18.6 floor
+### iOS 18.3 floor
 
-- **The iPhone and iPad app runs from iOS 18.6** (2026-11-17, #6730; the watch from watchOS 10, visionOS from 26). The
-  build at that target is the check: an unguarded iOS 26 symbol fails with "is only available in iOS 26.0 or newer". Wrap
-  it in `if #available(iOS 26.0, *)` with the older behavior under `else`, or go through
-  `apple/Persona/DesignSystem/SystemCompat.swift`. Running it needs the iOS 18.6 simulator runtime (8.86 GB,
-  `xcodebuild -downloadPlatform iOS -buildVersion 18.6`; an interrupted download resumes).
+- **The iPhone and iPad app runs from iOS 18.3** (#18602; 18.6 from 2026-11-17, #6730; the watch from watchOS 10,
+  visionOS from 26). The build at that target is the check: an unguarded iOS 26 symbol fails with "is only available in
+  iOS 26.0 or newer", and one from 18.4 to 18.6 the same way. Wrap it in `if #available(iOS 26.0, *)` with the older
+  behavior under `else`, or go through `apple/Persona/DesignSystem/SystemCompat.swift`.
+- **There is no iOS 18.3.0 simulator.** Apple's only release iOS 18.3 simulator runtime is 18.3.1 (22D8075), and a point
+  release adds no API, so the floor lane (`scripts/ci/apple.sh ios18`) runs on it (8.72 GB,
+  `xcodebuild -downloadPlatform iOS -buildVersion 18.3.1`; an interrupted download resumes). The hosted macos-15 image
+  has the 18.5 and 18.6 simulators but not 18.3.1, so every hosted run downloads it, inside the step's 1200-second budget.
+  `test_apple_ci.py` keeps the lane's runtime on `apple/project.yml`'s deployment target.
 - **A same-named stand-in calls itself on iOS.** visionOS's `apple/Vision/Compat/SwiftUICompat.swift` can reuse the system
   names because visionOS marks those modifiers unavailable. On iOS the system modifier exists, only newer than the target:
   the module's own overload wins, and its `if #available { navigationSubtitle(…) }` calls itself. iOS helpers get their

@@ -51,7 +51,7 @@ def main():
     parser.add_argument("runtimes_json", nargs="?")
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--platform", choices=("iOS", "watchOS"), default="iOS")
-    parser.add_argument("--version", choices=("26.0", "18.6"), default="26.0")
+    parser.add_argument("--version", choices=("26.0", "18.3.1"), default="26.0")
     args = parser.parse_args()
     if args.download:
         if args.runtimes_json is not None:

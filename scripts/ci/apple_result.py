@@ -10,6 +10,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from perf_report import query, statuses
 
+# The ios18 lane's simulator: the deployment floor's only release runtime (iOS 18.3, #18602).
+FLOOR_RUNTIME = "18.3.1"
+
 # #10261: these two XCTest cases exercise ChatStore's native deinit. A crash
 # in another method of the same class, or an ordinary assertion here, is red.
 KNOWN_RESTARTS = {
@@ -80,10 +83,10 @@ def verify_destination(bundle, device_id, runner=None, *, known_aborts=(), xcode
     for group in groups:
         device = group.get("device") if isinstance(group, dict) else None
         if not isinstance(device, dict) or (device.get("platform"), device.get("osVersion"), device.get("deviceId")) != (
-                "iOS Simulator", "18.6", device_id):
-            raise ValueError(f"result did not run on the requested iOS 18.6 simulator {device_id}")
+                "iOS Simulator", FLOOR_RUNTIME, device_id):
+            raise ValueError(f"result did not run on the requested iOS {FLOOR_RUNTIME} simulator {device_id}")
     device = groups[0]["device"]
-    print(f"apple-ci: xcresult destination: {device.get('modelName')} iOS 18.6 ({device.get('osBuildNumber')})")
+    print(f"apple-ci: xcresult destination: {device.get('modelName')} iOS {FLOOR_RUNTIME} ({device.get('osBuildNumber')})")
     failures = summary.get("testFailures")
     if summary.get("result") == "Passed" and summary.get("failedTests") == 0 and failures == []:
         if summary.get("skippedTests") == 0 and xcode_status == 0:
@@ -125,7 +128,7 @@ def main():
     parser.add_argument("required_suites", nargs="*")
     parser.add_argument("--ios18", nargs=2, metavar=("DEVICE_ID", "XCODE_LOG"),
                         help="check the floor runtime and audit its test-host restarts")
-    parser.add_argument("--xcode-status", type=int, default=0, help="original iOS 18.6 xcodebuild exit status")
+    parser.add_argument("--xcode-status", type=int, default=0, help="original iOS floor xcodebuild exit status")
     args = parser.parse_args()
     errors = []
     known_aborts = set()

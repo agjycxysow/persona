@@ -414,7 +414,7 @@ private struct TodosChatSearch: Identifiable {
 /// +, with the search field under the title. The calm list, a list with no rows, Today and Upcoming have no Filter; when
 /// it comes back it takes the toolbar's free leading slot, so no row moves. + starts the to-do in the place shown, the
 /// one prominent action in a place's empty state too. Toolbar items are chosen on the view, since a toolbar's
-/// builder cannot ask the OS (docs/lessons/ios.md "iOS 18.6 floor"). Its own modifier reading the model's few flags,
+/// builder cannot ask the OS (docs/lessons/ios.md "iOS 18.3 floor"). Its own modifier reading the model's few flags,
 /// never its layout, so a choice or a count redraws the toolbar and a landing does not (P5).
 private struct TodosFootBar: ViewModifier {
     var model: TodosListModel
@@ -643,7 +643,7 @@ struct TodosViewMenu: View {
 /// Where ⋯ goes: on iOS 27, built with its SDK, the bar's own overflow menu (`ToolbarOverflowMenu`, spoken "More"), so
 /// whatever no longer fits the bars lands in the same ⋯ (DECISIONS 11-21; the HIG's "use the system overflow menu");
 /// before it, `TodosViewMenu` as the bar's trailing item. Chosen on the view, since a toolbar's builder cannot ask the
-/// OS (docs/lessons/ios.md "iOS 18.6 floor").
+/// OS (docs/lessons/ios.md "iOS 18.3 floor").
 private struct TodosViewOptions: ViewModifier {
     var model: TodosListModel
     /// The place's name, for why a project's place does not group by project.

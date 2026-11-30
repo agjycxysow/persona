@@ -47,7 +47,7 @@ def make_full_green_jobs(*, omit_platform=None, skip_optional_ios=True, fail_job
     ]
     if skip_optional_ios:
         jobs.append({
-            "name": "iOS and Watch / iOS 18.6 compatibility (Xcode 26.3)",
+            "name": "iOS and Watch / iOS 18.3 compatibility (Xcode 26.3)",
             "status": "completed",
             "conclusion": "skipped",
         })

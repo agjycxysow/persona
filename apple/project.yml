@@ -37,7 +37,7 @@ configFiles:
   Release: Config.xcconfig
 options:
   deploymentTarget:
-    iOS: "18.6"
+    iOS: "18.3"
     watchOS: "10.0"
     visionOS: "26.0"
   # The String Catalogs' source language: the Chinese text is the key (docs/apple/ios.md「Interface language」). The Info.plists say

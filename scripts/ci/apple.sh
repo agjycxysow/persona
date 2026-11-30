@@ -1,6 +1,6 @@
 #!/bin/bash
 # Public, local-runnable Apple checks. Requires XcodeGen, Python 3 and rsync.
-# The default lane uses macOS 26 and Xcode 26.0.x; ios18 uses the 18.6 simulator.
+# The default lane uses macOS 26 and Xcode 26.0.x; ios18 uses the deployment floor's simulator (iOS 18.3.1).
 # Usage: scripts/ci/apple.sh [all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic]
 # Cache CI_SPM_CACHE (default ~/Library/Caches/persona-ci/spm); keep the printed
 # output directory's *.xcresult bundles when investigating failures.
@@ -22,7 +22,7 @@ fi
 XCODE_VERSION=$(xcodebuild -version)
 printf '%s\n' "$XCODE_VERSION"
 if [ "$LANE" = ios18 ]; then
-  # A local newer compiler can run the same 18.6 binary checks; CI selects 26.3.
+  # A local newer compiler can run the same floor binary checks; CI selects 26.3.
   XCODE_MAJOR=$(sed -n 's/^Xcode \([0-9]*\).*/\1/p' <<< "$XCODE_VERSION")
   [ "${XCODE_MAJOR:-0}" -ge 26 ] || { printf 'apple-ci: FAIL Xcode 26 or newer is required\n' >&2; exit 1; }
 else
@@ -272,17 +272,18 @@ fi
 if [ "$LANE" = ios18 ]; then
   runtimes="$OUTPUT/runtimes-iOS-before.json"
   ci_run 'List installed simulator runtimes' 120 bash -c 'xcrun simctl list runtimes -j > "$1"' -- "$runtimes"
-  if ! IOS_RUNTIME=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --version 18.6); then
-    ci_run 'Download iOS 18.6 simulator runtime' 1200 xcodebuild -downloadPlatform iOS -buildVersion 18.6
+  # The deployment target is 18.3; Apple's only release iOS 18.3 simulator runtime is 18.3.1 (#18602).
+  if ! IOS_RUNTIME=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --version 18.3.1); then
+    ci_run 'Download iOS 18.3.1 simulator runtime' 1200 xcodebuild -downloadPlatform iOS -buildVersion 18.3.1
     runtimes="$OUTPUT/runtimes-iOS-after.json"
     ci_run 'List downloaded simulator runtimes' 120 bash -c 'xcrun simctl list runtimes -j > "$1"' -- "$runtimes"
-    IOS_RUNTIME=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --version 18.6)
+    IOS_RUNTIME=$(python3 "$CI_ROOT/scripts/ci/apple_runtime.py" "$runtimes" --version 18.3.1)
   fi
   resolve Persona
 fi
 if [ "$LANE" != packages ] && [ "$LANE" != ios-build ] && [ "$LANE" != ios-core-only ]; then
   if [ "$LANE" = ios18 ]; then
-    IOS_VERSION=18.6
+    IOS_VERSION=18.3.1
     IOS_PHONE="iPhone 16 Pro"
     IOS_TABLET="iPad (10th generation)"
     BUILD_SECONDS=3600
@@ -538,7 +539,7 @@ fi
     about_visual() {
       local name="$1" suite="$2" device="$3"
       mkdir -p "$OUTPUT/$name-shots"
-      test_batch "$name" "iOS 18.6 $suite" 600 env "TEST_RUNNER_PERSONA_SHOTS=$OUTPUT/$name-shots" \
+      test_batch "$name" "iOS $IOS_VERSION $suite" 600 env "TEST_RUNNER_PERSONA_SHOTS=$OUTPUT/$name-shots" \
         "${IOS_COMMON[@]}" -destination "platform=iOS Simulator,id=$device" -destination-timeout 120 \
         -testLanguage en -testRegion US "-only-testing:PersonaTests/$suite" \
         -resultBundlePath "$OUTPUT/$name.xcresult" test

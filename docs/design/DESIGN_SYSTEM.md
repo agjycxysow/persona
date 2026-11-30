@@ -420,14 +420,14 @@ drawn in gray at the end of the call's row: the call did not run, so it is not a
 
 Source: `apple/Shared/Design/Theme.swift:11-39`, `apple/Shared/Design/StyleSpec.swift`. Style and theme color are independent axes; `StyleSpecTests` checks every pair. New code never switches on `AppStyle`. It reads the composed spec. Web has one look (the Beautiful style). Android has Glass, Brief and Board, so only Glass is common to both platforms.
 
-**Before iOS 26** (the iPhone and iPad app runs from iOS 18.6, #6730) there is no Liquid Glass. The `glass` surface draws
+**Before iOS 26** (the iPhone and iPad app runs from iOS 18.3, #6730, #18602) there is no Liquid Glass. The `glass` surface draws
 visionOS's material instead (`.regularMaterial`, the tint washed over it), `glass` buttons draw the `bordered` style's,
 and `GlassGroup` stands in for `GlassEffectContainer`. Other iOS 26-only modifiers go through
 `apple/Persona/DesignSystem/SystemCompat.swift` (`navigationSubtitleWhenSupported`, `listRowVerticalInsets`,
 `scrollEdgeEffectHiddenWhenSupported`, `safeAreaBarWhenSupported`, …): on iOS 26 each is the system modifier, so every
 screen there is unchanged; before it, the nearest older behavior or nothing. Toolbar items that need iOS 26
 (`ToolbarSpacer`, `sharedBackgroundVisibility`) are chosen on the view: `ToolbarContentBuilder` cannot take
-`if #available` (`docs/lessons/ios.md`, "iOS 18.6 floor").
+`if #available` (`docs/lessons/ios.md`, "iOS 18.3 floor").
 
 The retired native Mac's window chrome a style could bring (`StyleSpec.MacChrome`; Lark's followed the Feishu desktop
 window, #5598) went with the rest of the Mac-only code (#13399); `docs/design/DECISIONS.md` keeps what it was.

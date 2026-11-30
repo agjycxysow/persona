@@ -1,6 +1,6 @@
 import SwiftUI
 
-// iOS 26 modifiers the app uses from iOS 18.6 on (#6730). On iOS 26 each one is the system modifier, unchanged; before it,
+// iOS 26 modifiers the app uses from iOS 18.3 on (#6730, #18602). On iOS 26 each one is the system modifier, unchanged; before it,
 // the nearest older behavior, or nothing where the effect it adjusts (Liquid Glass, the soft scroll edge) does not exist.
 // On visionOS the calls resolve to `apple/Vision/Compat/SwiftUICompat.swift`. A same-named overload would call itself:
 // these keep their own names.

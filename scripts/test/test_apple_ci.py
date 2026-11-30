@@ -292,6 +292,18 @@ class AppleCIPreparationTests(unittest.TestCase):
         for lane in ('ios', 'ios-focused', 'ios-regressions'):
             current = script.replace('ci_run "Download matching $platform 26.0 simulator runtime" 1200 python3 "$CI_ROOT/scripts/ci/apple_runtime.py" --platform "$platform" --download',
                                      'ci_run "Download matching $platform 26.0 simulator runtime" 1200 xcodebuild -downloadPlatform "$platform" -architectureVariant universal')
+            # The floor lane moved from iOS 18.6 to 18.3, whose only release simulator is 18.3.1 (#18602).
+            for floor, before in (
+                    ("ios18 uses the deployment floor's simulator (iOS 18.3.1).", "ios18 uses the 18.6 simulator."),
+                    ("run the same floor binary checks", "run the same 18.6 binary checks"),
+                    ("  # The deployment target is 18.3; Apple's only release iOS 18.3 simulator runtime is 18.3.1 (#18602).\n", ""),
+                    ("--version 18.3.1)", "--version 18.6)"),
+                    ("'Download iOS 18.3.1 simulator runtime' 1200 xcodebuild -downloadPlatform iOS -buildVersion 18.3.1",
+                     "'Download iOS 18.6 simulator runtime' 1200 xcodebuild -downloadPlatform iOS -buildVersion 18.6"),
+                    ("    IOS_VERSION=18.3.1\n", "    IOS_VERSION=18.6\n"),
+                    ('"iOS $IOS_VERSION $suite"', '"iOS 18.6 $suite"')):
+                self.assertIn(floor, current)
+                current = current.replace(floor, before)
             current = current.replace('      --output "$watch_log" --stop "$watch_log/stop" --seconds "$seconds" \\\n      --derived-data "$output/ios-tests" &',
                                      '      --output "$watch_log" --stop "$watch_log/stop" --seconds "$seconds" &')
             current = current.replace(link_app, '''  # The independent Link package contains only Persona Screen, built as mac-link.sh builds it; PersonaScreenCore's tests
@@ -853,8 +865,8 @@ class AppleFloorResultsTests(unittest.TestCase):
             apple_result.verify_restarts(["xcodebuild finished"])
 
     def test_xcresult_destination_and_assertions_are_independent_of_known_restarts(self):
-        device = dict(platform="iOS Simulator", osVersion="18.6", deviceId="phone",
-                      modelName="iPhone 16 Pro", osBuildNumber="22G86")
+        device = dict(platform="iOS Simulator", osVersion="18.3.1", deviceId="phone",
+                      modelName="iPhone 16 Pro", osBuildNumber="22D8075")
         summary = dict(devicesAndConfigurations=[dict(device=device)], result="Passed",
                        failedTests=0, skippedTests=0, testFailures=[])
 
@@ -862,9 +874,9 @@ class AppleFloorResultsTests(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, json.dumps(summary), "")
 
         apple_result.verify_destination("test.xcresult", "phone", run)
-        with self.assertRaisesRegex(ValueError, "requested iOS 18.6"):
+        with self.assertRaisesRegex(ValueError, "requested iOS 18.3.1"):
             apple_result.verify_destination("test.xcresult", "other-phone", run)
-        for field, value in (("osVersion", "26.3"), ("platform", "iOS")):
+        for field, value in (("osVersion", "26.3"), ("osVersion", "18.6"), ("osVersion", "18.3"), ("platform", "iOS")):
             with self.subTest(field=field), patch.dict(device, {field: value}), self.assertRaises(ValueError):
                 apple_result.verify_destination("test.xcresult", "phone", run)
         with patch.dict(summary, result="Failed", failedTests=1, testFailures=[{"testName": self.known}]), \
@@ -878,7 +890,7 @@ class AppleFloorResultsTests(unittest.TestCase):
         known = apple_result.verify_restarts([self.suite_start, started, allocator, self.marker])
         self.assertEqual(known, {case})
         self.assertFalse(apple_result.verify_restarts([self.suite_start, started, self.marker]))
-        device = dict(platform="iOS Simulator", osVersion="18.6", deviceId="phone")
+        device = dict(platform="iOS Simulator", osVersion="18.3.1", deviceId="phone")
         failure = dict(targetName="PersonaTests", testIdentifierString=case, failureText="Test crashed with signal abrt.")
         summary = dict(devicesAndConfigurations=[dict(device=device)], result="Failed",
                        failedTests=1, skippedTests=0, testFailures=[failure])
@@ -1098,13 +1110,23 @@ class AppleRuntimeTests(unittest.TestCase):
                 self.assertIsNone(apple_runtime.select([runtime]))
         self.assertIsNone(apple_runtime.select([]))
 
-    def test_floor_requires_exactly_available_stable_ios_18_6(self):
-        exact = self.runtime("18.6")
-        others = [self.runtime("18.5"), self.runtime("18.6.1"), self.runtime("26.0"),
-                  self.runtime("18.6", False), self.runtime("18.6", name="iOS 18.6 beta"),
-                  self.runtime("18.6", platform="watchOS")]
-        self.assertIsNone(apple_runtime.select(others, version="18.6"))
-        self.assertEqual(apple_runtime.select(others + [exact], version="18.6"), exact["identifier"])
+    def test_floor_requires_exactly_available_stable_ios_18_3_1(self):
+        exact = self.runtime("18.3.1")
+        others = [self.runtime("18.3"), self.runtime("18.2"), self.runtime("18.4"), self.runtime("18.6"),
+                  self.runtime("26.0"), self.runtime("18.3.1", False), self.runtime("18.3.1", name="iOS 18.3.1 beta"),
+                  self.runtime("18.3.1", platform="watchOS")]
+        self.assertIsNone(apple_runtime.select(others, version="18.3.1"))
+        self.assertEqual(apple_runtime.select(others + [exact], version="18.3.1"), exact["identifier"])
+
+    def test_floor_lane_runs_the_deployment_targets_release(self):
+        # The floor lane runs the deployment target's own release (#18602): 18.3 ships as the 18.3.1 simulator only.
+        target = yaml.safe_load((ROOT / "apple/project.yml").read_text())["options"]["deploymentTarget"]["iOS"]
+        script = SCRIPT.read_text()
+        runtime = re.search(r"^    IOS_VERSION=(18\.[0-9.]+)$", script, re.M).group(1)
+        self.assertEqual(runtime.split(".")[:2], target.split(".")[:2])
+        self.assertEqual(apple_result.FLOOR_RUNTIME, runtime)
+        self.assertIn(f'apple_runtime.py" "$runtimes" --version {runtime})', script)
+        self.assertIn(f"xcodebuild -downloadPlatform iOS -buildVersion {runtime}", script)
 
     def test_watch_runtime_is_selected_separately_from_ios(self):
         ios = self.runtime("26.0.1")
@@ -1366,10 +1388,10 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                     "identifier": "com.apple.CoreSimulator.SimRuntime.watchOS-26-0",
                 },
                 {
-                    "version": "18.6",
+                    "version": "18.3.1",
                     "isAvailable": True,
-                    "name": "iOS 18.6",
-                    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-6",
+                    "name": "iOS 18.3.1",
+                    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-3-1",
                 },
             ]
         }

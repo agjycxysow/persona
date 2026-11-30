@@ -33,8 +33,8 @@ These are the cross-module traps that Agents hit most often. The topic index and
   PR. Raising the minimum is the user's decision (`docs/lessons/ios.md`, "Minimum compatible compiler").
 - The watch app targets watchOS 10 and compiles all of `Shared/`: only watchOS 10 APIs, with `#available` fallbacks (`Color.blended`, not `Color.mix`);
   `sim.sh` leaves the watch out, so check a `Shared/` change with `sim.sh --with-watch` (it says so; `docs/operations/testing.md`, "Development builds").
-- The iPhone and iPad app targets iOS 18.6 (#6730): an iOS 26 API gets `if #available(iOS 26.0, *)` with the older behavior, or a
-  `SystemCompat.swift` helper; toolbar items choose on the view, since `ToolbarContentBuilder` can't (`docs/lessons/ios.md`, "iOS 18.6 floor").
+- The iPhone and iPad app targets iOS 18.3 (#6730, #18602): an iOS 26 API gets `if #available(iOS 26.0, *)` with the older behavior, or a
+  `SystemCompat.swift` helper; toolbar items choose on the view, since `ToolbarContentBuilder` can't (`docs/lessons/ios.md`, "iOS 18.3 floor").
 - Someone else's redeploy can wipe the hub's memory at any time: flows that span requests must be self-contained or persisted.
 - The hub's port belongs to `personad.socket` (socket activation) and versions switch blue-green with `personad hub switch`. Before going
   back to a binary that doesn't understand `LISTEN_FDS`, run `PERSONA_HUB_SOCKET=0 scripts/deploy/hub-systemd.sh`; to stop the hub, stop the
