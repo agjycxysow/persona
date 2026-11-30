@@ -21,10 +21,10 @@ func findTodoByTitleForTest(s *Service, title string) Todo {
 	return Todo{}
 }
 
-func TestTodosV2AfterBlockerMirrorTodoCreateAndFlagBypass(t *testing.T) {
+func TestTodosV2AfterBindingsTodoCreateAndFlagBypass(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("todos_v2_on_mirrors_completion_with_legacy_inputs", func(t *testing.T) {
+	t.Run("todos_v2_on_binds_completion_with_legacy_inputs", func(t *testing.T) {
 		st := newMemBlockerQueueStore()
 		f := newFakeHub().withMachine()
 		s := newServiceOn(t, f, st)
@@ -64,14 +64,14 @@ func TestTodosV2AfterBlockerMirrorTodoCreateAndFlagBypass(t *testing.T) {
 			t.Fatalf("ListTodoBlockersByTodo: %v", err)
 		}
 		if len(rows) != 1 {
-			t.Fatalf("expected 1 mirrored blocker row, got %+v", rows)
+			t.Fatalf("expected 1 dependency row, got %+v", rows)
 		}
 		if rows[0].Kind != todoBlockerKindTodoDone || rows[0].TargetRef != dep.ID || rows[0].State != db.TodoBlockerStateActive {
-			t.Fatalf("unexpected mirrored blocker row: %+v", rows[0])
+			t.Fatalf("unexpected dependency row: %+v", rows[0])
 		}
 	})
 
-	t.Run("todos_v2_off_bypasses_mirror_and_unlock_inputs", func(t *testing.T) {
+	t.Run("todos_v2_off_still_binds_legacy_after", func(t *testing.T) {
 		st := newMemBlockerQueueStore()
 		f := newFakeHub().withMachine()
 		s := newServiceOn(t, f, st)
@@ -106,16 +106,16 @@ func TestTodosV2AfterBlockerMirrorTodoCreateAndFlagBypass(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListActiveTodoBlockers: %v", err)
 		}
-		if len(rows) != 0 {
-			t.Fatalf("expected zero blocker rows when todos_v2=false, got %+v", rows)
+		if len(rows) != 1 || rows[0].TargetRef != dep.ID || !rows[0].LegacyAfter {
+			t.Fatalf("expected a stored After binding with Labs off, got %+v", rows)
 		}
 	})
 }
 
-func TestTodosV2AfterBlockerMirrorWithLegacyPlans(t *testing.T) {
+func TestTodosV2AfterBindingsWithLegacyPlans(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("saved_plan_mirrors_completion", func(t *testing.T) {
+	t.Run("saved_plan_binds_completion", func(t *testing.T) {
 		st := newMemBlockerQueueStore()
 		f := newFakeHub().withMachine()
 		s := newServiceOn(t, f, st)
@@ -175,7 +175,7 @@ func TestTodosV2AfterBlockerMirrorWithLegacyPlans(t *testing.T) {
 			t.Fatalf("ListTodoBlockersByTodo: %v", err)
 		}
 		if len(rows) != 1 || rows[0].Kind != todoBlockerKindTodoDone || rows[0].TargetRef != dep.ID {
-			t.Fatalf("expected mirrored todo_done blocker from task_plan, got %+v", rows)
+			t.Fatalf("expected todo_done dependency from task_plan, got %+v", rows)
 		}
 	})
 
@@ -294,13 +294,13 @@ func TestTodosV2AfterBlockerMirrorWithLegacyPlans(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListActiveTodoBlockers: %v", err)
 		}
-		if len(rows) != 0 {
-			t.Fatalf("expected zero blocker rows when todos_v2=false, got %+v", rows)
+		if len(rows) != 1 || rows[0].TargetRef != dep.ID || !rows[0].LegacyAfter {
+			t.Fatalf("expected a stored After binding with Labs off, got %+v", rows)
 		}
 	})
 }
 
-func TestTodosV2AfterBlockerMirrorReorganizePrunesStaleWithoutTouchingExternalPR(t *testing.T) {
+func TestTodosV2AfterBindingsReorganizeKeepsPrerequisitesAndExplicitPR(t *testing.T) {
 	ctx := context.Background()
 	st := newMemBlockerQueueStore()
 	f := newFakeHub().withMachine()
@@ -341,11 +341,6 @@ func TestTodosV2AfterBlockerMirrorReorganizePrunesStaleWithoutTouchingExternalPR
 		t.Fatal("expected child todo")
 	}
 
-	// Remove dep2 from the todo map so reorganizeTodos prunes it from child.After.
-	s.todos.mu.Lock()
-	delete(s.todos.todos, dep2.ID)
-	s.todos.mu.Unlock()
-
 	if _, err := s.reorganizeTodos(ctx, todoReorganizeRequest{
 		IDs:    []string{child.ID},
 		PartOf: &root2.ID,
@@ -362,17 +357,17 @@ func TestTodosV2AfterBlockerMirrorReorganizePrunesStaleWithoutTouchingExternalPR
 		byKey[r.Kind+"|"+r.TargetRef] = r
 	}
 	if r := byKey[todoBlockerKindTodoDone+"|"+dep1.ID]; r.State != db.TodoBlockerStateActive {
-		t.Fatalf("expected dep1 mirrored blocker to stay active, got %+v", r)
+		t.Fatalf("expected dep1 dependency to stay active, got %+v", r)
 	}
-	if r := byKey[todoBlockerKindTodoDone+"|"+dep2.ID]; r.State != db.TodoBlockerStateCancelled {
-		t.Fatalf("expected pruned dep2 mirrored blocker to be cancelled, got %+v", r)
+	if r := byKey[todoBlockerKindTodoDone+"|"+dep2.ID]; r.State != db.TodoBlockerStateActive {
+		t.Fatalf("expected dep2 dependency to stay active, got %+v", r)
 	}
-	if r := byKey[todoBlockerKindExternalPR+"|"+extPR]; r.State != db.TodoBlockerStateActive {
+	if r := byKey[todoBlockerKindPRMerged+"|"+extPR]; r.State != db.TodoBlockerStateActive {
 		t.Fatalf("expected external_pr blocker to stay active untouched, got %+v", r)
 	}
 }
 
-func TestTodosV2AfterBlockerMirrorSigTodoReadyIncludesUpstreamPRLinks(t *testing.T) {
+func TestTodosV2AfterBindingsSigTodoReadyIncludesUpstreamPRLinks(t *testing.T) {
 	ctx := context.Background()
 	st := newMemBlockerQueueStore()
 	f := newFakeHub().withMachine()
@@ -416,7 +411,8 @@ func TestTodosV2AfterBlockerMirrorSigTodoReadyIncludesUpstreamPRLinks(t *testing
 	if !ok {
 		t.Fatalf("expected sigTodoReady pending for %s", child.ID)
 	}
-	if !strings.Contains(sig.Detail, prURL) {
-		t.Fatalf("expected sigTodoReady Detail to contain upstream PR URL %q, got %q", prURL, sig.Detail)
+	entry, valid, retry := s.digestEntryChecked(ctx, sig, "")
+	if !valid || retry || !strings.Contains(entry.Detail, prURL) {
+		t.Fatalf("expected the readiness digest to contain upstream PR URL %q, got %q", prURL, entry.Detail)
 	}
 }

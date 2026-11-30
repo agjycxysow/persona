@@ -1,4 +1,4 @@
-import type { settingsHref } from "../views/settings/href";
+import type { settingsHref } from "./settings-href";
 
 export type AssistantScope = Readonly<{ kind: "current" } | { kind: "owned"; managerId: string }>;
 export type AssistantResource = Readonly<{ kind: string; id: string }>;

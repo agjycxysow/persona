@@ -479,15 +479,11 @@ func TestExternalSourceSummaryUsesClosedForGood(t *testing.T) {
 		{id: "failed_with_stale_cancellation", ledger: "cancelled"},
 	} {
 		failedAt := at.Add(-time.Duration(i) * time.Minute)
-		todo := db.TodoRow{ID: string(fixture.id), Title: title, DoneBy: fixture.doneBy,
-			CreatedAt: at.Add(-time.Hour), UpdatedAt: failedAt}
-		if fixture.cancelled {
-			todo.DoneAt = &failedAt
-		}
+		// The row a failed start leaves, cancelled afterwards or not, as stored: FailTodo refuses a to-do that is
+		// already closed (#18538), so the fixture cannot fail one it created cancelled.
+		todo := db.TodoRow{ID: string(fixture.id), Title: title, DoneBy: fixture.doneBy, DoneAt: &failedAt,
+			StartError: "The agent did not start", CreatedAt: at.Add(-time.Hour), UpdatedAt: failedAt}
 		if err := d.CreateTodo(ctx, todo); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := d.FailTodo(ctx, todo.ID, "The agent did not start", failedAt); err != nil {
 			t.Fatal(err)
 		}
 		if fixture.ledger != "" {

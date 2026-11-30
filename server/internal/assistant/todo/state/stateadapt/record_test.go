@@ -80,7 +80,7 @@ func TestRestoreDerivesOnlyMissingAxis(t *testing.T) {
 
 	r = stateadapt.Record{ExecutionState: "running", RunEpoch: 3}
 	var completion state.LegacyCompletion
-	snapshot, err := stateadapt.Restore(r, completion, stateadapt.LegacyActivity(true, "parked", "todo-1", ""))
+	snapshot, err := stateadapt.Restore(r, completion, stateadapt.LegacyActivity(true, "parked", "todo-1", "", "", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestRestoreDerivesOnlyMissingAxis(t *testing.T) {
 func restore(t *testing.T, record stateadapt.Record, supervision, review string) state.Snapshot {
 	t.Helper()
 	var completion state.LegacyCompletion
-	s, err := stateadapt.Restore(record, completion, stateadapt.LegacyActivity(false, supervision, "todo-1", review))
+	s, err := stateadapt.Restore(record, completion, stateadapt.LegacyActivity(false, supervision, "todo-1", review, "", ""))
 	if err != nil {
 		t.Fatal(err)
 	}

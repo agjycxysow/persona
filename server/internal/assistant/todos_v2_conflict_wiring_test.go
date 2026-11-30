@@ -257,3 +257,17 @@ func TestTodosV2WriteScopesRebuiltFromCurrentPlanAfterRestart(t *testing.T) {
 		t.Fatalf("retired execution binding still owns a write scope: %q", got)
 	}
 }
+func newRestartedMergeTrainService(t *testing.T, st Store) *Service {
+	t.Helper()
+	f := newFakeHub()
+	f.inbox = newFakeInbox()
+	f.sessions["box"] = nil
+	f.hello.Assistant.MachineID = "server"
+	f.known["conv1"] = true
+	// Leave f.settings == nil so the restarted Service loads persisted Settings (including todos_v2=true) from st.
+	s := newServiceOn(t, f, st)
+	t.Cleanup(s.stopQuietTimers)
+	s.stopSuperviseTimers()
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	return s
+}

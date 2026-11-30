@@ -107,6 +107,9 @@ func (s *Service) populateTodoReadiness(ctx context.Context, list []listedTodo, 
 	for i := range list {
 		row := &list[i]
 		row.ActiveBlockers, row.readinessWaits = nil, nil
+		if v2 && s.todoBlockerDB() != nil {
+			row.ActiveBlockers = []assistantwire.TodoActiveBlocker{}
+		}
 		if row.DoneAt != nil && row.StartError == "" {
 			continue
 		}
@@ -211,7 +214,7 @@ func (s *Service) applyTodoReadiness(ctx context.Context, row *listedTodo, readi
 	for _, b := range readiness.active {
 		view := assistantwire.TodoActiveBlocker{
 			ID:        assistantwire.TodoBlockerID(b.ID),
-			Kind:      assistantwire.TodoActiveBlockerKind(b.Kind),
+			Kind:      wireBlockerKind(b.Kind),
 			TargetRef: b.TargetRef,
 			State:     assistantwire.TodoBlockerState(b.State),
 			Attempts:  b.Attempts,
@@ -240,11 +243,6 @@ func (s *Service) applyTodoReadiness(ctx context.Context, row *listedTodo, readi
 		}
 		row.readinessWaits = append(row.readinessWaits, activeBlockerWait(view))
 	}
-	for _, ref := range readiness.missingPRs {
-		row.readinessWaits = append(row.readinessWaits, activeBlockerWait(assistantwire.TodoActiveBlocker{
-			Kind: assistantwire.TodoActiveBlockerKindExternalPR, TargetRef: ref,
-		}))
-	}
 	for _, depID := range readiness.after {
 		if v2 {
 			row.readinessWaits = append(row.readinessWaits, projection.PrerequisiteWait(targets[wireids.TodoID(depID)]))
@@ -261,7 +259,7 @@ func (s *Service) applyTodoReadiness(ctx context.Context, row *listedTodo, readi
 
 func blockerTodoID(kind, ref string) wireids.TodoID {
 	ref = strings.TrimSpace(ref)
-	if kind == todoBlockerKindTodoDone || kind == todoBlockerKindTodoStage ||
+	if kind == todoBlockerKindTodoDone ||
 		strings.HasPrefix(ref, "todo_") && len(ref) > len("todo_") && !strings.ContainsAny(ref, " \t\r\n/:\\?#") {
 		return wireids.TodoID(ref)
 	}
@@ -670,6 +668,14 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 	f.RepoGate = repoGateProjection(t.RepoGate)
 	f.ActiveBlockers = t.ActiveBlockers
 	f.BlockerWaits = t.readinessWaits
+	if t.ActiveBlockers != nil {
+		f.After = nil
+		for _, edge := range t.ActiveBlockers {
+			if edge.Kind == assistantwire.TodoActiveBlockerKindTodoDone {
+				f.After = append(f.After, edge.TargetRef)
+			}
+		}
+	}
 	if f.BlockerWaits == nil {
 		for _, b := range t.ActiveBlockers {
 			f.BlockerWaits = append(f.BlockerWaits, activeBlockerWait(b))

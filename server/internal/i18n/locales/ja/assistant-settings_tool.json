@@ -213,5 +213,7 @@
   "machine_fallback_minutes_unchanged": "オフライン切り替えのしきい値は変更されていません。",
   "machine_fallback_minutes_saved": "オフライン切り替えのしきい値を {value} 分に保存しました。",
   "title_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量",
-  "change_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量：{before} KB → {after} KB。次のメッセージから適用されます。容量を大きくすると、メインチャットの各メッセージに最大でその分のテキストが加わります。"
+  "change_memory_extension_standing_bytes": "メモリ拡張の常駐メモリ容量：{before} KB → {after} KB。次のメッセージから適用されます。容量を大きくすると、メインチャットの各メッセージに最大でその分のテキストが加わります。",
+  "title_memory_dreaming": "好みをメモリに自動整理",
+  "change_memory_dreaming": "「好みをメモリに自動整理」：{before} → {after}"
 }

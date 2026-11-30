@@ -32,6 +32,7 @@ import { countsOf, useSubscriptionSummary } from "../../../lib/subscriptions";
 import { documentPage, visiblePoll } from "../../../lib/visible-poll";
 import { Button, copyText, cx, Dialog, Spinner, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
+import { scrollBehavior } from "../../../ui/stream/motion";
 import { BindSteps, ChannelTargetControls } from "../Channels";
 import { FEATURES, SOURCE_REPORT_DELAYS, STEPS, TopicGroups, useBot } from "../FeishuBot";
 import { LarkCLIDocuments, LarkCLITriage, SignInSteps, useActions } from "../HubConnector";
@@ -570,7 +571,7 @@ export function FeishuBotDetail({
 
   const scrollToReadCard = () => {
     const el = document.querySelector<HTMLElement>("[data-feishu-read-card]");
-    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    el?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
     el?.querySelector<HTMLButtonElement>("button:not([role='switch'])")?.focus({ preventScroll: true });
   };
 

@@ -16,6 +16,22 @@ func sendV2WakeupDigest(t *testing.T, s *Service) {
 	setSuperviseTimingsForTest(s, shortSuperviseTimings)
 	s.sendDigest(t.Context())
 	setSuperviseTimingsForTest(s, heldSuperviseTimings())
+	waitForTodoRelayDrain(t, s)
+}
+
+func waitForTodoRelayDrain(t testing.TB, s *Service) {
+	t.Helper()
+	waitFor(t, "in-flight to-do relay", func() bool {
+		r := &s.relays
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for to := range r.draining {
+			if q := r.st.Queue[to]; len(q) > 0 && q[0].TodoDeliveryID != "" {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func wakeupDigests(f *fakeHub, to, todoID, kind string) []string {
@@ -38,9 +54,9 @@ func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 		for i, url := range []string{
 			"https://github.com/example/app/pull/461",
 			"https://github.com/example/app/pull/462",
-			"https://github.com/example/app/pull/462", // the same edge can be added again in a later wait
+			"https://github.com/example/app/pull/462", // an exact duplicate preserves the satisfied edge
 		} {
-			if _, err := s.AddTodoBlocker(t.Context(), waiter.ID, todoBlockerKindExternalPR, url, ""); err != nil {
+			if _, err := s.AddTodoBlocker(t.Context(), waiter.ID, todoBlockerKindPRMerged, url, ""); err != nil {
 				t.Fatal(err)
 			}
 			upstream, ok := upstreams[url]
@@ -53,8 +69,9 @@ func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 			}
 			sendV2WakeupDigest(t, s)
 			got := wakeupDigests(f, "conv1", waiter.ID, "blockers_unblocked")
-			if len(got) != i+1 || !strings.Contains(got[i], url) {
-				t.Fatalf("unblock %d for to-do without After: want one new digest mentioning %s, got %q", i+1, url, got)
+			want := min(i+1, 2)
+			if len(got) != want || !strings.Contains(got[want-1], url) {
+				t.Fatalf("unblock %d: want %d digests, latest mentioning %s, got %q", i+1, want, url, got)
 			}
 		}
 	}
@@ -71,7 +88,7 @@ func TestTodosV2WakeupUnblockedDigest(t *testing.T) {
 }
 
 func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
-	store := newMemBlockerStore()
+	store := todoTestDB(t)
 	s, f := newQuietServiceTimed(t, store, heldSuperviseTimings())
 	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := t.Context()
@@ -108,6 +125,9 @@ func TestTodosV2WakeupAcceptanceCoalescesAfterDigest(t *testing.T) {
 		t.Fatalf("acceptance must deliver one ready wake for %s, got %q", dep.ID, sendsToConversation(f, "conv1"))
 	}
 
+	if _, err := s.seeTodo(ctx, pre.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	open, done := false, true
 	if _, err := s.editTodo(ctx, pre.ID, db.TodoEdit{Done: &open}); err != nil {
 		t.Fatal(err)
@@ -208,7 +228,7 @@ func TestTodosV2WakeupQueuedUnblockRechecksCurrentBlockers(t *testing.T) {
 
 	waiter := createRequestAndPiece(t, s, "conv1", "Wait for a delivery PR", "", "", nil)
 	url := "https://github.com/example/app/pull/481"
-	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindExternalPR, url, ""); err != nil {
+	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindPRMerged, url, ""); err != nil {
 		t.Fatal(err)
 	}
 	upstream := newMergeTrainTask(t, s, "Upstream change", url)
@@ -219,7 +239,7 @@ func TestTodosV2WakeupQueuedUnblockRechecksCurrentBlockers(t *testing.T) {
 	if len(s.queuedDigestSignals("conv1")) == 0 || len(sendsToConversation(f, "conv1")) != 0 {
 		t.Fatal("the busy supervisor must have a queued digest awaiting delivery")
 	}
-	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindExternalPR, "https://github.com/example/app/pull/482", ""); err != nil {
+	if _, err := s.AddTodoBlocker(ctx, waiter.ID, todoBlockerKindPRMerged, "https://github.com/example/app/pull/482", ""); err != nil {
 		t.Fatal(err)
 	}
 	f.setSessions("server", idle)

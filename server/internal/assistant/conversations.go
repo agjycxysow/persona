@@ -225,6 +225,8 @@ type relayMsg struct {
 	// OnceID preserves a relay's delivery identity when its queued text is refreshed
 	// (supervision digest refresh or a consumed detached continuation).
 	OnceID string `json:"once_id,omitempty"`
+	// The admission identity stays with the delivery even if an untried relay moves to another conversation.
+	TodoDeliveryID string `json:"todo_delivery_id,omitempty"`
 	// Signals is the structured JSON content of a queued supervision message. It stays comparable with the relay and lets
 	// /stop remove one task and regather the others after restart; older messages without it use their embedded task ids.
 	Signals   string    `json:"signals,omitempty"`
@@ -973,6 +975,13 @@ func (s *Service) queueRelayDurable(to string, msg relayMsg) (int, error) {
 	}
 	n := len(b.st.Queue[to])
 	b.mu.Unlock()
+	if msg.TodoDeliveryID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), relayWriteTimeout)
+		if err := s.noteTodoRelay(ctx, msg, false); err != nil {
+			s.logf("to-do Outbox: could not record relay admission: %v", err)
+		}
+		cancel()
+	}
 	go s.releaseHeldAsks(to)
 	return n, nil
 }
@@ -1093,7 +1102,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	if block := s.agyRelayBlock(ctx, machine, to, msg); block != "" {
 		ctx = context.WithValue(ctx, agyRelayContextKey{}, agyRelayContext{machine: machine, session: to, onceID: onceID, block: block})
 	}
-	if len(cardWakes) > 0 || strings.TrimSpace(text) != "" && relayWords(text) == "" {
+	if msg.TodoDeliveryID != "" || len(cardWakes) > 0 || strings.TrimSpace(text) != "" && relayWords(text) == "" {
 		text = prompts.RelayMessageText(text, source, onceID)
 	}
 	hold := s.shouldHoldSupervisionPushes(ctx, to, msg)
@@ -1201,6 +1210,8 @@ func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 		s.askRelayDelivered(to, msg)
 		if signals, ok := decodeDigestSignals(msg.Signals); ok {
 			s.prMergeWakeTold(ctx, signals)
+			s.todoReadyTold(ctx, signals)
+			s.parentCloseoutTold(ctx, signals)
 		}
 		if !s.shouldHoldSupervisionPushes(ctx, to, msg) {
 			s.noteReportTurn(to)

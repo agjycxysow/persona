@@ -228,7 +228,7 @@ type userCheckReviewFailure struct {
 }
 
 func (d *userCheckReviewFailure) EditTodo(ctx context.Context, id string, edit db.TodoEdit, at time.Time) (*db.TodoRow, error) {
-	if edit.RestartWork && d.failRound.Load() {
+	if edit.RestartWorkAt != nil && d.failRound.Load() {
 		return nil, errors.New("work round store unavailable")
 	}
 	return d.DB.EditTodo(ctx, id, edit, at)

@@ -93,7 +93,7 @@ func TestDeliveryGateContractPrecedence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", "")
+			_, _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", "")
 			if tc.refusal == "" && err != nil {
 				t.Fatalf("delivery was refused: %v", err)
 			}
@@ -122,7 +122,7 @@ artifact: pr https://github.com/example/app/pull/45
 	f.mu.Lock()
 	before := f.itemReads
 	f.mu.Unlock()
-	if _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", ""); err != nil {
+	if _, _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", ""); err != nil {
 		t.Fatalf("the recorded merged PR did not satisfy the contract: %v", err)
 	}
 	f.mu.Lock()
@@ -157,7 +157,7 @@ func TestDeliveryGateRetriesWhenCompletionModeChangesDuringVerification(t *testi
 	}
 	setMode("landed")
 	s.deploy.forge = scopeChangeForge{forge, func() { setMode("verified") }}
-	if _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", ""); err == nil || !strings.Contains(err.Error(), "changed its completion mode") {
+	if _, _, err := s.acceptedDeliveryError(ctx, todoNow(s, todo.ID), "", ""); err == nil || !strings.Contains(err.Error(), "changed its completion mode") {
 		t.Fatalf("review used stale delivery checks: %v", err)
 	}
 }

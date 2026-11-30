@@ -219,7 +219,9 @@ describe("remembering the last Settings page", () => {
     await leave();
     await enter();
     expect(currentHref()).toBe("/settings?tab=models");
-    expect(host.querySelector('[data-page="model-config"]')?.hasAttribute("data-open")).toBe(false);
+    expect(host.querySelector("[data-models-page]")?.getAttribute("data-models-page")).toBe("connections");
+    expect(host.querySelector('[data-page="model-config"][data-open]')).toBeNull();
+    expect(location.hash).toBe("");
   });
 
   it("restores an explicitly owned integration without replaying its prefill or sign-in link", async () => {
@@ -280,7 +282,7 @@ describe("remembering the last Settings page", () => {
     viewport.selected = undefined;
     await act(async () => root.render(settings()));
     expect(currentHref()).toBe("/settings?tab=models#settings-providers");
-    expect(host.querySelector('[data-page="model-config"]')).not.toBeNull();
+    expect(host.querySelector("[data-models-page]")?.getAttribute("data-models-page")).toBe("connections");
   });
 
   it.each([

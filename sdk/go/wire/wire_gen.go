@@ -6681,6 +6681,55 @@ type AssistantEventResult struct {
 	Delivery string `json:"delivery"`
 }
 
+// AssistantGateRulesParams: assistant.gate_rules asks the extension for dynamic rules of one assistant command-gate
+// contribution. The call is optional: older extensions answer unknown_method and use only their static gate file.
+type AssistantGateRulesParams struct {
+	Contribution string `json:"contribution"`
+}
+
+// AssistantGateRule: one dynamic command-gate rule, with exactly the static gate file's method/path/body/action shape
+// and first-match semantics.
+type AssistantGateRule struct {
+	// An HTTP method or * for every method.
+	Method string `json:"method"`
+	// A slash-separated path pattern: * matches one segment and ** matches the remainder.
+	Path string `json:"path"`
+	// Optional top-level JSON request-body fields that must match.
+	Body   map[string]AssistantGateRuleBodyValue `json:"body,omitempty"`
+	Action string                                `json:"action"`
+}
+
+// AssistantGateRuleBodyValue: one arbitrary JSON value in a dynamic gate rule's top-level request-body matcher.
+// It stays opaque: A gate body matcher may compare any JSON scalar, array, or object.
+type AssistantGateRuleBodyValue json.RawMessage
+
+// MarshalJSON writes the JSON as it is (null when empty).
+func (v AssistantGateRuleBodyValue) MarshalJSON() ([]byte, error) {
+	return json.RawMessage(v).MarshalJSON()
+}
+
+// UnmarshalJSON keeps a copy of the JSON as it is.
+func (v *AssistantGateRuleBodyValue) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(v).UnmarshalJSON(data)
+}
+
+// Values of AssistantGateRuleAction.
+const (
+	AssistantGateRuleActionAllow   = "allow"
+	AssistantGateRuleActionConfirm = "confirm"
+	AssistantGateRuleActionDeny    = "deny"
+)
+
+// AssistantGateRuleActions are the values of AssistantGateRuleAction, in order.
+var AssistantGateRuleActions = []string{"allow", "confirm", "deny"}
+
+// AssistantGateRulesResult: dynamic rules to prepend to the static gate file's rules, after manager and per-chat user
+// rules. An empty array is valid. Any malformed or invalid response is rejected as a whole in favor of the static
+// rules.
+type AssistantGateRulesResult struct {
+	Rules []AssistantGateRule `json:"rules"`
+}
+
 // AssistantDataStatusParams: assistant.data_status takes no parameters.
 type AssistantDataStatusParams struct {
 }
@@ -9556,6 +9605,9 @@ var newDef = map[string]func() any{
 	"AssistantEntriesChangedEvent":  func() any { return new(AssistantEntriesChangedEvent) },
 	"AssistantEventParams":          func() any { return new(AssistantEventParams) },
 	"AssistantEventResult":          func() any { return new(AssistantEventResult) },
+	"AssistantGateRulesParams":      func() any { return new(AssistantGateRulesParams) },
+	"AssistantGateRule":             func() any { return new(AssistantGateRule) },
+	"AssistantGateRulesResult":      func() any { return new(AssistantGateRulesResult) },
 	"AssistantDataStatusParams":     func() any { return new(AssistantDataStatusParams) },
 	"AssistantDataItem":             func() any { return new(AssistantDataItem) },
 	"AssistantDataStatusResult":     func() any { return new(AssistantDataStatusResult) },
@@ -9763,6 +9815,7 @@ var Calls = map[string]Call{
 	"assistant.memory":                {Name: "assistant.memory", From: "program", Params: "AssistantMemoryParams", Result: "AssistantMemoryResult"},
 	"assistant.entries.list":          {Name: "assistant.entries.list", From: "program", Params: "AssistantEntriesParams", Result: "AssistantEntriesResult"},
 	"assistant.event":                 {Name: "assistant.event", From: "program", Params: "AssistantEventParams", Result: "AssistantEventResult"},
+	"assistant.gate_rules":            {Name: "assistant.gate_rules", From: "hub", Params: "AssistantGateRulesParams", Result: "AssistantGateRulesResult"},
 	"event.assistant.entries.changed": {Name: "event.assistant.entries.changed", From: "hub", Params: "AssistantEntriesChangedEvent", Result: "", Event: true},
 	"assistant.data_status":           {Name: "assistant.data_status", From: "program", Params: "AssistantDataStatusParams", Result: "AssistantDataStatusResult"},
 	"machines.pair_link":              {Name: "machines.pair_link", From: "program", Params: "MachinesPairLinkParams", Result: "MachinesPairLinkResult"},

@@ -303,15 +303,19 @@ func singleField(st *ast.StructType) (string, bool) {
 	return "", false
 }
 
-// shape is a struct's field list as text: names and types, in order.
+// shape is a struct's field list as text: names and types, in order. Grouped fields (a, b T) expand so they match
+// separate declarations (a T; b T), which share the same Go struct type.
 func shape(st *ast.StructType) string {
 	var parts []string
 	for _, f := range st.Fields.List {
-		names := make([]string, 0, len(f.Names))
-		for _, n := range f.Names {
-			names = append(names, n.Name)
+		typ := exprString(f.Type)
+		if len(f.Names) == 0 {
+			parts = append(parts, typ)
+			continue
 		}
-		parts = append(parts, strings.TrimSpace(strings.Join(names, ", ")+" "+exprString(f.Type)))
+		for _, n := range f.Names {
+			parts = append(parts, n.Name+" "+typ)
+		}
 	}
 	return "{" + strings.Join(parts, "; ") + "}"
 }

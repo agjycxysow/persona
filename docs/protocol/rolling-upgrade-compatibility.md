@@ -105,6 +105,18 @@ A working supervisor started with the legacy complete policy keeps that exact po
 
 A manager downgrade while a role-filtered supervisor is working is a deliberate compatibility limit, not a seamless policy switch. The older manager presents the legacy complete fingerprint, so the node keeps the running process and its policy unchanged and refuses that send as busy; existing supervision delivery retry waits for idle, while a direct follow-up can receive the busy response. Once idle, the older manager's complete policy can be accepted normally. The node's supervision-policy fingerprint and busy guard are not relaxed for this downgrade case.
 
+### Assistant command-gate rules and invalidation (#18457)
+
+`assistant.gate_rules` is an optional manager-to-extension call. It adds no manifest or gate-file field and does not raise the node protocol floor. An older extension's `unknown_method` or `no_contribution` answer leaves its static gate unchanged. A new manager still sends the merged static and dynamic rules through the existing `assistant.lark` response, so an older node can consume them on its normal lazy refresh.
+
+| Pair or state | Behavior |
+| --- | --- |
+| New manager, older assistant or node | The optional `assistant.lark.invalidate` call answers `unknown method`; the peer keeps its existing minute-based pull. |
+| New manager and node after a gate-related extension change | The manager applies the runtime change first, then asks the assistant to invalidate every connected node's cache. The node discards old allow rules immediately and pulls again. |
+| Explicit invalidation or transport replacement, refresh unavailable | The node keeps only command-recognition metadata with deny rules and refuses gated calls until a same-generation pull succeeds. A resident connection hands only this deny-only snapshot to its replacement. |
+| Ordinary one-minute TTL refresh unavailable, without explicit invalidation | The node keeps the last good configuration, preserving the existing offline behavior. |
+| Manager or extension downgrade | An older manager does not request dynamic rules and serves the static gate only. Static rules therefore remain the independent conservative fallback. |
+
 ### MCP namespace / tools
 
 The hub sends its feature list in `devices.connected`, matching the capabilities advertised in `hello.features`.
@@ -531,6 +543,17 @@ going offline and a hub restart (D10 and D13 of `docs/plans/plan-derived-counts.
 | Older hub and new client | Older hubs continue emitting `capabilities: []` (`undescribed`) or existing states during startup; new clients keep existing 1s `undescribed` polling and state handling unchanged. |
 | New extension returning `starting` and older hub | JSON decoding in `proc` succeeds without crashing; older `extmgr`/`subscriptionsui` map unrecognized status values to channel/integration/built-in error states (and older `conformance` rejects `"starting"`), matching pre-fix behavior. |
 | Older extension and new hub | An older extension still using `state: "error"` continues working unchanged; the new hub itself initializes unstarted `proc.Conn` instances and `host.StateStarting` / `host.StateStopped` linked hosts as `connector.StateStarting`. |
+
+### Session route leases and epoch fencing (#12604)
+
+Both the node (`nodeproto.Announced`) and the devices manager (`NodeInfoQuery.ManagerFeatures`) negotiate `session_route_leases_v1` alongside `session_routes_v1`, and negotiate `session_route_fencing_v1` (with `NodeInfoQuery.RouteEpochPrefix`) for process-scoped epoch fencing.
+
+| Pair | Behavior |
+| --- | --- |
+| New manager and new node (`session_route_leases_v1` + `session_route_fencing_v1`) | The node reports `routes` on multi-route rows, sets `external_turn: true` on Codex app-server threads whose active (`Working` or `Blocked`) turn started outside Persona, records the manager's `route_epoch_prefix` on `node.info`, honors `route: {kind, id}` and `route_epoch` on session writes (including resumed `session.start`, `session.a2a.wake`, and aliased session IDs; `server/internal/node/route_dispatch.go`), strips both before forwarding to external runtimes, and refuses stale epochs before dispatch with `stale_route` and `delivered: "none"`. The manager maintains soft per-session write leases (`server/internal/devices/route_leases.go`) and per-session message/control/lifecycle write lanes (`server/internal/devices/session_lanes.go`), keeps multi-instance Codex sessions writable through the leased instance, pushes `session.route_fence` when a lease epoch changes or closes, annotates `route_lease` on multi-route rows and `node.doctor`, and re-routes a `stale_route` (`delivered: "none"`) write at most once inside the lane (never retrying unclear outcomes). Single-route sessions carry neither `routes` nor `route_lease` and send neither `route` nor `route_epoch`. |
+| New manager and Step-2 node (`session_route_leases_v1` only) | The node omits `session_route_fencing_v1`; the manager still negotiates leases and attaches `route: {kind, id}`, omits/strips `route_epoch` so it never leaks to older nodes or external runtimes, sends no `session.route_fence` notifications, and performs no epoch re-route. |
+| New manager and older node (neither capability) | The node omits `session_route_leases_v1` and `session_route_fencing_v1`; the manager leaves multi-instance read-only reasons intact, attaches no `route_lease`, and strips/omits `route` and `route_epoch` on session writes so the older node keeps its local rules. |
+| Older manager and new node | The older manager sends no `route_epoch_prefix`, no `route_epoch`, and (if pre-Step-2) no `route`; the node skips epoch fencing when `route_epoch` is absent and keeps Step-2 or local routing rules (including refusing unrouted ambiguous multi-instance Codex writes as view-only). |
 
 ## Apple 端交接
 

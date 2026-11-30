@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -14,7 +14,6 @@ type todoReadiness struct {
 	prerequisites []prompts.SupervisePrerequisite
 	after         []string
 	active        []db.TodoBlockerRow
-	missingPRs    []string
 	blockerRound  string
 }
 
@@ -22,33 +21,6 @@ type todoStartBlocked struct {
 	refs  []string
 	after bool
 	err   error
-}
-
-// recoverApprovedPRBlockers inserts missing rows left by older managers. Recovery
-// only inserts, so a queue check cannot undo a resolution or dismissal.
-func (s *Service) recoverApprovedPRBlockers(ctx context.Context, todoID string, refs []string) {
-	if len(refs) == 0 {
-		return
-	}
-	st := s.todoBlockerDB()
-	if st == nil {
-		return
-	}
-	changed := false
-	for _, ref := range refs {
-		row, err := st.EnsureTodoBlocker(ctx, db.TodoBlockerRow{
-			ID: todoBlockerID(todoID, todoBlockerKindExternalPR, ref), TodoID: todoID,
-			Kind: todoBlockerKindExternalPR, TargetRef: ref, State: db.TodoBlockerStateActive,
-		})
-		if err != nil {
-			s.logf("task %s: save approved PR prerequisite: %v", todoID, err)
-			break
-		}
-		changed = changed || row != nil
-	}
-	if changed {
-		s.todosChanged(ctx)
-	}
 }
 
 func (*todoStartBlocked) Error() string { return "task prerequisites are not ready" }
@@ -100,11 +72,11 @@ func (s *Service) readinessPlan(ctx context.Context, todo Todo) (PlanTask, error
 }
 
 func (r todoReadiness) ready() bool {
-	return len(r.after) == 0 && len(r.active) == 0 && len(r.missingPRs) == 0
+	return len(r.after) == 0 && len(r.active) == 0
 }
 
 func (r todoReadiness) refs() []string {
-	refs := slices.Concat(r.after, r.missingPRs)
+	refs := slices.Clone(r.after)
 	for _, row := range r.active {
 		refs = append(refs, row.TargetRef)
 	}
@@ -116,79 +88,90 @@ func (s *Service) taskTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 }
 
 func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTask, dispatch bool) (todoReadiness, error) {
-	if todo.ID == "" {
-		todo.ID, todo.PartOf = task.TodoID, task.PartOf
-	}
-	var rows []db.TodoBlockerRow
-	if st := s.todoBlockerDB(); st != nil && todo.ID != "" {
-		var err error
-		rows, err = st.ListTodoBlockersByTodo(ctx, todo.ID)
-		if err != nil {
-			return todoReadiness{}, err
-		}
-	}
+	st := s.todoBlockerDB()
 	v2 := s.settings(ctx).todosV2On()
-	if dispatch && !v2 && task.RequestGate == "" &&
-		(task.Queue == nil || task.Queue.Workspace == nil && task.Queue.Key != blockerWaitQueueKey) &&
-		len(task.BlockedByPR) == 0 &&
-		!slices.ContainsFunc(rows, isTodoAfterMirror) {
-		// Plain legacy after edges remain advisory outside enforced requests and workspace waits.
-		todo.After, task.After = nil, nil
+	if st == nil {
+		// Storeless to-dos have no persisted graph.
+		if dispatch && !enforceLegacyAfter(task, v2) {
+			return todoReadiness{}, nil
+		}
+		return s.evaluateTodoReadiness(ctx, todo, task, nil, v2)
 	}
-	return s.evaluateTodoReadiness(ctx, todo, task, rows, v2)
-}
-
-// evaluateTodoReadiness joins the live after graph, any prerequisites kept in an approved plan,
-// and persisted blockers. The caller must have successfully read the blocker rows.
-func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow, v2 bool) (todoReadiness, error) {
-	todo.After = cleanIDs(slices.Concat(todo.After, task.After))
-	result, err := s.evaluateTodoAfter(ctx, todo, task, v2)
+	rows, err := st.ListTodoBlockersByTodo(ctx, firstNonEmpty(todo.ID, task.TodoID))
 	if err != nil {
 		return todoReadiness{}, err
 	}
-	knownPRs := make(map[string]bool, len(task.BlockedByPR))
+	if dispatch {
+		// A task approved just after its prerequisite completed can dispatch before the next sweep.
+		for i, row := range rows {
+			if row.State != db.TodoBlockerStateActive || row.Kind != topology.TodoDone {
+				continue
+			}
+			at, basis, err := s.blockerObservation(ctx, row, nil)
+			if err != nil {
+				return todoReadiness{}, err
+			}
+			if at.IsZero() {
+				continue
+			}
+			settled, err := s.observeBlocker(ctx, row, at, basis)
+			if err != nil {
+				return todoReadiness{}, err
+			}
+			if settled != nil {
+				rows[i] = *settled
+			}
+		}
+	}
+	return s.evaluateTodoReadiness(ctx, todo, task, rows, v2 || !dispatch)
+}
+
+func enforceLegacyAfter(task PlanTask, v2 bool) bool {
+	return v2 || task.RequestGate != "" || task.Queue != nil &&
+		(task.Queue.Workspace != nil || task.Queue.Key == blockerWaitQueueKey)
+}
+
+// evaluateTodoReadiness projects the persisted graph. The legacy request option
+// also requires the original request to exist and its own review policy to hold.
+func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow, v2 bool) (todoReadiness, error) {
+	if s.todoBlockerDB() == nil {
+		todo.After = cleanIDs(slices.Concat(todo.After, task.After))
+		return s.evaluateTodoAfter(ctx, todo, task, v2)
+	}
+	var result todoReadiness
+	if task.RequestGate != "" {
+		result.after = s.requestBlockersForRows(ctx, task, rows)
+	}
 	var last db.TodoBlockerRow
 	for _, row := range rows {
-		if row.Kind == todoBlockerKindMergeTrain {
+		if row.LegacyAfter && !enforceLegacyAfter(task, v2) {
 			continue
 		}
-		mirror := isTodoAfterMirror(row)
-		enforced := v2 || explicitPRWait(row, task)
-		if !mirror && enforced && laterBlockerResolution(row, last) {
+		if !row.LegacyAfter && laterBlockerResolution(row, last) {
 			last = row
 		}
-		if row.Kind == todoBlockerKindExternalPR {
-			knownPRs[strings.ToLower(normalizeTodoBlockerPRRef(row.TargetRef))] = true
+		switch row.State {
+		case db.TodoBlockerStateActive:
+			result.active = append(result.active, row)
+			if row.Kind == topology.TodoDone {
+				result.after = append(result.after, row.TargetRef)
+			}
+		case db.TodoBlockerStateSatisfied:
+			if row.LegacyAfter {
+				if dep, ok := s.todoNow(row.TargetRef); ok {
+					p := prompts.SupervisePrerequisite{ID: dep.ID, Title: dep.Title, Reason: "done",
+						MergedPRs: todoObservedMergedPRs(dep, nil)}
+					if dep.DoneAt == nil {
+						p.Reason = "pr_merged"
+					}
+					result.prerequisites = append(result.prerequisites, p)
+				}
+			}
 		}
-		if row.State != db.TodoBlockerStateActive || !enforced {
-			continue
-		}
-		// A mirror and its after edge represent the same prerequisite. The live verdict also
-		// accounts for reopened prerequisites after a mirror has already been resolved.
-		if mirror && !slices.Contains(result.after, row.TargetRef) {
-			continue
-		}
-		result.active = append(result.active, row)
 	}
-	for _, ref := range task.BlockedByPR {
-		if !knownPRs[strings.ToLower(normalizeTodoBlockerPRRef(ref))] {
-			result.missingPRs = append(result.missingPRs, ref)
-		}
-	}
+	result.after = cleanIDs(result.after)
 	result.blockerRound = blockerResolutionKey(last)
 	return result, nil
-}
-
-// Tool-declared PR waits have deterministic IDs. An already approved queue can also
-// carry older blocker rows, which are kept until their recorded wait clears.
-func explicitPRWait(row db.TodoBlockerRow, task PlanTask) bool {
-	return row.Kind == todoBlockerKindExternalPR && (task.Queue != nil || len(task.BlockedByPR) > 0 ||
-		row.ID == todoBlockerID(row.TodoID, row.Kind, row.TargetRef))
-}
-
-func isTodoAfterMirror(row db.TodoBlockerRow) bool {
-	return (row.Kind == todoBlockerKindTodoDone || row.Kind == todoBlockerKindTodoStage) &&
-		row.ID == todoBlockerID(row.TodoID, row.Kind, row.TargetRef)
 }
 
 func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTask, v2 bool) (todoReadiness, error) {

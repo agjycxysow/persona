@@ -14,18 +14,19 @@ func LegacyCompletion(done bool, by string, seen bool, startError string) state.
 }
 
 // LegacyActivity translates the old schedule and supervision ledger. A wait is restored only from a durable round.
-func LegacyActivity(someday bool, supervision, todoID, latestReview string) state.LegacyActivity {
+func LegacyActivity(someday bool, supervision, todoID, latestReview, ownerWait, ownerAsk string) state.LegacyActivity {
 	var observed opt.Option[state.ExecutionState]
 	var r review
-	if json.Unmarshal([]byte(latestReview), &r) == nil && r.Verdict == supervision && !r.At.IsZero() {
-		if execution := legacyWait(todoID, r); execution != nil {
-			observed = opt.Some(execution)
-		}
+	_ = json.Unmarshal([]byte(latestReview), &r)
+	if execution := legacyWait(todoID, supervision, r, ownerWait, ownerAsk); execution != nil {
+		observed = opt.Some(execution)
 	}
 	return state.ParseLegacyActivity(someday, supervision, observed)
 }
 
 type review struct {
+	CanWait      bool      `json:"can_wait"`
+	RestateAt    time.Time `json:"restate_at"`
 	At           time.Time `json:"at"`
 	Verdict      string    `json:"verdict"`
 	Until        time.Time `json:"until"`
@@ -40,19 +41,37 @@ type review struct {
 	} `json:"evidence"`
 }
 
-func legacyWait(todoID string, r review) state.ExecutionState {
-	round := r.At.Format(time.RFC3339Nano)
-	switch r.Verdict {
-	case "needs_user":
-		if r.RecheckAt.IsZero() && !r.HoldReleased && (r.OwnerAnswer == "" || r.OwnerAnswer == "explain_first") {
-			// Legacy briefing eligibility comes from the current ask, which is outside the review ledger.
-			wait, _ := ownerInput("todo:decision@"+round, false)
+func legacyWait(todoID, supervision string, r review, ownerWait, ownerAsk string) state.ExecutionState {
+	if supervision == "needs_user" {
+		var ask struct {
+			AskedAt     time.Time `json:"asked_at"`
+			ForBriefing bool      `json:"for_briefing"`
+		}
+		_ = json.Unmarshal([]byte(ownerAsk), &ask)
+		if r.Verdict != supervision {
+			r = review{}
+		}
+		if !r.RecheckAt.IsZero() || r.HoldReleased || !r.RestateAt.IsZero() && r.OwnerAnswer == "" {
+			return nil
+		}
+		at, canWait := r.At, r.CanWait
+		if !ask.AskedAt.IsZero() && !ask.AskedAt.Before(at) {
+			at, canWait = ask.AskedAt, ask.ForBriefing
+		}
+		if !at.IsZero() {
+			wait, _ := ownerInput("todo:decision@"+at.UTC().Format(time.RFC3339Nano), canWait)
 			return wait
 		}
-	case "parked":
-		if r.ParkEndedAt.IsZero() {
-			return legacyPark(todoID+"@"+round, r)
-		}
+	}
+	if supervision == "parked" && r.Verdict == supervision && !r.At.IsZero() && r.ParkEndedAt.IsZero() {
+		return legacyPark(todoID+"@"+r.At.UTC().Format(time.RFC3339Nano), r)
+	}
+	var stopped struct {
+		Work time.Time `json:"work"`
+	}
+	if json.Unmarshal([]byte(ownerWait), &stopped) == nil && !stopped.Work.IsZero() {
+		wait, _ := agentInput("todo:supervisor@"+stopped.Work.UTC().Format(time.RFC3339Nano), "supervisor")
+		return wait
 	}
 	return nil
 }

@@ -1,7 +1,7 @@
 // Settings integration views and their URL compatibility across the Labs switch.
 import { isLegacyIntegrationTab, parseSettingsPath, splitSettingsOwner, type LegacyIntegrationTab } from "../../lib/deep-links";
 import { decodeURIComponentSafe } from "../../lib/uri";
-import { SUB } from "./href";
+import { SUB } from "../../lib/settings-href";
 
 export { isLegacyIntegrationTab, parseSettingsPath } from "../../lib/deep-links";
 

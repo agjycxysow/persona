@@ -26,7 +26,9 @@ vi.mock("../../lib/image-scale", () => ({
 }));
 /** Settles the `i`th read once it has started (the scaling module is imported first). */
 const settle = async (i: number, p: { mime: string; data: string } | null = { mime: "image/png", data: btoa("png") }) => {
-  for (let n = 0; n < 200 && !reads[i]; n++) await act(async () => void (await new Promise((ok) => setTimeout(ok, 2))));
+  const deadline = Date.now() + 5_000;
+  while (!reads[i] && Date.now() < deadline) await act(async () => void (await new Promise((ok) => setTimeout(ok, 2))));
+  expect(reads[i], `image scaling read ${i} starts`).toBeDefined();
   await act(async () => reads[i](p));
 };
 vi.mock("../../lib/file-ops", () => ({
@@ -326,7 +328,8 @@ describe("inline selection comment images", () => {
 
 /** Waits inside act until `check` passes: the "/" palette is a lazy chunk. */
 const until = async (check: () => void) => {
-  for (let i = 0; i < 200; i++) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     await act(async () => {
       await new Promise((ok) => setTimeout(ok, 5));
     });
@@ -647,7 +650,7 @@ describe("Composer image limits", () => {
     for (let i = 0; i < 5; i++) putImage("a");
     await act(async () => {}); // the word comes once the tick's pictures are in
     expect(trayImages()).toBe(4);
-    expect(toast).toHaveBeenCalledWith(t("chat-composeroverlays.too_many_images", { max: 4 }), "error");
+    await until(() => expect(toast).toHaveBeenCalledWith(t("chat-composeroverlays.too_many_images", { max: 4 }), "error"));
   });
 
   it("sends a picture past the hub's count to the session's computer as a file", async () => {

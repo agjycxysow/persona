@@ -100,14 +100,14 @@ func Restore(r Record, completion state.LegacyCompletion, activity state.LegacyA
 	}
 	var err error
 	if r.Lifecycle != "" {
-		axes.lifecycle, err = restoreLifecycle(r)
+		axes.lifecycle, err = RestoreLifecycle(r)
 		if err != nil {
 			var zero state.Snapshot
 			return zero, err
 		}
 	}
 	if r.ExecutionState != "" {
-		axes.execution, err = restoreExecution(r)
+		axes.execution, err = RestoreExecution(r)
 		if err != nil {
 			var zero state.Snapshot
 			return zero, err
@@ -129,7 +129,8 @@ func (r *reader) VisitSnapshot(lifecycle state.TodoLifecycle, execution state.Ex
 	r.lifecycle, r.execution = lifecycle, execution
 }
 
-func restoreLifecycle(r Record) (state.TodoLifecycle, error) {
+// RestoreLifecycle reads the lifecycle in a stored record or a write command.
+func RestoreLifecycle(r Record) (state.TodoLifecycle, error) {
 	switch r.Lifecycle {
 	case "open":
 		return state.TodoLifecycleOpen(), nil
@@ -157,7 +158,8 @@ func restoreLifecycle(r Record) (state.TodoLifecycle, error) {
 	}
 }
 
-func restoreExecution(r Record) (state.ExecutionState, error) {
+// RestoreExecution reads the execution state in a stored record or a write command.
+func RestoreExecution(r Record) (state.ExecutionState, error) {
 	switch r.ExecutionState {
 	case "idle":
 		return state.ExecutionStateIdle(), nil
@@ -244,4 +246,9 @@ func externalWait(source, reference, when string, at *int64) (state.ExecutionSta
 		return nil, errors.New("invalid external wait")
 	}
 	return wait, nil
+}
+
+// RestoreAskID reads the ask ID carried by an answer command.
+func RestoreAskID(id string) (state.AskID, state.Fail) {
+	return outcome.Unpack(state.ParseAskID(id))
 }

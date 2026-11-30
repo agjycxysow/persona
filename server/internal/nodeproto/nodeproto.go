@@ -398,5 +398,6 @@ const ToolVisibility = "tool_visibility"
 
 // NodeInfoQuery is sent by the manager during connection setup.
 type NodeInfoQuery struct {
-	ManagerFeatures []string `json:"manager_features,omitempty"`
+	ManagerFeatures  []string `json:"manager_features,omitempty"`
+	RouteEpochPrefix string   `json:"route_epoch_prefix,omitempty"`
 }

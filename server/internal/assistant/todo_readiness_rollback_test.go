@@ -18,8 +18,7 @@ func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
 	const waitPR = "https://github.com/example/app/pull/104"
 	item := createRequestAndPiece(t, s, "conv1", "Publish", "", root.ID, []string{prereq.ID})
 	setBlockersTodosV2Flag(t, s, true, false)
-	legacy := seedLegacyStageBlocker(t, s, item.ID, prereq.ID, `{"required_stage":"pr_open","required_contracts":["api_v1"]}`)
-	if _, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindExternalPR, waitPR, ""); err != nil {
+	if _, err := s.AddTodoBlocker(ctx, item.ID, todoBlockerKindPRMerged, waitPR, ""); err != nil {
 		t.Fatal(err)
 	}
 	planArgs, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
@@ -68,8 +67,8 @@ func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
 	if err := restarted.applyPRStatus(ctx, todoNow(restarted, prereq.ID), TodoPRStatus{URL: pr, State: "merged", CheckedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if sum, err := restarted.ReconcileTodoBlockers(ctx, prereq.ID); err != nil || len(sum.ResolvedIDs) != 1 {
-		t.Fatalf("expected the legacy mirror to clear on observed merge with Labs off: %+v, err=%v", sum, err)
+	if _, err := restarted.ReconcileTodoBlockers(ctx, prereq.ID); err != nil {
+		t.Fatalf("expected the prerequisite to clear on observed merge with Labs off: %v", err)
 	}
 	waitForCondition(t, 3*time.Second, "approved start after both persisted waits clear", func() bool { return len(f.started()) == 1 })
 	setBlockersTodosV2Flag(t, restarted, true, false)
@@ -78,7 +77,7 @@ func TestTodoLegacyPrerequisiteSurvivesLabsRollbackPostgres(t *testing.T) {
 		t.Fatalf("persisted blocker rows after re-enabling Labs: %+v, %v", rows, err)
 	}
 	for _, row := range rows {
-		if row.State != db.TodoBlockerStateResolved || row.ID == legacy.ID && row.ConditionJSON != legacy.ConditionJSON {
+		if row.State != db.TodoBlockerStateSatisfied {
 			t.Fatalf("unexpected persisted blocker after re-enabling Labs: %+v", row)
 		}
 	}

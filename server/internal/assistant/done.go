@@ -890,6 +890,7 @@ func ownerActionLine(text string) string {
 
 // taskDoneCheck is one judgment, as POST /api/v1/todos/{id}/done-check answers it.
 type taskDoneCheck struct {
+	run        *db.TodoRun     // the execution observed before judging
 	Verdict    string          `json:"verdict"`
 	Reason     string          `json:"reason"`
 	WouldClose bool            `json:"would_close"`
@@ -1387,6 +1388,11 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 	if !s.taskCompletionCurrent(ctx, t, work) {
 		return
 	}
+	run, err := s.readTodoRun(ctx, t.ID)
+	if err != nil {
+		s.logf("task %s: read the round to judge: %v", t.ID, err)
+		return
+	}
 	c, err := s.judgeTaskDone(ctx, t)
 	if immediateRetry && err != nil && !ai.IsPaused(err) && !ai.IsNotConfigured(err) && ctx.Err() == nil {
 		// One failed call (a model service hiccup, a reply that was no verdict) is asked once more before the task is
@@ -1398,6 +1404,7 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		case <-ctx.Done():
 		}
 	}
+	c.run = run
 	stateCtx := ctx
 	if t.Supervision != nil && err != nil && ctx.Err() != nil {
 		// A judge timeout expires its own context. Use a fresh one only to verify that this is still the same stopped
@@ -1486,7 +1493,7 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 			if !worked {
 				work = t.CreatedAt
 			}
-			ok, err := s.finishCurrentTask(ctx, t.ID, reason, work)
+			ok, err := s.finishCurrentTask(ctx, t.ID, reason, work, c.run)
 			switch {
 			case err != nil:
 				var hold *taskCloseHoldError
@@ -1526,7 +1533,7 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if !worked {
 		work = t.CreatedAt
 	}
-	if c.Verdict == verdictNeedsUser && !s.noteOwnerWait(ctx, t, work, c.Reason) {
+	if c.Verdict == verdictNeedsUser && !s.noteOwnerWait(ctx, t, work, c.Reason, c.run) {
 		// Do not mark the turn judged before its owner wait exists: recovery must apply this same work again after
 		// the supervision store returns. A successful write makes the second note below idempotent, push included.
 		return
@@ -1581,7 +1588,17 @@ func (s *Service) doneCheckRoute() {
 				t = cur
 			}
 		}
+		var run *db.TodoRun
+		if apply {
+			var err error
+			run, err = s.readTodoRun(ctx, t.ID)
+			if err != nil {
+				todoErr(w, err)
+				return
+			}
+		}
 		c, err := s.judgeTaskDone(ctx, t)
+		c.run = run
 		if err != nil && c.Verdict != verdictNeedsUser {
 			// An explicit owner action is deterministic and must still be applied; every other model error leaves the
 			// judgment indeterminate (#5732).

@@ -130,7 +130,7 @@ describe("FeishuGroupAccess", () => {
     }));
     await render();
     // No legacy inset Disclosure wrapper button; mode select is directly inside the single standard Group.
-    expect([...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes(t("settings-feishubot.group_access_share")))).toBeUndefined();
+    expect(select(t("settings-feishubot.group_access_mode")).closest("[data-disclosure-row]")).toBeNull();
     expect(host.querySelectorAll('[data-settings-group="group-access"]')).toHaveLength(1);
     expect(host.querySelectorAll("section")).toHaveLength(1);
     expect(select(t("settings-feishubot.group_access_mode")).value).toBe("owner_only");

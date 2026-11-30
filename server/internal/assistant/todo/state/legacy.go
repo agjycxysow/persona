@@ -78,7 +78,7 @@ const (
 func ParseLegacyActivity(someday bool, supervision string, observed opt.Option[ExecutionState]) LegacyActivity {
 	review := legacyNoActiveReview
 	switch supervision {
-	case "pending_review", "needs_user", "parked", "user_check":
+	case "pending_review", "needs_user", "parked", "user_check", "timed_out", "timeout_closing":
 		review = legacyPendingReview
 	case "rework":
 		review = legacyRework

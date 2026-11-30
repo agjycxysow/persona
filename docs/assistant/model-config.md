@@ -461,7 +461,7 @@ Creating or normally editing a task through the tasks API or the app does not ac
 
 ## Tier candidates are not a silent change
 
-An Agent preset (a model profile's tier) may list several ordered candidates (`docs/assistant/model-profiles.md` "Candidates and aliases"). Choosing a later one at dispatch, by quota headroom or past results, is not a silent model change: the user listed every candidate and ordered them, nothing outside the list is ever chosen, and each dispatch says on the plan card which candidate ran and why (`dispatch.reason`: `score`, `quota`, `unavailable`, `over_pace`, `kept`, `switched`). A tier with one candidate, and every configuration outside presets, still never switches providers on its own.
+An Agent preset (a model profile's tier) may list several ordered candidates (`docs/assistant/model-profiles.md` "Candidates and aliases"). Choosing a later one at dispatch, by quota headroom or past results, is not a silent model change: the user listed every candidate and ordered them, nothing outside the list is ever chosen, and each dispatch says on the plan card which candidate ran and why (`dispatch.reason`: `score`, `quota`, `unavailable`, `over_pace`, `kept`, `switched`). The default `candidate_policy: "pace"` uses the existing linear weekly/short-window pace and scoring. An opt-in `candidate_policy: "ordered"` skips scoring and keeps the first usable declared candidate until an applicable window reaches its 15 % short-window or 10 % weekly reserve; the non-default policy appears as `dispatch.args.policy` and `model_routing.detail.policy`. A tier with one candidate, and every configuration outside presets, still never switches providers on its own.
 
 ## Who owns models (2026-11-05)
 

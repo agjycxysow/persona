@@ -61,7 +61,7 @@ func (t PlanTask) linkSource() (source, via string) {
 // linkPlanAgent links the agent just started for plan task t to its todo.
 func (s *Service) linkPlanAgent(ctx context.Context, t PlanTask, mid, sid string, allowDone bool) error {
 	source, via := t.linkSource()
-	err := s.linkTodoAgentWithSourceAllowingDone(ctx, t.TodoID, mid, sid, t.Title, t.Cwd, t.startedAgent, "", source, via, allowDone)
+	err := s.linkTodoAgentWithSourceAllowingDone(ctx, t.TodoID, mid, sid, t.Title, t.Cwd, t.startedAgent, "", source, via, allowDone, t.run)
 	if err == nil && !allowDone {
 		s.estimateAdmitted(ctx, t, mid, sid)
 	}
@@ -608,7 +608,7 @@ func (s *Service) sendToLeader(ctx context.Context, lead TodoAgent, text string,
 	ctx = supervisionSourceContext(ctx, sent)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer cancel()
-	if err := s.call(sctx, lead.MachineID, DeviceSessionSend, sendParams(lead.SessionID, text, false), nil); err != nil {
+	if err := s.sendLeaderSupervision(sctx, lead, text, sent); err != nil {
 		if refusedWith(err, proto.CodeAgentStopped) {
 			s.logf("task leader %s: it has stopped: %v", short(lead.SessionID), err)
 			s.escalateLeaderMessage(lead, all, sent, receipts, text, false, delivered)
@@ -668,7 +668,26 @@ func (s *Service) sendToLeaderNow(ctx context.Context, lead TodoAgent, text stri
 	ctx = supervisionSourceContext(ctx, kept)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.leaderResumeTime())
 	defer cancel()
-	return s.call(sctx, lead.MachineID, DeviceSessionSend, sendParams(lead.SessionID, text, false), nil)
+	return s.sendLeaderSupervision(sctx, lead, text, kept)
+}
+
+func (s *Service) sendLeaderSupervision(ctx context.Context, lead TodoAgent, text string, list []superviseSignal) error {
+	id, attempts, err := s.beginTodoLeaderDelivery(ctx, lead, list)
+	if err != nil {
+		return err
+	}
+	params := sendParams(lead.SessionID, text, false)
+	var reply todoNodeReceipt
+	if id != "" {
+		params["client_msg_id"] = id
+	}
+	if err := s.call(ctx, lead.MachineID, DeviceSessionSend, params, &reply); err != nil {
+		return err
+	}
+	if err := s.ackTodoLeaderDelivery(ctx, reply, attempts); err != nil {
+		s.logf("to-do Outbox: could not record leader receipt: %v", err)
+	}
+	return nil
 }
 
 // escalateLeaderMessage handles supervision message text for signals sent that could not be put into the leader's

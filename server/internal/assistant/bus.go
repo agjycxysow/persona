@@ -839,6 +839,9 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return nil, err
 		}
 		return b.askPreparedHub(ctx, p.Interaction, p.Replacement)
+	case assistantwire.MethodAssistantLarkInvalidate:
+		return handleBusRequest(ctx, assistantwire.AssistantLarkInvalidateMethod, decode,
+			func(ctx context.Context, _ buswire.None) (buswire.None, error) { return s.invalidateAssistantLark(ctx) })
 	}
 	if out, ok, err := s.kbRequest(ctx, method, params); ok { // the knowledge base's (kb_bus.go)
 		return out, err

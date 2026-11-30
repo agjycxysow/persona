@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -221,7 +222,7 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 		candidate.isConcern() || isAskTodo(candidate.ID) {
 		return nil, "", nil
 	}
-	if todoHasActiveAgent(candidate) || len(cleanIDs(candidate.After)) == 0 {
+	if todoHasActiveAgent(candidate) {
 		return nil, "", nil
 	}
 	task, err := s.readinessPlan(ctx, candidate)
@@ -229,8 +230,14 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 		return nil, "", err
 	}
 	result, err := s.readTodoReadiness(ctx, candidate, task, false)
-	if err != nil || !result.ready() {
+	if err != nil || !result.ready() || len(result.prerequisites) == 0 {
 		return nil, "", err
+	}
+	if s.todoBlockerDB() != nil {
+		candidate.After = make([]string, 0, len(result.prerequisites))
+		for _, prerequisite := range result.prerequisites {
+			candidate.After = append(candidate.After, prerequisite.ID)
+		}
 	}
 	return result.prerequisites, s.todoReadyRound(candidate, result.blockerRound), nil
 }
@@ -305,8 +312,7 @@ func todoReadyKey(candidate Todo) string {
 	return key
 }
 
-// Mirrors and the live After graph describe the same dependency. Only an upstream
-// reopen or a distinct non-mirror blocker resolution starts a new readiness round.
+// A new prerequisite completion or reopen starts a new readiness round.
 func (s *Service) todoReadyRound(candidate Todo, blockerRound string) string {
 	key := todoReadyKey(candidate)
 	ids := cleanIDs(candidate.After)
@@ -440,6 +446,7 @@ func (s *Service) todoReadyWakeRecorded(ctx context.Context, todoID, key string)
 // todoReadyTold persists idempotent wake markers for every sigTodoReady signal that was delivered or durably queued,
 // so restarts and repeated sweeps never re-emit duplicate wakes.
 func (s *Service) todoReadyTold(ctx context.Context, list []superviseSignal) {
+	list = legacyTodoSignals(list)
 	var ready []superviseSignal
 	for _, g := range list {
 		if g.Kind == sigTodoReady && g.Todo != "" && g.Key != "" {
@@ -529,7 +536,9 @@ func (s *Service) maybeEmitTodoReady(ctx context.Context, candidate Todo) {
 		return
 	}
 	if g.Kind != "" && !recorded {
-		s.signal(g)
+		if err := s.enqueueTodoWake(ctx, g); err != nil {
+			s.logf("todo_ready: queue wake for %s: %v", candidate.ID, err)
+		}
 	}
 }
 
@@ -548,31 +557,40 @@ func (s *Service) todoReadySignal(ctx context.Context, candidate Todo) (supervis
 	}
 	current, ok := s.todoNow(candidate.ID)
 	if !ok || current.DoneAt != nil || current.Cancelled() || current.StartError != "" || todoHasActiveAgent(current) ||
-		current.PlanID != candidate.PlanID || current.Origin != candidate.Origin || current.PartOf != candidate.PartOf ||
-		todoReadyKey(current) != todoReadyKey(candidate) {
+		current.PlanID != candidate.PlanID || current.Origin != candidate.Origin ||
+		!topology.SameCompletion(todoRowOf(current), todoRowOf(candidate)) {
 		return superviseSignal{}, false, nil
-	}
-	var extraPRs []string
-	for _, p := range prereqs {
-		extraPRs = append(extraPRs, p.MergedPRs...)
-	}
-	detail := ""
-	if prURLs := s.collectUpstreamPRURLs(ctx, candidate.ID, current.After, nil, extraPRs); len(prURLs) > 0 {
-		detail = "upstream PRs: " + strings.Join(prURLs, ", ")
 	}
 	return superviseSignal{
 		Todo:   candidate.ID,
 		Kind:   sigTodoReady,
 		Key:    key,
 		To:     s.todoReadySupervisor(ctx, s.settings(ctx), candidate),
-		Detail: detail,
+		Detail: s.todoReadyDetail(ctx, current, prereqs),
 	}, false, nil
+}
+
+func (s *Service) todoReadyDetail(ctx context.Context, candidate Todo, prereqs []prompts.SupervisePrerequisite) string {
+	var merged []string
+	for _, p := range prereqs {
+		merged = append(merged, p.MergedPRs...)
+	}
+	if prs := s.collectUpstreamPRURLs(ctx, candidate.ID, merged); len(prs) > 0 {
+		return "upstream PRs: " + strings.Join(prs, ", ")
+	}
+	return ""
 }
 
 // evaluateTodoAfterDependents deterministically checks every open dependent to-do whose after list names prereqID.
 func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID string) {
 	prereqID = strings.TrimSpace(prereqID)
 	if prereqID == "" {
+		return
+	}
+	if s.todoBlockerDB() != nil {
+		if _, err := s.ReconcileTodoBlockers(ctx, prereqID); err != nil {
+			s.logf("todo %s: observe upstream completion: %v", prereqID, err)
+		}
 		return
 	}
 	s.todos.mu.RLock()
@@ -616,6 +634,9 @@ func (s *Service) sweepTodoAfterReady(ctx context.Context) {
 		return
 	}
 	s.pruneTodoReadyWakes(ctx)
+	if s.todoBlockerDB() != nil {
+		return
+	}
 	s.todos.mu.RLock()
 	var candidates []Todo
 	for _, t := range s.todos.todos {

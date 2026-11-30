@@ -1226,7 +1226,7 @@ function onMessage(msg: Record<string, unknown>) {
       }
       break;
     case "sessions": {
-      void refreshAgentsDisplay();
+      void refreshAgentsDisplay(true);
       const mid = msg.machine_id as string;
       sessionsChanged(mid);
       // A delta hub's list has no Codex history (the page has that from GET /sessions): keep what it already has.

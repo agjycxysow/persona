@@ -1813,7 +1813,8 @@ describe("integration detail parity", () => {
     currentConnectors = [{ id: "plain", name: "Plain", status: "ok", capabilities: ["read"] }];
     currentExt = { ...currentExt, id: "plain", contributes: { connectors: ["plain"] }, form: undefined };
     await act(async () => root.render(<IntegrationDetail target={{ kind, id: "plain", manager: "assistant" }} />));
-    expect(section("connection")).not.toBeNull();
+    if (kind === "extension") expect(section("connection")).not.toBeNull();
+    expect(host.querySelector("[data-integration-hero]")).not.toBeNull();
     expect(section("inbox")).toBeNull();
   });
 
@@ -2296,7 +2297,7 @@ describe("extension auth-to-connector sync and host-auth contract (#17803)", () 
     ));
     await flush();
     expect(section("connection")!.textContent).toContain(t("settings-hubconnector.hub_side_note"));
-    expect(section("connection")!.textContent).toContain(t("settings-hubconnector.signed_in_via"));
+    expect(host.querySelector("[data-integration-hero]")?.textContent).toContain("manager.json");
   });
 });
 
@@ -2716,20 +2717,23 @@ describe("L1-L4 declarative detail shell (Phase 3 PR 1, #18077)", () => {
     await act(async () => extCloseBtn.click());
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Built-in detail (Mail) inherits onClose automatically through IntegrationDetailCloseProvider.
-    onClose.mockClear();
-    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail", manager: "assistant" }} onClose={onClose} />));
-    await flush();
+    if (installedMailbox) {
+      await preloadMailbox("Settings");
+      // Built-in detail (Mail) inherits onClose automatically through IntegrationDetailCloseProvider.
+      onClose.mockClear();
+      await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail", manager: "assistant" }} onClose={onClose} />));
+      await flush();
 
-    const mailCloseBtn = host.querySelector<HTMLButtonElement>("[data-integration-detail-close] button")!;
-    expect(mailCloseBtn).not.toBeNull();
-    await act(async () => mailCloseBtn.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+      const mailCloseBtn = host.querySelector<HTMLButtonElement>("[data-integration-detail-close] button")!;
+      expect(mailCloseBtn).not.toBeNull();
+      await act(async () => mailCloseBtn.click());
+      expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Omitting onClose hides the Close button.
-    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail", manager: "assistant" }} />));
-    await flush();
-    expect(host.querySelector("[data-integration-detail-close]")).toBeNull();
+      // Omitting onClose hides the Close button.
+      await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "mail", manager: "assistant" }} />));
+      await flush();
+      expect(host.querySelector("[data-integration-detail-close]")).toBeNull();
+    }
   });
 
   it("cleans up generic built-in connector detail (no duplicate status row, isolated DangerZone, hidden empty work & 404 policy) and merges DetailShell refresh/close into Hero", async () => {

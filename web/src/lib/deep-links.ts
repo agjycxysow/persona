@@ -35,7 +35,7 @@ export const DEEP_KB_KINDS = ["projects", "topics", "chats", "people", "docs", "
 export const DEEP_SETTINGS_TABS: Record<string, string | null> = {
   general: null, appearance: null, persona: null, prompts: null, notifications: null, models: "purpose", agents: null, channels: "channel",
   connectors: "connector", sources: "state", extensions: "extension", integrations: "integration", shortcuts: null, advanced: null, devices: null, hub: null,
-  managers: null, knowledge: null, avatar: null, labs: null,
+  managers: null, messaging: null, knowledge: null, avatar: null, labs: null,
 };
 
 export type LegacyIntegrationTab = "channels" | "connectors" | "extensions" | "sources";

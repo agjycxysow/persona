@@ -27,6 +27,8 @@ var startWrappers = map[string]string{
 	"startTaskAgent": "a planned task's agent start (tasks_placement.go), called by runPlanTaskStart",
 	// The same supervised start into a prepared backend workspace (#11687), called only by startTaskAgent.
 	"startBackendTask": "a planned task's prepared-backend agent start (tasks_backend_launch.go), called by startTaskAgent",
+	// The owner's handoff launch moved into its own wrapper in #18554.
+	"launchOwnerContinuation": "the owner's handoff launch (todo_continuation.go), called only by executeOwnerTodoHandoff after its ensureSupervisor",
 	// Captures the legacy authorization tuple before forwarding to the policy-authorized start below.
 	"startInboxAgent": "an inbox event's authorization-capturing wrapper, forwarding to startInboxAgentAuthorized",
 }
@@ -34,9 +36,9 @@ var startWrappers = map[string]string{
 // supervisedStarts are the entry points that give their work a ledger, and the function that does it: it must call
 // one of supervisionCalls (or follow a spawned conversation: the relay's Spawned).
 var supervisedStarts = map[string]string{
-	// task_plan: every task's ledger is made as its plan starts, before its agent (startPlan): the planner when it
+	// task_plan: every task's ledger is made as its plan starts, before its agent (startPlanWithRelease): the planner when it
 	// supervises (the main conversation, a leader), a task leader's agent for its workers, else the conversation that planned it.
-	"runPlanTaskStart":    "startPlan",
+	"runPlanTaskStart":    "startPlanWithRelease",
 	"toolConversationNew": "toolConversationNew", // conversation_new: followed until it reports back (spawned.go, #4669)
 	"runTool":             "prepareAgentTask",    // agent_start: pre-create its task and main supervision (#5732)
 	"dispatchStart":       "superviseDispatched", // dispatch_start: adopted as the main conversation's task (#3442)

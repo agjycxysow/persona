@@ -5,7 +5,7 @@ import type { Todo } from "../../lib/todos";
 import { Button, cx, IconButton, Menu, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Segmented } from "../../views/assistant/parts";
-import { settingsHref } from "../../views/settings/href";
+import { settingsHref } from "../../lib/settings-href";
 
 import { filterLabel, kindFilterLabel, sectionSize } from "./list/list-labels";
 import type { useTodoList } from "./list/useTodoList";

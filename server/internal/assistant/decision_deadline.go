@@ -179,7 +179,8 @@ func (s *Service) handleTaskDeadline(ctx context.Context, id string, asked, now 
 		b.mu.Unlock()
 		return
 	}
-	if a.Reversible && a.Recommend != "" && !a.manualTerminalRecommendation(t.Agents) {
+	_, findingDrop := findingDropID(a.Reason)
+	if !findingDrop && a.Reversible && a.Recommend != "" && !a.manualTerminalRecommendation(t.Agents) {
 		b.mu.Unlock()
 		result, err := s.acceptTryAsDismissalLocked(ctx, id, "", asked, true)
 		switch {
@@ -228,7 +229,7 @@ func (s *Service) deadlineAnswered(ctx context.Context, id string, asked time.Ti
 // push again (it says it is overdue), and its card again when it had one.
 func (s *Service) remindOverdue(ctx context.Context, id string, asked time.Time) {
 	_, _ = s.pushDecisionAbout(ctx, id, asked)
-	a, err := s.askRound(id, asked.Format(timeKeyLayout))
+	a, err := s.askRound(ctx, id, asked.Format(timeKeyLayout))
 	if err != nil || a == nil || a.MessageID == "" || a.DueAt.IsZero() || a.AgentReply != nil {
 		return
 	}

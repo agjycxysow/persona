@@ -133,9 +133,11 @@ import (
 // Bounded Antigravity model discovery diagnostics, cross-platform timeout classification, per-channel backoff,
 // and last-known-good catalog retention increase the budget from 331,536 B to 332,459 B.
 // Publishing validated model IDs instead of display names in Antigravity launcher announcements (#18503) adds 62 B (332,459 B -> 332,521 B).
+// Bounded cold-start waits, cancellable single-flight startup and capped Assistant idle retention add
+// 1,033 B of required runtime code on the current discovery/model-ID baseline (332,521 B -> 333,554 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 332_521
+	const budget = 333_554
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

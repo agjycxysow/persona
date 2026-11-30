@@ -383,6 +383,7 @@ struct SidebarRouteDestinations<Page: View>: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.navigationDestination(for: SidebarRoute.self) { route in page(route).splitDetailPage() }
+                .navigationDestination(for: AssistantProfileRoute.self) { $0.destination.splitDetailPage() }
                 // A task's detail opened from inside the page (#13156), pushed as `detailPresentation` pushed it by view.
                 .navigationDestination(for: TaskDetailRoute.self) { r in
                     Group {

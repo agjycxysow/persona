@@ -686,6 +686,7 @@ func (ps *extensions) changed(c extension.Change) {
 		rollbackFrom = c.Old
 	}
 	p, hp := ps.applyRuntime(ctx, c.ID, rollbackFrom)
+	ps.notifyAssistantGateChange(ctx, c, p, hp)
 	if ps.voiceID != "" && c.ID != ps.voiceID {
 		next := string(ps.voiceGatewaySpec(ctx))
 		ps.mu.Lock()

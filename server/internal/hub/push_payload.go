@@ -40,6 +40,9 @@ func interactionPayloadAt(l i18n.Lang, ix proto.Interaction, machine, level stri
 	if ix.Kind == proto.IxElicitation && ix.MCPServerName != "" {
 		title = i18n.T(l, "push.elicitation_server_title", i18n.Args{"server": ix.MCPServerName})
 	}
+	if ix.Kind == proto.IxQuestion && ix.Agent == "claude" { // Claude Code's question names it; push.question_title names no model (#18530)
+		title = i18n.T(l, "push.agent_asks", i18n.Args{"agent": "Claude"})
+	}
 	if ix.ToolName == "ask_user" {
 		title = i18n.T(l, "push.assistant_asks")
 	}

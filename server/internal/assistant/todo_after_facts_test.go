@@ -71,7 +71,6 @@ func TestTodoAfterReadinessUsesObservedMerge(t *testing.T) {
 	root := createRequestAndPiece(t, s, "conv1", "Feature", "", "", nil)
 	pre := createRequestAndPiece(t, s, "conv1", "Backend PR", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "E2E verification", "", root.ID, []string{pre.ID})
-	seedLegacyStageBlocker(t, s, dep.ID, pre.ID, `{"required_stage":"pr_open"}`)
 
 	// While upstream is only in develop (linked agent, no PR), dep waits.
 	s.todos.mu.Lock()
@@ -111,6 +110,7 @@ func TestTodoAfterReadinessUsesObservedMerge(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.todos[pre.ID].PRStatus.State = "merged"
 	s.todos.mu.Unlock()
+	s.evaluateTodoAfterDependents(ctx, pre.ID)
 	prereqs, ready, err := s.checkTodoAfterReady(ctx, dep)
 	if err != nil || !ready || len(prereqs) != 1 || prereqs[0].Reason != "pr_merged" {
 		t.Fatalf("dep with merged PR = (%+v, %v, %v), want ready with PR evidence", prereqs, ready, err)
@@ -294,9 +294,7 @@ func TestTodoAfterReadinessLegacyPlanMetadata(t *testing.T) {
 	pre := createRequestAndPiece(t, s, "conv1", "Upstream", "", root.ID, nil)
 	dep := createRequestAndPiece(t, s, "conv1", "Downstream", "", root.ID, []string{pre.ID})
 	setTodosV2Enabled(t, s, true)
-	const condition = `{"required_stage":"pr_open","required_contracts":["api_v1"]}`
-	legacy := seedLegacyStageBlocker(t, s, dep.ID, pre.ID, condition)
-	var task PlanTask
+	task := PlanTask{Queue: &TaskQueue{Key: blockerWaitQueueKey}}
 	if err := json.Unmarshal([]byte(`{"unlock_stage":"pr_open","unlock_contracts":["api_v1"]}`), &task); err != nil {
 		t.Fatal(err)
 	}
@@ -312,8 +310,8 @@ func TestTodoAfterReadinessLegacyPlanMetadata(t *testing.T) {
 			t.Fatalf("Labs %v with stage alone: %+v, %v", enabled, got, err)
 		}
 		rows, err := st.ListTodoBlockersByTodo(ctx, dep.ID)
-		if err != nil || len(rows) != 1 || rows[0].ID != legacy.ID || rows[0].ConditionJSON != condition {
-			t.Fatalf("Labs %v lost legacy metadata: %+v, %v", enabled, rows, err)
+		if err != nil || len(rows) != 1 || rows[0].Kind != todoBlockerKindTodoDone || !rows[0].LegacyAfter {
+			t.Fatalf("Labs %v lost legacy dependency: %+v, %v", enabled, rows, err)
 		}
 	}
 	if err := s.applyPRStatus(ctx, todoNow(s, pre.ID), TodoPRStatus{URL: pr, State: "merged", CheckedAt: time.Now()}); err != nil {
@@ -326,13 +324,4 @@ func TestTodoAfterReadinessLegacyPlanMetadata(t *testing.T) {
 			t.Fatalf("Labs %v after observed merge: %+v, %v", enabled, got, err)
 		}
 	}
-}
-
-func seedLegacyStageBlocker(t *testing.T, s *Service, todoID, target, condition string) *db.TodoBlockerRow {
-	t.Helper()
-	row, err := s.AddTodoBlocker(t.Context(), todoID, todoBlockerKindTodoStage, target, condition)
-	if err != nil || row == nil {
-		t.Fatalf("seed legacy stage blocker: %+v, %v", row, err)
-	}
-	return row
 }

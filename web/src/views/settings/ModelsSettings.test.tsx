@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import type { ModelsPage } from "./models-pages";
+import { clearExecutionCatalogCache } from "../../lib/execution";
 import { ModelsSettings } from "./ModelsSettings";
 
 const hub = vi.hoisted(() => ({ features: [] as string[] }));
@@ -53,6 +54,7 @@ const cards = () => [...host.querySelectorAll<HTMLElement>("[data-card]")].filte
 const panels = () => [...host.querySelectorAll<HTMLElement>("[data-models-panel]")].map((el) => `${el.dataset.modelsPanel}${el.hidden ? " (hidden)" : ""}`);
 
 beforeEach(async () => {
+  clearExecutionCatalogCache();
   await initI18n("en");
   hub.features = ["execution_pools"];
   status = { pools: 200, catalog: 200 };

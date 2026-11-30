@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -35,13 +36,38 @@ func (m *memBlockerStore) UpsertTodoBlocker(_ context.Context, r db.TodoBlockerR
 	return m.putBlockerLocked(r), nil
 }
 
-func (m *memBlockerStore) EnsureTodoBlocker(_ context.Context, r db.TodoBlockerRow) (*db.TodoBlockerRow, error) {
+func (m *memBlockerStore) Blockers(ctx context.Context, id string) ([]db.TodoBlockerRow, error) {
+	return m.ListTodoBlockersByTodo(ctx, id)
+}
+
+func (m *memBlockerStore) Bind(_ context.Context, r db.TodoBlockerRow) (*db.TodoBlockerRow, error) {
 	m.bmu.Lock()
 	defer m.bmu.Unlock()
-	if _, found := m.blockers[r.ID]; found {
-		return nil, nil
+	for _, saved := range m.blockers {
+		if saved.TodoID == r.TodoID && saved.Kind == r.Kind && saved.State != db.TodoBlockerStateCancelled &&
+			topology.SameTarget(r.Kind, saved.TargetRef, r.TargetRef) {
+			saved.LegacyAfter = saved.LegacyAfter || r.LegacyAfter
+			return m.putBlockerLocked(saved), nil
+		}
 	}
 	return m.putBlockerLocked(r), nil
+}
+
+func (m *memBlockerStore) Remove(ctx context.Context, edge db.TodoBlockerRow, _ bool) (*db.TodoBlockerRow, error) {
+	if edge.State == db.TodoBlockerStateSatisfied {
+		m.bmu.Lock()
+		delete(m.blockers, edge.ID)
+		m.bmu.Unlock()
+		return nil, nil
+	}
+	return m.CancelTodoBlocker(ctx, edge.ID, time.Now())
+}
+
+func (m *memBlockerStore) Observe(ctx context.Context, edge db.TodoBlockerRow, at time.Time, _ *db.TodoRow) (*db.TodoBlockerRow, error) {
+	if at.Before(edge.CreatedAt) {
+		return nil, nil
+	}
+	return m.ResolveTodoBlocker(ctx, edge.ID, at)
 }
 
 func (m *memBlockerStore) putBlockerLocked(r db.TodoBlockerRow) *db.TodoBlockerRow {
@@ -56,6 +82,9 @@ func (m *memBlockerStore) putBlockerLocked(r db.TodoBlockerRow) *db.TodoBlockerR
 	}
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = r.CreatedAt
+	}
+	if r.EdgeEpoch == 0 {
+		r.EdgeEpoch = 1
 	}
 	m.blockers[r.ID] = r
 	return &r
@@ -85,8 +114,7 @@ func (m *memBlockerStore) ListActiveTodoBlockers(_ context.Context) ([]db.TodoBl
 
 func (m *memBlockerStore) ListTodoReadinessBlockers(_ context.Context, todoIDs []string) ([]db.TodoBlockerRow, error) {
 	return m.listFiltered(func(r db.TodoBlockerRow) bool {
-		return slices.Contains(todoIDs, r.TodoID) && r.Kind != todoBlockerKindMergeTrain &&
-			(r.State == db.TodoBlockerStateActive || r.Kind == todoBlockerKindExternalPR)
+		return slices.Contains(todoIDs, r.TodoID)
 	}), nil
 }
 
@@ -108,7 +136,8 @@ func (m *memBlockerStore) ResolveTodoBlocker(_ context.Context, id string, at ti
 	if !ok || r.State != db.TodoBlockerStateActive {
 		return nil, nil
 	}
-	r.State = db.TodoBlockerStateResolved
+	r.State = db.TodoBlockerStateSatisfied
+	r.ObservedAt = &at
 	r.UpdatedAt = at
 	if r.ResolvedAt == nil {
 		t := at
@@ -178,12 +207,7 @@ func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 	}
 
 	// addTodoBlocker must bypass with zero DB writes when todos_v2=false.
-	row, err := s.addTodoBlocker(ctx, db.TodoBlockerRow{
-		ID:        "blk_off_1",
-		TodoID:    task.ID,
-		Kind:      todoBlockerKindExternalPR,
-		TargetRef: "https://github.com/example/repo/pull/50",
-	})
+	row, err := s.AddTodoBlocker(ctx, task.ID, todoBlockerKindPRMerged, "https://github.com/example/repo/pull/50", "")
 	if err != nil || row != nil {
 		t.Fatalf("todos_v2=false addTodoBlocker = (%+v, %v), want (nil, nil)", row, err)
 	}
@@ -195,7 +219,7 @@ func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 	_, _ = st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
 		ID:        "blk_preexisting",
 		TodoID:    task.ID,
-		Kind:      todoBlockerKindExternalPR,
+		Kind:      todoBlockerKindPRMerged,
 		TargetRef: "https://github.com/example/repo/pull/50",
 	})
 	woke := false
@@ -205,7 +229,7 @@ func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconcilePersistedTodoBlockers off: %v", err)
 	}
-	if summary.Evaluated != 0 || len(summary.ResolvedIDs) != 0 || len(summary.UnblockedTodoIDs) != 0 || woke {
+	if len(summary.ResolvedIDs) != 0 || len(summary.UnblockedTodoIDs) != 0 || woke {
 		t.Fatalf("todos_v2=false reconciled unexpectedly: summary=%+v woke=%v", summary, woke)
 	}
 	shared, err := s.sharedActiveTodoBlockerGroups(ctx)
@@ -234,23 +258,23 @@ func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	}
 
 	prURL := "https://github.com/example/repo/pull/777"
-	if _, err := s.addTodoBlocker(ctx, db.TodoBlockerRow{
+	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
 		ID:        "blk_a_pr",
 		TodoID:    todoA.ID,
-		Kind:      todoBlockerKindExternalPR,
+		Kind:      todoBlockerKindPRMerged,
 		TargetRef: prURL,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.addTodoBlocker(ctx, db.TodoBlockerRow{
+	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
 		ID:        "blk_b_pr",
 		TodoID:    todoB.ID,
-		Kind:      todoBlockerKindExternalPR,
+		Kind:      todoBlockerKindPRMerged,
 		TargetRef: prURL,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.addTodoBlocker(ctx, db.TodoBlockerRow{
+	if _, err := st.UpsertTodoBlocker(ctx, db.TodoBlockerRow{
 		ID:        "blk_b_dep",
 		TodoID:    todoB.ID,
 		Kind:      todoBlockerKindTodoDone,
@@ -280,7 +304,7 @@ func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	}
 
 	// A targeted observation resolves both PR edges and wakes only the ready to-do.
-	sum2, err := s.reconcileTodoBlockersForPR(ctx, TodoPRStatus{URL: prURL, State: "merged"})
+	sum2, err := s.reconcileTodoBlockersForPR(ctx, TodoPRStatus{URL: prURL, State: "merged", CheckedAt: time.Now()})
 	if err != nil {
 		t.Fatalf("reconcile merged PR: %v", err)
 	}

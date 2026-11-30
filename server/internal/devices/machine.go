@@ -158,6 +158,12 @@ type Machine struct {
 	linkUp      chan struct{} // a link arrived
 	// presence: what its Persona Link last said about the user (presence.go).
 	presence *presence
+	// routeLeases holds soft multi-route write leases and owner pins for this computer (route_leases.go, #12604).
+	routeLeases    routeLeaseState
+	routeNow       func() time.Time  // injectable clock for route lease hold-down tests; nil uses time.Now
+	routeHold      time.Duration     // injectable hold-down for tests; 0 uses defaultRouteSwitchHold
+	sessionAliases map[string]string // session alias -> canonical SessionID from listed rows (#12604); guarded by m.mu
+	lanes          sessionLanes      // per-session message/control/lifecycle write lanes (session_lanes.go, #12604)
 	// herdrAsked: when the node last said whether herdr's server answers (herdr.go, its row).
 	herdrAsked time.Time
 	// herdrInstall: what the node last said of installing herdr (herdr.go).
@@ -988,15 +994,20 @@ func (m *Machine) forgetSeqLocked(id string) {
 	}
 }
 
-// setSessions keeps the node's session list (the hub gets it as the node sent it, devices.event).
-func (m *Machine) setSessions(list []proto.Session) {
+// setSessions keeps the node's session list and reconciles multi-route write leases.
+// Returns true when route lease reconciliation annotated at least one row in list.
+func (m *Machine) setSessions(list []proto.Session) bool {
 	m.takeRows(list)
 	m.mu.Lock()
+	annotated, fences := m.reconcileRouteLeasesLocked(list)
 	m.sessions = list
 	m.sessionsListed = true
 	m.sessionRevision++
 	m.lastSeen = time.Now().UTC()
 	m.mu.Unlock()
+	m.lanes.observeSessions(list)
+	m.sendRouteFences(fences)
+	return annotated
 }
 
 // takeRows makes a node's listed rows the manager's, in place, before they are kept: on this machine, and each title
@@ -1092,7 +1103,11 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		m.sessionsEventMu.Lock()
 		defer m.sessionsEventMu.Unlock() // held through OnEvent and forward below
 		if list, ok := m.decodeSessions(params); ok {
-			m.setSessions(list)
+			if m.setSessions(list) {
+				if raw, err := json.Marshal(map[string]any{"sessions": list}); err == nil {
+					params = raw
+				}
+			}
 			m.d.heldWake(m.cfg.ID)      // a message held for a session listed now goes (held.go)
 			m.d.heldStartWake(m.cfg.ID) // held new-Agent starts for this computer go now (held_starts.go)
 		}

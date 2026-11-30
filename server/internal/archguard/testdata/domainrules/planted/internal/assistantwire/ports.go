@@ -1,6 +1,13 @@
 package assistantwire
 
-import "context"
+import (
+	"context"
+	r "io"
+	"io/fs"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/textlib"
+)
 
 // Settings keeps a module's settings. Its method takes any value, so what an adapter writes into it reaches whoever
 // handed it over.
@@ -42,4 +49,24 @@ type Opener func() TitleLookup
 // RowSource hands out where rows go. The sink it returns takes only a contract.
 type RowSource interface {
 	Rows() RowSink
+}
+
+// FileTree holds a standard-library fs.FS interface inside a contract struct.
+type FileTree struct {
+	Root fs.FS
+}
+
+// AliasedUpload holds an io.Reader referenced through a local import alias.
+type AliasedUpload struct {
+	Body r.Reader
+}
+
+// TextEnvelope holds an interface declared in another in-tree non-contract package.
+type TextEnvelope struct {
+	Out textlib.Sink
+}
+
+// Timestamped is a plain-data contract struct holding a stdlib value type (time.Time).
+type Timestamped struct {
+	At time.Time
 }

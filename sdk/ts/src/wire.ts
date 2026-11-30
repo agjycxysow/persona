@@ -7228,6 +7228,45 @@ export interface AssistantEventResult {
 }
 
 /**
+ * assistant.gate_rules asks the extension for dynamic rules of one assistant command-gate contribution. The call is
+ * optional: older extensions answer unknown_method and use only their static gate file.
+ */
+export interface AssistantGateRulesParams {
+  contribution: string;
+}
+
+/**
+ * One dynamic command-gate rule, with exactly the static gate file's method/path/body/action shape and first-match
+ * semantics.
+ */
+export interface AssistantGateRule {
+  /** An HTTP method or * for every method. */
+  method: string;
+  /** A slash-separated path pattern: * matches one segment and ** matches the remainder. */
+  path: string;
+  /** Optional top-level JSON request-body fields that must match. */
+  body?: Record<string, AssistantGateRuleBodyValue>;
+  action: AssistantGateRuleAction;
+}
+
+/**
+ * One arbitrary JSON value in a dynamic gate rule's top-level request-body matcher. Opaque JSON: A gate body matcher
+ * may compare any JSON scalar, array, or object.
+ */
+export type AssistantGateRuleBodyValue = unknown;
+
+export type AssistantGateRuleAction = "allow" | "confirm" | "deny" | (string & {});
+export const ASSISTANT_GATE_RULE_ACTIONS = ["allow", "confirm", "deny"] as const;
+
+/**
+ * Dynamic rules to prepend to the static gate file's rules, after manager and per-chat user rules. An empty array is
+ * valid. Any malformed or invalid response is rejected as a whole in favor of the static rules.
+ */
+export interface AssistantGateRulesResult {
+  rules: AssistantGateRule[];
+}
+
+/**
  * assistant.data_status takes no parameters.
  */
 export interface AssistantDataStatusParams {
@@ -9155,6 +9194,7 @@ export const CALLS: Record<string, Call> = {
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },
   "assistant.entries.list": { from: "program", params: "AssistantEntriesParams", result: "AssistantEntriesResult" },
   "assistant.event": { from: "program", params: "AssistantEventParams", result: "AssistantEventResult" },
+  "assistant.gate_rules": { from: "hub", params: "AssistantGateRulesParams", result: "AssistantGateRulesResult" },
   "event.assistant.entries.changed": { from: "hub", params: "AssistantEntriesChangedEvent", event: true },
   "assistant.data_status": { from: "program", params: "AssistantDataStatusParams", result: "AssistantDataStatusResult" },
   "machines.pair_link": { from: "program", params: "MachinesPairLinkParams", result: "MachinesPairLinkResult" },

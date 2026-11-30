@@ -117,9 +117,9 @@ func (s Snapshot) known(op string) {
 func lifecycleAllowed(from, to lifecycleKind) bool {
 	table := [...]uint8{
 		lifecycleOpen:      1<<lifecycleSomeday | 1<<lifecycleDelivered | 1<<lifecycleClosed | 1<<lifecycleCancelled,
-		lifecycleSomeday:   1<<lifecycleOpen | 1<<lifecycleCancelled,
+		lifecycleSomeday:   1<<lifecycleOpen | 1<<lifecycleDelivered | 1<<lifecycleClosed | 1<<lifecycleCancelled,
 		lifecycleDelivered: 1<<lifecycleClosed | 1<<lifecycleOpen | 1<<lifecycleCancelled,
-		lifecycleClosed:    1<<lifecycleOpen | 1<<lifecycleCancelled,
+		lifecycleClosed:    1<<lifecycleOpen | 1<<lifecycleDelivered | 1<<lifecycleCancelled,
 		lifecycleCancelled: 1<<lifecycleOpen | 1<<lifecycleCancelled,
 	}
 	return table[from]&(1<<to) != 0
@@ -127,20 +127,20 @@ func lifecycleAllowed(from, to lifecycleKind) bool {
 
 func executionAllowed(from, to executionKind) bool {
 	table := [...]uint8{
-		executionIdle:              1<<executionQueued | 1<<executionRunning | 1<<executionStartFailed,
-		executionQueued:            1<<executionRunning | 1<<executionStartFailed,
-		executionRunning:           1<<executionWaitingAgentInput | 1<<executionNeedsReview | 1<<executionWaitingExternal,
-		executionWaitingAgentInput: 1 << executionRunning,
-		executionWaitingOwner:      1<<executionRunning | 1<<executionNeedsReview | 1<<executionIdle,
-		executionWaitingExternal:   1<<executionNeedsReview | 1<<executionRunning,
-		executionNeedsReview:       1<<executionRunning | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionIdle,
+		executionIdle:              1<<executionQueued | 1<<executionRunning | 1<<executionStartFailed | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingAgentInput | 1<<executionWaitingExternal,
+		executionQueued:            1<<executionRunning | 1<<executionStartFailed | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal,
+		executionRunning:           1<<executionWaitingAgentInput | 1<<executionNeedsReview | 1<<executionWaitingExternal | 1<<executionStartFailed | 1<<executionQueued | 1<<executionWaitingOwner,
+		executionWaitingAgentInput: 1<<executionRunning | 1<<executionQueued | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionWaitingAgentInput,
+		executionWaitingOwner:      1<<executionRunning | 1<<executionNeedsReview | 1<<executionIdle | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner,
+		executionWaitingExternal:   1<<executionNeedsReview | 1<<executionRunning | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner | 1<<executionWaitingAgentInput,
+		executionNeedsReview:       1<<executionRunning | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionIdle | 1<<executionQueued | 1<<executionWaitingAgentInput,
 		executionStartFailed:       1<<executionQueued | 1<<executionRunning | 1<<executionIdle,
 	}
 	return table[from]&(1<<to) != 0
 }
 
 // TransitionLifecycle changes the lifecycle if observed still holds. Reopening a closed or cancelled item starts a
-// new reopen epoch. Returning a delivery to work keeps the epoch.
+// new reopen epoch. Returning a delivery to work keeps the epoch. A terminal lifecycle ends the active execution.
 func TransitionLifecycle(current, observed Snapshot, next TodoLifecycle) (out outcome.Of[Snapshot, Fail]) {
 	if next == nil {
 		defect.Raise("state.TransitionLifecycle", "the zero TodoLifecycle")
@@ -149,7 +149,8 @@ func TransitionLifecycle(current, observed Snapshot, next TodoLifecycle) (out ou
 		return out.Err(f)
 	}
 	from, to := current.lifecycle.todoLifecycle(), next.todoLifecycle()
-	if !lifecycleAllowed(from, to) {
+	if !lifecycleAllowed(from, to) ||
+		from == lifecycleClosed && to == lifecycleDelivered && current.lifecycle != TodoLifecycleClosed(CloseReasonAccepted()) {
 		return out.Err(refusal{fail.NewRefusal(fail.NewCode("state.lifecycle.illegal"))})
 	}
 	if to == lifecycleOpen && (from == lifecycleClosed || from == lifecycleCancelled) {
@@ -159,26 +160,32 @@ func TransitionLifecycle(current, observed Snapshot, next TodoLifecycle) (out ou
 		current.epochs.reopen.reopenEpoch++
 	}
 	current.lifecycle = next
+	switch to {
+	case lifecycleDelivered, lifecycleClosed, lifecycleCancelled:
+		current.execution = ExecutionStateIdle()
+	}
 	return out.Ok(current)
 }
 
-// TransitionExecution changes execution if observed still holds. Leaving either ask state requires the matching
-// answer ID. A launch from idle or a retry starts a new run epoch, while queue pickup and resumes keep it.
+// TransitionExecution changes execution if observed still holds. Updating an ask or leaving it requires its ID.
+// A nil next checks that ID without moving the state. Queueing a fresh attempt or launching from idle starts a
+// run epoch. Picking up the queue and resuming the current run keep it.
 func TransitionExecution(current, observed Snapshot, next ExecutionState, answer opt.Option[AskID]) (out outcome.Of[Snapshot, Fail]) {
-	if next == nil {
-		defect.Raise("state.TransitionExecution", "the zero ExecutionState")
-	}
 	if f := checkObserved(current, observed); f != nil {
 		return out.Err(f)
+	}
+	if askOf(current.execution) != answer {
+		return out.Err(stale("state.ask_id.stale"))
+	}
+	if next == nil || current.execution == next {
+		return out.Ok(current)
 	}
 	from, to := current.execution.executionState(), next.executionState()
 	if !executionAllowed(from, to) {
 		return out.Err(refusal{fail.NewRefusal(fail.NewCode("state.execution.illegal"))})
 	}
-	if askOf(current.execution) != answer {
-		return out.Err(stale("state.ask_id.stale"))
-	}
-	if from == executionIdle || from == executionStartFailed && to != executionIdle {
+	if to == executionQueued || to == executionRunning && (from == executionIdle || from == executionStartFailed) ||
+		to == executionStartFailed && from == executionIdle {
 		if current.epochs.run.runEpoch == math.MaxInt64 {
 			return out.Err(refusal{fail.NewRefusal(fail.NewCode("state.run_epoch.exhausted"))})
 		}

@@ -141,7 +141,6 @@
   "group_access_load_failed": "无法读取群聊访问设置：{error}",
   "group_access_conflict": "群聊访问设置已在别处修改，现已显示最新内容。如仍需要，请重新操作。",
   "group_access_save_failed": "无法保存群聊访问设置：{error}",
-  "group_access_share": "与他人共享",
   "group_access_title": "群聊访问",
   "group_access_footer": "除你之外，谁可以在群里 @ 机器人，以及他们可以使用什么。被屏蔽的人和群在任何模式下都会被拒绝。",
   "group_access_mode": "谁可以在群里向机器人提问",

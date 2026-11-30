@@ -88,7 +88,11 @@ func (s *Service) todoDecisionsBatchRoute() {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
+		ctx := r.Context()
+		if ownerFindingDropRequest(r) {
+			ctx = withOwnerFindingDrop(ctx)
+		}
+		if err := s.ensureTodosLoaded(ctx); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 			return
 		}
@@ -102,7 +106,7 @@ func (s *Service) todoDecisionsBatchRoute() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		res := s.resolveBatchDecisions(r.Context(), items)
+		res := s.resolveBatchDecisions(ctx, items)
 		apierr.WriteJSON(w, res)
 	})
 }
@@ -189,7 +193,7 @@ func (s *Service) answerBatchDecision(ctx context.Context, item batchDecisionIte
 	if t.DoneAt != nil {
 		return db.ErrTodoCompleted
 	}
-	round, err := s.expectedDecisionRound(id, item.ExpectedAskID, item.ExpectedAskedAt)
+	round, err := s.expectedDecisionRound(ctx, id, item.ExpectedAskID, item.ExpectedAskedAt)
 	if err != nil {
 		return err
 	}
@@ -292,7 +296,7 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 	if bst := s.todoBlockerDB(); bst != nil {
 		if rows, err := bst.ListActiveTodoBlockers(ctx); err == nil {
 			for _, row := range rows {
-				if row.Kind == todoBlockerKindMergeTrain || strings.TrimSpace(row.TargetRef) == "" {
+				if strings.TrimSpace(row.TargetRef) == "" {
 					continue
 				}
 				blockersByTodo[row.TodoID] = append(blockersByTodo[row.TodoID], row)

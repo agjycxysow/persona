@@ -213,5 +213,7 @@
   "machine_fallback_minutes_unchanged": "离线切换阈值没有变化。",
   "machine_fallback_minutes_saved": "离线切换阈值已保存为 {value} 分钟。",
   "title_memory_extension_standing_bytes": "记忆扩展常驻记忆容量",
-  "change_memory_extension_standing_bytes": "记忆扩展常驻记忆容量：{before} KB → {after} KB。从下一条消息起生效；容量越大，主对话每条消息最多多带这么多文字。"
+  "change_memory_extension_standing_bytes": "记忆扩展常驻记忆容量：{before} KB → {after} KB。从下一条消息起生效；容量越大，主对话每条消息最多多带这么多文字。",
+  "title_memory_dreaming": "自动整理偏好记忆",
+  "change_memory_dreaming": "「自动整理偏好记忆」：{before} → {after}"
 }
