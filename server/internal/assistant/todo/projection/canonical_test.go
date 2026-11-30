@@ -1,0 +1,102 @@
+package projection
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/todo/state"
+	"github.com/nwverse/persona/server/internal/assistant/todo/state/stateadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
+	var completion state.LegacyCompletion
+	var activity state.LegacyActivity
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	canWait, cannotWait := true, false
+	cases := []struct {
+		record         stateadapt.Record
+		section, phase string
+	}{
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "idle"}, "todo", "todo"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "queued"}, "working", "working"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "running"}, "working", "working"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_agent_input", AskID: "card", WaitActor: "supervisor"}, "working", "working"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_agent_input", AskID: "card", WaitActor: "owner"}, "needs_you", "needs_you"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "round", CanWait: &canWait}, "can_wait", "needs_you"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: "round", CanWait: &cannotWait}, "needs_you", "needs_you"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_external", WaitSource: "pull_request", WaitReference: "https://github.com/example/repo/pull/123", Wake: "on_event"}, "waiting", "waiting"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "needs_review"}, "pending_review", "working"},
+		{stateadapt.Record{Lifecycle: "open", ExecutionState: "start_failed"}, "needs_you", "needs_you"},
+		{stateadapt.Record{Lifecycle: "someday", ExecutionState: "running"}, "someday", "someday"},
+		{stateadapt.Record{Lifecycle: "delivered", ExecutionState: "idle"}, "needs_you", "needs_you"},
+		{stateadapt.Record{Lifecycle: "closed", CloseReason: "accepted", ExecutionState: "idle"}, "done", "done"},
+		{stateadapt.Record{Lifecycle: "cancelled", ExecutionState: "running"}, "cancelled", "done"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.record.Lifecycle+"/"+tc.record.ExecutionState+"/"+tc.section, func(t *testing.T) {
+			snapshot, err := stateadapt.Restore(tc.record, completion, activity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical := stateadapt.DisplayOf(snapshot)
+			f := Facts{
+				ID: "todo_subject", CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: &canonical,
+				Agents:   []Agent{{MachineID: "computer", SessionID: "agent"}},
+				Sessions: []proto.Session{{MachineID: "computer", SessionID: "agent", Status: proto.StatusWorking}},
+				Ask:      &Ask{Outcome: outcomeDecide, AskedAt: now.Add(-time.Hour), Question: "A stale question"},
+				Steps:    []Facts{{ID: "todo_child", StartError: "A child failed", CreatedAt: now, UpdatedAt: now}},
+			}
+			view, _ := ViewsAndWaits([]Facts{f, {ID: "todo_child", PartOf: f.ID, StartError: "A child failed", CreatedAt: now, UpdatedAt: now}}, now)
+			placement := place(&f, now)
+			if placement.boardSection != tc.section || view[0].Phase != tc.phase || len(view[0].Asks) != 0 {
+				t.Fatalf("board section = %q, view = %+v, want %q/%q with no stale action", placement.boardSection, view[0], tc.section, tc.phase)
+			}
+		})
+	}
+}
+
+func TestCanonicalIdleReadsOnlyActiveBlocker(t *testing.T) {
+	var completion state.LegacyCompletion
+	var activity state.LegacyActivity
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	snapshot, err := stateadapt.Restore(stateadapt.Record{Lifecycle: "open", ExecutionState: "idle"}, completion, activity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := stateadapt.DisplayOf(snapshot)
+	f := Facts{Canonical: &canonical, CreatedAt: now, UpdatedAt: now,
+		ActiveBlockers: []assistantwire.TodoActiveBlocker{
+			{Kind: assistantwire.TodoActiveBlockerKindExternalPR, TargetRef: "https://github.com/example/other/pull/123", State: assistantwire.TodoBlockerStateResolved},
+			{Kind: assistantwire.TodoActiveBlockerKindExternalPR, TargetRef: "https://github.com/example/target/pull/123", State: assistantwire.TodoBlockerStateActive},
+		},
+	}
+	p := place(&f, now)
+	if p.boardSection != "waiting" || p.wait == nil || p.wait.URL != f.ActiveBlockers[1].TargetRef {
+		t.Fatalf("placement = %+v, wait = %+v", p, p.wait)
+	}
+}
+
+func TestCanonicalIdleKeepsExternalRunPresentation(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	f := Facts{TodosV2: true, CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Canonical: &assistantwire.TodoDisplayState{
+		Section: "todo", Lifecycle: "open", ExecutionState: "idle",
+	}}
+	f.ExternalRun = &assistantwire.TodoExternalRun{Source: "workflow", RunID: "run-1", UpdatedAt: now, Summary: "Checks"}
+	for _, tc := range []struct {
+		status              assistantwire.TodoExternalRunStatus
+		phase, boardSection string
+	}{
+		{assistantwire.TodoExternalRunStatusRunning, assistantwire.TodoPhaseWorking, "working"},
+		{assistantwire.TodoExternalRunStatusWaiting, assistantwire.TodoPhaseWorking, "working"},
+		{assistantwire.TodoExternalRunStatusDone, assistantwire.TodoPhaseReady, "pending_review"},
+		{assistantwire.TodoExternalRunStatusFailed, assistantwire.TodoPhaseTodo, "todo"},
+	} {
+		f.ExternalRun.Status = tc.status
+		p := place(&f, now)
+		if p.Phase != tc.phase || p.boardSection != tc.boardSection {
+			t.Fatalf("%s: phase=%q section=%q, want %q/%q", tc.status, p.Phase, p.boardSection, tc.phase, tc.boardSection)
+		}
+	}
+}

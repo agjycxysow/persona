@@ -82,6 +82,9 @@ beforeEach(async () => {
         }),
       };
     }
+    if (path === "/assistant/leaders") {
+      return { leaders: [{ id: "dir_core", name: "Core Platform" }] };
+    }
     if (path === "/assistant/directions" || path.includes("/external-sources/directions")) {
       return { directions: [{ id: "dir_core", name: "Core Platform" }] };
     }
@@ -488,23 +491,33 @@ describe("Sub-PR 4/4: Responsive guardrails, cross-view alignment & WAI-ARIA (#1
     });
   });
 
-  it("shows active todos summary on DirectionDetail and uses history.back when navigated from Todos", async () => {
+  it("omits duplicated active todos preview on DirectionDetail under todos_v2, keeps legacy preview when off, and uses history.back when navigated from Todos (#18716)", async () => {
     const active = makeTodo("t_dir_1", "Build sync engine", { effective_direction_id: "dir_core" });
-    seed({ todos: [active], todosV2: true });
+    seed({ todos: [active], assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: true } });
     history.pushState({ fromTodos: true }, "", "/todos?direction=dir_core");
     const backSpy = vi.spyOn(history, "back").mockImplementation(() => {});
 
     await act(async () => root.render(<DirectionDetail id="dir_core" />));
     await flush();
 
-    const summary = host.querySelector('[data-testid="direction-detail-todos-summary"]')!;
-    expect(summary).toBeTruthy();
-    expect(summary.textContent).toContain("Build sync engine");
+    // Under todos_v2=true, DirectionDetail streamlines to title + external sources without duplicating the 5-item list preview.
+    expect(host.querySelector('[data-testid="direction-detail-todos-summary"]')).toBeNull();
+    expect(host.querySelector("h1")?.textContent).toBe("Core Platform");
 
     const backBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
       b.textContent?.includes(t("todos.back_to_list")),
     )!;
     await act(async () => backBtn.click());
     expect(backSpy).toHaveBeenCalledTimes(1);
+
+    // Under todos_v2=false, legacy DirectionDetail keeps the active todos summary preview.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    seed({ todos: [active], assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: false } });
+    await act(async () => root.render(<DirectionDetail id="dir_core" />));
+    await flush();
+    const summary = host.querySelector('[data-testid="direction-detail-todos-summary"]')!;
+    expect(summary).toBeTruthy();
+    expect(summary.textContent).toContain("Build sync engine");
   });
 });

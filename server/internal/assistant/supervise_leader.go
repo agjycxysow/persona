@@ -86,10 +86,6 @@ func (s *Service) planTaskSupervisor(ctx context.Context, conversation string, t
 		supervisor, _ = s.defaultPlanSupervisor(ctx, conversation, "")
 		if task.Supervisor != "" && s.isLeader(ctx, task.Supervisor) {
 			supervisor = task.Supervisor
-		} else if conversation != cfg.Main {
-			if c, ok := s.session(ctx, cfg.MachineID, conversation); ok && c.Assistant && runtimeSessionSupportsSupervisionPolicy(c) && !s.isBackground(ctx, conversation) {
-				supervisor = conversation
-			}
 		}
 	}
 	if supervisor == "" {
@@ -341,6 +337,13 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 	}
 	if to == "" || to == cfg.BackgroundSupervisor {
 		return to
+	}
+	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && !t.Supervision.assigned() &&
+		s.sideDigestWaits(ctx, cfg, t.Supervision.Supervisor) {
+		return "" // an unmarked legacy side ledger hands over before any of its signals wake main
+	}
+	if s.sideDigestWaits(ctx, cfg, to) {
+		return ""
 	}
 	if to != cfg.Main {
 		d, _, loaded := s.directionSnapshot(ctx, to)

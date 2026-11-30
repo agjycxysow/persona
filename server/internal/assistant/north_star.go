@@ -308,6 +308,35 @@ type NorthStar struct {
 	RecordingBuild string        `json:"recording_build,omitempty"`
 	Interruptions  Interruptions `json:"interruptions"`
 	Availability   Availability  `json:"availability"`
+	// ProactiveSync is the current-day active-direction coverage gauge; omitted for historical/yesterday/weekly reads
+	// because only the latest progress state is stored. Filled only when northStarQuery.SyncAt is non-zero.
+	ProactiveSync *ProactiveSync `json:"proactive_sync,omitempty"`
+}
+
+// proactiveSyncWindow is the same 24-hour freshness rule the leader brief uses for a latest progress report.
+const proactiveSyncWindow = 24 * time.Hour
+
+// ProactiveSync is an as-of gauge of active directions proactively reporting progress in the last 24 hours.
+type ProactiveSync struct {
+	// Unknown says the assistant.directions setting has never existed; Rate is then nil (unknown never zero).
+	Unknown     bool      `json:"unknown,omitempty"`
+	WindowHours int       `json:"window_hours"`
+	AsOf        time.Time `json:"as_of"`
+	Directions  int       `json:"directions"`
+	Covered     int       `json:"covered"`
+	Rate        *float64  `json:"rate"`
+	NeedsYou    int       `json:"needs_you"`
+	// StuckReported24h counts assistant.leader_reports stuck timestamps inside the coverage window.
+	StuckReported24h int             `json:"stuck_reported_24h"`
+	Rows             []DirectionSync `json:"rows"`
+}
+
+// DirectionSync is one registered leader direction's coverage row.
+type DirectionSync struct {
+	SessionID      string     `json:"session_id"`
+	Covered24h     bool       `json:"covered_24h"`
+	LastProgressAt *time.Time `json:"last_progress_at,omitempty"`
+	NeedsYou       bool       `json:"needs_you"`
 }
 
 // Interruptions counts what reached the owner, by category, and lists apart what did not count.
@@ -319,6 +348,17 @@ type Interruptions struct {
 	Categories map[string]*InterruptCategory `json:"categories"`
 	Excluded   InterruptExcluded             `json:"excluded"`
 	Sources    []InterruptSource             `json:"sources"`
+	// RepeatedSources counts source rows with Count >= 2 and RepeatedItems is sum(Count - 1) over them (repeatTally).
+	RepeatedSources int `json:"repeated_sources"`
+	RepeatedItems   int `json:"repeated_items"`
+	// PendingAuthorization counts authorization cards dispatched in the window but unresolved at its end.
+	PendingAuthorization PendingAuthBacklog `json:"pending_authorization"`
+}
+
+// PendingAuthBacklog is the permission/plan cards still awaiting the owner at the window end.
+type PendingAuthBacklog struct {
+	Count             int   `json:"count"`
+	OldestWaitSeconds int64 `json:"oldest_wait_seconds"`
 }
 
 // InterruptCategory is one category: what reached the owner, by source and card kind, and the cards from before
@@ -422,6 +462,9 @@ type northStarQuery struct {
 	Loc                 *time.Location
 	// Extra are attempts a caller found elsewhere (the command's hub client_ops), from before recording began.
 	Extra []nsAttempt
+	// SyncAt non-zero also fills the current-state ProactiveSync gauge. Callers pass it only for a current-day read;
+	// a past day, the yesterday comparison and weekly leave it zero so the latest state is never read as history.
+	SyncAt time.Time
 }
 
 // nsAttempt is one start or resume.
@@ -503,7 +546,108 @@ func readNorthStar(ctx context.Context, st northStarStore, q northStarQuery) (No
 	if truncated {
 		ns.Availability.Gaps = append(ns.Availability.Gaps, "scheduled_runs_truncated") // only the newest maxRuns are kept
 	}
+	if !q.SyncAt.IsZero() {
+		ps, err := readProactiveSync(ctx, st, roles, q.SyncAt)
+		if err != nil {
+			return ns, err
+		}
+		ns.ProactiveSync = ps
+	}
 	return ns, nil
+}
+
+// readProactiveSync loads the latest direction state and stuck reports and derives the as-of coverage gauge.
+func readProactiveSync(ctx context.Context, st northStarStore, roles convRoles, asOf time.Time) (*ProactiveSync, error) {
+	var dirs map[string]*direction
+	found, err := st.Setting(ctx, directionsKey, &dirs)
+	if err != nil {
+		return nil, err
+	}
+	if dirs == nil {
+		dirs = map[string]*direction{}
+	}
+	var told leaderReportsTold
+	if _, err := st.Setting(ctx, leaderReportsKey, &told); err != nil {
+		return nil, err
+	}
+	return proactiveSyncAt(asOf, roles, dirs, found, told.Stuck), nil
+}
+
+// proactiveSyncAt is the pure caliber behind ProactiveSync. The denominator is the registered leaders, defensively
+// excluding one marked ended; coverage is a latest Progress.At strictly inside (asOf-24h, asOf].
+func proactiveSyncAt(asOf time.Time, roles convRoles, dirs map[string]*direction, directionsFound bool, stuck map[string]time.Time) *ProactiveSync {
+	ps := &ProactiveSync{WindowHours: int(proactiveSyncWindow / time.Hour), AsOf: asOf, Rows: []DirectionSync{}}
+	if !directionsFound {
+		ps.Unknown = true
+	}
+	cutoff := asOf.Add(-proactiveSyncWindow)
+	ids := make([]string, 0, len(roles.Leaders))
+	for _, id := range roles.Leaders {
+		if d := dirs[id]; d != nil && d.EndedAt != nil {
+			continue // still registered but already marked ended: not an active direction
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	ps.Directions = len(ids)
+	for _, id := range ids {
+		row := DirectionSync{SessionID: id}
+		if d := dirs[id]; d != nil && d.Progress != nil {
+			at := d.Progress.At
+			row.LastProgressAt = &at
+			if at.After(cutoff) && !at.After(asOf) { // strictly newer than exactly-24h, and no future clock skew
+				row.Covered24h = true
+				ps.Covered++
+				if strings.TrimSpace(d.Progress.NeedsYou) != "" {
+					row.NeedsYou = true
+					ps.NeedsYou++
+				}
+			}
+		}
+		ps.Rows = append(ps.Rows, row)
+	}
+	if !ps.Unknown && ps.Directions > 0 {
+		r := float64(ps.Covered) / float64(ps.Directions)
+		ps.Rate = &r
+	}
+	for _, at := range stuck {
+		if at.After(cutoff) && !at.After(asOf) {
+			ps.StuckReported24h++
+		}
+	}
+	return ps
+}
+
+// authPendingAt says an authorization card was still awaiting the owner at the window end. A resolution after the end
+// means it was pending then; with no resolved_at only an explicit pending status counts (not an abnormal terminal one).
+func authPendingAt(c db.NorthStarCard, until time.Time) bool {
+	if c.ResolvedAt != nil {
+		return c.ResolvedAt.After(until)
+	}
+	return c.Status == "pending"
+}
+
+// repeatTally derives the two repeat totals from the already aggregated sources.
+func repeatTally(sources []InterruptSource) (sourceKinds, extraItems int) {
+	for _, src := range sources {
+		if src.Count >= 2 {
+			sourceKinds++
+			extraItems += src.Count - 1
+		}
+	}
+	return sourceKinds, extraItems
+}
+
+// waitAge renders a wait duration the briefing shows compactly: minutes under an hour, hours under two days, else days.
+func waitAge(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return strconv.FormatInt(int64(d/time.Minute), 10) + "m"
+	case d < 48*time.Hour:
+		return strconv.FormatInt(int64(d/time.Hour), 10) + "h"
+	default:
+		return strconv.FormatInt(int64(d/(24*time.Hour)), 10) + "d"
+	}
 }
 
 func interruptions(q northStarQuery, roles convRoles, cards []db.NorthStarCard, events []db.WorkEvent, recorded func(time.Time) bool) Interruptions {
@@ -563,6 +707,12 @@ func interruptions(q northStarQuery, roles convRoles, cards []db.NorthStarCard, 
 			in.Excluded.Probe++
 		case inWindow(c.UserNotifiedAt):
 			count(category, kind, c.MachineID, c.SessionID, c.TodoID, c.SessionTitle)
+			if category == nsAuthorization && authPendingAt(c, q.Until) {
+				in.PendingAuthorization.Count++
+				if wait := int64(q.Until.Sub(*c.UserNotifiedAt) / time.Second); wait > in.PendingAuthorization.OldestWaitSeconds {
+					in.PendingAuthorization.OldestWaitSeconds = wait
+				}
+			}
 		case c.UserNotifiedAt == nil && c.AutoAuthorizedAt == nil && !c.CreatedAt.Before(q.Since) && !recorded(c.CreatedAt) && !probeDir(c.Cwd):
 			in.Categories[category].Unknown++ // raised before its dispatch was marked: whether it reached the owner is not known
 			in.Partial = true
@@ -613,6 +763,7 @@ func interruptions(q northStarQuery, roles convRoles, cards []db.NorthStarCard, 
 		return cmp.Or(b.Count-a.Count, strings.Compare(a.Category, b.Category), strings.Compare(a.SessionID, b.SessionID),
 			strings.Compare(a.Kind, b.Kind), strings.Compare(a.TodoID, b.TodoID))
 	})
+	in.RepeatedSources, in.RepeatedItems = repeatTally(in.Sources)
 	return in
 }
 
@@ -675,13 +826,14 @@ func availability(q northStarQuery, roles convRoles, attempts []nsAttempt, recor
 
 // ---- the route and the briefing ----
 
-// northStarAt reads the day of now in loc up to now, split at split (zero: none).
-func (s *Service) northStarAt(ctx context.Context, since, until, split time.Time, loc *time.Location) (NorthStar, error) {
+// northStarAt reads the day of now in loc up to now, split at split (zero: none). syncAt non-zero fills the
+// current-state proactive-sync gauge; callers pass the reading moment only for a current-day read.
+func (s *Service) northStarAt(ctx context.Context, since, until, split time.Time, loc *time.Location, syncAt time.Time) (NorthStar, error) {
 	st, ok := s.store().(northStarStore)
 	if !ok {
 		return NorthStar{}, errNoNorthStar
 	}
-	return readNorthStar(ctx, st, northStarQuery{Since: since, Until: until, Split: split, Loc: loc})
+	return readNorthStar(ctx, st, northStarQuery{Since: since, Until: until, Split: split, Loc: loc, SyncAt: syncAt})
 }
 
 var errNoNorthStar = errors.New("no database to read the north star from")
@@ -703,12 +855,19 @@ func (s *Service) northStarRoutes() {
 			}
 			loc = l
 		}
-		since, until, split, err := northStarWindow(r.URL.Query().Get("date"), r.URL.Query().Get("split"), time.Now(), loc)
+		now := time.Now()
+		dateParam := r.URL.Query().Get("date")
+		since, until, split, err := northStarWindow(dateParam, r.URL.Query().Get("split"), now, loc)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-north_star.bad_query"))
 			return
 		}
-		ns, err := s.northStarAt(r.Context(), since, until, split, loc)
+		// The latest direction state reads honestly only for the current day; an explicit past date omits the gauge.
+		var syncAt time.Time
+		if dateParam == "" || dateParam == now.In(loc).Format(time.DateOnly) {
+			syncAt = now
+		}
+		ns, err := s.northStarAt(r.Context(), since, until, split, loc, syncAt)
 		if err != nil {
 			s.logf("north star: %v", err)
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
@@ -759,14 +918,14 @@ func (s *Service) briefNorthStarAt(ctx context.Context, now time.Time, loc *time
 	var b briefNorthStar
 	since := dayStart(now.In(loc))
 	var err error
-	if b.Today, err = s.northStarAt(ctx, since, now, time.Time{}, loc); err != nil {
+	if b.Today, err = s.northStarAt(ctx, since, now, time.Time{}, loc, now); err != nil {
 		s.logf("brief north star: %v", err)
 		b.Unknown = true
 		return b
 	}
 	b.todayOK = true
 	prev, prevUntil := yesterdayUntilNow(now, loc)
-	if b.Yesterday, err = s.northStarAt(ctx, prev, prevUntil, time.Time{}, loc); err != nil {
+	if b.Yesterday, err = s.northStarAt(ctx, prev, prevUntil, time.Time{}, loc, time.Time{}); err != nil {
 		s.logf("brief north star (yesterday): %v", err)
 	} else {
 		b.yesterdayOK = true
@@ -857,12 +1016,38 @@ func (b briefNorthStar) lines(l i18n.Lang) []string {
 	}
 	out := []string{
 		i18n.T(l, "assistant-north_star.interruptions", i18n.Args{"value": interrupt(t), "change": interruptChange}),
-		i18n.T(l, "assistant-north_star.availability", i18n.Args{"value": rate(t), "change": rateChange}),
+	}
+	// The noise lines explain the interruption number, so they stay directly under it and only appear when non-zero.
+	if n := t.Interruptions.RepeatedItems; n > 0 {
+		out = append(out, i18n.T(l, "assistant-north_star.noise_repeats", i18n.Args{"n": n}))
+	}
+	if p := t.Interruptions.PendingAuthorization; p.Count > 0 {
+		out = append(out, i18n.T(l, "assistant-north_star.pending_authorization",
+			i18n.Args{"n": p.Count, "age": waitAge(time.Duration(p.OldestWaitSeconds) * time.Second)}))
+	}
+	out = append(out, i18n.T(l, "assistant-north_star.availability", i18n.Args{"value": rate(t), "change": rateChange}))
+	if line := syncLine(l, t.ProactiveSync); line != "" {
+		out = append(out, line)
 	}
 	if len(failures) > 0 {
 		out = append(out, i18n.T(l, "assistant-north_star.failures", i18n.Args{"list": strings.Join(failures, ", ")}))
 	}
 	return append(out, i18n.T(l, "assistant-north_star.source"))
+}
+
+// syncLine renders the proactive-sync line for an active direction (Directions > 0); no directions means the concept
+// does not apply to this owner, so the line is omitted, and an unrecorded directions store reads as unknown.
+func syncLine(l i18n.Lang, ps *ProactiveSync) string {
+	if ps == nil || ps.Directions == 0 {
+		return ""
+	}
+	value := i18n.T(l, "assistant-north_star.sync_unknown")
+	if !ps.Unknown {
+		value = i18n.T(l, "assistant-north_star.sync_value", i18n.Args{
+			"covered": ps.Covered, "total": ps.Directions, "needs_you": ps.NeedsYou,
+		})
+	}
+	return i18n.T(l, "assistant-north_star.sync", i18n.Args{"value": value})
 }
 
 // reasonText is a failure reason as the owner reads it; a node's own error code without a text stays as it is.

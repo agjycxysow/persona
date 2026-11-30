@@ -228,6 +228,114 @@ func TestLarkSyncAuthorizationFallsBack(t *testing.T) {
 	}
 }
 
+// When ConfigureRedirect falls back to device flow (MissingPatch -> ApprovalDegraded) and device login
+// completes with a token whose GrantedScopes satisfy the tier, adopt() clears ApprovalDegraded to
+// ApprovalReady so the UI does not permanently display "Some permissions missing". Incomplete tokens keep
+// ApprovalDegraded alongside exact missing_scopes, and stale persisted ApprovalDegraded on an existing hub
+// is normalized to ApprovalReady in GET /sync once bindings prove complete scopes.
+func TestLarkSyncDeviceFlowClearsApprovalDegradedWhenScopesSatisfied(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	w.ua.configure = larksyncwire.RedirectReport{MissingPatch: true, ConsoleURL: "https://open.example.com/app/cli_primary/safe"}
+
+	// 1. Device flow on primary bot with complete fine-grained docs_standard scopes clears ApprovalDegraded.
+	code, out := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/authorize", `{"redirect_uri":"`+testRedirect+`","tier":"docs_standard"}`)
+	if code != 200 || out["mode"] != modeDevice {
+		t.Fatalf("primary device authorize: %d %v", code, out)
+	}
+	// Before device poll completes, ApprovalDegraded is recorded while no authorized binding proves scopes.
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if bot := view["bots"].([]any)[0].(map[string]any); bot["approval"] != larksyncwire.ApprovalDegraded {
+		t.Fatalf("before device poll: approval = %v, want degraded", bot["approval"])
+	}
+	w.ua.devicePoll = []larksyncwire.DevicePoll{{
+		Status: larksyncwire.DeviceDone,
+		Token: larksyncwire.Token{
+			AccessToken: "dev-ok-acc", RefreshToken: "dev-ok-ref", ExpiresAt: w.now().Add(2 * time.Hour),
+			OpenID: "ou_dev_ok", TenantKey: "tk_ok", Name: "Dev OK",
+			Scopes: larksyncwire.ScopesFor(larksyncwire.TierDocs),
+		},
+	}}
+	if code, p := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/authorize/poll", ""); code != 200 || p["done"] != true {
+		t.Fatalf("device poll done: %d %v", code, p)
+	}
+	if st, err := w.svc.load(ctx); err != nil || st.prefs.PrimaryApproval != larksyncwire.ApprovalReady {
+		t.Fatalf("persisted primary approval = %q (err=%v), want ready", st.prefs.PrimaryApproval, err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	primaryBot := view["bots"].([]any)[0].(map[string]any)
+	if primaryBot["approval"] != larksyncwire.ApprovalReady {
+		t.Fatalf("primary bot view after complete device login: %v, want approval=ready", primaryBot)
+	}
+	if _, has := primaryBot["missing_scopes"]; has {
+		t.Fatalf("primary bot view should omit missing_scopes: %v", primaryBot)
+	}
+
+	// 2. Device flow on a sync bot with incomplete scopes retains ApprovalDegraded and reports exact missing_scopes.
+	w.addSyncBot(t, "bsync", "cli_sync", larksyncwire.TierDocs)
+	code, out = w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/bsync/authorize", `{"redirect_uri":"`+testRedirect+`","tier":"docs_standard"}`)
+	if code != 200 || out["mode"] != modeDevice {
+		t.Fatalf("bsync device authorize: %d %v", code, out)
+	}
+	partialDocs := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(s string) bool {
+		return s == "wiki:node:read"
+	})
+	w.ua.devicePoll = []larksyncwire.DevicePoll{{
+		Status: larksyncwire.DeviceDone,
+		Token: larksyncwire.Token{
+			AccessToken: "dev-part-acc", RefreshToken: "dev-part-ref", ExpiresAt: w.now().Add(2 * time.Hour),
+			OpenID: "ou_dev_part", TenantKey: "tk_part", Name: "Dev Partial",
+			Scopes: partialDocs,
+		},
+	}}
+	if code, p := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/bsync/authorize/poll", ""); code != 200 || p["done"] != true {
+		t.Fatalf("bsync device poll done: %d %v", code, p)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	syncBot := view["bots"].([]any)[1].(map[string]any)
+	if syncBot["approval"] != larksyncwire.ApprovalDegraded {
+		t.Fatalf("incomplete device login should keep approval=degraded: %v", syncBot)
+	}
+	if got, ok := stringSliceField(t, syncBot, "missing_scopes"); !ok || !slices.Equal(got, []string{"wiki:node:read"}) {
+		t.Fatalf("incomplete device login missing_scopes = %v (present=%v), want [wiki:node:read]", got, ok)
+	}
+
+	// 3. Stale persisted ApprovalDegraded on an already-authorized binding (e.g. upgraded hub with legacy coarse
+	// scopes) is normalized to ApprovalReady in GET /sync without requiring re-authorization, while ApprovalAwaiting
+	// is never cleared.
+	legacyCoarseDocs := []string{
+		"offline_access", "search:message", "drive:drive:readonly", "drive:drive.metadata:readonly",
+		"docx:document:readonly", "docs:document.content:read", "bitable:app:readonly", "wiki:wiki:readonly",
+		"minutes:minutes:readonly", "minutes:minutes.transcript:export", "search:docs:read", "minutes:minutes.search:read",
+	}
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryApproval = larksyncwire.ApprovalDegraded
+		for i := range st.bindings {
+			if st.bindings[i].BotID == larksyncwire.PrimaryBot {
+				st.bindings[i].GrantedScopes = legacyCoarseDocs
+			}
+		}
+		if b := st.bot("bsync"); b != nil {
+			b.Approval = larksyncwire.ApprovalAwaiting
+		}
+		for i := range st.bindings {
+			if st.bindings[i].BotID == "bsync" {
+				st.bindings[i].GrantedScopes = larksyncwire.ScopesFor(larksyncwire.TierDocs)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if bot := view["bots"].([]any)[0].(map[string]any); bot["approval"] != larksyncwire.ApprovalReady {
+		t.Fatalf("stale degraded primary with legacy coarse scopes: got %v, want approval=ready", bot)
+	}
+	if bot := view["bots"].([]any)[1].(map[string]any); bot["approval"] != larksyncwire.ApprovalAwaiting {
+		t.Fatalf("awaiting approval must stay awaiting: got %v", bot)
+	}
+}
+
 // End-to-end through the real larkauth -> feishubot client: when the platform answers 99991672 (missing
 // application:application:patch) or 99991676 (token no permission) on PATCH .../config, authorization tries the
 // device flow first instead of jumping straight to manual redirect pasting, and falls back to manual only when

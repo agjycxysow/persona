@@ -11,7 +11,7 @@ import { OwnerMark } from "./OwnerMark";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { safeLink } from "../../lib/extension-auth";
-import { ownedSub, sameManager, useChosenManager, useShownManager } from "../../lib/manager-choice";
+import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { isOpenBeside } from "./open-beside";
 import {
   canSendStep, CI_MODES, deleteIMessageData, imessageAIFooter, imessageStatus, setIMessageAI, connectorBrand, connectorLogin, connectorLogout, connectorOf, connectorStartPollMode, connectorState, connectorSummary, connectorTone, deleteConnectorArchive,
@@ -109,8 +109,9 @@ export function ConnectorList({ onOpen, onLarkCli, openBeside, manager }: { onOp
   const [all, setAll] = useState<HubConnector[] | null>(null);
   const [error, setError] = useState("");
   const lark = useLarkOn();
-  const chosen = useChosenManager();
-  const picked = manager ?? chosen;
+  const currentManager = useShownManager();
+  const picked = manager ?? currentManager;
+  const routeOwner = manager === currentManager ? undefined : manager;
   useEffect(() => {
     listConnectors()
       .then((l) => {
@@ -153,7 +154,7 @@ export function ConnectorList({ onOpen, onLarkCli, openBeside, manager }: { onOp
         );
         const name = <span className={cx("min-w-0 truncate text-[13px] text-ink", openBeside !== undefined ? "block" : "flex-1")}>{c.name}</span>;
         return (
-          <button key={`${c.manager ?? ""}:${c.id}`} type="button" data-connector-row={c.id} data-manager={c.manager ?? ""} aria-current={current || undefined} onClick={() => onOpen(ownedSub(c.id, c.manager))}
+          <button key={`${c.manager ?? ""}:${c.id}`} type="button" data-connector-row={c.id} data-manager={c.manager ?? ""} aria-current={current || undefined} onClick={() => onOpen(routeOwner ? `${c.id}@${routeOwner}` : c.id)}
             className={cx("flex w-full items-center gap-3 px-4 py-2.5 text-left whitespace-nowrap transition-colors", current ? "bg-accent-tint" : "hover:bg-hover")}>
             <Mark id={c.id} size={32} />
             {openBeside !== undefined ? (

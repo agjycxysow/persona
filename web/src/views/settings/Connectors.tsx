@@ -3,7 +3,7 @@ import { useMailbox, useMailboxEnabled, type MailSettingsProps } from "../../lib
 import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { useScopedAssistant } from "./integrations/useScopedAssistant";
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { otherManager, ownedSub, parseOwnedSub, useChosenManager } from "../../lib/manager-choice";
+import { otherManager, parseOwnedSub, useChosenManager } from "../../lib/manager-choice";
 import { t } from "../../i18n";
 import { ExternalSourceSettingsEntry } from "../../features/external-sources/ExternalSourceSettingsEntry";
 import { ApiError, errorText } from "../../lib/api";
@@ -58,7 +58,7 @@ export function Connectors({ open, onOpen, onChannel, headerBack, openBeside, ma
     return <ConnectorDetail key={open} id={id} manager={owner} onBack={headerBack ? undefined : () => onOpen(null)} onChannel={onChannel} />;
   }
   const bot = <FeishuBot key={owner} manager={owner} onChannel={onChannel}
-    larkcli={manager ? undefined : larkcli} onOpen={(next) => onOpen(ownedSub(next, owner))}
+    larkcli={manager ? undefined : larkcli} onOpen={onOpen}
     onRouteClose={id === "feishu-bot" ? () => onOpen(null) : undefined} />;
   if (id === "feishu-bot" && manager) return bot;
   const beside = parseOwnedSub(openBeside ?? "").id;

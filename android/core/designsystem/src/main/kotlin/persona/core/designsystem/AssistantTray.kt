@@ -34,6 +34,9 @@ import persona.core.designsystem.icons.PhIcons
 object AssistantTrayTokens {
     val maximumHeight = 330.dp
     const val maximumHeightFraction = 0.45f
+    /** Expanded upper cap when a decision card inside the Needs You tray shows its full text. */
+    val expandedMaximumHeight = maximumHeight * 1.7f
+    const val expandedMaximumHeightFraction = 0.68f
     val markSize = JChipTokens.dotSize
     /** Compact visual height of a Brief or Board tray entry; touch targets still expand to Android's 48dp floor. */
     val entryMinimumHeight = Tokens.Size.wellXS

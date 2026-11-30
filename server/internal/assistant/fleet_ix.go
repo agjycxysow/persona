@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1211,8 +1212,15 @@ func editedAnswerAllowed(ix proto.Interaction, r proto.Resolution) bool {
 	if r.EditedText == "" {
 		return true
 	}
-	return ix.Kind == proto.IxPermission && ix.EditableText != "" && len(ix.Fields) == 0 &&
-		strings.TrimSpace(r.EditedText) != "" && r.PlainAllowWithEditedText()
+	if ix.Kind != proto.IxPermission || ix.EditableText == "" || len(ix.Fields) != 0 ||
+		!utf8.ValidString(r.EditedText) || strings.TrimSpace(r.EditedText) == "" ||
+		!r.PlainAllowWithEditedText() {
+		return false
+	}
+	if ix.ToolName == "message_send" && len(r.EditedText) > maxOutboundMessageBytes {
+		return false
+	}
+	return true
 }
 
 // resolve answers an interaction. A screen card acts right away and its error comes back (the dialog changed:

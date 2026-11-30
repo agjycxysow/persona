@@ -146,13 +146,14 @@ type historyParams struct {
 }
 
 type historyPage struct {
-	Items     []proto.Item `json:"items"`
-	History   string       `json:"history"`
-	FromSeq   *int         `json:"from_seq,omitempty"`
-	ToSeq     *int         `json:"to_seq,omitempty"`
-	HasMore   *bool        `json:"has_more,omitempty"`
-	MoreAfter bool         `json:"more_after,omitempty"`
-	More      bool         `json:"more,omitempty"`
+	Items          []proto.Item `json:"items"`
+	History        string       `json:"history"`
+	FromSeq        *int         `json:"from_seq,omitempty"`
+	ToSeq          *int         `json:"to_seq,omitempty"`
+	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+	HasMore        *bool        `json:"has_more,omitempty"`
+	MoreAfter      bool         `json:"more_after,omitempty"`
+	More           bool         `json:"more,omitempty"`
 	// Partial marks missing coverage, incomplete payloads or an uncertain offline end.
 	Partial bool `json:"partial,omitempty"`
 }

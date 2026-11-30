@@ -127,6 +127,67 @@ func (h *Hub) resolveExecutionPool(ctx context.Context, owner string, req proto.
 	return res, err
 }
 
+// reserveExecutionPool resolves a pool request and atomically claims a concurrency slot when the manager advertises
+// CapabilityExecutionPoolReserve. Older managers fall back to check-only resolveExecutionPool with an empty id.
+func (h *Hub) reserveExecutionPool(ctx context.Context, owner string, req proto.ExecutionPoolResolveRequest) (proto.ExecutionPoolResolveResult, assistantwire.ExecutionPoolReservationID, error) {
+	if !h.managerCan(owner, assistantwire.CapabilityExecutionPoolReserve) {
+		res, err := h.resolveExecutionPool(ctx, owner, req)
+		return res, "", err
+	}
+	var out assistantwire.ExecutionPoolReserveResult
+	err := errBusOffline
+	if h.waitManagerOf(ctx, owner) {
+		err = h.asstOf(owner).call(ctx, assistantwire.MethodExecutionPoolReserve, assistantwire.ExecutionPoolResolveParams{
+			Request: req,
+			Lang:    string(h.contextLang(ctx)),
+		}, &out)
+	}
+	var re *rpc.Error
+	switch {
+	case err == nil:
+		return out.Result, out.ReservationID, nil
+	case errors.As(err, &re) && re.Code == assistantwire.CodeBadRequest:
+		return out.Result, "", &startRefused{re.Message}
+	case errors.Is(err, errBusOffline):
+		return out.Result, "", errManagerOffline
+	}
+	return out.Result, "", err
+}
+
+// releaseExecutionPoolSlot releases a pool slot reservation minted by reserveExecutionPool. Best effort: uses a fresh
+// bounded context so client disconnects still free the slot; a lost hub is covered by the manager's reservation TTL.
+func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionPoolReservationID) {
+	if id == "" || h.busConnOf(owner) == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var out assistantwire.ExecutionPoolReleaseResult
+	err := h.asstOf(owner).call(ctx, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{
+		ReservationID: id,
+	}, &out)
+	if err != nil && !errors.Is(err, errBusOffline) {
+		h.logf("pool release %s on %s: %v", id, owner, err)
+	}
+}
+
+// poolSlotSettleWait bounds how long an async HTTP start holds its pool reservation while waiting for the session to
+// settle out of Starting (matches the manager's reservation TTL).
+var poolSlotSettleWait = 4 * time.Minute
+
+// releasePoolSlotOnceSettled mirrors modelUsedOnceStarted for async starts: holds the pool reservation until the node's
+// session leaves Starting (running or failed) or poolSlotSettleWait elapses, then releases it.
+func (h *Hub) releasePoolSlotOnceSettled(owner, machine, sid string, id assistantwire.ExecutionPoolReservationID) {
+	defer h.releaseExecutionPoolSlot(owner, id)
+	for end := time.Now().Add(poolSlotSettleWait); time.Now().Before(end); time.Sleep(startSettlePoll) {
+		if m := h.localMachine(machine); m != nil {
+			if s, ok := m.session(sid); ok && !s.Starting {
+				return
+			}
+		}
+	}
+}
+
 // attachSessionLinks has the manager keep the links a start asked for (POST /api/v1/sessions parent and links): all of
 // them or none. The session runs either way, so the start's answer carries the error for the caller to attach them again.
 func (h *Hub) attachSessionLinks(ctx context.Context, owner, machineID, sessionID string, links []proto.EntityLinkInput) error {

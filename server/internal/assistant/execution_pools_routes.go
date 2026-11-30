@@ -12,11 +12,10 @@ import (
 
 // executionPoolRoutes are the execution pool routes (docs/assistant/execution-pools.md):
 //
-//	GET    /api/v1/execution/pools              all effective pools (materialized + lazily synthesized legacy) and rollback points
+//	GET    /api/v1/execution/pools              the saved pools and rollback points
 //	GET    /api/v1/execution/pools/{id}         one pool by id or alias
-//	PUT    /api/v1/execution/pools/slots        set the default pool slots it names (chat, background, agent) and put each changed slot's purposes on its pool
 //	PUT    /api/v1/execution/pools/{id}         create, update, or materialize a pool (optional "revision"); {ok, pool, revision}
-//	DELETE /api/v1/execution/pools/{id}         remove a materialized pool (?revision=); {ok, revision}
+//	DELETE /api/v1/execution/pools/{id}         remove a saved pool (?revision=); {ok, revision}
 //	POST   /api/v1/execution/pools/rollback     restore a rollback point ({revision?}); {ok, revision}
 //	POST   /api/v1/execution/pools/resolve      resolve a pool to a machine and execution spec with diagnostics
 //	GET    /api/v1/execution/topology           network device topology zones and project placement rules
@@ -71,20 +70,6 @@ func (s *Service) executionPoolRoutes() {
 		view := s.buildExecutionPoolView(r.Context(), ep, s.execDecl(r.Context()))
 		apierr.WriteJSON(w, view)
 	})
-
-	s.handle("PUT /api/v1/execution/pools/slots", full(func(w http.ResponseWriter, r *http.Request) {
-		var in poolSlotsUpdate
-		if err := decodeBody(w, r, &in, 1<<12); err != nil {
-			writeBodyErr(w, err, err)
-			return
-		}
-		slots, err := s.saveExecutionPoolSlots(r.Context(), in)
-		out := map[string]any{}
-		if err == nil {
-			out["default_slots"] = slots
-		}
-		changed(w, r, err, out)
-	}))
 
 	s.handle("PUT /api/v1/execution/pools/{id}", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

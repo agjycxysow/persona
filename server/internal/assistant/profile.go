@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -976,6 +977,7 @@ func stateDirOn(home, dataDir, name string) string {
 }
 
 type assistantView struct {
+	assistantwire.TodoReadMetadata
 	MachineHandoffs         bool                   `json:"machine_handoffs,omitempty"`
 	WorkspaceNamingVersion  string                 `json:"workspace_naming_version"`
 	EffectiveWorkspaceRules workspacenaming.Rules  `json:"effective_workspace_rules"`
@@ -1108,6 +1110,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 	effectiveRules, _ := workspacenaming.Effective(v.WorkspaceRules, workspacenaming.Rules{})
 	_, machineHandoffs := s.store().(machineHandoffStore)
 	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet),
+		TodoReadMetadata:    todoReadMetadataOf(v),
 		ApprovalMirrorMain:  quietOn(v.ApprovalMirrorMain),
 		ApprovalMirrorTools: approvalMirrorToolNames(v),
 		StartRequestedTasks: quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),

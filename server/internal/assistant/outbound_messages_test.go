@@ -83,7 +83,11 @@ func (st *outboundMemoryStore) RecordSentAsUser(_ context.Context, row db.SentAs
 	return row.ID, nil
 }
 
-func (st *outboundMemoryStore) SetSentAsUserOutcome(_ context.Context, id int64, outcome string) error {
+func (st *outboundMemoryStore) SetSentAsUserOutcome(ctx context.Context, id int64, outcome string) error {
+	return st.SetSentAsUserResult(ctx, id, outcome, "")
+}
+
+func (st *outboundMemoryStore) SetSentAsUserResult(_ context.Context, id int64, outcome, messageRef string) error {
 	st.auditMu.Lock()
 	defer st.auditMu.Unlock()
 	if st.failOutcome {
@@ -93,6 +97,9 @@ func (st *outboundMemoryStore) SetSentAsUserOutcome(_ context.Context, id int64,
 	_ = json.Unmarshal(st.audit[id-1].LetThrough, &through)
 	through["outcome"] = outcome
 	st.audit[id-1].LetThrough, _ = json.Marshal(through)
+	if ref := proto.CleanMessageRef(messageRef); ref != "" && st.audit[id-1].MessageRef == "" {
+		st.audit[id-1].MessageRef = ref
+	}
 	return nil
 }
 
@@ -100,19 +107,31 @@ type outboundConnector struct {
 	extensionLark
 	identities  []string
 	fail        error
+	nextRef     string
 	beforeReply func()
 }
 
 func (*outboundConnector) ID() string { return "larkcli" }
 func (c *outboundConnector) Reply(ctx context.Context, reply connector.InboxReply) error {
+	_, err := c.ReplyRef(ctx, reply)
+	return err
+}
+
+func (c *outboundConnector) ReplyRef(ctx context.Context, reply connector.InboxReply) (string, error) {
 	if c.beforeReply != nil {
 		c.beforeReply()
 	}
 	c.identities = append(c.identities, connectorwire.SendIdentity(ctx))
 	if c.fail != nil {
-		return c.fail
+		return "", c.fail
 	}
-	return c.extensionLark.Reply(ctx, reply)
+	if err := c.extensionLark.Reply(ctx, reply); err != nil {
+		return "", err
+	}
+	if c.nextRef != "" {
+		return c.nextRef, nil
+	}
+	return fmt.Sprintf("om_example_sent_%d", len(c.got)), nil
 }
 
 func messageTestGrant(scenario string) StandingAuthorization {
@@ -693,6 +712,10 @@ func TestOutboundManualMessageNeedsItsOwnPermission(t *testing.T) {
 		c.got[0].Text != "Owner-approved example." {
 		t.Fatalf("selected sender ignored: %+v %v", c.got, c.identities)
 	}
+	if len(st.audit) != 1 || st.audit[0].MessageRef != "om_example_sent_1" ||
+		!strings.Contains(string(st.audit[0].Target), `"identity":"user"`) {
+		t.Fatalf("manual approval card did not persist message_ref and identity: %+v", st.audit)
+	}
 }
 
 func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {
@@ -808,7 +831,7 @@ func TestOutboundRegistryAndLedgerPersistInDatabase(t *testing.T) {
 			t.Errorf("sender override missing: %s", raw)
 		}
 		sends++
-		return assistantwire.InboxSent{}, nil
+		return assistantwire.InboxSent{MessageRef: "om_example_durable"}, nil
 	})
 	s := newServiceOn(t, f, database)
 	putMessageGrant(t, s.store(), "assistant_message")
@@ -820,7 +843,8 @@ func TestOutboundRegistryAndLedgerPersistInDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, _, err := database.SentAsUsers(ctx, 0, 10, "larkcli")
-	if err != nil || sends != 1 || len(rows) != 1 || rows[0].Text != text || !strings.Contains(string(rows[0].LetThrough), "sa_messages") ||
+	if err != nil || sends != 1 || len(rows) != 1 || rows[0].Text != text || rows[0].MessageRef != "om_example_durable" ||
+		!strings.Contains(string(rows[0].LetThrough), "sa_messages") ||
 		!strings.Contains(string(rows[0].LetThrough), `"outcome": "sent"`) {
 		t.Fatalf("durable ledger: %+v sends=%d err=%v", rows, sends, err)
 	}
@@ -837,4 +861,74 @@ func TestOutboundRegistryAndLedgerPersistInDatabase(t *testing.T) {
 	if g, err := s.messageGrant(ctx, "larkcli", "oc_example_group", "assistant_message", "bot"); err != nil || g != nil {
 		t.Fatalf("revoked grant cached: %+v %v", g, err)
 	}
+}
+
+func TestOutboundCapturesMessageRefOnlyOnConfirmedDelivery(t *testing.T) {
+	t.Run("assistant_message records message_ref", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		c.nextRef = "om_example_tool_msg"
+		putMessageGrant(t, st, "assistant_message")
+		payload := standingJSON(t, map[string]string{
+			"channel": "larkcli", "target": "oc_example_group", "text": "Tool update.", "idempotency_key": "ref-tool-1",
+		})
+		if _, err := h.toolMessageSend(context.Background(), "server", "s1", payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.audit) != 1 || st.audit[0].MessageRef != "om_example_tool_msg" {
+			t.Fatalf("audit row = %+v, want MessageRef om_example_tool_msg", st.audit)
+		}
+	})
+
+	t.Run("auto inbox reply records message_ref", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		h.inbox.handing.Lock()
+		t.Cleanup(h.inbox.handing.Unlock)
+		c.nextRef = "om_example_inbox_reply"
+		putMessageGrant(t, st, "inbox_reply")
+		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Auto reply."}`); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.audit) != 1 || st.audit[0].MessageRef != "om_example_inbox_reply" {
+			t.Fatalf("audit row = %+v, want MessageRef om_example_inbox_reply", st.audit)
+		}
+	})
+
+	t.Run("failed send leaves message_ref empty", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		c.nextRef = "om_should_not_persist"
+		c.fail = errors.New("send refused")
+		putMessageGrant(t, st, "assistant_message")
+		payload := standingJSON(t, map[string]string{
+			"channel": "larkcli", "target": "oc_example_group", "text": "Will fail.", "idempotency_key": "ref-fail-1",
+		})
+		if _, err := h.toolMessageSend(context.Background(), "server", "s1", payload); err == nil {
+			t.Fatal("expected send failure")
+		}
+		if len(st.audit) != 1 || st.audit[0].MessageRef != "" {
+			t.Fatalf("failed send persisted ref: %+v", st.audit)
+		}
+	})
+
+	t.Run("already_delivered duplicate leaves message_ref empty", func(t *testing.T) {
+		h, st, c, _ := outboundTestHub(t)
+		c.nextRef = "om_first_send"
+		putMessageGrant(t, st, "assistant_message")
+		payload := map[string]string{
+			"channel": "larkcli", "target": "oc_example_group", "text": "Original.", "idempotency_key": "ref-dup-1",
+		}
+		if _, err := h.toolMessageSend(context.Background(), "server", "s1", standingJSON(t, payload)); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.audit) != 1 || st.audit[0].MessageRef != "om_first_send" {
+			t.Fatalf("first audit row = %+v", st.audit)
+		}
+		st2 := &outboundMemoryStore{inboxMemStore: st.inboxMemStore}
+		h.setStore(func() Store { return st2 })
+		if _, err := h.toolMessageSend(context.Background(), "server", "s1", standingJSON(t, payload)); err == nil {
+			t.Fatal("expected already_delivered error")
+		}
+		if len(st2.audit) != 1 || st2.audit[0].MessageRef != "" || !strings.Contains(string(st2.audit[0].LetThrough), `"outcome":"already_delivered"`) {
+			t.Fatalf("duplicate audit row = %+v", st2.audit)
+		}
+	})
 }

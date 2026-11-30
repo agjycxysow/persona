@@ -41,6 +41,7 @@ vi.mock("../../lib/store", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: (text: string, kind: string) => hub.toasts.push([kind, text]) }));
 import { ExtensionUI } from "./ExtensionView";
+import { setRosterDefault } from "../../lib/manager-choice";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -74,6 +75,7 @@ const flip = async () => {
 const acts = () => hub.asked.filter((a) => a.kind === "act");
 
 beforeEach(async () => {
+  setRosterDefault("assistant");
   hub.asked.length = 0;
   hub.toasts.length = 0;
   hub.listeners.clear();
@@ -105,7 +107,7 @@ describe("UI 6：行内控件", () => {
     expect(sw().getAttribute("aria-checked")).toBe("true");
   });
 
-  it("sends the action to the page's manager, as a button's is; the default's names none", async () => {
+  it("sends a control action to the manager that drew the page, including the known default", async () => {
     await open(page(false), "m-3");
     await flip();
     expect(acts()[0]).toMatchObject({ action: "toggle", manager: "m-3" });
@@ -114,7 +116,7 @@ describe("UI 6：行内控件", () => {
     hub.asked.length = 0;
     await open(page(false));
     await flip();
-    expect(acts()[0].manager).toBeUndefined();
+    expect(acts()[0].manager).toBe("assistant");
   });
 
   it("puts back the value the extension drew when the action fails, and says why", async () => {

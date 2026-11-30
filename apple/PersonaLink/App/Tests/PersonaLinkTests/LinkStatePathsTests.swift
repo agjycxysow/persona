@@ -82,4 +82,70 @@ final class LinkStatePathsTests: XCTestCase {
         XCTAssertEqual(LinkStatePaths.root(home: home, environment: ["PERSONA_HOME": "other-state"]), other)
         XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
     }
+
+    func testMacServiceProfileTakesPrecedenceOverLaunchAgentPlists() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let plist = home.appendingPathComponent("Library/LaunchAgents/com.persona.node.plist")
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["EnvironmentVariables": ["PERSONA_HOME": "~/plist-root"]],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: plist)
+
+        let profileURL = home.appendingPathComponent(".config/persona/mac-service.json")
+        try FileManager.default.createDirectory(at: profileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"persona_home\":\"/Users/example/.persona-service/\"}".utf8).write(to: profileURL)
+
+        let env = LinkStatePaths.serviceEnvironment(home: home, environment: ["PATH": "/usr/bin"])
+        XCTAssertEqual(env["PERSONA_HOME"], "/Users/example/.persona-service")
+        XCTAssertEqual(LinkStatePaths.root(home: home, environment: env).path, "/Users/example/.persona-service")
+
+        // Explicit PERSONA_HOME (including empty string) still wins over mac-service.json.
+        let explicit = LinkStatePaths.serviceEnvironment(home: home, environment: ["PERSONA_HOME": "~/explicit"])
+        XCTAssertEqual(explicit["PERSONA_HOME"], "~/explicit")
+        let explicitEmpty = LinkStatePaths.serviceEnvironment(home: home, environment: ["PERSONA_HOME": ""])
+        XCTAssertEqual(explicitEmpty["PERSONA_HOME"], "")
+    }
+
+    func testMacServiceProfileRespectsXDGAndIgnoresInvalidValues() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let plist = home.appendingPathComponent("Library/LaunchAgents/com.persona.node.plist")
+        try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["EnvironmentVariables": ["PERSONA_HOME": "~/fallback-plist"]],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: plist)
+
+        let xdg = home.appendingPathComponent("xdg-config", isDirectory: true)
+        let xdgProfile = xdg.appendingPathComponent("persona/mac-service.json")
+        try FileManager.default.createDirectory(at: xdgProfile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"persona_home\":\"/Users/example/.persona-xdg\"}".utf8).write(to: xdgProfile)
+
+        let env = LinkStatePaths.serviceEnvironment(home: home, environment: ["XDG_CONFIG_HOME": xdg.path])
+        XCTAssertEqual(env["PERSONA_HOME"], "/Users/example/.persona-xdg")
+
+        // Relative XDG_CONFIG_HOME is ignored in favor of ~/.config/persona/mac-service.json.
+        let defaultProfile = home.appendingPathComponent(".config/persona/mac-service.json")
+        try FileManager.default.createDirectory(at: defaultProfile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"persona_home\":\"/Users/example/.persona-default-cfg\"}".utf8).write(to: defaultProfile)
+        let envRelXDG = LinkStatePaths.serviceEnvironment(home: home, environment: ["XDG_CONFIG_HOME": "relative/xdg"])
+        XCTAssertEqual(envRelXDG["PERSONA_HOME"], "/Users/example/.persona-default-cfg")
+
+        // Invalid/unsafe mac-service.json payloads fall back to LaunchAgent plist.
+        for bad in ["{corrupt", "{}", "{\"persona_home\":\"relative\"}", "{\"persona_home\":\"/tmp/../escape\"}", "{\"persona_home\":\"/\"}", "{\"persona_home\":\"/tmp/bad\\nline\"}"] {
+            try Data(bad.utf8).write(to: defaultProfile)
+            let fallback = LinkStatePaths.serviceEnvironment(home: home, environment: [:])
+            XCTAssertEqual(fallback["PERSONA_HOME"], "~/fallback-plist", "bad payload \(bad) should fall back")
+        }
+    }
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -354,5 +355,28 @@ func TestDoctorListsMultiRouteSessions(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].SessionID != "paseo-c1" || len(got[0].Routes) != 2 {
 		t.Fatalf("socket session_routes = %+v", got)
+	}
+}
+
+// A runtime row a terminal pane also reaches keeps both routes when its runtime is the only one and names no Codex
+// thread, the case whose runtime rows the index leaves out (#18617); a row only its runtime reaches has none.
+func TestSessionRoutesLoneRuntimeAndTerminal(t *testing.T) {
+	n := runtimeListNode(t, 3)
+	at := listT0.Add(time.Hour)
+	idx := n.collectSessionRoutes(map[string]host.Agent{
+		listID(1): {PaneID: "herdr:w1:p1", AgentStatus: proto.StatusWorking, LastTextAt: at},
+		listID(2): {PaneID: "herdr:w1:p2", AgentStatus: proto.StatusOffline},
+	})
+	want := []proto.SessionRoute{
+		{Kind: proto.SessionRouteRuntime, ID: proto.SessionRouteID(listID(1)), Live: true, LastActive: listT0.Add(time.Minute)},
+		{Kind: proto.SessionRouteTerminal, ID: terminalRouteID("herdr:w1:p1"), Live: true, LastActive: at},
+	}
+	if got := idx.routesFor(listID(1), ""); !slices.Equal(got, want) {
+		t.Errorf("routes = %+v, want %+v", got, want)
+	}
+	for _, id := range []string{listID(0), listID(2)} {
+		if got := idx.routesFor(id, ""); got != nil {
+			t.Errorf("%s: routes = %+v, want none", id, got)
+		}
 	}
 }

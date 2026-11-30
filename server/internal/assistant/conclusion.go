@@ -81,7 +81,7 @@ func recommendText(l i18n.Lang, a *acceptAsk) string {
 // askSummary is the plain line a card of ask a falls back to, and what the chat list shows of it.
 func askSummary(l i18n.Lang, a *acceptAsk) string {
 	if a.Conclusion {
-		return verdictText(l, a, nil)
+		return clip(oneLine(verdictText(l, a, nil)), decisionSummaryMaxRunes)
 	}
 	return a.Changed
 }
@@ -151,7 +151,7 @@ func (s *Service) conclusionCard(ctx context.Context, t Todo, a acceptAsk) *botc
 		color = botcard.Orange
 	}
 	delivery := currentDelivery(t)
-	c := botcard.NewCard(title, color, verdictText(l, &a, delivery)).Tag(i18n.T(l, "assistant-reports.tag_conclusion"), botcard.Neutral)
+	c := botcard.NewCard(title, color, clip(oneLine(verdictText(l, &a, delivery)), decisionSummaryMaxRunes)).Tag(i18n.T(l, "assistant-reports.tag_conclusion"), botcard.Neutral)
 	// The goal, where it is now (with how far the work went out) and the evidence below (#3218).
 	now := botcard.EscapeMarkdown(verdictText(l, &a, delivery))
 	if live := liveText(l, s.todoStages(ctx)[t.ID]); live != "" && a.Outcome != outcomeDecide {
@@ -305,15 +305,16 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	b.mu.Unlock()
 	l := s.botLang(ctx)
 	note, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
-	reasonLimit := 120
-	if in.Outcome == outcomeDecide {
-		reasonLimit = decisionReasonMaxRunes
-	}
 	askedAt := in.AskedAt
 	if askedAt.IsZero() {
 		askedAt = time.Now().UTC()
 	}
-	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Reason: clip(oneLine(cmp.Or(strings.TrimSpace(in.Reason), note)), reasonLimit),
+	rawReason := cmp.Or(strings.TrimSpace(in.Reason), note)
+	cleanedReason := clip(oneLine(rawReason), 120)
+	if in.Outcome == outcomeDecide {
+		cleanedReason = clip(cleanDecisionText(rawReason), decisionReasonMaxRunes)
+	}
+	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Reason: cleanedReason,
 		Recommend: clip(oneLine(in.Recommend), 120), Link: s.conclusionLink(ctx, t, in), AskedAt: askedAt, Earlier: earlier}
 	if in.Outcome == outcomeDecide && a.Recommend != "" {
 		a.Deadline, a.Reversible = in.Deadline, in.Reversible

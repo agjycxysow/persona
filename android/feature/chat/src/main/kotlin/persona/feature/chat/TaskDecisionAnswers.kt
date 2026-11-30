@@ -1,5 +1,6 @@
 package persona.feature.chat
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,7 +55,14 @@ private sealed interface DecisionAnswered {
  * answer goes through the accept route with the round the owner read.
  */
 @Composable
-internal fun TaskDecisionAnswers(todo: Todo, ask: TodoAsk, host: AssistantTaskHost, enabled: Boolean = true, onOpen: (() -> Unit)? = null) {
+internal fun TaskDecisionAnswers(
+    todo: Todo,
+    ask: TodoAsk,
+    host: AssistantTaskHost,
+    enabled: Boolean = true,
+    onOpen: (() -> Unit)? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+) {
     val options = ask.decisionOptions
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
     val sending = "accept:${todo.id}" in busy
@@ -65,6 +73,15 @@ internal fun TaskDecisionAnswers(todo: Todo, ask: TodoAsk, host: AssistantTaskHo
     var answered by remember(todo.id, ask.askedAt) { mutableStateOf<DecisionAnswered?>(null) }
     var failure by remember(todo.id, ask) { mutableStateOf<String?>(null) }
     var changed by remember(todo.id, ask) { mutableStateOf(false) }
+    var expanded by remember(todo.id, ask.askedAt) { mutableStateOf(false) }
+    var questionOverflow by remember(todo.id, ask.askedAt, ask.asked) { mutableStateOf(false) }
+    var backgroundOverflow by remember(todo.id, ask.askedAt, ask.background) { mutableStateOf(false) }
+    var waitsOverflow by remember(todo.id, ask.askedAt, ask.costOfWaiting, ask.fallback) { mutableStateOf(false) }
+    val optionOverflow = remember(todo.id, ask.askedAt, options) { mutableStateMapOf<Int, Boolean>() }
+    val hasOverflow = questionOverflow || backgroundOverflow || waitsOverflow || optionOverflow.values.any { it }
+    val latestOnExpandedChange by rememberUpdatedState(onExpandedChange)
+    LaunchedEffect(expanded) { latestOnExpandedChange?.invoke(expanded) }
+    DisposableEffect(todo.id, ask.askedAt) { onDispose { latestOnExpandedChange?.invoke(false) } }
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val rowInteractive = enabled && !sending && answered == null
@@ -92,11 +109,30 @@ internal fun TaskDecisionAnswers(todo: Todo, ask: TodoAsk, host: AssistantTaskHo
 
     // The compact padding keeps the answers in reach in the tray, whose height is bounded.
     JCard(Modifier.fillMaxWidth().testTag("assistant-task-decision-${todo.id}"), padding = Tokens.Space.m) {
-        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        Column(
+            modifier = Modifier.animateContentSize(PersonaTheme.motion.size()),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
             if (onOpen != null) Text(todo.title, style = type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(ask.asked, Modifier.testTag("decision-question"), style = type.bodyStrong, color = palette.ink)
+            Text(
+                ask.asked,
+                Modifier.testTag("decision-question"),
+                style = type.bodyStrong,
+                color = palette.ink,
+                maxLines = if (expanded) Int.MAX_VALUE else 5,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) questionOverflow = it.hasVisualOverflow },
+            )
             ask.background?.takeIf(String::isNotBlank)?.let {
-                Text(it, Modifier.testTag("decision-background"), style = type.caption, color = palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    it,
+                    Modifier.testTag("decision-background"),
+                    style = type.caption,
+                    color = palette.ink2,
+                    maxLines = if (expanded) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result -> if (!expanded) backgroundOverflow = result.hasVisualOverflow },
+                )
             }
             if (ask.forBriefing) ForBriefingMark()
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.sm)) {
@@ -120,12 +156,26 @@ internal fun TaskDecisionAnswers(todo: Todo, ask: TodoAsk, host: AssistantTaskHo
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs, Alignment.CenterVertically),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                            Text(option.label, Modifier.weight(1f, fill = false), style = type.callout, color = palette.ink,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                option.label,
+                                Modifier.weight(1f, fill = false),
+                                style = type.callout,
+                                color = palette.ink,
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { result -> if (!expanded) optionOverflow[index * 2] = result.hasVisualOverflow },
+                            )
                             if (index == 0) JTag(stringResource(R.string.chat_decision_recommended))
                         }
                         option.leadsTo?.takeIf(String::isNotBlank)?.let {
-                            Text(it, style = type.caption, color = palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                it,
+                                style = type.caption,
+                                color = palette.ink2,
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { result -> if (!expanded) optionOverflow[index * 2 + 1] = result.hasVisualOverflow },
+                            )
                         }
                         if (isArmed) {
                             Text(tapToConfirm, Modifier.testTag("decision-leads-confirm-$index"), style = type.labelSmall,
@@ -144,7 +194,27 @@ internal fun TaskDecisionAnswers(todo: Todo, ask: TodoAsk, host: AssistantTaskHo
             val cost = ask.costOfWaiting?.takeIf(String::isNotBlank)?.let { stringResource(R.string.chat_decision_cost, it) }
             val waits = if (fallback != null && cost != null) stringResource(persona.core.designsystem.R.string.designsystem_core_dot_joined, fallback, cost)
                 else fallback ?: cost
-            waits?.let { Text(it, Modifier.testTag("decision-default"), style = type.caption, color = palette.ink2, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            waits?.let {
+                Text(
+                    it,
+                    Modifier.testTag("decision-default"),
+                    style = type.caption,
+                    color = palette.ink2,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result -> if (!expanded) waitsOverflow = result.hasVisualOverflow },
+                )
+            }
+            if (hasOverflow || expanded) {
+                JTextButton(
+                    text = stringResource(
+                        if (expanded) persona.core.designsystem.R.string.designsystem_show_less
+                        else persona.core.designsystem.R.string.designsystem_show_full_text,
+                    ),
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.testTag("decision-expand-toggle"),
+                )
+            }
             failure?.let { Text(stringResource(R.string.chat_decision_failed, it), style = type.caption, color = palette.danger.text) }
             if (changed) Text(stringResource(R.string.chat_tray_accept_changed), style = type.caption, color = palette.cautionText)
             when (val done = answered) {

@@ -35,7 +35,10 @@ func (e *todoEventEnv) task(title string, fn func(*Todo)) string {
 	id := e.create(title).ID
 	e.s.todos.mu.Lock()
 	if fn != nil {
-		fn(e.s.todos.todos[id])
+		todo := e.s.todos.todos[id]
+		e.s.todos.indexTodoLocked(todo, false)
+		fn(todo)
+		e.s.todos.indexTodoLocked(todo, true)
 	}
 	e.s.todos.mu.Unlock()
 	return id

@@ -90,7 +90,22 @@ func (s *Service) authorize(ctx context.Context, botID, redirect, tier string) (
 	if !larksyncwire.ValidTier(tier) {
 		tier = st.tierOf(botID)
 	}
-	scopes := larksyncwire.ScopesFor(tier)
+	// Preserve already-granted equivalent legacy coarse scopes on this bot's authorized bindings (excluding any
+	// scope named in a scope-missing error) so re-authorizing an existing legacy app does not fail with OAuth
+	// 20027 for unapproved fine-grained names, while missing or new requirements request fine-grained scopes.
+	var existingGranted []string
+	for _, b := range st.bindings {
+		if b.BotID != botID || !b.authorized() {
+			continue
+		}
+		for _, sc := range b.GrantedScopes {
+			if b.Health == larksyncwire.HealthScopeMissing && b.LastError != "" && larksyncwire.ContainsScopeToken(b.LastError, sc) {
+				continue
+			}
+			existingGranted = append(existingGranted, sc)
+		}
+	}
+	scopes := larksyncwire.RequestScopesFor(tier, existingGranted)
 	configured := st.prefs.PrimaryRedirect
 	if b := st.bot(botID); b != nil {
 		configured = b.Redirect
@@ -98,9 +113,20 @@ func (s *Service) authorize(ctx context.Context, botID, redirect, tier string) (
 	mode := modeBrowser
 	consoleURL := ""
 	// A known redirect does not imply the app has scopes added by a newer reader. Reconfigure a binding
-	// reporting missing scopes when the owner explicitly starts authorization again.
+	// reporting missing scopes (or whose stored token lacks required scopes for its tier) when the owner
+	// explicitly starts authorization again.
 	missingScopes := slices.ContainsFunc(st.bindings, func(b syncBinding) bool {
-		return b.BotID == botID && b.Health == larksyncwire.HealthScopeMissing
+		if b.BotID != botID {
+			return false
+		}
+		if b.Health == larksyncwire.HealthScopeMissing {
+			return true
+		}
+		bTier := b.Tier
+		if !larksyncwire.ValidTier(bTier) {
+			bTier = st.tierOf(botID)
+		}
+		return b.authorized() && len(b.GrantedScopes) > 0 && len(larksyncwire.MissingScopes(bTier, b.GrantedScopes)) > 0
 	})
 	if configured != redirect || missingScopes {
 		rep := ua.ConfigureRedirect(ctx, app, redirect, scopes)
@@ -412,6 +438,7 @@ func (s *Service) adopt(ctx context.Context, botID, pending, tier string, app la
 		b.Health, b.LastError, b.Failures, b.RemindedDays = larksyncwire.HealthOK, "", 0, nil
 		b.NextRunAt = now
 		b.NextIMRunAt = now
+		st.clearDegradedIfVerified(botID)
 		return nil
 	})
 	if err != nil {

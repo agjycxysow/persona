@@ -1,5 +1,5 @@
 import { t } from "../../../i18n";
-import { TODO_LIST_FILTERS, TODO_LIST_SORTS, type TodoListFilter, type TodoListSort } from "../../../lib/todo-list-filter";
+import { TODO_LIST_FILTERS, TODO_LIST_FILTERS_V2, TODO_LIST_SORTS, type TodoListFilter, type TodoListSort } from "../../../lib/todo-list-filter";
 import { cx, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import type { MenuItem } from "../../../ui/menu-model";
@@ -224,9 +224,10 @@ function TodoListControls({
   onSort: (s: TodoListSort) => void;
 }) {
   const menu = useMenu();
+  const filterOptions = todosV2 ? TODO_LIST_FILTERS_V2 : TODO_LIST_FILTERS;
   const items: MenuItem[] = [
     { key: "show", label: t("todos.filter_show"), heading: true, onSelect: () => {} },
-    ...TODO_LIST_FILTERS.map((f): MenuItem => ({ key: `filter-${f}`, label: filterLabel(f), hint: String(counts[f]), checked: f === filter, radio: true, onSelect: () => onFilter(f) })),
+    ...filterOptions.map((f): MenuItem => ({ key: `filter-${f}`, label: filterLabel(f), hint: String(counts[f]), checked: f === filter, radio: true, onSelect: () => onFilter(f) })),
     { key: "sort", label: t("todos.sort_by"), heading: true, divider: true, onSelect: () => {} },
     ...TODO_LIST_SORTS.map((s): MenuItem => ({ key: `sort-${s}`, label: sortLabel(s, todosV2), checked: s === sort, radio: true, onSelect: () => onSort(s) })),
   ];

@@ -337,6 +337,15 @@ func (s *Service) toolInteractionAnswer(ctx context.Context, self string, args j
 			return "", errors.New("internal interaction source changed or expired")
 		}
 		if ix.Kind == proto.IxPermission {
+			// Routing also admits an unavailable unattended turn so it can close
+			// unanswered. An affirmative decision needs current proof again: the
+			// source may have accepted owner input or become unreadable since routing.
+			// A designated reviewer's denial still executes nothing.
+			if a.Allow != nil && *a.Allow && s.inputCardSource(ix, false) == cardAgentPermission && !s.settings(ctx).supervisorConversation(ix.SessionID) {
+				if unattended, err := s.unattendedAssistantPermission(ctx, ix); err != nil || !unattended {
+					return "", errors.New("cannot approve this interaction without its current unattended input")
+				}
+			}
 			return s.answerApprovalCard(ctx, self, ix, a.Allow, a.Reason)
 		}
 		rawAnswers, err := interactionAnswerRaw(ix, a.Answers, a.AnswerItems)

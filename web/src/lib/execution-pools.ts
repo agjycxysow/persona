@@ -1,13 +1,12 @@
 // Execution pools, device topology zones, and peer entity links client (docs/assistant/execution-pools.md):
-// reads all effective pools (materialized plus lazily auto-migrated legacy model_profiles tiers and direct-API
-// purposes), saves/materializes with optimistic revision checking, updates 3 default slots, manages pure topology
-// zones, resolves pool targets (including per-machine directory translation), and reads/writes peer entity links.
+// reads and saves the pools the owner saved with optimistic revision checking, manages pure topology zones,
+// resolves pool targets (including per-machine directory translation), and reads/writes peer entity links.
 import { api, enc } from "./api";
 import type { CombinationLevel, CombinationVerdict, ExecutionSpec } from "./execution";
 
 export type ExecutionPoolKind = "node" | "api";
 export type ExecutionPoolMemberMode = "auto_matching" | "explicit";
-export type ExecutionPoolSource = "explicit" | "legacy_tier" | "legacy_purpose";
+export type ExecutionPoolSource = "explicit";
 
 export interface ExecutionPoolCandidate {
   spec?: ExecutionSpec;
@@ -36,7 +35,6 @@ export interface ExecutionPoolConfig {
 }
 
 export interface ExecutionPoolView extends ExecutionPoolConfig {
-  materialized: boolean;
   ready_machines: string[];
   active_tasks: number;
   available_slots: number;
@@ -50,16 +48,9 @@ export interface ExecutionPoolRevision {
   ids: string[];
 }
 
-export interface ExecutionPoolDefaultSlots {
-  chat?: string;
-  background?: string;
-  agent?: string;
-}
-
 export interface ExecutionPoolCatalogView {
   revision: number;
   pools: ExecutionPoolView[];
-  default_slots?: ExecutionPoolDefaultSlots;
   rollbacks: ExecutionPoolRevision[];
 }
 
@@ -196,12 +187,6 @@ export const resolveExecutionPool = (req: ExecutionPoolResolveRequest) =>
   api<ExecutionPoolResolveResult>("/execution/pools/resolve", {
     method: "POST",
     json: req,
-  });
-
-export const saveExecutionPoolSlots = (slots: ExecutionPoolDefaultSlots) =>
-  api<{ ok: boolean; default_slots: ExecutionPoolDefaultSlots; revision: number }>("/execution/pools/slots", {
-    method: "PUT",
-    json: slots,
   });
 
 export const executionTopology = () => api<ExecutionTopologyView>("/execution/topology");

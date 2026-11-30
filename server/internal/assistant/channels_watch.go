@@ -192,16 +192,31 @@ func (s *Service) SessionItems(ctx context.Context, p SessionItems) {
 // turn would show that turn's steps. It reports an ordinary user item that supersedes a held run, before any of that
 // turn's text can become channel progress. Under c.mu.
 func noteRunItems(l i18n.Lang, r *channel.Run, lp *chanLive, items []proto.Item, now time.Time) bool {
-	items = slices.DeleteFunc(slices.Clone(items), func(it proto.Item) bool { return it.Seq <= max(r.Base, lp.upTo) })
-	if r.Held && channel.UnrelatedHeldTurn(items) {
-		return true
-	}
-	if lp.from == 0 {
-		i, ok := r.Find(items, nil)
-		if !ok || len(items) == 0 {
+	if lp.from != 0 {
+		items = slices.DeleteFunc(slices.Clone(items), func(it proto.Item) bool { return it.Seq <= lp.upTo })
+		if r.Held && channel.UnrelatedHeldTurn(items) {
+			return true
+		}
+	} else {
+		after := slices.DeleteFunc(slices.Clone(items), func(it proto.Item) bool { return it.Seq <= r.Base })
+		if r.Held && channel.UnrelatedHeldTurn(after) {
+			return true
+		}
+		if i, ok := r.Find(after, nil); ok && len(after) > 0 {
+			items, lp.from = after[i:], max(after[i].Seq, 1)
+		} else if len(r.MsgIDs) > 0 {
+			// After a transcript renumber or seq shrink, the run's own message can land at or before r.Base.
+			// Match only by exact client_msg_id so earlier turns are never mistaken for this run's progress.
+			i := slices.IndexFunc(items, func(it proto.Item) bool {
+				return it.ClientMsgID != "" && slices.Contains(r.MsgIDs, it.ClientMsgID)
+			})
+			if i < 0 {
+				return false
+			}
+			items, lp.from = items[i:], max(items[i].Seq, 1)
+		} else {
 			return false
 		}
-		items, lp.from = items[i:], max(items[i].Seq, 1)
 	}
 	for _, it := range items {
 		lp.upTo = it.Seq
@@ -225,7 +240,8 @@ func noteRunItems(l i18n.Lang, r *channel.Run, lp *chanLive, items []proto.Item,
 }
 
 // locateRun looks for a run's message in the conversation when the followed items have not shown it (it went in
-// before the run followed the conversation, or the assistant restarted): one page after Base, every few seconds.
+// before the run followed the conversation, or the assistant restarted): one page after Base, every few seconds,
+// falling back to an exact client_msg_id scan from seq 0 if the transcript history changed or shrank below Base.
 func (s *Service) locateRun(ctx context.Context, r *channel.Run, prog *chanLive) {
 	l := s.botLang(ctx) // before s.chans.mu
 	c := &s.chans
@@ -235,20 +251,77 @@ func (s *Service) locateRun(ctx context.Context, r *channel.Run, prog *chanLive)
 	if due {
 		prog.looked = now
 	}
-	base := r.Base
+	base, baseHistory := r.Base, r.BaseHistory
+	msgIDs := slices.Clone(r.MsgIDs)
 	c.mu.Unlock()
 	if !due {
 		return
 	}
 	var res struct {
-		Items []proto.Item `json:"items"`
+		Items   []proto.Item `json:"items"`
+		ToSeq   int          `json:"to_seq"`
+		History string       `json:"history"`
 	}
 	if s.call(ctx, r.MachineID, DeviceSessionItems, map[string]any{"session_id": r.SessionID, "after_seq": base, "lazy_images": true}, &res) != nil {
 		return
 	}
 	c.mu.Lock()
 	noteRunItems(l, r, prog, res.Items, c.clock())
+	found := prog.from != 0
 	c.mu.Unlock()
+	if found || base <= 0 || len(msgIDs) == 0 {
+		return
+	}
+	historyChanged := baseHistory != "" && res.History != "" && res.History != baseHistory
+	shrunk := res.ToSeq > 0 && res.ToSeq < base
+	if !historyChanged && !shrunk {
+		return
+	}
+	if located := locateItemsByMsgID(ctx, busTranscript{s: s, machine: r.MachineID, session: r.SessionID}, msgIDs); len(located) > 0 {
+		c.mu.Lock()
+		noteRunItems(l, r, prog, located, c.clock())
+		c.mu.Unlock()
+	}
+}
+
+// locateItemsByMsgID scans from seq 0 for the first item carrying one of msgIDs and returns the slice from that item
+// to the end of the transcript (nil if not found or unreadable).
+func locateItemsByMsgID(ctx context.Context, src busTranscript, msgIDs []string) []proto.Item {
+	if len(msgIDs) == 0 {
+		return nil
+	}
+	const maxPages = 100
+	var kept []proto.Item
+	found := false
+	after := 0
+	for range maxPages {
+		items, more, to, _, err := src.ItemsAfter(ctx, after)
+		if err != nil {
+			return nil
+		}
+		if !found {
+			if i := slices.IndexFunc(items, func(it proto.Item) bool {
+				return it.ClientMsgID != "" && slices.Contains(msgIDs, it.ClientMsgID)
+			}); i >= 0 {
+				kept, found = slices.Clone(items[i:]), true
+			}
+		} else {
+			kept = append(kept, items...)
+		}
+		next := to
+		if len(items) > 0 && items[len(items)-1].Seq > next {
+			next = items[len(items)-1].Seq
+		}
+		if next > after {
+			after = next
+		} else if more {
+			break
+		}
+		if !more {
+			break
+		}
+	}
+	return kept
 }
 
 // SessionDelta is session.delta: the text a followed conversation is writing right now. A held run has no live text

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
@@ -30,7 +31,7 @@ test("cancellation silences later events and unavailable helpers stay hidden", (
   assert.equal(new DesktopDictation(() => {}, "missing", undefined, () => false).start(), false);
 });
 test("packaged helpers live outside asar", () => {
-  assert.match(dictationHelperPath("/app/app.asar"), /app\.asar\.unpacked\/dist\/native\/macos-dictation$/);
+  assert.equal(dictationHelperPath("/app/app.asar"), join("/app", "app.asar.unpacked", "dist", "native", "macos-dictation"));
 });
 test("timeout retains the latest interim text and kills the helper", async () => {
   const child = new FakeChild(), events: object[] = [];

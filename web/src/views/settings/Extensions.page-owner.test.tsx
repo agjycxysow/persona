@@ -129,7 +129,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it.each(["example@m-1/ui/main", "example/ui/main"])("keeps resolved owner content and actions on %s", async (route) => {
+it.each([["example@m-1/ui/main", "example@m-1"], ["example/ui/main", "example"]])("keeps resolved owner content and actions on %s", async (route, extensionRoute) => {
   // a page that names no manager is the current assistant's: 工作 is current
   if (!route.includes("@")) {
     listedOwners = ["m-1"];
@@ -155,7 +155,7 @@ it.each(["example@m-1/ui/main", "example/ui/main"])("keeps resolved owner conten
   expect(actions().at(-1)?.url).toMatch(/\/ui\/details$/);
   await clickBack("Work main");
   await click("Work extension");
-  expect(onOpen).toHaveBeenLastCalledWith("example@m-1");
+  expect(onOpen).toHaveBeenLastCalledWith(extensionRoute);
   expect(socket.sent).toHaveLength(0);
 });
 

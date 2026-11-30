@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -112,10 +113,16 @@ func (st *logicalSpaceMemStore) LogicalConversation(_ context.Context, machine, 
 func (st *logicalSpaceMemStore) AdoptConversationAliases(context.Context, string, string, string, string, string, []string) error {
 	return nil
 }
-func (st *logicalSpaceMemStore) WithConversationEpoch(context.Context, string, string, int64, func(*db.LogicalConversation) error) error {
-	return nil
+func (st *logicalSpaceMemStore) CheckConversationEpoch(context.Context, string, string, int64) (*db.LogicalConversation, error) {
+	return nil, db.ErrConversationEpoch
 }
-func (st *logicalSpaceMemStore) WithDrainedConversationEpoch(context.Context, string, string, int64, func(*db.LogicalConversation) error) error {
+func (st *logicalSpaceMemStore) AcquireConversationLease(context.Context, db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
+	return nil, nil, db.ErrConversationEpoch
+}
+func (st *logicalSpaceMemStore) RenewConversationLease(context.Context, *db.ConversationLease, time.Duration) (time.Time, error) {
+	return time.Time{}, db.ErrConversationLeaseLost
+}
+func (st *logicalSpaceMemStore) ReleaseConversationLease(context.Context, *db.ConversationLease) error {
 	return nil
 }
 func (st *logicalSpaceMemStore) BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error {

@@ -61,6 +61,7 @@ const BriefCard = lazyPage(() => import("./Brief").then((m) => m.BriefCard));
 // A plan task's brief (#3822) comes with the first plan card that has one, as the decision row does.
 const PlanBrief = lazy(() => import("./TaskBrief").then((m) => ({ default: m.PlanBrief })));
 const TaskActivityDetail = lazyPage(() => import("./TaskActivityDetail").then((m) => m.TaskActivityDetail));
+const TaskSourceLabel = lazyPage(() => import("./TaskSourceLabel").then((m) => m.TaskSourceLabel));
 
 // A decision's row comes with the tray's first decision, not with the first screen (startup-preload's budget); the
 // same chunk has a suggested rule's line (#5802), which comes with the first card that carries one, and a task whose
@@ -98,6 +99,7 @@ import { byTime } from "../../lib/times";
 import { useStoreRows } from "../../lib/store-rows";
 import { decisionCards, decisionKey, type DecisionCard } from "../../lib/decision-pager";
 import { useDecisionPager } from "./decision-dock";
+import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
 import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import { stateName, waitSummary, type WaitReason } from "../../lib/state-labels";
 import { statusWord, todoLook, waitOf } from "../../lib/todo-wait-reason";
@@ -913,6 +915,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const detail = state === "cancelled" ? review?.note ?? todo?.done_reason ?? (receipt && field(receipt, "summary"))
     : todoFinished ? finishedDetail
     : conclusion ?? limit ?? liveLine ?? parked ?? waits ?? nobody ?? stopped ?? progressText ?? ask ?? task?.lead?.plan?.current ?? progressOf(task?.lead)?.text ?? (report && field(report, "text"));
+  const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
+  const subtitle = (todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prNumber ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const row = (
     <button type="button" data-task-slot={card.id} data-counts-open={countsOpen ? "true" : "false"} disabled={!todo && !card.plan_id} onClick={() => {
       onOpen?.();
@@ -922,12 +926,17 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
       <span data-task-mark={isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "follow_up" : agentKey} className="flex w-4 shrink-0 justify-center">
         {isNew ? <StatusMark state="idle" finished size="sm" /> : rowIsFinished ? <TaskMark status="done" size={8} /> : reviewing ? <TaskMark status="follow_up" size={8} /> : <StatusMark state={agentRowMark(agentKey)} size="sm" />}
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="@container/task-row min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 truncate text-sm font-semibold" title={title}>{title}</span>
+          {sourceTodo && <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} /></Suspense>}
           {chip && <span data-task-todo-state className="max-w-1/2 shrink-0 truncate rounded-full bg-field px-1.5 text-xs text-ink-2">{todoChipLabel(chip)}</span>}
         </div>
-        {(todo?.wait == null || liveWork) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={detail} pr={prNumber ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>}
+        {/* too narrow for it beside the title, the source label leads the subtitle line instead (#18618) */}
+        {sourceTodo ? <div className="flex min-w-0 items-start gap-1.5">
+          <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /></Suspense>
+          <div className="min-w-0 flex-1">{subtitle}</div>
+        </div> : subtitle}
         {!finished && state !== "cancelled" && meter && <TaskProgressMeter value={meter.value} total={meter.total} blocked={blocked} title={title} />}
       </div>
       {/* the status in its own right-aligned column (the rows' states scan down it), then the row's end: › where it opens

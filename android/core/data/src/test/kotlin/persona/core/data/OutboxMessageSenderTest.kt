@@ -1493,6 +1493,142 @@ class OutboxMessageSenderTest {
         sender.close()
     }
 
+    @Test fun historicalShownRowsDoNotBlockNewSendsWhileUncommittedHandOffShownStillReconcilesOnce() = runTest {
+        val store = MemoryOutboxStore()
+        for (i in 1..40) {
+            store.enqueue(OutboxEntry("history-$i", session, "past message $i", state = OutboxState.Shown, createdAt = i.toLong()))
+        }
+        val deliveredHandOff = InboxAgentHandOff(
+            scope.path,
+            persona.core.inbox.InboxHandOffRequest("item-done", "already delivered", session.machineId, session.sessionId, "handoff-done", targetTitle = "Agent"),
+            "item-done",
+            delivered = true,
+        )
+        store.enqueue(OutboxEntry("handoff-done", session, "already delivered", state = OutboxState.Shown, createdAt = 41L)
+            .withAgentHandOff(deliveredHandOff))
+
+        val transport = FakeTransport(online = true, supportsClientOps = true)
+        // If reconcile() were called on any historical Shown row, it would hang for reconciliationTimeoutMillis (3,000 ms).
+        transport.hangLookup = true
+        val sender = OutboxMessageSender(scope, store, transport, backgroundScope, reconciliationTimeoutMillis = 3_000)
+        runCurrent()
+        assertTrue("startup must skip ordinary and already-delivered Shown rows", transport.lookups.isEmpty())
+
+        transport.answers += MessageTransportResult.Accepted
+        sender.send(session, "new message", "new-1")
+        runCurrent()
+        // Without advancing virtual time by 3,000 ms, the new message is immediately sent and settled.
+        assertEquals(OutboxState.Sent, store.state("new-1"))
+        assertEquals(listOf("new-1"), transport.requests.map { it.clientMessageId })
+        assertTrue("sending a new message must not reconcile historical Shown rows", transport.lookups.isEmpty())
+
+        // Now add a Shown row carrying an uncommitted agentHandOff (#8458): only that row is reconciled, once.
+        transport.hangLookup = false
+        val pendingHandOff = InboxAgentHandOff(
+            scope.path,
+            persona.core.inbox.InboxHandOffRequest("item-pending", "needs evidence", session.machineId, session.sessionId, "handoff-pending", targetTitle = "Agent"),
+            "item-pending",
+            delivered = false,
+        )
+        store.enqueue(OutboxEntry("handoff-pending", session, "needs evidence", state = OutboxState.Shown, createdAt = 42L)
+            .withAgentHandOff(pendingHandOff))
+        transport.evidence["handoff-pending"] = MessageEvidence.Receipt(MessageTransportResult.Accepted)
+        val publications = mutableListOf<AuthoritativeMessageDelivery>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            AuthoritativeMessageDeliveries.events.collect {
+                if (it.clientMessageId == "handoff-pending") publications += it
+            }
+        }
+        // Settle "new-1" to Shown first so only "handoff-pending" needs reconciliation.
+        assertTrue(store.transition("new-1", setOf(OutboxState.Sent), OutboxState.Shown))
+        transport.answers += MessageTransportResult.Accepted
+        sender.send(session, "new message 2", "new-2")
+        runCurrent()
+        assertEquals(listOf("handoff-pending"), transport.lookups)
+        assertEquals(1, publications.size)
+        assertEquals(OutboxState.Sent, store.state("new-2"))
+
+        // Subsequent sends skip "handoff-pending" now that its delivery evidence is committed.
+        assertTrue(store.transition("new-2", setOf(OutboxState.Sent), OutboxState.Shown))
+        transport.lookups.clear()
+        transport.hangLookup = true
+        transport.answers += MessageTransportResult.Accepted
+        sender.send(session, "new message 3", "new-3")
+        runCurrent()
+        assertTrue(transport.lookups.isEmpty())
+        assertEquals(OutboxState.Sent, store.state("new-3"))
+        sender.close()
+    }
+
+    @Test fun reconnectAndConnectGraceKeepMessageQueuedAsSendingUntilReadyOrGraceExpiresOrOffline() = runTest {
+        var clock = 1_000L
+        val store = MemoryOutboxStore()
+        val transport = GraceFakeTransport(online = false, graceMillis = 8_000L)
+        val sender = OutboxMessageSender(scope, store, transport, backgroundScope, now = { clock })
+        runCurrent()
+
+        // 1. Sent during 8s reconnect grace: stays Queued (DeliveryState.Queued -> Sending in UI) and sends when ready at 2s.
+        sender.send(session, "during 8s grace", "grace-ok")
+        runCurrent()
+        assertEquals(OutboxState.Queued, store.state("grace-ok"))
+        assertEquals(listOf("sending"), sender.sendReceipts.value.filter { it.clientMessageId == "grace-ok" }.map { it.state })
+        clock += 2_000L
+        transport.graceMillis = 6_000L
+        transport.answers += MessageTransportResult.Accepted
+        transport.readyToSend.value = true
+        runCurrent()
+        assertEquals(OutboxState.Sent, store.state("grace-ok"))
+        assertFalse(
+            "must never touch WaitingForNetwork when connection recovers within grace",
+            store.transitions.any { it.second == OutboxState.WaitingForNetwork },
+        )
+
+        // 2. Sent during 5s foreground connect grace that expires without connecting: transitions to WaitingForNetwork at 5s.
+        transport.readyToSend.value = false
+        transport.canHoldInSendGrace.value = true
+        val connectStart = clock
+        transport.graceProvider = { ageMillis -> (5_000L - ageMillis).coerceAtLeast(0L) }
+        runCurrent()
+        sender.send(session, "foreground connect timeout", "grace-timeout")
+        runCurrent()
+        assertEquals(OutboxState.Queued, store.state("grace-timeout"))
+        clock = connectStart + 4_900L
+        advanceTimeBy(4_900L)
+        runCurrent()
+        assertEquals(OutboxState.Queued, store.state("grace-timeout"))
+        clock = connectStart + 5_000L
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(OutboxState.WaitingForNetwork, store.state("grace-timeout"))
+        assertTrue(sender.sendReceipts.value.none { it.clientMessageId == "grace-timeout" })
+
+        // 3. Explicit network loss (airplane mode / offline) during grace transitions immediately to WaitingForNetwork.
+        transport.graceProvider = { 8_000L }
+        transport.canHoldInSendGrace.value = true
+        sender.send(session, "airplane mode mid-grace", "grace-offline")
+        runCurrent()
+        assertEquals(OutboxState.Queued, store.state("grace-offline"))
+        transport.graceProvider = { 0L }
+        transport.canHoldInSendGrace.value = false
+        runCurrent()
+        assertEquals(OutboxState.WaitingForNetwork, store.state("grace-offline"))
+        sender.close()
+    }
+
+    private class GraceFakeTransport(
+        online: Boolean,
+        var graceMillis: Long = 0L,
+    ) : MessageTransport {
+        override val readyToSend = MutableStateFlow(online)
+        override val supportsClientOps = true
+        override val canHoldInSendGrace = MutableStateFlow(graceMillis > 0L)
+        var graceProvider: (Long) -> Long = { graceMillis }
+        val answers = ArrayDeque<MessageTransportResult>()
+        override fun sendGraceRemainingMillis(messageAgeMillis: Long): Long =
+            if (canHoldInSendGrace.value) graceProvider(messageAgeMillis) else 0L
+        override suspend fun send(request: MessageRequest): MessageTransportResult = answers.removeFirst()
+    }
+
     /** Like the hub's client ops: a repeated operation id gets the first answer again (a 503 replays as unknown). */
     private class ReplayingHub : MessageTransport {
         override val readyToSend = MutableStateFlow(true)

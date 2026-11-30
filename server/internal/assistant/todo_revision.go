@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,13 +49,38 @@ type todoRevisionPrefs struct {
 	FoldChildren  bool
 	PendingReview int
 	CanWait       int
+	Timezone      string
+	AutoSeen      string
+	QuietHours    string
+	DigestMinutes int
+	RestartResume bool
 }
 
 func todoRevisionPrefsOf(v Settings) todoRevisionPrefs {
-	return todoRevisionPrefs{
-		V2: v.todosV2On(), FoldChildren: v.todosV2FoldChildrenOn(),
-		PendingReview: v.todosV2PendingReviewSLAHours(), CanWait: v.todosV2CanWaitSLAHours(),
+	if !v.todosV2On() {
+		return todoRevisionPrefs{Timezone: v.Timezone, RestartResume: v.restartAutoResumeOn()}
 	}
+	return todoRevisionPrefs{
+		V2: true, FoldChildren: v.todosV2FoldChildrenOn(),
+		PendingReview: v.todosV2PendingReviewSLAHours(), CanWait: v.todosV2CanWaitSLAHours(),
+		Timezone: v.Timezone, AutoSeen: v.todosV2AutoSeenMode(), QuietHours: v.todosV2QuietHours(),
+		DigestMinutes: v.todosV2DigestWindowMinutes(), RestartResume: v.restartAutoResumeOn(),
+	}
+}
+
+func todoReadMetadataOf(v Settings) assistantwire.TodoReadMetadata {
+	raw, _ := json.Marshal(todoRevisionPrefsOf(v))
+	sum := sha256.Sum256(raw)
+	return assistantwire.TodoReadMetadata{
+		SettingsRevision: hex.EncodeToString(sum[:16]),
+		TodoContract: &assistantwire.TodoReadCapabilities{
+			Version: 1, CanonicalStates: true, ProjectGroups: true, PrimaryWait: true, PendingDecisions: true, WriteCounts: true,
+		},
+	}
+}
+
+func (s *Service) todoCountRevision(writes uint64, cfg Settings) string {
+	return s.trevision.id() + "." + strconv.FormatUint(writes, 10) + "." + todoReadMetadataOf(cfg).SettingsRevision
 }
 
 // todoRevisionView is the comparable part of a row's view, with its id, in a JSON-encodable form.

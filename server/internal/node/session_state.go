@@ -36,7 +36,12 @@ type stateFile struct {
 type sessionState struct {
 	ModelSource modelhttp.Source `json:"model_source,omitzero"`
 
-	SegmentRetired          bool            `json:"segment_retired,omitempty"`
+	SegmentRetired bool `json:"segment_retired,omitempty"`
+	// RetiredAtEpoch and MinSegmentEpoch are the segment's optional monotonic fence (#18578): the logical epoch its
+	// last retirement named, and the lowest epoch a restore or send may still name once an activation sealed it.
+	// A manager from before sends no segment_epoch and is never refused by them; neither ever goes down.
+	RetiredAtEpoch          int64           `json:"retired_at_epoch,omitempty"`
+	MinSegmentEpoch         int64           `json:"min_segment_epoch,omitempty"`
 	SegmentOperation        string          `json:"segment_operation,omitempty"`
 	SegmentInputs           []string        `json:"segment_inputs,omitempty"`
 	TaskInstructions        string          `json:"task_instructions,omitempty"`
@@ -588,6 +593,8 @@ func (s *stateFile) put(id string, v sessionState) bool {
 			v.LaunchTranscript = old.LaunchTranscript
 		}
 		v.SegmentRetired = old.SegmentRetired
+		v.RetiredAtEpoch = max(v.RetiredAtEpoch, old.RetiredAtEpoch)
+		v.MinSegmentEpoch = max(v.MinSegmentEpoch, old.MinSegmentEpoch)
 		if old.SegmentOperation != "" {
 			v.SegmentOperation = old.SegmentOperation
 		}

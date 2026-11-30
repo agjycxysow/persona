@@ -189,6 +189,7 @@
   "agent_idle": "空闲",
   "agent_stopped": "已停止",
   "todo_chip": "待办：{state}",
+  "source_from": "来自 {name}",
   "todo_waiting_merge": "等待合并",
   "start_cause_connection_lost": "与该电脑的连接已断开",
   "start_cause_offline": "该电脑当前处于离线状态",

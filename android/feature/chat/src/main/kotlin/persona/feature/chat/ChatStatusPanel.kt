@@ -18,7 +18,8 @@ import persona.core.designsystem.*
 
 /**
  * Whether an outbox bubble in [ChatPageReaderContent] already renders its own sending indicator: Glass's [OutboxBubble]
- * clock mark for [DeliveryState.Sending], or Brief / Board's [OutboxStatus] [PendingStatus.Sending] badge.
+ * clock mark for [DeliveryState.Queued] / [DeliveryState.Sending], or Brief / Board's [OutboxStatus]
+ * [PendingStatus.Sending] badge.
  */
 internal fun outboxShowsSendingIndicator(
     deliveryState: DeliveryState,

@@ -618,7 +618,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	ps.mu.Lock()
 	ps.reg = reg
 	ps.mu.Unlock()
-	ps.loadSandboxes(ctx) // before any of them starts (extension_sandbox.go)
+	go ps.refreshLeaseReadiness(ctx) // the plugins' lease round answers from memory from the start (#18578)
+	ps.loadSandboxes(ctx)            // before any of them starts (extension_sandbox.go)
 	for _, p := range reg.DependencyOrder() {
 		if len(p.Manifest.Items("connectors")) > 0 {
 			ps.apply(ctx, p.Record.ID)
@@ -660,7 +661,8 @@ func (h *Manager) startExtensions(ctx context.Context) {
 // changed is the registry's news: the plugin runs again as it is now; one just upgraded that fails to come up is
 // rolled back.
 func (ps *extensions) changed(c extension.Change) {
-	memorySourcesChanged() // the memory sources are read again at the next assembly (memory_sources.go)
+	memorySourcesChanged()                                               // the memory sources are read again at the next assembly (memory_sources.go)
+	go ps.refreshLeaseReadiness(ps.runtimeContext(context.Background())) // read the readiness again off the lease round's path
 	if ps.h != nil && ps.h.opts.TranscriptionChanged != nil {
 		defer ps.h.opts.TranscriptionChanged()
 	}

@@ -55,20 +55,32 @@ const DEFAULT_SLOT_ORDER: readonly IntegrationOrderedSlot[] = [
 ];
 
 const IntegrationDetailCloseContext = createContext<(() => void) | undefined>(undefined);
+const IntegrationDetailBackLabelContext = createContext<string | undefined>(undefined);
 
-/** Supplies a split-pane close handler to any nested IntegrationDetailShell without threading props through built-in details. */
+/** Reads the inherited detail Back button label supplied by an outer Integrations host. */
+export function useIntegrationDetailBackLabel(): string | undefined {
+  return useContext(IntegrationDetailBackLabelContext);
+}
+
+/** Supplies a split-pane close handler and optional Back label to any nested IntegrationDetailShell without threading props through built-in details. */
 export function IntegrationDetailCloseProvider({
   onClose,
+  backLabel,
   children,
 }: {
   onClose?: () => void;
+  backLabel?: string;
   children: ReactNode;
 }) {
-  const inherited = useContext(IntegrationDetailCloseContext);
-  const value = onClose ?? inherited;
+  const inheritedClose = useContext(IntegrationDetailCloseContext);
+  const inheritedBackLabel = useContext(IntegrationDetailBackLabelContext);
+  const closeValue = onClose ?? inheritedClose;
+  const backLabelValue = backLabel ?? inheritedBackLabel;
   return (
-    <IntegrationDetailCloseContext.Provider value={value}>
-      {children}
+    <IntegrationDetailCloseContext.Provider value={closeValue}>
+      <IntegrationDetailBackLabelContext.Provider value={backLabelValue}>
+        {children}
+      </IntegrationDetailBackLabelContext.Provider>
     </IntegrationDetailCloseContext.Provider>
   );
 }
@@ -206,7 +218,9 @@ export function IntegrationDetailShell({
   const roster = useRoster();
   const shown = useShownManager();
   const contextClose = useContext(IntegrationDetailCloseContext);
+  const contextBackLabel = useContext(IntegrationDetailBackLabelContext);
   const closeHandler = onClose ?? contextClose;
+  const resolvedBackLabel = backLabel ?? contextBackLabel ?? t("settings-integrations.back");
   const crossAssistant = manager !== shown;
   const ownerName = managerOf(roster, manager)?.name ?? manager;
   const headerActions = (onRefresh || closeHandler) ? (
@@ -303,8 +317,8 @@ export function IntegrationDetailShell({
       {showTopBar && (
         <div data-integration-detail-bar className="mb-3 flex flex-wrap items-center gap-2">
           {onBack && (
-            <Button tone="quiet" icon="chevronLeft" onClick={onBack} className="touch-hit -ml-2">
-              {backLabel ?? t("settings-integrations.back")}
+            <Button tone="quiet" icon="chevronLeft" onClick={onBack} className="touch-hit -ml-2 whitespace-nowrap">
+              {resolvedBackLabel}
             </Button>
           )}
           {hideHeaderCard && headerActions && (

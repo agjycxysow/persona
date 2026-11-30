@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -162,6 +164,137 @@ func TestTodoExternalRunWakesSupervision(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(pendingKinds(s, failed.ID), ","), sigIdle) {
 		t.Fatalf("failed run did not wake follow-up: %v", pendingKinds(s, failed.ID))
+	}
+}
+
+func TestTodoExternalRunReviewRollsBackAndRetries(t *testing.T) {
+	ctx := context.Background()
+	database := todoTestDB(t)
+	s, _, _ := briefServiceOn(t, database, "Supervise the release workflow")
+	holdDigest(s)
+	setTodosV2Enabled(t, s, true)
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Release"}); bad {
+		t.Fatal(out)
+	}
+	todo, ok := todoByTitle(s, "Release")
+	if !ok {
+		t.Fatal("to-do was not created")
+	}
+	if err := s.superviseTodo(ctx, todo.ID, "conv1", []string{"release completed"}, 30); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	path := "/api/v1/todos/" + todo.ID + "/external-run"
+	running := externalRunBody("workflow", "run-review", assistantwire.TodoExternalRunStatusRunning, at)
+	if w := serve(s, http.MethodPut, path, running); w.Code != http.StatusOK {
+		t.Fatalf("running: %d %s", w.Code, w.Body.String())
+	}
+
+	exec := func(sql string) error {
+		return database.Transaction(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql)
+			return err
+		})
+	}
+	const drop = "ALTER TABLE todo_supervision DROP CONSTRAINT IF EXISTS test_reject_pending_review"
+	if err := exec("ALTER TABLE todo_supervision ADD CONSTRAINT test_reject_pending_review CHECK (state <> 'pending_review') NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := exec(drop); err != nil {
+			t.Error(err)
+		}
+	})
+	done := externalRunBody("workflow", "run-review", assistantwire.TodoExternalRunStatusDone, at.Add(time.Minute))
+	if w := serve(s, http.MethodPut, path, done); w.Code != http.StatusInternalServerError {
+		t.Fatalf("rejected review: %d %s", w.Code, w.Body.String())
+	}
+	stored, err := database.GetTodo(ctx, todo.ID)
+	if err != nil || stored.ExternalRun == nil || stored.ExternalRun.Status != assistantwire.TodoExternalRunStatusRunning {
+		t.Fatalf("completion did not roll back: row = %+v, err = %v", stored, err)
+	}
+	if current := todoNow(s, todo.ID); current.ExternalRun == nil || current.ExternalRun.Status != assistantwire.TodoExternalRunStatusRunning ||
+		current.Supervision.State == reviewPending || len(pendingKinds(s, todo.ID)) != 0 {
+		t.Fatalf("failed transaction published partial state: %+v, pending = %v", current, pendingKinds(s, todo.ID))
+	}
+	if err := exec(drop); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(s, http.MethodPut, path, done); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"changed":true`) {
+		t.Fatalf("identical retry: %d %s", w.Code, w.Body.String())
+	}
+	stored, err = database.GetTodo(ctx, todo.ID)
+	if err != nil || stored.ExternalRun == nil || stored.ExternalRun.Status != assistantwire.TodoExternalRunStatusDone {
+		t.Fatalf("retry did not commit: row = %+v, err = %v", stored, err)
+	}
+	rows, err := database.ListTodoSupervision(ctx)
+	if err != nil || len(rows) != 1 || rows[0].TodoID != todo.ID || rows[0].State != reviewPending || rows[0].PendingSince == nil {
+		t.Fatalf("retry did not store the review: rows = %+v, err = %v", rows, err)
+	}
+	restarted, _, _ := briefServiceOn(t, database, "Reload the release")
+	if err := restarted.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := todoNow(restarted, todo.ID)
+	if signals := watchSignals(reloaded, nil, at); len(signals) != 1 || signals[0].Kind != sigReview {
+		t.Fatalf("the reloaded review cannot be recovered: %+v", signals)
+	}
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewRework; return true }); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(s, http.MethodPut, path, done); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"changed":false`) {
+		t.Fatalf("replay after review: %d %s", w.Code, w.Body.String())
+	}
+	if current := todoNow(s, todo.ID); current.Supervision.State != reviewRework {
+		t.Fatalf("replay reopened an already handled review: %+v", current.Supervision)
+	}
+
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Already finished"}); bad {
+		t.Fatal(out)
+	}
+	direct, ok := todoByTitle(s, "Already finished")
+	if !ok {
+		t.Fatal("second to-do was not created")
+	}
+	if err := s.superviseTodo(ctx, direct.ID, "conv1", []string{"release completed"}, 30); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(s, http.MethodPut, "/api/v1/todos/"+direct.ID+"/external-run",
+		externalRunBody("workflow", "run-already-done", assistantwire.TodoExternalRunStatusDone, at)); w.Code != http.StatusOK {
+		t.Fatalf("first write already done: %d %s", w.Code, w.Body.String())
+	}
+	if current := todoNow(s, direct.ID); current.ExternalRun == nil || current.Supervision.State != reviewPending {
+		t.Fatalf("first done binding did not start review: %+v", current)
+	}
+}
+
+func TestTodoExternalRunReviewRefreshesAfterStoredUnlink(t *testing.T) {
+	ctx := context.Background()
+	database := todoTestDB(t)
+	s, _, _ := briefServiceOn(t, database, "The external workflow was unlinked")
+	setTodosV2Enabled(t, s, true)
+	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Unlink the workflow"}); bad {
+		t.Fatal(out)
+	}
+	todo, ok := todoByTitle(s, "Unlink the workflow")
+	if !ok {
+		t.Fatal("to-do was not created")
+	}
+	at := time.Now().UTC()
+	path := "/api/v1/todos/" + todo.ID + "/external-run"
+	if w := serve(s, http.MethodPut, path, externalRunBody("workflow", "run-unlinked", assistantwire.TodoExternalRunStatusRunning, at)); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body.String())
+	}
+	// Commit an unlink outside this service's to-do book while it still holds the old observation.
+	if _, err := database.ClearTodoExternalRun(ctx, todo.ID, at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(s, http.MethodPut, path, externalRunBody("workflow", "run-unlinked", assistantwire.TodoExternalRunStatusDone, at.Add(time.Minute))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "external_run_conflict") {
+		t.Fatalf("stale completion: %d %s", w.Code, w.Body.String())
+	}
+	list := listForExternalRun(t, s)
+	if len(list.Todos) != 1 || list.Todos[0].ExternalRun != nil {
+		t.Fatalf("GET returned a stale binding after the conflict: %+v", list)
 	}
 }
 

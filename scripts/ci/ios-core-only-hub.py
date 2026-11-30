@@ -283,7 +283,7 @@ def prepare_app(source, work, simulator, readings):
     config = work / "public-config.json"
     config.write_text(json.dumps({"app": {"bundle_id": "org.example.persona.ci", "team_id": ""}}))
     env = dict(os.environ, PERSONA_CONFIG=str(config), PERSONA_META_WEARABLES="NO",
-               PERSONA_HOME=str(work / "client-home/.persona"))
+               PERSONA_HEAVY_SLOTS="0", PERSONA_HOME=str(work / "client-home/.persona"))
     # The default app is the whole project, with the watch app and the share extension: only scripts/app/sim.sh builds
     # lean, so a value the shell exported is dropped here (docs/operations/testing.md "Development builds").
     env.pop("PERSONA_LEAN_DEV_BUILD", None)

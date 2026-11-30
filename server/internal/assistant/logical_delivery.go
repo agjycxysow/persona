@@ -46,7 +46,7 @@ func (s *Service) reconcileLogicalInput(ctx context.Context, st logicalSwitchSto
 	if input.DispatchSegment == "" || input.DispatchMachine == "" || input.DispatchSession == "" || input.DispatchEpoch <= 0 {
 		return blocked("original dispatch identity unknown; explicit audited resolution required")
 	}
-	raw, err := s.logicalPhysical(ctx, input.DispatchMachine, "assistant.segment.input", map[string]any{"session_id": input.DispatchSession, "client_msg_id": input.ClientMsgID})
+	raw, err := s.logicalPhysical(readOnlyPhysical(ctx), input.DispatchMachine, "assistant.segment.input", map[string]any{"session_id": input.DispatchSession, "client_msg_id": input.ClientMsgID})
 	var receipt struct {
 		Accepted bool `json:"accepted"`
 		Rejected bool `json:"rejected"`

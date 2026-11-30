@@ -1,186 +1,178 @@
-// The extensions' places outside their settings (docs/extensions/extensions.md "UI slots"): entries on the sidebar (nav_page), cards on
-// "Overview" (overview_card), sections on a machine's page (machine_section), inbox items' pages (inbox_item: the list is
-// cached here, so opening an item asks nothing). One list for the whole web, asked for once
-// (GET /api/v1/extensions/-/ui without a placement) and again on reconnect, when an extension changes here, on
-// assistant_pages (Dashboards' places changed, #15017), and when the tab comes back after a while; a nav_page's badge changes in place on the extension_ui event (plugin_ui from an older
-// hub). Only on a hub with UI slots (extension_ui_slots, or plugin_ui_slots): an older one is never asked (it would answer an empty list anyway).
-// The list this browser was last given is kept (docs/web/web.md "Extension pages on reload"): drawn from the first paint,
-// before the hello, and replaced by the hub's answer.
-import { defaultKnown, defaultManager, fromDefaultManager, messageManager, onDefaultManager, otherManager } from "./manager-choice";
-import { feedCacheScope, scopedKey } from "./feed-cache";
+// One list of extension places per manager. The feed cache supplies the hub and sign-in partition.
+// A known manager can draw its snapshot before hello, then refresh on reconnect or when its places change.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { applyBadge, inboxItemPlace, placesOf, uiPlaces, type BadgeEvent, type SlotName, type UIPlace } from "./extension-ui-slots";
+import { credentialOwner, subscribeCredentialOwner } from "./api";
+import { extIdOf, hubHasExt, newRoutes } from "./extension-api";
+import { applyBadge, inboxItemPlace, placeOf, placesOf, uiPlaces, type BadgeEvent, type SlotName, type UIPlace } from "./extension-ui-slots";
+import { feedCacheScope, scopedKey } from "./feed-cache";
+import { messageManager, useKnownDefault } from "./manager-choice";
 import { isResumed } from "./reconnect";
 import { getState, onHubEvent, useStore } from "./store";
-import { extIdOf, hubHasExt, newRoutes } from "./extension-api";
 
 /** Whether the hub has UI slots: extension_ui_slots (#1844), or plugin_ui_slots before it. */
 export const hasSlots = (features: string[]) => hubHasExt(features, "ui_slots");
 
-// Kept under the feed cache's hub and sign-in scope with the default manager it was read under. `kept`: that manager
-// while the list shown is the kept one (null once the hub answered); `placesScope`: whose the list shown is.
-const KEPT = "ext-places";
-let kept: string | null = null;
-let placesScope = feedCacheScope();
-let places: UIPlace[] = keptPlaces();
-let asked = 0; // when the list was last asked for
-let generation = 0;
-let started = false;
-let helloVersion = ""; // the hub version the last hello named
+interface SlotSnapshot {
+  places: UIPlace[];
+  loaded: boolean;
+}
+
+interface Bucket {
+  key: string | null;
+  snapshot: SlotSnapshot;
+  askedAt?: number;
+  pending?: { badges: BadgeEvent[] };
+}
+
+const EMPTY: SlotSnapshot = { places: [], loaded: false };
+const UNSUPPORTED: SlotSnapshot = { ...EMPTY, loaded: true };
+const buckets = new Map<string, Bucket>();
 const listeners = new Set<() => void>();
-// Another manager's places (several managers, docs/assistant/managers.md "Clients"): its inbox items' pages and its computers'
-// sections are its own extensions'. Asked for with its name when a page first needs them, again with the default's.
-const others = new Map<string, UIPlace[]>();
-const othersAsked = new Map<string, number>(); // the generation each was last asked in
-const NONE: UIPlace[] = [];
+const emit = () => listeners.forEach((listener) => listener());
+let started = false;
 
-function keptPlaces(): UIPlace[] {
+function keptPlaces(key: string | null): UIPlace[] {
+  if (!key) return EMPTY.places;
   try {
-    const v = JSON.parse(localStorage.getItem(scopedKey(placesScope, KEPT) ?? "") ?? "null");
-    const list = v.places
-      .filter((u: UIPlace) => [u.extension, u.id, u.title, u.placement].every((x) => typeof x === "string"))
-      .map((raw: UIPlace & { icon_url?: unknown }) => {
-        const out: UIPlace & { icon_url?: unknown } = { ...raw };
-        // Strip legacy full-color icon_url from older snapshots so nav chrome stays monochrome (#18267).
-        delete out.icon_url;
-        if (typeof out.nav_icon_url !== "string") delete out.nav_icon_url;
-        return out;
-      });
-    kept = String(v.manager);
-    return list;
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+    return Array.isArray(list)
+      ? list.filter((u) => u && [u.extension, u.id, u.title, u.placement].every((v) => typeof v === "string")).map(placeOf)
+      : EMPTY.places;
   } catch {
-    return []; // nothing (readable) kept, signed out, or no storage: the hub's answer, as before
+    return EMPTY.places;
   }
 }
 
-/** The list shown, kept for the next load unless `scope` (whose it is) has signed out or changed since. */
-function set(next: UIPlace[], scope = placesScope) {
-  if (next === places) return;
-  places = next;
-  placesScope = scope;
-  kept = null;
-  try {
-    const key = scopedKey(scope, KEPT);
-    if (key) localStorage.setItem(key, JSON.stringify({ manager: defaultKnown() ? defaultManager() : "", places: next }));
-  } catch {
-    // storage full or off: the next load waits for the hub, as before
+function bucketFor(manager: string): Bucket {
+  let bucket = buckets.get(manager);
+  if (!bucket) {
+    const key = scopedKey(feedCacheScope(), `ext-places:${manager}`);
+    bucket = { key, snapshot: { places: keptPlaces(key), loaded: false } };
+    buckets.set(manager, bucket);
   }
-  listeners.forEach((l) => l());
+  return bucket;
 }
 
-function setOther(manager: string, next: UIPlace[]) {
-  if (others.get(manager) === next) return;
-  others.set(manager, next);
-  listeners.forEach((l) => l());
+function publish(bucket: Bucket, snapshot: SlotSnapshot) {
+  bucket.snapshot = snapshot;
+  try {
+    if (bucket.key) localStorage.setItem(bucket.key, JSON.stringify(snapshot.places));
+  } catch {
+    // The live list still works when storage is full or disabled.
+  }
+  emit();
 }
 
-/** Asks the hub for another manager's places, unless asked already since the last refresh. */
-function askOther(manager: string) {
-  if (othersAsked.get(manager) === generation || !hasSlots(getState().features)) return;
-  const g = generation;
-  othersAsked.set(manager, g);
-  uiPlaces("", undefined, undefined, manager).then(
-    (list) => othersAsked.get(manager) === g && setOther(manager, list),
-    () => {}, // nothing of its own: its items keep their own detail
-  );
-}
-
-/** Asks the hub again (an extension turned on or off, installed, upgraded…), the other managers' asked for too. */
-export function refreshExtensionPlaces() {
-  const g = ++generation;
+function refreshBucket(manager: string, bucket: Bucket) {
   const { features } = getState();
   if (!hasSlots(features)) {
-    // before the hello what is kept stays; a hub without slots has none
-    if (features.length) set(places.length ? [] : places, feedCacheScope());
+    if (features.length && bucket.snapshot !== UNSUPPORTED) {
+      bucket.pending = undefined;
+      bucket.askedAt = undefined;
+      publish(bucket, UNSUPPORTED);
+    }
     return;
   }
-  asked = Date.now();
-  const scope = feedCacheScope();
-  uiPlaces("").then(
-    (list) => g === generation && set(list, scope),
-    () => {}, // keep what is shown; the next reconnect asks again
+  const owner = credentialOwner();
+  const pending = { badges: [] as BadgeEvent[] };
+  bucket.pending = pending;
+  bucket.askedAt = Date.now();
+  uiPlaces("", undefined, undefined, manager).then(
+    (list) => {
+      if (bucket.pending !== pending || owner !== credentialOwner()) return;
+      bucket.pending = undefined;
+      // Pushes received during this read are newer than the list the request started from.
+      publish(bucket, { places: pending.badges.reduce(applyBadge, list), loaded: true });
+    },
+    () => {
+      if (bucket.pending === pending) bucket.pending = undefined;
+      // Keep the last snapshot. A reconnect or refresh can ask again.
+    },
   );
-  for (const m of others.keys()) askOther(m);
+}
+
+/** Refreshes every requested manager, including those whose first read is still in flight. */
+export function refreshExtensionPlaces() {
+  for (const [manager, bucket] of buckets) refreshBucket(manager, bucket);
 }
 
 function start() {
   if (started || typeof window === "undefined") return;
   started = true;
+  credentialOwner();
+  subscribeCredentialOwner(() => {
+    buckets.clear();
+    emit();
+  });
+  let helloVersion = getState().version;
   onHubEvent("hello", (msg) => {
-    // resumed: missed plugin_ui pushes are replayed; but a hub that came back as another version may run other extensions
     const version = String(msg.server_version ?? "");
     const same = version === helloVersion;
     helloVersion = version;
     if (!isResumed(msg) || !same) refreshExtensionPlaces();
   });
-  // A hub with the new names sends each badge twice, as extension_ui and (for older apps) plugin_ui: the old one is
-  // only read from a hub that sends nothing else.
-  const badge = (legacy: boolean) => (msg: Record<string, unknown>) => {
-    if (legacy && newRoutes()) return;
-    if (msg.invalidate) return; // not a badge (UI version 3)
+  const badge = (msg: Record<string, unknown>) => {
+    if (msg.invalidate) return;
+    const bucket = buckets.get(messageManager(msg));
+    if (!bucket) return;
     const ev = { ...(msg as unknown as BadgeEvent), extension: extIdOf(msg) };
-    // the places come from the default manager (GET …/-/ui names none): another manager's badge of the same id is not
-    // theirs but that manager's places'. Before the roster says which is the default none is taken: they are all read
-    // again once it does.
-    if (!defaultKnown()) return;
-    if (fromDefaultManager(msg)) set(applyBadge(places, ev));
-    else {
-      const m = messageManager(msg);
-      const theirs = others.get(m);
-      if (theirs) setOther(m, applyBadge(theirs, ev));
-    }
+    bucket.pending?.badges.push(ev);
+    const places = applyBadge(bucket.snapshot.places, ev);
+    if (places !== bucket.snapshot.places) publish(bucket, { ...bucket.snapshot, places });
   };
-  onHubEvent("extension_ui", badge(false));
-  onHubEvent("plugin_ui", badge(true));
-  // Dashboards (#15017): a page kept, pinned, unpinned, renamed, removed or restored, or the switch turned, changes the
-  // places the default manager lists after the extensions' (`-pages`): the list is asked for again
-  onHubEvent("assistant_pages", () => refreshExtensionPlaces());
-  // the default became known or moved: its places and badges are read again (those left out before), and the others';
-  // a list kept under another default is not its
-  onDefaultManager(() => {
-    if (kept && kept !== defaultManager()) set([]);
-    refreshExtensionPlaces();
+  onHubEvent("extension_ui", badge);
+  // A hub with the new names sends both events. Older hubs send only plugin_ui.
+  onHubEvent("plugin_ui", (msg) => { if (!newRoutes()) badge(msg); });
+  onHubEvent("assistant_pages", (msg) => {
+    const manager = messageManager(msg);
+    const bucket = buckets.get(manager);
+    if (bucket) refreshBucket(manager, bucket);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && Date.now() - asked > 60_000) refreshExtensionPlaces();
+    if (document.visibilityState !== "visible") return;
+    for (const [manager, bucket] of buckets) {
+      if (Date.now() - (bucket.askedAt ?? 0) > 60_000) refreshBucket(manager, bucket);
+    }
   });
-  helloVersion = getState().version;
-  if (getState().conn === "online") refreshExtensionPlaces();
 }
 
-const subscribe = (l: () => void) => {
+const subscribe = (listener: () => void) => {
   start();
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 };
 
-/** The places of one slot, in the hub's order; none on a hub without plugin_ui_slots. `manager`: whose extensions (an
- *  inbox item's, a computer's); none, or the default: the default's. */
-export function useExtensionSlot(placement: SlotName, manager?: string): UIPlace[] {
-  // null before the hello: the kept list, if any
+function useSlotSnapshot(manager?: string): SlotSnapshot {
+  const defaultId = useKnownDefault();
+  const target = manager ?? defaultId;
   const on = useStore((s) => (s.features.length ? hasSlots(s.features) : null));
-  const other = otherManager(manager);
-  const snapshot = () => (other ? (others.get(other) ?? NONE) : places);
-  const all = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const snapshot = useSyncExternalStore(subscribe, () => target ? bucketFor(target).snapshot : EMPTY, () => EMPTY);
   useEffect(() => {
-    if (on && other) askOther(other);
-  }, [on, other]);
-  return useMemo(() => (on !== false ? placesOf(all, placement) : []), [on, all, placement]);
+    if (!on || !target) return;
+    const bucket = bucketFor(target);
+    if (bucket.askedAt === undefined) refreshBucket(target, bucket);
+  }, [on, target, snapshot]);
+  return on === false ? UNSUPPORTED : snapshot;
 }
 
-/** One place by extension and id (a page opened from the sidebar or a card), if the hub listed it. */
-export function useExtensionPlace(extension: string, id: string): UIPlace | undefined {
-  const all = useSyncExternalStore(subscribe, () => places);
-  return useMemo(() => all.find((u) => u.extension === extension && u.id === id), [all, extension, id]);
+/** The places of one slot, in the hub's order, for the named manager or the resolved default. */
+export function useExtensionSlot(placement: SlotName, manager?: string): UIPlace[] {
+  const { places } = useSlotSnapshot(manager);
+  return useMemo(() => placesOf(places, placement), [places, placement]);
 }
 
-/**
- * The extension page that draws the inbox items of `source` (an inbox_item of the extension whose connector it is), if the hub
- * lists one; none on a hub without the slot (it lists none), and the item keeps its own detail. `manager`: the item's
- * (its own extensions draw it); none: the default's.
- */
+/** One place by extension and id, for the named manager or the resolved default. */
+export function useExtensionPlace(extension: string, id: string, manager?: string): UIPlace | undefined {
+  const { places } = useSlotSnapshot(manager);
+  return places.find((u) => u.extension === extension && u.id === id);
+}
+
+/** Whether the hub has answered for this manager, or announced that it has no UI slots. */
+export function useExtensionPlacesLoaded(manager?: string): boolean {
+  return useSlotSnapshot(manager).loaded;
+}
+
+/** The extension page that draws this connector's inbox items, from the item's manager's places. */
 export function useInboxItemPlace(source?: string, manager?: string): UIPlace | undefined {
   const items = useExtensionSlot("inbox_item", manager);
   return useMemo(() => inboxItemPlace(items, source), [items, source]);

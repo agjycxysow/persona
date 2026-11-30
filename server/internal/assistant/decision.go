@@ -169,17 +169,47 @@ const decisionElse = "When nothing needs the user, don't use needs_user: decide 
 	"send the work back (rework), or close it (accepted or cancelled). A task that only waits for something or someone is no " +
 	"decision either: park it (parked, with reason, waiting_on, evidence and until), and it comes back to you at that time."
 
-// decisionReasonMaxRunes is the shared rune cap for a needs_user decision's question/reason across validation
-// (readDecision) and stored asks (askConclusion).
-const decisionReasonMaxRunes = 200
+// Shared rune caps for needs_user decision fields across validation (readDecision) and stored asks (askConclusion).
+const (
+	decisionReasonMaxRunes        = 2000
+	decisionOptionLeadsToMaxRunes = 400
+	decisionCostOfWaitingMaxRunes = 400
+	decisionSummaryMaxRunes       = 200
+)
+
+// cleanDecisionText normalizes line endings, trims each line, and collapses consecutive blank lines
+// to a single blank line so multi-paragraph decision text stays readable without flattening line breaks.
+func cleanDecisionText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	blank := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(out) > 0 && !blank {
+				out = append(out, "")
+				blank = true
+			}
+			continue
+		}
+		out = append(out, trimmed)
+		blank = false
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return strings.Join(out, "\n")
+}
 
 // readDecision checks a review's decision: every part there, the recommended option first among two to four. The
 // error names everything missing at once, and what to do when nothing needs the owner.
 func readDecision(why, reason, recommend, cost string, options []DecisionOption) (reviewDecision, error) {
-	d := reviewDecision{WhyOwner: strings.TrimSpace(why), Reason: clip(oneLine(reason), decisionReasonMaxRunes), Recommend: clip(oneLine(recommend), 120),
-		CostOfWaiting: clip(oneLine(cost), 200)}
+	d := reviewDecision{WhyOwner: strings.TrimSpace(why), Reason: clip(cleanDecisionText(reason), decisionReasonMaxRunes), Recommend: clip(oneLine(recommend), 120),
+		CostOfWaiting: clip(oneLine(cost), decisionCostOfWaitingMaxRunes)}
 	for _, o := range options {
-		o.Label, o.LeadsTo = clip(oneLine(o.Label), 120), clip(oneLine(o.LeadsTo), 200)
+		o.Label, o.LeadsTo = clip(oneLine(o.Label), 120), clip(oneLine(o.LeadsTo), decisionOptionLeadsToMaxRunes)
 		if o.Label != "" || o.LeadsTo != "" {
 			d.Options = append(d.Options, o)
 		}

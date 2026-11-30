@@ -1,11 +1,5 @@
 {
-  "dictate_starting": "Starting microphone…",
-  "dictate_listening": "Listening…",
   "dictate": "Start dictation",
-  "dictate_stop": "Stop dictation",
-  "dictate_finishing": "Finishing dictation",
-  "dictate_permission": "Allow microphone access to dictate.",
-  "dictate_retry": "Dictation could not finish. Try again.",
   "skills_changed": "Execution environment changed. Your draft is kept; remove selected skills and select them again.",
   "reference_load_failed": "Couldn't load the references. Your draft is still available. Try again.",
   "cmd_continue_word": "/continue",
@@ -46,10 +40,5 @@
   "see_files": "Please look at the attached files",
   "confirm_run_title": "Run {word}?",
   "confirm_ok": "Confirm",
-  "confirm_cancel": "Cancel",
-  "dictate_cancel": "Cancel dictation (Esc)",
-  "dictate_speech_permission": "Allow speech recognition to dictate.",
-  "dictate_no_mic": "No microphone is available.",
-  "dictate_network": "The browser speech service is unavailable.",
-  "dictate_service_unavailable": "The speech service is unavailable. Check your settings and try again."
+  "confirm_cancel": "Cancel"
 }

@@ -166,7 +166,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "--attach":
-			supervised, err := residentArgs(args[1:])
+			supervised, macService, err := residentArgs(args[1:])
 			if err != nil {
 				exitNodeUsage(err)
 			}
@@ -175,7 +175,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 			// update watchdog, the herdr server, bridges) is this one's child now, and only this reaps it.
 			osproc.ReapInherited()
 			procs.AtStart()
-			return runResident(ctx, b, supervised)
+			return runResident(ctx, b, supervised, macService)
 		case "tailcat":
 			return runNodeTailcat(ctx, args[1:])
 		case "doctor":

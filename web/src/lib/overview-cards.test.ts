@@ -220,6 +220,101 @@ describe("Overview's own sections (#10905)", () => {
       expect(out.map(entryKey).slice(0, 7)).toEqual(["section:later_first", "section:in_progress", "example-gateway/today", "example-today/needs", "example-quota/left", "section:later_section", "example-today/agenda"]);
     });
 
+    it("preserves another assistant's unprojected cards (order, hidden, span) across card-only edits", () => {
+      const assistantA = [card("ext-a", "first"), card("ext-a", "second")];
+      const assistantB = [card("ext-b", "alpha"), card("ext-b", "beta")];
+      // Bare card-only prefs saved under Assistant A: second full-width first, first hidden
+      const prefsA: OverviewEntry[] = [
+        { extension: "ext-a", id: "second", span: "full" },
+        { extension: "ext-a", id: "first", hidden: true },
+      ];
+      const itemsB = arrangeOverview(assistantB, prefsA);
+      // Reorder, widen, and hide under Assistant B
+      let editedB = moveEntry(entriesOf(itemsB), "ext-b/beta", -1);
+      editedB = changeEntry(editedB, "ext-b/beta", { span: "full" });
+      editedB = changeEntry(editedB, "ext-b/alpha", { hidden: true });
+      const saved = written(itemsB, editedB, prefsA);
+      // Stays a bare card-only list (no sections written) and keeps Assistant A's cards intact
+      expect(saved.some((e) => "section" in e)).toBe(false);
+      expect(saved).toEqual([
+        { extension: "ext-a", id: "second", span: "full" },
+        { extension: "ext-a", id: "first", hidden: true },
+        { extension: "ext-b", id: "beta", span: "full" },
+        { extension: "ext-b", id: "alpha", hidden: true },
+      ]);
+      // Switching back to Assistant A restores its ordering, span, and hidden state intact
+      const restoredA = arrangeOverview(assistantA, saved);
+      expect(keys(restoredA)).toEqual([...DEFAULT_SECTIONS, "ext-a/second", "ext-a/first"]);
+      expect(restoredA.slice(-2)).toMatchObject([
+        { key: "ext-a/second", hidden: false, span: "full" },
+        { key: "ext-a/first", hidden: true, span: "half" },
+      ]);
+    });
+
+    it("keeps unprojected cards after sections when a card-only arrangement promotes to section-aware", () => {
+      const assistantA = [card("ext-a", "first"), card("ext-a", "second")];
+      const assistantB = [card("ext-b", "alpha")];
+      const prefsA: OverviewEntry[] = [
+        { extension: "ext-a", id: "second", span: "full" },
+        { extension: "ext-a", id: "first", hidden: true },
+      ];
+      const itemsB = arrangeOverview(assistantB, prefsA);
+      // Moving a section on Assistant B promotes prefs from cards-only to section-aware
+      const saved = written(itemsB, dropEntry(entriesOf(itemsB), "section:in_progress", "section:needs_you"), prefsA);
+      // Assistant A's cards stay below the sections (where cards belong by default), never jumping above Needs you
+      const restoredA = arrangeOverview(assistantA, saved);
+      expect(keys(restoredA)).toEqual([
+        "section:in_progress",
+        ...DEFAULT_SECTIONS.filter((k) => k !== "section:in_progress"),
+        "ext-a/second",
+        "ext-a/first",
+      ]);
+      expect(restoredA.slice(-2)).toMatchObject([
+        { key: "ext-a/second", hidden: false, span: "full" },
+        { key: "ext-a/first", hidden: true, span: "half" },
+      ]);
+    });
+
+    it("preserves unprojected cards at their exact anchors (top, after a shared card, and after sections) and deduplicates", () => {
+      const shared = card("ext-shared", "status");
+      const assistantA = [card("ext-a", "top"), shared, card("ext-a", "after-shared"), card("ext-a", "bottom")];
+      const assistantB = [shared, card("ext-b", "only")];
+      const prefs: OverviewEntry[] = [
+        { extension: "ext-a", id: "top", span: "full" },
+        { extension: "ext-a", id: "top", hidden: true }, // duplicate ignored
+        ...SECTIONS.map((s) => section(s)),
+        { extension: "ext-shared", id: "status" },
+        { extension: "ext-a", id: "after-shared", hidden: true },
+        { extension: "ext-a", id: "bottom", span: "full" },
+      ];
+      const itemsB = arrangeOverview(assistantB, prefs);
+      const editedB = changeEntry(entriesOf(itemsB), "ext-b/only", { span: "full" });
+      const saved = written(itemsB, editedB, prefs);
+      expect(saved.filter((e) => entryKey(e) === "ext-a/top")).toHaveLength(1);
+      const restoredA = arrangeOverview(assistantA, saved);
+      expect(keys(restoredA)).toEqual([
+        "ext-a/top",
+        ...DEFAULT_SECTIONS,
+        "ext-shared/status",
+        "ext-a/after-shared",
+        "ext-a/bottom",
+      ]);
+      expect(restoredA.find((i) => i.key === "ext-a/top")).toMatchObject({ hidden: false, span: "full" });
+      expect(restoredA.find((i) => i.key === "ext-a/after-shared")).toMatchObject({ hidden: true, span: "half" });
+      expect(restoredA.find((i) => i.key === "ext-a/bottom")).toMatchObject({ hidden: false, span: "full" });
+    });
+
+    it("keeps bare-list preserved cards up to OVERVIEW_MOST without losing slots to omitted sections", () => {
+      const keptCount = OVERVIEW_MOST - 2;
+      const prefsA: OverviewEntry[] = Array.from({ length: keptCount }, (_, i) => ({ extension: `ext-a-${i}`, id: "card", hidden: i === 0 }));
+      const assistantB = [card("ext-b", "one"), card("ext-b", "two")];
+      const itemsB = arrangeOverview(assistantB, prefsA);
+      const saved = written(itemsB, moveEntry(entriesOf(itemsB), "ext-b/two", -1), prefsA);
+      expect(saved).toHaveLength(OVERVIEW_MOST);
+      expect(saved[0]).toEqual({ extension: "ext-a-0", id: "card", hidden: true });
+      expect(saved.slice(-2)).toEqual([{ extension: "ext-b", id: "two" }, { extension: "ext-b", id: "one" }]);
+    });
+
     it("hides and shows a section, moves it, and drops it on a card, writing only what differs from the default", () => {
       const list = entriesOf(items);
       expect(list.slice(0, 6)).toEqual(SECTIONS.map((s) => section(s)));

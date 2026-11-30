@@ -157,11 +157,17 @@ internal fun TaskOwnerDecision(
  * A decision with options is answered on the row (#3804); one from an older hub keeps the recommendation's button.
  */
 @Composable
-internal fun TaskDecisionCard(todo: Todo, host: AssistantTaskHost, enabled: Boolean = true, onOpen: (() -> Unit)? = null) {
+internal fun TaskDecisionCard(
+    todo: Todo,
+    host: AssistantTaskHost,
+    enabled: Boolean = true,
+    onOpen: (() -> Unit)? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+) {
     val ask = todo.ask?.takeIf { it.outcome == "decide" } ?: return
     if (todo.isDone || todo.cancelledAt != null) return
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        if (ask.decisionOptions.isNotEmpty()) TaskDecisionAnswers(todo, ask, host, enabled, onOpen)
+        if (ask.decisionOptions.isNotEmpty()) TaskDecisionAnswers(todo, ask, host, enabled, onOpen, onExpandedChange)
         else TaskDecisionRecommendation(todo, ask, host, enabled, onOpen)
         RuleSuggestionLine(todoRuleCard(todo.id, ask.askedAt), ask.suggestion, host.tasks, host.onError, todo.manager, enabled)
     }

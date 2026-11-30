@@ -98,4 +98,8 @@
     <string name="chat_tray_overview_open_agent">Agent</string>
     <string name="chat_tray_overview_open_agent_desc">Open agent details</string>
     <string name="chat_tray_overview_standalone_agents">Standalone agents</string>
+    <string name="chat_tray_queued">Queued</string>
+    <string name="chat_tray_overview_summary_queued">Queued: %1$d</string>
+    <string name="chat_tray_overview_queued_group">Queued (%1$d)</string>
+    <string name="chat_tray_queued_after">Queued · Waiting on %1$s</string>
 </resources>

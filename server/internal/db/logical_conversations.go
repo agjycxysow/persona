@@ -136,37 +136,106 @@ func (d *DB) LogicalConversation(ctx context.Context, machine, session string) (
 	return out, err
 }
 
+// LogicalConversations is every conversation not deleted, by machine and session, each as LogicalConversation reads
+// it. One read-only snapshot answers all of them with three reads (the conversations, their segments, their
+// unfinished switches), not a transaction per conversation (#18578).
 func (d *DB) LogicalConversations(ctx context.Context) ([]LogicalConversation, error) {
 	if d.sets&ManagerSet == 0 {
 		return nil, nil
 	}
-	rows, err := d.pool.Query(ctx, `SELECT machine_id,session_id FROM logical_conversations WHERE deleted_at IS NULL ORDER BY machine_id,session_id`)
+	var out []LogicalConversation
+	err := ReadSnapshot(ctx, d, func(tx pgx.Tx) error {
+		var err error
+		out, err = readLogicalConversations(ctx, tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	var keys [][2]string
+	return out, nil
+}
+
+// readLogicalConversations is LogicalConversations inside its snapshot.
+func readLogicalConversations(ctx context.Context, q conversationQuerier) ([]LogicalConversation, error) {
+	rows, err := q.Query(ctx, `SELECT machine_id,session_id,epoch,history,projection_version,revision,deleted_at IS NOT NULL
+	 FROM logical_conversations WHERE deleted_at IS NULL ORDER BY machine_id,session_id`)
+	if err != nil {
+		return nil, err
+	}
+	var out []LogicalConversation
+	index := map[[2]string]int{}
 	for rows.Next() {
-		var k [2]string
-		if err = rows.Scan(&k[0], &k[1]); err != nil {
+		var c LogicalConversation
+		if err = rows.Scan(&c.MachineID, &c.SessionID, &c.Epoch, &c.History, &c.ProjectionVersion, &c.Revision, &c.Deleted); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		keys = append(keys, k)
+		index[[2]string{c.MachineID, c.SessionID}] = len(out)
+		out = append(out, c)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
-	var out []LogicalConversation
-	for _, k := range keys {
-		c, e := d.LogicalConversation(ctx, k[0], k[1])
-		if e != nil {
-			return nil, e
+	if len(out) == 0 {
+		return nil, nil
+	}
+	rows, err = q.Query(ctx, `SELECT s.logical_machine,s.logical_session,s.id,s.ordinal,s.machine_id,s.session_id,s.engine,s.runtime,s.channel,s.launcher,s.model,s.effort,s.permission_mode,s.source_history,s.source_revision,s.seq_offset,s.frozen_end,s.state,s.close_pending
+	 FROM conversation_segments s JOIN logical_conversations c ON c.machine_id=s.logical_machine AND c.session_id=s.logical_session
+	 WHERE c.deleted_at IS NULL ORDER BY s.logical_machine,s.logical_session,s.ordinal`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var key [2]string
+		var s conversationlog.Segment
+		var route SegmentRoute
+		if err = rows.Scan(&key[0], &key[1], &s.ID, &s.Ordinal, &s.MachineID, &s.SessionID, &s.Engine, &route.Runtime, &route.Channel, &s.Launcher, &s.Model, &s.Effort, &s.PermissionMode, &s.SourceHistory, &s.SourceRevision, &s.Offset, &s.FrozenEnd, &s.State, &s.ClosePending); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		if c != nil {
-			out = append(out, *c)
+		i, ok := index[key]
+		if !ok {
+			continue
 		}
+		c := &out[i]
+		c.Segments = append(c.Segments, s)
+		if route != (SegmentRoute{}) {
+			if c.Routes == nil {
+				c.Routes = map[string]SegmentRoute{}
+			}
+			c.Routes[s.ID] = route
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	rows, err = q.Query(ctx, `SELECT w.logical_machine,w.logical_session,w.operation_id,w.expected_epoch,w.source_segment,coalesce(w.target_segment,''),w.request,w.phase,w.error,w.created_at
+	 FROM conversation_switches w JOIN logical_conversations c ON c.machine_id=w.logical_machine AND c.session_id=w.logical_session
+	 WHERE c.deleted_at IS NULL AND w.phase IN ('preparing','prepared','active','in_doubt')`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var key [2]string
+		var op ConversationSwitch
+		var request []byte
+		if err = rows.Scan(&key[0], &key[1], &op.OperationID, &op.ExpectedEpoch, &op.SourceSegment, &op.TargetSegment, &request, &op.Phase, &op.Error, &op.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if i, ok := index[key]; ok && out[i].Switch == nil {
+			op.Request = json.RawMessage(request)
+			out[i].Switch = &op
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -185,7 +254,7 @@ func (d *DB) AdoptConversationAliases(ctx context.Context, machine, session, seg
 	aliases = append(slices.Clone(aliases), machine)
 	slices.Sort(aliases)
 	aliases = slices.Compact(aliases)
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		for _, alias := range aliases {
 			if alias == "" {
 				continue
@@ -232,48 +301,6 @@ func (d *DB) AdoptConversationAliases(ctx context.Context, machine, session, seg
 	})
 }
 
-// The shared database lock fences activation/deletion across overlapping managers,
-// including the actual bounded send or tool action, not just a cached lookup.
-func (d *DB) WithConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*LogicalConversation) error) error {
-	return d.withConversationEpoch(ctx, machine, session, epoch, false, fn)
-}
-
-// WithDrainedConversationEpoch runs a background delivery after earlier owner input has settled.
-func (d *DB) WithDrainedConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*LogicalConversation) error) error {
-	return d.withConversationEpoch(ctx, machine, session, epoch, true, fn)
-}
-
-func (d *DB) withConversationEpoch(ctx context.Context, machine, session string, epoch int64, requireDrained bool, fn func(*LogicalConversation) error) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
-		var current int64
-		var deleted bool
-		err := tx.QueryRow(ctx, `SELECT epoch,deleted_at IS NOT NULL FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 FOR SHARE`, machine, session).Scan(&current, &deleted)
-		if err != nil {
-			return err
-		}
-		if deleted {
-			return ErrConversationDeleted
-		}
-		if current != epoch {
-			return ErrConversationEpoch
-		}
-		c, err := readLogicalConversation(ctx, tx, machine, session)
-		if err != nil {
-			return err
-		}
-		if requireDrained {
-			pending, err := conversationInputPending(ctx, tx, machine, session)
-			if err != nil {
-				return err
-			}
-			if c.Switch != nil || pending {
-				return ErrConversationSwitchBusy
-			}
-		}
-		return fn(c)
-	})
-}
-
 func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session string, op ConversationSwitch) (result error) {
 	defer func() {
 		var pe *pgconn.PgError
@@ -284,7 +311,7 @@ func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session strin
 	if op.OperationID == "" || len(op.OperationID) > 128 || !json.Valid(op.Request) || len(op.Request) > 65536 {
 		return errors.New("invalid switch operation")
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		var deleted bool
 		if err := tx.QueryRow(ctx, `SELECT epoch,deleted_at IS NOT NULL FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 FOR UPDATE NOWAIT`, machine, session).Scan(&epoch, &deleted); err != nil {
@@ -307,6 +334,9 @@ func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session strin
 		}
 		if epoch != op.ExpectedEpoch {
 			return ErrConversationEpoch
+		}
+		if err := requireNoLiveExecutionLease(ctx, tx, machine, session); err != nil {
+			return err
 		}
 		var unfinished bool
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND phase IN ('preparing','prepared','active','in_doubt'))`, machine, session).Scan(&unfinished); err != nil {
@@ -341,7 +371,7 @@ func (d *DB) PrepareConversationSegment(ctx context.Context, machine, session, o
 	if _, err := target.Seq(0); err != nil {
 		return err
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
 			return err
@@ -379,13 +409,16 @@ func (d *DB) PrepareConversationSegment(ctx context.Context, machine, session, o
 }
 
 func (d *DB) ActivateConversationSegment(ctx context.Context, machine, session, operation string, expected int64) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
 			return err
 		}
 		if epoch != expected {
 			return ErrConversationEpoch
+		}
+		if err := requireNoLiveExecutionLease(ctx, tx, machine, session); err != nil {
+			return err
 		}
 		var source, target, phase string
 		var opEpoch int64
@@ -425,9 +458,12 @@ func (d *DB) ActivateConversationSegment(ctx context.Context, machine, session, 
 // check and outcome share the logical row lock, so an input arriving at the
 // boundary is either preserved for that protocol or queued after acceptance.
 func (d *DB) AcceptIdleConversationSwitch(ctx context.Context, machine, session, operation string, expectedEpoch int64) (accepted bool, err error) {
-	err = conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	err = conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
+			return err
+		}
+		if err := requireNoLiveExecutionLease(ctx, tx, machine, session); err != nil {
 			return err
 		}
 		var phase string
@@ -462,7 +498,7 @@ func (d *DB) ResolveConversationSwitch(ctx context.Context, machine, session, op
 	if outcome != "accepted" && outcome != "rejected" && outcome != "in_doubt" {
 		return errors.New("invalid switch outcome")
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		return resolveConversationSwitchTx(ctx, tx, machine, session, operation, outcome, reason)
 	})
 }
@@ -477,7 +513,7 @@ func (d *DB) ResolveConversationPreparation(ctx context.Context, machine, sessio
 	if outcome != "rejected" && outcome != "in_doubt" {
 		return errors.New("invalid preparation outcome")
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		return resolveConversationSwitch(ctx, tx, machine, session, operation, outcome, reason, switchSettlement{preparationOnly: true})
 	})
 }
@@ -563,9 +599,12 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 // orders it with ActivateConversationSegment, so a concurrent activation either finds the switch rejected or
 // wins and is left alone.
 func (d *DB) CancelConversationSwitch(ctx context.Context, machine, session, operation string, expectedEpoch int64, reason string) (cancelled bool, err error) {
-	err = conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	err = conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
+			return err
+		}
+		if err := requireNoLiveExecutionLease(ctx, tx, machine, session); err != nil {
 			return err
 		}
 		var source, phase string
@@ -617,7 +656,7 @@ func (d *DB) ObserveConversationSource(ctx context.Context, machine, session, hi
 	if history == "" {
 		return errors.New("missing source generation")
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		c, err := readLogicalConversation(ctx, tx, machine, session)
 		if err != nil || c == nil {
 			return err
@@ -654,7 +693,7 @@ func (d *DB) ConversationSegmentClosed(ctx context.Context, id string) error {
 }
 
 func (d *DB) ObserveConversationRevision(ctx context.Context, machine, session string, revision int64) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		c, err := readLogicalConversation(ctx, tx, machine, session)
 		if err != nil || c == nil {
 			return err
@@ -710,7 +749,7 @@ func (d *DB) EnqueueConversationInput(ctx context.Context, machine, session, id 
 		return errors.New("invalid conversation input")
 	}
 	digest := sha256.Sum256(payload)
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var current int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR SHARE`, machine, session).Scan(&current); err != nil {
 			return err
@@ -760,7 +799,7 @@ func (d *DB) ClaimConversationInput(ctx context.Context, machine, session string
 		return nil, err
 	}
 	var out *ConversationInput
-	err = conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	err = conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var current int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&current); err != nil {
 			return err
@@ -811,13 +850,13 @@ func (d *DB) ClaimConversationInput(ctx context.Context, machine, session string
 // attempted the input RPC. A sending row left by a crash remains ambiguous and
 // must use a positive runtime receipt instead. The epoch fences stale cleanup.
 func (d *DB) RequeueConversationInput(ctx context.Context, machine, session, id string, epoch int64, operation string) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		return requeueConversationInputTx(ctx, tx, machine, session, id, epoch, operation)
 	})
 }
 
 func (d *DB) RequeueClaimedConversationInput(ctx context.Context, machine, session string, epoch int64, input ConversationInput, operation string) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
 			return err
 		}
@@ -850,13 +889,13 @@ func requeueConversationInputTx(ctx context.Context, tx pgx.Tx, machine, session
 // turn switch outcome together. No second manager can release the next queued
 // input on a rejected target between these two state transitions.
 func (d *DB) ResolveConversationDelivery(ctx context.Context, machine, session, id string, epoch int64, operation, outcome string) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		return resolveConversationDeliveryTx(ctx, tx, machine, session, id, epoch, operation, outcome)
 	})
 }
 
 func (d *DB) ResolveClaimedConversationDelivery(ctx context.Context, machine, session string, epoch int64, input ConversationInput, operation, outcome string) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
 			return err
 		}
@@ -1083,8 +1122,10 @@ func (d *DB) FinishConversationInteraction(ctx context.Context, id string) error
 	return err
 }
 
-func conversationTransaction(ctx context.Context, d *DB, fn func(pgx.Tx) error) error {
-	err := pgx.BeginFunc(ctx, d.pool, fn)
+// conversationTransaction runs fn in one transaction; fn's ctx is the transaction's, so a query through d on it is
+// counted as a re-entrant acquire (guardedpool.go).
+func conversationTransaction(ctx context.Context, d *DB, fn func(context.Context, pgx.Tx) error) error {
+	err := d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "55P03" {
 		return ErrConversationSwitchBusy
@@ -1097,7 +1138,7 @@ func conversationTransaction(ctx context.Context, d *DB, fn func(pgx.Tx) error) 
 type ConversationPick struct{ Launcher, Runtime, Channel, Model, Effort string }
 
 func (d *DB) SetConversationPick(ctx context.Context, machine, session string, epoch int64, pick ConversationPick) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var current int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&current); err != nil {
 			return err
@@ -1138,9 +1179,10 @@ func (d *DB) ConversationPreparedCandidateDone(ctx context.Context, machine, ses
 	return err
 }
 
-// The caller holds WithConversationEpoch's shared lock through the physical
-// acknowledgement and this write. Updating the segment never upgrades that root
-// lock or changes execution authority; activation/deletion remain fenced.
+// The caller holds a control execution lease (#18578) through the physical
+// acknowledgement and this write, and the write is a compare-and-set on the epoch.
+// It never locks the root row or changes execution authority; activation remains
+// fenced by the lease and deletion wins.
 func (d *DB) SetConversationSegmentModes(ctx context.Context, machine, session string, epoch int64, id string, model, effort, mode *string) error {
 	tag, err := d.pool.Exec(ctx, `UPDATE conversation_segments s SET model=coalesce($5,model),effort=coalesce($6,effort),permission_mode=coalesce($7,permission_mode)
  WHERE s.id=$4 AND s.logical_machine=$1 AND s.logical_session=$2 AND s.state='active' AND EXISTS(SELECT 1 FROM logical_conversations c WHERE c.machine_id=$1 AND c.session_id=$2 AND c.epoch=$3 AND c.deleted_at IS NULL)`, machine, session, epoch, id, model, effort, mode)

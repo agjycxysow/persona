@@ -32,6 +32,10 @@ import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.robolectric.annotation.GraphicsMode
+import org.junit.Assert.assertFalse
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.semantics.SemanticsActions
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -298,5 +302,89 @@ class TaskDecisionAnswersTest {
         rule.onNodeWithTag("decision-leads-0").assertHeightIsAtLeast(Tokens.MinTouch.android)
         rule.onNodeWithTag("decision-leads-1").assertHeightIsAtLeast(Tokens.MinTouch.android)
         rule.onNodeWithTag("decision-leads-2").assertHeightIsAtLeast(Tokens.MinTouch.android)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun longDecisionTextShowsExpandToggleAndExpandsFullTextInPlace() {
+        val longQuestion = List(8) { "Paragraph ${it + 1}: detailed context explaining why this decision matters before proceeding." }
+            .joinToString("\n\n")
+        val longLeads = "Choosing this option migrates all existing records overnight, verifies checksums after each batch, and keeps rollback snapshots available for 7 days."
+        val ask = TodoAsk(
+            outcome = "decide",
+            verdict = "Needs your decision",
+            question = longQuestion,
+            background = "Origin: main chat · " + "Detailed background summary. ".repeat(8),
+            askedAt = askedAt,
+            whyOwner = "priority",
+            options = listOf(
+                AskOption(label = "Approve migration", leadsTo = longLeads),
+                AskOption(label = "Defer to next week", leadsTo = "Keeps current schema unchanged until next release window."),
+            ),
+            costOfWaiting = "Blocks downstream cleanup tasks until a direction is chosen.",
+        )
+        val todo = Todo(
+            id = "todo_expand",
+            title = "Long decision card",
+            origin = "main",
+            createdAt = askedAt,
+            updatedAt = askedAt,
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            ask = ask,
+        )
+        val api = FakeTasksApi(listOf(todo))
+        val host = hostFor(api)
+        val expandedEvents = mutableListOf<Boolean>()
+
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                TaskDecisionAnswers(
+                    todo = todo,
+                    ask = ask,
+                    host = host,
+                    onExpandedChange = { expandedEvents += it },
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        fun questionOverflows(): Boolean {
+            val layouts = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithTag("decision-question").fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+            return layouts.single().hasVisualOverflow
+        }
+
+        assertTrue("expected long question to overflow when collapsed", questionOverflows())
+        rule.onNodeWithTag("decision-expand-toggle").assertIsDisplayed().assertTextEquals("Show full text")
+
+        rule.onNodeWithTag("decision-expand-toggle").performClick()
+        rule.waitForIdle()
+
+        assertFalse("expected full question to fit without overflow when expanded", questionOverflows())
+        rule.onNodeWithTag("decision-expand-toggle").assertTextEquals("Show less")
+        assertTrue("expected onExpandedChange(true)", expandedEvents.lastOrNull() == true)
+        assertTrue("toggling expand should not submit an answer", api.answers.isEmpty())
+
+        rule.onNodeWithTag("decision-expand-toggle").performClick()
+        rule.waitForIdle()
+
+        assertTrue("expected question to re-clamp after collapsing", questionOverflows())
+        assertTrue("expected onExpandedChange(false)", expandedEvents.lastOrNull() == false)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun shortDecisionTextDoesNotShowExpandToggle() {
+        val (todo, ask) = todoWithAsk()
+        val api = FakeTasksApi(listOf(todo))
+        val host = hostFor(api)
+
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                TaskDecisionAnswers(todo = todo, ask = ask, host = host)
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("decision-expand-toggle").assertDoesNotExist()
     }
 }

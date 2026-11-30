@@ -68,6 +68,20 @@ func TestSameDatabase(t *testing.T) {
 	if SameDatabase("postgres://x@localhost:18661/persona", local) {
 		t.Error("another port on this machine")
 	}
+	// host= and port= are where pgx connects: the server they name is compared, a Unix socket by its directory.
+	if !SameDatabase("postgres:///persona?host=FD00::20", hub) || !SameDatabase("postgres://x@elsewhere/persona?host=localhost", local) ||
+		!SameDatabase("postgres://x@localhost:18661/persona?port=5432", local) {
+		t.Error("the hub's own database named by host= / port=")
+	}
+	socket := "postgres://persona@/persona?host=/var/run/postgresql"
+	if !SameDatabase("postgres:///persona?host=/var/run/postgresql&port=5432", socket) ||
+		!SameDatabase("postgres:///persona?host=/var/run/postgresql/&port=05432", socket) {
+		t.Error("the same socket")
+	}
+	if SameDatabase("postgres:///persona?host=/tmp", socket) || SameDatabase("postgres:///persona?host=/var/run/postgresql&port=5433", socket) ||
+		SameDatabase("postgres:///persona?host=/var/run/postgresql", local) {
+		t.Error("another socket taken for the hub's")
+	}
 }
 
 // The manager says its own id in manager.hello; the assistant the hub starts says assistant, as before.

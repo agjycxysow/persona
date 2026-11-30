@@ -1,7 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type RefObject } from "react";
 import { t } from "../../i18n";
 import { hubDictationAvailable, useDictationConfig, warmDictationConfig } from "../../lib/dictation-config";
+import type { InlineDocument, InlineSelection } from "../../lib/inline-mentions";
 import { Icon } from "../../ui/icons";
+import type { InlineMentionInputHandle } from "./InlineMentionInput";
 
 const load = () => import("./DictationBar");
 const Bar = lazy(() => load().then(m => ({ default: m.DictationBar })));
@@ -14,20 +16,55 @@ function desktopDictationSupported(bridge: NonNullable<Window["personaDesktop"]>
   return supported;
 }
 export function dictationAvailable() {
+  if (typeof window === "undefined") return false;
   if (hubDictationAvailable()) return true;
   if (window.personaDesktop) return desktopDictationSupported(window.personaDesktop);
   const w = window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
   return window.isSecureContext === true && !!(w.SpeechRecognition || w.webkitSpeechRecognition);
 }
-export function ComposerDictation({ className, onStart, onText, onDone, onActive }: { className: string; onStart: () => void; onText: (text: string) => void; onDone: (cancelled: boolean) => void; onActive: (active: boolean) => void }) {
-  const [active, setActive] = useState(false);
+export interface DictationDraftBridge {
+  key: string;
+  keyNow: RefObject<string>;
+  docNow: RefObject<InlineDocument>;
+  input: RefObject<InlineMentionInputHandle | null>;
+  canWrite: () => boolean;
+  apply: (next: InlineDocument) => void;
+}
+export function ComposerDictation({ className, draft, onActive }: { className: string; draft: DictationDraftBridge; onActive: (active: boolean) => void }) {
+  const [session, setSession] = useState<{ doc: InlineDocument; selection: InlineSelection | null } | null>(null);
   useDictationConfig();
   useEffect(() => {
     if (!window.personaDesktop && !window.matchMedia?.("(pointer: fine)").matches) return;
     const id = setTimeout(() => void warmDictationConfig(), 0);
     return () => clearTimeout(id);
   }, []);
-  if (active) return <Suspense fallback={<div data-dictation-control className="h-[30px] flex-1" />}><Bar onText={onText} onDone={cancelled => { setActive(false); onDone(cancelled); }} onPhase={onActive} /></Suspense>;
+  useEffect(() => () => onActive(false), [onActive]);
+  if (session) {
+    return (
+      <Suspense fallback={<div data-dictation-control className="h-[30px] flex-1" />}>
+        <Bar draft={draft} doc={session.doc} selection={session.selection} onDone={() => setSession(null)} onPhase={onActive} />
+      </Suspense>
+    );
+  }
   if (!dictationAvailable()) return null;
-  return <button data-dictation-control type="button" className={className} title={t("chat-composer.dictate")} aria-label={t("chat-composer.dictate")} onMouseEnter={() => void load()} onPointerDown={() => void load()} onMouseDown={e => e.preventDefault()} onClick={() => { onStart(); onActive(true); setActive(true); }}><Icon name="mic" size={15} stroke={2} className="text-ink-2" /></button>;
+  return (
+    <button
+      data-dictation-control
+      type="button"
+      className={className}
+      title={t("chat-composer.dictate")}
+      aria-label={t("chat-composer.dictate")}
+      onMouseEnter={() => void load()}
+      onPointerDown={() => void load()}
+      onMouseDown={e => e.preventDefault()}
+      onClick={() => {
+        const field = draft.input.current;
+        const selection = document.activeElement === field?.element ? field.selection() : null;
+        setSession({ doc: draft.docNow.current, selection });
+        onActive(true);
+      }}
+    >
+      <Icon name="mic" size={15} stroke={2} className="text-ink-2" />
+    </button>
+  );
 }

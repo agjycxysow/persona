@@ -200,6 +200,8 @@ type Registry struct {
 	devSecrets map[string]map[string]string
 	// refSchemes: the schemes each extension's secrets reference, by id (secret_refs.go), noted at each read.
 	refSchemes map[string][]string
+	// readiness is the dependency check's last answer for the plugins' lease round (readiness_cache.go).
+	readiness readinessCache
 	// keptOff are built-in extensions held off whatever their rows say (KeepOff).
 	keptOff map[string]*keptOff
 	// moduleHolds: the ids of modules an installed extension may supply (HoldModule), each with whether the modules

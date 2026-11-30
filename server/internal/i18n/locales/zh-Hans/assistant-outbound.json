@@ -7,7 +7,10 @@
   "assistant_message": "助手主动编写的消息",
   "bot": "机器人",
   "user": "本人",
-  "send_confirm": "发送这条消息吗？\n渠道：{channel}\n会话：{target}\n发送身份：{identity}\n\n{text}",
+  "target_with_name": "{name}（{target}）",
+  "send_confirm": "发送这条消息吗？\n渠道：{channel}\n会话：{target}\n发送身份：{identity}",
+  "send_mentions": "@提及：{mentions}",
+  "send_body": "正文：\n{text}",
   "scope_changed": "授权、接收会话或发送身份已变化，未发送。请刷新设置，确认需要的生效范围。",
   "already_delivered": "这个发送标识此前已投递过。本次未发送，也不代表本次内容已投递。请先在接收会话核对之前的消息，再决定是否重试。"
 }

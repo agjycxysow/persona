@@ -2,6 +2,7 @@ package nodeupdate
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -23,16 +24,17 @@ func spinUntil(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// Once ArmHandover or PreflightFailed has ended pre-exec draining and armed rollback, a late or
-// duplicate BeginDrain for the same upload ID must not flip Draining back to true or start a
-// keepalive goroutine that would hold off the rollback watchdog.
+// Once ArmHandover or PreflightFailed has ended pre-exec draining, a late or duplicate
+// BeginDrain for the same upload ID must not flip Draining back to true, recreate a
+// deleted marker, or start a keepalive goroutine.
 func TestBeginDrainRejectedAfterHandoverOrPreflightFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		end  func(m *Manager, id string) error
+		name         string
+		expectMarker bool
+		end          func(m *Manager, id string) error
 	}{
-		{"arm-handover", func(m *Manager, id string) error { return m.ArmHandover(id) }},
-		{"preflight-failed", func(m *Manager, id string) error {
+		{"arm-handover", true, func(m *Manager, id string) error { return m.ArmHandover(id) }},
+		{"preflight-failed", false, func(m *Manager, id string) error {
 			m.PreflightFailed(id, errors.New("exit status 23"))
 			return nil
 		}},
@@ -55,12 +57,16 @@ func TestBeginDrainRejectedAfterHandoverOrPreflightFailure(t *testing.T) {
 			if err := m.BeginDrain(id); err != nil {
 				t.Fatalf("late BeginDrain error: %v", err)
 			}
-			p, err := loadPending(markerPath(m.exe))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if p.Draining {
-				t.Fatalf("late BeginDrain after %s resurrected Draining=true on marker", tc.name)
+			if tc.expectMarker {
+				p, err := loadPending(markerPath(m.exe))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.Draining {
+					t.Fatalf("late BeginDrain after %s resurrected Draining=true on marker", tc.name)
+				}
+			} else if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+				t.Fatalf("marker remained or returned after %s: %v", tc.name, err)
 			}
 			m.mu.Lock()
 			hasDrain := m.drainCancel != nil || m.drainDone != nil
@@ -256,5 +262,50 @@ func TestConcurrentBeginDrainAndArmHandoverEndsUndraining(t *testing.T) {
 	}
 	if got := m.activeDrains.Load(); got != 0 {
 		t.Fatalf("active drain keepalive goroutines after ArmHandover = %d, want 0", got)
+	}
+}
+
+// Racing BeginDrain against RollbackKeepCurrent for the same upload must always restore the
+// previous binary, remove the marker, and leave zero active keepalive goroutines.
+func TestConcurrentBeginDrainAndRollbackKeepCurrentEndsCleanly(t *testing.T) {
+	m, data, _ := testManager(t)
+	oldHash := hash(t, m.exe)
+	m.SetTimeoutForTest(time.Minute)
+	id := receive(t, m, data, spec(data, "next"))
+	if _, err := m.Commit(t.Context(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.ResponseWritten(id)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var errDrain, errRollback error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		errDrain = m.BeginDrain(id)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errRollback = m.RollbackKeepCurrent(id)
+	}()
+	close(start)
+	wg.Wait()
+	if errDrain != nil || errRollback != nil {
+		t.Fatalf("BeginDrain=%v RollbackKeepCurrent=%v", errDrain, errRollback)
+	}
+	if err := m.RollbackKeepCurrent(id); err != nil {
+		t.Fatalf("idempotent RollbackKeepCurrent: %v", err)
+	}
+	if hash(t, m.exe) != oldHash {
+		t.Fatal("executable was not restored to previous binary")
+	}
+	if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+		t.Fatalf("marker remained after RollbackKeepCurrent: %v", err)
+	}
+	if got := m.activeDrains.Load(); got != 0 {
+		t.Fatalf("active drain keepalive goroutines after RollbackKeepCurrent = %d, want 0", got)
 	}
 }

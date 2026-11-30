@@ -10,7 +10,9 @@ const { autoUpdater } = electronUpdater;
  * The feed comes from the `app-update.yml` the package was built with. Nothing at run time (an environment variable,
  * a setting or the hub's page) can point a packaged app at another feed; the one switch here only turns checks off.
  *
- * Returns nothing where updates do not exist (development runs, Linux), so the tray shows no update entries there.
+ * Returns nothing in development; only packages with the existing platform feed have updates.
+ *
+ * The test-only AppImage exercises this same installation lifecycle; no runtime feed override is added.
  */
 export function installAutoUpdate(deps: {
   /** Called on every state change; the tray redraws its update section from it. */

@@ -1,5 +1,6 @@
 {
   "back": "Integrations & Extensions",
+  "back_to_assistant": "Back to {name}",
   "close_detail": "Close details",
   "refresh": "Refresh",
   "list_title": "Integrations & Extensions",

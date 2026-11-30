@@ -19,8 +19,11 @@ type logicalConversationStore interface {
 	LogicalConversation(context.Context, string, string) (*db.LogicalConversation, error)
 	LogicalConversations(context.Context) ([]db.LogicalConversation, error)
 	AdoptConversationAliases(context.Context, string, string, string, string, string, []string) error
-	WithConversationEpoch(context.Context, string, string, int64, func(*db.LogicalConversation) error) error
-	WithDrainedConversationEpoch(context.Context, string, string, int64, func(*db.LogicalConversation) error) error
+	// Execution authority (#18578): short transactions only, never a callback held open across I/O.
+	AcquireConversationLease(context.Context, db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error)
+	RenewConversationLease(context.Context, *db.ConversationLease, time.Duration) (time.Time, error)
+	ReleaseConversationLease(context.Context, *db.ConversationLease) error
+	CheckConversationEpoch(context.Context, string, string, int64) (*db.LogicalConversation, error)
 	BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error
 	PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error
 	ActivateConversationSegment(context.Context, string, string, string, int64) error
@@ -73,7 +76,7 @@ type logicalDeviceState struct {
 }
 
 // Reads may use a short-lived projection index. Authority and execution never do:
-// logicalCall and logicalCaller always consult Postgres and its epoch locks.
+// logicalCall and logicalCaller always consult Postgres and its execution leases.
 func (s *Service) logicalIndex() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error) {
 	st, ok := s.store().(logicalConversationStore)
 	if !ok {

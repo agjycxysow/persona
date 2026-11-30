@@ -242,6 +242,11 @@ type pendingDecisionEntry struct {
 	blockers []db.TodoBlockerRow
 }
 
+func batchDecisionCandidate(todo Todo, ask *todoAsk) bool {
+	return todo.DoneAt == nil && ask != nil && ask.Outcome == outcomeDecide && len(ask.Questions) == 0 &&
+		slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return strings.TrimSpace(o.Label) != "" })
+}
+
 func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) decisionGroupsResponse {
 	s.todos.mu.RLock()
 	openTodos := make([]Todo, 0, len(s.todos.todos))
@@ -258,11 +263,13 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 	pending := make([]pendingDecisionEntry, 0, len(asks))
 	for _, t := range openTodos {
 		ask := asks[t.ID]
-		if ask.Outcome != outcomeDecide || len(ask.Questions) > 0 ||
-			!slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return strings.TrimSpace(o.Label) != "" }) {
+		if !batchDecisionCandidate(t, &ask) {
 			continue
 		}
 		if dismissed, err := s.decisionDismissed(ctx, t); dismissed || err != nil {
+			continue
+		}
+		if round, err := s.askRound(ctx, t.ID, ask.AskedAt.Format(timeKeyLayout)); err != nil || round == nil {
 			continue
 		}
 		pending = append(pending, pendingDecisionEntry{todo: t, ask: ask})

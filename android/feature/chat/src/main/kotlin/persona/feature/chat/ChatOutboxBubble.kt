@@ -33,15 +33,16 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 
 /**
- * The mark before an unsent message's bubble on Glass (iOS `PendingBubble`): a quiet clock while it sends; a clock with a
- * small menu while it waits (queued, or for the network); a red mark with a small menu once it did not go (refused, or
- * turned down). A delivery the phone has to check keeps Android's status line, and a delivered one has no mark.
+ * The mark before an unsent message's bubble on Glass (iOS `PendingBubble`): a quiet clock while it sends (including
+ * while freshly queued or within the reconnect/connect send grace); a clock with a small menu while it waits for the
+ * network; a red mark with a small menu once it did not go (refused, or turned down). A delivery the phone has to check
+ * keeps Android's status line, and a delivered one has no mark.
  */
 internal enum class OutboxMark { Sending, Waiting, Failed }
 
 internal fun outboxMark(state: DeliveryState): OutboxMark? = when (state) {
-    DeliveryState.Sending -> OutboxMark.Sending
-    DeliveryState.Queued, DeliveryState.WaitingForNetwork -> OutboxMark.Waiting
+    DeliveryState.Queued, DeliveryState.Sending -> OutboxMark.Sending
+    DeliveryState.WaitingForNetwork -> OutboxMark.Waiting
     DeliveryState.Refused, DeliveryState.Rejected -> OutboxMark.Failed
     DeliveryState.Held, DeliveryState.Sent, DeliveryState.Unknown, DeliveryState.Verifying, DeliveryState.NeedsConfirmation -> null
 }
@@ -63,11 +64,20 @@ internal fun outboxMarkActions(mark: OutboxMark, canSend: Boolean = true): List<
  * null: a read-only chat, the mark has no menu.
  */
 @Composable
-internal fun OutboxBubble(text: String, id: String, state: DeliveryState, busy: Boolean, canSend: Boolean = true, onAction: ((DeliveryAction) -> Unit)?) {
+internal fun OutboxBubble(
+    text: String,
+    id: String,
+    state: DeliveryState,
+    busy: Boolean,
+    canSend: Boolean = true,
+    bubbleModifier: Modifier = Modifier,
+    onAction: ((DeliveryAction) -> Unit)?,
+) {
     val mark = outboxMark(state)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         UserBubble(text, id, state, faded = mark == OutboxMark.Waiting || mark == OutboxMark.Failed,
-            leading = mark?.let { { OutboxMarkButton(it, busy, canSend, onAction) } })
+            leading = mark?.let { { OutboxMarkButton(it, busy, canSend, onAction) } },
+            bubbleModifier = bubbleModifier)
         if (mark == OutboxMark.Waiting) Text(PendingStatus.Waiting.localizedLabel, style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2, maxLines = 1)
     }

@@ -414,12 +414,17 @@ struct AssistantView: View {
     private var routed: some View {
             // Erased here and in `dressedRoot` (#6735): unoptimized, this getter reserved a stack slot for every
             // modifier below, each holding the whole page (375 KB of an iPhone's 1 MB main-thread stack).
+            let fullAgent = TasksStore.shared.fullAgent
+            let detailTask = TasksStore.shared.detailTask
+            let detailAgent = TasksStore.shared.detailAgent
+            // Name the observed values once so the compiler does not re-infer the shared store through each modifier.
+            let observedTasks = (fullAgent: fullAgent, hasDetail: taskDetailByValue && (detailTask != nil || detailAgent != nil))
             AnyView(dressedRoot)
             // A task's card in the conversation, or Full Screen in an agent's sheet (TasksStore.expand): its page pushed
             // here, a drill-down from the conversation in every layout (#9971). In the Sidebar layout too it is pushed, not
             // made a root (a root is what the sidebar picks, #8359): it has Back to the conversation, and the sidebar's
             // selection stays on the conversation.
-            .onChange(of: TasksStore.shared.fullAgent, initial: true) { _, key in
+            .onChange(of: observedTasks.fullAgent, initial: true) { _, key in
                 guard let key else { return }
                 TasksStore.shared.fullAgent = nil
                 navPath.wrappedValue.append(key)
@@ -427,7 +432,7 @@ struct AssistantView: View {
             // A task's detail asked for (a "Sent to" line, a card's task, a dispatch link): in the Sidebar layout's page a
             // value on its path, so it belongs to the root it was opened on (#13156). Pushed by view from the conversation
             // (`detailPresentation`), a pick in the sidebar replaced the root under it and the page stayed in front.
-            .onChange(of: taskDetailByValue && (TasksStore.shared.detailTask != nil || TasksStore.shared.detailAgent != nil),
+            .onChange(of: observedTasks.hasDetail,
                       initial: true) { _, asked in
                 guard asked, let route = TasksStore.shared.takeDetail() else { return }
                 navPath.wrappedValue.append(route)
@@ -475,6 +480,7 @@ struct AssistantView: View {
                 let current = embedded ? unified?.shownPlace : places.current
                 if let page = current?.navigationPage, hidden.contains(page) { leavePlace() }
                 if hidden.contains(.todos) { showTodos = false }
+                if hidden.contains(.routines) { showRoutines = false }
             }
             #endif
             .onChange(of: model.assistantManagerID) {

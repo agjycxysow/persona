@@ -6,11 +6,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// the current assistant (none picked: the default)
-const chosen = vi.hoisted(() => ({ value: null as string | null }));
-vi.mock("../../lib/manager-choice", async (original) => ({ ...(await original<typeof import("../../lib/manager-choice")>()), useChosenManager: () => chosen.value }));
 import { setToken } from "../../lib/api";
 import { extensionState, type HubExtension } from "../../lib/extensions";
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { ChannelList } from "./Channels";
 import { Extensions } from "./Extensions";
 import { ConnectorList } from "./HubConnector";
@@ -46,7 +44,7 @@ const hubWith = (manager?: string) => {
 };
 beforeEach(() => {
   setToken("fixture-token");
-  chosen.value = null;
+  resetManagerChoice();
   hubWith();
   host = document.createElement("div");
   document.body.append(host);
@@ -55,6 +53,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetManagerChoice();
   vi.unstubAllGlobals();
 });
 const draw = async (ui: React.ReactNode) => {
@@ -119,15 +118,23 @@ describe("a settings list beside the open item", () => {
 
   // an address without @manager opens the current assistant's copy (the item's page says so), so that copy's row is the
   // one marked, as with the default assistant
-  it("marks the current assistant's copy when the address names no assistant", async () => {
-    chosen.value = "work";
+  it("opens and marks the current assistant's copy with an unqualified address", async () => {
     hubWith("work");
-    await draw(<Extensions open={null} openBeside="example-gateway" onOpen={() => {}} />);
-    expect(row("Example gateway panel").getAttribute("aria-current")).toBe("true");
-    await draw(<ConnectorList openBeside="github" onOpen={() => {}} />);
-    expect(host.querySelector('[data-connector-row="github"]')!.getAttribute("aria-current")).toBe("true");
-    await draw(<ChannelList openBeside="wechat" onOpen={() => {}} onMarketItem={() => {}} />);
-    expect(row("WeChat with a long name").getAttribute("aria-current")).toBe("true");
+    chooseManager("work");
+    const onOpen = vi.fn();
+    await draw(<Extensions open={null} openBeside="example-gateway" onOpen={onOpen} />);
+    const extension = row("Example gateway panel");
+    expect(extension.getAttribute("aria-current")).toBe("true");
+    await act(async () => extension.click());
+    await draw(<ConnectorList openBeside="github" onOpen={onOpen} />);
+    const connector = row("GitHub");
+    expect(connector.getAttribute("aria-current")).toBe("true");
+    await act(async () => connector.click());
+    await draw(<ChannelList openBeside="wechat" onOpen={onOpen} onMarketItem={() => {}} />);
+    const channel = row("WeChat with a long name");
+    expect(channel.getAttribute("aria-current")).toBe("true");
+    await act(async () => channel.click());
+    expect(onOpen.mock.calls).toEqual([["example-gateway"], ["github"], ["wechat"]]);
     // the same id of another assistant, named in the address, is not this one's
     await draw(<ConnectorList openBeside="github@home" onOpen={() => {}} />);
     expect(host.querySelectorAll("[aria-current]")).toHaveLength(0);

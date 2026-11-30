@@ -3,6 +3,7 @@
     "reader": "Drive listing",
     "url": "https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/list",
     "any_of": [
+      "space:document:retrieve",
       "drive:drive:readonly"
     ],
     "full_only": false
@@ -19,8 +20,9 @@
     "reader": "Readable text download",
     "url": "https://open.feishu.cn/document/server-docs/docs/drive-v1/download/download",
     "any_of": [
-      "drive:drive:readonly",
-      "drive:file:download"
+      "drive:file:download",
+      "drive:file:readonly",
+      "drive:drive:readonly"
     ],
     "full_only": false
   },
@@ -53,6 +55,7 @@
     "url": "https://open.feishu.cn/document/server-docs/docs/sheets-v3/spreadsheet-sheet/query",
     "any_of": [
       "sheets:spreadsheet:readonly",
+      "sheets:spreadsheet:read",
       "drive:drive:readonly"
     ],
     "full_only": false
@@ -70,14 +73,16 @@
     "reader": "Base tables",
     "url": "https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/list",
     "any_of": [
+      "base:table:read",
       "bitable:app:readonly"
     ],
     "full_only": false
   },
   {
     "reader": "Base records",
-    "url": "https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table-record/list",
+    "url": "https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search",
     "any_of": [
+      "base:record:retrieve",
       "bitable:app:readonly"
     ],
     "full_only": false
@@ -86,8 +91,8 @@
     "reader": "Wiki spaces",
     "url": "https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list",
     "any_of": [
-      "wiki:wiki:readonly",
-      "wiki:space:retrieve"
+      "wiki:space:retrieve",
+      "wiki:wiki:readonly"
     ],
     "full_only": false
   },
@@ -95,8 +100,8 @@
     "reader": "Wiki children",
     "url": "https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list",
     "any_of": [
-      "wiki:wiki:readonly",
-      "wiki:node:retrieve"
+      "wiki:node:retrieve",
+      "wiki:wiki:readonly"
     ],
     "full_only": false
   },
@@ -104,6 +109,7 @@
     "reader": "Wiki link resolution",
     "url": "https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/get_node",
     "any_of": [
+      "wiki:node:read",
       "wiki:wiki:readonly"
     ],
     "full_only": false
@@ -112,6 +118,7 @@
     "reader": "Minutes metadata",
     "url": "https://open.feishu.cn/document/server-docs/minutes-v1/minute/get",
     "any_of": [
+      "minutes:minutes.basic:read",
       "minutes:minutes:readonly"
     ],
     "full_only": false
@@ -120,7 +127,8 @@
     "reader": "Minutes transcript",
     "url": "https://open.feishu.cn/document/minutes-v1/minute-transcript/get",
     "any_of": [
-      "minutes:minutes.transcript:export"
+      "minutes:minutes.transcript:export",
+      "minutes:minute:download"
     ],
     "full_only": false
   },
@@ -143,8 +151,18 @@
   },
   {
     "reader": "Chat name fallback",
-    "url": "https://open.feishu.cn/document/server-docs/group/chat/get",
+    "url": "https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/chat/get",
     "any_of": [
+      "im:chat:read",
+      "im:chat:readonly"
+    ],
+    "full_only": true
+  },
+  {
+    "reader": "Chat members fallback",
+    "url": "https://open.feishu.cn/document/server-docs/group/chat-member/get",
+    "any_of": [
+      "im:chat.members:read",
       "im:chat:readonly"
     ],
     "full_only": true

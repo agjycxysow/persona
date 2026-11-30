@@ -72,9 +72,23 @@ describe("remembered Settings destinations", () => {
   });
 
   it.each([
-    ["?tab=extensions&extension=example%40work", "/settings?tab=extensions&extension=example%40work&manager=work"],
-    ["?tab=integrations&integration=ext%3Aexample&manager=work", "/settings?tab=integrations&integration=ext%3Aexample&manager=work"],
+    ["?tab=extensions&extension=example%40work", "/settings?tab=extensions"],
+    ["?tab=integrations&integration=ext%3Aexample&manager=work&filter=tools", "/settings?tab=integrations"],
+    ["?tab=connectors&manager=work", "/settings?tab=connectors"],
+    ["?tab=sources&manager=work", "/settings?tab=sources"],
+  ])("remembers only the category from an owned address %s", (search, expected) => {
+    // Older clients saved these addresses without a storage-level manager.
+    localStorage.setItem(key, JSON.stringify({ v: 1, href: `/settings${search}` }));
+    expect(lastSettingsHref(readLastSettingsPage()!, "research")).toBe(expected);
+
+    writeLastSettingsPage("/settings", search, "work");
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ v: 1, href: expected });
+    expect(lastSettingsHref(readLastSettingsPage()!, "research")).toBe(expected);
+  });
+
+  it.each([
     ["?tab=hub&page=recovery", "/settings?tab=hub&page=recovery"],
+    ["?tab=hub&page=recovery&manager=work", "/settings?tab=hub&page=recovery&manager=work"],
     ["?tab=persona", "/settings?tab=persona"],
   ])("keeps %s when the current assistant changes", (search, expected) => {
     writeLastSettingsPage("/settings", search, "work");

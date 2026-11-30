@@ -44,6 +44,7 @@ vi.mock("../../lib/store", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: (...args: unknown[]) => hub.toast(...args) }));
 import { ExtensionUI } from "./ExtensionView";
+import { setRosterDefault } from "../../lib/manager-choice";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -101,6 +102,7 @@ const type = async (v: string) => {
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
 
 beforeEach(async () => {
+  setRosterDefault("assistant");
   hub.asked = [];
   hub.listeners.clear();
   hub.openLink.mockReset();

@@ -643,14 +643,16 @@ const (
 // language (apierr.Call). 409.
 const CodeNotLoaded = "not_loaded"
 
-// NotFoundNoTranscript and NotFoundUnknownSession are why a node's read of a session's history (session.items,
-// session.item, session.image, session.visualization) is not_found, its data.reason (node/transcript_files.go
-// readErr): a session the node knows with no transcript to read (its file gone, or none ever written), or an id it
-// has no record of. The hub words each in the request's language (apierr.Call); a not_found without one (an older
-// node, a runtime's own answer, a missing file) keeps the plain summary (#11388).
+// NotFoundNoTranscript, NotFoundUnknownSession and NotFoundSessionUnreadable are why a node or runtime answers
+// not_found for a session, its data.reason (node/transcript_files.go readErr, antigravity runtime): a session the
+// node knows with no transcript to read (its file gone, or none ever written), an id it has no record of, or a
+// session whose runtime can no longer read its data even after reloading. The hub words each in the request's
+// language (apierr.Call); a not_found without one (an older node, a runtime's own answer, a missing file) keeps the
+// plain summary (#11388, #17176).
 const (
-	NotFoundNoTranscript   = "no_transcript"
-	NotFoundUnknownSession = "unknown_session"
+	NotFoundNoTranscript      = "no_transcript"
+	NotFoundUnknownSession    = "unknown_session"
+	NotFoundSessionUnreadable = "session_unreadable"
 )
 
 // NotRunningEngine is the data.reason of a node's not_running refusal of a message to a session that is not live in an

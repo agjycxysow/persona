@@ -21,6 +21,7 @@ import { BADGE_TONE, navIcon, pageRoute } from "./extensions/ExtensionSlots";
 import { NavPageIcon } from "./extensions/NavPageIcon";
 import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
 import { scoped, useScope, useScopedCounts } from "../lib/current-assistant";
+import { useChosenManager, useShownManager } from "../lib/manager-choice";
 import { useOwnerNeeds, useTodoBoard } from "../lib/todo-owner-needs";
 import { runtimeIdentity } from "../lib/runtime-list";
 import { mountAgentRowSource, useStore, type State } from "../lib/store";
@@ -93,7 +94,7 @@ export function useGo(onNavigate?: () => void): GoFn {
  *  what a screen reader hears for the badge in place of its digits, when the number alone does not say what it counts.
  *  `color`: its icon's, only with Settings › Appearance › Sidebar icons on Colored (#10822, lib/sidebar-icons.ts).
  *  `navIconUrl`: optional versioned monochrome template icon URL for an extension nav_page (#18267). */
-export type NavPage = { k: string; to: Route; icon: IconName; navIconUrl?: string; label: string; short?: string; badge?: number | string; badgeTone?: keyof typeof BADGE_CLASS; badgeLabel?: string; hint?: string; title?: string; group?: { id: string; title: string }; color?: UIColor };
+export type NavPage = { k: string; to: Route; icon: IconName; navIconUrl?: string; manager?: string; label: string; short?: string; badge?: number | string; badgeTone?: keyof typeof BADGE_CLASS; badgeLabel?: string; hint?: string; title?: string; group?: { id: string; title: string }; color?: UIColor };
 
 /** A page's icon in its color (#10822), unless it is the open page, whose icon keeps the open row's ink; none without a
  *  color, so Monochrome draws what it always drew. */
@@ -128,7 +129,9 @@ export function useNavPages() {
   const todosBadgeLabel = todosBadge ? t("sidebar.todos_badge_title", { count: todosBadge }) : undefined;
   const counts = useScopedCounts();
   const inbox = useInboxBadge();
-  const extensionPages = useExtensionSlot("nav_page");
+  const slotManager = useChosenManager() ?? undefined;
+  const shown = useShownManager();
+  const extensionPages = useExtensionSlot("nav_page", slotManager);
   // Colored sidebar icons (#10822): a built-in page's color, an extension's page the one its manifest names; none otherwise
   const colored = useSidebarIconMode() === "colored";
   const tint = (p: NavPage, color: UIColor | undefined): NavPage => (colored && color ? { ...p, color } : p);
@@ -163,7 +166,7 @@ export function useNavPages() {
     ...(k === "settings"
       ? extensionPages.map((u) => {
           const key = extensionNavKey(u.extension, u.id);
-          return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
+          return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url, manager: shown } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], title: u.extension_name ? `${u.title} · ${u.extension_name}` : u.title, group: u.group }, colorOf(u.icon_color));
         })
       : []),
     ...(page[k] ? [tint(page[k], k === "terminal" || k === "starred" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
@@ -176,7 +179,7 @@ export function useNavPages() {
   const pages = sections.flatMap((s) => s.pages);
   // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts)
   const starredKnown = stars !== undefined;
-  useStartPageCheck((k) => all.some((p) => p.k === k), extensionPages, board !== null, starredKnown);
+  useStartPageCheck((k) => all.some((p) => p.k === k), board !== null, starredKnown, slotManager);
 
   return { phase, online, total, main, pages, sections, more, all, starredKnown };
 }
@@ -196,7 +199,7 @@ export function morePagesMenu(more: NavPage[], activeKey: string, onNavigate?: (
         ? {
             lead: (
               <span className={p.k === activeKey ? "text-ink" : "text-ink-3"} style={pageIconStyle(p.color, p.k === activeKey)}>
-                <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} size={14} templateSize={15} />
+                <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={14} templateSize={15} />
               </span>
             ),
           }

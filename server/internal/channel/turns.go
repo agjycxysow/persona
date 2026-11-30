@@ -29,6 +29,10 @@ type Run struct {
 	Label      string `json:"label,omitempty"`
 	// Base is the conversation's last line before the message went in: the answer comes after it.
 	Base int `json:"base"`
+	// BaseHistory is the transcript history generation Base came from ("" from older persisted runs or nodes
+	// without span metadata). When the transcript renumbers or rewrites under a new history, Base may sit past
+	// the run's real seq even if the transcript later grows past Base again.
+	BaseHistory string `json:"base_history,omitempty"`
 	// MsgIDs are the client_msg_ids of the messages it answers; Probe a piece of the first one's text, to find it
 	// when the node does not tie items to their send.
 	MsgIDs []string `json:"msg_ids,omitempty"`
@@ -70,10 +74,33 @@ func (r *Run) WaitFrom() time.Time {
 // AskAgain makes r wait for the answer to msgID (probe: a piece of its text), a message asking the conversation for
 // the answer its turn did not give, after line last.
 func (r *Run) AskAgain(last int, msgID, probe string, now time.Time) {
+	r.AskAgainIn(last, "", false, msgID, probe, now)
+}
+
+// AskAgainIn is AskAgain with the history generation and rescan status from the turn that just ended, so Base can
+// move down when a renumbered transcript ended before the previous Base.
+func (r *Run) AskAgainIn(last int, history string, renumbered bool, msgID, probe string, now time.Time) {
+	r.advanceBase(last, history, renumbered)
+	r.MsgIDs, r.Probe, r.Head, r.Seen, r.Again = []string{msgID}, probe, false, false, now
+}
+
+func (r *Run) advanceBase(last int, history string, renumbered bool) {
+	changed := renumbered || (history != "" && r.BaseHistory != "" && history != r.BaseHistory)
+	if changed {
+		if last > 0 {
+			r.Base = last
+		}
+		if history != "" {
+			r.BaseHistory = history
+		}
+		return
+	}
 	if last > r.Base {
 		r.Base = last
 	}
-	r.MsgIDs, r.Probe, r.Head, r.Seen, r.Again = []string{msgID}, probe, false, false, now
+	if history != "" && r.BaseHistory == "" {
+		r.BaseHistory = history
+	}
 }
 
 // Queued: the run's message is not in the conversation yet, but may still come (it waits behind another turn).
@@ -115,8 +142,13 @@ const (
 
 // Fold adds an earlier run on the same conversation to r: one answer covers both messages.
 func (r *Run) Fold(o *Run) {
-	if o.Base < r.Base || r.Base == 0 {
-		r.Base = o.Base
+	switch {
+	case o.Base < r.Base || r.Base == 0:
+		r.Base, r.BaseHistory = o.Base, o.BaseHistory
+	case !o.Held && o.BaseHistory != "" && o.BaseHistory != r.BaseHistory:
+		// A history rewrite happened between the earlier run and this one: retain the earlier generation so
+		// ReadTurn knows to rescan if the earlier message landed at or before Base.
+		r.BaseHistory = o.BaseHistory
 	}
 	if o.Started.Before(r.Started) {
 		r.Started = o.Started
@@ -255,6 +287,10 @@ type Reading struct {
 	Answer string // the turn's answer ("" when it has no words)
 	Found  bool   // the run's message is in the conversation
 	Last   int    // the last line read
+	// History is the transcript history generation observed while reading ("" when the source reports none).
+	History string
+	// Rescanned reports that ReadTurn recovered the turn by scanning from the start after a history change or seq shrink.
+	Rescanned bool
 	// Stopped is why a turn without words ended, when the conversation says (Stopped): an API error, an interruption.
 	Stopped string
 	// Words: the turn's items end in the assistant's words (else its last words may not be written yet).
@@ -270,6 +306,10 @@ type Result struct {
 	Held   bool
 	End    End // how a final one ended
 	Last   int
+	// History is the transcript history generation the read ended in ("" when unknown).
+	History string
+	// Rescanned reports that the read recovered from a renumbered or shrunk transcript.
+	Rescanned bool
 	// Quiet: no answer to send (a held run whose background work ended without a word, or one superseded by an
 	// unrelated user turn). End tells those cases apart; EndUnrelated suppresses the quiet ending card too.
 	Quiet bool
@@ -283,7 +323,7 @@ type Result struct {
 func (r *Run) Decide(rd Reading, l Look) *Result {
 	held := l.Background > 0
 	if r.Held && rd.Unrelated {
-		return &Result{Quiet: true, End: EndUnrelated, Last: rd.Last}
+		return &Result{Quiet: true, End: EndUnrelated, Last: rd.Last, History: rd.History, Rescanned: rd.Rescanned}
 	}
 	if strings.TrimSpace(rd.Answer) == "" {
 		switch {
@@ -295,12 +335,12 @@ func (r *Run) Decide(rd Reading, l Look) *Result {
 			// Its background work ended without more to say: a quiet end, which still says how that turn ended (it may
 			// have been interrupted or failed, or its computer gone offline), so a bad ending is not reported as done
 			// (#4228).
-			return &Result{Quiet: true, Last: rd.Last, Stopped: rd.Stopped, End: endOf(rd, l)}
+			return &Result{Quiet: true, Last: rd.Last, History: rd.History, Rescanned: rd.Rescanned, Stopped: rd.Stopped, End: endOf(rd, l)}
 		case !r.Seen && l.Now.Sub(r.WaitFrom()) < EmptyGrace:
 			return nil // not started yet (queued behind another message, a slow start)
 		}
 	}
-	res := &Result{Answer: rd.Answer, Held: held, Last: rd.Last}
+	res := &Result{Answer: rd.Answer, Held: held, Last: rd.Last, History: rd.History, Rescanned: rd.Rescanned}
 	if strings.TrimSpace(rd.Answer) == "" {
 		res.Stopped = rd.Stopped
 	}
@@ -329,9 +369,13 @@ func endOf(rd Reading, l Look) End {
 // Hold makes r wait for the turn its background work starts, from last on: answered once already. Started stays at
 // the original message, so later holds cannot renew HeldMost; HeldAt restarts only the per-continuation grace periods.
 func (r *Run) Hold(last int, now time.Time) {
-	if last > r.Base {
-		r.Base = last
-	}
+	r.HoldIn(last, "", false, now)
+}
+
+// HoldIn is Hold with the history generation and rescan status from the turn that just ended, so Base moves to the
+// real end seq in the new history instead of staying stuck on an inflated pre-export seq.
+func (r *Run) HoldIn(last int, history string, renumbered bool, now time.Time) {
+	r.advanceBase(last, history, renumbered)
 	if r.Started.IsZero() {
 		r.Started = now
 	}
@@ -357,7 +401,7 @@ func (r *Run) Find(items []proto.Item, holds func(proto.Item) bool) (int, bool) 
 		holds = func(it proto.Item) bool { return strings.Contains(it.Text, r.Probe) }
 	}
 	for i, it := range items {
-		if it.Role == "user" && it.Kind == proto.KindText && holds(it) {
+		if it.Role == "user" && it.Kind == proto.KindText && (len(r.MsgIDs) == 0 || it.ClientMsgID == "") && holds(it) {
 			return i, true
 		}
 	}

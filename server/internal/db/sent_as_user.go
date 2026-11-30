@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The ledger of what was written as the user (migrations/0420_sent_as_user.sql, docs/extensions/connectors.md "Sent as the user").
@@ -39,7 +40,19 @@ func (d *DB) RecordSentAsUser(ctx context.Context, s SentAsUser) (int64, error) 
 // SetSentAsUserOutcome completes a durable, pre-send audit attempt. A pending
 // attempt after a crash deliberately says nothing about whether delivery occurred.
 func (d *DB) SetSentAsUserOutcome(ctx context.Context, id int64, outcome string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE sent_as_user SET let_through = let_through || jsonb_build_object('outcome', $2::text) WHERE id = $1`, id, outcome)
+	return d.SetSentAsUserResult(ctx, id, outcome, "")
+}
+
+// SetSentAsUserResult completes a durable, pre-send audit attempt with its
+// outcome and optional message_ref in a single update. A non-empty message_ref
+// is written only while message_ref is still empty, so repeated updates never
+// overwrite an already-recorded receipt and an empty ref leaves it untouched.
+func (d *DB) SetSentAsUserResult(ctx context.Context, id int64, outcome, messageRef string) error {
+	ref := proto.CleanMessageRef(messageRef)
+	_, err := d.pool.Exec(ctx, `UPDATE sent_as_user
+		SET let_through = let_through || jsonb_build_object('outcome', $2::text),
+			message_ref = CASE WHEN $3 <> '' AND message_ref = '' THEN $3 ELSE message_ref END
+		WHERE id = $1`, id, outcome, ref)
 	return err
 }
 

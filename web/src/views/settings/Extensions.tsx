@@ -6,7 +6,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { currentListViewKey, listViewCache, useListViewKey } from "../../lib/list-view-cache";
 import { errorText, isAbort } from "../../lib/api";
 import { OfflineState, useShownOffline } from "../ManagerParts";
-import { defaultManager, otherManager, useChosenManager } from "../../lib/manager-choice";
+import { defaultManager, otherManager, useChosenManager, useShownManager } from "../../lib/manager-choice";
 import { useRoster } from "../../lib/managers";
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent, useStore } from "../../lib/store";
@@ -77,10 +77,12 @@ export function Extensions({ open, onOpen, onBack, onChannel, onConnector, heade
   prefill?: JsonObject;
 }) {
   const r = extensionsRoute(open);
-  const go = (to: Parameters<typeof routeSub>[0]) => onOpen(routeSub(to));
+  const current = useShownManager();
+  const owner = ("manager" in r ? r.manager : undefined) ?? scope;
+  const routeOwner = owner === current ? undefined : owner;
+  const go = (to: Parameters<typeof routeSub>[0]) => onOpen(routeSub("id" in to ? { ...to, manager: routeOwner } : to));
   // what is installed from a market goes to the current assistant (none: the default, named by no header)
-  const picked = useChosenManager();
-  const installTo = scope ?? otherManager(picked ?? undefined);
+  const installTo = scope ?? otherManager(current);
   switch (r.kind) {
     case "extension":
       return (
@@ -92,8 +94,8 @@ export function Extensions({ open, onOpen, onBack, onChannel, onConnector, heade
               manager={manager}
               onBack={onBack ?? (() => onOpen(null))}
               headerBack={headerBack}
-              onPage={(ui) => go({ kind: "page", id: r.id, ui, manager })}
-              onUpgrade={(market, id) => go({ kind: "item", market, id, manager })}
+              onPage={(ui) => go({ kind: "page", id: r.id, ui })}
+              onUpgrade={(market, id) => go({ kind: "item", market, id })}
               onChannel={onChannel}
               onConnector={onConnector}
               prefill={prefill}
@@ -104,7 +106,7 @@ export function Extensions({ open, onOpen, onBack, onChannel, onConnector, heade
     case "page":
       return (
         <OwnedExtension id={r.id} manager={r.manager ?? scope}>
-          {(manager) => <ExtensionPage key={`${open}@${manager ?? ""}`} id={r.id} ui={r.ui} manager={manager} onBack={headerBack ? undefined : onBack ?? (() => go({ kind: "extension", id: r.id, manager }))} onWide={onPageWide} />}
+          {(manager) => <ExtensionPage key={`${open}@${manager ?? ""}`} id={r.id} ui={r.ui} manager={manager} onBack={headerBack ? undefined : onBack ?? (() => go({ kind: "extension", id: r.id }))} onWide={onPageWide} />}
         </OwnedExtension>
       );
     case "catalog":
@@ -117,8 +119,8 @@ export function Extensions({ open, onOpen, onBack, onChannel, onConnector, heade
           market={r.market}
           id={r.id}
           manager={r.manager ?? installTo}
-          onBack={headerBack ? undefined : onBack ?? (() => go(r.manager ? { kind: "extension", id: r.id, manager: r.manager } : { kind: "catalog" }))}
-          onInstalled={(id) => go({ kind: "extension", id, manager: r.manager })}
+          onBack={headerBack ? undefined : onBack ?? (() => go(r.manager ? { kind: "extension", id: r.id } : { kind: "catalog" }))}
+          onInstalled={(id) => go({ kind: "extension", id })}
         />
       );
     case "markets":
@@ -199,8 +201,9 @@ function ExtensionList(props: ExtensionListProps) {
  *  puts its state under its name (with a warning, when it has one, in place of the description), so the narrow column
  *  shows the name whole. */
 function ScopedExtensionList({ viewKey, onOpen, onMarket, onMarkets, openBeside, manager }: ExtensionListProps & { viewKey: string }) {
-  const chosen = useChosenManager();
-  const picked = manager ?? chosen;
+  const currentManager = useShownManager();
+  const picked = manager ?? currentManager;
+  const routeOwner = manager === currentManager ? undefined : manager;
   const [view, setView] = useState(() => manager ? undefined : extensionViews.read(viewKey));
   const extensions = view?.extensions;
   const markets = view?.markets;
@@ -337,7 +340,7 @@ function ScopedExtensionList({ viewKey, onOpen, onMarket, onMarkets, openBeside,
           const warning = p.error || [kept ? t("settings-extensions.unsaved") : "", needs].filter(Boolean).join(" · ");
           const compact = openBeside !== undefined;
           const note = warning || (compact ? "" : p.description);
-          const sub = routeSub({ kind: "extension", id: p.id, manager: p.manager && p.manager !== defaultManager() ? p.manager : undefined }) ?? p.id;
+          const sub = routeOwner ? `${p.id}@${routeOwner}` : p.id;
           // a route without @manager opens the current assistant's copy (OwnedExtension)
           const current = isOpenBeside(openBeside, p.id, p.manager, picked);
           const state = (

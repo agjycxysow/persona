@@ -314,14 +314,18 @@ func (t *tracker) sendTo(ctx context.Context, r *voiceRun, opts sendOpts) error 
 	if sess != nil {
 		r.rev = sess.Rev
 	}
+	watch := r.Base
 	if r.Base == 0 {
-		base, err := hub.lastSeq(ctx, r.MachineID, r.SessionID)
+		base, tail, history, committed, err := hub.lastBase(ctx, r.MachineID, r.SessionID)
 		if err != nil {
 			t.c.logf("run %s: the conversation's last line: %s (its message is found from the start)", r.ID, hubOutcome(err))
 		}
-		r.Base = base
+		r.Base, r.BaseHistory, watch = base, history, tail
+		if committed && len(r.MsgIDs) > 0 {
+			r.Probe = ""
+		}
 	}
-	t.link.watch(key, r.Base)
+	t.link.watch(key, watch)
 	sctx, cancel := context.WithTimeout(ctx, sendTimeout(sess))
 	defer cancel()
 	err := t.sendLogged(sctx, r, opts)

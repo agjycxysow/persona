@@ -44,10 +44,17 @@ class HttpMessageTransport(
         state == ConnectionState.Online && route != null && route === ready?.route
     }
         .stateIn(scope, SharingStarted.Eagerly, false)
+    override val canHoldInSendGrace =
+        combine(connection.state, connection.networkAvailable, connection.failure) { _, _, _ ->
+            connection.canWaitToSend()
+        }.stateIn(scope, SharingStarted.Eagerly, connection.canWaitToSend())
     // The authenticated hello is stored before catch-up. Queued event delivery
     // is neither a readiness barrier nor replayed to a later transport.
     override val supportsClientOps: Boolean
         get() = connection.lastHello?.features?.contains("client_ops") == true
+
+    override fun sendGraceRemainingMillis(messageAgeMillis: Long): Long =
+        connection.sendGraceRemainingMillis(messageAgeMillis)
 
     /** Call at the end of the connection's onReady hook, after authoritative catch-up. */
     fun onReady() { caughtUp.value = ReadyRoute(connection.route.value) }

@@ -112,28 +112,13 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                   },
                   "value": {
                     "type": "string",
+                    "description": "Required when kind is not default.",
                     "minLength": 1
                   }
                 },
                 "additionalProperties": false,
                 "required": [
                   "kind"
-                ],
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "const": "default"
-                      }
-                    }
-                  },
-                  {
-                    "required": [
-                      "value"
-                    ]
-                  }
                 ]
               },
               "links": {
@@ -143,6 +128,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                   "properties": {
                     "url": {
                       "type": "string",
+                      "description": "Exact issue/PR URL; use url or kind+number, not both.",
                       "minLength": 1
                     },
                     "kind": {
@@ -162,39 +148,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                       "maxLength": 1024
                     }
                   },
-                  "additionalProperties": false,
-                  "oneOf": [
-                    {
-                      "required": [
-                        "url"
-                      ],
-                      "not": {
-                        "anyOf": [
-                          {
-                            "required": [
-                              "kind"
-                            ]
-                          },
-                          {
-                            "required": [
-                              "number"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "required": [
-                        "kind",
-                        "number"
-                      ],
-                      "not": {
-                        "required": [
-                          "url"
-                        ]
-                      }
-                    }
-                  ]
+                  "additionalProperties": false
                 },
                 "maxItems": 50
               }

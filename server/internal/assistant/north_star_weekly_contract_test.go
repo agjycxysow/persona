@@ -18,7 +18,7 @@ func TestNorthStarWeeklyContractAndReadOnly(t *testing.T) {
 	ro, err := attachReadOnly(ctx, dsn, db.ManagerSet)
 	mustDo(t, err)
 	t.Cleanup(ro.Close)
-	if err := ro.PutSetting(ctx, "north-star-weekly-write-probe", 1); err == nil || !strings.Contains(err.Error(), "read-only") {
+	if err := ro.PutSetting(ctx, "north-star-weekly-write-probe", 1); !refusedAsReadOnly(err) {
 		t.Fatalf("weekly connection could write: %v", err)
 	}
 	weekly, err := northStarWeeklyCommand(ctx, ro, ro, "2026-11-04", "UTC", time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC))

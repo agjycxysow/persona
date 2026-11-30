@@ -37,6 +37,9 @@ type fakeExt struct {
 	served []string
 	// authorizing, when set, runs as the hub asks whose the token of a hash is, before the answer.
 	authorizing func(hash string)
+	// openAll: the manager says every token it knows opens every route (a manager that granted too much), so a test
+	// sees what the hub itself still refuses.
+	openAll bool
 }
 
 var fakeExts sync.Map // *Hub → *fakeExt
@@ -95,6 +98,11 @@ func (f *fakeExt) Request(_ context.Context, method string, params json.RawMessa
 			return extwire.Authorized{}, true, nil
 		}
 		out.OK, out.Scope = fakeScopeOpens(out.Scopes, a.Pattern, a.Method, a.Path)
+		f.mu.Lock()
+		if f.openAll {
+			out.OK, out.Scope = true, ""
+		}
+		f.mu.Unlock()
 		return out, true, nil
 	case extwire.MethodHubCall:
 		var c extwire.HubCall

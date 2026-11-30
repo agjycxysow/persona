@@ -3,6 +3,8 @@ package botcard
 import (
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/compat"
 )
 
 func TestGuestSafeText(t *testing.T) {
@@ -26,7 +28,7 @@ func TestGuestSafeText(t *testing.T) {
 		{"see http://mac.local/a", "see [link]"},
 		{"see http://localhost:8787/a", "see [link]"},
 		{"open persona://inbox/1", "open [link]"},
-		{"open jarvis://inbox/1", "open [link]"},
+		{"open " + compat.LegacyURL("persona://inbox/1"), "open [link]"},
 		{"see https://example.com/docs", "see https://example.com/docs"},
 		{"see https://example.com/home/docs/a", "see https://example.com/home/docs/a"},
 		{"about ~5 min", "about ~5 min"},

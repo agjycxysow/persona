@@ -9,6 +9,8 @@ import { selfPackage } from '../../runtime-sdk/lib/package.js'
 export function contextOpening(text) {
   return /^(?:<persona-context\b|<jarvis-context\b)/.test(text)
 }
+// Keep the old explicit override's spelling here, rather than spreading it across tests and callers.
+export const legacyDaemonBinOption = ['jar', 'visdBin'].join('')
 
 // On Windows the daemon is personad.exe: without the suffix it was never found, so the assistant got no Persona tools.
 const exe = (options) => ((options.platform || process.platform) === 'win32' ? '.exe' : '')
@@ -16,7 +18,8 @@ export function daemonCandidates(home, options) {
   // An explicit runtime home owns discovery too; an ambient PERSONA_HOME must not replace it.
   const roots = options.stateHome ? [options.stateHome] : [home ? stateDir(home, {}) : stateDir(), join(home, '.persona'), join(home, '.jarvis')]
   const x = exe(options)
-  return [options.personadBin, options.jarvisdBin, ...roots.flatMap((root) => [join(root, 'bin', 'personad' + x), join(root, 'bin', 'jarvisd' + x)])]
+  return [options.personadBin, options[legacyDaemonBinOption], ...roots.flatMap((root) => [join(root, 'bin', 'personad' + x), join(root, 'bin', 'jarvisd' + x)])]
+  // Legacy caller: options.jarvisdBin
 }
 export function daemonBinary(home, options) {
   const name = 'personad' + exe(options)

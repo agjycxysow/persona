@@ -433,31 +433,14 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         }
     }
     if (showMore) {
-        // By source / By time (#2576) sits here rather than in a row of its own over the list (#9053): QuickFilterBar has
-        // no trailing control (only the Agents tab's home capsule has one), its five choices already run past a phone's
-        // width, and "List controls" puts grouping in a grouping control or the ⋯, where the Agents list's QuickFilterBar
-        // form keeps its own. Only where it applies: Done is always by time and In progress never grouped.
-        val groupings = if (chosen == InboxBar.DONE || chosen == InboxBar.WORKING) emptyList() else listOf(
-            JAction(res.getString(R.string.inbox_grouping_source), checked = grouping != InboxGroups.TIME, section = res.getString(R.string.inbox_grouping_title)) {
-                filter(currentFilters.copy(grouping = InboxGroups.SOURCE)) },
-            JAction(res.getString(R.string.inbox_grouping_time), checked = grouping == InboxGroups.TIME) {
-                filter(currentFilters.copy(grouping = InboxGroups.TIME)) },
+        InboxMoreSheet(chosen, grouping, bulk.size, scopeText, subscriptionsShown, inboxSourcesShown,
+            navigator = navigator,
+            onDismiss = { showMore = false },
+            onGrouping = { filter(currentFilters.copy(grouping = it)) },
+            onCleanAll = ::cleanAll,
+            onMutes = { showMutes = true },
+            onRules = { showRules = true },
         )
-        JActionSheet(title = stringResource(R.string.inbox_title), onDismiss = { showMore = false },
-            actions = groupings + listOf(
-                JAction(bulkLabel(res, bulk.size, scopeText), PhIcons.Checks, enabled = bulk.isNotEmpty(), separatorBefore = groupings.isNotEmpty()) { cleanAll() },
-                JAction(res.getString(R.string.inbox_mutes_title), PhIcons.Prohibit, separatorBefore = true) { showMutes = true },
-                JAction(res.getString(R.string.inbox_rules_title), PhIcons.Target) { showRules = true },
-            ) + listOfNotNull(
-                // source subscriptions (#2041); Inbox Sources once the hub says so (#5278)
-                if (subscriptionsShown) {
-                    val label = res.getString(if (inboxSourcesShown) R.string.inbox_sources else R.string.inbox_subscriptions)
-                    JAction(label, PhIcons.ArrowsClockwise) {
-                        navigator.navigate(ExtensionUiRoute(SUBSCRIPTIONS_UI, "pages", label))
-                    }
-                } else null,
-            ),
-            note = if (scopeText == null) stringResource(R.string.inbox_bulk_note_all) else stringResource(R.string.inbox_bulk_note_scope, scopeText))
     }
     // One picked row: what its long-press offered before the selection took it (Hand to AI, mutes, rules).
     if (pickedMenu) picked.singleOrNull()?.let { one ->
@@ -492,38 +475,14 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 markAll(targets, InboxBulkAction.Dismiss, animate = true) // InboxView.swift:703, after the ask
             })
     }
-    if (showFilters) {
-        JActionSheet(title = stringResource(R.string.inbox_filter_title), onDismiss = { showFilters = false }, actions = listOf(
-            JAction(stringResource(R.string.inbox_filter_source, sources.firstOrNull { it.first == source }?.second ?: stringResource(R.string.inbox_all_sources)), PhIcons.Tray) { filterPage = "source" },
-            JAction(stringResource(R.string.inbox_filter_kind, kindLabel(res, kind).ifBlank { if (kind == "agent") res.getString(R.string.inbox_kind_agent) else res.getString(R.string.inbox_all_kinds) }), PhIcons.FunnelSimple) { filterPage = "kind" },
-            JAction(stringResource(R.string.inbox_filter_clear), enabled = source.isNotEmpty() || kind.isNotEmpty()) {
-                // Clear Filters (InboxView.swift:768).
-                animateChange { filter(currentFilters.copy(source = "", kind = "")) }
-            },
-        ))
-    }
-    if (filterPage == "source") JSheet(onDismiss = { filterPage = null }, title = stringResource(R.string.inbox_source)) {
-        // The source list can grow with connected accounts, so keep the choices scrollable.
-        androidx.compose.foundation.lazy.LazyColumn {
-            itemsIndexed(sources) { index, option ->
-                JGroupItem(GroupPosition.of(index, sources.size)) {
-                    JRow(option.second, onClick = {
-                        // A source chip (InboxView.swift:1263, :1294). A section-bar choice stays instant
-                        // (InboxView.swift:969): the list swaps at once, and that chip passes animated: false (:1292).
-                        animateChange { filter(currentFilters.copy(source = option.first)); filterPage = null }
-                    },
-                        trailing = { JRadio(source == option.first, null) })
-                }
-            }
-        }
-    }
-    if (filterPage == "kind") JActionSheet(title = stringResource(R.string.inbox_kind), onDismiss = { filterPage = null }, actions =
-        (listOf("" to res.getString(R.string.inbox_all_kinds)) + kindFilterOptions).map { (value, label) ->
-            JAction(label, checked = kind == value) {
-                // A kind chip (InboxView.swift:1263, :1294).
-                animateChange { filter(currentFilters.copy(kind = value)) }
-            }
-        })
+    InboxFilterSheets(showFilters = showFilters, filterPage = filterPage, source = source, kind = kind,
+        sources = sources, kindOptions = kindFilterOptions,
+        onDismissFilters = { showFilters = false },
+        onFilterPage = { filterPage = it },
+        onClear = { animateChange { filter(currentFilters.copy(source = "", kind = "")) } },
+        onSource = { animateChange { filter(currentFilters.copy(source = it)); filterPage = null } },
+        onKind = { animateChange { filter(currentFilters.copy(kind = it)) } },
+    )
     // Loading shows only while there is nothing to show yet: a row put in over a shown list pushes it down, then goes.
     val loadingFirst = snapshot.loading && snapshot.records.isEmpty() && snapshot.interactions.isEmpty()
     val failedEmpty = snapshot.records.isEmpty() && !loadingFirst && (error ?: snapshot.error) != null
@@ -591,47 +550,15 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
           val keyed = KeyedListScope(tapScope, listIndex.positions)
           with(keyed) {
             item("filters") {
-                // The section bar (#9053): Needs you's rows in its tone, In progress and FYI's in the neutral one, Done and All none.
-                val bays = barView.choices.map { choice ->
-                    Bay(inboxChoiceTitle(choice.id), choice.count, Status.NeedsYou.takeIf { choice.id == InboxBar.ACTION },
-                        countTone = when (choice.tone) { InboxBar.Tone.Needs -> Status.NeedsYou; InboxBar.Tone.Neutral -> Status.Idle; null -> null })
-                }
-                if (isGlass) {
-                    val capsuleGroupings = if (chosen == InboxBar.DONE || chosen == InboxBar.WORKING) emptyList() else listOf(
-                        JAction(res.getString(R.string.inbox_grouping_source), checked = grouping != InboxGroups.TIME) {
-                            filter(currentFilters.copy(grouping = InboxGroups.SOURCE))
-                        },
-                        JAction(res.getString(R.string.inbox_grouping_time), checked = grouping == InboxGroups.TIME) {
-                            filter(currentFilters.copy(grouping = InboxGroups.TIME))
-                        },
-                    )
-                    JInboxSectionCapsule(
-                        bays = bays,
-                        selected = barView.choices.indexOfFirst { it.id == chosen },
-                        onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, barView.choices[it].id)) },
-                        groupLabel = stringResource(R.string.inbox_grouping_title),
-                        groupActions = capsuleGroupings,
-                    )
-                    Spacer(Modifier.height(Tokens.Space.xs))
-                    GlassInboxFilterStrip(
-                        sources = sourceOptions,
-                        kinds = kindFilterOptions,
-                        activeSource = source,
-                        activeKind = kind,
-                        onSelectSource = { next -> animateChange { filter(currentFilters.copy(source = next)) } },
-                        onSelectKind = { next -> animateChange { filter(currentFilters.copy(kind = next)) } },
-                        onClearAll = { animateChange { filter(currentFilters.copy(source = "", kind = "")) } },
-                    )
-                } else {
-                    // A search or a link can choose All or Done past the edge of a narrow bar: it scrolls them into sight, while
-                    // Needs you stays at the start so its count is in sight from every choice (DESIGN_SYSTEM 3.4), and the edge
-                    // that cuts choices off fades so the strip reads as one that scrolls.
-                    QuickFilterBar(bays, selected = barView.choices.indexOfFirst { it.id == chosen },
-                        onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, barView.choices[it].id)) }, revealSelected = true, pinFirst = true,
-                        fadeCut = true)
-                }
-                Spacer(Modifier.height(Tokens.Space.s))
-                JSearchField(query, { filter(currentFilters.copy(query = it)) }, stringResource(R.string.inbox_search_hint))
+                InboxListControls(isGlass = isGlass, choices = barView.choices, chosen = chosen, grouping = grouping,
+                    sources = sourceOptions, kinds = kindFilterOptions, activeSource = source, activeKind = kind, query = query,
+                    onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, barView.choices[it].id)) },
+                    onGrouping = { filter(currentFilters.copy(grouping = it)) },
+                    onSelectSource = { next -> animateChange { filter(currentFilters.copy(source = next)) } },
+                    onSelectKind = { next -> animateChange { filter(currentFilters.copy(kind = next)) } },
+                    onClearAll = { animateChange { filter(currentFilters.copy(source = "", kind = "")) } },
+                    onQuery = { filter(currentFilters.copy(query = it)) },
+                )
             }
             // New items waiting outside the list for triage (#1773): one line over the first item until triage is ok.
             InboxTriageText.banner(res, snapshot.triage)?.let { banner -> item("triage") { InboxTriageNotice(banner) } }
@@ -728,51 +655,13 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 val sectionTargets = allTargets(listOf(group))
                 val sectionPickable = if (selecting && subs.isEmpty()) group.rows.filter(::selectable).map { it.id } else emptyList()
                 item("section:$prefix${group.id}", contentType = "section") {
-                    val title = if (group.id == "working") group.title.text() else inboxGroupTitle(group)
-                    val overflowAction = when {
-                        selecting -> null
-                        group.id == "done" && subs.isNotEmpty() -> JAction(stringResource(R.string.inbox_jump_to),
-                            onClick = { jumpMenu = InboxJumpMenu(prefix, group.id, subs) })
-                        group.id in setOf("action", "fyi") && sectionReader.hasUnread(group) ->
-                            JAction(stringResource(R.string.inbox_conversations_read_all), enabled = !sectionReader.busy,
-                                onClick = { sectionReader.read(group) })
-                        group.id == "noise" -> JAction(stringResource(R.string.inbox_clear_all), enabled = !sectionReader.busy,
-                            onClick = { markAll(allTargets(listOf(group)), InboxBulkAction.Done, animate = true) }) // InboxView.swift:1143
-                        else -> null
-                    }
-                    // Inside a choice the section's title stays as a heading with its actions and does not fold, as
-                    // In progress's always does (#9053); under All a tap folds it as before.
-                    val foldable = chosen == InboxBar.ALL && group.id != "working"
-                    JSectionHeader(
-                        title = title,
-                        // Done with the hub's counts (#3016): all of it, as its groups add up, not just what is loaded.
-                        count = if (group.id == "done") doneTotal(group, manager) else group.count,
-                        status = when (group.id) { "action" -> Status.NeedsYou; "working" -> Status.Working; else -> null },
-                        trailing = if (!foldable) null else if (group.folded) stringResource(R.string.inbox_expand) else stringResource(R.string.inbox_collapse),
-                        open = !group.folded, trailingIsFoldAction = true,
-                        onClick = if (!foldable) null else ({
-                            // The fold animates (InboxView.swift:1127, Done at :1029).
-                            animateChange { filter(currentFilters.copy(expanded = if (group.id in expanded) expanded - group.id else expanded + group.id)) }
-                        }),
-                        // A section without groups is one group: its tick picks it all, folded or not.
-                        leading = if (sectionPickable.isNotEmpty()) ({ InboxGroupTick(sectionPickable, picked, title) { picked = it } }) else null,
-                        overflowActions = listOfNotNull(overflowAction),
-                        action = when {
-                            selecting -> null
-                            group.id == "done" && subs.isNotEmpty() -> ({
-                                JTextButton(stringResource(R.string.inbox_jump_to), { jumpMenu = InboxJumpMenu(prefix, group.id, subs) })
-                            })
-                            group.id in setOf("action", "fyi") && sectionReader.hasUnread(group) -> ({
-                                JTextButton(stringResource(R.string.inbox_conversations_read_all), { sectionReader.read(group) },
-                                    enabled = !sectionReader.busy)
-                            })
-                            group.id == "noise" -> ({
-                                JTextButton(stringResource(R.string.inbox_clear_all), {
-                                    markAll(allTargets(listOf(group)), InboxBulkAction.Done, animate = true) // InboxView.swift:1143
-                                }, enabled = !sectionReader.busy)
-                            })
-                            else -> null
-                        },
+                    InboxSectionHeader(group, chosen, subs, sectionPickable, picked,
+                        doneCount = if (group.id == "done") doneTotal(group, manager) else group.count,
+                        expanded = expanded, sectionReader = sectionReader,
+                        onJump = { jumpMenu = InboxJumpMenu(prefix, group.id, subs) },
+                        onFold = { animateChange { filter(currentFilters.copy(expanded = it)) } },
+                        onClear = { markAll(allTargets(listOf(group)), InboxBulkAction.Done, animate = true) },
+                        onPicked = { picked = it },
                     )
                 }
                 if (subs.isEmpty()) rows(prefix, group.visibleRows)
@@ -854,6 +743,212 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
             )
         }
     }
+}
+
+@Composable
+private fun InboxMoreSheet(
+    chosen: String,
+    grouping: String,
+    bulkCount: Int,
+    scopeText: String?,
+    subscriptionsShown: Boolean,
+    inboxSourcesShown: Boolean,
+    navigator: Navigator,
+    onDismiss: () -> Unit,
+    onGrouping: (String) -> Unit,
+    onCleanAll: () -> Unit,
+    onMutes: () -> Unit,
+    onRules: () -> Unit,
+) {
+    val res = LocalResources.current
+    // By source / By time (#2576) sits here rather than in a row of its own over the list (#9053): QuickFilterBar has
+    // no trailing control (only the Agents tab's home capsule has one), its five choices already run past a phone's
+    // width, and "List controls" puts grouping in a grouping control or the ⋯, where the Agents list's QuickFilterBar
+    // form keeps its own. Only where it applies: Done is always by time and In progress never grouped.
+    val groupings = if (chosen == InboxBar.DONE || chosen == InboxBar.WORKING) emptyList() else listOf(
+        JAction(res.getString(R.string.inbox_grouping_source), checked = grouping != InboxGroups.TIME,
+            section = res.getString(R.string.inbox_grouping_title)) { onGrouping(InboxGroups.SOURCE) },
+        JAction(res.getString(R.string.inbox_grouping_time), checked = grouping == InboxGroups.TIME) {
+            onGrouping(InboxGroups.TIME)
+        },
+    )
+    JActionSheet(title = stringResource(R.string.inbox_title), onDismiss = onDismiss,
+        actions = groupings + listOf(
+            JAction(bulkLabel(res, bulkCount, scopeText), PhIcons.Checks, enabled = bulkCount > 0,
+                separatorBefore = groupings.isNotEmpty()) { onCleanAll() },
+            JAction(res.getString(R.string.inbox_mutes_title), PhIcons.Prohibit, separatorBefore = true) { onMutes() },
+            JAction(res.getString(R.string.inbox_rules_title), PhIcons.Target) { onRules() },
+        ) + listOfNotNull(
+            // source subscriptions (#2041); Inbox Sources once the hub says so (#5278)
+            if (subscriptionsShown) {
+                val label = res.getString(if (inboxSourcesShown) R.string.inbox_sources else R.string.inbox_subscriptions)
+                JAction(label, PhIcons.ArrowsClockwise) {
+                    navigator.navigate(ExtensionUiRoute(SUBSCRIPTIONS_UI, "pages", label))
+                }
+            } else null,
+        ),
+        note = if (scopeText == null) stringResource(R.string.inbox_bulk_note_all) else stringResource(R.string.inbox_bulk_note_scope, scopeText))
+}
+
+@Composable
+private fun InboxFilterSheets(
+    showFilters: Boolean,
+    filterPage: String?,
+    source: String,
+    kind: String,
+    sources: List<Pair<String, String>>,
+    kindOptions: List<Pair<String, String>>,
+    onDismissFilters: () -> Unit,
+    onFilterPage: (String?) -> Unit,
+    onClear: () -> Unit,
+    onSource: (String) -> Unit,
+    onKind: (String) -> Unit,
+) {
+    val res = LocalResources.current
+    if (showFilters) {
+        JActionSheet(title = stringResource(R.string.inbox_filter_title), onDismiss = onDismissFilters, actions = listOf(
+            JAction(stringResource(R.string.inbox_filter_source, sources.firstOrNull { it.first == source }?.second
+                ?: stringResource(R.string.inbox_all_sources)), PhIcons.Tray) { onFilterPage("source") },
+            JAction(stringResource(R.string.inbox_filter_kind, kindLabel(res, kind).ifBlank {
+                if (kind == "agent") res.getString(R.string.inbox_kind_agent) else res.getString(R.string.inbox_all_kinds)
+            }), PhIcons.FunnelSimple) { onFilterPage("kind") },
+            JAction(stringResource(R.string.inbox_filter_clear), enabled = source.isNotEmpty() || kind.isNotEmpty()) {
+                // Clear Filters (InboxView.swift:768).
+                onClear()
+            },
+        ))
+    }
+    if (filterPage == "source") JSheet(onDismiss = { onFilterPage(null) }, title = stringResource(R.string.inbox_source)) {
+        // The source list can grow with connected accounts, so keep the choices scrollable.
+        androidx.compose.foundation.lazy.LazyColumn {
+            itemsIndexed(sources) { index, option ->
+                JGroupItem(GroupPosition.of(index, sources.size)) {
+                    JRow(option.second, onClick = {
+                        // A source chip (InboxView.swift:1263, :1294). A section-bar choice stays instant
+                        // (InboxView.swift:969): the list swaps at once, and that chip passes animated: false (:1292).
+                        onSource(option.first)
+                    }, trailing = { JRadio(source == option.first, null) })
+                }
+            }
+        }
+    }
+    if (filterPage == "kind") JActionSheet(title = stringResource(R.string.inbox_kind), onDismiss = { onFilterPage(null) },
+        actions = (listOf("" to res.getString(R.string.inbox_all_kinds)) + kindOptions).map { (value, label) ->
+            JAction(label, checked = kind == value) {
+                // A kind chip (InboxView.swift:1263, :1294).
+                onKind(value)
+            }
+        })
+}
+
+@Composable
+private fun InboxListControls(
+    isGlass: Boolean,
+    choices: List<InboxBar.Choice>,
+    chosen: String,
+    grouping: String,
+    sources: List<InboxSourceOption>,
+    kinds: List<Pair<String, String>>,
+    activeSource: String,
+    activeKind: String,
+    query: String,
+    onSelect: (Int) -> Unit,
+    onGrouping: (String) -> Unit,
+    onSelectSource: (String) -> Unit,
+    onSelectKind: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onQuery: (String) -> Unit,
+) {
+    val res = LocalResources.current
+    // The section bar (#9053): Needs you's rows in its tone, In progress and FYI's in the neutral one, Done and All none.
+    val bays = choices.map { choice ->
+        Bay(inboxChoiceTitle(choice.id), choice.count, Status.NeedsYou.takeIf { choice.id == InboxBar.ACTION },
+            countTone = when (choice.tone) { InboxBar.Tone.Needs -> Status.NeedsYou; InboxBar.Tone.Neutral -> Status.Idle; null -> null })
+    }
+    val selected = choices.indexOfFirst { it.id == chosen }
+    if (isGlass) {
+        val capsuleGroupings = if (chosen == InboxBar.DONE || chosen == InboxBar.WORKING) emptyList() else listOf(
+            JAction(res.getString(R.string.inbox_grouping_source), checked = grouping != InboxGroups.TIME) {
+                onGrouping(InboxGroups.SOURCE)
+            },
+            JAction(res.getString(R.string.inbox_grouping_time), checked = grouping == InboxGroups.TIME) {
+                onGrouping(InboxGroups.TIME)
+            },
+        )
+        JInboxSectionCapsule(bays = bays, selected = selected, onSelect = onSelect,
+            groupLabel = stringResource(R.string.inbox_grouping_title), groupActions = capsuleGroupings)
+        Spacer(Modifier.height(Tokens.Space.xs))
+        GlassInboxFilterStrip(sources = sources, kinds = kinds, activeSource = activeSource, activeKind = activeKind,
+            onSelectSource = onSelectSource, onSelectKind = onSelectKind, onClearAll = onClearAll)
+    } else {
+        // A search or a link can choose All or Done past the edge of a narrow bar: it scrolls them into sight, while
+        // Needs you stays at the start so its count is in sight from every choice (DESIGN_SYSTEM 3.4), and the edge
+        // that cuts choices off fades so the strip reads as one that scrolls.
+        QuickFilterBar(bays, selected = selected, onSelect = onSelect,
+            revealSelected = true, pinFirst = true, fadeCut = true)
+    }
+    Spacer(Modifier.height(Tokens.Space.s))
+    JSearchField(query, onQuery, stringResource(R.string.inbox_search_hint))
+}
+
+@Composable
+private fun InboxSectionHeader(
+    group: InboxGroup,
+    chosen: String,
+    subs: List<InboxShownGroup>,
+    sectionPickable: List<String>,
+    picked: Set<String>,
+    doneCount: Int,
+    expanded: List<String>,
+    sectionReader: InboxSectionReader,
+    onJump: () -> Unit,
+    onFold: (List<String>) -> Unit,
+    onClear: () -> Unit,
+    onPicked: (Set<String>) -> Unit,
+) {
+    val title = if (group.id == "working") group.title.text() else inboxGroupTitle(group)
+    val overflowAction = when {
+        sectionPickable.isNotEmpty() -> null
+        group.id == "done" && subs.isNotEmpty() -> JAction(stringResource(R.string.inbox_jump_to), onClick = onJump)
+        group.id in setOf("action", "fyi") && sectionReader.hasUnread(group) ->
+            JAction(stringResource(R.string.inbox_conversations_read_all), enabled = !sectionReader.busy,
+                onClick = { sectionReader.read(group) })
+        group.id == "noise" -> JAction(stringResource(R.string.inbox_clear_all), enabled = !sectionReader.busy,
+            onClick = onClear) // InboxView.swift:1143
+        else -> null
+    }
+    // Inside a choice the section's title stays as a heading with its actions and does not fold, as
+    // In progress's always does (#9053); under All a tap folds it as before.
+    val foldable = chosen == InboxBar.ALL && group.id != "working"
+    JSectionHeader(
+        title = title,
+        // Done with the hub's counts (#3016): all of it, as its groups add up, not just what is loaded.
+        count = if (group.id == "done") doneCount else group.count,
+        status = when (group.id) { "action" -> Status.NeedsYou; "working" -> Status.Working; else -> null },
+        trailing = if (!foldable) null else if (group.folded) stringResource(R.string.inbox_expand) else stringResource(R.string.inbox_collapse),
+        open = !group.folded, trailingIsFoldAction = true,
+        onClick = if (!foldable) null else ({
+            // The fold animates (InboxView.swift:1127, Done at :1029).
+            onFold(if (group.id in expanded) expanded - group.id else expanded + group.id)
+        }),
+        // A section without groups is one group: its tick picks it all, folded or not.
+        leading = if (sectionPickable.isNotEmpty()) ({ InboxGroupTick(sectionPickable, picked, title, onPicked) }) else null,
+        overflowActions = listOfNotNull(overflowAction),
+        action = when {
+            sectionPickable.isNotEmpty() -> null
+            group.id == "done" && subs.isNotEmpty() -> ({
+                JTextButton(stringResource(R.string.inbox_jump_to), onJump)
+            })
+            group.id in setOf("action", "fyi") && sectionReader.hasUnread(group) -> ({
+                JTextButton(stringResource(R.string.inbox_conversations_read_all), { sectionReader.read(group) },
+                    enabled = !sectionReader.busy)
+            })
+            group.id == "noise" -> ({
+                JTextButton(stringResource(R.string.inbox_clear_all), onClear, enabled = !sectionReader.busy)
+            })
+            else -> null
+        },
+    )
 }
 
 /**

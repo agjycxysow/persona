@@ -68,7 +68,7 @@ func lockConversationDelivery(ctx context.Context, tx pgx.Tx, machine, session s
 }
 
 func (d *DB) NoteConversationInputBlocked(ctx context.Context, machine, session string, epoch int64, input ConversationInput, reason string) error {
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
 			return err
 		}
@@ -85,7 +85,7 @@ func (d *DB) ResolveHistoricalConversationDelivery(ctx context.Context, machine,
 	if outcome != "accepted" && outcome != "rejected" {
 		return errors.New("invalid historical delivery outcome")
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
 			return err
 		}
@@ -143,7 +143,7 @@ func (d *DB) ResolveConversationInputManually(ctx context.Context, machine, sess
 	if err != nil {
 		return err
 	}
-	return conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		// Serialize idempotency with this root, even after the input settles.
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
@@ -162,6 +162,9 @@ func (d *DB) ResolveConversationInputManually(ctx context.Context, machine, sess
 			return err
 		}
 		if err := lockConversationDelivery(ctx, tx, machine, session, p.ExpectedEpoch, p.Input); err != nil {
+			return err
+		}
+		if err := requireNoInputDrainLease(ctx, tx, machine, session, p.Input.ClientMsgID); err != nil {
 			return err
 		}
 		if err := recordConversationInputResolution(ctx, tx, machine, session, actor, p, raw); err != nil {
@@ -203,9 +206,10 @@ func recordConversationInputResolution(ctx context.Context, tx pgx.Tx, machine, 
 	return err
 }
 
-// ConversationInputClaimCurrent is checked while WithConversationEpoch holds the
-// root SHARE lock through the RPC. Claim, settlement and operator replay all need
-// the exclusive root lock, so an attempt cannot change between this check/send.
+// ConversationInputClaimCurrent is checked after the drain took its input_drain
+// execution lease (#18578) and before its RPC. Expiry and operator replay refuse
+// while that lease is live, and claim and settlement need the exclusive root lock,
+// so an attempt cannot change between this check and its send.
 func (d *DB) ConversationInputClaimCurrent(ctx context.Context, machine, session string, epoch int64, input ConversationInput) (bool, error) {
 	var current bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_inputs i JOIN logical_conversations c ON c.machine_id=i.logical_machine AND c.session_id=i.logical_session WHERE i.logical_machine=$1 AND i.logical_session=$2 AND i.client_msg_id=$3 AND c.deleted_at IS NULL AND c.epoch=$4 AND i.epoch=$5 AND i.position=$6 AND i.dispatch_segment=$7 AND i.dispatch_machine=$8 AND i.dispatch_session=$9 AND i.dispatch_epoch=$10 AND i.delivery_version=$11 AND i.state='sending')`, machine, session, input.ClientMsgID, epoch, input.Epoch, input.Position, input.DispatchSegment, input.DispatchMachine, input.DispatchSession, input.DispatchEpoch, input.Version).Scan(&current)

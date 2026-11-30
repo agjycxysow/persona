@@ -645,29 +645,51 @@ describe("To-dos grouped by 常驻", () => {
     expect(visibleIds()).toEqual(["small-done-1", "small-done-2"]);
   });
 
-  it("renders a labeled Directions trigger in the top header under todos_v2=true and keeps legacy icon button when off (#17938)", async () => {
+  it("hides header Directions trigger & Board tab in todos_v2, puts external-sources entry on non-secretary direction headers, and preserves legacy header when off (#18716)", async () => {
+    localStorage.setItem("persona.todos.grouping", "direction");
     seed({
       todos: TODOS,
       todoBoard: null,
       assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: false },
     });
     await render();
+    // Legacy todos_v2=false keeps header target button, 3-option view switcher (List | Calendar | Board), and no header sources button on direction groups.
     expect(host.querySelector("[data-testid=todos-direction-details-trigger]")).toBeNull();
     expect(host.querySelector(`button[aria-label="${t("external-sources.direction_details")}"]`)).toBeTruthy();
+    expect(option(t("todos.view_list"))).toBeTruthy();
+    expect(option(t("todos.view_calendar"))).toBeTruthy();
+    expect(option(t("todos.view_board"))).toBeTruthy();
+    expect(host.querySelector("[data-testid=todo-direction-sources]")).toBeNull();
 
+    // todos_v2=true removes top-right Directions menu & Board tab, and places external-sources button on each non-secretary direction header.
+    await act(async () => root.unmount());
+    root = createRoot(host);
     seed({
       todos: TODOS,
       todoBoard: null,
       assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: true },
     });
     await render();
-    const trigger = host.querySelector<HTMLButtonElement>("[data-testid=todos-direction-details-trigger]")!;
-    expect(trigger).toBeTruthy();
-    expect(trigger.textContent).toContain(t("todos.header_directions"));
-    expect(trigger.getAttribute("aria-label")).toBe(t("external-sources.direction_details"));
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => trigger.click());
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(menuItems().map((el) => el.textContent?.trim())).toContain("Infrastructure");
+    expect(host.querySelector("[data-testid=todos-direction-details-trigger]")).toBeNull();
+    expect(host.querySelector(`header button[aria-label="${t("external-sources.direction_details")}"]`)).toBeNull();
+    expect(option(t("todos.view_list"))).toBeTruthy();
+    expect(option(t("todos.view_calendar"))).toBeTruthy();
+    expect(option(t("todos.view_board"))).toBeUndefined();
+
+    const [infraSec, productSec, secretarySec] = sections();
+    const infraSources = infraSec.querySelector<HTMLButtonElement>("[data-testid=todo-direction-sources]")!;
+    const productSources = productSec.querySelector<HTMLButtonElement>("[data-testid=todo-direction-sources]")!;
+    expect(infraSources).toBeTruthy();
+    expect(productSources).toBeTruthy();
+    expect(secretarySec.querySelector("[data-testid=todo-direction-sources]")).toBeNull();
+    expect(infraSources.getAttribute("aria-label")).toBe(t("todos.direction_sources_label", { direction: "Infrastructure" }));
+    expect(infraSources.className).toContain("touch-hit");
+
+    const pushSpy = vi.spyOn(history, "pushState");
+    const infraFold = infraSec.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(infraFold.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => infraSources.click());
+    expect(infraFold.getAttribute("aria-expanded")).toBe("true");
+    expect(pushSpy).toHaveBeenCalledWith({ fromTodos: true }, "", expect.stringContaining("direction=lead-b"));
   });
 });

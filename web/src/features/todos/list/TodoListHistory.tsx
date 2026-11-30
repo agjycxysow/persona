@@ -128,6 +128,7 @@ export function TodoListHistory({
                             onToggleReorganize={reorganizeProps?.onToggle}
                             slim={todosV2}
                             hideDirectionBadge={todosV2}
+                            contextGroupLabel={todosV2 && !bucket.uncategorized ? bucket.label : undefined}
                             parentGoalTitle={todo.part_of ? todosById.get(todo.part_of)?.title : undefined}
                             todosById={todosV2 && todo.wait != null ? todosById : undefined}
                             onSelect={openFromList}
@@ -157,6 +158,7 @@ export function TodoListHistory({
                               onToggleReorganize={reorganizeProps?.onToggle}
                               slim={todosV2}
                               hideDirectionBadge={todosV2}
+                              contextGroupLabel={todosV2 && !selectedBucket.uncategorized ? selectedBucket.label : undefined}
                               parentGoalTitle={todo.part_of ? todosById.get(todo.part_of)?.title : undefined}
                               todosById={todosV2 && todo.wait != null ? todosById : undefined}
                               onSelect={openFromList}

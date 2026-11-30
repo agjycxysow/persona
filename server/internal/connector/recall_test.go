@@ -83,3 +83,24 @@ func TestRecallerOfAProgramGoesByItsDeclaration(t *testing.T) {
 		t.Errorf("capabilities %v, without recall %v", got, without)
 	}
 }
+
+type recallWithoutActions struct{ plain }
+
+func (recallWithoutActions) CanRecall(action string, age time.Duration) bool {
+	return action == "message_send" && age <= 24*time.Hour
+}
+
+func (recallWithoutActions) Recall(context.Context, SentMessage) error { return nil }
+
+// A built-in connector that sends outside Actions (such as Inbox.Reply) can
+// still implement Recaller and pass Check without declaring CapActions.
+func TestRecallerWithoutActionsRegistersAndIsFound(t *testing.T) {
+	c := recallWithoutActions{}
+	if err := Check(c); err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	r, ok := RecallerOf(c)
+	if !ok || !r.CanRecall("message_send", time.Hour) || r.CanRecall("other", time.Hour) {
+		t.Fatalf("RecallerOf(non-actions) = %v, %v", r, ok)
+	}
+}

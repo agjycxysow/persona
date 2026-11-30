@@ -40,7 +40,7 @@ class ChatOutboxBubbleTest {
 
     @Test fun eachStateHasIOSsMarkAndMenu() {
         assertEquals(OutboxMark.Sending, outboxMark(DeliveryState.Sending))
-        assertEquals(OutboxMark.Waiting, outboxMark(DeliveryState.Queued))
+        assertEquals(OutboxMark.Sending, outboxMark(DeliveryState.Queued))
         assertEquals(OutboxMark.Waiting, outboxMark(DeliveryState.WaitingForNetwork))
         assertEquals(OutboxMark.Failed, outboxMark(DeliveryState.Refused))
         assertEquals(OutboxMark.Failed, outboxMark(DeliveryState.Rejected))
@@ -70,6 +70,25 @@ class ChatOutboxBubbleTest {
         assertEquals("Don't send", last(MessageExtras(delete = true, dontSend = true)))
         assertEquals("Cancel send", last(MessageExtras(delete = true)))
         assertEquals("Delete", last(MessageExtras(delete = true, dontSend = true), waiting.copy(pending = DeliveryState.Refused)))
+    }
+
+    /** A freshly queued message shows the quiet Sending clock without "Sends when connected" or the waiting menu. */
+    @Test fun aQueuedBubbleRendersAsSendingUntilWaitingForNetwork() {
+        var state by mutableStateOf(DeliveryState.Queued)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                OutboxBubble("Just tapped send", "m-queued", state, busy = false) {}
+            }
+        }
+        rule.onNodeWithText("Sends when connected").assertDoesNotExist()
+        val sendingMark = rule.onNodeWithContentDescription("Sending")
+        sendingMark.assertExists()
+        assertNull(sendingMark.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick))
+
+        rule.runOnIdle { state = DeliveryState.WaitingForNetwork }
+        rule.waitForIdle()
+        rule.onNodeWithText("Sends when connected").assertExists()
+        rule.onNodeWithContentDescription("Waiting for network, will send once connected").assertExists()
     }
 
     /** The waiting mark's menu: Retry now, then Don't send; also TalkBack's actions on the mark. */

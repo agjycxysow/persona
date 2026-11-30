@@ -25,10 +25,15 @@ data class ReconnectPolicy(
      * before the grace window existed: the screens then refetch what the gap may have missed when Online comes back.
      */
     val freshStartSurfaceMillis: Long = 1_500,
+    /**
+     * How long a newly created message keeps showing Sending while the connection is actively connecting or catching up
+     * on an available network (for example right after returning to the foreground).
+     */
+    val sendConnectGraceMillis: Long = 5_000,
 ) {
     init {
         require(dropGraceMillis >= 0 && restartGraceMillis >= 0 && restartWindowMillis >= 0)
-        require(otherStateDelayMillis >= 0 && freshStartSurfaceMillis >= 0)
+        require(otherStateDelayMillis >= 0 && freshStartSurfaceMillis >= 0 && sendConnectGraceMillis >= 0)
         require(firstRestartDelayMillis.first >= 0 && !firstRestartDelayMillis.isEmpty())
         require(restartRetryMillis.first >= 0 && !restartRetryMillis.isEmpty())
     }

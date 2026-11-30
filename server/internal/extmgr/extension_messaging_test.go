@@ -200,7 +200,8 @@ func TestExtensionMessaging(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Body.String(), "\x89PNG") {
 		t.Fatalf("media bytes: %d %q", w.Code, w.Body.String())
 	}
-	t.Run("avatars", func(t *testing.T) { checkMessagingSourcePictures(t, mux, master) })
+	phone := deviceToken("phone-messaging", roleFull) // one of the user's own signed-in apps
+	t.Run("avatars", func(t *testing.T) { checkMessagingSourcePictures(t, mux, master, phone) })
 	// A link escaped into one segment stays one: posts/{id} gets it.
 	if code, _ := call(t, mux, "GET", "/api/v1/messaging/examplechat/posts/https%3A%2F%2Fapplink.example.com%2Fp%3FpostId%3D7", master, ""); code == http.StatusNotFound {
 		t.Fatalf("an escaped link as a post id: %d", code)
@@ -213,10 +214,15 @@ func TestExtensionMessaging(t *testing.T) {
 	}
 
 	// A send reaches the extension every time (it drops a repeat by client_id itself): no receipt replays a refusal
-	// the user can fix (the hub keeps none for these routes: they are no extension's api prefix).
+	// the user can fix (the hub keeps none for these routes: they are no extension's api prefix). Only from the
+	// user's own device: the hub's token, even on loopback, is refused before the extension sees it
+	// (messaging_write_gate.go), so the extension's first send below is still s1.
 	send := `{"client_id": "0b6d3c1e-7f2a-4a55-9d8e-2c1a4f5b6e7d", "text": "hi"}`
+	if code, out := call(t, mux, "POST", "/api/v1/messaging/examplechat/conversations/good/messages", master, send); code != http.StatusForbidden || out["code"] != codeMessagingWriteNeedsDevice {
+		t.Fatalf("the hub's token sent a message: %d %v", code, out)
+	}
 	for i, want := range []string{"s1", "s2"} {
-		if code, out := call(t, mux, "POST", "/api/v1/messaging/examplechat/conversations/good/messages", master, send); code != 200 || out["message_id"] != want {
+		if code, out := call(t, mux, "POST", "/api/v1/messaging/examplechat/conversations/good/messages", phone, send); code != 200 || out["message_id"] != want {
 			t.Fatalf("send %d: %d %v", i, code, out)
 		}
 	}
@@ -269,7 +275,7 @@ func TestExtensionMessaging(t *testing.T) {
 
 // Use the installed program's ordinary app paths. The two accounts give the
 // same ref distinct pixels, and listing any page fetches zero pictures.
-func checkMessagingSourcePictures(t *testing.T, mux http.Handler, master string) {
+func checkMessagingSourcePictures(t *testing.T, mux http.Handler, master, phone string) {
 	t.Helper()
 	const source = "/api/v1/messaging/examplechat/"
 	const ref = "media/portrait.png?version=2"
@@ -304,11 +310,11 @@ func checkMessagingSourcePictures(t *testing.T, mux http.Handler, master string)
 		}
 	}
 	profile(north)
-	if code, body := call(t, mux, "POST", source+"messages/switch/actions/default", master, "{}"); code != 200 {
+	if code, body := call(t, mux, "POST", source+"messages/switch/actions/default", phone, "{}"); code != 200 {
 		t.Fatalf("switch default: %d %v", code, body)
 	}
 	profile(south)
-	if code, body := call(t, mux, "POST", source+"messages/switch/actions/default", master, "{}"); code != 200 {
+	if code, body := call(t, mux, "POST", source+"messages/switch/actions/default", phone, "{}"); code != 200 {
 		t.Fatalf("clear default: %d %v", code, body)
 	}
 	if code, body := call(t, mux, "GET", source+"users/portrait", master, ""); code != 200 || body["avatar"] != ref || body["avatar_url"] != nil {

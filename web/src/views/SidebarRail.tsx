@@ -128,7 +128,7 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false 
           p.k,
           p.to,
           pageLabel(p),
-          <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} size={16} templateSize={17} stroke={1.8} />,
+          <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={16} templateSize={17} stroke={1.8} />,
           p.badge !== undefined ? <span aria-hidden className={cx("absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-canvas", DOT_CLASS[p.badgeTone ?? "accent"])} /> : null,
           [p.title ?? p.label, p.badge ?? p.hint].filter((x) => x !== undefined).join(" · "),
           p.color,

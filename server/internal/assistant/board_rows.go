@@ -61,7 +61,7 @@ func (s *Service) boardRows(ctx context.Context, l i18n.Lang, web string, now ti
 	}
 	for _, a := range s.awaitingAcceptance(ctx) {
 		summary := i18n.T(l, "assistant-feishu_cards.board_verify", i18n.Args{"title": clip(oneLine(a.title), 40)})
-		verdict := verdictText(l, &a.ask, a.delivery)
+		verdict := clip(oneLine(verdictText(l, &a.ask, a.delivery)), decisionSummaryMaxRunes)
 		if a.ask.Conclusion { // the task's conclusion, as its card says it
 			summary = i18n.T(l, "assistant-feishu_cards.board_verdict", i18n.Args{"title": clip(oneLine(a.title), 40), "verdict": verdict})
 		}
@@ -155,6 +155,10 @@ func (s *Service) awaitingAcceptance(ctx context.Context) []awaitingAccept {
 // acceptanceRounds reads open asks. includeReturned is for the recheck sweep itself; every owner-facing projection
 // leaves returned rounds out, including legacy undecidable reviews and rechecks persisted by an older release.
 func (s *Service) acceptanceRounds(ctx context.Context, includeReturned bool) []awaitingAccept {
+	return s.acceptanceRoundsOf(ctx, includeReturned, nil)
+}
+
+func (s *Service) acceptanceRoundsOf(ctx context.Context, includeReturned bool, ids map[string]bool) []awaitingAccept {
 	b := &s.accept
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
@@ -162,9 +166,18 @@ func (s *Service) acceptanceRounds(ctx context.Context, includeReturned bool) []
 		return nil
 	}
 	asks := map[string]acceptAsk{}
-	for id, a := range b.asks {
-		if !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() {
+	add := func(id string, a *acceptAsk) {
+		if a != nil && !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() {
 			asks[id] = *a
+		}
+	}
+	if ids == nil {
+		for id, a := range b.asks {
+			add(id, a)
+		}
+	} else {
+		for id := range ids {
+			add(id, b.asks[id])
 		}
 	}
 	b.mu.Unlock()

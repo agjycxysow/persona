@@ -65,6 +65,20 @@ function triggerResize(target: HTMLElement, width: number) {
   }
 }
 
+function setHorizontalRect(el: Element, left: number, width: number) {
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+    top: 0,
+    bottom: 36,
+    left,
+    right: left + width,
+    width,
+    height: 36,
+    x: left,
+    y: 0,
+    toJSON: () => ({}),
+  });
+}
+
 function setRectTop(el: Element, top: number) {
   vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
     top,
@@ -330,7 +344,7 @@ describe("SettingsToc and SettingsChapter", () => {
     expect(scrollToSpy).toHaveBeenLastCalledWith({ top: 0, behavior: "auto" });
   });
 
-  it("updates active chapter on scroll including bottom-of-page fallback and scrolls active pill into view", async () => {
+  it("updates active chapter on scroll including bottom-of-page fallback and scrolls only the pill strip horizontally", async () => {
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
       cb(0);
       return 1;
@@ -345,30 +359,90 @@ describe("SettingsToc and SettingsChapter", () => {
             { id: "one", title: "One" },
             { id: "two", title: "Two" },
             { id: "three", title: "Three" },
+            { id: "four", title: "Four" },
           ]}
         />,
       );
     });
 
     const scroller = host.querySelector<HTMLElement>('[data-testid="scroller"]')!;
+    const scrollerScrollToSpy = vi.fn();
+    scroller.scrollTo = scrollerScrollToSpy;
+
+    const strip = host.querySelector<HTMLDivElement>('[data-settings-toc="pills"] > div')!;
+    const stripScrollToSpy = vi.fn((arg?: ScrollToOptions | number, _y?: number) => {
+      if (typeof arg === "object" && arg && typeof arg.left === "number") strip.scrollLeft = arg.left;
+    });
+    strip.scrollTo = stripScrollToSpy;
+    strip.scrollLeft = 0;
+    setHorizontalRect(strip, 20, 200); // visible x: [20, 220]
+
     const pills = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="pills"] button')];
     const pillScrollSpy = vi.fn();
     for (const pill of pills) pill.scrollIntoView = pillScrollSpy;
 
-    const [one, two, three] = [...host.querySelectorAll("[data-settings-chapter]")];
+    const [one, two, three, four] = [...host.querySelectorAll("[data-settings-chapter]")];
+
+    // Case 1: active pill is already fully inside the strip -> no-op, never touches outer scroller or scrollIntoView.
+    setHorizontalRect(pills[1], 80, 90); // [80, 170] inside [20, 220]
     scroller.scrollTop = 420;
     setRectTop(one, -400);
     setRectTop(two, 40);
     setRectTop(three, 480);
+    setRectTop(four, 960);
 
     await act(async () => scroller.dispatchEvent(new Event("scroll")));
     expect(pills[1].getAttribute("aria-current")).toBe("location");
-    expect(pillScrollSpy).toHaveBeenCalledWith({ inline: "nearest", block: "nearest", behavior: "smooth" });
+    expect(pillScrollSpy).not.toHaveBeenCalled();
+    expect(stripScrollToSpy).not.toHaveBeenCalled();
+    expect(scrollerScrollToSpy).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(420);
 
-    // Bottom-of-page fallback highlights the final chapter even though its top is below threshold.
-    setScrollerGeometry(scroller, { width: 700, clientHeight: 600, scrollHeight: 2400, scrollTop: 1790 });
+    // Case 2: active pill overflows the right edge of the strip -> scroll strip right to nearest edge.
+    setHorizontalRect(pills[2], 190, 90); // [190, 280], overflows right edge 220 by 60px
+    scroller.scrollTop = 900;
+    setRectTop(one, -880);
+    setRectTop(two, -440);
+    setRectTop(three, 40);
+    setRectTop(four, 520);
+
     await act(async () => scroller.dispatchEvent(new Event("scroll")));
     expect(pills[2].getAttribute("aria-current")).toBe("location");
+    expect(pillScrollSpy).not.toHaveBeenCalled();
+    expect(stripScrollToSpy).toHaveBeenCalledTimes(1);
+    expect(stripScrollToSpy).toHaveBeenLastCalledWith({ left: 60, behavior: "smooth" });
+    expect(scrollerScrollToSpy).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(900);
+
+    // Case 3: active pill overflows the left edge of the strip -> scroll strip left to nearest edge, respecting reduced motion.
+    motionState.reduced = true;
+    strip.scrollLeft = 100;
+    setHorizontalRect(pills[0], -15, 80); // [-15, 65], overflows left edge 20 by -35px -> left = 65
+    scroller.scrollTop = 10;
+    setRectTop(one, 10);
+    setRectTop(two, 450);
+    setRectTop(three, 930);
+    setRectTop(four, 1410);
+
+    await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    expect(pills[0].getAttribute("aria-current")).toBe("location");
+    expect(pillScrollSpy).not.toHaveBeenCalled();
+    expect(stripScrollToSpy).toHaveBeenCalledTimes(2);
+    expect(stripScrollToSpy).toHaveBeenLastCalledWith({ left: 65, behavior: "auto" });
+    expect(scrollerScrollToSpy).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(10);
+
+    // Case 4: bottom-of-page fallback highlights the final chapter and falls back to scrollLeft when strip.scrollTo is unavailable.
+    Reflect.deleteProperty(strip, "scrollTo");
+    Object.defineProperty(strip, "scrollTo", { configurable: true, value: undefined });
+    strip.scrollLeft = 65;
+    setHorizontalRect(pills[3], 210, 70); // [210, 280], overflows right edge 220 by 60px -> left = 125
+    setScrollerGeometry(scroller, { width: 700, clientHeight: 600, scrollHeight: 2400, scrollTop: 1790 });
+    await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    expect(pills[3].getAttribute("aria-current")).toBe("location");
+    expect(pillScrollSpy).not.toHaveBeenCalled();
+    expect(strip.scrollLeft).toBe(125);
+    expect(scroller.scrollTop).toBe(1790);
   });
 
   it("localizes the TOC heading across en, zh-Hans, and ja", async () => {

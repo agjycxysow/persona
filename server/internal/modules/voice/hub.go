@@ -315,9 +315,11 @@ func sessionPath(machine, session string) string {
 
 // itemsPage is a page of a conversation's transcript as the hub serves it.
 type itemsPage struct {
-	Items     []proto.Item `json:"items"`
-	MoreAfter bool         `json:"more_after"`
-	ToSeq     int          `json:"to_seq"`
+	Items          []proto.Item `json:"items"`
+	MoreAfter      bool         `json:"more_after"`
+	ToSeq          int          `json:"to_seq"`
+	CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+	History        string       `json:"history,omitempty"`
 }
 
 // last is the last seq the page covers.
@@ -336,6 +338,21 @@ func (h *hubClient) lastSeq(ctx context.Context, machine, session string) (int, 
 		return 0, err
 	}
 	return page.last(), nil
+}
+
+// lastBase returns the conversation's tail cursor for a channel run (preferring committed_to_seq when a synthetic
+// live projection is active), the watch cursor (always the current tail), its history generation, and whether
+// committed_to_seq anchored the base.
+func (h *hubClient) lastBase(ctx context.Context, machine, session string) (base, watch int, history string, committed bool, err error) {
+	page, err := h.lastTurns(ctx, machine, session, 1)
+	if err != nil {
+		return 0, 0, "", false, err
+	}
+	watch = page.last()
+	if page.CommittedToSeq != nil && *page.CommittedToSeq >= 0 && *page.CommittedToSeq < watch {
+		return *page.CommittedToSeq, watch, page.History, true, nil
+	}
+	return watch, watch, page.History, false, nil
 }
 
 // lastTurns is the conversation's last n exchanges.

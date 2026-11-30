@@ -146,6 +146,19 @@ func activeRuns(f *Facts, now time.Time) []run {
 				break
 			}
 		}
+		if f.Canonical != nil {
+			if f.Canonical.ExecutionState == "waiting_agent_input" {
+				for i := range f.Interactions {
+					c := &f.Interactions[i]
+					if c.ID == string(f.Canonical.AskID) && cardForRun(c, a) {
+						r.card = c
+						break
+					}
+				}
+			}
+			out = append(out, r)
+			continue
+		}
 		var userCard, heldCard *proto.Interaction
 		for i := range f.Interactions {
 			c := &f.Interactions[i]
@@ -198,6 +211,23 @@ func asksBefore(c, d *proto.Interaction) bool {
 		return c.CreatedAt.Before(d.CreatedAt)
 	}
 	return c.ID < d.ID
+}
+
+func externalRunActive(f *Facts) bool {
+	return f.TodosV2 && f.ExternalRun != nil &&
+		(f.ExternalRun.Status == assistantwire.TodoExternalRunStatusRunning || f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting)
+}
+
+func (r *reading) externalRunWorkLine(p *placement) {
+	run := r.f.ExternalRun
+	p.Line, p.Since = line(assistantwire.TodoLineKeyWorking, "run", run.Source, "text", cmp.Or(run.Summary, string(run.Status))), utc(run.UpdatedAt)
+}
+
+func (r *reading) externalRunEndLine(p *placement) {
+	if run := r.f.ExternalRun; r.f.TodosV2 && run != nil &&
+		(run.Status == assistantwire.TodoExternalRunStatusFailed || run.Status == assistantwire.TodoExternalRunStatusCancelled) {
+		p.Line, p.Since = line(assistantwire.TodoLineKeyFinished, "run", run.Source), utc(run.UpdatedAt)
+	}
 }
 
 // runReading is how run r stands: the first that holds of offline, asks, a usage limit, interrupted, awaits a reply,

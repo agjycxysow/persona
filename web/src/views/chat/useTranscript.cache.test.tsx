@@ -614,6 +614,16 @@ describe("other chats' memory cache", () => {
     push({ items: [], history: "v2" });
     expect(readMemoryPage(scope, "m", "agent")).toBeNull();
   });
+
+  it("does not overwrite the cached page with a degraded partial durable fallback", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true });
+    expect(shown.partial).toBe(true);
+    expect(shown.notLive).toBe(true);
+    // Preserves the newer cached answer in storage instead of replacing it with the truncated partial page.
+    expect(readFeedCache(scope)?.items.map((row) => row.id)).toEqual(["question", "answer"]);
+  });
 });
 
 describe("recovering from a failed first read", () => {

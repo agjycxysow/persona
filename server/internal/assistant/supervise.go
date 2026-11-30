@@ -657,6 +657,13 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 	if guard != nil && !guard(t) {
 		return *v, false, nil
 	}
+	var run *db.TodoExternalRunReview
+	if len(guards) > 0 {
+		run = guards[0].ExternalRun
+	}
+	if run != nil && s.todoDB() != nil && s.supervisionDB() == nil {
+		return Supervision{}, false, errors.New("to-do supervision store unavailable")
+	}
 	var direction *string
 	if len(guards) > 0 && (!guards[0].DirectionIfEmpty || t.DirectionID == "") {
 		direction = guards[0].DirectionID
@@ -729,6 +736,10 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 			cur.DirectionID, cur.directionStored = *direction, true
 		}
 		cur.Supervision = next
+		if run != nil {
+			cur.ExternalRun = cloneExternalRun(&run.Next)
+			cur.UpdatedAt = now.UTC()
+		}
 	}
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)

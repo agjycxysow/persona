@@ -18,6 +18,7 @@ import { navigate } from "../../lib/router";
 import { hubHas, refreshTodos, useStore } from "../../lib/store";
 import { askOptions, type AskOption, type AskResponse, type Todo, type TodoAsk } from "../../lib/todos";
 import { Button, cx, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
+import { useClamped } from "../../ui/use-clamped";
 import type { MenuItem } from "../../ui/menu-model";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { BriefingMark } from "./BriefingMark";
@@ -217,6 +218,35 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
   ];
   const fallback = defaultLine(ask);
   const question = ask.question || ask.verdict;
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    setExpanded(false);
+  }, [todo.id, ask.asked_at]);
+  const questionClamp = useClamped<HTMLParagraphElement>(expanded, "y", question);
+  const backgroundClamp = useClamped<HTMLParagraphElement>(expanded, "y", ask.background);
+  const leadsListRef = useRef<HTMLUListElement>(null);
+  const [leadsCut, setLeadsCut] = useState(false);
+  const leadsSignature = JSON.stringify(options.map((o) => [o.label, o.leads_to ?? ""]));
+  useLayoutEffect(() => {
+    const ul = leadsListRef.current;
+    if (!ul || expanded) return;
+    const measure = () => {
+      const items = ul.querySelectorAll<HTMLElement>("[data-decision-leads]");
+      let overflow = false;
+      for (const el of items) {
+        if (el.scrollHeight > el.clientHeight + 1) {
+          overflow = true;
+          break;
+        }
+      }
+      setLeadsCut(overflow);
+    };
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    ro?.observe(ul);
+    return () => ro?.disconnect();
+  }, [expanded, leadsSignature]);
+  const canExpand = expanded || questionClamp.cut || backgroundClamp.cut || leadsCut;
 
   return (
     <div data-needs-row={rowKey} data-decision-row={ask.why_owner || ""} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
@@ -228,19 +258,19 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           <span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span>
         </div>
       )}
-      <p data-decision-question className="text-[13.5px] font-medium select-text [overflow-wrap:anywhere]">
+      <p ref={questionClamp.ref} data-decision-question className={`text-[13.5px] font-medium select-text whitespace-pre-wrap [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-5"}`}>
         {question}
       </p>
       <EvidenceLink link={ask.link} todoId={todo.id} />
       {ask.background && (
-        <p data-decision-background className="line-clamp-2 text-[12px] text-ink-2 [overflow-wrap:anywhere]" title={ask.background}>
+        <p ref={backgroundClamp.ref} data-decision-background className={`text-[12px] text-ink-2 [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`} title={ask.background}>
           {ask.background}
         </p>
       )}
       {options.length > 0 && (
-        <ul className="flex min-w-0 flex-col gap-0.5 text-[12px] text-ink-2">
+        <ul ref={leadsListRef} className="flex min-w-0 flex-col gap-0.5 text-[12px] text-ink-2">
           {options.map((o, i) => (
-            <li key={i} data-decision-leads className="line-clamp-2 [overflow-wrap:anywhere]" title={o.leads_to ? t("assistant-decisionrow.leads", { option: o.label, leads: o.leads_to }) : o.label}>
+            <li key={i} data-decision-leads className={`[overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`} title={o.leads_to ? t("assistant-decisionrow.leads", { option: o.label, leads: o.leads_to }) : o.label}>
               <span className="font-medium text-ink">{o.label}</span>
               {i === 0 && <RecommendedTag />}
               {o.leads_to ? t("assistant-decisionrow.leads_to", { leads: o.leads_to }) : ""}
@@ -254,6 +284,17 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           {fallback && ask.cost_of_waiting ? t("assistant-decisionrow.separator") : ""}
           {ask.cost_of_waiting && <span data-decision-cost>{t("assistant-decisionrow.cost", { cost: ask.cost_of_waiting })}</span>}
         </p>
+      )}
+      {canExpand && (
+        <button
+          type="button"
+          data-decision-expand
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="self-start rounded-full text-label text-accent-ink hover:underline"
+        >
+          {expanded ? t("assistant-decisionrow.show_less") : t("assistant-decisionrow.show_more")}
+        </button>
       )}
       {/* held for the briefing (#5803): nothing was pushed for it, which is why it did not ring */}
       {!hideBriefingMark && ask.for_briefing && answering.state !== "done" && !replyDone && <BriefingMark />}

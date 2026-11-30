@@ -637,7 +637,7 @@ func TestMentionChannelAskAgainStaysPublic(t *testing.T) {
 		r, live = s.channelRunByID("examplechat_om_public")
 		return live != nil
 	})
-	if !s.askAgain(ctx, r, live, 0) {
+	if !s.askAgain(ctx, r, live, 0, "", false) {
 		t.Fatal("the public turn was not asked again")
 	}
 	f.mu.Lock()

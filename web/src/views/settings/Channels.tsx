@@ -14,7 +14,7 @@ import {
 import { canSendStep, fieldInput } from "../../lib/connectors";
 import { ConnectorExternalSourceSettings } from "../../features/external-sources/ExternalSourceSettingsEntry";
 import { lazyPage } from "../../lib/lazy-page";
-import { otherManager, ownedSub, useChosenManager } from "../../lib/manager-choice";
+import { otherManager, useChosenManager } from "../../lib/manager-choice";
 import { isOpenBeside } from "./open-beside";
 import { ago, safeWebURL } from "../../lib/format";
 import { useStore } from "../../lib/store";
@@ -99,7 +99,7 @@ export function ChannelLink({ id, manager, onOpen }: { id: string; manager?: str
  *  its state under its name, so the narrow column shows the name whole. */
 export function ChannelList({ onOpen, onMarketItem, openBeside, manager }: { onOpen: (id: string) => void; onMarketItem: (market: string, plugin: string) => void; openBeside?: string | null; manager?: string }) {
   // the current assistant's channels (docs/assistant/managers.md "The current assistant"), asked of it by name (none for
-  // the default); a row opens its copy (`<id>@<manager>`)
+  // the default). Settings keeps the list's scope when a row opens.
   const chosen = useChosenManager();
   const picked = manager ?? chosen;
   const owner = manager ?? otherManager(chosen ?? undefined);
@@ -157,7 +157,7 @@ export function ChannelList({ onOpen, onMarketItem, openBeside, manager }: { onO
                 key={c.id}
                 type="button"
                 aria-current={current || undefined}
-                onClick={() => (c.source === "market" && c.market && c.plugin ? onMarketItem(c.market, c.plugin) : onOpen(ownedSub(c.id, owner)))}
+                onClick={() => (c.source === "market" && c.market && c.plugin ? onMarketItem(c.market, c.plugin) : onOpen(c.id))}
                 className={cx("flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors", current ? "bg-accent-tint" : "hover:bg-hover")}
                 style={{ animation: `fade-up 320ms ${EASE} ${Math.min(i, 8) * 30}ms both` }}
               >

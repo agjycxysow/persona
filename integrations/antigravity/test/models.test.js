@@ -587,6 +587,27 @@ test('default runtime discovers models once at startup and refreshes on demand w
   assert.equal(modelsCalls().length, 2, 'expired TTL refreshes on demand')
 })
 
+test('the companion entry leaves catalog discovery on demand (#18722)', () => {
+  const source = readFileSync(new URL('../companion.mjs', import.meta.url), 'utf8')
+  const call = /\bcreateAgyRuntime\s*\(\s*\{/.exec(source)
+  assert.ok(call, 'The companion must call createAgyRuntime with an options object')
+
+  const start = source.indexOf('(', call.index) + 1
+  let end = start
+  let depth = 1
+  for (; end < source.length && depth > 0; end++) {
+    if (source[end] === '(') depth++
+    else if (source[end] === ')') depth--
+  }
+  assert.equal(depth, 0, 'The createAgyRuntime call must have a matching closing parenthesis')
+
+  const args = source.slice(start, end - 1)
+  for (const [, interval] of args.matchAll(/[,{]\s*(?:catalogEveryMs|'catalogEveryMs'|"catalogEveryMs")\s*:\s*([^,}]*)/g)) {
+    assert.equal(interval.trim(), '0', 'Periodic catalog refresh must stay disabled in the production companion. ' +
+      'Each refresh cold-starts agy and signs in again. Picker refreshes and on-demand lookups after TTL expiry are sufficient.')
+  }
+})
+
 test('timed catalog refresh waits for a pending permission before discovery', { timeout: 10_000 }, async (t) => {
   const f = await fixture(t, { noStart: true, catalogEveryMs: 1000, catalogIdleMs: 10 })
   await until('startup discovery finishes', () => f.modelsCalls().length === 1 && f.n.last('runtime.launchers')?.launchers[0].models.length === entries.length)

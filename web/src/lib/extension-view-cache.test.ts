@@ -86,13 +86,12 @@ describe("an extension page's last view", () => {
   it("is never shown for another manager, nor for a UI version the page is not drawn with now", () => {
     cache.keepView(key({ manager: "m-1" }), view("of m-1"));
     expect(cache.readKeptView(page, [7, 8], "m-2")).toBeNull();
-    // before the roster names the default: the last one drawn
-    expect(cache.readKeptView(page, [7, 8])?.view.sections[0].items[0]).toMatchObject({ text: "of m-1" });
 
     cache.keepView(key({ version: 7, manager: "m-2" }), view("native of m-2"));
     // a hub drawing over HTTP only: the socket's drawing is not its
     expect(cache.readKeptView(page, [8], "m-2")).toBeNull();
     expect(cache.readKeptView(page, [7, 8], "m-2")?.key.version).toBe(7);
+    expect(cache.readKeptView(page, [7, 8], "m-1")?.view).toEqual(view("of m-1"));
     // an older or newer web's drawing never
     cache.keepView(key({ version: 6, manager: "m-3" }), view("old"));
     cache.keepView(key({ version: 9, manager: "m-3" }), view("new"));
@@ -160,11 +159,15 @@ describe("an extension page's last view", () => {
     expect(cache.readKeptView(page, [8], "m-1")?.view.sections[0].items[0]).toMatchObject({ text: "of hub one" });
   });
 
-  it("does not answer for a writer from before a sign-out", () => {
-    stored.delete("persona.token");
-    expect(cache.keepView(key(), view())).toBe(false);
+  it("rejects reads and writes from a retired sign-in scope", () => {
+    const oldScope = feed.feedCacheScope();
+    cache.keepView(key(), view("previous sign-in"));
+    stored.set("persona.token", "jd_other_account");
+    expect(cache.keepView(key(), view("late answer"), oldScope)).toBe(false);
     expect(cache.readKeptView(page, [8], "m-1")).toBeNull();
-    expect(kept()).toHaveLength(0);
+    expect(cache.keepView(key(), view("new sign-in"))).toBe(true);
+    expect(cache.readKeptView(page, [8], "m-1", oldScope)).toBeNull();
+    expect(cache.readKeptView(page, [8], "m-1")?.view).toEqual(view("new sign-in"));
   });
 
   it("drops an unreadable entry and degrades quietly without storage", () => {

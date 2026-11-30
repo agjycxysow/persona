@@ -369,7 +369,14 @@ func (r *run) bitableBody(ctx context.Context, token string) (string, error) {
 			if tok != "" {
 				q["page_token"] = tok
 			}
-			if err := r.sess.getJSON(ctx, request{family: famBitable, op: "list records", path: base + "/" + pathEsc(t.TableID) + "/records", query: q}, &data); err != nil {
+			if err := r.sess.getJSON(ctx, request{
+				family: famBitable,
+				op:     "search records",
+				method: "POST",
+				path:   base + "/" + pathEsc(t.TableID) + "/records/search",
+				query:  q,
+				body:   map[string]any{},
+			}, &data); err != nil {
 				return "", err
 			}
 			for _, it := range data.Items {

@@ -69,18 +69,33 @@ func (s *Service) recallChannelRun(ch, ref, msgID string) {
 
 // runMessageIn: the run's message is in its conversation now (false when that can't be read).
 func (s *Service) runMessageIn(ctx context.Context, r *channel.Run) bool {
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	if s.call(ctx, r.MachineID, DeviceSessionItems, map[string]any{"session_id": r.SessionID, "after_seq": r.Base, "lazy_images": true}, &res) != nil {
-		return false
-	}
 	c := &s.chans
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if r.Head || len(r.MsgIDs) == 0 && r.Probe == "" {
+	base, baseHistory := r.Base, r.BaseHistory
+	msgIDs := slices.Clone(r.MsgIDs)
+	head, probe := r.Head, r.Probe
+	c.mu.Unlock()
+	var res struct {
+		Items   []proto.Item `json:"items"`
+		ToSeq   int          `json:"to_seq"`
+		History string       `json:"history"`
+	}
+	if s.call(ctx, r.MachineID, DeviceSessionItems, map[string]any{"session_id": r.SessionID, "after_seq": base, "lazy_images": true}, &res) != nil {
+		return false
+	}
+	if head || len(msgIDs) == 0 && probe == "" {
 		return len(res.Items) > 0 // a new conversation's first message: in once it has anything
 	}
+	c.mu.Lock()
 	_, ok := r.Find(res.Items, nil)
-	return ok
+	c.mu.Unlock()
+	if ok || base <= 0 || len(msgIDs) == 0 {
+		return ok
+	}
+	historyChanged := baseHistory != "" && res.History != "" && res.History != baseHistory
+	shrunk := res.ToSeq > 0 && res.ToSeq < base
+	if !historyChanged && !shrunk {
+		return false
+	}
+	return len(locateItemsByMsgID(ctx, busTranscript{s: s, machine: r.MachineID, session: r.SessionID}, msgIDs)) > 0
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/state"
 	"github.com/nwverse/persona/server/internal/assistant/todo/state/stateadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
@@ -29,7 +30,22 @@ func (o Observation) Record() Record { return Record(stateadapt.Store(o.snapshot
 // Restore reads the canonical state and translates either missing axis from the legacy row.
 // A Someday date stops deferring the to-do once the date arrives.
 func Restore(record Record, doneAt, seenAt, somedayUntil *time.Time, doneBy, startError, id, supervision, review, wait, ask string) (Observation, error) {
-	someday := somedayUntil != nil && time.Now().Before(*somedayUntil)
+	return restoreAt(time.Now(), record, doneAt, seenAt, somedayUntil, doneBy, startError, id, supervision, review, wait, ask)
+}
+
+// ReadDisplay restores the row using the same upgrade rules as the writer.
+func ReadDisplay(row db.TodoStateRow, id string, now time.Time) (assistantwire.TodoDisplayState, error) {
+	l := row.Legacy
+	observed, err := restoreAt(now, row.State, l.DoneAt, l.SeenAt, l.SomedayUntil, l.DoneBy, l.StartError,
+		id, row.SupervisionState, string(row.SupervisionReview), string(row.SupervisionWait), string(row.LegacyAsk))
+	if err != nil {
+		return assistantwire.TodoDisplayState{}, err
+	}
+	return stateadapt.DisplayOf(observed.snapshot), nil
+}
+
+func restoreAt(now time.Time, record Record, doneAt, seenAt, somedayUntil *time.Time, doneBy, startError, id, supervision, review, wait, ask string) (Observation, error) {
+	someday := somedayUntil != nil && now.Before(*somedayUntil)
 	if record.Lifecycle == "someday" && !someday {
 		record.Lifecycle = "open"
 	}

@@ -10,6 +10,14 @@ Both are read from what the assistant manager records anyway; nothing is sampled
 The code is `server/internal/assistant/north_star.go` (readout, recording, route, briefing lines) and
 `server/internal/db/north_star.go` (queries).
 
+Two additive lenses keep the interruption number from being optimized in the wrong direction. Minimizing interruptions
+alone rewards saying nothing: a direction that stops reporting looks exactly like a quiet, healthy one. The
+`proactive_sync` lens therefore measures how many active directions proactively reported progress in the last 24 hours,
+and the interruption object also splits out **repeated** items and the **pending-authorization** backlog. All three are
+derived from settings and rows the hub already keeps: no migration, no new event, and no new recorded field. Following
+the counting-rules direction in #11399, this is "derived before new": a longer history for proactive coverage would be
+the only part that needs a new minimal event, and is left as a follow-up.
+
 ## Interruptions
 
 A day is the owner's calendar day in the assistant's time zone (`timezone` in the assistant's settings, else the
@@ -57,6 +65,25 @@ never missing while records exist. It is when recording began:
 - `notify_user` calls before then were never kept.
 - When the day starts before recording began, `partial` is `true`. The briefing then says "partly unknown", or
   "unknown (not recorded yet)" when nothing at all was recorded.
+
+### Repeat and pending-authorization diagnostics
+
+Two diagnostics are derived from data the interruption count already loads:
+
+- `repeated_sources` is the number of aggregated `sources` rows with `count >= 2`, and `repeated_items` is
+  `Σ (count - 1)` over them. They answer "how much of the interruption total is the same origin telling me again?".
+  This is a drill-down-able **upper bound**, not an exact duplicate count: two different same-kind reminders for the
+  same category/source/kind/machine/session/todo key are grouped as one repeated source too. The `sources` rows list the
+  concrete session, task and kind, so a person can audit each one. Counting the *same reminder re-sent N times* exactly
+  would need a correlation key on `notify_user`/nudge records (a new event or field) and is a deliberate follow-up.
+- `pending_authorization: {count, oldest_wait_seconds}` counts `authorization` cards (`permission`/`plan`) that were
+  dispatched within the window (the same notified branch that counts them, after the auto-authorized and probe cases)
+  and were still unresolved at the window end. The point-in-time predicate is
+  `resolved_at > until`, or — with no `resolved_at` — exactly `status = 'pending'`. A card resolved at or before `until`
+  is not pending then; a non-pending terminal status without a `resolved_at` is abnormal data and is not counted. The
+  columns `interactions.status` and `interactions.resolved_at` have existed since the initial schema, so this needs no
+  migration. `oldest_wait_seconds` is the largest `until - user_notified_at` among the counted cards; the briefing
+  renders it as a compact `40m`/`3h`/`2d` age.
 
 ## Availability
 
@@ -111,6 +138,46 @@ Not covered:
 - The processes the node restarts on its own without a send (compaction, a background task waking the conversation).
 - Pushes other than `notify_user` (turn-finished pushes, task notices).
 
+## Proactive sync coverage
+
+`proactive_sync` is a **current as-of gauge**, not a windowed history. It reuses the exact 24-hour rule the leader
+brief uses for a fresh `leader_progress`:
+
+- `directions` is the denominator: the currently registered leader conversations (`assistant.leaders`), defensively
+  skipping a registered id whose direction record is marked ended. An id that only exists in the `assistant.directions`
+  map but is no longer a registered leader is not counted.
+- A direction is `covered_24h` when its latest `progress.at` is strictly inside `(as_of - 24h, as_of]`. Exactly 24 hours
+  is not covered (the existing brief test is `< 24h`), and a future `progress.at` is rejected as clock skew.
+- `covered` / `directions` gives `rate`. `needs_you` counts covered reports whose latest `needs_you` text is
+  non-blank after trimming. `stuck_reported_24h` counts `assistant.leader_reports` `stuck` timestamps inside the same
+  half-open window. `directions` (the per-row array, JSON key `rows`) lists every counted leader with its coverage,
+  latest progress time and needs-you flag; the full-access route may carry session ids here, like `sources`.
+
+Unknown and zero are kept distinct:
+
+- If the `assistant.directions` setting has **never existed**, the gauge is `unknown: true` and `rate` is `null`
+  ("unknown never zero"). A setting that exists but simply has no progress for a leader is a real "never synced" row,
+  not unknown.
+- With no registered leaders (`directions: 0`, for example a main-chat-only setup), `rate` is `null` and the briefing
+  omits the sync line rather than show a meaningless "0 directions".
+
+Because only the **latest** progress is stored on each direction (there is no progress history or event), the gauge is
+only honest for the reading moment. The server fills it solely for a current-day read (`northStarQuery.SyncAt`
+non-zero): the route sets it for the default day or an explicit today, today's brief call passes `now`, and the CLI
+sets it for a today read. Past `--date` reads, the brief's yesterday comparison and the four-week weekly view leave
+`SyncAt` zero, so `proactive_sync` is omitted from their JSON. An event that records each progress report would be the
+way to support historical and weekly coverage; #11399 is the home for that counting registry decision.
+
+Provenance for the future registry:
+
+| Number | Derived from | New event / migration? | Window / limit |
+| --- | --- | --- | --- |
+| `proactive_sync.rate` | `assistant.directions` latest `progress.at` + `assistant.leaders` | No / no | As-of `(now-24h, now]`; current day only |
+| `proactive_sync.needs_you` | latest `progress.needs_you` | No / no | Covered rows only |
+| `proactive_sync.stuck_reported_24h` | `assistant.leader_reports` `stuck` | No / no | `(now-24h, now]` |
+| `interruptions.repeated_*` | the readout's own `sources` aggregation | No / no | The interruption day window |
+| `interruptions.pending_authorization` | `interactions.status` / `resolved_at` | No / no | Dispatched in the day window, pending at its end |
+
 ## HTTP contract
 
 `GET /api/v1/assistant/north-star` belongs to the assistant manager and needs the full-access role (403 otherwise).
@@ -140,7 +207,9 @@ answers 503. The answer (abridged):
     },
     "excluded": {"supervisor_routed": 2, "supervisor_held": 1, "supervisor_escalated": 1, "auto_authorized": 1, "probe": 2, "notify_missed": {"no_device": 1}, "call_skipped": {"cap": 1}},
     "sources": [{"category": "action_card", "source": "task", "kind": "question", "machine_id": "<machine>",
-                 "session_id": "<session>", "todo_id": "<task>", "title": "Fix the build", "count": 2}]
+                 "session_id": "<session>", "todo_id": "<task>", "title": "Fix the build", "count": 2}],
+    "repeated_sources": 1, "repeated_items": 1,
+    "pending_authorization": {"count": 1, "oldest_wait_seconds": 5400}
   },
   "availability": {
     "attempts": 6, "ok": 2, "failed": 3, "unknown": 1, "rate": 0.333,
@@ -151,9 +220,18 @@ answers 503. The answer (abridged):
     "split": {"at": "2026-11-11T12:00:00+08:00", "before": {"attempts": 3, "ok": 1, "failed": 2, "unknown": 0, "rate": 0.333},
               "after": {"attempts": 3, "ok": 1, "failed": 1, "unknown": 1, "rate": 0.333}},
     "gaps": []
+  },
+  "proactive_sync": {
+    "window_hours": 24, "as_of": "2026-11-11T15:00:00+08:00",
+    "directions": 1, "covered": 1, "rate": 1, "needs_you": 1, "stuck_reported_24h": 0,
+    "rows": [{"session_id": "<leader>", "covered_24h": true,
+              "last_progress_at": "2026-11-11T13:00:00+08:00", "needs_you": true}]
   }
 }
 ```
+
+`proactive_sync` is present only for a current-day read and omitted for a past `date`; when the directions setting was
+never recorded it reads `"unknown": true, "rate": null`. The repeat and pending fields are always present and additive.
 
 ## Command
 
@@ -242,9 +320,16 @@ period (on a day the clocks moved, that is not the same length). Its lines (`ass
 ```text
 Interruptions today: 1 (0 questions · 0 cards to act on · 1 notifications · 0 authorization cards); yesterday by this time 3, -2
 Availability today (main and leader conversations): 75% (3 of 4 starts and resumes worked); yesterday by this time 50%, +25 pp
+Proactive direction updates in the last 24h: 1 of 1 reported progress; blockers needing you: 1
 Failures by reason: conversation not found 1
 Source: Persona's own records: cards and notifications that reached you (cards a supervisor took, standing authorizations and test probes excluded), and every start and resume of the main and leader conversations.
 ```
+
+Two noise lines sit directly under the interruption line and appear only when non-zero: `noise_repeats` when
+`repeated_items > 0`, and `pending_authorization` when its count is positive. The sync line appears after availability
+only when there is at least one active direction; with no directions it is omitted, and a directions store that was never
+recorded yields the `sync_unknown` wording instead of a rate. The flagship fixture in
+`north_star_test.go` has a registered leader but no directions record, so its exact-line test pins the unknown sync line.
 
 The change against yesterday is a number only when both days were recorded the same way: each day was recorded from its
 start (`partial` is false) and neither leans on what was kept before recording began (a gap ending in

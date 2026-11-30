@@ -108,6 +108,7 @@ type NodeSession struct {
 }
 
 func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSession) error {
+	ctx = Background(ctx) // the node state writer's: the background pool (#18578)
 	// The table needs a timestamp for retention, but a row stored without a start time
 	// next to an ultracode observation returns without one: the node tells the rows
 	// #3782 wrote for sessions the user started by that (node.observationOnly).

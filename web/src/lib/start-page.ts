@@ -6,11 +6,12 @@
 // Forward, a link to a page and the sidebar's Persona row are left alone. A page that is not there (its extension
 // removed or turned off, Messages or the workflow board switched off) opens the main chat instead; the choice stays,
 // and Settings says so.
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api, ApiError } from "./api";
 import { stripBase } from "./base";
-import { hasSlots } from "./extension-slots";
+import { hasSlots, useExtensionPlacesLoaded } from "./extension-slots";
 import { feedCacheScope } from "./feed-cache";
+import { useChosenManager } from "./manager-choice";
 import { NAV_PAGES } from "./persona-nav";
 import { adoptOverview, getOverviewPrefs, isSection, keepSections, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewChosen, overviewElsewhere, overviewKept, readOverview, sectionsLocal, type CardEntry, type SectionEntry } from "./overview-cards";
 import { adoptSidebarPrefs, chosen, getSidebarPrefs, onSidebarPrefsSaved } from "./sidebar-pages";
@@ -91,34 +92,28 @@ export function startPageGone(key: string, listed: boolean, known: { extensions:
   return (key.startsWith("p:") ? known.extensions : key !== "workspace-board" || known.board) ? true : undefined;
 }
 
-// The hub has answered which extension pages there are: their list changed after the hello, which is when
-// lib/extension-slots.ts asks for it.
-let answered = false;
-
 const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
 export const useStartPage = () => useSyncExternalStore(subscribe, startPage);
 export const useStartPageSynced = () => useSyncExternalStore(subscribe, startPageSynced);
-export const useExtensionPagesKnown = () => useSyncExternalStore(subscribe, () => answered);
+
+/** Whether the hub has answered extension places for `manager` (defaulting to the currently shown assistant). */
+export function useExtensionPagesKnown(manager?: string): boolean {
+  const picked = useChosenManager();
+  return useExtensionPlacesLoaded(manager ?? picked ?? undefined);
+}
 
 /** In the sidebar's pages (useNavPages, always drawn): once it can be told whether the page this load opened on is there,
  *  one that is not opens the main chat in its place, unless the user has gone elsewhere since. */
-export function useStartPageCheck(listed: (key: string) => boolean, extensionPages: readonly unknown[], boardKnown: boolean, starredKnown: boolean) {
+export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: boolean, starredKnown: boolean, manager?: string) {
   const online = useStore((s) => s.conn === "online");
   const slots = useStore((s) => hasSlots(s.features));
-  // this list as it was at the first render after the hello: each caller's own, as each memoizes its list
-  const first = useRef<readonly unknown[] | null>(null);
+  const extensionsLoaded = useExtensionPagesKnown(manager);
   useEffect(() => {
-    if (!online) return;
-    if (!first.current) first.current = extensionPages;
-    else if (extensionPages !== first.current && !answered) {
-      answered = true;
-      changed();
-    }
-    if (!opened) return;
-    const gone = startPageGone(opened.key, listed(opened.key), { extensions: answered || !slots, board: boardKnown, starred: starredKnown });
+    if (!online || !opened) return;
+    const gone = startPageGone(opened.key, listed(opened.key), { extensions: extensionsLoaded || !slots, board: boardKnown, starred: starredKnown });
     if (gone === undefined) return;
     if (gone && location.pathname === opened.path) navigate({ name: "persona" }, true);
     opened = null;

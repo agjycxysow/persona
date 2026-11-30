@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
@@ -989,13 +990,15 @@ func (h *Hub) isSamePreviewOrigin(orig, label, reqHost string) bool {
 }
 
 // previewStrippedCookies are Persona cookies that must never reach a proxied dev server.
-var previewStrippedCookies = map[string]bool{
-	previewCookieName:   true,
-	"persona_admin":     true,
-	"persona_admin_tls": true,
-	"jarvis_admin":      true,
-	"jarvis_admin_tls":  true,
-}
+var previewStrippedCookies = func() map[string]bool {
+	out := map[string]bool{previewCookieName: true}
+	for _, secure := range []bool{false, true} {
+		for _, name := range compat.AdminCookieNames(secure) {
+			out[strings.ToLower(name)] = true
+		}
+	}
+	return out
+}()
 
 // stripPreviewOutboundCredentials removes Authorization, Proxy-Authorization, internal Persona
 // headers, and hub/preview cookies before forwarding to the dev server, while keeping all
@@ -1005,7 +1008,7 @@ func stripPreviewOutboundCredentials(hdr http.Header) {
 	hdr.Del("Proxy-Authorization")
 	for k := range hdr {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-persona-") || strings.HasPrefix(lk, "x-jarvis-") {
+		if strings.HasPrefix(lk, "x-persona-") || strings.HasPrefix(lk, strings.ToLower(compat.HeaderName("X-Persona-"))) {
 			hdr.Del(k)
 		}
 	}

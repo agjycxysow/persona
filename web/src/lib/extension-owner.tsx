@@ -9,13 +9,13 @@
 // on the first screen (#1794, #3614).
 import { createContext, type ReactNode } from "react";
 
-/** Whose view is being drawn: the extension's id, else the page's own path (never a shared ""). */
+/** Whose view is being drawn, including the manager and sign-in for an installed extension. */
 export const ownerContext = createContext<string | undefined>(undefined);
 
 /** Wraps whatever an extension draws here in its owner, so the keys of a `graph` it draws keep their own pan, zoom
  *  and folds (views/extensions/ViewBody10.tsx) even when two extensions draw on one page. */
-export function ExtensionOwnerScope({ owner, children }: { owner: string; children: ReactNode }) {
-  return <ownerContext.Provider value={owner}>{children}</ownerContext.Provider>;
+export function ExtensionOwnerScope({ owner, partition, children }: { owner: string; partition?: string; children: ReactNode }) {
+  return <ownerContext.Provider value={partition ? JSON.stringify([partition, owner]) : owner}>{children}</ownerContext.Provider>;
 }
 
 // The canvas reads this context in its lazy module; its page-path fallback stays off the first screen.

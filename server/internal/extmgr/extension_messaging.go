@@ -162,6 +162,9 @@ func (h *Manager) serveMessaging(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no such messaging route"))
 		return
 	}
+	if refuseMessagingWrite(w, r) { // a send, reply, reaction, comment…: the user's own device only
+		return
+	}
 	hp, item := h.extensions.messagingOwner(source)
 	if hp == nil {
 		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("no messaging source "+strconv.Quote(source)))

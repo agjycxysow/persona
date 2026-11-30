@@ -34,6 +34,7 @@ const native = vi.hoisted(() => vi.fn());
 vi.mock("./NativeExtensionUI", () => ({ NativeExtensionUI: (props: { extension: string }) => { native(props.extension); return <div data-native-page>Native page</div>; } }));
 import { ExtensionUI } from "./ExtensionView";
 import { httpOnlyUI } from "../../lib/extension-ui";
+import { setRosterDefault } from "../../lib/manager-choice";
 
 let host: HTMLDivElement, root: Root;
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
@@ -41,6 +42,7 @@ async function streamHello() {
   await act(async () => { gate.features = ["extension_ui_stream_v1"]; gate.ready = true; gate.listeners.forEach((fn) => fn()); });
 }
 beforeEach(() => {
+  setRosterDefault("assistant");
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   gate.ready = false; gate.features = []; gate.listeners.clear(); gate.hubEvents.clear(); gate.draws.mockClear(); gate.acts.mockClear(); native.mockClear();
   gate.view = { title: "Morning run", sections: [{ items: [{ type: "text", text: "Legacy whole page" }] }] };

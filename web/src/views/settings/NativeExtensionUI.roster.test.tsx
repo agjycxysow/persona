@@ -97,6 +97,23 @@ describe("extension nav_page immediate open without blocking on managers", () =>
     expect(seam.sent[0]).toMatchObject({ manager: "assistant", request: { request: "open", extension: "demo", contribution: "board" } });
   });
 
+  it("opens the same contribution on the new explicit owner after a manager switch", async () => {
+    const personal = { id: "assistant", name: "Personal", online: true, builtin: true };
+    const other = { id: "m-2", name: "Work", online: true };
+    const managers = [personal, other];
+    setRoster({ default: personal.id, managers });
+    await act(async () => root.render(<ExtensionUI extension="demo" ui="board" manager={personal.id} />));
+    await flush();
+    await act(async () => {
+      setRoster({ default: other.id, managers });
+      root.render(<ExtensionUI extension="demo" ui="board" manager={other.id} />);
+    });
+    await flush();
+    expect(seam.sent.filter((e) => e.request.request === "open").map((e) => e.manager)).toEqual([personal.id, other.id]);
+    expect(seam.managersFetches).toBe(0);
+    expect(seam.draws).not.toHaveBeenCalled();
+  });
+
   it("remembers HTTP fallback for the session so revisiting the page dispatches renderUI immediately", async () => {
     setRoster({ default: "assistant", managers: [{ id: "assistant", name: "Personal", online: true, builtin: true }] });
     await act(async () => root.render(<ExtensionUI extension="demo" ui="fleet_board" bare history={false} />));

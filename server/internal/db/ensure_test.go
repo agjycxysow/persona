@@ -69,3 +69,23 @@ func TestEnsureDatabase(t *testing.T) {
 		t.Fatal("not postgres")
 	}
 }
+
+// A server given by host= (a Unix socket) is a server too: only the database name changes, the query stays.
+func TestWithDatabaseKeepsAHostOption(t *testing.T) {
+	for raw, want := range map[string]string{
+		"postgres:///persona?host=/var/run/postgresql":         "postgres:///other?host=/var/run/postgresql",
+		"postgresql://me@/persona?host=/tmp&port=5433":         "postgresql://me@/other?host=/tmp&port=5433",
+		"postgres://me:pw@db.example:6432/persona?sslmode=off": "postgres://me:pw@db.example:6432/other?sslmode=off",
+	} {
+		if got, err := WithDatabase(raw, "other"); err != nil || got != want {
+			t.Errorf("WithDatabase(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"postgres:///persona", "postgres:/persona", "postgres:persona", "postgres:///persona?host=", "mysql:///y?host=/tmp",
+		"postgres:persona?host=/tmp", "postgres:/persona?host=/tmp", "POSTGRES:///persona?host=/tmp",
+		"postgres:///persona?host=/tmp&dbname=persona", "postgres://h/persona?database=persona"} {
+		if got, err := WithDatabase(raw, "other"); err == nil {
+			t.Errorf("WithDatabase(%q) = %q, want refused", raw, got)
+		}
+	}
+}

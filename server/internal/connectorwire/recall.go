@@ -30,12 +30,11 @@ var (
 	ErrRecallUnavailable = errors.New("the connector is not available to take the message back")
 )
 
-// Recaller is an Actions that can also take back a message one of its writes made (docs/extensions/connectors.md "Sent as the
+// Recaller is a connector that can take back a message it wrote (docs/extensions/connectors.md "Sent as the
 // user"). Like RefActions it is not a capability of a built-in connector: nothing is declared and Check does not look
 // for it, the hub finds it with RecallerOf. A program's connector (a proxy, which implements every interface) is one
 // only when its manifest declares CapRecall. A connector without it has nothing to recall.
 type Recaller interface {
-	Actions
 	// CanRecall says whether the message that the write action made, age ago, can still be taken back. It goes by the
 	// action and the age alone and answers from memory (a page of the ledger asks it for every row): whether the other
 	// side agrees is Recall's to find out. The limit a service sets on how late a message can be taken back is its own.

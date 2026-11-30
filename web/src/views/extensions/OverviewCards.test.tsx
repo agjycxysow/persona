@@ -10,16 +10,32 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UIPlace } from "../../lib/extension-ui";
 
-const hub = vi.hoisted(() => ({ cards: [] as UIPlace[], synced: true as boolean | null, mounts: [] as string[] }));
-vi.mock("../../lib/extension-slots", () => ({ useExtensionSlot: () => hub.cards, useExtensionPlace: () => undefined }));
+const hub = vi.hoisted(() => ({
+  cards: [] as UIPlace[],
+  cardsByManager: null as Record<string, UIPlace[]> | null,
+  missing: new Set<string>(),
+  synced: true as boolean | null,
+  mounts: [] as string[],
+  mountedByManager: [] as Array<{ key: string; manager?: string }>,
+}));
+vi.mock("../../lib/extension-slots", () => ({
+  useExtensionSlot: (_slot: string, manager?: string) => (hub.cardsByManager ? (hub.cardsByManager[manager ?? "home"] ?? []) : hub.cards),
+  useExtensionPlace: () => undefined,
+}));
 vi.mock("../../lib/start-page", () => ({ useStartPageSynced: () => hub.synced }));
 // what a card draws, and so whether its view is asked for: its render request goes out when ExtensionUI mounts
 vi.mock("../settings/ExtensionView", async () => {
   const { useEffect } = await import("react");
   return {
-    ExtensionUI: ({ extension, ui }: { extension: string; ui: string }) => {
-      useEffect(() => void hub.mounts.push(`${extension}/${ui}`), [extension, ui]);
-      return <div data-view={`${extension}/${ui}`} />;
+    ExtensionUI: ({ extension, ui, manager, onMissing }: { extension: string; ui: string; manager?: string; onMissing?: () => void }) => {
+      useEffect(() => {
+        const key = `${extension}/${ui}`;
+        hub.mounts.push(key);
+        hub.mountedByManager.push({ key, manager });
+        if (hub.missing.has(`${manager ?? ""}:${key}`)) onMissing?.();
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- fire once per mounted (extension, ui, manager) instance
+      }, [extension, ui, manager]);
+      return <div data-view={`${extension}/${ui}`} data-manager={manager ?? ""} />;
     },
   };
 });
@@ -27,6 +43,7 @@ vi.mock("../settings/ExtensionView", async () => {
 import { t } from "../../i18n";
 import { feedCacheScope, scopedKey } from "../../lib/feed-cache";
 import { loadPages } from "../../lib/lazy-page";
+import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { stateName } from "../../lib/state-labels";
 import { adoptOverview, getOverviewPrefs, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewRevision, SECTIONS, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { Toasts } from "../../ui/atoms";
@@ -46,12 +63,16 @@ let saved: OverviewEntry[][];
 beforeAll(() => loadPages());
 
 beforeEach(() => {
+  resetManagerChoice();
   localStorage.clear();
   localStorage.setItem("persona.token", "test-token"); // the copy is kept per hub and sign-in
   window.dispatchEvent(new StorageEvent("storage", { key: null }));
   hub.cards = CARDS;
+  hub.cardsByManager = null;
+  hub.missing = new Set();
   hub.synced = true;
   hub.mounts = [];
+  hub.mountedByManager = [];
   empty = [];
   saved = [];
   onOverviewSaved((p) => saved.push(p));
@@ -64,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetManagerChoice();
 });
 
 // Overview's own sections as Home hands them over, each drawn as a mark of its own while it has rows (`empty`: the
@@ -496,5 +518,73 @@ describe("Overview's own sections (#10905)", () => {
     press(byText(t("extensions-overviewarrange.undo")));
     expect(saved.at(-1)).toEqual(IN_PROGRESS_FIRST);
     expect(drawnOrder()[0]).toBe("bar:in_progress");
+  });
+});
+
+describe("per-assistant Overview card isolation and non-destructive editing (#18655)", () => {
+  it("remounts same-ID cards on assistant switch (never reusing stale gone state) and hides cards on an assistant with none", () => {
+    setRosterDefault("home");
+    hub.cardsByManager = {
+      home: [place("example-quota", "left", "Home Quota")],
+      work: [place("example-quota", "left", "Work Quota")],
+      empty: [],
+    };
+    // Home's card triggers onMissing (gone = true); Work's card with the same ID must still render cleanly.
+    hub.missing = new Set(["home:example-quota/left"]);
+    draw();
+    expect(card("example-quota/left")).toBeNull();
+    expect(hub.mountedByManager).toEqual([{ key: "example-quota/left", manager: "home" }]);
+
+    act(() => chooseManager("work"));
+    expect(card("example-quota/left")).not.toBeNull();
+    expect(card("example-quota/left").querySelector("[data-view]")?.getAttribute("data-manager")).toBe("work");
+    expect(hub.mountedByManager).toEqual([
+      { key: "example-quota/left", manager: "home" },
+      { key: "example-quota/left", manager: "work" },
+    ]);
+
+    act(() => chooseManager("empty"));
+    expect(host.querySelector("[data-overview-cards]")).toBeNull();
+    expect(cards()).toEqual([]);
+  });
+
+  it("editing and saving Overview layout under Assistant B preserves Assistant A's card order, hidden, and span", () => {
+    setRosterDefault("home");
+    hub.cardsByManager = {
+      home: [place("ext-home", "a", "Home A"), place("ext-home", "b", "Home B")],
+      work: [place("ext-work", "x", "Work X"), place("ext-work", "y", "Work Y")],
+    };
+
+    // Arrange under Assistant A (home): move Home B before Home A, widen Home B to full, hide Home A
+    draw(true);
+    press(byLabel(t("extensions-overviewarrange.earlier", { name: "Home B" })));
+    const widthB = byLabel(t("extensions-overviewarrange.width", { name: "Home B" })) as HTMLSelectElement;
+    act(() => {
+      widthB.value = "full";
+      widthB.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    press(byLabel(t("extensions-overviewarrange.show", { name: "Home A" })));
+    expect(order()).toEqual(["ext-home/b", "ext-home/a"]);
+    expect(card("ext-home/b").className).toContain("col-span-full");
+
+    // Switch to Assistant B (work) and edit its cards: move Work Y before Work X, widen Work Y, hide Work X
+    act(() => chooseManager("work"));
+    expect(order()).toEqual(["ext-work/x", "ext-work/y"]);
+    press(byLabel(t("extensions-overviewarrange.earlier", { name: "Work Y" })));
+    const widthY = byLabel(t("extensions-overviewarrange.width", { name: "Work Y" })) as HTMLSelectElement;
+    act(() => {
+      widthY.value = "full";
+      widthY.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    press(byLabel(t("extensions-overviewarrange.show", { name: "Work X" })));
+    expect(order()).toEqual(["ext-work/y", "ext-work/x"]);
+    expect(card("ext-work/y").className).toContain("col-span-full");
+
+    // Switch back to Assistant A (home) and leave arranging mode: A's order, span, and hidden state are intact
+    act(() => chooseManager("home"));
+    draw(false);
+    expect(order()).toEqual(["ext-home/b"]);
+    expect(card("ext-home/b").className).toContain("col-span-full");
+    expect(card("ext-home/a")).toBeNull();
   });
 });

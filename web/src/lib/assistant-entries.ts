@@ -3,7 +3,7 @@ import { cardDismissed, cardFiled, cardSent, startFailure, type FeedItem, type T
 import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { finishedAt, hubNeedsYou, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
-import { awaitsReview, dockAgents, heldDelivery, heldForSupervisor, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { awaitsReview, dockAgents, heldDelivery, heldForSupervisor, isCancelled, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import { sameManager } from "./manager-choice";
@@ -102,6 +102,49 @@ const sessionKey = (mid: string, sid: string) => `${mid}/${sid}`;
  *  does not wait on the user for them, so a Needs you that only those bring is the task at work instead. */
 function withNeeds(all: TodoStatus, own: TodoStatus): TodoStatus {
   return all === "needs_you" && own !== "needs_you" ? (own === "not_started" ? "working" : own) : all;
+}
+
+function isClosedTodo(todo: Todo): boolean {
+  return Boolean(todo.done_at) || todo.view?.section === "done" || isCancelled(todo);
+}
+
+/** Returns deduplicated IDs of unmet prerequisite to-dos blocking `todo`. */
+export function unmetPrerequisiteIds(todo: Todo, byId: ReadonlyMap<string, Todo>): string[] {
+  if (isClosedTodo(todo)) return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const strict = todo.prerequisite_blockers !== undefined;
+  const rawIds = todo.prerequisite_blockers ?? todo.after ?? [];
+  for (const raw of rawIds) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    const dep = byId.get(id);
+    if (dep) {
+      if (isClosedTodo(dep)) continue;
+    } else if (!strict) {
+      continue;
+    }
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Whether `todo`'s projected `todo_handoff` wait is an internal prerequisite hold backed by an actual
+ * unmet prerequisite (`prerequisite_blockers` or legacy `after`), rather than an explicit supervision park
+ * or an unrelated external hold. Respects `wait.handoff_todo_id` when present.
+ */
+export function isInternalPrerequisiteHandoff(todo: Todo, byId: ReadonlyMap<string, Todo>): boolean {
+  if (isClosedTodo(todo)) return false;
+  if (todo.wait?.kind !== "todo_handoff") return false;
+  if (todo.supervision?.state === "parked" || Boolean(todo.supervision?.parked)) return false;
+  if (todo.view?.section === "can_wait") return false;
+  if (todo.pr_status?.state === "open" || todo.other_prs?.some((p) => p.state === "open")) return false;
+  const unmet = unmetPrerequisiteIds(todo, byId);
+  if (!unmet.length) return false;
+  const target = todo.wait.handoff_todo_id?.trim();
+  return target ? unmet.includes(target) : true;
 }
 
 /** A task's status, failed too when only its plan says the start failed (a hub from before #1077). */
@@ -305,7 +348,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     // on the PR) the PR rule below files it
     else if (underReview(todo, status)) review.push({ item: { kind: "task", key, card, todo, status, countsOpen }, rank: todoRank(todo, status), at: card.at });
     // Use the To-dos page's wait classification. Live work and owner decisions outrank a hold or an open PR.
-    else if (reviewState(todo) !== "pending_review" && triage(todo, lookup, now, input.restored?.get(todo.id) ?? 0, superseded.has(todo.id)).section === "parked") parked.push({ item: { kind: "task", key, card, todo, status, countsOpen }, at: card.at });
+    else if (reviewState(todo) !== "pending_review" && !isInternalPrerequisiteHandoff(todo, byTodo) && triage(todo, lookup, now, input.restored?.get(todo.id) ?? 0, superseded.has(todo.id)).section === "parked") parked.push({ item: { kind: "task", key, card, todo, status, countsOpen }, at: card.at });
     else if (bucket === "open" || reviewState(todo) === "pending_review") open.push({ item: { kind: "task", key, card, todo, status, activity: taskBackgroundWork(todo, lookup), countsOpen }, rank: todoRank(todo, status), at: card.at });
     else if (bucket === "shelved") shelved.push({ item: { kind: "task", key, card, todo, status, countsOpen: false }, at: card.at });
     else {

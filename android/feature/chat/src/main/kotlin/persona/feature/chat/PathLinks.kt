@@ -87,19 +87,28 @@ internal object PathLinks {
 
     /**
      * Opens `persona-path:` links and local Markdown file links (`[label](/path/to/file.md)`, `./notes.md#L12`,
-     * `C:/Users/me/doc.md`) with [open]; web, app (`persona:`), and non-local schemes go on to [outer].
+     * `C:/Users/me/doc.md`) with [open] (or [openImage] when the path is a message image); web, app (`persona:`), and
+     * non-local schemes go on to [outer].
      */
-    fun handler(outer: UriHandler, open: (String, Int?) -> Unit): UriHandler = object : UriHandler {
+    fun handler(outer: UriHandler, open: (String, Int?) -> Unit): UriHandler =
+        handler(outer, open = open, openImage = null)
+
+    fun handler(outer: UriHandler, open: ((String, Int?) -> Unit)?, openImage: ((String) -> Boolean)?): UriHandler = object : UriHandler {
         override fun openUri(uri: String) {
             val path = pathOf(uri)
             if (path != null) {
-                open(path, lineOf(uri))
+                val line = lineOf(uri)
+                if (line == null && openImage?.invoke(path) == true) return
+                if (open != null) open(path, line)
                 return
             }
             val local = LocalMarkdownPath.parseLocalPath(uri)
             if (local != null) {
-                open(local.path, local.line)
-                return
+                if (local.line == null && openImage?.invoke(local.path) == true) return
+                if (open != null) {
+                    open(local.path, local.line)
+                    return
+                }
             }
             outer.openUri(uri)
         }

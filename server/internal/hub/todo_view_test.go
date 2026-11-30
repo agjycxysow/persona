@@ -24,6 +24,60 @@ import (
 // The To-dos view across managers (todo_view.go, #10226): the hub adds the managers' counts up and joins their places,
 // lists the features only while every manager whose to-dos it merges names them, and never computes a view itself.
 
+func TestTodoReadContractAcrossManagers(t *testing.T) {
+	const group = `"project_groups":[{"key":"release","todo_ids":[%q],"counts":{"total":1,"open":1,"needs_you":0}}]`
+	answer := func(manager, todo, settings, count string) listAnswer {
+		body := fmt.Sprintf(`{"todos":[{"id":%q}],"settings_revision":%q,"count_revision":%q,
+			"todo_contract":{"version":1,"project_groups":true,"pending_decisions":true},
+			"board":{"status_groups":[],"direction_groups":[],"sidebar_tree":[],%s,"pending_decisions":[{"todo_id":%q}]}}`,
+			todo, settings, count, fmt.Sprintf(group, todo), todo)
+		return listOf(manager, http.StatusOK, body)
+	}
+	first := answer("assistant", "todo_first", "first-settings", "first-counts")
+	second := answer("m-example", "todo_second", "second-settings", "second-counts")
+	type result struct {
+		assistantwire.TodoReadMetadata
+		CountRevision              string            `json:"count_revision"`
+		CountRevisionsByManager    map[string]string `json:"count_revisions_by_manager"`
+		SettingsRevisionsByManager map[string]string `json:"settings_revisions_by_manager"`
+		Board                      struct {
+			ProjectGroups []struct {
+				TodoIDs []wireids.TodoID    `json:"todo_ids"`
+				Counts  struct{ Total int } `json:"counts"`
+			} `json:"project_groups"`
+			PendingDecisions []struct {
+				TodoID wireids.TodoID `json:"todo_id"`
+			} `json:"pending_decisions"`
+		}
+	}
+	read := func(answers []listAnswer) result {
+		t.Helper()
+		w := httptest.NewRecorder()
+		writeMergedSet(w, "todos", answers, todoListSums(answers))
+		var out result
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	got := read([]listAnswer{first, second})
+	if got.TodoContract == nil || !got.TodoContract.ProjectGroups || got.SettingsRevision != "first-settings" ||
+		got.SettingsRevisionsByManager["m-example"] != "second-settings" || got.CountRevision != "" ||
+		got.CountRevisionsByManager["m-example"] != "second-counts" {
+		t.Fatalf("incorrect metadata: %+v", got)
+	}
+	if len(got.Board.ProjectGroups) != 1 || got.Board.ProjectGroups[0].Counts.Total != 2 ||
+		!slices.Equal(got.Board.ProjectGroups[0].TodoIDs, []wireids.TodoID{"todo_first", "todo_second"}) ||
+		len(got.Board.PendingDecisions) != 2 {
+		t.Fatalf("incorrect board merge: %+v", got.Board)
+	}
+	older := listOf("m-older", http.StatusOK, `{"todos":[],"board":{"status_groups":[],"direction_groups":[],"sidebar_tree":[]}}`)
+	mixed := read([]listAnswer{first, older})
+	if mixed.TodoContract != nil || mixed.Board.ProjectGroups != nil || mixed.Board.PendingDecisions != nil {
+		t.Fatalf("mixed fleet advertised a partial contract: %+v", mixed)
+	}
+}
+
 func TestMergeSharedTodoBlockersKeepsResolvedTarget(t *testing.T) {
 	available := json.RawMessage(`[{"key":"todo:todo_release","kind":"todo","label":"Write release notes",
 		"target_todo_id":"todo_release","target_status":"done","todo_ids":["todo_a","todo_b"],"count":2}]`)

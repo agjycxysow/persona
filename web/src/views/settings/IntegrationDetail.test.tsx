@@ -511,7 +511,10 @@ describe("Integrations server detail", () => {
     await act(async () => link.click());
     const address = readIntegrationsAddress(location.search)!;
     expect(address.route).toMatchObject({ scope: { kind: "owned", manager: "work" }, view: { kind: "channel", id: "larkx_alerts" } });
-    expect(host.querySelector('[data-integration-id="larkx"]')?.getAttribute("aria-current")).toBe("true");
+    // Cross-assistant detail stays single-pane (no foreign list rendered beside the detail).
+    expect(host.querySelector("[data-integrations-split]")).toBeNull();
+    expect(host.querySelector("[data-integrations-list]")).toBeNull();
+    expect(host.querySelector('[data-integration-cross-assistant="work"]')).not.toBeNull();
     expect(requests.some(({ url, manager }) => url.endsWith("/channels/larkx_alerts") && manager === "work")).toBe(true);
     const enable = section("channel")!.querySelector<HTMLButtonElement>(
       `[role="switch"][aria-label="${t("settings-channels.enable", { name: "Channel for alerts" })}"]`,
@@ -520,6 +523,12 @@ describe("Integrations server detail", () => {
     expect(requests.filter(({ method, url }) => method === "PUT" && url.includes("/channels/"))).toEqual([
       expect.objectContaining({ url: "/api/v1/channels/larkx_alerts", manager: "work" }),
     ]);
+
+    // Switching to work restores normal same-assistant split-pane with the extension row selected.
+    await act(async () => chooseManager("work"));
+    await flush();
+    expect(host.querySelector("[data-integrations-split]")).not.toBeNull();
+    expect(host.querySelector('[data-integration-id="larkx"]')?.getAttribute("aria-current")).toBe("true");
   });
 
   it("opens the server-owned channel while a failed configuration section can be retried", async () => {
@@ -544,9 +553,13 @@ describe("Integrations server detail", () => {
     expect(host.querySelector('[data-integration-detail] h1')?.textContent).toBe("Server integration");
     expect(section("channel")?.querySelector("[data-channel-routing]")).not.toBeNull();
     expect(section("extension-settings")).toBeNull();
+    expect(host.querySelector("[data-integrations-split]")).toBeNull();
+    expect(host.querySelector("[data-integrations-list]")).toBeNull();
     expect(requests.some((r) => r.url.endsWith("/channels/projected_chat") && r.manager === "assistant")).toBe(true);
     expect(requests.some((r) => /channels\/(larkx_chat|unknown_chat)|\/api\/v1\/connectors(\?|$)/.test(r.url))).toBe(false);
-    expect(requests.filter((r) => r.url.startsWith(endpoint)).map((r) => r.manager)).toEqual(["assistant", "assistant"]);
+    // Cross-assistant extension detail reads only the detail projection without fetching the other assistant's catalog list.
+    expect(requests.some((r) => r.url === endpoint)).toBe(false);
+    expect(requests.filter((r) => r.url.startsWith(endpoint)).map((r) => r.manager)).toEqual(["assistant"]);
     const alert = host.querySelector('[data-integration-detail] [role="alert"]')!;
     expect(alert.textContent).toBe(t("settings-integrations.projection_section_error"));
 
@@ -556,6 +569,54 @@ describe("Integrations server detail", () => {
     expect(host.querySelector('[data-integration-detail] [role="alert"]')).toBeNull();
     expect(section("extension-settings")?.textContent).toContain("Display Alias");
     expect(section("channel")?.querySelector("[data-channel-routing]")).not.toBeNull();
+  });
+
+  it("renders CrossAssistantBanner and Back-to-current-assistant button on real cross-assistant IntegrationDetail", async () => {
+    announceProjection();
+    chooseManager("work");
+    projectionRead = ({ url }) => {
+      const item = row("assistant", "Steam");
+      if (url === endpoint) return catalog(item);
+      return {
+        item,
+        availability: [],
+        sections: [{ kind: "lifecycle", ref: item.ref, availability: available, edit: "settings" }],
+      };
+    };
+    const opened: { route: IntegrationsRoute; action?: string }[] = [];
+    const route = decodeIntegrationsRoute("integrations", "ext:larkx@assistant");
+    await act(async () => root.render(
+      <Integrations
+        route={route}
+        twoCol
+        onBack={() => {}}
+        onOpen={(next, action) => opened.push({ route: next, action })}
+      />,
+    ));
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    // No split pane, no other assistant's list, no catalog or market fetch.
+    expect(host.querySelector("[data-integrations-split]")).toBeNull();
+    expect(host.querySelector("[data-integrations-list]")).toBeNull();
+    expect(requests.some((r) => r.url === endpoint)).toBe(false);
+    expect(requests.some((r) => r.url.includes("/-/markets"))).toBe(false);
+
+    // Top bar has Back-to-Work button; banner shows owner mark and Switch to Assistant button.
+    const backBtn = host.querySelector<HTMLButtonElement>("[data-integration-detail-bar] button")!;
+    expect(backBtn).not.toBeNull();
+    expect(backBtn.textContent).toContain(t("settings-integrations.back_to_assistant", { name: "Work" }));
+    const banner = host.querySelector<HTMLElement>('[data-integration-cross-assistant="assistant"]')!;
+    expect(banner).not.toBeNull();
+    expect(banner.querySelector('[data-owner-mark="assistant"]')).not.toBeNull();
+    expect(banner.querySelector('[data-testid="integration-detail-switch-assistant"]')).not.toBeNull();
+
+    // Clicking Back returns to current assistant's list (scope: current).
+    await act(async () => backBtn.click());
+    expect(opened.at(-1)).toEqual({
+      route: { scope: { kind: "current" }, view: { kind: "list" }, filter: "all" },
+      action: "root",
+    });
   });
 
   it("keeps a late response from an assistant with the same id out of the newly opened detail", async () => {

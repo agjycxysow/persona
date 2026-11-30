@@ -2,7 +2,7 @@
 // once, inert and marked as updating, until the extension draws the page again. Never a source of authority: nothing in
 // it can be pressed. Kept in localStorage under the feed cache's hub and sign-in scope (lib/feed-cache.ts scopedKey), so
 // signing out, new credentials or another hub never show it. One entry per extension, page, first state, UI version,
-// default manager and language, each at most VIEW_MAX_BYTES of JSON, at most VIEW_MAX_ENTRIES of them: the least
+// owning manager and language, each at most VIEW_MAX_BYTES of JSON, at most VIEW_MAX_ENTRIES of them: the least
 // recently drawn goes first. A secret field's value, a view holding the sign-in token and one over the size are not kept.
 import { containsCredential, feedCacheScope, fingerprint, scopedKey } from "./feed-cache";
 import { readView, type UIView } from "./extension-ui";
@@ -20,7 +20,7 @@ export interface KeptPage {
   language: string;
 }
 
-/** Whose drawing it is: the UI version it was asked with and the default manager whose extension drew it. */
+/** Whose drawing it is: the UI version it was asked with and the manager whose extension drew it. */
 export interface KeptKey extends KeptPage {
   version: number;
   manager: string;
@@ -56,15 +56,14 @@ function save(scope: string | null, list: KeptKey[], gone: KeptKey[]) {
 
 /**
  * The page's last view drawn with one of `versions` (the ones the page may ask with now) by `manager`'s extension, if
- * one is kept; `manager` undefined before the roster names the default: the last one drawn.
+ * one is kept in this hub and sign-in scope.
  */
-export function readKeptView(page: KeptPage, versions: readonly number[], manager?: string): { key: KeptKey; view: UIView } | null {
-  const scope = feedCacheScope();
+export function readKeptView(page: KeptPage, versions: readonly number[], manager: string, scope = feedCacheScope()): { key: KeptKey; view: UIView } | null {
   const list = index(scope);
   for (let i = list.length - 1; i >= 0; i--) {
     const k = list[i];
     if (k.extension !== page.extension || k.ui !== page.ui || k.state !== page.state || k.language !== page.language) continue;
-    if (!versions.includes(k.version) || (manager !== undefined && k.manager !== manager)) continue;
+    if (k.manager !== manager || !versions.includes(k.version)) continue;
     try {
       const raw = localStorage.getItem(entry(scope, k) ?? "");
       if (raw && bytes(raw) <= VIEW_MAX_BYTES && !containsCredential(raw)) return { key: k, view: readView(JSON.parse(raw)) };
@@ -87,9 +86,8 @@ function withoutSecrets(this: unknown, name: string, value: unknown): unknown {
   return name === "value" && item?.type === "field" && item.kind === "secret" ? undefined : value;
 }
 
-/** Keeps the view the page just drew (the most recently drawn of all); false when it is not kept. */
-export function keepView(key: KeptKey, view: UIView): boolean {
-  const scope = feedCacheScope();
+/** Keeps the view under its captured sign-in scope. A retired scope cannot write to the current cache. */
+export function keepView(key: KeptKey, view: UIView, scope = feedCacheScope()): boolean {
   const name = entry(scope, key);
   if (!name) return false;
   const all = index(scope);

@@ -342,6 +342,7 @@ func (w *nodeStateWriter) callContext(parent context.Context) (context.Context, 
 	if parent == nil {
 		parent = context.Background()
 	}
+	parent = db.Background(parent) // the background pool: node states never take a request's connection (#18578)
 	wait := w.storeWait
 	if wait <= 0 {
 		wait = nodeStoreWait

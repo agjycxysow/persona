@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -13,18 +14,20 @@ import (
 
 // pagedSource is a transcript read page items at a time (more_after while more follow), its cut items whole from full.
 type pagedSource struct {
-	items []proto.Item
-	page  int
-	full  map[string]string
-	fail  error
-	after []int    // the seq each page was asked after
-	fulls []string // the items asked whole
+	items   []proto.Item
+	page    int
+	full    map[string]string
+	fail    error
+	history string
+	toSeq   int      // optional explicit end seq (overrides default when non-zero; simulates shrunk transcript)
+	after   []int    // the seq each page was asked after
+	fulls   []string // the items asked whole
 }
 
-func (p *pagedSource) ItemsAfter(_ context.Context, after int) ([]proto.Item, bool, int, error) {
+func (p *pagedSource) ItemsAfter(_ context.Context, after int) ([]proto.Item, bool, int, string, error) {
 	p.after = append(p.after, after)
 	if p.fail != nil {
-		return nil, false, 0, p.fail
+		return nil, false, 0, p.history, p.fail
 	}
 	var page []proto.Item
 	for _, it := range p.items {
@@ -32,15 +35,17 @@ func (p *pagedSource) ItemsAfter(_ context.Context, after int) ([]proto.Item, bo
 			continue
 		}
 		if len(page) == p.page {
-			return page, true, page[len(page)-1].Seq, nil
+			return page, true, page[len(page)-1].Seq, p.history, nil
 		}
 		page = append(page, it)
 	}
 	to := after
 	if len(page) > 0 {
 		to = page[len(page)-1].Seq
+	} else if p.toSeq > 0 {
+		to = p.toSeq
 	}
-	return page, false, to, nil
+	return page, false, to, p.history, nil
 }
 
 func (p *pagedSource) Full(_ context.Context, id string) (proto.Item, error) {
@@ -395,5 +400,228 @@ func TestFoldedRunQueuedInterruptedDoesNotFinishEarly(t *testing.T) {
 	}
 	if rd.Found {
 		t.Fatalf("folded run with queued message should not finish early on stopped notice: %+v", rd)
+	}
+}
+
+// When an active synthetic projection inflated r.Base and the exported transcript later renumbered under a new history
+// so the queued channel message and its reply land at seq <= r.Base, ReadTurn rescans from seq 0 and recovers the turn
+// without mutating r.Base.
+func TestReadTurnRescansWhenHistoryChangesAndSeqShrinksBelowBase(t *testing.T) {
+	src := &pagedSource{
+		page:    3,
+		history: "agy:s1:projected:export1",
+		toSeq:   6,
+		items: numbered(
+			userSays("", "check status"),
+			agentSays("older reply without id"),
+			userSays("feishu-m1", "check status"),
+			agentSays("older reply with other id"),
+			userSays("feishu-m2", "check status"),
+			agentSays("queued reply after export"),
+		),
+	}
+	run := &Run{
+		ID:          "fb_m2",
+		Base:        12,
+		BaseHistory: "agy:s1:projected:live1",
+		MsgIDs:      []string{"feishu-m2"},
+		Probe:       "check status",
+		Started:     t0,
+	}
+	rd, err := ReadTurn(context.Background(), src, run)
+	if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "queued reply after export" || rd.Last != 6 || rd.History != "agy:s1:projected:export1" {
+		t.Fatalf("rescanned reading: %+v err=%v", rd, err)
+	}
+	if run.Base != 12 || run.BaseHistory != "agy:s1:projected:live1" {
+		t.Fatalf("ReadTurn mutated run base/history: %+v", run)
+	}
+	if len(src.after) < 2 || src.after[0] != 12 || src.after[1] != 0 {
+		t.Fatalf("expected initial read at 12 then rescan from 0, got %v", src.after)
+	}
+}
+
+// Even when the renumbered transcript later grows past the original inflated r.Base (to_seq >= r.Base), a changed
+// history generation still triggers the safe rescan and recovers the queued message at seq <= r.Base.
+func TestReadTurnRescansWhenHistoryChangesAndTranscriptGrowsPastBase(t *testing.T) {
+	src := &pagedSource{
+		page:    4,
+		history: "agy:s1:projected:export2",
+		items: numbered(
+			userSays("feishu-m1", "earlier turn"),
+			agentSays("earlier reply"),
+			userSays("feishu-m2", "queued question"),
+			toolUse, toolResult, toolUse, toolResult, toolUse, toolResult,
+			agentSays("long queued turn answer"),
+		),
+	}
+	run := &Run{
+		Base:        8, // transcript ends at seq 10 (> 8), but feishu-m2 landed at seq 3 (<= 8)
+		BaseHistory: "agy:s1:projected:live1",
+		MsgIDs:      []string{"feishu-m2"},
+		Probe:       "queued question",
+		Started:     t0,
+	}
+	rd, err := ReadTurn(context.Background(), src, run)
+	if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "long queued turn answer" || rd.Last != 10 {
+		t.Fatalf("grown-past-base rescan: %+v err=%v", rd, err)
+	}
+}
+
+// An older persisted run (BaseHistory == "") or older node without history still recovers when to_seq shrinks below Base,
+// while an older node that omits both history and to_seq does not trigger spurious rescans.
+func TestReadTurnRescansOnSeqShrinkWithoutBaseHistory(t *testing.T) {
+	src := &pagedSource{
+		page:  4,
+		toSeq: 4,
+		items: numbered(
+			userSays("feishu-m1", "first"),
+			agentSays("first reply"),
+			userSays("feishu-m2", "second"),
+			agentSays("second reply"),
+		),
+	}
+	rd, err := ReadTurn(context.Background(), src, &Run{Base: 10, MsgIDs: []string{"feishu-m2"}, Started: t0})
+	if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "second reply" || rd.Last != 4 {
+		t.Fatalf("shrink without history: %+v err=%v", rd, err)
+	}
+
+	// Older node omitting to_seq (decoded as 0) and history: must not rescan.
+	legacy := &pagedSource{page: 4, items: numbered(userSays("feishu-m1", "first"), agentSays("first reply"))}
+	// Make ItemsAfter return to=0 when empty by simulating an older node with a custom wrapper.
+	rd, err = ReadTurn(context.Background(), legacyZeroSpan{legacy}, &Run{Base: 10, MsgIDs: []string{"feishu-m2"}, Started: t0})
+	if err != nil || rd.Found || rd.Rescanned {
+		t.Fatalf("older node without to_seq should not rescan: %+v err=%v", rd, err)
+	}
+	if !slices.Equal(legacy.after, []int{10}) {
+		t.Fatalf("older node unexpectedly rescanned: %v", legacy.after)
+	}
+}
+
+type legacyZeroSpan struct{ *pagedSource }
+
+func (l legacyZeroSpan) ItemsAfter(ctx context.Context, after int) ([]proto.Item, bool, int, string, error) {
+	items, more, _, _, err := l.pagedSource.ItemsAfter(ctx, after)
+	return items, more, 0, "", err
+}
+
+// Rescanning from seq 0 must never false-match an older turn carrying the same text:
+// - runs with MsgIDs match only by exact client_msg_id;
+// - Probe-only runs reject items at or before Base that have a client_msg_id, no timestamp, or TS < WaitFrom().
+func TestReadTurnRescanDoesNotFalseMatchOlderTurnWithSameText(t *testing.T) {
+	t.Run("msg_ids_never_fall_back_to_probe", func(t *testing.T) {
+		items := numbered(
+			userSays("", "ok"),
+			agentSays("older turn reply"),
+		)
+		items[0].TS = t0.Add(time.Second) // even with TS >= WaitFrom (e.g., clock skew)
+		src := &pagedSource{page: 4, history: "h2", toSeq: 2, items: items}
+		run := &Run{Base: 10, BaseHistory: "h1", MsgIDs: []string{"feishu-m2"}, Probe: "ok", Started: t0}
+		rd, err := ReadTurn(context.Background(), src, run)
+		if err != nil || rd.Found || rd.Answer != "" {
+			t.Fatalf("msg_ids run falsely matched older turn via probe: %+v err=%v", rd, err)
+		}
+	})
+
+	t.Run("probe_only_rejects_old_or_untimed_items_and_matches_fresh_item", func(t *testing.T) {
+		old := userSays("", "ok")
+		old.TS = t0.Add(-time.Second)
+		untimed := userSays("", "ok")
+		otherID := userSays("other-1", "ok")
+		otherID.TS = t0.Add(time.Second)
+
+		src := &pagedSource{page: 4, history: "h2", toSeq: 6, items: numbered(
+			old, agentSays("old reply"),
+			untimed, agentSays("untimed reply"),
+			otherID, agentSays("other id reply"),
+		)}
+		run := &Run{Base: 10, BaseHistory: "h1", Probe: "ok", Started: t0}
+		rd, err := ReadTurn(context.Background(), src, run)
+		if err != nil || rd.Found || rd.Answer != "" {
+			t.Fatalf("probe-only run falsely matched old/untimed/other-id turn: %+v err=%v", rd, err)
+		}
+
+		// Once the real message lands with TS >= WaitFrom and no client_msg_id, probe-only recovers it.
+		fresh := userSays("", "ok")
+		fresh.TS = t0.Add(2 * time.Second)
+		src.toSeq = 8
+		src.items = numbered(
+			old, agentSays("old reply"),
+			untimed, agentSays("untimed reply"),
+			otherID, agentSays("other id reply"),
+			fresh, agentSays("fresh reply"),
+		)
+		rd, err = ReadTurn(context.Background(), src, run)
+		if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "fresh reply" {
+			t.Fatalf("probe-only run did not recover fresh message: %+v err=%v", rd, err)
+		}
+
+		// Without Started (WaitFrom is zero), probe-only must not match at or before Base.
+		rd, err = ReadTurn(context.Background(), src, &Run{Base: 10, BaseHistory: "h1", Probe: "ok"})
+		if err != nil || rd.Found {
+			t.Fatalf("probe-only without WaitFrom should not match before Base: %+v err=%v", rd, err)
+		}
+	})
+}
+
+// Unnamed held runs never rescan from seq 0 (which would re-deliver an already-answered turn),
+// while folded runs recover when an earlier folded message landed at or before Base and a later one landed after Base.
+func TestReadTurnRescanRespectsHeldAndFoldedSemantics(t *testing.T) {
+	t.Run("held_unnamed_does_not_rescan", func(t *testing.T) {
+		src := &pagedSource{
+			page:    4,
+			history: "h2",
+			toSeq:   2,
+			items:   numbered(userSays("feishu-m1", "first"), agentSays("already answered")),
+		}
+		held := &Run{Base: 10, BaseHistory: "h1", Held: true, Started: t0}
+		rd, err := ReadTurn(context.Background(), src, held)
+		if err != nil || rd.Answer != "" || rd.Rescanned {
+			t.Fatalf("held run should not rescan or replay older answer: %+v err=%v", rd, err)
+		}
+		if !slices.Equal(src.after, []int{10}) {
+			t.Fatalf("held run rescanned: %v", src.after)
+		}
+	})
+
+	t.Run("folded_message_split_across_base", func(t *testing.T) {
+		duration := proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{DurationMS: 5}}
+		src := &pagedSource{
+			page:    4,
+			history: "h2",
+			items: numbered(
+				userSays("feishu-m0", "before"), agentSays("before reply"), duration,
+				userSays("feishu-m1", "first folded"), agentSays("first answer"), duration,
+				userSays("feishu-m2", "second folded"), agentSays("second answer"), duration,
+			),
+		}
+		// Base=6 sits between m1 (seq 4) and m2 (seq 7), while history changed from h1 to h2.
+		folded := &Run{Base: 6, BaseHistory: "h1", MsgIDs: []string{"feishu-m1", "feishu-m2"}, Started: t0}
+		rd, err := ReadTurn(context.Background(), src, folded)
+		if err != nil || !rd.Found || !rd.Rescanned || rd.Answer != "first answer\n\nsecond answer" {
+			t.Fatalf("folded rescan across Base: %+v err=%v", rd, err)
+		}
+	})
+}
+
+// HoldIn, AskAgainIn, and Fold keep BaseHistory aligned across renumbers so continuations never stay stuck on an
+// inflated pre-export seq.
+func TestRunHistoryTransitionsOnRenumber(t *testing.T) {
+	r := &Run{ID: "r1", Base: 20, BaseHistory: "h_live", Started: t0, MsgIDs: []string{"m1"}}
+	r.HoldIn(7, "h_export", true, t0.Add(time.Minute))
+	if r.Base != 7 || r.BaseHistory != "h_export" || !r.Held {
+		t.Fatalf("HoldIn after renumber: %+v", r)
+	}
+
+	a := &Run{ID: "r2", Base: 20, BaseHistory: "h_live", Started: t0, MsgIDs: []string{"m2"}}
+	a.AskAgainIn(7, "h_export", true, "m2-again", "please answer", t0.Add(time.Minute))
+	if a.Base != 7 || a.BaseHistory != "h_export" || !a.Asked() {
+		t.Fatalf("AskAgainIn after renumber: %+v", a)
+	}
+
+	earlier := &Run{ID: "o1", Base: 20, BaseHistory: "h_live", Started: t0, MsgIDs: []string{"m1"}}
+	later := &Run{ID: "o2", Base: 12, BaseHistory: "h_export", Started: t0.Add(10 * time.Second), MsgIDs: []string{"m2"}}
+	later.Fold(earlier)
+	if later.Base != 12 || later.BaseHistory != "h_live" {
+		t.Fatalf("Fold across history rewrite should keep smaller Base and earlier BaseHistory: %+v", later)
 	}
 }

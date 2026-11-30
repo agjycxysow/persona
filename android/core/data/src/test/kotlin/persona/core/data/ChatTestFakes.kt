@@ -101,6 +101,13 @@ internal class MemoryOutboxStore : OutboxStore {
     val transitions = mutableListOf<Pair<OutboxState, OutboxState>>()
     fun state(id: String) = entries.value.single { it.clientMessageId == id }.state
     override suspend fun enqueue(entry: OutboxEntry) { entries.value += entry }
+    override suspend fun persistAgentHandOffDelivery(entry: OutboxEntry): OutboxEntry {
+        val delivered = super.persistAgentHandOffDelivery(entry)
+        entries.value = entries.value.map {
+            if (it.clientMessageId == entry.clientMessageId) it.copyForDelivery(agentHandOff = delivered.agentHandOff) else it
+        }
+        return delivered
+    }
     override suspend fun transition(id: String, from: Set<OutboxState>, to: OutboxState, error: String?): Boolean {
         val old = entries.value.single { it.clientMessageId == id }
         if (old.state !in from) return false

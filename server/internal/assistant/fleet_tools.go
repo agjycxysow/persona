@@ -294,7 +294,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		if name == "browser_fetch_download" {
 			// The file belongs on the machine running this turn. Approval still belongs to the logical conversation.
 			if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok &&
-				caller.Machine == machine && caller.Session == session && caller.Lease != nil && caller.Lease.Load() {
+				caller.Machine == machine && caller.Session == session && caller.current() {
 				callerMachine = caller.PhysicalMachine
 			}
 		}

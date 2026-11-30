@@ -1,5 +1,5 @@
 Persona 算好的事实（这次开跑时的快照，数字以此为准，别改也别另编）：
-{{with .NorthStar}}- 北极星指标（报告开头先照这几行说：今天的打扰次数和可用率、和昨天同一时段比的变化、数据来源，再接下面的内容；数字原样，未知就说未知）：{{range .}}
+{{with .NorthStar}}- 北极星指标（报告开头先照这几行说：今天的打扰次数和可用率、活跃方向近 24 小时的主动同步覆盖（有这行时）、重复项与待审批授权卡这类噪声拆分（只有非零才出现）、和昨天同一时段比的变化、数据来源，再接下面的内容；数字原样，未知就说未知）：{{range .}}
   - {{.}}{{end}}
 {{end}}{{if .Card}}这些会由 Persona 原样列在发给用户的飞书卡片里（含链接和「通过」按钮），你不用再逐条列。{{else}}这次不会发飞书卡片（网页版里有同样的条目，手机 App 里没有）：请在一两句总述之后，按下面的顺序把它们每件一行列出来，说清要用户做什么、去哪点。{{end}}
 {{if .WaitingUnknown}}- 等用户处理的：刚重启，还没读到，不要说「没有」。{{else}}- 等用户处理的 {{.WaitingTotal}} 件{{range .Waiting}}
@@ -18,7 +18,7 @@ Persona 算好的事实（这次开跑时的快照，数字以此为准，别改
 - 收件箱里今天到点的（含已经到点但还没回看的，以及看过 3 次没动静或到了再看时间的；同样只给你看，要在回答里逐条提）：{{range .}}
   - {{.Title}}{{with .Who}}；在等：{{.}}{{end}}{{with .Next}}；下一步：{{.}}{{end}}{{end}}{{end}}{{with .Leaders}}
 - 各方向（每个主管一行；有工作记账的进度卡工具就发卡，没有才在早晚报里每个方向照着各写一行，卡住的写明卡在哪、谁来解）：{{range .}}
-  - {{.Name}}：在办 {{.Open}} 件{{if .Waiting}}，等用户拍板 {{.Waiting}} 件{{end}}{{if .Stuck}}，卡住 {{.Stuck}} 件{{end}}{{if or .Reached .Doing .NeedsYou}}；主管今天的小结：{{with .Reached}}达成 {{.}}；{{end}}{{with .Doing}}在做 {{.}}；{{end}}{{with .NeedsYou}}要用户做 {{.}}{{end}}{{else}}；主管今天还没写小结{{end}}{{end}}{{end}}{{with .DeferredSupervision}}
+  - {{.Name}}：在办 {{.Open}} 件{{if .Waiting}}，等用户拍板 {{.Waiting}} 件{{end}}{{if .Stuck}}，卡住 {{.Stuck}} 件{{with .StuckWait}}（最久 {{.}}）{{end}}{{end}}{{if .ParkedLong}}，长期外部搁置 {{.ParkedLong}} 件（最久 {{.ParkedWait}}）{{end}}{{if or .Reached .Doing .NeedsYou}}；主管最近小结{{with .UpdatedAt}}（{{.}}）{{end}}：{{with .Reached}}达成 {{.}}；{{end}}{{with .Doing}}在做 {{.}}；{{end}}{{with .NeedsYou}}要用户做 {{.}}{{end}}{{else if .Stale}}；主管的小结已超过 24 小时未更新（上次 {{.UpdatedAt}}）{{else}}；暂无小结{{end}}{{end}}{{end}}{{with .DeferredSupervision}}
 - {{$.DeferredSupervisionHeading}}:{{range .}}
   - {{.}}{{end}}{{end}}{{with .Directions}}
 - 各方向停着的事（这些是 Persona 按任务账本、会话和卡片算好的，不要漏掉、不要改数字；等用户的行优先，owner 行全部列出，非 owner 行折叠时会写「另 N 件」）：{{range .}}

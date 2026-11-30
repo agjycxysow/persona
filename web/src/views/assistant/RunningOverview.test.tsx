@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import enLocale from "../../i18n/locales/en/assistant-tasks.json";
 import jaLocale from "../../i18n/locales/ja/assistant-tasks.json";
 import zhHansLocale from "../../i18n/locales/zh-Hans/assistant-tasks.json";
@@ -204,6 +205,24 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
     expect(host.querySelector("[data-running-overview]")).not.toBeNull();
   });
 
+  it("labels an Overview task row another conversation opened, beside its title (#18618)", async () => {
+    localStorage.setItem(RUNNING_TRAY_MODE_KEY, "overview");
+    const elsewhere = makeTodo({ id: "elsewhere-1", title: "Opened elsewhere", origin: "other-chat", agents: [{ machine_id: "m1", session_id: "s-e", linked_at: "2026-11-29T01:00:00Z" }] });
+    const own = makeTodo({ id: "own-1", title: "Opened here", origin: "main", agents: [{ machine_id: "m1", session_id: "s-o", linked_at: "2026-11-29T01:00:00Z" }] });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ todos: [elsewhere, own] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    await refreshTodos();
+    upsertSession(makeSession({ machine_id: "m1", session_id: "s-e" }));
+    upsertSession(makeSession({ machine_id: "m1", session_id: "s-o" }));
+    const row = (todo: Todo) => ({ kind: "task" as const, key: `task:${todo.id}`, card: { id: `task:${todo.id}`, todo_id: todo.id, state: "working" as const, at: todo.updated_at, updated_at: todo.updated_at }, todo, status: "working" as const, countsOpen: true });
+    await renderRunningTray({ needsYou: [], verify: [], running: [row(elsewhere), row(own)], shelved: [], parked: [], review: [], finished: [] });
+    const group = host.querySelector("[data-overview-group=elsewhere-1]")!;
+    const [inline, narrow] = [...group.querySelectorAll<HTMLElement>("[data-task-source]")];
+    expect(inline.textContent).toBe(t("assistant-tasks.source_from", { name: t("assistant-tasks.needs_group_another") }));
+    expect(inline.parentElement?.querySelector(".font-semibold")?.textContent).toBe("Opened elsewhere");
+    expect(narrow.parentElement).not.toBe(inline.parentElement);
+    expect(host.querySelector("[data-overview-group=own-1] [data-task-source]")).toBeNull();
+  });
+
   it("keeps all new Overview/Details i18n keys aligned across en, ja, and zh-Hans", () => {
     const requiredKeys = [
       "tray_view_mode",
@@ -338,5 +357,47 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
     expect(host.querySelector("[data-overview-external]")).toBeNull();
     expect(host.querySelector("[data-overview-external-toggle]")?.textContent).toContain("1");
     expect(host.querySelector("[data-progress-shelved]")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("renders Queued once without duplicating it in the summary on a single-step note-less queued card", async () => {
+    const nowIso = new Date().toISOString();
+    const queuedTask: Todo = {
+      id: "queued-plain",
+      title: "Run queued check",
+      origin: "main",
+      view: { phase: "waiting", section: "waiting", reason: "queued", rank: 0 },
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ todos: [queuedTask] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    await refreshTodos();
+    const entries: AssistantEntries = {
+      needsYou: [],
+      verify: [],
+      running: [
+        {
+          kind: "task",
+          key: "task:queued-plain",
+          card: { id: "task:queued-plain", todo_id: "queued-plain", state: "not_started", at: nowIso, updated_at: nowIso },
+          todo: queuedTask,
+          status: "not_started",
+          countsOpen: true,
+        },
+      ],
+      shelved: [],
+      parked: [],
+      review: [],
+      finished: [],
+    };
+
+    await renderRunningTray(entries);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-running-view=overview]")!.click());
+
+    const group = host.querySelector("[data-overview-group='queued-plain']")!;
+    expect(group).not.toBeNull();
+    const queuedLabel = t("assistant-tasks.overview_status_queued");
+    expect(group.querySelector("[data-overview-queued-badge]")?.textContent).toBe(queuedLabel);
+    expect(group.querySelector("[data-overview-group-summary]")).toBeNull();
+    expect((group.textContent ?? "").split(queuedLabel).length - 1).toBe(1);
   });
 });

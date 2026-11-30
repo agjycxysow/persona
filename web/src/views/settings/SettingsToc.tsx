@@ -285,18 +285,43 @@ export function SettingsTocLayout({ scrollerRef, activeAnchor, contentStyle, chi
   );
 }
 
+function scrollPillIntoStrip(strip: HTMLElement, pill: HTMLElement) {
+  const stripRect = strip.getBoundingClientRect();
+  const pillRect = pill.getBoundingClientRect();
+  if (stripRect.width <= 0 || pillRect.width <= 0) return;
+
+  let delta = 0;
+  if (pillRect.left < stripRect.left - 0.5) {
+    delta = pillRect.left - stripRect.left;
+  } else if (pillRect.right > stripRect.right + 0.5) {
+    delta = pillRect.right - stripRect.right;
+  } else {
+    return;
+  }
+
+  const left = Math.max(0, strip.scrollLeft + delta);
+  if (Math.abs(left - strip.scrollLeft) < 0.5) return;
+
+  if (typeof strip.scrollTo === "function") {
+    strip.scrollTo({ left, behavior: scrollBehavior() });
+  } else {
+    strip.scrollLeft = left;
+  }
+}
+
 function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSSProperties; children: ReactNode }) {
   const { mode, chapters, activeId, scrollTo } = useContext(SettingsTocContext);
+  const pillsStripRef = useRef<HTMLDivElement>(null);
   const pillRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  // Keep the active pill scrolled into view horizontally as the user scrolls down a narrow viewport.
+  // Keep the active pill visible within the horizontal strip without calling scrollIntoView,
+  // which would also scroll the outer vertical scroller against its scroll-padding-top.
   useEffect(() => {
     if (mode !== "pills" || !activeId) return;
-    pillRefs.current.get(activeId)?.scrollIntoView?.({
-      inline: "nearest",
-      block: "nearest",
-      behavior: scrollBehavior(),
-    });
+    const strip = pillsStripRef.current;
+    const pill = pillRefs.current.get(activeId);
+    if (!strip || !pill) return;
+    scrollPillIntoStrip(strip, pill);
   }, [mode, activeId]);
 
   const tocLabel = t("settings-toc.on_this_page");
@@ -309,7 +334,10 @@ function SettingsTocShell({ contentStyle, children }: { contentStyle?: React.CSS
           aria-label={tocLabel}
           className="sticky top-0 z-10 border-b border-line/60 bg-canvas/90 px-5 py-2 backdrop-blur-sm sm:px-8"
         >
-          <div className="mx-auto flex max-w-[760px] items-center gap-1.5 overflow-x-auto scrollbar-none">
+          <div
+            ref={pillsStripRef}
+            className="mx-auto flex max-w-[760px] items-center gap-1.5 overflow-x-auto scrollbar-none"
+          >
             {chapters.map((chapter) => {
               const active = chapter.id === activeId;
               return (

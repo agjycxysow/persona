@@ -104,6 +104,9 @@ const (
 	// InboxMessagePolicy: {} → {sender_identity: true}. Preflight before using a
 	// sender override, so an older extension manager cannot silently ignore it.
 	InboxMessagePolicy = "inbox.message_policy"
+	// InboxChatTitle: InboxChatTitleParams → InboxChatTitleResult: best-effort read-only lookup
+	// of a chat's display name for outbound approval cards.
+	InboxChatTitle = "inbox.chat_title"
 	// InboxMailBody: InboxMailRef → InboxMailMessage: a mail read in full (peeked: it stays unread).
 	InboxMailBody = "inbox.mail_body"
 	// InboxMailFlags: InboxMailFlagsAsk → InboxMailFlags: which of a mailbox's mails are still there, read or not (a mail
@@ -138,7 +141,19 @@ var TranslateLanguages = map[string]string{
 // lost, the bus dropping or the manager restarting): nothing was sent again. The extension manager keeps the send ids
 // (sent_messages) for good.
 type InboxSent struct {
-	Already bool `json:"already,omitempty"`
+	Already    bool   `json:"already,omitempty"`
+	MessageRef string `json:"message_ref,omitempty"`
+}
+
+// InboxChatTitleParams requests a connector's read-only display name for Target.
+type InboxChatTitleParams struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
+// InboxChatTitleResult carries the resolved display name, or empty when unknown.
+type InboxChatTitleResult struct {
+	Title string `json:"title,omitempty"`
 }
 
 // Error codes of the inbox on the bus.

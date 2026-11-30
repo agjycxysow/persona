@@ -577,6 +577,10 @@ func TestBuiltinCheckedAgainBeforeExec(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			bin, write, restarts := newBinaryEnv(t, nil)
+			// Idle changes the file before it answers. An answer later than idleCheck counts as no answer, and
+			// waitIdle's own next look would then see the change and drop the restart before the check right
+			// before the exec, the one this test is about (#18701): the production value leaves the answer time.
+			idleCheck = 10 * time.Second
 			if err := os.Link(bin, bin+".start"); err != nil { // keep the start file to put it back
 				t.Fatal(err)
 			}

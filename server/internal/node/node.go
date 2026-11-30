@@ -919,6 +919,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return n.assistantSegment(ctx, method, params)
 		}
 	}
+	if method == "assistant.send" || method == "session.send" || method == proto.MethodSessionSendUnseen || method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceSessionSendOnce {
+		if err := n.segmentSendRefusal(ctx, params); err != nil {
+			return nil, err
+		}
+	}
 	if verb, ok := strings.CutPrefix(method, methodGitBackendPrefix); ok {
 		return n.backendGit(ctx, verb, params)
 	}

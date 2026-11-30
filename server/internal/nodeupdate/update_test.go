@@ -200,21 +200,28 @@ func TestRepeatedCommitReturnsPreflightFailureWithoutCancelingRollback(t *testin
 	m.ResponseWritten(id)
 	reason := errors.New("exit status 23")
 	m.PreflightFailed(id, reason)
-	if again := receive(t, m, data, target); again != id {
-		t.Fatalf("upload ID = %q, want %q", again, id)
+	if restarts.Load() != 1 || hash(t, m.exe) != oldHash {
+		t.Fatal("failed preflight did not restore the previous executable")
 	}
-	if _, err := m.Commit(t.Context(), id, nil); err != reason {
+	if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+		t.Fatalf("failed preflight left pending marker behind: %v", err)
+	}
+	if _, err := os.Stat(backupPath(m.exe, id)); !os.IsNotExist(err) {
+		t.Fatalf("failed preflight left backup binary behind: %v", err)
+	}
+	if _, err := m.Commit(t.Context(), id, nil); !errors.Is(err, reason) {
 		t.Fatalf("commit error = %v, want %v", err, reason)
 	}
-	if err := m.Abort(id); err == nil {
-		t.Fatal("abort accepted after the candidate was installed")
+	// A refused handover clears the active slot so the hub can retry cleanly with a new upload.
+	again := receive(t, m, data, target)
+	if again == "" || again == id {
+		t.Fatalf("retry upload ID = %q, want a fresh ID distinct from %q", again, id)
 	}
-	p, err := loadPending(markerPath(m.exe))
-	if err != nil {
+	if res, err := m.Commit(t.Context(), again, nil); err != nil || !res.Accepted {
+		t.Fatalf("retried commit = %+v, %v", res, err)
+	}
+	if err := m.RollbackKeepCurrent(again); err != nil {
 		t.Fatal(err)
-	}
-	if restarts.Load() != 1 || hash(t, p.Backup) != oldHash || hash(t, m.exe) != target.SHA256 {
-		t.Fatal("failed preflight disturbed the rollback transaction")
 	}
 }
 
@@ -560,7 +567,7 @@ func TestSupervisorReplacementLoadedBeforeRollbackMustExecRestoredBinary(t *test
 	// This replacement has already loaded new code, but is paused before New
 	// can publish its PID, exactly overlapping the independent rollback.
 	cmd := exec.Command(m.exe, "node", "--attach")
-	cmd.Env = append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof, "FIXTURE_GATE_VERSION=next", "FIXTURE_BOOT_GATE="+gate)
+	cmd.Env = append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof, "FIXTURE_GATE_VERSION=next", "FIXTURE_BOOT_GATE="+gate)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +744,7 @@ func testSupervisedProcessExec(t *testing.T, adopt bool) {
 	proof := filepath.Join(dir, "proof.json")
 	cmd := exec.Command(link, "node", "--attach", "kept-argument")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HOME="+home, "PERSONA_HOME="+root, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof, "FIXTURE_SENTINEL=retained")
+	cmd.Env = append(os.Environ(), "HOME="+home, "PERSONA_HOME="+root, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof, "FIXTURE_SENTINEL=retained")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -909,7 +916,7 @@ func TestNewProcessCrashAndMissingConfirmationRollbackWithoutHub(t *testing.T) {
 			}
 			oldHash := hash(t, exe)
 			proof := filepath.Join(dir, "proof")
-			env := append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof)
+			env := append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", allowAdHocMacUpdateEnv+"=1", "FIXTURE_PROOF="+proof)
 			if crash {
 				env = append(env, "FIXTURE_CRASH=next")
 			}
@@ -1045,6 +1052,12 @@ func TestDeclaredSupervisorNeedsPsThatReportsStartTimes(t *testing.T) {
 	// The hub shows the node's reason in the app's language by matching this original text.
 	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_ps_no_start"); got != psNoStart {
 		t.Fatalf("hub catalog has %q for the node's %q", got, psNoStart)
+	}
+	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_mac_app_bundle"); got != macAppBundleUpdate {
+		t.Fatalf("hub catalog has %q for the node's %q", got, macAppBundleUpdate)
+	}
+	if got := i18n.T(i18n.ZhHans, "devices-deploy.node_mac_launchd_adhoc"); got != macLaunchdAdHocUpdate {
+		t.Fatalf("hub catalog has %q for the node's %q", got, macLaunchdAdHocUpdate)
 	}
 }
 

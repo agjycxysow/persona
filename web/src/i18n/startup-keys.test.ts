@@ -21,6 +21,8 @@ import agentQuotaMessages from "./locales/en/lib-agent-quota.json";
 import newAgentMessages from "./locales/en/lib-new-agent.json";
 import shortcutMessages from "./locales/en/lib-shortcuts.json";
 import nodeActionMessages from "./locales/en/lib-node-actions.json";
+import dictationMessages from "./locales/en/chat-dictation.json";
+import launcherHealthMessages from "./locales/en/lib-launcher-health.json";
 
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
@@ -135,6 +137,8 @@ describe("startupMatcher", () => {
       "lib-agent-quota": agentQuotaMessages,
       "lib-shortcuts": shortcutMessages,
       "lib-node-actions": nodeActionMessages,
+      "chat-dictation": dictationMessages,
+      "lib-launcher-health": launcherHealthMessages,
     };
     for (const [namespace, messages] of Object.entries(deferredCatalogs)) {
       for (const name of Object.keys(messages)) {
@@ -142,10 +146,50 @@ describe("startupMatcher", () => {
         expect(configured(key), key).toBe(false);
       }
     }
+    expect(configured("chat-composer.dictate")).toBe(true);
+    for (const key of [
+      "assistant-tasks.tray_finished",
+      "assistant-tasks.tray_needs_you",
+      "assistant-tasks.tray_review",
+      "assistant-tasks.tray_running",
+      "assistant-tasks.tray_verify",
+    ]) {
+      expect(configured(key), key).toBe(true);
+    }
     expect(typeof newAgentMessages.start_refused).toBe("string");
     expect(configured("lib-new-agent.start_refused")).toBe(false);
     expect(configured("terminal-full.cmd_terminal_mode")).toBe(false);
-    for (const key of ["chat-interactions.reason_deny_submit", "chat-interactions.reason_blocks_allow", "chat-interactions.clear_deny_note"]) {
+    for (const key of [
+      "chat-interactions.reason_deny_submit",
+      "chat-interactions.reason_blocks_allow",
+      "chat-interactions.clear_deny_note",
+      "agents-agentsview.cannot_send",
+      "assistant-tasks.summary_collapse",
+      "assistant-tasks.tray_empty_parked",
+      "assistant-tasks.tray_empty_pending",
+      "assistant-tasks.tray_empty_progress",
+      "assistant-tasks.tray_empty_review",
+      "assistant-tasks.tray_empty_verify",
+      "assistant-tasks.tray_expand",
+      "assistant-tasks.tray_restore",
+      "assistant-tasks.tray_shelved_hint",
+      "assistant-tasks.tray_shelved_one",
+      "assistant-tasks.tray_shelved_other",
+      "assistant-tasks.tray_view_details",
+      "assistant-tasks.tray_view_mode",
+      "assistant-tasks.tray_view_overview",
+      "chat-comments.edit",
+      "chat-comments.list_label",
+      "chat-comments.remove",
+      "lib-lark-pins.hub_upgrade",
+      "lib-todos.context_title",
+      "lib-todos.same_chat",
+      "lib-todos.spawned",
+      "lib-todos.with_project",
+      "settings.avatar",
+      "todos.ask_held",
+      "worktree.menu_new",
+    ]) {
       expect(configured(key), key).toBe(false);
     }
   });

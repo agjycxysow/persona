@@ -95,4 +95,8 @@
     <string name="chat_tray_overview_open_agent">查看 Agent</string>
     <string name="chat_tray_overview_open_agent_desc">打开对应 Agent 详情页</string>
     <string name="chat_tray_overview_standalone_agents">独立运行中的 Agent</string>
+    <string name="chat_tray_queued">排队中</string>
+    <string name="chat_tray_overview_summary_queued">排队中 %1$d 项</string>
+    <string name="chat_tray_overview_queued_group">排队中（%1$d 项）</string>
+    <string name="chat_tray_queued_after">排队中 · 等待前置：%1$s</string>
 </resources>

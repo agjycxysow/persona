@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { ApiError } from "./api";
 import {
-  asSyncView, bindingTitle, forgetReturn, healthOf, isAbsent, LARK_SETTINGS_PATH, oauthRedirectURI, oauthReturn,
-  needsAuthorize, orderedBots, readReturn, reauthSoon, rememberReturn, tierText, TIER_DOCS, TIER_FULL, type LarkSyncBinding, type LarkSyncView,
+  asSyncView, bindingTierOf, bindingTitle, botTierOf, forgetReturn, healthOf, isAbsent, LARK_SETTINGS_PATH,
+  missingScopesOf, needsAddScopes, needsAuthorize, oauthRedirectURI, oauthReturn, orderedBots, readReturn,
+  reauthSoon, rememberReturn, tierText, TIER_DOCS, TIER_FULL, type LarkSyncBinding, type LarkSyncView,
 } from "./lark-sync";
 import { parse, routePath } from "./router";
 
@@ -78,6 +79,26 @@ describe("sync view", () => {
     expect(reauthSoon(binding())).toBeNull();
     // already refused: the row says "authorize again" by its state instead
     expect(reauthSoon(binding({ reauth_due_days: 3, health: "needs_reauth" }))).toBeNull();
+  });
+
+  it("normalizes missing_scopes and preserves effective tier without forcing full_with_im", () => {
+    expect(missingScopesOf(binding())).toEqual([]);
+    expect(missingScopesOf(binding({ missing_scopes: [" search:docs:read ", "", "search:docs:read", "minutes:minutes.search:read"] })))
+      .toEqual(["search:docs:read", "minutes:minutes.search:read"]);
+
+    expect(botTierOf({})).toBe(TIER_DOCS);
+    expect(botTierOf({ tier: TIER_DOCS })).toBe(TIER_DOCS);
+    expect(botTierOf({ tier: TIER_FULL })).toBe(TIER_FULL);
+
+    expect(bindingTierOf({}, TIER_DOCS)).toBe(TIER_DOCS);
+    expect(bindingTierOf({}, TIER_FULL)).toBe(TIER_FULL);
+    expect(bindingTierOf({ tier: TIER_DOCS }, TIER_FULL)).toBe(TIER_DOCS);
+    expect(bindingTierOf({ tier: TIER_FULL }, TIER_DOCS)).toBe(TIER_FULL);
+
+    expect(needsAddScopes(binding({ health: "ok" }))).toBe(false);
+    expect(needsAddScopes(binding({ health: "ok", missing_scopes: [] }))).toBe(false);
+    expect(needsAddScopes(binding({ health: "ok", missing_scopes: ["search:docs:read"] }))).toBe(true);
+    expect(needsAddScopes(binding({ health: "scope_missing" }))).toBe(true);
   });
 });
 

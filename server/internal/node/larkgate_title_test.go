@@ -19,6 +19,7 @@ func TestWholeCommandCardNamesOnlyWhatTheCommandShows(t *testing.T) {
 		lark                bool // the card says it writes as the user on a service
 		write               bool // the gate classified a known write for display routing
 	}{
+		{"scheduled report executable variable", `timeout 30 journalctl --list-boots; timeout 30 journalctl --user -b -1; O=/opt/tools/orca; [ -x "$O" ] && timeout 30 "$O" automations runs --id example --json | grep status`, "Bash", false, false},
 		{"admin script through a variable", admin, "Bash", false, false},
 		{"variable command name", "CMD=$SCRIPT_PATH; $CMD POST /api/v2/items/example", "Bash", false, false},
 		{"lark-cli write in a loop", "for value in one; do lark-cli im +messages-send --text hello; done", "飞书", true, true},

@@ -12,6 +12,7 @@ RUNTIMEPKG = ROOT / "server/internal/runtimepkg/runtimepkg.go"
 WEB = ROOT / "web"
 # import x from "…", import "…", import("…"), export … from "…": the specifier up to a query (?raw)
 IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)["'](\.\.?/[^"'?]+)""")
+TYPE_REFERENCE = re.compile(r'''<reference\s+path\s*=\s*["']([^"']+)["']''')
 
 
 def map_block(source, name):
@@ -35,13 +36,17 @@ def runtimepkg_paths():
 
 
 def web_outside_paths():
-    """Repo-relative paths the web app's sources import from outside web/."""
+    """Repo-relative paths the web app's sources import or reference from outside web/."""
     paths = set()
     for source in (WEB / "src").rglob("*"):
-        if source.suffix not in (".ts", ".tsx", ".mts") or "node_modules" in source.parts:
+        if source.suffix not in (".ts", ".tsx", ".mts", ".d.ts") or "node_modules" in source.parts:
             continue
-        for specifier in IMPORT.findall(source.read_text(errors="replace")):
+        text = source.read_text(errors="replace")
+        for specifier in IMPORT.findall(text) + TYPE_REFERENCE.findall(text):
             target = (source.parent / specifier).resolve()
+            # TypeScript permits importing a `foo.d.ts` declaration as `foo`.
+            if target.suffix == "" and target.with_suffix(".d.ts").is_file():
+                target = target.with_suffix(".d.ts")
             if not target.is_relative_to(WEB):
                 paths.add(target.relative_to(ROOT).as_posix())
     return paths

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +40,7 @@ func todoTestDB(t testing.TB) *db.DB {
 	if err := database.TruncateForTest(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	limitTestPool(t, database)
 	return database
 }
 
@@ -1025,5 +1027,22 @@ func TestDelayedDoneCreationStoreKeepsManualChoice(t *testing.T) {
 	got := todoNow(s, "t_done")
 	if got.DoneAt == nil || len(got.Agents) != 1 || got.Agents[0].SessionID != "s_exact" {
 		t.Fatalf("done creation after the guarded store write = %+v", got)
+	}
+}
+
+// limitTestPool caps database's pool at PERSONA_TEST_DB_MAX_CONNS connections when it is set (#18578): with 1, any
+// path that holds a transaction across a node call or re-enters the store fails at once instead of only under load.
+func limitTestPool(t testing.TB, database *db.DB) {
+	t.Helper()
+	raw := os.Getenv("PERSONA_TEST_DB_MAX_CONNS")
+	if raw == "" {
+		return
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		t.Fatalf("PERSONA_TEST_DB_MAX_CONNS=%q", raw)
+	}
+	if err := database.LimitPoolForTest(context.Background(), int32(n)); err != nil {
+		t.Fatal(err)
 	}
 }

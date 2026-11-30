@@ -194,7 +194,7 @@ describe("the Web To-dos projection and saved views", () => {
     await remount();
     expect(completed()?.getAttribute("aria-pressed")).toBe("true");
 
-    await view("board");
+    await act(async () => navigate({ name: "todos", view: "board" }));
     await click(host.querySelector<HTMLElement>('[data-board-grouping="direction"]'));
     await remount();
     expect(host.querySelector('[data-board-grouping="direction"]')?.getAttribute("aria-checked")).toBe("true");

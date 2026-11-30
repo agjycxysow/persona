@@ -60,9 +60,9 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		if run.TargetKind == targetMain {
 			run.TargetKind = targetPersona
 		}
-		run.Base = s.lastSeq(ctx, rt.machine, sid)
 		id := channel.ClientMsgID(channel.Feishu, messageID)
 		run.MsgIDs = []string{id}
+		applySessionBase(run, s.lastBase(ctx, rt.machine, sid))
 		p := map[string]any{"session_id": sid, "text": text, "client_msg_id": id}
 		if len(images) > 0 {
 			p["images"] = images

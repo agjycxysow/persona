@@ -534,9 +534,9 @@ describe("To-dos v2 board direction, hierarchy, and grouping (#16939)", () => {
         todos_v2: todosV2,
       },
     });
-    await act(async () => root.render(<TodosView />));
+    await act(async () => root.render(<TodosView view="board" />));
     await flush();
-    await openBoard();
+    expect(board(), "Board deep-link renders its read-only board").toBeTruthy();
   };
 
   const boardGroupingButton = (value: "project" | "direction") =>
@@ -760,5 +760,20 @@ describe("To-dos v2 board direction, hierarchy, and grouping (#16939)", () => {
     await flush();
     expect(boardGroupingButton("direction")?.getAttribute("aria-checked")).toBe("true");
     expect(directionGroup("dir-platform")).toBeTruthy();
+  });
+
+  it("hides Board tab from header under todos_v2 while keeping /todos?view=board deep link usable and switchable back to List (#18716)", async () => {
+    await renderV2Board({ todos: [todo("deep-1", "Deep linked board item", { project: "apollo" })] });
+    expect(option(t("todos.view_board"))).toBeUndefined();
+    const listChoice = option(t("todos.view_list"));
+    const calChoice = option(t("todos.view_calendar"));
+    expect(listChoice).toBeTruthy();
+    expect(calChoice).toBeTruthy();
+
+    const pushSpy = vi.spyOn(history, "pushState");
+    await act(async () => listChoice!.click());
+    await flush();
+    expect(localStorage.getItem("persona.todos.view")).toBe("list");
+    expect(pushSpy).toHaveBeenCalledWith(null, "", expect.stringContaining("view=list"));
   });
 });

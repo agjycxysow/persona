@@ -73,6 +73,7 @@ import { useExtensionBinding } from "./integrations/extensionDrafts";
 import { projectedCatalogItem, projectedResource, projectionSourceErrors } from "./integrations/projectedCatalog";
 import { editableSection, IntegrationReadProblem, projectedIntegrationTarget, projectedSections, type ProjectedDetail } from "./integrations/projectedDetail";
 import { IntegrationDetailCloseProvider, IntegrationDetailShell, originBadgeLabel } from "./integrations/DetailShell";
+import { CrossAssistantBanner } from "./integrations/primitives";
 import { integrationResourceKey } from "./integrations/model";
 import { useIntegrationCatalogProjection, useIntegrationDetailProjection, useIntegrationProjectionMode, useProjectedMarkets } from "./integrations/useIntegrationProjection";
 
@@ -414,9 +415,12 @@ function IntegrationsForManager({
   const scope = useScope();
   const shownOffline = useShownOffline();
   const offline = shownOffline?.manager.id === (owner ?? current) ? shownOffline : null;
-  const resourceOwner = owner ?? (roster ? current : undefined);
-  const go = (view: IntegrationView, manager = resourceOwner, action?: "push" | "replace" | "root") =>
-    onOpen({ scope: integrationScope(manager), view, filter }, action);
+  const named = integrationManager(route.scope);
+  const isCrossAssistant = named !== undefined && named !== current;
+  const navigationOwner = named === current ? undefined : named;
+  const go = useCallback((view: IntegrationView, action?: "push" | "replace" | "root") => {
+    onOpen({ scope: integrationScope(navigationOwner), view, filter }, action);
+  }, [navigationOwner, onOpen, filter]);
 
   const hasExtensions = useStore((s) => hubHasExt(s.features, "manager"));
   const hasChannels = useStore((s) => s.features.includes("channels"));
@@ -430,19 +434,33 @@ function IntegrationsForManager({
   const mode = useIntegrationProjectionMode(owner ?? current);
   const legacy = mode.mode === "legacy";
   const showDetail = isIntegrationDetailRoute(view);
-  const projectCatalog = mode.mode === "projection" && (view.kind === "list" || showDetail);
+  const compactList = showDetail && twoCol && !isCrossAssistant;
+  const isProjection = mode.mode === "projection";
+  const projectCatalog = isProjection && (
+    view.kind === "list" ||
+    compactList ||
+    view.kind === "source" ||
+    view.kind === "builtin"
+  );
+  const projectDetail = isProjection && showDetail;
   const managerId = owner ?? current;
   const { client } = useScopedAssistant(ownedAssistant(managerId), "integrations", "catalog");
   const catalog = useIntegrationCatalogProjection(managerId, projectCatalog);
-  const { value: projectedMarkets, refresh: refreshMarkets } = useProjectedMarkets(managerId, projectCatalog && hasExtensions);
+  const { value: projectedMarkets, refresh: refreshMarkets } = useProjectedMarkets(
+    managerId,
+    projectCatalog && hasExtensions && !isCrossAssistant,
+  );
   const requested = projectedResource(view, catalog.value?.items);
-  const detail = useIntegrationDetailProjection(managerId, projectCatalog && (view.kind !== "source" || catalog.value) ? requested : null);
+  const detail = useIntegrationDetailProjection(
+    managerId,
+    projectDetail && (view.kind !== "source" || catalog.value) ? requested : null,
+  );
   const refreshCatalog = catalog.refresh;
   const refreshDetail = detail.refresh;
   const reloadDetail = useCallback(() => {
     refreshDetail();
-    refreshCatalog();
-  }, [refreshDetail, refreshCatalog]);
+    if (projectCatalog) refreshCatalog();
+  }, [projectCatalog, refreshDetail, refreshCatalog]);
   const projection = useMemo(() => detail.value && { detail: detail.value, refresh: reloadDetail, loading: detail.loading },
     [detail.value, reloadDetail, detail.loading]);
 
@@ -461,7 +479,7 @@ function IntegrationsForManager({
       return;
     }
     setAttentionFilter(false);
-    onOpen({ ...route, filter: next }, "replace");
+    onOpen({ scope: integrationScope(navigationOwner), view, filter: next }, "replace");
   };
 
   const [extensions, setExtensions] = useState<HubExtension[]>([]);
@@ -513,10 +531,10 @@ function IntegrationsForManager({
     };
     await Promise.all([
       hasExtensions
-        ? listExtensionsInfo().then(publish((result) => applyExtensions(result.extensions, result.markets)), report)
+        ? listExtensionsInfo(undefined, client).then(publish((result) => applyExtensions(result.extensions, result.markets)), report)
         : applyExtensions([], false),
       hasChannels ? listChannels(owner).then(publish(setChannels), report) : setChannels([]),
-      hasConnectors ? listConnectors().then(publish(setConnectors), report) : setConnectors([]),
+      hasConnectors ? listConnectors(false, client).then(publish(setConnectors), report) : setConnectors([]),
       hasMail ? client.request<{ accounts?: MailAccount[] }>("/mail/accounts").then(publish((result) => setMailAccounts(result.accounts ?? [])), (error) => {
         report(error);
         publish(setMailAccounts)(null);
@@ -562,10 +580,12 @@ function IntegrationsForManager({
     if (legacy) void loadAll();
     if (projectCatalog) {
       refreshCatalog();
-      refreshDetail();
       refreshMarkets();
     }
-  }, [legacy, projectCatalog, loadAll, refreshCatalog, refreshDetail, refreshMarkets]);
+    if (projectDetail) {
+      refreshDetail();
+    }
+  }, [legacy, projectCatalog, projectDetail, loadAll, refreshCatalog, refreshDetail, refreshMarkets]);
 
   // Reload list when an extension is installed, upgraded, or uninstalled.
   useEffect(() => {
@@ -591,12 +611,11 @@ function IntegrationsForManager({
   // Keep extension auth updates reflected immediately on list rows.
   useEffect(() => onAuthChange((id, auth, from) => {
     if (legacy) setExtensions((cur) => cur.map((x) => ((x.manager || defaultManager()) === from ? withAuth(x, id, auth) : x)));
-    if (projectCatalog && from === managerId) reloadDetail();
-  }), [legacy, projectCatalog, managerId, reloadDetail]);
+    if ((projectCatalog || projectDetail) && from === managerId) reloadDetail();
+  }), [legacy, projectCatalog, projectDetail, managerId, reloadDetail]);
 
   useEffect(() => onHubEvent("hello", (m) => !isResumed(m) && reloadList()), [reloadList]);
 
-  const named = integrationManager(route.scope);
   const assistantDefault = defaultManager();
   const ownExtensions = useMemo(() => named
     ? extensions.filter((item) => (item.manager || assistantDefault) === named)
@@ -664,16 +683,23 @@ function IntegrationsForManager({
 
   const isSourcesView = view.kind === "data-flow";
   const sourceDetailState = view.kind === "source" ? view.state : null;
-  const compactList = showDetail && twoCol;
   const stackedRow = compactList || headerBack;
   const listScrollRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const viewKey = view.kind === "source" ? view.state : "id" in view ? `${view.kind}:${view.id}` : view.kind;
 
   const closeDetail = useCallback(() => {
-    const nextScope = named && named !== current ? route.scope : integrationScope();
-    onOpen({ scope: nextScope, view: { kind: "list" }, filter }, "replace");
-  }, [named, current, route.scope, onOpen, filter]);
+    go({ kind: "list" }, "replace");
+  }, [go]);
+
+  const returnToCurrentList = useCallback(() => {
+    onOpen({ scope: integrationScope(), view: { kind: "list" }, filter: "all" }, "root");
+  }, [onOpen]);
+
+  const crossAssistantBack = useCallback(() => {
+    if (parentView && parentView.kind !== "list") onBack();
+    else returnToCurrentList();
+  }, [parentView, onBack, returnToCurrentList]);
 
   useLayoutEffect(() => {
     if (compactList && detailScrollRef.current) {
@@ -681,9 +707,13 @@ function IntegrationsForManager({
     }
   }, [compactList, view.kind, viewKey]);
 
-  // Allow closing the desktop split-pane detail panel with Escape when no modal dialog or editable field owns focus.
+  const canEscapeDetail = compactList || (!headerBack && showDetail && isCrossAssistant);
+  const escapeDetail = compactList ? closeDetail : crossAssistantBack;
+
+  // Allow closing desktop split-pane detail or returning from a cross-assistant deep link with Escape
+  // when no modal dialog or editable field owns focus.
   useEffect(() => {
-    if (!compactList) return;
+    if (!canEscapeDetail) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -695,11 +725,11 @@ function IntegrationsForManager({
         if (active.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [contenteditable="true"]')) return;
       }
       event.preventDefault();
-      closeDetail();
+      escapeDetail();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [compactList, closeDetail]);
+  }, [canEscapeDetail, escapeDetail]);
 
   // Full-width subviews (Market catalog, Market item, Manage markets, Extension UI page, Sent records).
   if (view.kind === "catalog") {
@@ -726,11 +756,11 @@ function IntegrationsForManager({
           onBack={headerBack ? undefined : onBack}
           onOpenSettings={(id) => {
             if (parentView?.kind === "extension" && parentView.id === id) onBack();
-            else go({ kind: "extension", id }, resourceOwner);
+            else go({ kind: "extension", id });
           }}
           onInstalled={(id) => {
             if (parentView?.kind === "extension" && parentView.id === id) onBack();
-            else go({ kind: "extension", id }, resourceOwner, "replace");
+            else go({ kind: "extension", id }, "replace");
           }}
         />
       </Suspense>
@@ -822,7 +852,7 @@ function IntegrationsForManager({
         data-integration-sub-alert={item.subscriptionAlert?.state}
         data-integration-stacked={stackedRow ? "" : undefined}
         aria-current={selected || undefined}
-        onClick={() => go(item.view, item.manager ?? resourceOwner, compactList ? "replace" : "push")}
+        onClick={() => go(item.view, compactList ? "replace" : "push")}
         className={cx(
           "relative flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors",
           selected ? "bg-hover ring-1 ring-inset ring-line-strong" : "hover:bg-hover",
@@ -868,8 +898,41 @@ function IntegrationsForManager({
     );
   };
 
-  const crossAssistantSources = isSourcesView && named !== undefined && named !== current;
   const targetAssistantName = named ? managerOf(roster, named)?.name ?? named : "";
+  const currentAssistantName = managerOf(roster, current)?.name ?? "";
+  const returnToCurrentLabel = currentAssistantName
+    ? t("settings-integrations.back_to_assistant", { name: currentAssistantName })
+    : t("settings-integrations.back");
+  const crossAssistantReturnLabel = parentView && parentView.kind !== "list"
+    ? (parentView.kind === "data-flow" ? t("subscriptions.view_graph") : t("settings-extensionview.back"))
+    : returnToCurrentLabel;
+  const switchDetailAssistant = managerId !== current
+    ? () => chooseManager(otherManager(managerId) ?? null)
+    : undefined;
+
+  const crossAssistantNav = isCrossAssistant ? (
+    <div className="mb-3" data-integrations-cross-assistant-nav>
+      {!headerBack && (
+        <div className="mb-2 flex items-center">
+          <Button
+            tone="quiet"
+            icon="chevronLeft"
+            testId="integrations-cross-assistant-back"
+            onClick={crossAssistantBack}
+            className="touch-hit -ml-2 whitespace-nowrap"
+          >
+            {crossAssistantReturnLabel}
+          </Button>
+        </div>
+      )}
+      <CrossAssistantBanner
+        manager={managerId}
+        ownerName={targetAssistantName}
+        onSwitchAssistant={switchDetailAssistant}
+        switchTestId="integrations-switch-assistant"
+      />
+    </div>
+  ) : null;
 
   const viewSwitch = hasInboxSources ? (
     <div className="shrink-0" data-integrations-view-switch>
@@ -884,7 +947,7 @@ function IntegrationsForManager({
         onChange={(v) => {
           if (v === "sources") go({ kind: "data-flow" });
           else if (parentView?.kind === "list") onBack();
-          else go({ kind: "list" }, resourceOwner, "root");
+          else go({ kind: "list" }, "root");
         }}
       />
     </div>
@@ -905,15 +968,19 @@ function IntegrationsForManager({
     </Button>
   ) : null;
 
-  const showTopBarSwitch = Boolean(viewSwitch && (!isSourcesView || !crossAssistantSources));
+  const showTopBarSwitch = Boolean(viewSwitch && !isCrossAssistant);
+  const showMarketButton = Boolean(marketButton && !isCrossAssistant);
+  const topBarTitle = isSourcesView && isCrossAssistant
+    ? t("settings-integrations.view_sources")
+    : t("settings-integrations.list_title");
   const topBar = (
     <div data-integrations-topbar className="mb-3 flex flex-wrap items-center gap-2">
       {!headerBack && (
-        <h1 className="truncate text-card-title font-semibold text-ink">{t("settings-integrations.list_title")}</h1>
+        <h1 className="truncate text-card-title font-semibold text-ink">{topBarTitle}</h1>
       )}
       {showTopBarSwitch && viewSwitch}
       <span className="flex-1" />
-      {marketButton}
+      {showMarketButton && marketButton}
       <IconButton
         icon="retry"
         label={t("settings-integrations.refresh")}
@@ -928,38 +995,13 @@ function IntegrationsForManager({
   if (isSourcesView) {
     return (
       <div data-integrations-sources-view>
+        {crossAssistantNav}
         {topBar}
-        {!headerBack && crossAssistantSources && (
-          <div className="mb-3 flex flex-wrap items-center gap-2" data-integrations-cross-assistant-nav>
-            <Button
-              tone="quiet"
-              icon="chevronLeft"
-              testId="integrations-cross-assistant-back"
-              onClick={onBack}
-              className="-ml-2"
-            >
-              {t("settings-integrations.back")}
-            </Button>
-            {targetAssistantName && (
-              <Button
-                tone="secondary"
-                size="sm"
-                testId="integrations-switch-assistant"
-                onClick={() => {
-                  chooseManager(otherManager(named) ?? null);
-                  onOpen({ scope: integrationScope(), view: { kind: "list" }, filter }, "root");
-                }}
-              >
-                {t("settings-integrations.switch_assistant_integrations", { name: targetAssistantName })}
-              </Button>
-            )}
-          </div>
-        )}
         <SourcesFlowPane
           manager={managerId}
           reloadKey={sourcesReload}
           tab={view.tab}
-          onTabChange={(tab) => go({ kind: "data-flow", tab }, resourceOwner, "replace")}
+          onTabChange={(tab) => go({ kind: "data-flow", tab }, "replace")}
           onOpenSource={(state) => go({ kind: "source", state })}
           onOpenSent={() => go({ kind: "sent" })}
         />
@@ -1228,8 +1270,12 @@ function IntegrationsForManager({
     </>
   );
 
-  const detailBack = !headerBack && (!twoCol || parentView?.kind !== "list") ? onBack : undefined;
-  const pushSourceBackLabel = parentView?.kind === "data-flow" ? t("subscriptions.view_graph")
+  const detailBackAction = isCrossAssistant ? crossAssistantBack : onBack;
+  const detailBack = !headerBack && (!compactList || parentView?.kind !== "list") ? detailBackAction : undefined;
+  const detailBackLabel = isCrossAssistant ? crossAssistantReturnLabel : undefined;
+  const pushSourceBackLabel = isCrossAssistant
+    ? crossAssistantReturnLabel
+    : parentView?.kind === "data-flow" ? t("subscriptions.view_graph")
     : parentView && parentView.kind !== "list" ? t("settings-extensionview.back")
     : t("settings-integrations.back");
 
@@ -1239,18 +1285,12 @@ function IntegrationsForManager({
     <IntegrationReadProblem text={t("settings-integrations.projection_detail_error", { error: detailError })} retry={detailRetry} />
   );
   const waitForProjection = showDetail && !legacy && !projection && (mode.mode !== "projection" || !!requested);
-  const pendingBack = detailBack ?? (detailError && !headerBack ? onBack : undefined);
+  const pendingBack = detailBack ?? (detailError && !headerBack ? detailBackAction : undefined);
 
   const detailOwner = managerId;
-  const switchDetailAssistant = detailOwner && detailOwner !== current
-    ? () => {
-        chooseManager(otherManager(detailOwner) ?? null);
-        onOpen({ scope: integrationScope(), view: { kind: "list" }, filter }, "root");
-      }
-    : undefined;
 
   const openSourceDataFlow = !compactList && hasInboxSources && parentView?.kind !== "data-flow"
-    ? () => go({ kind: "data-flow" }, detailOwner ?? resourceOwner)
+    ? () => go({ kind: "data-flow" })
     : undefined;
   const detailClose = compactList ? closeDetail : undefined;
 
@@ -1259,8 +1299,8 @@ function IntegrationsForManager({
       {(pendingBack || detailClose) && (
         <div data-integration-detail-bar className="mb-3 flex flex-wrap items-center gap-2">
           {pendingBack && (
-            <Button tone="quiet" icon="chevronLeft" onClick={pendingBack} className="touch-hit -ml-2">
-              {t("settings-integrations.back")}
+            <Button tone="quiet" icon="chevronLeft" onClick={pendingBack} className="touch-hit -ml-2 whitespace-nowrap">
+              {detailBackLabel ?? t("settings-integrations.back")}
             </Button>
           )}
           <span className="flex-1" />
@@ -1270,6 +1310,13 @@ function IntegrationsForManager({
             </span>
           )}
         </div>
+      )}
+      {isCrossAssistant && (
+        <CrossAssistantBanner
+          manager={detailOwner}
+          ownerName={targetAssistantName}
+          onSwitchAssistant={switchDetailAssistant}
+        />
       )}
       {detailProblem || <Loading />}
     </>
@@ -1304,21 +1351,21 @@ function IntegrationsForManager({
         integrationsV2={true}
         onBack={detailBack}
         onClose={detailClose}
-        onUnavailableBack={headerBack ? undefined : onBack}
+        onUnavailableBack={headerBack ? undefined : detailBackAction}
         onSwitchAssistant={switchDetailAssistant}
-        onUninstalled={onBack}
-        onPage={(id, ui) => go({ kind: "page", id, ui }, detailOwner)}
-        onUpgrade={(market, id) => go({ kind: "item", market, id }, detailOwner)}
+        onUninstalled={detailBackAction}
+        onPage={(id, ui) => go({ kind: "page", id, ui })}
+        onUpgrade={(market, id) => go({ kind: "item", market, id })}
         onSettings={onSettings && ((url) => onSettings(url, detailOwner))}
-        onOpenConnector={(id) => go({ kind: "connector", id }, detailOwner)}
-        onOpenBuiltin={(id) => go({ kind: "builtin", id }, detailOwner)}
+        onOpenConnector={(id) => go({ kind: "connector", id })}
+        onOpenBuiltin={(id) => go({ kind: "builtin", id })}
         hasFeishuBot={
           loaded
             ? items.some((it) => it.kind === "builtin" && it.id === "feishu-bot" && sameManager(it.manager, detailOwner))
             : undefined
         }
-        onOpenChannel={(id) => go({ kind: "channel", id }, detailOwner)}
-        onOpenSources={(state) => go(state ? { kind: "source", state } : { kind: "data-flow" }, detailOwner)}
+        onOpenChannel={(id) => go({ kind: "channel", id })}
+        onOpenSources={(state) => go(state ? { kind: "source", state } : { kind: "data-flow" })}
       />
     </Suspense>
   ) : null;
@@ -1328,6 +1375,7 @@ function IntegrationsForManager({
       <div
         className={compactList ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : undefined}
         data-integrations-split={compactList ? "" : undefined}
+        data-integrations-cross-assistant-detail={isCrossAssistant ? detailOwner : undefined}
       >
         {compactList && (
           <div
@@ -1358,8 +1406,8 @@ function IntegrationsForManager({
             data-integrations-detail-scroll={compactList ? "" : undefined}
             className={compactList ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" : undefined}
           >
-            <div className={compactList ? "mx-auto max-w-[820px] px-6 pt-4 pb-12 sm:px-8" : undefined}>
-              <IntegrationDetailCloseProvider onClose={detailClose}>
+            <div className={compactList ? "mx-auto max-w-[820px] px-6 pt-4 pb-12 sm:px-8" : isCrossAssistant ? "mx-auto max-w-[820px]" : undefined}>
+              <IntegrationDetailCloseProvider onClose={detailClose} backLabel={detailBackLabel}>
                 {detailPane}
               </IntegrationDetailCloseProvider>
             </div>
@@ -1371,6 +1419,7 @@ function IntegrationsForManager({
 
   return (
     <div data-integrations-list>
+      {crossAssistantNav}
       <div data-integrations-toolbar className="mb-4">
         {topBar}
         {controlsBar}

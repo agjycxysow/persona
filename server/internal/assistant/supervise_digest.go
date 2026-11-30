@@ -372,13 +372,18 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 
 // routeTo is the conversation signal g goes to: where digestTo sends it, the main conversation instead of one that
 // cannot be told now (there), and while no main conversation is set, the conversation that dispatched its task
-// (dispatcherOf, #10126). "" when none of them can be told: it waits for a main conversation (#5420). With a main
-// conversation set it is never "", and nothing goes anywhere else than before.
+// (dispatcherOf, #10126). "" when none of them can be told, or when an Inbox/archived/deleted side assignment waits
+// for handover (#5420). An unavailable assigned leader likewise keeps its queue instead of moving work to main.
 func (s *Service) routeTo(ctx context.Context, here Settings, g superviseSignal, there func(string) bool) string {
 	to := s.digestTarget(ctx, here, g)
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
 		(to == t.Supervision.Supervisor || to == "") {
 		return to // an unavailable explicit recipient keeps its queue; it never silently falls back to main
+	}
+	if to == "" {
+		if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && s.sideDigestWaits(ctx, here, t.Supervision.Supervisor) {
+			return "" // the same guard covers an unmarked legacy side assignment before its handover
+		}
 	}
 	if to != here.Main && !there(to) {
 		to = here.Main
@@ -886,9 +891,18 @@ func (s *Service) replaceQueuedSupervise(to string, msg relayMsg) bool {
 	return false
 }
 
-// digestEntryChecked is digestEntry, additionally reporting retry=true when delivery-time revalidation hit a
-// transient store failure so callers restore the signal instead of treating it as permanently moot.
+// digestEntryChecked revalidates a signal before delivery. A paused follow-up can leave the digest because
+// its durable outbox retains it for replay.
 func (s *Service) digestEntryChecked(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
+	if s.externalRunFollowUpPaused(ctx, g) {
+		return prompts.SuperviseEntry{}, false, false
+	}
+	return s.digestEntryForCurrentSignal(ctx, g, web)
+}
+
+// digestEntryForCurrentSignal checks whether a signal still applies independently of a delivery pause.
+// A transient store failure returns retry=true so the signal is retained.
+func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	if live, err := s.todoSignalLive(ctx, g); !live || err != nil {
 		return prompts.SuperviseEntry{}, false, err != nil
 	}

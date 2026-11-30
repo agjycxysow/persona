@@ -820,10 +820,10 @@ AGY process must also use the proxy for outbound IP traffic. Other runtimes, she
 channels retain their own networking. On systems without this macOS enforcement, an explicit setting returns an error.
 
 To run an additional companion instance alongside the default `agy` companion (for example, a wrapped `agy` executable or separate configuration directory), pass a distinct `--runtime <id>` (default `agy`), and optionally `--launcher <name>` (default `<runtime>`), `--display-name <label>` (default `Antigravity`), `--prefix <prefix>` (default `<runtime>-`), and `--assistant-for <launcher>` to point a non-assistant Agent launcher at this companion in the main-chat picker. Custom runtime IDs keep `agent: "agy"` and do not cause the node's built-in `agy` companion to yield.
-Models come from authenticated `agy models` discovery and ACP session metadata. The companion discovers the catalog at
-startup and again every five minutes in the background, with backoff on sign-in timeouts (#15481). It reuses a fresh
-catalog on `models({launcher})` and refreshes on demand once the five-minute TTL has elapsed or the picker requests
-`models({launcher, refresh: true})` (`caps.models`, `launchers.models`; #15253).
+Models come from authenticated `agy models` discovery and ACP session metadata. The companion discovers the catalog once
+at startup. `models({launcher})` reuses the cache within its five-minute TTL. Discovery runs again on demand after the TTL
+expires or when the picker requests `models({launcher, refresh: true})` (`caps.models` and `launchers.models`, #15253).
+The companion leaves periodic refresh disabled because each refresh cold-starts `agy` and signs in again (#18722).
 Discovery never sends a prompt. The native settings file determines the advertised
 default. New sessions and availability checks explicitly apply that model through ACP, since ACP may ignore the
 settings file when choosing its initial model. An idle conversation resumed on a fresh ACP connection also applies

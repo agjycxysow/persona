@@ -57,6 +57,14 @@ enum AssistantProfileRoute: String, Hashable, CaseIterable, Sendable {
 
     /// Type-erased destination keeps `NavigationStack` / `MainPagesStackTests` frame sizes flat across all 12 subpages.
     @MainActor var destination: AnyView {
+        #if os(iOS)
+        AnyView(page.dismissedWhenHidden(navigationPage))
+        #else
+        page
+        #endif
+    }
+
+    @MainActor private var page: AnyView {
         switch self {
         case .routines: AnyView(AssistantRoutinesView())
         case .runs: AnyView(AssistantRunsView())
@@ -162,6 +170,15 @@ struct AssistantProfileView: View {
         #endif
     }
 
+    /// The hub hides Scheduled Tasks from its navigation (Settings › Sidebar): no row to it here either.
+    private var showsRoutines: Bool {
+        #if os(iOS)
+        !model.hiddenNavigationPages.contains(.routines)
+        #else
+        true
+        #endif
+    }
+
     private var listContent: some View {
         List {
             Section { header }
@@ -175,11 +192,13 @@ struct AssistantProfileView: View {
                 }
             }
             Section {
-                NavigationLink(value: AssistantProfileRoute.routines) {
-                    row("Scheduled Tasks", "alarm", detail: tasks.map { t in
-                        let on = t.filter(\.enabled).count
-                        return on == 0 ? String(localized: "Off [Assistant Profile View 3cffa9]") : String(localized: "\(on) on [Assistant Profile View cfee38]")
-                    })
+                if showsRoutines {
+                    NavigationLink(value: AssistantProfileRoute.routines) {
+                        row("Scheduled Tasks", "alarm", detail: tasks.map { t in
+                            let on = t.filter(\.enabled).count
+                            return on == 0 ? String(localized: "Off [Assistant Profile View 3cffa9]") : String(localized: "\(on) on [Assistant Profile View cfee38]")
+                        })
+                    }
                 }
                 NavigationLink(value: AssistantProfileRoute.runs) {
                     row("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + Fmt.relative($0.at) })
@@ -343,11 +362,13 @@ struct AssistantProfileView: View {
                     }
                 }
                 BUIListSection(String(localized: "On Its Own"), footer: String(localized: "Starts work on schedule, follows up on what it promised you, and notifies your phone when it's done. Say “Give me a morning briefing every day at 9” or “Remind me in an hour” in a chat to add one here.")) {
-                    NavigationLink(value: AssistantProfileRoute.routines) {
-                        buiRow("Scheduled Tasks", Theme.Icon.schedule, detail: tasks.map { t in
-                            let on = t.filter(\.enabled).count
-                            return on == 0 ? String(localized: "Off [Assistant Profile View 3cffa9]") : String(localized: "\(on) on [Assistant Profile View cfee38]")
-                        })
+                    if showsRoutines {
+                        NavigationLink(value: AssistantProfileRoute.routines) {
+                            buiRow("Scheduled Tasks", Theme.Icon.schedule, detail: tasks.map { t in
+                                let on = t.filter(\.enabled).count
+                                return on == 0 ? String(localized: "Off [Assistant Profile View 3cffa9]") : String(localized: "\(on) on [Assistant Profile View cfee38]")
+                            })
+                        }
                     }
                     NavigationLink(value: AssistantProfileRoute.runs) {
                         buiRow("Run History", Theme.Icon.recent, detail: runs.flatMap(\.first).map { AssistantRunText.statusWord($0) + " · " + Fmt.relative($0.at) })

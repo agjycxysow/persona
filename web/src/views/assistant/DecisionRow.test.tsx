@@ -838,4 +838,61 @@ describe("a decision in the Needs you tray", () => {
     await mount();
     expect(row().querySelector("[data-decision-link]")).toBeNull();
   });
+
+  it("shows an expand/collapse toggle when question, background, or option text overflows and removes clamping when expanded", async () => {
+    const longQuestion = "Line 1: " + "a".repeat(160) + "\n\nLine 2: " + "b".repeat(160);
+    ask = {
+      ...decision,
+      question: longQuestion,
+      background: "Long background ".repeat(20),
+      options: [
+        { label: "Ship now", leads_to: "Detailed consequence ".repeat(20) },
+        { label: "Hold", leads_to: "Waits for another review cycle." },
+      ],
+    };
+    const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return this.hasAttribute("data-decision-question") ? 180 : 40;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return this.hasAttribute("data-decision-question") ? 80 : 40;
+      },
+    });
+    try {
+      await mount();
+      const questionEl = row().querySelector<HTMLElement>("[data-decision-question]")!;
+      const bgEl = row().querySelector<HTMLElement>("[data-decision-background]")!;
+      const leadsEl = row().querySelector<HTMLElement>("[data-decision-leads]")!;
+      const toggle = row().querySelector<HTMLButtonElement>("[data-decision-expand]")!;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.textContent).toBe(t("assistant-decisionrow.show_more"));
+      expect(questionEl.className).toContain("line-clamp-5");
+      expect(bgEl.className).toContain("line-clamp-2");
+      expect(leadsEl.className).toContain("line-clamp-2");
+
+      act(() => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle.textContent).toBe(t("assistant-decisionrow.show_less"));
+      expect(questionEl.className).not.toContain("line-clamp-5");
+      expect(bgEl.className).not.toContain("line-clamp-2");
+      expect(leadsEl.className).not.toContain("line-clamp-2");
+
+      act(() => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(questionEl.className).toContain("line-clamp-5");
+      expect(posts).toHaveLength(0);
+    } finally {
+      if (origScrollHeight) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScrollHeight);
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
 });

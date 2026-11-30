@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import persona.core.designsystem.icons.PhIcon
@@ -442,9 +443,36 @@ fun DecisionOption(
             .stableAlpha(if (enabled) 1f else 0.45f).padding(horizontal = 16.dp.dense, vertical = 10.dp.dense),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = type.label, color = ink, maxLines = if (fullText) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-            detail?.let { Text(it, style = type.caption.copy(fontWeight = FontWeight.Normal), color = palette.ink2, maxLines = if (fullText) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis) }
+        var expanded by remember(label, detail, fullText) { mutableStateOf(false) }
+        var labelOverflow by remember(label, fullText) { mutableStateOf(false) }
+        var detailOverflow by remember(detail, fullText) { mutableStateOf(false) }
+        val showFull = fullText || expanded
+        Column(Modifier.weight(1f).animateContentSize(PersonaTheme.motion.size())) {
+            Text(
+                label,
+                style = type.label,
+                color = ink,
+                maxLines = if (showFull) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!showFull) labelOverflow = it.hasVisualOverflow },
+            )
+            detail?.let {
+                Text(
+                    it,
+                    style = type.caption.copy(fontWeight = FontWeight.Normal),
+                    color = palette.ink2,
+                    maxLines = if (showFull) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result -> if (!showFull) detailOverflow = result.hasVisualOverflow },
+                )
+            }
+            if (!fullText && (labelOverflow || detailOverflow || expanded)) {
+                JTextButton(
+                    text = stringResource(if (expanded) R.string.designsystem_show_less else R.string.designsystem_show_full_text),
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.testTag("decision-option-expand"),
+                )
+            }
         }
         if (selected) { Spacer(Modifier.width(8.dp.dense)); JIcon(PhIcons.CheckCircle, null, size = 20.dp, tint = palette.accent, selected = true) }
         else if (recommended) {

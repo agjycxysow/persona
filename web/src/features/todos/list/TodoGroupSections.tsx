@@ -28,6 +28,8 @@ function TodoHierarchyRow({
   reorganize,
   slim,
   hideDirectionBadge,
+  hideProjectBadge,
+  contextGroupLabel,
   mergeTrainByTodo,
   selectedId,
   onSelect,
@@ -41,6 +43,8 @@ function TodoHierarchyRow({
   reorganize?: TodoReorganizeSelection;
   slim?: boolean;
   hideDirectionBadge?: boolean;
+  hideProjectBadge?: boolean;
+  contextGroupLabel?: string;
   mergeTrainByTodo?: Readonly<Record<string, MergeTrainTodoBadge>>;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
@@ -69,6 +73,8 @@ function TodoHierarchyRow({
         onToggleReorganize={reorganize?.onToggle}
         slim={slim}
         hideDirectionBadge={hideDirectionBadge}
+        hideProjectBadge={hideProjectBadge}
+        contextGroupLabel={contextGroupLabel}
         todosById={slim && entry.todo.wait != null ? allTodosById : undefined}
         mergeTrainBadge={mergeTrainByTodo?.[entry.todo.id]}
         onSelect={onSelect}
@@ -104,6 +110,8 @@ function TodoHierarchyRow({
               onToggleReorganize={reorganize?.onToggle}
               slim={slim}
               hideDirectionBadge={hideDirectionBadge}
+              hideProjectBadge={hideProjectBadge}
+              contextGroupLabel={contextGroupLabel}
               todosById={slim && child.todo.wait != null ? allTodosById : undefined}
               mergeTrainBadge={mergeTrainByTodo?.[child.todo.id]}
               onSelect={onSelect}
@@ -167,6 +175,9 @@ export const TodoProjectSection = memo(function TodoProjectSection({
     () => (foldChildren ? nestSectionHierarchy(group.todos, allTodosById, sectionOf) : undefined),
     [foldChildren, group.todos, allTodosById, sectionOf],
   );
+  const isNamedProject = group.key !== "todos-project:\u0000";
+  const hideProjectBadge = Boolean(slim && isNamedProject);
+  const contextGroupLabel = slim && isNamedProject ? group.name : undefined;
   const renderRows = () =>
     slim && hierarchy && viewById
       ? hierarchy.map((entry) => (
@@ -177,6 +188,8 @@ export const TodoProjectSection = memo(function TodoProjectSection({
             allTodosById={allTodosById}
             reorganize={reorganize}
             slim={slim}
+            hideProjectBadge={hideProjectBadge}
+            contextGroupLabel={contextGroupLabel}
             mergeTrainByTodo={mergeTrainByTodo}
             selectedId={selectedId}
             onSelect={onSelect}
@@ -194,6 +207,8 @@ export const TodoProjectSection = memo(function TodoProjectSection({
             reorganizeSelected={reorganize?.selectedIds.has(todo.id)}
             onToggleReorganize={reorganize?.onToggle}
             slim={slim}
+            hideProjectBadge={hideProjectBadge}
+            contextGroupLabel={contextGroupLabel}
             parentGoalTitle={todo.part_of ? allTodosById?.get(todo.part_of)?.title : undefined}
             todosById={slim && todo.wait != null ? allTodosById : undefined}
             mergeTrainBadge={mergeTrainByTodo?.[todo.id]}
@@ -247,6 +262,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
   mergeTrainByTodo,
   completedCount = 0,
   onReviewCompleted,
+  onOpenDirectionSources,
   selectedId,
   onSelect,
   onToggleDone,
@@ -266,6 +282,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
   mergeTrainByTodo?: Readonly<Record<string, MergeTrainTodoBadge>>;
   completedCount?: number;
   onReviewCompleted?: (directionKey: string) => void;
+  onOpenDirectionSources?: (directionId: string) => void;
   selectedId: string | undefined;
   onSelect: (id: string) => void;
   onToggleDone: (todo: Todo, open?: boolean) => void;
@@ -280,6 +297,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
     [foldChildren, todos, allTodosById, sectionOf],
   );
   const directionKey = direction.secretary ? DONE_UNCATEGORIZED_ID : direction.id;
+  const contextGroupLabel = slim && !direction.secretary ? title : undefined;
   // Under todos_v2 (#17938), expanded direction headers omit the lone running arc next to "✓ Done N"
   // because every child row below already displays its own live StatusMark; folded headers keep it when
   // an Agent under the direction is actually running. Legacy mode preserves direction.running verbatim.
@@ -318,6 +336,22 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
             <span>{t("todos.direction_done_count", { count: completedCount })}</span>
           </button>
         )}
+        {slim && !direction.secretary && onOpenDirectionSources && (
+          <button
+            type="button"
+            data-testid="todo-direction-sources"
+            data-direction-id={direction.id}
+            aria-label={t("todos.direction_sources_label", { direction: title })}
+            title={t("todos.direction_sources_label", { direction: title })}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenDirectionSources(direction.id);
+            }}
+            className="touch-hit inline-flex size-6 shrink-0 items-center justify-center rounded-chip text-ink-3 transition-colors hover:bg-hover hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <Icon name="sliders" size={11} stroke={2} className="shrink-0" />
+          </button>
+        )}
       </div>
       {!folded && (
         <div className="flex flex-col gap-1 pl-2 pt-0.5">
@@ -331,6 +365,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
                   reorganize={reorganize}
                   slim={slim}
                   hideDirectionBadge={slim}
+                  contextGroupLabel={contextGroupLabel}
                   mergeTrainByTodo={mergeTrainByTodo}
                   selectedId={selectedId}
                   onSelect={onSelect}
@@ -349,6 +384,7 @@ export const TodoDirectionSection = memo(function TodoDirectionSection({
                   onToggleReorganize={reorganize?.onToggle}
                   slim={slim}
                   hideDirectionBadge={slim}
+                  contextGroupLabel={contextGroupLabel}
                   parentGoalTitle={todo.part_of ? allTodosById?.get(todo.part_of)?.title : undefined}
                   todosById={slim && todo.wait != null ? allTodosById : undefined}
                   mergeTrainBadge={mergeTrainByTodo?.[todo.id]}

@@ -189,6 +189,7 @@
   "agent_idle": "待機中",
   "agent_stopped": "停止",
   "todo_chip": "ToDo：{state}",
+  "source_from": "{name} から",
   "todo_waiting_merge": "マージ待ち",
   "start_cause_connection_lost": "このコンピューターとの接続が切れました",
   "start_cause_offline": "このコンピューターは現在オフラインです",

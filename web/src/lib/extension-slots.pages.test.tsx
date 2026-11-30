@@ -32,6 +32,7 @@ const emit = (type: string, msg: Record<string, unknown> = {}) => hub.listeners.
 let answer: Place[] = [];
 let asked = 0;
 let askedUrls: string[] = [];
+let askedManagers: (string | null)[] = [];
 let host: HTMLDivElement;
 let root: Root;
 let slots: typeof import("./extension-slots");
@@ -39,8 +40,8 @@ const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
 };
 
-function Sidebar() {
-  const entries = slots.useExtensionSlot("nav_page");
+function Sidebar({ manager }: { manager?: string }) {
+  const entries = slots.useExtensionSlot("nav_page", manager);
   const overview = slots.useExtensionSlot("overview_card");
   const machines = slots.useExtensionSlot("machine_section");
   const inbox = slots.useExtensionSlot("inbox_item");
@@ -62,10 +63,12 @@ beforeEach(async () => {
   answer = [today];
   asked = 0;
   askedUrls = [];
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  askedManagers = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.includes("/-/ui")) {
       asked++;
       askedUrls.push(url);
+      askedManagers.push(new Headers(init?.headers).get("X-Persona-Manager"));
     }
     return { ok: true, status: 200, text: async () => JSON.stringify(url.includes("/-/ui") ? { ui: answer } : {}), headers: new Headers() };
   }));
@@ -76,6 +79,7 @@ beforeEach(async () => {
   STATE.conn = "connecting";
   vi.resetModules();
   slots = await import("./extension-slots");
+  (await import("./manager-choice")).setRosterDefault("assistant");
   root = createRoot(host);
   act(() => root.render(<Sidebar />));
   STATE.features = ["extension_ui_slots", "extensions", "assistant_pages"];
@@ -119,6 +123,25 @@ describe("assistant_pages refreshes the places (#15017)", () => {
     await flush();
     expect(asked).toBe(1);
     expect(entries()).toBe("example-today/today:Today");
+  });
+
+  it("refreshes only the manager whose Dashboards places changed", async () => {
+    act(() => root.render(<Sidebar manager="m-2" />));
+    await flush();
+    expect(askedManagers).toEqual(["assistant", "m-2"]);
+    askedManagers = [];
+    answer = [today, index];
+    act(() => emit("assistant_pages", { manager: "m-2" }));
+    await flush();
+    expect(askedManagers).toEqual(["m-2"]);
+    expect(entries()).toBe("example-today/today:Today,-pages/index:Dashboards");
+
+    act(() => root.render(<Sidebar />));
+    expect(entries()).toBe("example-today/today:Today");
+    act(() => emit("assistant_pages")); // the built-in assistant's event, including on older hubs
+    await flush();
+    expect(askedManagers).toEqual(["m-2", "assistant"]);
+    expect(entries()).toBe("example-today/today:Today,-pages/index:Dashboards");
   });
 
   it("asks nothing on a hub without UI slots", async () => {

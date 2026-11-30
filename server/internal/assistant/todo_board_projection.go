@@ -42,10 +42,12 @@ var boardSectionOrder = [...]string{
 }
 
 type todoBoardProjection struct {
-	StatusGroups    []todoBoardStatusGroup    `json:"status_groups"`
-	DirectionGroups []todoBoardDirectionGroup `json:"direction_groups"`
-	SidebarTree     []todoBoardSidebarNode    `json:"sidebar_tree"`
-	Counts          todoBoardCounts           `json:"counts"`
+	StatusGroups     []todoBoardStatusGroup    `json:"status_groups"`
+	DirectionGroups  []todoBoardDirectionGroup `json:"direction_groups"`
+	ProjectGroups    []todoBoardProjectGroup   `json:"project_groups"`
+	PendingDecisions []todoPendingDecision     `json:"pending_decisions"`
+	SidebarTree      []todoBoardSidebarNode    `json:"sidebar_tree"`
+	Counts           todoBoardCounts           `json:"counts"`
 }
 
 type todoBoardStatusGroup struct {
@@ -162,7 +164,9 @@ func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[stri
 	for _, id := range orderedIDs {
 		m := metaByID[id]
 		parent := metaByID[m.item.PartOf]
-		m.carried = todoCarriedByParent(m.item.Todo, parent != nil && !isBoardClosedSection(parent.section))
+		if parent != nil {
+			m.carried = todoBoardCarried(m.item, parent.item, parent.section)
+		}
 		if !m.carried {
 			countedBySection[m.section]++
 		}
@@ -237,18 +241,7 @@ func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[stri
 		})
 	}
 
-	counts := todoBoardCounts{
-		NeedsYou:      listCounts.NeedsYou,
-		CanWait:       countedBySection[boardSectionCanWait],
-		InProgress:    countedBySection[boardSectionInProgress],
-		PendingReview: countedBySection[boardSectionPendingReview],
-		Waiting:       countedBySection[boardSectionWaiting],
-		Todo:          countedBySection[boardSectionTodo],
-		Someday:       countedBySection[boardSectionSomeday],
-		Done:          countedBySection[boardSectionDone],
-		Cancelled:     countedBySection[boardSectionCancelled],
-		OpenTotal:     listCounts.Open,
-	}
+	counts := boardCountsFromSections(countedBySection, listCounts)
 
 	// 2. Build direction_groups.
 	dirBuckets := make(map[string][]*todoBoardItemMeta)
@@ -359,6 +352,27 @@ func buildTodoBoardProjectionWithOptions(items []listedTodo, directions map[stri
 	}
 }
 
+func boardCountsFromSections(sections map[string]int, list assistantwire.TodoCounts) todoBoardCounts {
+	return todoBoardCounts{
+		NeedsYou:      list.NeedsYou,
+		CanWait:       sections[boardSectionCanWait],
+		InProgress:    sections[boardSectionInProgress],
+		PendingReview: sections[boardSectionPendingReview],
+		Waiting:       sections[boardSectionWaiting],
+		Todo:          sections[boardSectionTodo],
+		Someday:       sections[boardSectionSomeday],
+		Done:          sections[boardSectionDone],
+		Cancelled:     sections[boardSectionCancelled],
+		OpenTotal:     list.Open,
+	}
+}
+
+func todoBoardCarried(row, parent listedTodo, parentSection string) bool {
+	// A canonical parent does not carry its step's own action.
+	return todoCarriedByParent(row.Todo, !isBoardClosedSection(parentSection)) &&
+		(parent.stateSection == "" || row.View.Section != assistantwire.TodoListSectionNeedsYou)
+}
+
 func boardSectionPriority(section string) int {
 	if i := slices.Index(boardSectionOrder[:], section); i >= 0 {
 		return i
@@ -382,6 +396,12 @@ func isBoardOpenSection(section string) bool {
 // classifyBoardSection maps a listedTodo to a board section and a deterministic
 // sub-section priority, respecting the server-computed todo_view when present.
 func classifyBoardSection(t listedTodo) (section string, subOrder int) {
+	if t.stateSection != "" {
+		if t.stateSection == assistantwire.TodoListSectionWorking {
+			return boardSectionInProgress, 0
+		}
+		return t.stateSection, 0
+	}
 	if v := t.View; v != nil {
 		switch {
 		case v.Reason == assistantwire.TodoReasonCanceled || projectionViewIsClosed(*v) && t.Cancelled():

@@ -6,5 +6,7 @@
   "extensions": "拡張機能",
   "cards_collapse": "折りたたむ",
   "cards_expand": "展開",
-  "card_see_all": "すべて表示"
+  "card_see_all": "すべて表示",
+  "page_unavailable": "このアシスタントにはこのページがありません",
+  "back_to_main": "メインチャットに戻る"
 }

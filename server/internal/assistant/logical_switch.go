@@ -64,7 +64,7 @@ func (s *Service) logicalTarget(ctx context.Context, machine, launcher string) (
 	if err := s.launcherScopeErr(ctx, machine, launcher); err != nil {
 		return target, err
 	}
-	raw, err := s.logicalPhysical(ctx, machine, "assistant.segment.check", map[string]any{"launcher": launcher})
+	raw, err := s.logicalPhysical(switchProtocolPhysical(ctx, 0), machine, "assistant.segment.check", map[string]any{"launcher": launcher})
 	if err != nil {
 		return target, err
 	}
@@ -389,6 +389,7 @@ const logicalSweepAdvanceLimit = 4
 // The loop is independent of the switch-enable setting: disabling new switches
 // must not strand existing routing, queued messages or deferred closures.
 func (s *Service) logicalSweep(ctx context.Context) {
+	ctx = db.Background(ctx) // the manager's own work: the background pool (#18578)
 	st, ok := s.store().(logicalSwitchStore)
 	if !ok {
 		return
@@ -423,7 +424,7 @@ func (s *Service) logicalSweep(ctx context.Context) {
 			continue
 		}
 		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err = s.logicalPhysical(closeCtx, candidate.MachineID, "session.close", map[string]any{"session_id": candidate.SessionID})
+		_, err = s.logicalPhysical(switchProtocolPhysical(closeCtx, 0), candidate.MachineID, "session.close", map[string]any{"session_id": candidate.SessionID})
 		cancel()
 		if err == nil {
 			_ = st.ConversationPreparedCandidateDone(ctx, candidate.MachineID, candidate.SessionID)
@@ -489,7 +490,7 @@ func (s *Service) logicalSweep(ctx context.Context) {
 	}
 	for _, key := range closures {
 		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err = s.logicalPhysical(closeCtx, key[0], "session.close", map[string]any{"session_id": key[1]})
+		_, err = s.logicalPhysical(switchProtocolPhysical(closeCtx, 0), key[0], "session.close", map[string]any{"session_id": key[1]})
 		cancel()
 		if err == nil {
 			_ = st.ConversationClosureDone(ctx, key[0], key[1])
@@ -658,11 +659,21 @@ func (s *Service) restoreLogicalSource(ctx context.Context, c *db.LogicalConvers
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-		if _, err = s.logicalPhysical(ctx, a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID}); err == nil {
+		if _, err = s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID}); err == nil {
 			return
 		}
 	}
 	s.logf("assistant: %s/%s keeps its retirement until its next send: %v", c.MachineID, short(c.SessionID), err)
+}
+
+// sealLogicalSource tells the node of a segment an activation retired that the conversation moved on to epoch: from
+// then on it refuses a restore or a send from an earlier epoch (its MinSegmentEpoch), such as one a manager paused
+// past its lease's TTL sends late. Best effort: a node from before treats it as the retire it already applied, and
+// an unreachable node keeps the retirement mark, which refuses sends anyway.
+func (s *Service) sealLogicalSource(ctx context.Context, source conversationlog.Segment, epoch int64) {
+	sealCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_, _ = s.logicalPhysical(switchProtocolPhysical(sealCtx, epoch), source.MachineID, "assistant.segment.retire", map[string]any{"session_id": source.SessionID, "superseded_at_epoch": epoch})
 }
 
 func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation) error {
@@ -681,7 +692,7 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 	for _, seg := range c.Segments {
 		if seg.ClosePending {
 			closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, err := s.logicalPhysical(closeCtx, seg.MachineID, "session.close", map[string]any{"session_id": seg.SessionID})
+			_, err := s.logicalPhysical(switchProtocolPhysical(closeCtx, 0), seg.MachineID, "session.close", map[string]any{"session_id": seg.SessionID})
 			cancel()
 			if err == nil {
 				_ = st.ConversationSegmentClosed(ctx, seg.ID)
@@ -771,7 +782,7 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			return err
 		}
 		if targetSession == "" {
-			raw, err := s.logicalPhysical(ctx, p.MachineID, method, params)
+			raw, err := s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), p.MachineID, method, params)
 			if err != nil {
 				// A failed receipt lookup leaves the earlier prepare unconfirmed. Only
 				// a definite failure of the initial prepare can reject it here.
@@ -860,7 +871,7 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			}
 		}
 		if source, ok := c.Active(); ok {
-			_, err := s.logicalPhysical(ctx, source.MachineID, "assistant.segment.retire", map[string]any{"session_id": source.SessionID})
+			_, err := s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), source.MachineID, "assistant.segment.retire", map[string]any{"session_id": source.SessionID, "operation_id": op.OperationID})
 			if err != nil && !errors.Is(err, apierr.ErrOffline) && !errors.Is(busError(err), apierr.ErrOffline) && !errors.Is(busError(err), rpc.ErrClosed) {
 				// The retire may still have landed on the node.
 				s.restoreAfterCancelledRetire(ctx, st, c.MachineID, c.SessionID, op.OperationID)
@@ -873,10 +884,15 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			}
 			return err
 		}
+		retiredEpoch := c.Epoch
+		source, hadSource := c.Active()
 		var err error
 		c, err = st.LogicalConversation(ctx, c.MachineID, c.SessionID)
 		if err != nil {
 			return err
+		}
+		if hadSource && c != nil {
+			s.sealLogicalSource(ctx, source, retiredEpoch+1)
 		}
 		s.logicalRebind(ctx, c)
 	}
@@ -1085,24 +1101,31 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		text, _ := queued.Params["text"].(string)
 		queued.Params["text"] = renderLogicalHandoff(string(s.lang(ctx)), h, text)
 	}
+	// Claim -> lease -> RPC -> settle (#18578): the input_drain lease fences activation and the input's expiry while
+	// it goes, and no transaction is open during the node call.
 	var sendErr error
-	err = st.WithConversationEpoch(ctx, c.MachineID, c.SessionID, c.Epoch, func(current *db.LogicalConversation) error {
+	lease, current, err := s.acquireLogicalLease(ctx, st, c.MachineID, c.SessionID, c.Epoch, db.LeaseInputDrain, queued.Method, input.ClientMsgID, false)
+	if err != nil {
+		return err
+	}
+	err = func() error {
+		defer lease.release()
 		active, ok := current.Active()
 		if !ok || active.ID != a.ID {
 			return db.ErrConversationEpoch
 		}
-		valid, err := delivery.ConversationInputClaimCurrent(ctx, c.MachineID, c.SessionID, c.Epoch, *input)
+		valid, err := delivery.ConversationInputClaimCurrent(lease.ctx, c.MachineID, c.SessionID, c.Epoch, *input)
 		if err != nil {
 			return err
 		}
 		if !valid {
 			return db.ErrConversationEpoch
 		}
-		if vanishedActiveTarget && current.Switch != nil && current.Switch.Phase == "active" && s.physicalSegmentMissing(ctx, active) {
+		if vanishedActiveTarget && current.Switch != nil && current.Switch.Phase == "active" && s.physicalSegmentMissing(lease.ctx, active) {
 			return logicalRefusal(ctx, "unavailable")
 		}
 		if logicalSourceMayBeRetired(current) {
-			if _, err := s.logicalPhysical(ctx, a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID}); err != nil {
+			if _, err := s.logicalPhysical(lease.physical(), a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID}); err != nil {
 				return err
 			}
 		}
@@ -1111,14 +1134,14 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 			if !ok {
 				return logicalRefusal(ctx, "unavailable")
 			}
-			if err := marker.MarkConversationSegmentDispatched(ctx, c.MachineID, c.SessionID, active.ID); err != nil {
+			if err := marker.MarkConversationSegmentDispatched(lease.ctx, c.MachineID, c.SessionID, active.ID); err != nil {
 				return err
 			}
 		}
 		dispatched = true
-		_, sendErr = s.logicalPhysical(ctx, a.MachineID, queued.Method, cloneLogicalParams(queued.Params, a))
+		_, sendErr = s.logicalPhysical(lease.physical(), a.MachineID, queued.Method, cloneLogicalParams(queued.Params, a))
 		return nil
-	})
+	}()
 	if err != nil {
 		return err
 	}

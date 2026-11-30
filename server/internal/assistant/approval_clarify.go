@@ -726,9 +726,10 @@ func (s *Service) clarifyAt(ctx context.Context, id, text, clientMsgID string, o
 	if origin != nil && origin.Channel == channel.Feishu {
 		// Base is captured before the owner's message, as for every channel run:
 		// the watcher must read this question's answer, not an older turn.
+		base := s.lastBase(ctx, p.ix.MachineID, p.ix.SessionID)
 		run = &channel.Run{ID: "approval-" + id + "-" + randomHex(4), Channel: channel.Feishu,
 			MachineID: p.ix.MachineID, SessionID: p.ix.SessionID, TargetKind: channel.TargetConversation,
-			ReplyTo: origin.MessageID, Started: time.Now().UTC(), Base: s.lastSeq(ctx, p.ix.MachineID, p.ix.SessionID),
+			ReplyTo: origin.MessageID, Started: time.Now().UTC(), Base: base.seq, BaseHistory: base.history,
 			MsgIDs: []string{clientMsgID}, Ext: map[string]string{"clarify": id, "chat": origin.ChatID}}
 	}
 	// A clarification needs process-local turn and pause state. Clear the wait

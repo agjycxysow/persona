@@ -24,7 +24,7 @@ const TodoRequestGraph = lazy(() => import("../../../views/TodoRequestGraph"));
 export function TodoList({
   model, projection, reorganize, seen, todos, todosLoaded, todosError, todosV2, offline,
   boardOn, calendarOn, split, activeId, listBox, lookup, machines, decisionQueueItems,
-  setDecisionQueueOpen, openFromList, openPrerequisiteTodo, focusDetailPane, openRowMenu, toggleDone, onNew,
+  setDecisionQueueOpen, openFromList, openPrerequisiteTodo, openDirectionSources, focusDetailPane, openRowMenu, toggleDone, onNew,
 }: {
   model: ReturnType<typeof useTodoList>;
   projection: ReturnType<typeof useTodoProjection>;
@@ -46,6 +46,7 @@ export function TodoList({
   setDecisionQueueOpen: (open: boolean) => void;
   openFromList: (id: string) => void;
   openPrerequisiteTodo: (id: string) => void;
+  openDirectionSources: (directionId: string) => void;
   focusDetailPane: (id: string) => void;
   openRowMenu: TodoRowMenuOpener;
   toggleDone: (todo: Todo, open?: boolean) => void;
@@ -174,7 +175,7 @@ export function TodoList({
                 <>
                   {hiddenWaitingCount > 0 && <HiddenWaitingLine count={hiddenWaitingCount} filterLabelText={activeFilterSummary} onShowAll={clearAllFilters} />}
                   <Empty
-                    icon="calendar"
+                    icon={listFilter === "stale" ? "clock" : "calendar"}
                     title={t(`todos.filter_empty_${listFilter}`)}
                     action={
                       <Button tone="secondary" onClick={clearAllFilters}>
@@ -236,6 +237,7 @@ export function TodoList({
                 activeId={activeId}
                 reorganizeProps={reorganizeProps}
                 openFromList={openFromList}
+                openDirectionSources={openDirectionSources}
                 toggleDone={toggleDone}
                 onSeen={seen.seenOn ? seen.onSeen : undefined}
                 openRowMenu={openRowMenu}

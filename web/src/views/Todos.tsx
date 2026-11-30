@@ -122,7 +122,7 @@ function TodosWorkspace({
     if (view || selectedId) return;
     const saved = pref(VIEW_KEY);
     if (saved === "calendar") navigate(calendarRoute(calendarMode, preferredDay), true);
-    else if (saved === "board") {
+    else if (saved === "board" && !todosV2) {
       setBoardOverride(true);
       navigate(boardRoute(), true);
     } else if (todosV2) navigate(listRoute(), true);
@@ -234,6 +234,9 @@ function TodosWorkspace({
     openFromList(todoId);
     scrollRowIntoView(todoId);
   }, [clearBlockerFor, openFromList, scrollRowIntoView]);
+  const openDirectionSources = useCallback((directionId: string) => {
+    navigate({ name: "todos", direction: directionId, manager: repositoryManager }, false, { fromTodos: true });
+  }, [repositoryManager]);
   const focusDetailPane = useCallback(
     (id: string) => {
       openFromList(id);
@@ -461,6 +464,7 @@ function TodosWorkspace({
               setDecisionQueueOpen={dialogs.setDecisionQueueOpen}
               openFromList={openFromList}
               openPrerequisiteTodo={openPrerequisiteTodo}
+              openDirectionSources={openDirectionSources}
               focusDetailPane={focusDetailPane}
               openRowMenu={dialogs.openRowMenu}
               toggleDone={toggleDone}

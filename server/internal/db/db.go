@@ -47,7 +47,7 @@ var setDirs = []struct {
 }{{HubSet, "hub"}, {ManagerSet, "manager"}}
 
 type DB struct {
-	pool          *pgxpool.Pool
+	pool          *guardedPool // the pools and their guards (guardedpool.go)
 	sets          Sets
 	todoStateOnce sync.Once
 	todoState     TodoStateMachine
@@ -69,6 +69,12 @@ func (d *DB) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
 // Transaction runs fn in one transaction on the existing pool.
 func (d *DB) Transaction(ctx context.Context, fn func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, d.pool, fn)
+}
+
+// TransactionContext is Transaction whose fn gets the transaction's ctx: a query through d on it (rather than on tx)
+// asks the pool for a second connection, which the pool guard counts as a re-entrant acquire (guardedpool.go).
+func (d *DB) TransactionContext(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	return d.pool.txFunc(ctx, pgx.TxOptions{}, fn)
 }
 
 // ReadSnapshot runs related reads against the same committed state.
@@ -112,17 +118,20 @@ func (p *pidSet) list() []int32 {
 
 // Open connects and applies the pending migrations of sets. It retries for a while so the hub can start alongside
 // the container.
-func Open(ctx context.Context, url string, sets Sets) (*DB, error) {
+//
+// opts size and name its pools (WithMaxConns, WithPoolRole, WithRolePool: a manager's bulkheads) and tune their guards;
+// without any it is one pool of 8 connections named for sets, as before.
+func Open(ctx context.Context, url string, sets Sets, opts ...OpenOption) (*DB, error) {
 	if sets == 0 || sets&^AllSets != 0 {
 		return nil, fmt.Errorf("db.Open: bad migration sets %d", sets)
 	}
-	pids := &pidSet{}
-	pool, err := connectTracked(ctx, url, appName(sets), pids)
+	d, err := attach(ctx, url, sets, opts)
 	if err != nil {
 		return nil, err
 	}
-	d := &DB{pool: pool, sets: sets, pids: pids}
-	if err := d.migrate(ctx); err != nil {
+	pool := d.pool
+	// Migrations queue on the advisory lock behind another process's on purpose: their acquire is not bounded.
+	if err := d.migrate(WithAcquireWait(ctx, 0)); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -137,9 +146,15 @@ func Open(ctx context.Context, url string, sets Sets) (*DB, error) {
 
 // Attach connects the way Open does for sets, migrating nothing and taking up nothing (a tool that looks at a database
 // another build owns: assistant drop-shared-tables).
-func Attach(ctx context.Context, url string, sets Sets) (*DB, error) {
+func Attach(ctx context.Context, url string, sets Sets, opts ...OpenOption) (*DB, error) {
+	return attach(ctx, url, sets, opts)
+}
+
+func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB, error) {
+	cfg := newOpenConfig(opts)
 	pids := &pidSet{}
-	pool, err := connectTracked(ctx, url, appName(sets), pids)
+	cfg.pids = pids
+	pool, err := openPools(ctx, url, appName(sets), cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +201,13 @@ func connect(ctx context.Context, url, app string) (*pgxpool.Pool, error) {
 
 // connectTracked is connect, keeping the server process id of each connection in pids while it is open (nil: none).
 func connectTracked(ctx context.Context, url, app string, pids *pidSet) (*pgxpool.Pool, error) {
+	return connectPool(ctx, url, app, PoolPrimary, 8, pids, nil)
+}
+
+// connectPool connects one pool of maxConns connections named app with role's suffix (an application_name the
+// database_url sets keeps its own name and gets the suffix too, so a manager's stays prefixed by AppManager where it
+// was). rp, when not nil, is the guarded pool it becomes: its holders are forgotten as connections go back.
+func connectPool(ctx context.Context, url, app string, role PoolRole, maxConns int32, pids *pidSet, rp *rolePool) (*pgxpool.Pool, error) {
 	if url == "" {
 		return nil, errors.New("hub 的数据库还没装好。运行 personad hub setup，它会帮你建好。")
 	}
@@ -193,19 +215,36 @@ func connectTracked(ctx context.Context, url, app string, pids *pidSet) (*pgxpoo
 	if err != nil {
 		return nil, fmt.Errorf("parse database_url: %w", err)
 	}
-	if _, set := cfg.ConnConfig.RuntimeParams["application_name"]; !set && app != "" {
-		cfg.ConnConfig.RuntimeParams["application_name"] = app
+	if name, set := cfg.ConnConfig.RuntimeParams["application_name"]; set {
+		if role != PoolPrimary {
+			cfg.ConnConfig.RuntimeParams["application_name"] = appWithRole(name, role)
+		}
+	} else if app != "" {
+		cfg.ConnConfig.RuntimeParams["application_name"] = appWithRole(app, role)
 	}
-	cfg.MaxConns = 8
+	cfg.MaxConns = maxConns
+	if rp != nil && rp.sem != nil {
+		cfg.ConnConfig.Tracer = releaseTracer{rp: rp}
+	}
 	cfg.AfterConnect = func(_ context.Context, c *pgx.Conn) error {
 		utcTimes(c.TypeMap())
 		if pids != nil {
 			pids.add(c.PgConn().PID())
 		}
+		if rp != nil {
+			rp.open.Add(1)
+		}
 		return nil
 	}
-	if pids != nil {
-		cfg.BeforeClose = func(c *pgx.Conn) { pids.remove(c.PgConn().PID()) }
+	if pids != nil || rp != nil {
+		cfg.BeforeClose = func(c *pgx.Conn) {
+			if pids != nil {
+				pids.remove(c.PgConn().PID())
+			}
+			if rp != nil {
+				rp.open.Add(-1)
+			}
+		}
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

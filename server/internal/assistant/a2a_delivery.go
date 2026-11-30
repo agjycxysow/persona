@@ -26,6 +26,7 @@ func a2aDeliveryMethod(method string) bool {
 }
 
 func (s *Service) a2aLoop(ctx context.Context) {
+	ctx = db.Background(ctx) // the manager's own work: the background pool (#18578)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

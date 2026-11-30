@@ -206,6 +206,7 @@ func (s *Service) saveToken(ctx context.Context, key string, tok larksyncwire.To
 		}
 		if len(tok.Scopes) > 0 {
 			b.GrantedScopes = slices.Clone(tok.Scopes)
+			st.clearDegradedIfVerified(b.BotID)
 		}
 		return nil
 	})

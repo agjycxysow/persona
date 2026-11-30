@@ -140,6 +140,9 @@ struct TodayRow: View {
     /// Scheduled Tasks from the conversation: the iPhone's shell or the iPad's sidebar pushes it on the Persona page. The
     /// Mac and the old tabs have no way there (nil).
     static var showRoutines: (() -> Void)? {
+        #if os(iOS)
+        if AppModel.shared.hiddenNavigationPages.contains(.routines) { return nil }
+        #endif
         let router = AppModel.shared.tabRouter
         if let shell = router as? ShellState { return { shell.show(.routines) } }
         #if os(iOS)

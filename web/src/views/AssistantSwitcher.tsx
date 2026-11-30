@@ -43,7 +43,10 @@ const codes = new Map<string, InstallCode>();
 export function switchAssistant(m: Manager, route: Route) {
   chooseManager(m.id);
   const to = routeAfterSwitch(route);
-  if (to) navigate(to);
+  if (to) {
+    if (route.name === "extension") navigate(to, true);
+    else navigate(to);
+  }
   void refreshReadiness({ force: true });
   toast(t("sidebar.switched_to", { name: m.name }), "ok");
 }

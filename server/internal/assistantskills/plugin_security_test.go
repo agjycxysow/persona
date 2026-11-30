@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/compat"
 )
 
 func TestApplyPluginsRejectsUnsafeSkillNamesAndHasZeroSideEffects(t *testing.T) {
@@ -532,7 +534,7 @@ func TestReferencesScannerHandlesMalformedAndBenignTags(t *testing.T) {
 	if err != nil || !slices.Equal(refs, []string{"abc123"}) {
 		t.Fatalf("References(valid) = %v, %v; want [abc123]", refs, err)
 	}
-	refs, err = References(`<persona-context title="a > b" kind="skill" ref="gt1">Review</persona-context><jarvis-context title="x > y" kind="skill" ref="gt2">Legacy</jarvis-context> go`)
+	refs, err = References(compat.LegacyContextTags(`<persona-context title="a > b" kind="skill" ref="gt1">Review</persona-context><persona-context title="x > y" kind="skill" ref="gt2">Legacy</persona-context> go`))
 	if err != nil || !slices.Equal(refs, []string{"gt1", "gt2"}) {
 		t.Fatalf("References(title with '>') = %v, %v; want [gt1 gt2]", refs, err)
 	}

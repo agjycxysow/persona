@@ -396,4 +396,6 @@
     <string name="designsystem_shortcuts_terminal">ターミナルが優先するキー</string>
     <string name="designsystem_shortcuts_terminal_keys">Esc、Tab、Shift + Tab、Ctrl + C、矢印キー</string>
     <string name="designsystem_load_image">画像を読み込む</string>
+    <string name="designsystem_show_full_text">全文を表示</string>
+    <string name="designsystem_show_less">折りたたむ</string>
 </resources>

@@ -452,36 +452,55 @@ func (c *Connector) Collect(context.Context) ([]connectorwire.InboxThing, error)
 	return out, nil
 }
 
+var _ connectorwire.RefInbox = (*Connector)(nil)
+
 // Reply is the existing Inbox Send path: the user's tap is the confirmation,
 // and the CLI write itself is explicitly made as the bot identity decided in
 // the L4 plan. A message id lets us preserve a topic reply; a chat-only thing
 // falls back to messages-send.
 func (c *Connector) Reply(ctx context.Context, r connectorwire.InboxReply) error {
+	_, err := c.ReplyRef(ctx, r)
+	return err
+}
+
+// ReplyRef sends the Inbox reply and returns the created Lark message_id when
+// lark-cli reports one.
+func (c *Connector) ReplyRef(ctx context.Context, r connectorwire.InboxReply) (string, error) {
 	if strings.HasPrefix(r.Thread, "doc:") {
-		return fmt.Errorf("%w: lark-cli document comments are read-only", connectorwire.ErrCannotReply)
+		return "", fmt.Errorf("%w: lark-cli document comments are read-only", connectorwire.ErrCannotReply)
 	}
 	if c == nil || c.runner == nil {
-		return &adapter.Error{Kind: adapter.KindNotInstalled}
+		return "", &adapter.Error{Kind: adapter.KindNotInstalled}
 	}
 	chatID, ok := chatIDFromThread(r.Thread)
 	if !ok {
-		return fmt.Errorf("%w: the thread names no chat", connectorwire.ErrCannotReply) // never the thread: it is a private id
+		return "", fmt.Errorf("%w: the thread names no chat", connectorwire.ErrCannotReply) // never the thread: it is a private id
 	}
-	var err error
+	var (
+		raw       json.RawMessage
+		err       error
+		repliedTo string
+	)
 	identity := connectorwire.SendIdentity(ctx)
 	if identity == "" {
 		identity = "bot"
 	}
 	if identity != "bot" && identity != "user" {
-		return errors.New("unsupported message sender identity")
+		return "", errors.New("unsupported message sender identity")
 	}
 	if strings.TrimSpace(r.Last) != "" && strings.Contains(r.Thread, ":thread:") {
-		_, err = c.runner.ReplyTextAs(ctx, identity, r.Last, r.Text, r.ClientID, strings.Contains(r.Thread, ":thread:"))
+		repliedTo = strings.TrimSpace(r.Last)
+		raw, err = c.runner.ReplyTextAs(ctx, identity, r.Last, r.Text, r.ClientID, true)
 	} else {
-		_, err = c.runner.SendTextAs(ctx, identity, chatID, r.Text, r.ClientID)
+		raw, err = c.runner.SendTextAs(ctx, identity, chatID, r.Text, r.ClientID)
 	}
 	if err != nil {
-		return err
+		return "", err
+	}
+	ref := adapter.SentMessageID(raw)
+	if repliedTo != "" && ref == repliedTo {
+		// Never record the parent message id as the newly created reply's ref.
+		ref = ""
 	}
 	c.inboxMu.Lock()
 	if c.inboxThings != nil {
@@ -491,7 +510,7 @@ func (c *Connector) Reply(ctx context.Context, r connectorwire.InboxReply) error
 		}
 	}
 	c.inboxMu.Unlock()
-	return nil
+	return ref, nil
 }
 
 func (c *Connector) inboxShouldCollect(ctx context.Context) bool {

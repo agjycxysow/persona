@@ -204,9 +204,14 @@ func (s *Service) pollRegistration(ctx context.Context, botID string) (connector
 	appID := ""
 	if _, err := s.change(ctx, func(st *syncState) error {
 		prevTier := st.tierOf(botID)
+		nextTier := reg.Tier
+		if reg.AddTo != "" && prevTier == larksyncwire.TierFull {
+			// Adding scopes to an existing app never removes scopes it already has.
+			nextTier = larksyncwire.TierFull
+		}
 		if botID == larksyncwire.PrimaryBot {
 			// The chat bot's credentials stay as they are: only the scopes were added to its app.
-			st.prefs.PrimaryTier, st.prefs.PrimaryApproval = reg.Tier, larksyncwire.ApprovalReady
+			st.prefs.PrimaryTier, st.prefs.PrimaryApproval = nextTier, larksyncwire.ApprovalReady
 			st.prefs.PrimaryRedirect = "" // configured again with the new scopes on the next authorization
 		} else {
 			b := st.bot(botID)
@@ -222,11 +227,11 @@ func (s *Service) pollRegistration(ctx context.Context, botID string) (connector
 			if b.Domain == "" || reg.AddTo == "" {
 				b.Domain = s.host.RegisteredDomain(region)
 			}
-			b.Tier, b.Approval, b.Redirect = reg.Tier, larksyncwire.ApprovalReady, ""
+			b.Tier, b.Approval, b.Redirect = nextTier, larksyncwire.ApprovalReady, ""
 			appID = b.AppID
 		}
 		// Existing bindings keep their already-authorized tier until the owner authorizes again with the new scopes.
-		if reg.AddTo != "" && prevTier != reg.Tier {
+		if reg.AddTo != "" && prevTier != nextTier {
 			for i := range st.bindings {
 				if bd := &st.bindings[i]; bd.BotID == botID && !bd.pending() && bd.Tier == "" {
 					bd.Tier = prevTier

@@ -106,21 +106,32 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cfg := s.settings(ctx)
+	unattended, turnErr := s.unattendedAssistantPermission(ctx, ix)
+	if turnErr != nil && !cfg.supervisorConversation(ix.SessionID) {
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": "turn_unavailable"})
+		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_turn_unavailable"}, false)
+		return true
+	}
 	// Keep the explicit bot write-approval route; supervising read-only approvals
 	// use the same accountable internal route as every other internal source.
-	if src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && ix.Kind == proto.IxPermission && s.nonMainAssistantPermission(ctx, ix) && s.larkModule().AskWanted(ctx, ix) {
+	if src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended && ix.Kind == proto.IxPermission && s.nonMainAssistantPermission(ctx, ix) && s.larkModule().AskWanted(ctx, ix) {
 		return false
 	}
-	// The owner's own side conversation is the owner talking to the Assistant: its ordinary permission is the
-	// owner's to answer. Routing it to a reviewer cannot work, because interaction_answer refuses any card of an
-	// assistant conversation that is not that conversation's designated supervisor, and it stays unanswerable
-	// until the standalone hold runs out (#17771).
-	if src == cardAgentPermission && ix.Kind == proto.IxPermission && !cfg.supervisorConversation(ix.SessionID) {
+	// Keep interactive side-chat approvals immediately answerable by the owner (#17771).
+	// Unattended Assistant runs instead use the same reviewer authority as activeInternalCard.
+	if src == cardAgentPermission && ix.Kind == proto.IxPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
 		if c, err := s.assistantConversation(ctx, ix.SessionID); err == nil && c.Assistant {
 			return false
 		}
 	}
+	// The owner started the supervising conversation's turn: its approval is theirs at once (#18719).
+	if cfg.supervisorConversation(ix.SessionID) && s.ownerStartedSupervisorPermission(ctx, ix) {
+		return false
+	}
 	to, home := s.internalReviewer(ctx, ix)
+	if to != "" && to == ix.SessionID {
+		return false // never a reviewer of its own card: the owner's (#18719)
+	}
 	if to == "" || home == "" {
 		// Legacy node questions outside the five manager-owned sources keep
 		// their manual-session fallback when Assistant has not been configured.
@@ -152,7 +163,11 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	}
 	now := time.Now()
 	until := ix.ExpiresAt
-	if standalone && src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) {
+	// A supervising conversation's own permission has no to-do its reviewer could escalate it to: like a standalone
+	// Agent's, it becomes answerable in the app once its reviewer has let the hold pass, never parked until it
+	// expires (#18719).
+	ownPermission := cfg.supervisorConversation(ix.SessionID) && src == cardAgentPermission && ix.Kind == proto.IxPermission
+	if ownPermission || standalone && src == cardAgentPermission && !cfg.supervisorConversation(ix.SessionID) && !unattended {
 		remaining := ix.ExpiresAt.Sub(now)
 		if remaining <= 2*superviseTick {
 			p.ix.Delegating = false

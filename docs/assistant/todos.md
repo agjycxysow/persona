@@ -358,6 +358,30 @@ The internal `spawn_from` field carried in session reports is stripped before hu
 - Assistant disconnected: 503 `assistant_offline` (to-do APIs and create/send with `todo_id`).
 - Read-only role (e.g. paired Apple Watch, `role: "answer"`): every to-do write API (POST / PATCH / DELETE / PUT), plus create/send with `todo_id`, returns 403 Forbidden.
 
+### Board read contract
+
+This contract serves to-do clients that render the same status, actions and counts across devices. For a row with
+stored state, the v2 projection uses the lifecycle and execution section table and the active blocker edges.
+Bound session data supplies display text and evidence for the current ask. The legacy view covers earlier rows
+without stored axes and the rollback layout. An open to-do with idle local execution can use its explicitly
+bound external run's recorded status. A detail read projects the target and its direct hierarchy, with
+blocker labels looked up by ID. Rank belongs to a list section, so a single detail has rank zero.
+
+- `board.project_groups` partitions the complete board by effective direction, then explicit project or the
+  bound repository set. Each to-do belongs to one group. Its counts describe that group's membership, including
+  folded rows. A repository set retains every binding.
+- `primary_wait` carries the chosen wait and its typed target. A pull request is identified by `repo_key` and
+  `pr_number`, independent of captions and catalog bindings. `repo_id` identifies the matching binding when
+  present. A wait may also identify a target to-do or the persisted blocker edge.
+- `board.pending_decisions` contains current answerable batch decisions. Each candidate's `ask_id` and
+  `asked_at` can be sent as `expected_ask_id` and `expected_asked_at`.
+- The complete list and assistant settings expose `settings_revision` for the effective to-do settings and
+  `todo_contract` for backend capabilities. The layout setting is independent of capability advertisement.
+  A merged list advertises the common capabilities and includes settings revisions by manager.
+- PATCH, both seen operations and DELETE can return a `summary` and signed board `counts` deltas. Apply counts
+  only when `base_count_revision` matches that manager's loaded count revision, then keep `count_revision`.
+  A merged board lists `count_revisions_by_manager`. A missing delta calls for a list refresh.
+
 ## Whole-project linking and automatic linking
 
 ### Whole-project linking

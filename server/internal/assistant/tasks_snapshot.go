@@ -164,7 +164,7 @@ func (s *Service) snapshotTasks(ctx context.Context, web string) []prompts.Snaps
 	now := time.Now()
 	cfg := s.settings(ctx)
 	loc := zoneOf(cfg.Timezone)
-	asks := s.todoAsksInZone(ctx, loc)
+	asks := s.todoAsksInZone(ctx, loc, nil)
 	var blockersByTodo map[string][]assistantwire.TodoActiveBlocker
 	if cfg.todosV2On() && len(list) > 0 {
 		tmp := make([]listedTodo, len(list))

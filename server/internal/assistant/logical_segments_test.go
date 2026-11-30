@@ -1517,7 +1517,7 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	if _, err := s.logicalTarget(ctx, "server", "target-only"); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("target scope: %v", err)
 	}
-	if _, err := s.logicalPhysical(ctx, "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
+	if _, err := s.logicalPhysical(leasedPhysicalForTest(ctx, 1), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("release scope: %v", err)
 	}
 }

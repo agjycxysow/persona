@@ -6,5 +6,7 @@
   "extensions": "Extensions",
   "cards_collapse": "Collapse",
   "cards_expand": "Expand",
-  "card_see_all": "See all"
+  "card_see_all": "See all",
+  "page_unavailable": "This assistant doesn't have this page",
+  "back_to_main": "Back to main chat"
 }

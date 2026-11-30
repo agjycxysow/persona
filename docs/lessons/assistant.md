@@ -614,6 +614,12 @@ For an Agent's permission without an open to-do (#16093), use the active relay q
 in the app once its hold ends. Tie the queued message to the card's current route. A queued wake can outlive its card
 or the manager that routed it, so check the route before sending and drop stale wakes even if their target stays offline.
 
+A later reviewer route brought it back (#18719): the main conversation's own Bash approval, asked while the owner was
+chatting with it, went to the background reviewer, which declines tool permissions as the owner's and had no to-do to
+`ask_escalate` to, so the card sat without buttons for a day. A route for a supervising conversation's own card has to
+ask who started the turn (`permissionTurnInput`), and a route with no way up needs a hold that returns the card to
+the app, not a park.
+
 For an internal question that outlives its manager (#17823), restore the task and its worker link before publishing
 the question in the restart fixture. The real store already has that assignment. Capture the relay while its send is
 blocked and again after the queue removal is durable. A pending card gets a fresh wake in both cases. Check the queued

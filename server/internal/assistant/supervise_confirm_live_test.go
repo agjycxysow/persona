@@ -70,19 +70,37 @@ func (st *logicalHistoryMemStore) LogicalConversation(_ context.Context, machine
 	return nil, nil
 }
 
-func (st *logicalHistoryMemStore) WithConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*db.LogicalConversation) error) error {
+func (st *logicalHistoryMemStore) CheckConversationEpoch(ctx context.Context, machine, session string, epoch int64) (*db.LogicalConversation, error) {
 	c, err := st.LogicalConversation(ctx, machine, session)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c == nil || c.Epoch != epoch {
-		return db.ErrConversationEpoch
+		return nil, db.ErrConversationEpoch
 	}
-	return fn(c)
+	return c, nil
 }
 
-func (st *logicalHistoryMemStore) WithDrainedConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*db.LogicalConversation) error) error {
-	return st.WithConversationEpoch(ctx, machine, session, epoch, fn)
+func (st *logicalHistoryMemStore) AcquireConversationLease(ctx context.Context, req db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
+	c, err := st.CheckConversationEpoch(ctx, req.Machine, req.Session, req.Epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	return memConversationLease(req), c, nil
+}
+
+func (st *logicalHistoryMemStore) RenewConversationLease(_ context.Context, l *db.ConversationLease, ttl time.Duration) (time.Time, error) {
+	l.ExpiresAt = time.Now().Add(ttl)
+	return l.ExpiresAt, nil
+}
+
+func (st *logicalHistoryMemStore) ReleaseConversationLease(context.Context, *db.ConversationLease) error {
+	return nil
+}
+
+// memConversationLease is the lease an in-memory store grants: nothing else contends for it.
+func memConversationLease(req db.ConversationLeaseRequest) *db.ConversationLease {
+	return &db.ConversationLease{ID: "mem-lease", Token: "mem-token", Machine: req.Machine, Session: req.Session, Epoch: req.Epoch, Kind: req.Kind, InputMsgID: req.InputMsgID, ExpiresAt: time.Now().Add(req.TTL)}
 }
 
 func (st *logicalHistoryMemStore) AdoptConversationAliases(context.Context, string, string, string, string, string, []string) error {

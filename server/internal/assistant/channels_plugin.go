@@ -90,7 +90,11 @@ func (e extensionSink) answer(ctx context.Context, r *channel.Run, answer, note 
 		return nil
 	}
 	text := strings.TrimSpace(strings.TrimSpace(answer) + "\n\n" + note)
-	err := e.s.channelSend(ctx, e.id, r.ID+":"+fmt.Sprint(r.Base), text, channel.OutAnswer, r.ReplyTo)
+	ref := r.ID + ":" + fmt.Sprint(r.Base)
+	if r.Held && !r.HeldAt.IsZero() {
+		ref += ":" + fmt.Sprint(r.HeldAt.UnixNano())
+	}
+	err := e.s.channelSend(ctx, e.id, ref, text, channel.OutAnswer, r.ReplyTo)
 	if errors.Is(err, errCannotSend) || errors.Is(err, errNoChannel) {
 		e.s.logf("channels: %s: an answer could not be sent: %v", e.id, err)
 		return nil
@@ -427,9 +431,9 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 	}
 	sid := rt.session.SessionID
 	run.SessionID = sid
-	run.Base = s.lastSeq(ctx, rt.machine, sid)
 	cid := channel.ClientMsgID(id, m.ID)
 	run.MsgIDs = []string{cid}
+	applySessionBase(&run, s.lastBase(ctx, rt.machine, sid))
 	p := map[string]any{"session_id": sid, "text": text, "client_msg_id": cid}
 	if v.Kind == channel.KindMention {
 		p["public"] = true
@@ -454,17 +458,44 @@ func (s *Service) sendOnce(ctx context.Context, machine string, params map[strin
 	return s.call(ctx, machine, DeviceSessionSendOnce, params, nil)
 }
 
-// lastSeq is the conversation's last line now (0 when it has none yet).
-func (s *Service) lastSeq(ctx context.Context, machine, sid string) int {
+type sessionBase struct {
+	seq       int
+	history   string
+	committed bool
+}
+
+// lastBase is the conversation's tail cursor and history generation now. When the runtime reports a lower
+// committed_to_seq than to_seq (an active synthetic projection whose live steps may shrink on export), lastBase
+// anchors at committed_to_seq so queued channel turns stay ahead of Base without rescanning from seq 0.
+func (s *Service) lastBase(ctx context.Context, machine, sid string) sessionBase {
 	var res struct {
-		ToSeq int `json:"to_seq"`
+		ToSeq          int    `json:"to_seq"`
+		CommittedToSeq *int   `json:"committed_to_seq"`
+		History        string `json:"history"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "limit": 1, "lazy_images": true}, &res); err != nil {
-		return 0
+		return sessionBase{}
 	}
-	return res.ToSeq
+	if res.CommittedToSeq != nil && *res.CommittedToSeq >= 0 && *res.CommittedToSeq < res.ToSeq {
+		return sessionBase{seq: *res.CommittedToSeq, history: res.History, committed: true}
+	}
+	return sessionBase{seq: res.ToSeq, history: res.History}
+}
+
+func applySessionBase(r *channel.Run, b sessionBase) {
+	r.Base, r.BaseHistory = b.seq, b.history
+	if b.committed && len(r.MsgIDs) > 0 {
+		// Anchored before an active synthetic turn on a runtime that echoes client_msg_id: drop the text probe so
+		// the active turn cannot false-match before this message lands.
+		r.Probe = ""
+	}
+}
+
+// lastSeq is the conversation's last line now (0 when it has none yet).
+func (s *Service) lastSeq(ctx context.Context, machine, sid string) int {
+	return s.lastBase(ctx, machine, sid).seq
 }
 
 // uploadBytes saves a file on a machine (its temp directory, like the app's uploads) and returns the path.

@@ -273,11 +273,12 @@ class FirstMessageTest {
     }
 
     @Test fun pendingConversationDeduplicatesTopStatusLineWhenBubblesShowSendingBadge() {
+        val queuedMsg = OutboxMessage("c1", main, "First queued message", DeliveryState.Queued, mainTarget = true)
         val sendingMsg = OutboxMessage("c1", main, "First queued message", DeliveryState.Sending, mainTarget = true)
         val sentMsg = OutboxMessage("c1", main, "First queued message", DeliveryState.Sent, mainTarget = true)
         val sendingReceipt = MessageSendReceipt(main, "c1", "sending", java.time.Instant.now())
         val unknownReceipt = MessageSendReceipt(main, "c0", "unknown", java.time.Instant.now())
-        var messages by mutableStateOf(listOf(sendingMsg))
+        var messages by mutableStateOf(listOf(queuedMsg))
         var receipts by mutableStateOf<List<MessageSendReceipt>>(emptyList())
         var style by mutableStateOf(AppStyle.Glass)
         rule.setContent {
@@ -285,11 +286,15 @@ class FirstMessageTest {
                 AssistantPendingConversation(messages, null, receipts = receipts)
             }
         }
-        // 1. Bubble in Sending state: PendingBadge renders "Sending" once, top StatusLine does not duplicate it.
-        for (s in AppStyle.entries) {
-            rule.runOnIdle { style = s }
-            rule.waitForIdle()
-            rule.onAllNodesWithText("Sending").assertCountEquals(1)
+        // 1. Bubble in Queued or Sending state: PendingBadge renders "Sending" once, top StatusLine does not duplicate it.
+        for (msg in listOf(queuedMsg, sendingMsg)) {
+            rule.runOnIdle { messages = listOf(msg) }
+            for (s in AppStyle.entries) {
+                rule.runOnIdle { style = s }
+                rule.waitForIdle()
+                rule.onAllNodesWithText("Sending").assertCountEquals(1)
+                rule.onAllNodesWithText("Sends when connected").assertCountEquals(0)
+            }
         }
         // 2. Sent bubble with "sending" receipt: PendingBadge renders "Sending" once, top StatusLine does not duplicate it.
         rule.runOnIdle { messages = listOf(sentMsg); receipts = listOf(sendingReceipt) }
@@ -330,9 +335,15 @@ class FirstMessageTest {
         assertNull(blankPageStatusLine(main, false, null, sending = true, "c1", emptyList()))
         assertNull(blankPageStatusLine(null, true, null, sending = true, "c1", emptyList()))
 
-        // Pending-conversation helper: suppresses Submitting when a bubble shows PendingStatus.Sending.
+        // Pending-conversation helper: suppresses Submitting when a bubble shows PendingStatus.Sending (Queued or Sending).
+        val queuedMsg = OutboxMessage("c1", main, "hello", DeliveryState.Queued, mainTarget = true)
         val sendingMsg = OutboxMessage("c1", main, "hello", DeliveryState.Sending, mainTarget = true)
+        assertNull(resolveStatusLine(pendingConversationStatus(null, listOf(queuedMsg))))
         assertNull(resolveStatusLine(pendingConversationStatus(null, listOf(sendingMsg))))
+        assertEquals(
+            StatusLineKind.Unconfirmed,
+            resolveStatusLine(pendingConversationStatus(null, listOf(queuedMsg), listOf(unknownReceipt)))?.kind,
+        )
         assertEquals(
             StatusLineKind.Unconfirmed,
             resolveStatusLine(pendingConversationStatus(null, listOf(sendingMsg), listOf(unknownReceipt)))?.kind,

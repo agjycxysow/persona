@@ -16,8 +16,9 @@ import (
 // ItemSource is one conversation's transcript, read a page at a time.
 type ItemSource interface {
 	// ItemsAfter is a page of the items after seq after (lazy images: the text is what counts). moreAfter: the page
-	// was cut short, more follow after toSeq; toSeq: the last seq the page covers.
-	ItemsAfter(ctx context.Context, after int) (items []proto.Item, moreAfter bool, toSeq int, err error)
+	// was cut short, more follow after toSeq; toSeq: the last seq the page covers; history: the transcript generation
+	// the page came from ("" when the source does not report one).
+	ItemsAfter(ctx context.Context, after int) (items []proto.Item, moreAfter bool, toSeq int, history string, err error)
 	// Full is item id whole: a long item comes in a page cut (FullSize says it was).
 	Full(ctx context.Context, id string) (proto.Item, error)
 }
@@ -31,9 +32,29 @@ const (
 
 // ReadTurn is what the conversation answered after r's base: after its message when r names one (MsgIDs, Probe). It
 // reads to the end of the transcript (a long turn has more lines than one page), keeping the items from that message
-// on, or the last ones without one; the answer's long items are read whole. r is not changed. An error: a page could
-// not be read (Last is then r.Base).
+// on, or the last ones without one; the answer's long items are read whole. When a named run's message is not found
+// after r.Base and the transcript reports a different history generation or a lower to_seq than r.Base (e.g., an
+// active synthetic projection replaced by a shorter exported transcript), ReadTurn rescans from seq 0 while guarding
+// against matching older turns. r is not changed. An error: a page could not be read (Last is then r.Base).
 func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
+	named := len(r.MsgIDs) > 0 || r.Probe != ""
+	rd, firstTo, allFound, err := readTurnPass(ctx, src, r, r.Base, false)
+	if err != nil || rd.Found || allFound || r.Base <= 0 || r.Head || !named {
+		return rd, err
+	}
+	historyChanged := r.BaseHistory != "" && rd.History != "" && rd.History != r.BaseHistory
+	shrunk := firstTo > 0 && firstTo < r.Base
+	if !historyChanged && !shrunk {
+		return rd, nil
+	}
+	rescanRd, _, _, rescanErr := readTurnPass(ctx, src, r, 0, true)
+	if rescanErr != nil {
+		return Reading{Last: r.Base}, rescanErr
+	}
+	return rescanRd, nil
+}
+
+func readTurnPass(ctx context.Context, src ItemSource, r *Run, startAfter int, rescan bool) (Reading, int, bool, error) {
 	holds := func(it proto.Item) bool {
 		if strings.Contains(it.Text, r.Probe) {
 			return true
@@ -50,14 +71,22 @@ func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
 	unrelated := false
 	// A Head run's first message is the first thing after its base: everything from there on is kept, and its named
 	// messages must be in too before it answers.
-	found := !named || r.Head
-	after := r.Base
+	found := !named || (!rescan && r.Head)
+	after := startAfter
+	firstTo := 0
+	history := ""
 	for page := 0; page < readPagesMost; page++ {
-		items, more, to, err := src.ItemsAfter(ctx, after)
+		items, more, to, h, err := src.ItemsAfter(ctx, after)
 		if err != nil {
-			return Reading{Last: r.Base}, err
+			return Reading{Last: r.Base}, firstTo, false, err
 		}
-		if r.Held && !named {
+		if page == 0 {
+			firstTo = to
+		}
+		if h != "" {
+			history = h
+		}
+		if !rescan && r.Held && !named {
 			// Check every page before the retained-item window can trim away the user item. A wake earlier in the
 			// backlog does not make a later ordinary user's answer this run's answer.
 			unrelated = unrelated || UnrelatedHeldTurn(items)
@@ -66,7 +95,14 @@ func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
 		case !found:
 			// Its first message starts what is kept; a later page holding another of its messages (folded) adds to
 			// it, not starts it again.
-			if i, ok := r.Find(items, holds); ok {
+			var i int
+			var ok bool
+			if rescan {
+				i, ok = findRescan(r, items, holds)
+			} else {
+				i, ok = r.Find(items, holds)
+			}
+			if ok {
 				kept, found = slices.Clone(items[i:]), true
 			}
 		case named:
@@ -77,22 +113,29 @@ func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
 				kept = slices.Clone(kept[len(kept)-readKeepMost:])
 			}
 		}
-		if to > after {
-			after = to
+		next := to
+		if len(items) > 0 && items[len(items)-1].Seq > next {
+			next = items[len(items)-1].Seq
+		}
+		if next > after {
+			after = next
+		} else if more {
+			break
 		}
 		if !more {
 			break
 		}
 	}
-	if r.Head && named {
+	allFound := found && allMsgIDsPresent(r.MsgIDs, kept)
+	if !rescan && r.Head && named {
 		later := *r
 		later.Head = false
 		if _, in := later.Find(kept, holds); !in {
-			return Reading{Last: after}, nil // a message folded in is not in the conversation yet
+			return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, false, nil // a message folded in is not in the conversation yet
 		}
 	}
-	if r.Held && !named && unrelated {
-		return Reading{Found: true, Last: after, Unrelated: true}, nil
+	if !rescan && r.Held && !named && unrelated {
+		return Reading{Found: true, Last: after, History: history, Unrelated: true}, firstTo, true, nil
 	}
 	if named && found && !slices.ContainsFunc(kept, func(it proto.Item) bool { return it.Role == "assistant" }) {
 		// Its message is in, nothing after it yet: its turn has not answered (the session's status can come before its
@@ -105,14 +148,14 @@ func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
 		why := Stopped(kept)
 		if (why != "" || hasTurnDuration(kept)) && !retrying(kept) {
 			if _, all := RunAnswer(r, notQueued(kept)); all {
-				return Reading{Found: true, Last: after, Stopped: why}, nil
+				return Reading{Found: true, Last: after, History: history, Rescanned: rescan, Stopped: why}, firstTo, true, nil
 			}
 		}
-		return Reading{Last: after}, nil
+		return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, allFound, nil
 	}
 	answer, all := RunAnswer(r, kept)
 	if !found || !all {
-		return Reading{Last: after}, nil
+		return Reading{Last: after, History: history, Rescanned: rescan}, firstTo, false, nil
 	}
 	var out []string
 	for _, it := range answer {
@@ -124,7 +167,53 @@ func ReadTurn(ctx context.Context, src ItemSource, r *Run) (Reading, error) {
 		}
 		out = append(out, strings.TrimSpace(text))
 	}
-	return Reading{Answer: strings.Join(out, "\n\n"), Found: true, Last: after, Stopped: Stopped(kept), Words: endsInWords(kept)}, nil
+	return Reading{Answer: strings.Join(out, "\n\n"), Found: true, Last: after, History: history, Rescanned: rescan, Stopped: Stopped(kept), Words: endsInWords(kept)}, firstTo, true, nil
+}
+
+// findRescan locates a named run's message during a full rescan from seq 0 after a history change or seq shrink.
+// Runs with MsgIDs match only by exact client_msg_id so older turns with the same text cannot false-match. Probe-only
+// runs require items at or before r.Base to carry no client_msg_id and a timestamp at or after r.WaitFrom().
+func findRescan(r *Run, items []proto.Item, holds func(proto.Item) bool) (int, bool) {
+	if len(r.MsgIDs) > 0 {
+		for i, it := range items {
+			if it.ClientMsgID != "" && slices.Contains(r.MsgIDs, it.ClientMsgID) {
+				return i, true
+			}
+		}
+		return 0, false
+	}
+	if r.Probe == "" {
+		return 0, false
+	}
+	waitFrom := r.WaitFrom()
+	for i, it := range items {
+		if it.Role != "user" || it.Kind != proto.KindText || it.ClientMsgID != "" {
+			continue
+		}
+		if it.Seq <= r.Base && (waitFrom.IsZero() || it.TS.IsZero() || it.TS.Before(waitFrom)) {
+			continue
+		}
+		if holds(it) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func allMsgIDsPresent(ids []string, items []proto.Item) bool {
+	if len(ids) == 0 {
+		return true
+	}
+	need := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		need[id] = true
+	}
+	for _, it := range items {
+		if it.ClientMsgID != "" {
+			delete(need, it.ClientMsgID)
+		}
+	}
+	return len(need) == 0
 }
 
 // RunAnswer is the answer to r's messages in items (the transcript from the first of them on), and whether all of them

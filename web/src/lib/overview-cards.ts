@@ -11,8 +11,8 @@
 // (none: at the end, where the cards are by default), half a row and shown, in the hub's order; a section it does not
 // name (one added since) where it is by default, right after the section before it by default (Needs you: first), so
 // a section the user put first stays first. An entry naming a card that is not
-// there now is passed over, and kept until the user saves another arrangement (it holds only the cards there are
-// then); one naming a section this web does not have (a newer web's) is kept where it is. Changing it is
+// there now (such as another assistant's card) is passed over when drawing and kept at its anchor when another
+// arrangement is saved; one naming a section this web does not have (a newer web's) is kept where it is. Changing it is
 // lib/overview-edit.ts's, loaded with Overview's editor: the first screen only draws.
 import { useSyncExternalStore } from "react";
 import { feedCacheScope, scopedKey } from "./feed-cache";

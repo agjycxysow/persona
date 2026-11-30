@@ -138,6 +138,25 @@ it("keeps the legacy route while an enabled snapshot belongs to a different defa
   expect(location.search).toBe("?tab=extensions");
 });
 
+it.each([detail, `${detail}%40work`, "?tab=integrations&manager=work", "?tab=integrations&filter=tools"])(
+  "resets %s on assistant switch before the new profile arrives", async (address) => {
+    read = async (manager) => profile(manager ?? "home", true);
+    await refreshAssistant();
+    await mount(address);
+    await vi.waitFor(() => expect(host.querySelector("[data-integration]")).not.toBeNull());
+    expect(new URLSearchParams(location.search).get("tab")).toBe("integrations");
+
+    let reply!: (response: Response) => void;
+    read = () => new Promise((resolve) => { reply = resolve; });
+    await act(async () => chooseManager("research"));
+    expect(location.search).toBe("?tab=integrations");
+    expect(host.querySelector("[data-integration]")).toBeNull();
+
+    await act(async () => reply(profile("research", true)));
+    expect(host.querySelector("[data-integration]")?.getAttribute("data-integration")).toBe("");
+  },
+);
+
 it.each(["home", "work"])("keeps legacy Settings when the linked assistant (%s) omits the flag", async (manager) => {
   read = async (target) => target === "work" ? profile("work", undefined) : profile("home", manager === "work" ? true : undefined);
   await refreshAssistant();

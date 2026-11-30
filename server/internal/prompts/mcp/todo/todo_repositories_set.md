@@ -51,28 +51,13 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
               },
               "value": {
                 "type": "string",
+                "description": "Required when kind is not default.",
                 "minLength": 1
               }
             },
             "additionalProperties": false,
             "required": [
               "kind"
-            ],
-            "oneOf": [
-              {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "const": "default"
-                  }
-                }
-              },
-              {
-                "required": [
-                  "value"
-                ]
-              }
             ]
           },
           "links": {
@@ -82,6 +67,7 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
               "properties": {
                 "url": {
                   "type": "string",
+                  "description": "Exact issue/PR URL; use url or kind+number, not both.",
                   "minLength": 1
                 },
                 "kind": {
@@ -101,39 +87,7 @@ Replace atomically using revisions from todo_repositories_get/repositories_list.
                   "maxLength": 1024
                 }
               },
-              "additionalProperties": false,
-              "oneOf": [
-                {
-                  "required": [
-                    "url"
-                  ],
-                  "not": {
-                    "anyOf": [
-                      {
-                        "required": [
-                          "kind"
-                        ]
-                      },
-                      {
-                        "required": [
-                          "number"
-                        ]
-                      }
-                    ]
-                  }
-                },
-                {
-                  "required": [
-                    "kind",
-                    "number"
-                  ],
-                  "not": {
-                    "required": [
-                      "url"
-                    ]
-                  }
-                }
-              ]
+              "additionalProperties": false
             },
             "maxItems": 50
           }

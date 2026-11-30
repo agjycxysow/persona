@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -29,10 +28,10 @@ func TestBrowserFetchDownloadUsesThePhysicalCaller(t *testing.T) {
 	s, _ := newQuietService(t)
 	probe := &browserDownloadExtension{}
 	s.SetExtensions(probe)
-	lease := &atomic.Bool{}
-	lease.Store(true)
+	live := make(chan struct{})
+	defer close(live)
 	ctx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{
-		Machine: "server", Session: "conv1", PhysicalMachine: "box", PhysicalSession: "switched-session", Lease: lease,
+		Machine: "server", Session: "conv1", PhysicalMachine: "box", PhysicalSession: "switched-session", Live: live,
 	})
 	result := s.mcpCall(ctx, "server", "conv1", "browser_fetch_download", json.RawMessage(`{"machine":"browser","filename":"Browser report.bin"}`), true)
 	if result.IsError || probe.machine != "box" || probe.session != "conv1" {

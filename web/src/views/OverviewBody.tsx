@@ -5,6 +5,7 @@
 // each section is drawn as a bar with its own (the editor's chunk, views/extensions/OverviewArrange.tsx).
 import { Fragment, useMemo } from "react";
 import { useExtensionSlot } from "../lib/extension-slots";
+import { useChosenManager, useShownManager } from "../lib/manager-choice";
 import { arrangeOverview, overviewRuns, useOverviewPrefs, type SectionId } from "../lib/overview-cards";
 import { useFolded } from "../lib/use-folded";
 import { OverviewArranging, OverviewCards } from "./extensions/ExtensionSlots";
@@ -15,7 +16,9 @@ export type OverviewSections = Record<SectionId, React.ReactNode>;
 /** `start`: drawn where the sections begin (Loading, before the first snapshot); `after`: drawn after a section's
  *  place, hidden or not (Unread's: the card that says all is quiet, or how to add a computer). */
 export function OverviewBody({ sections, editing, onDone, start, after }: { sections: OverviewSections; editing: boolean; onDone: () => void; start?: React.ReactNode; after?: Partial<Record<SectionId, React.ReactNode>> }) {
-  const cards = useExtensionSlot("overview_card");
+  const chosen = useChosenManager();
+  const manager = useShownManager();
+  const cards = useExtensionSlot("overview_card", chosen ?? undefined);
   const prefs = useOverviewPrefs();
   const items = useMemo(() => arrangeOverview(cards, prefs), [cards, prefs]);
   const runs = overviewRuns(items);
@@ -27,7 +30,7 @@ export function OverviewBody({ sections, editing, onDone, start, after }: { sect
     <>
       {editing && <OverviewArranging items={items} onDone={onDone} />}
       {runs.map((r, i) => {
-        if ("cards" in r) return <OverviewCards key={r.key} cards={r.cards} items={items} editing={editing} fold={fold} />;
+        if ("cards" in r) return <OverviewCards key={r.key} cards={r.cards} items={items} manager={manager} editing={editing} fold={fold} />;
         if (editing) return <OverviewArranging key={r.key} items={items} section={r.section} />;
         return (
           <Fragment key={r.key}>

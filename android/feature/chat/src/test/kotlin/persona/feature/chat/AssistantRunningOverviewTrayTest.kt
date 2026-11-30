@@ -10,7 +10,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
@@ -46,6 +49,9 @@ import persona.core.contracts.TodoPRStatus
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoSummary
 import persona.core.designsystem.AppStyleStore
 import persona.core.designsystem.LocalAppStyleStore
 import persona.core.designsystem.PersonaTheme
@@ -298,5 +304,156 @@ class AssistantRunningOverviewTrayTest {
         rule.onNodeWithTag("assistant-overview-external-toggle").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("assistant-overview-item-todo-external-mirror").assertIsDisplayed()
+    }
+
+    @Test
+    fun `renders queued state and after prerequisite hints in both details and overview without counting 48h shelved`() {
+        val staleIso = Instant.now().minusSeconds(49 * 3600L).toString()
+        val workerSession = Session(
+            machineId = "box",
+            sessionId = "worker-queued-test",
+            title = "Backend worker",
+            cwd = "/demo",
+            state = "working",
+            status = "working",
+            activity = "Building API",
+            updatedAt = nowIso,
+        )
+        val activeTask = Todo(
+            id = "todo-active-q",
+            title = "Build API endpoint",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "worker-queued-test", title = "Backend worker")),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val queuedAfterTask = Todo(
+            id = "todo-queued-after",
+            title = "Update Android drawer",
+            origin = "main",
+            after = listOf("todo-active-q"),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val parkedExternalTask = Todo(
+            id = "todo-external-q",
+            title = "Upstream PR merge",
+            origin = "main",
+            supervision = Supervision(state = "parked"),
+            prStatus = TodoPRStatus(url = "https://example.test/pr/42", state = "open", checks = "passing", review = "required"),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val shelvedTask = Todo(
+            id = "todo-shelved-q",
+            title = "Stale 48h task",
+            origin = "main",
+            createdAt = staleIso,
+            updatedAt = staleIso,
+        )
+
+        val host = hostFor(
+            todos = listOf(activeTask, queuedAfterTask, parkedExternalTask, shelvedTask),
+            sessions = listOf(workerSession),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Open In progress tray (defaults to Details)
+        rule.onNodeWithTag("assistant-entry-running").performClick()
+        rule.waitForIdle()
+
+        // Details shows Queued section with prerequisite hint, while 48h shelved stays folded separately
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-details-queued-header"))
+        rule.onNodeWithTag("assistant-details-queued-header").assertIsDisplayed()
+        rule.onNodeWithText("Queued (1)", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-progress-todo:todo-queued-after"))
+        rule.onNodeWithTag("assistant-progress-todo:todo-queued-after").assertIsDisplayed()
+        rule.onNodeWithText("Update Android drawer", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Waiting on Build API endpoint", useUnmergedTree = true).assertIsDisplayed()
+
+        // Scroll back to mode toggle and switch to Overview
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-running-mode-toggle"))
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-overview-summary").assertIsDisplayed()
+        rule.onNodeWithText("In progress: 1 · Queued: 1 · Waiting external: 1", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-queued-after"))
+        rule.onNodeWithTag("assistant-overview-queued-header").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-overview-item-todo-queued-after").assertIsDisplayed()
+        rule.onNodeWithText("Waiting on Build API endpoint", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `single-step tasks distinguish projected queue from Not started`() {
+        val projectedQueuedTask = Todo(
+            id = "todo-queued-plain",
+            title = "Prepare release checklist",
+            origin = "main",
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Queued),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val undispatchedTask = Todo(
+            id = "todo-undispatched",
+            title = "Draft release notes",
+            origin = "main",
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        val host = hostFor(
+            todos = listOf(projectedQueuedTask, undispatchedTask),
+            sessions = emptyList(),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-entry-running").performClick()
+        rule.waitForIdle()
+        val detailsTag = "assistant-progress-todo:todo-undispatched"
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(detailsTag))
+        rule.onAllNodes(hasText("Not started") and hasAnyAncestor(hasTestTag(detailsTag)), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        val overviewTag = "assistant-overview-item-todo-undispatched"
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(overviewTag))
+        rule.onAllNodes(hasText("Not started") and hasAnyAncestor(hasTestTag(overviewTag)), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-queued-plain"))
+        rule.onNodeWithTag("assistant-overview-item-todo-queued-plain").assertIsDisplayed()
+        rule.onAllNodes(
+            hasText("Queued") and hasAnyAncestor(hasTestTag("assistant-overview-item-todo-queued-plain")),
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
     }
 }

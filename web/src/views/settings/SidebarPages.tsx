@@ -144,7 +144,7 @@ export function SidebarPagesGroup() {
                       <Icon name="menu" size={14} />
                     </span>
                     <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-inset text-ink-2 shadow-hairline">
-                      <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} size={14} templateSize={15} />
+                      <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={14} templateSize={15} />
                     </span>
                     {/* the page's name and where it is wrap on a phone, beside the row's controls, rather than being cut */}
                     {/* at least a name's width: on a phone the controls go under it rather than squeezing it */}

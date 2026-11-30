@@ -14,13 +14,14 @@ import (
 // Purpose distinguishes deliveries that can share a fact round.
 type Purpose struct{ name string }
 
-func BlockerWake() Purpose     { return Purpose{"blockers_unblocked"} }
-func UpstreamWake() Purpose    { return Purpose{"todo_ready"} }
-func ParentWake() Purpose      { return Purpose{"parent_closeout"} }
-func PRMergeWake() Purpose     { return Purpose{"pr_merged"} }
-func PREvent() Purpose         { return Purpose{"pr_event"} }
-func PRStatusWake() Purpose    { return Purpose{"pr_status_wake"} }
-func RestartRecovery() Purpose { return Purpose{"restart_recovery"} }
+func BlockerWake() Purpose         { return Purpose{"blockers_unblocked"} }
+func UpstreamWake() Purpose        { return Purpose{"todo_ready"} }
+func ParentWake() Purpose          { return Purpose{"parent_closeout"} }
+func PRMergeWake() Purpose         { return Purpose{"pr_merged"} }
+func PREvent() Purpose             { return Purpose{"pr_event"} }
+func PRStatusWake() Purpose        { return Purpose{"pr_status_wake"} }
+func RestartRecovery() Purpose     { return Purpose{"restart_recovery"} }
+func ExternalRunFollowUp() Purpose { return Purpose{"external_run_follow_up"} }
 
 type Key struct {
 	todoID  string
@@ -146,31 +147,56 @@ func (o Outbox) Lookup(ctx context.Context, key Key) (Envelope, bool, error) {
 }
 
 func (o Outbox) Enqueue(ctx context.Context, key Key, payload any, covers ...Key) (Envelope, bool, error) {
-	if key.todoID == "" || key.round == "" || key.purpose.name == "" {
-		return Envelope{}, false, fmt.Errorf("to-do delivery requires a to-do, round and purpose")
-	}
-	for _, k := range covers {
-		if k.todoID != key.todoID || k.round == "" || k.purpose.name == "" {
-			return Envelope{}, false, fmt.Errorf("to-do delivery coverage requires a round and purpose on the same to-do")
-		}
-	}
-	raw, err := json.Marshal(payload)
+	entry, err := newDelivery(key, payload, covers)
 	if err != nil {
 		return Envelope{}, false, err
 	}
 	var e envelopeRecord
-	inserted := false
+	var inserted bool
 	err = o.edit(ctx, key, func(d deliveries) bool {
-		var found bool
-		if e, found = d.find(key); found {
-			return false
-		}
-		e = envelopeRecord{Key: key, State: Queued().name, Payload: raw, Covers: covers, CreatedAt: time.Now().UTC()}
-		d[key.slot()] = e
-		inserted = true
-		return true
+		e, inserted = d.insert(entry)
+		return inserted
 	})
 	return Envelope{e}, inserted && err == nil, err
+}
+
+// PrepareEnqueue makes the outbox setting edit available to a transaction that owns the source transition.
+func PrepareEnqueue(key Key, payload any) (string, func(json.RawMessage) (json.RawMessage, error), error) {
+	entry, err := newDelivery(key, payload, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	return prefix + key.todoID, func(raw json.RawMessage) (json.RawMessage, error) {
+		return editDeliveries(raw, func(d deliveries) bool {
+			_, inserted := d.insert(entry)
+			return inserted
+		})
+	}, nil
+}
+
+func newDelivery(key Key, payload any, covers []Key) (envelopeRecord, error) {
+	if key.todoID == "" || key.round == "" || key.purpose.name == "" {
+		return envelopeRecord{}, fmt.Errorf("to-do delivery requires a to-do, round and purpose")
+	}
+	for _, k := range covers {
+		if k.todoID != key.todoID || k.round == "" || k.purpose.name == "" {
+			return envelopeRecord{}, fmt.Errorf("to-do delivery coverage requires a round and purpose on the same to-do")
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return envelopeRecord{}, err
+	}
+	return envelopeRecord{Key: key, State: Queued().name, Payload: raw, Covers: covers}, nil
+}
+
+func (d deliveries) insert(entry envelopeRecord) (envelopeRecord, bool) {
+	if existing, found := d.find(entry.Key); found {
+		return existing, false
+	}
+	entry.CreatedAt = time.Now().UTC()
+	d[entry.Key.slot()] = entry
+	return entry, true
 }
 
 // Dispatch records the attempt before a node RPC or after durable relay admission. The compare on the
@@ -270,16 +296,23 @@ func (o Outbox) Pending(ctx context.Context) ([]Envelope, error) {
 
 func (o Outbox) edit(ctx context.Context, key Key, change func(deliveries) bool) error {
 	_, err := o.settings.UpdateSetting(ctx, prefix+key.todoID, func(raw json.RawMessage) (json.RawMessage, error) {
-		d := make(deliveries)
-		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &d); err != nil {
-				return nil, err
-			}
-		}
-		if !change(d) {
-			return nil, nil
-		}
-		return json.Marshal(d)
+		return editDeliveries(raw, change)
 	})
 	return err
+}
+
+func editDeliveries(raw json.RawMessage, change func(deliveries) bool) (json.RawMessage, error) {
+	var d deliveries
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return nil, err
+		}
+	}
+	if d == nil {
+		d = make(deliveries)
+	}
+	if !change(d) {
+		return nil, nil
+	}
+	return json.Marshal(d)
 }

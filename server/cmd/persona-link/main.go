@@ -17,6 +17,8 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/netaddr"
 	"github.com/nwverse/persona/server/internal/update"
@@ -337,22 +340,59 @@ func address(args []string) error {
 	return err
 }
 
-func run(args []string) error {
-	var parent bool
-	var logPath string
+func parseRunArgs(args []string) (parent, macService bool, logPath string, err error) {
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--parent" {
+		switch args[i] {
+		case "--parent":
 			parent = true
+			continue
+		case "--mac-service":
+			if macService {
+				return false, false, "", errUsage
+			}
+			macService = true
 			continue
 		}
 		v, next, ok, err := flagValue(args, i, "--log")
 		switch {
 		case err != nil:
-			return err
+			return false, false, "", err
 		case !ok:
-			return errUsage
+			return false, false, "", errUsage
 		}
 		logPath, i = v, next
+	}
+	return parent, macService, logPath, nil
+}
+
+func prepareMacServiceRun(goos, explicitLogPath string) (string, error) {
+	if goos != "darwin" {
+		return "", errors.New("--mac-service is only supported on macOS")
+	}
+	personaHome, err := identity.ApplyMacServiceProfile()
+	if err != nil {
+		return "", err
+	}
+	if explicitLogPath != "" {
+		return explicitLogPath, nil
+	}
+	return filepath.Join(personaHome, "link.log"), nil
+}
+
+func run(args []string) error {
+	parent, macService, logPath, err := parseRunArgs(args)
+	if err != nil {
+		return err
+	}
+	stdout := io.Writer(os.Stdout)
+	if macService {
+		logPath, err = prepareMacServiceRun(runtime.GOOS, logPath)
+		if err != nil {
+			return err
+		}
+		if !parent {
+			stdout = io.Discard
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -364,7 +404,7 @@ func run(args []string) error {
 			stop() // the optional parent process went away, however it did
 		}()
 	}
-	return keepLink(ctx, link.DefaultPath(), logPath, os.Stdout, app)
+	return keepLink(ctx, link.DefaultPath(), logPath, stdout, app)
 }
 
 // fromApp is an optional parent process's presence and notification confirmations (internal/link presence.go).

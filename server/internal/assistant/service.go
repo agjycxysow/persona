@@ -330,9 +330,10 @@ type Service struct {
 	outcomeLines         outcomeLines   // todo_outcome.go
 	workerOutcomes       workerOutcomes // worker_memory.go
 	conversationWrites   sync.RWMutex
+	conversationsOut     conversationInflight // conversation_inflight.go
 
 	modelPicks modelPickBook // model_pick.go
-	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches materialized
+	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches saved
 	// execution pools (execution_pools.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
 	execPools    execPoolBook
@@ -741,11 +742,15 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 // call is a DeviceCall whose answer is read into out (nil: not read).
 func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
+	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
+	// conversation_inflight.go).
 	if conversationWrite(method) {
-		s.conversationWrites.RLock()
-		defer s.conversationWrites.RUnlock()
-	}
-	if method != DeviceSessionGet && method != "session.unwatch" {
+		leave, err := s.admitConversationWrite(params, func() error { return s.conversationParamsAvailable(ctx, device, params) })
+		if err != nil {
+			return beforeNodeWrite(method, err)
+		}
+		defer leave()
+	} else if method != DeviceSessionGet && method != "session.unwatch" {
 		if err := s.conversationParamsAvailable(ctx, device, params); err != nil {
 			return beforeNodeWrite(method, err)
 		}

@@ -51,6 +51,20 @@ import Testing
         #expect(visibility.hiddenPages(in: "other") == [.inbox])
     }
 
+    @Test func readsHiddenScheduledTasksAndIgnoresUnknownKeys() async {
+        let hub = FakeHub(), visibility = HubPageVisibility()
+        hub.on("GET", Self.path, json: #"{"pages":{"hidden":["routines","web-only"]}}"#)
+        await visibility.refresh(hub.client).value
+        #expect(visibility.hiddenPages(in: "") == [.routines])
+        #expect(ShellPage.routines.navigationPage == .routines)
+        #expect(ShellPage.knowledge.navigationPage == nil)
+    }
+
+    @Test func onlyTheScheduledTasksProfileRouteFollowsHiddenPages() {
+        #expect(AssistantProfileRoute.routines.navigationPage == .routines)
+        for route in AssistantProfileRoute.allCases where route != .routines { #expect(route.navigationPage == nil) }
+    }
+
     @Test func quickActionsKeepTheirOrderAndOmitHiddenInbox() {
         #expect(QuickAction.offered(recording: .on, hidden: [.inbox, .todos]) == [.meetingRecording, .newConversation])
         #expect(QuickAction.offered(recording: .off, hidden: [.todos]) == [.newConversation, .inbox])

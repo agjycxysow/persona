@@ -6,7 +6,7 @@ one stable pool ID. It builds directly on [Execution spec](execution-spec.md) (`
 channels, and `execDecl.judge`).
 
 Server code: `server/internal/proto/execpool.go` (contract), `server/internal/assistant/execution_pools.go` (storage,
-ledger, and lazy legacy auto-migration), `execution_pools_resolve.go` (cross-machine resolver, sticky affinity, and
+and ledger), `execution_pools_resolve.go` (cross-machine resolver, sticky affinity, and
 `task_plan` hook), `execution_pools_routes.go` (HTTP routes).
 
 ## Kinds and membership
@@ -17,19 +17,16 @@ ledger, and lazy legacy auto-migration), `execution_pools_resolve.go` (cross-mac
   - `member_mode: "explicit"`: restricts scheduling to `machines` in declared order.
 - `kind: "api"`: stateless direct-API inference pool without machine session affinity.
 
-## Lazy legacy auto-migration
+## Saved pools only
 
-Existing Persona installations adopt execution pools automatically without destructive database migrations or seed
-rows (preserving the empty-table invariant for `db.CopyTables`):
+Pools are only the ones the owner saves in `execution.pools` (#18707). None is derived from `model_profiles` tiers,
+`model_config.*` purposes or default slots, and pools never write model settings, so model configuration stays the
+simple default and pools are an opt-in layer on top of it.
 
-- **Active `model_profiles` tiers** are lazily synthesized on read as `kind: "node"`, `member_mode: "auto_matching"`,
-  `source: "legacy_tier"` pools (`legacy_ref: "tier:<name>"`), keeping their candidates, aliases, and descriptions.
-- **Configured direct-API `model_config.*` purposes** (`kb`, `inbox.triage`, `agent.delegate`, `translate`) are lazily
-  synthesized as `kind: "api"`, `source: "legacy_purpose"` pools (`legacy_ref: "purpose:<id>"`).
-- **Materialize-on-Write**: saving a pool with `PUT /api/v1/execution/pools/{id}` stores it in `execution.pools` with
-  `materialized: true` while preserving `legacy_ref` and never mutating `model_profiles` or `model_config.*`. Older
-  clients reading or editing legacy model profiles and purposes continue working unchanged. Deleting a materialized
-  pool that had a `legacy_ref` cleanly reverts to the live synthesized legacy view.
+- A pool an older hub saved from a generated one keeps its `legacy_ref` as provenance; a client cannot set it.
+- A generated pool nobody saved, and the `execution.pools.slots` record, are no longer read. The `model_config.*`
+  records an older hub's slots wrote stay as ordinary model settings.
+- A start or plan that names a pool ID or alias no saved pool has fails with "no such pool".
 - **Undoable ledger**: every save, delete, or rollback records a rollback point (up to 10) in `execution.pools.ledger`
   and never stops running sessions.
 
@@ -64,32 +61,13 @@ saturated plan tasks until a slot frees up. The launcher a pool chose is never s
 (`require_launcher`, also sent to the node): a computer without it refuses the start. The assistant's pool starts hold a
 launcher the caller named the same way; `POST /api/v1/sessions` keeps its older rule for one the caller names (a missing
 default-kind launcher gives way to one of the same kind there).
-`POST /api/v1/sessions` with `pool` answers `409 pool_saturated` for a full pool, but checks without reserving a slot,
-so starts that race for the last one can both pass (#18495). Tasks that omit `pool` behave unchanged.
-
-## Default pool slots
-
-Three top-level slots simplify day-to-day selection (`GET /api/v1/execution/pools` -> `default_slots`, updated via
-`PUT /api/v1/execution/pools/slots`):
-
-- `chat` (node pool) stands in front of `model_config.assistant`.
-- `background` (API or node pool) stands in front of `model_config.kb`, `inbox.triage`, `agent.delegate`, and
-  `translate`.
-- `agent` (node pool) stands in front of `model_config.agent.new`.
-
-The `model_config.*` records, not the slots, decide what runs, so a slot that changes writes its pool's first
-candidate into its purposes. The update is partial: the body names only the slots to change (`{"agent":"review"}`),
-a slot left out keeps its value, and `""` clears one. A slot named with the pool it already shows (`GET` infers one
-for a slot nobody set) is kept without touching its purposes, so a client that sends back what it was shown overwrites
-nothing the owner configured. Each record keeps what the purpose has of its own (its permission mode, the main chat's
-Claude profile) and takes the pool's provider, model and effort, on a provider the hub can call (an API pool's channel
-becomes a direct API or Messages launcher it keeps, never one only another protocol's runtime speaks to; a candidate
-that names a launcher is written as that launcher or not at all). It is validated as
-`PATCH /api/v1/model-config/purposes/{id}` validates it, a purpose the hub calls itself must end up callable, and the
-slots and the records are written together or not at all. A purpose that cannot run on the pool refuses the change.
-
-Editing a pool afterwards does not rewrite the purposes of a slot that names it: choose the slot again (another pool,
-then back) to apply the pool's new first candidate.
+`POST /api/v1/sessions` with `pool` atomically resolves and reserves a slot through `execution.pool_reserve`
+(gated on manager capability `execution_pool_reserve`), sharing the pool's `admission.groupClaims` counter with
+assistant starts so concurrent HTTP and assistant starts cannot oversubscribe `max_concurrent_tasks`; full pools answer
+`409 pool_saturated`. The hub releases the reservation via `execution.pool_release` on any early error, when the session
+is linked/listed (or once an async start leaves `Starting`), and the manager automatically reclaims unreturned
+reservations after their TTL (4 minutes) if the hub is lost. Older managers without `execution_pool_reserve` keep the
+previous check-only `execution.pool_resolve` behaviour. Tasks that omit `pool` behave unchanged.
 
 ## Network device topology and extensions
 
@@ -128,11 +106,10 @@ then back) to apply the pool's new first candidate.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/execution/pools` | All effective pools (materialized and lazily synthesized) with readiness, active tasks, slots, default slots, and rollback points |
+| `GET /api/v1/execution/pools` | Saved pools with readiness, active tasks, slots, and rollback points |
 | `GET /api/v1/execution/pools/{id}` | One pool by ID or alias |
-| `PUT /api/v1/execution/pools/slots` | Set the default pool slots the body names (`chat`, `background`, `agent`; full role) and put each changed slot's `model_config.*` purposes on its pool |
-| `PUT /api/v1/execution/pools/{id}` | Create, update, or materialize a pool (full role, optional `revision` check returning 409 on conflict); `slots`, `rollback` and `resolve` are no pool's ID |
-| `DELETE /api/v1/execution/pools/{id}?revision=` | Delete a materialized pool (full role, 409 on stale revision) |
+| `PUT /api/v1/execution/pools/{id}` | Create or update a pool (full role, optional `revision` check returning 409 on conflict); `slots`, `rollback` and `resolve` are no pool's ID |
+| `DELETE /api/v1/execution/pools/{id}?revision=` | Delete a saved pool (full role, 409 on stale revision) |
 | `POST /api/v1/execution/pools/rollback` | Restore a rollback point (`{revision?}`, newest if omitted; full role) |
 | `POST /api/v1/execution/pools/resolve` | Resolve a pool request (`pool`, `project?`, `sticky_machine?`, `allowed_machines?`, `machine_dirs?`, `spec_override?`) with `resolved_cwd` and diagnostics |
 | `GET /api/v1/execution/topology` | Read network topology zones and legacy project routes |

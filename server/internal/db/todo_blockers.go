@@ -96,6 +96,16 @@ func (d *DB) ListTodoReadinessBlockers(ctx context.Context, todoIDs []string) ([
 	return scanTodoBlockerRows(rows)
 }
 
+// TodoBlockerDependents reads the direct dependents whose stored edges can change when a to-do closes or reopens.
+func (d *DB) TodoBlockerDependents(ctx context.Context, todoID string) ([]string, error) {
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT todo_id FROM todo_blockers
+		WHERE target_ref = $1 AND kind IN ('todo_done', 'todo_stage') AND state <> $2`, todoID, TodoBlockerStateCancelled)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // ListTodoBlockersByTodo returns all blocker edges (any state) attached to todoID.
 func (d *DB) ListTodoBlockersByTodo(ctx context.Context, todoID string) ([]TodoBlockerRow, error) {
 	return listTodoBlockersByTodo(ctx, d.pool, todoID, false)

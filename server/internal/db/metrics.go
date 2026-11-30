@@ -77,6 +77,7 @@ type MachineSample struct {
 // transaction: one commit, so one WAL flush, instead of one a machine. One machine's bad sample does not cost the
 // others theirs: rejected[i] is the error samples[i] got (writeAll).
 func (d *DB) InsertMetrics(ctx context.Context, samples []MachineSample) (rejected []error, err error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	return d.writeAll(ctx, len(samples), func(b *pgx.Batch, i int) {
 		b.Queue(insertMetricSQL, insertMetricArgs(samples[i].Machine, samples[i].Sample)...)
 	})
@@ -100,6 +101,7 @@ const rollupMetricsSQL = `WITH moved AS (
 // RollupMetrics turns raw rows older than before (rounded down to a minute) into one row per machine and minute:
 // averages, except the totals (largest). Moving and averaging is one statement, so a minute is rolled up once.
 func (d *DB) RollupMetrics(ctx context.Context, before time.Time) (int64, error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	tag, err := d.pool.Exec(ctx, rollupMetricsSQL, before.Truncate(time.Minute).Unix(), RolledMetricStep)
 	if err != nil {
 		return 0, err
@@ -109,6 +111,7 @@ func (d *DB) RollupMetrics(ctx context.Context, before time.Time) (int64, error)
 
 // PruneMetrics deletes every row older than before.
 func (d *DB) PruneMetrics(ctx context.Context, before time.Time) (int64, error) {
+	ctx = Background(ctx) // a batch write of the manager's own work: the background pool (#18578)
 	tag, err := d.pool.Exec(ctx, `DELETE FROM machine_metrics WHERE ts < to_timestamp($1)`, before.Unix())
 	if err != nil {
 		return 0, err

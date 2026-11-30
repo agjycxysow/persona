@@ -15,13 +15,14 @@ import type { ConnectorPrompt } from "../../lib/connectors";
 import type { ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { ago, clock, safeWebURL } from "../../lib/format";
 import {
-  addSyncScopes, approvalOf, authorizeSyncBot, bindingsOf, bindingTitle, botTitle, createSyncBot, healthOf, leaveFor,
-  needsAuthorize, oauthRedirectURI, orderedBots, pollSyncAuthorize, reauthSoon, registerSyncBot, rememberReturn,
+  addSyncScopes, approvalOf, authorizeSyncBot, bindingsOf, bindingTierOf, bindingTitle, botTierOf, botTitle, createSyncBot, healthOf, leaveFor,
+  missingScopesOf, needsAddScopes, needsAuthorize, oauthRedirectURI, orderedBots, pollSyncAuthorize, reauthSoon, registerSyncBot, rememberReturn,
   removeSyncBinding, removeSyncBot, runSyncBinding, setSyncIMPoll, setSyncSchedule, syncView, tierText, TIER_DOCS, TIER_FULL, TIERS,
   updateSyncBinding, type LarkSyncAuthorize, type LarkSyncBinding, type LarkSyncBot, type LarkSyncView,
 } from "../../lib/lark-sync";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { Button, copyText, cx, IconButton, Spinner, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { QRLinkStep, QRStep, UnsupportedStep, useStepPolling } from "./LoginSteps";
 import { Group, Pill, Row, RowConfirm, RowFailed, settingsInputClass, SettingsHint, Switch } from "./SettingsParts";
 
@@ -32,7 +33,7 @@ const RUNNING_POLL_MS = 5000;
 /** Where the add / authorize flow is: choosing, step 1 (an app that may read as the owner), or step 2 (allowing it). */
 type Flow =
   | { phase: "choose" }
-  | { phase: "register"; bot: string; tier: string; prompt: ConnectorPrompt; scopes: boolean; upgrade?: boolean; again?: boolean }
+  | { phase: "register"; bot: string; tier: string; prompt: ConnectorPrompt; scopes: boolean; retryMode?: "upgrade" | "repair"; again?: boolean }
   | { phase: "authorize"; bot: string; tier: string; again: boolean; answer?: LarkSyncAuthorize; prompt?: ConnectorPrompt; error?: string };
 
 /** `appID`: the chat bot's app, read again when it changes (created by scanning above the section). */
@@ -128,25 +129,29 @@ export function LarkSyncSection({
   const bots = orderedBots(view);
   const primary = bots.find((b) => b.primary);
   const startAuthorize = (bot: string, tier: string, again = false) => setFlow({ phase: "authorize", bot, tier, again });
-  // Upgrading an existing bot/binding to full_with_im: first add the IM scopes to the app (QR), then authorize again.
-  const startUpgrade = async (bot: string, again: boolean) => {
-    setBusy(`upgrade:${bot}`);
+  // Adding scopes to an existing app (either upgrading to full_with_im or repairing the current tier):
+  // launches Lark's official QR/link flow, then moves straight into user authorization on completion.
+  const startAddScopes = async (bot: string, tier: string, again: boolean, retryMode: "upgrade" | "repair", busyKey: string) => {
+    setBusy(busyKey);
     try {
-      const prompt = await addSyncScopes(bot, TIER_FULL, client);
+      const prompt = await addSyncScopes(bot, tier, client);
       if (!live.current) return;
-      if (prompt.done) startAuthorize(bot, TIER_FULL, again);
-      else setFlow({ phase: "register", bot, tier: TIER_FULL, prompt, scopes: true, upgrade: true, again });
+      if (prompt.done) startAuthorize(bot, tier, again);
+      else setFlow({ phase: "register", bot, tier, prompt, scopes: true, retryMode, again });
       setError("");
     } catch (e) {
-      if (live.current) setError(t("settings-larksync.error_with", { what: t("settings-larksync.upgrade_failed"), error: errorText(e) }));
+      const what = retryMode === "upgrade" ? t("settings-larksync.upgrade_failed") : t("settings-larksync.add_scopes_failed");
+      if (live.current) setError(t("settings-larksync.error_with", { what, error: errorText(e) }));
     } finally {
       if (live.current) setBusy("");
     }
   };
-  // A failed registration starts again from the choice (or retries adding scopes when upgrading); a new bot that never got its app is not kept.
+  const startUpgrade = (bot: string, again: boolean) => startAddScopes(bot, TIER_FULL, again, "upgrade", `upgrade:${bot}`);
+  const startRepairScopes = (bot: string, tier: string, again: boolean, busyKey: string) => startAddScopes(bot, tier, again, "repair", busyKey);
+  // A failed registration starts again from the choice (or retries adding scopes for the same tier); a new bot that never got its app is not kept.
   const restartRegistration = async (f: Extract<Flow, { phase: "register" }>) => {
-    if (f.upgrade) {
-      await startUpgrade(f.bot, !!f.again);
+    if (f.retryMode) {
+      await startAddScopes(f.bot, f.tier, !!f.again, f.retryMode, `${f.retryMode === "upgrade" ? "upgrade" : "scopes"}:${f.bot}`);
       return;
     }
     setFlow({ phase: "choose" });
@@ -200,14 +205,16 @@ export function LarkSyncSection({
             confirm={confirm}
             setConfirm={setConfirm}
             v2Layout={v2Layout}
-            onConnect={() => startAuthorize(b.bot_id, b.tier || TIER_DOCS)}
+            onConnect={() => startAuthorize(b.bot_id, botTierOf(b))}
+            onAddBotScopes={() => void startRepairScopes(b.bot_id, botTierOf(b), bindingsOf(view, b.bot_id).length > 0, `scopes:${b.bot_id}`)}
             onUpgradeBot={() => void startUpgrade(b.bot_id, false)}
             onResume={() => void resume(b)}
             onRemoveBot={() => void change(t("settings-larksync.remove_bot_failed"), `bot:${b.bot_id}`, () => removeSyncBot(b.bot_id, client)).then(() => setConfirm(""))}
             onToggle={(x, on) => void change(on ? t("settings-larksync.enable_failed") : t("settings-larksync.disable_failed"), x.key, () => updateSyncBinding(x.key, { enabled: on }, client))}
             onRun={(x) => void change(t("settings-larksync.run_failed"), x.key, () => runSyncBinding(x.key, client), t("settings-larksync.run_started"))}
+            onRepairScopes={(x) => void startRepairScopes(x.bot_id, bindingTierOf(x, b.tier), true, `scopes:${x.key}`)}
             onUpgrade={(x) => void startUpgrade(x.bot_id, true)}
-            onReauthorize={(x) => startAuthorize(x.bot_id, x.tier || b.tier || TIER_DOCS, true)}
+            onReauthorize={(x) => startAuthorize(x.bot_id, bindingTierOf(x, b.tier), true)}
             onRemove={(x) => void change(t("settings-larksync.remove_failed"), x.key, () => removeSyncBinding(x.key, client)).then(() => setConfirm(""))}
           />
         ))}
@@ -256,7 +263,7 @@ export function LarkSyncSection({
       {flow?.phase === "register" && (
         <RegisterStep
           client={client}
-          key={flow.bot}
+          key={`${flow.bot}:${flow.tier}`}
           flow={flow}
           isPrimary={flow.bot === primary?.bot_id}
           onPrompt={(prompt) => setFlow((f) => (f?.phase === "register" ? { ...f, prompt } : f))}
@@ -279,7 +286,7 @@ function hourText(h: number): string {
 
 // ── the list ───────────────────────────────────────────
 
-function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, onUpgradeBot, onResume, onRemoveBot, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
+function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, onAddBotScopes, onUpgradeBot, onResume, onRemoveBot, onToggle, onRun, onRepairScopes, onUpgrade, onReauthorize, onRemove }: {
   view: LarkSyncView;
   bot: LarkSyncBot;
   busy: string;
@@ -287,11 +294,13 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
   setConfirm: (key: string) => void;
   v2Layout?: boolean;
   onConnect: () => void;
+  onAddBotScopes: () => void;
   onUpgradeBot: () => void;
   onResume: () => void;
   onRemoveBot: () => void;
   onToggle: (b: LarkSyncBinding, on: boolean) => void;
   onRun: (b: LarkSyncBinding) => void;
+  onRepairScopes: (b: LarkSyncBinding) => void;
   onUpgrade: (b: LarkSyncBinding) => void;
   onReauthorize: (b: LarkSyncBinding) => void;
   onRemove: (b: LarkSyncBinding) => void;
@@ -301,52 +310,101 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
   // No app yet: the chat bot's is created above (its own setup); a sync bot's setup was left half way, to go on with
   // while its registration lasts, or to remove.
   const ready = bot.has_secret !== false;
-  const botWithoutChat = (bot.tier || TIER_DOCS) !== TIER_FULL;
+  const botTier = botTierOf(bot);
+  const botWithoutChat = botTier !== TIER_FULL;
   const upgradingBot = busy === `upgrade:${bot.bot_id}`;
+  const repairingBot = busy === `scopes:${bot.bot_id}`;
+  const botMissing = missingScopesOf(bot);
+  const anyBindingShowsMissing = bindings.some((x) => missingScopesOf(x).length > 0);
+  const degradedClickable = ready && bot.approval === "degraded";
+  const degradedAutoConfigOnly = degradedClickable && botMissing.length === 0 && bindings.length > 0
+    && bindings.every((x) => (x.granted_scopes?.length ?? 0) > 0 && x.health !== "scope_missing");
   const hint = !ready
     ? bot.primary ? t("settings-larksync.chat_bot_first") : bot.registering ? t("settings-larksync.bot_setup_open") : t("settings-larksync.bot_unfinished")
     : bindings.length ? tierText(bot.tier) : t("settings-larksync.no_accounts");
   return (
     <>
-      <Row icon={bot.primary ? "chat" : "link"} label={botTitle(bot)} hint={hint} wrapHint stackOnNarrow>
-        {/* On a phone the controls go under the name, the row's width, and wrap there rather than run off the edge. */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
-          {ready && botWithoutChat && !bindings.length && <Pill tone="orange">{t("settings-larksync.no_chat_badge")}</Pill>}
-          {approval && <Pill tone={approval.tone}>{approval.text}</Pill>}
-          {ready && botWithoutChat && !bindings.length && (
-            <Button tone="secondary" icon="plus" busy={upgradingBot} disabled={!!busy} onClick={onUpgradeBot}>
-              {t("settings-larksync.upgrade_to_full")}
-            </Button>
-          )}
-          {ready && (
-            <Button tone="quiet" icon="plus" onClick={onConnect}>
-              {t("settings-larksync.connect_account")}
-            </Button>
-          )}
-          {!ready && !bot.primary && bot.registering && (
-            <Button tone="quiet" icon="image" busy={busy === `bot:${bot.bot_id}`} onClick={onResume}>
-              {t("settings-larksync.continue_setup")}
-            </Button>
-          )}
-          {!bot.primary && (
-            <RowConfirm
-              open={confirm === `bot:${bot.bot_id}`}
-              busy={busy === `bot:${bot.bot_id}`}
-              confirm={t("settings-larksync.remove_bot")}
-              onCancel={() => setConfirm("")}
-              onConfirm={onRemoveBot}
-              trigger={<IconButton icon="x" label={t("settings-larksync.remove_bot_named", { name: botTitle(bot) })} onClick={() => setConfirm(`bot:${bot.bot_id}`)} />}
-            />
-          )}
-        </div>
-      </Row>
+      <div data-lark-sync-bot={bot.bot_id}>
+        <Row icon={bot.primary ? "chat" : "link"} label={botTitle(bot)} hint={hint} wrapHint stackOnNarrow>
+          {/* On a phone the controls go under the name, the row's width, and wrap there rather than run off the edge. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
+            {ready && botWithoutChat && !bindings.length && <Pill tone="orange">{t("settings-larksync.no_chat_badge")}</Pill>}
+            {approval && (
+              degradedClickable ? (
+                <button
+                  type="button"
+                  data-lark-sync-add-scopes-badge={bot.bot_id}
+                  disabled={!!busy}
+                  aria-busy={repairingBot || undefined}
+                  aria-label={t("settings-larksync.approval_degraded_action", { tier: tierText(botTier) })}
+                  title={t("settings-larksync.approval_degraded_action", { tier: tierText(botTier) })}
+                  onClick={onAddBotScopes}
+                  className="touch-hit inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-orange-tint px-2 text-submeta font-medium text-orange transition-[background-color,color,transform,opacity,filter] duration-150 enabled:hover:opacity-90 enabled:active:scale-[0.96] disabled:cursor-default disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                >
+                  {repairingBot && <Spinner size={10} />}
+                  <span>{approval.text}</span>
+                  {!repairingBot && <Icon name="chevronRight" size={10} stroke={2.4} className="shrink-0" />}
+                </button>
+              ) : (
+                <Pill tone={approval.tone}>{approval.text}</Pill>
+              )
+            )}
+            {ready && botWithoutChat && !bindings.length && (
+              <Button tone="secondary" icon="plus" busy={upgradingBot} disabled={!!busy} onClick={onUpgradeBot}>
+                {t("settings-larksync.upgrade_to_full")}
+              </Button>
+            )}
+            {ready && (
+              <Button tone="quiet" icon="plus" onClick={onConnect}>
+                {t("settings-larksync.connect_account")}
+              </Button>
+            )}
+            {!ready && !bot.primary && bot.registering && (
+              <Button tone="quiet" icon="image" busy={busy === `bot:${bot.bot_id}`} onClick={onResume}>
+                {t("settings-larksync.continue_setup")}
+              </Button>
+            )}
+            {!bot.primary && (
+              <RowConfirm
+                open={confirm === `bot:${bot.bot_id}`}
+                busy={busy === `bot:${bot.bot_id}`}
+                confirm={t("settings-larksync.remove_bot")}
+                onCancel={() => setConfirm("")}
+                onConfirm={onRemoveBot}
+                trigger={<IconButton icon="x" label={t("settings-larksync.remove_bot_named", { name: botTitle(bot) })} onClick={() => setConfirm(`bot:${bot.bot_id}`)} />}
+              />
+            )}
+          </div>
+        </Row>
+        {botMissing.length > 0 && !anyBindingShowsMissing && (
+          <>
+            <MissingScopesList scopes={botMissing} tier={botTier} />
+            {ready && (
+              <div className={cx("flex flex-wrap items-center gap-2 px-4 pb-2.5", v2Layout && "justify-end")}>
+                <Button tone="accent" icon="plus" busy={repairingBot} disabled={!!busy} onClick={onAddBotScopes}>
+                  {t("settings-larksync.add_missing_scopes")}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+        {degradedClickable && botMissing.length === 0 && (
+          <SettingsHint caution={!degradedAutoConfigOnly}>
+            {degradedAutoConfigOnly
+              ? t("settings-larksync.degraded_auto_config_hint", { tier: tierText(botTier) })
+              : t("settings-larksync.degraded_add_scopes_hint", { tier: tierText(botTier) })}
+          </SettingsHint>
+        )}
+      </div>
       {bindings.map((b) => (
         <BindingRow
           key={b.key}
           view={view}
           b={b}
           botTier={bot.tier}
+          ready={ready}
           busy={busy === b.key}
+          repairing={busy === `scopes:${b.key}`}
           upgrading={upgradingBot}
           anyBusy={!!busy}
           confirming={confirm === b.key}
@@ -354,6 +412,7 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
           v2Layout={v2Layout}
           onToggle={(on) => onToggle(b, on)}
           onRun={() => onRun(b)}
+          onRepairScopes={() => onRepairScopes(b)}
           onUpgrade={() => onUpgrade(b)}
           onReauthorize={() => onReauthorize(b)}
           onRemove={() => onRemove(b)}
@@ -363,11 +422,13 @@ function BotBlock({ view, bot, busy, confirm, setConfirm, v2Layout, onConnect, o
   );
 }
 
-function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, setConfirm, v2Layout, onToggle, onRun, onUpgrade, onReauthorize, onRemove }: {
+function BindingRow({ view, b, botTier, ready, busy, repairing, upgrading, anyBusy, confirming, setConfirm, v2Layout, onToggle, onRun, onRepairScopes, onUpgrade, onReauthorize, onRemove }: {
   view: LarkSyncView;
   b: LarkSyncBinding;
   botTier?: string;
+  ready: boolean;
   busy: boolean;
+  repairing: boolean;
   upgrading: boolean;
   anyBusy: boolean;
   confirming: boolean;
@@ -375,6 +436,7 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
   v2Layout?: boolean;
   onToggle: (on: boolean) => void;
   onRun: () => void;
+  onRepairScopes: () => void;
   onUpgrade: () => void;
   onReauthorize: () => void;
   onRemove: () => void;
@@ -383,7 +445,10 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
   const state = healthOf(b);
   const soon = reauthSoon(b);
   const authorize = needsAuthorize(b);
-  const withoutChat = (b.tier || botTier || TIER_DOCS) !== TIER_FULL;
+  const bindingTier = bindingTierOf(b, botTier);
+  const withoutChat = bindingTier !== TIER_FULL;
+  const missingScopes = missingScopesOf(b);
+  const canRepairScopes = ready && needsAddScopes(b);
   return (
     <div data-lark-sync-binding={b.key}>
       <Row label={name} hint={statusLine(b)} wrapHint stackOnNarrow>
@@ -391,11 +456,17 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
         <Pill tone={state.tone}>{state.text}</Pill>
         <Switch on={b.enabled} disabled={busy || (authorize && b.health !== "scope_missing")} label={t("settings-larksync.enabled_label", { name })} onChange={onToggle} />
       </Row>
+      {missingScopes.length > 0 && <MissingScopesList scopes={missingScopes} tier={bindingTier} />}
       {b.error && !b.running && <SettingsHint caution>{b.error}</SettingsHint>}
       {soon !== null && <SettingsHint caution>{t("settings-larksync.reauth_soon", { count: soon })}</SettingsHint>}
       <div className={cx("flex flex-wrap items-center gap-2 px-4 pb-2.5", v2Layout && "justify-end")}>
+        {canRepairScopes && (
+          <Button tone="accent" icon="plus" busy={repairing} disabled={anyBusy} onClick={onRepairScopes}>
+            {t("settings-larksync.add_missing_scopes")}
+          </Button>
+        )}
         {(authorize || soon !== null) && (
-          <Button tone={authorize ? "accent" : "secondary"} icon="key" onClick={onReauthorize}>
+          <Button tone={authorize && !canRepairScopes ? "accent" : "secondary"} icon="key" onClick={onReauthorize}>
             {t("settings-larksync.authorize_again")}
           </Button>
         )}
@@ -427,6 +498,31 @@ function BindingRow({ view, b, botTier, busy, upgrading, anyBusy, confirming, se
             </Button>
           }
         />
+      </div>
+    </div>
+  );
+}
+
+/** Exact user scopes missing for a tier, wrapped cleanly for narrow / mobile viewports. */
+function MissingScopesList({ scopes, tier }: { scopes: string[]; tier: string }) {
+  if (!scopes.length) return null;
+  return (
+    <div data-lark-sync-missing-scopes className="flex flex-col gap-1.5 px-4 pb-2.5">
+      <div className="flex items-start gap-2">
+        <Icon name="info" size={14} className="mt-0.5 shrink-0 text-orange" />
+        <p className="min-w-0 text-submeta leading-relaxed text-orange">
+          {t("settings-larksync.missing_scopes_intro", { count: scopes.length, tier: tierText(tier) })}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-1.5 pl-6">
+        {scopes.map((scope) => (
+          <code
+            key={scope}
+            className="max-w-full break-all rounded-control bg-field px-1.5 py-0.5 font-mono text-submeta text-ink-2 shadow-hairline select-all"
+          >
+            {scope}
+          </code>
+        ))}
       </div>
     </div>
   );
@@ -553,6 +649,9 @@ function RegisterStep({ client, flow, isPrimary, onPrompt, onDone, onCancel, onR
     : isPrimary ? t("settings-larksync.step_scopes") : t("settings-larksync.step_bot_scopes");
   return (
     <Group title={title} footer={t("settings-larksync.step_create_footer")}>
+      {flow.retryMode === "repair" && (
+        <SettingsHint>{t("settings-larksync.step_repair_scopes_hint", { tier: tierText(flow.tier) })}</SettingsHint>
+      )}
       <PromptBody prompt={flow.prompt} onCancel={onCancel} onRestart={onRestart} />
     </Group>
   );

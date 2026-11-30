@@ -80,9 +80,9 @@ export function updateMenu(state: UpdateState, strings: Readonly<Record<string, 
   }
 }
 
-/** Updates exist only for the packaged macOS and Windows apps; development runs and other systems have no feed. */
+/** Updates exist for packaged desktop apps; development runs have no feed. The AppImage-only Linux package is test evidence, not a shipped client. */
 export function updatesSupported(packaged: boolean, platform: string, disabled: boolean): boolean {
-  return packaged && !disabled && (platform === "darwin" || platform === "win32");
+  return packaged && !disabled && (platform === "darwin" || platform === "win32" || platform === "linux");
 }
 
 export interface UpdateDeps {

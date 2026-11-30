@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
+import { legacyDaemonBinOption } from '../lib/compat.js'
 import { credentialStampReader, keychainStamp } from '../lib/sign-in.js'
 
 const MODELS = [{ modelId: 'gemini-flash-high', name: 'Gemini Flash (High)' }]
@@ -36,7 +37,7 @@ async function fixture(t, { tokenFile = true, quota } = {}) {
   const n = await startFakeNode(t)
   const logs = []
   const runtime = createAgyRuntime({
-    home, agyDir, agyBin: bin, personadBin: join(home, 'no-personad'), jarvisdBin: join(home, 'no-personad'),
+    home, agyDir, agyBin: bin, personadBin: join(home, 'no-personad'), [legacyDaemonBinOption]: join(home, 'no-personad'),
     stateHome: join(home, '.persona'), socketPath: n.path, log: (m) => logs.push(m),
     // Idle retirement stays out of the way; a short assistant idle time only makes the reaper look often.
     sharedAcpIdleMs: 600_000, assistantAcpIdleMs: 200, credentialCheckMs: 50,

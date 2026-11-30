@@ -18,11 +18,16 @@ import (
 )
 
 func TestCoLocatedManagerFollowsOnlyConfirmedHubExecutable(t *testing.T) {
-	home, err := os.MkdirTemp("", "pmgr")
+	tempHome, err := os.MkdirTemp("", "pmgr")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Cleanup(func() { _ = os.RemoveAll(tempHome) })
+	// The production watcher uses the resolved path of the running executable.
+	home, err := filepath.EvalSymlinks(tempHome)
+	if err != nil {
+		t.Fatal(err)
+	}
 	control := filepath.Join(home, "run", "hub-edge.sock")
 	for _, dir := range []string{"run", "bin", "update"} {
 		if err := os.Mkdir(filepath.Join(home, dir), 0o700); err != nil {
@@ -513,6 +518,10 @@ func TestManagerRunUnsupervisedReexecsWhenIdle(t *testing.T) {
 // current binary instead of exiting and does not retry that broken file.
 func TestManagerRunReverifyFailureAfterStopResumes(t *testing.T) {
 	dir, _, write := boundBinaryEnv(t)
+	// Idle breaks the file before it answers. An answer later than idleCheck counts as no answer, and waitIdle's
+	// own next look would then see the broken file and give up before the manager stops, so the check after the
+	// stop, the one this test is about, would never run (#18701): the production value leaves the answer time.
+	idleCheck = 10 * time.Second
 	var swapped atomic.Bool
 	release := make(chan struct{})
 	out, runs, err := runBoundInTest(

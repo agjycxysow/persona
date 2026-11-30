@@ -1,0 +1,13 @@
+{
+  "starting": "Starting microphone…",
+  "listening": "Listening…",
+  "stop": "Stop dictation",
+  "finishing": "Finishing dictation",
+  "cancel": "Cancel dictation (Esc)",
+  "permission": "Allow microphone access to dictate.",
+  "speech_permission": "Allow speech recognition to dictate.",
+  "no_mic": "No microphone is available.",
+  "network": "The browser speech service is unavailable.",
+  "service_unavailable": "The speech service is unavailable. Check your settings and try again.",
+  "retry": "Dictation could not finish. Try again."
+}

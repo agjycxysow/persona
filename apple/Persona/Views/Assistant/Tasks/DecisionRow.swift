@@ -362,31 +362,11 @@ struct DecisionRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Text(ask.questionLine)
-                    .font(Theme.Font.secondaryMedium)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("decision.question")
-                if let background = ask.background, !background.isEmpty {
-                    Text(background)
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .accessibilityIdentifier("decision.background")
-                }
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                        leads(option, recommended: index == 0)
-                    }
-                }
-                .padding(.top, Theme.Space.xxs)
-                if let waits = DecisionWaitingLines.line(for: ask) {
-                    Text(waits)
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("decision.default")
-                }
+                // Keyed by round (`ask.askedAt`) so reusing a row on the same `todo.id` recreates
+                // `@State` (`expanded`, `cuts`) and every `ClampMeasure` even when a new round has
+                // the exact same measured height as the previous one.
+                DecisionRowTextBody(ask: ask, options: options)
+                    .id(ask.askedAt)
                 // Held for the briefing (#5803): nothing was pushed for it, which is why it did not ring.
                 if ask.isForBriefing, state?.ended != true { BriefHeldMark(id: todo.id) }
                 footer.padding(.top, Theme.Space.xs)
@@ -400,32 +380,6 @@ struct DecisionRow: View {
             .padding(.vertical, Theme.Space.xs)
             .accessibilityElement(children: .contain)
         }
-    }
-
-    /// An option and what choosing it leads to, the recommended one marked.
-    private func leads(_ option: TodoAsk.Option, recommended: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.flush) {
-            // The tag beside the label while both fit on its line, under it when not: beside a long label or at the
-            // large text sizes the tag kept its width and squeezed the label to a character a line.
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
-                    optionLabel(option)
-                    if recommended { RecommendedTag() }
-                }
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    optionLabel(option)
-                    if recommended { RecommendedTag() }
-                }
-            }
-            if let leadsTo = option.leadsTo, !leadsTo.isEmpty {
-                Text(leadsTo).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func optionLabel(_ option: TodoAsk.Option) -> some View {
-        Text(option.label).font(Theme.Font.captionStrong).lineLimit(2).fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: Answers
@@ -663,5 +617,103 @@ private struct DecisionDeferButtons: View {
         if lines.count >= 64 { lines.removeAll() }
         lines[key] = Line(text: text)
         return text
+    }
+}
+
+/// Expandable text body of `DecisionRow` (question, background, option labels/leadsTo, waiting line, and toggle).
+/// Isolated as its own view so `.id(ask.askedAt)` resets both `@State` and every `ClampMeasure` on a new round.
+private struct DecisionRowTextBody: View {
+    var ask: TodoAsk
+    var options: [TodoAsk.Option]
+    @State private var expanded = false
+    /// Clamped field ids whose natural height exceeds their collapsed line limit at the current width and Dynamic Type size.
+    @State private var cuts: Set<Int> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Text(ask.questionLine)
+                .font(Theme.Font.secondaryMedium)
+                .lineLimit(expanded ? nil : 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .background { ClampMeasure(text: AttributedString(ask.questionLine), lines: 5, font: Theme.Font.secondaryMedium, id: 0, cuts: $cuts) }
+                .textSelection(.enabled)
+                .accessibilityIdentifier("decision.question")
+            if let background = ask.background, !background.isEmpty {
+                Text(background)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background { ClampMeasure(text: AttributedString(background), lines: 2, font: Theme.Font.caption, id: 1, cuts: $cuts) }
+                    .accessibilityIdentifier("decision.background")
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    leads(option, index: index, recommended: index == 0)
+                }
+            }
+            .padding(.top, Theme.Space.xxs)
+            if let waits = DecisionWaitingLines.line(for: ask) {
+                Text(waits)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil : 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background { ClampMeasure(text: AttributedString(waits), lines: 3, font: Theme.Font.caption, id: 2, cuts: $cuts) }
+                    .accessibilityIdentifier("decision.default")
+            }
+            if !cuts.isEmpty || expanded {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Text(expanded ? String(localized: "Show less") : String(localized: "Show full text"))
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("decision.expand")
+            }
+        }
+    }
+
+    /// An option and what choosing it leads to, the recommended one marked.
+    private func leads(_ option: TodoAsk.Option, index: Int, recommended: Bool) -> some View {
+        let labelId = 10 + index * 2
+        let leadsId = labelId + 1
+        return VStack(alignment: .leading, spacing: Theme.Space.flush) {
+            // The tag beside the label while both fit on its line, under it when not: beside a long label or at the
+            // large text sizes the tag kept its width and squeezed the label to a character a line.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
+                    optionLabel(option, clampId: labelId)
+                    if recommended { RecommendedTag() }
+                }
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    optionLabel(option, clampId: labelId)
+                    if recommended { RecommendedTag() }
+                }
+            }
+            if let leadsTo = option.leadsTo, !leadsTo.isEmpty {
+                Text(leadsTo)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil : 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background { ClampMeasure(text: AttributedString(leadsTo), lines: 2, font: Theme.Font.caption, id: leadsId, cuts: $cuts) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func optionLabel(_ option: TodoAsk.Option, clampId: Int) -> some View {
+        Text(option.label)
+            .font(Theme.Font.captionStrong)
+            .lineLimit(expanded ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .background { ClampMeasure(text: AttributedString(option.label), lines: 2, font: Theme.Font.captionStrong, id: clampId, cuts: $cuts) }
     }
 }

@@ -170,6 +170,8 @@ internal fun ChatPageReaderContent(
                     chatList, snapshot.items, newestVisibleItem, readThrough, deferCount)
             },
         ) { listBottomInset ->
+            val sendFlight = LocalChatSendFlight.current
+            val listPlacementSpec = sendFlightListPlacementSpec(sendFlight)
             val outboxBubble: @Composable (OutboxMessage) -> Unit = { message ->
                 val delivery = composerDeliveries[message.clientMessageId]
                 val deliveryState = effectiveOutboxState(message.state, delivery?.state)
@@ -177,18 +179,22 @@ internal fun ChatPageReaderContent(
                 val onAction = onDeliveryAction?.let { action -> { messageAction: DeliveryAction -> action(message, messageAction) } }
                 val failed = deliveryState == DeliveryState.Rejected || deliveryState == DeliveryState.Refused
                 val receipt = sendReceipts.lastOrNull { it.clientMessageId == message.clientMessageId }
-                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                val targetBounds = Modifier.sendFlightTargetBounds(sendFlight, message.clientMessageId)
+                Column(
+                    Modifier.sendFlightItem(sendFlight, message.clientMessageId),
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                ) {
                     // Glass: iOS's bubble, its mark and small menu in place of the status line, which still says why
                     // one did not go (#4339 C9); a delivery to check keeps the status line.
                     if (glass && drawsAsPendingBubble(deliveryState)) {
                         // A forward keeps its block here: the bubble draws it as its card (#3901).
                         val shown = if (carriesForward(message.text)) message.text else composerMessagePreview(message.text)
                         OutboxBubble(shown, message.clientMessageId, deliveryState, busy,
-                            canSend = canSend, onAction = onAction)
+                            canSend = canSend, onAction = onAction, bubbleModifier = targetBounds)
                         if (failed) PendingBadge(PendingStatus.Refused, Modifier.align(Alignment.End),
                             reason = message.copy(error = delivery?.refusal?.code ?: message.error).refusalReason())
                     } else {
-                        UserBubble(message.text, message.clientMessageId, deliveryState)
+                        UserBubble(message.text, message.clientMessageId, deliveryState, bubbleModifier = targetBounds)
                         OutboxStatus(message.copy(state = deliveryState,
                             error = delivery?.refusal?.code ?: message.error),
                             busy = busy, onAction = onAction, receipt = receipt, canSend = canSend, onDetails = onStatusDetails)
@@ -206,22 +212,48 @@ internal fun ChatPageReaderContent(
                 bottom = listBottomInset + Tokens.Space.m.dense,
             )) {
                 errorLine?.let { error -> item(key = ERROR_ROW, contentType = ERROR_ROW) { ChatSystemLine(error, failed = true) } }
-                readyLine?.let { words -> item(key = READY_ROW, contentType = READY_ROW) { TypingLine(words) } }
+                readyLine?.let { words ->
+                    item(key = READY_ROW, contentType = READY_ROW) {
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            TypingLine(words)
+                        }
+                    }
+                }
                 // Newest at the bottom (reverse layout). A failed send sits above the first line written after it.
                 heldRows.asReversed().forEach { row ->
-                    item(key = "held-${row.id}", contentType = "held") { HeldAgentBubble(row, heldActions, canSend, onNotice) }
+                    item(key = "held-${row.id}", contentType = "held") {
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            HeldAgentBubble(row, heldActions, canSend, onNotice)
+                        }
+                    }
                 }
                 undeliveredRows.asReversed().forEach { row ->
                     item(key = "undelivered-${row.id}", contentType = "undelivered") {
-                        UndeliveredBubble(row, glass, row.id in undeliveredBusy, canSend,
-                            if (onUndeliveredAction == null) null else ({ action -> onUndeliveredAction(row, action) }))
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            UndeliveredBubble(row, glass, row.id in undeliveredBusy, canSend,
+                                if (onUndeliveredAction == null) null else ({ action -> onUndeliveredAction(row, action) }))
+                        }
                     }
                 }
                 placed.rest.asReversed().forEach { message ->
-                    item(key = "outbox-${message.clientMessageId}", contentType = "outbox") { outboxBubble(message) }
+                    item(key = "outbox-${message.clientMessageId}", contentType = "outbox") {
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            outboxBubble(message)
+                        }
+                    }
                 }
-                pendingDay?.let { day -> item(key = PENDING_DAY_ROW, contentType = "day") { DayLine(day, Modifier.testTag("chat-pending-day")) } }
+                pendingDay?.let { day ->
+                    item(key = PENDING_DAY_ROW, contentType = "day") {
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            DayLine(day, Modifier.testTag("chat-pending-day"))
+                        }
+                    }
+                }
                 val transcriptLine: @Composable (ChatLine) -> Unit = { line ->
+                    val transcriptClientMsgId = (line as? ChatLine.Row)
+                        ?.takeIf { it.row.type == "user" }
+                        ?.row?.item?.item?.clientMsgId
+                    Box(Modifier.fillMaxWidth().sendFlightItem(sendFlight, transcriptClientMsgId, allowFallbackRise = false)) {
                     ChatSearchHighlight(search, line.contentKey) {
                         androidx.compose.runtime.CompositionLocalProvider(LocalAssistantTaskHost provides taskHost,
                             LocalTurnErrorFixAction provides fixModel, LocalTurnErrorModelActions provides turnModelActions,
@@ -255,16 +287,21 @@ internal fun ChatPageReaderContent(
                                 closeoutReply = closeoutReplyId, hideTaskPrompts = foldsBackground, onTerminal = onTerminal)
                         }
                     }
+                    }
                 }
                 if (interleavedRows == null) {
                     items(lines, key = ChatLine::contentKey, contentType = ChatLine::contentType) { line ->
-                        transcriptLine(line)
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            transcriptLine(line)
+                        }
                     }
                 } else {
                     items(interleavedRows, key = TranscriptListRow::key, contentType = TranscriptListRow::contentType) { row ->
-                        when (row) {
-                            is TranscriptListRow.Line -> transcriptLine(row.line)
-                            is TranscriptListRow.Outbox -> outboxBubble(row.message)
+                        Box(Modifier.fillMaxWidth().animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                            when (row) {
+                                is TranscriptListRow.Line -> transcriptLine(row.line)
+                                is TranscriptListRow.Outbox -> outboxBubble(row.message)
+                            }
                         }
                     }
                 }

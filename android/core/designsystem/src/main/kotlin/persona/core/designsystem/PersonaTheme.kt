@@ -98,6 +98,27 @@ object SharedMotion {
             stiffness = Tokens.Motion.Keyboard.stiffness,
             damping = Tokens.Motion.Keyboard.damping,
         ).spec()
+
+    /** Composer-to-timeline send-bubble flight spring (`spec/tokens/motion.json`, `motion.sendFlight`). */
+    fun <T> sendFlight(style: AppStyle): FiniteAnimationSpec<T> = if (style == AppStyle.Glass) {
+        IosSpring(Tokens.Motion.SendFlight.duration, Tokens.Motion.SendFlight.bounce).spec()
+    } else {
+        IosSpring(Tokens.Motion.SendFlight.compactDuration, Tokens.Motion.SendFlight.compactBounce).spec()
+    }
+
+    /** Degraded bottom-right spring rise when send flight falls back (`spec/tokens/motion.json`, `motion.sendFlight`). */
+    fun <T> sendFlightFallback(style: AppStyle): FiniteAnimationSpec<T> = if (style == AppStyle.Glass) {
+        IosSpring(Tokens.Motion.SendFlight.placementDuration, Tokens.Motion.SendFlight.bounce).spec()
+    } else {
+        IosSpring(Tokens.Motion.SendFlight.compactDuration, Tokens.Motion.SendFlight.compactBounce).spec()
+    }
+
+    /** Timeline row displacement spring during a user send (`spec/tokens/motion.json`, `motion.sendFlight`). */
+    fun <T> sendFlightPlacement(style: AppStyle): FiniteAnimationSpec<T> = if (style == AppStyle.Glass) {
+        IosSpring(Tokens.Motion.SendFlight.placementDuration, Tokens.Motion.SendFlight.placementBounce).spec()
+    } else {
+        IosSpring(Tokens.Motion.SendFlight.compactDuration, Tokens.Motion.SendFlight.placementBounce).spec()
+    }
 }
 
 /**

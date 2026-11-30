@@ -17,8 +17,9 @@ import { handoffFrom } from "../../lib/handoff";
 import { setAgentOpenMode } from "../../lib/agent-open";
 import { closePanel, getPanel } from "../../lib/panel";
 import { stateCount } from "../../lib/state-labels";
-import { applyCompleteSessions, refreshTodos, reset } from "../../lib/store";
-import type { Todo, TodoAgent } from "../../lib/todos";
+import { runtimeIdentity, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
+import { applyCompleteSessions, getState, refreshTodos, reset } from "../../lib/store";
+import { TODO_STATUS_INFO, type Todo, type TodoAgent } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import {
   groupAssistantLines,
@@ -26,6 +27,7 @@ import {
   HandoffFeedRun,
   HandoffGroupStateContext,
   lastActive,
+  sessionIn,
   shortSessionId,
   TASK_LINE_SLACK_MS,
 } from "./Handoff";
@@ -657,5 +659,102 @@ describe("collapsible multi-task hand-off groups (#17766)", () => {
     expect(host.querySelector("[data-plan-actions]")).not.toBeNull();
     expect(cards()).toHaveLength(1);
     expect(cards()[0]!.getAttribute("data-handoff-card")).toBe(`example-computer/${agent.session_id}`);
+  });
+
+  it("reads off-page running sessions from store.taskRows in both HandoffCard and HandoffGroup, and falls back to todo timestamps when updated_at is absent", async () => {
+    const offPageWithTime: Session = { ...agent, session_id: "task-row-1", title: "Off-page Agent 1", state: "working", status: "working", updated_at: at } as Session;
+    const offPageNoTime: Session = { machine_id: "example-computer", session_id: "task-row-2", title: "Off-page Agent 2", cwd: "/example", state: "working", status: "working" } as Session;
+    const offPageThird: Session = { ...agent, session_id: "task-row-3", title: "Off-page Agent 3", state: "working", status: "working", updated_at: at } as Session;
+    const byId = new Map([offPageWithTime, offPageNoTime, offPageThird].map((s) => [s.session_id, s]));
+
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes("/todos")) {
+        return new Response(JSON.stringify({ todos: served }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (u.includes("/sessions?")) {
+        const sid = new URL(u, "https://example.test").searchParams.get("session_id") ?? "";
+        const found = byId.get(sid);
+        return new Response(JSON.stringify({ sessions: found ? [found] : [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    const plan: TaskPlan = {
+      id: "plan-taskrows",
+      conversation,
+      state: "started",
+      created_at: at,
+      tasks: [
+        { title: "Task 1", prompt: "a", cwd: "/example", machine: "example-computer", todo_id: "tr1" },
+        { title: "Task 2", prompt: "b", cwd: "/example", machine: "example-computer", todo_id: "tr2" },
+        { title: "Task 3", prompt: "c", cwd: "/example", machine: "example-computer", todo_id: "tr3" },
+      ],
+    };
+    getFeedState().plans[plan.id] = plan;
+    served = [
+      linked("tr1", "Task 1", [offPageWithTime]),
+      linked("tr2", "Task 2", [offPageNoTime], { updated_at: at }),
+      linked("tr3", "Task 3", [offPageThird]),
+    ];
+
+    // Keep sessions and sessionSummaries empty; lookUpTaskAgents populates store.taskRows only.
+    Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE] });
+    await act(async () => {
+      await refreshTodos();
+    });
+    await vi.waitFor(() => {
+      expect(getState().taskRows[runtimeIdentity(offPageWithTime)]).toBeDefined();
+      expect(getState().taskRows[runtimeIdentity(offPageNoTime)]).toBeDefined();
+      expect(getState().taskRows[runtimeIdentity(offPageThird)]).toBeDefined();
+    });
+    expect(getState().sessions["example-computer"]).toBeUndefined();
+    expect(getState().sessionSummaries).toEqual([]);
+    expect(sessionIn(getState(), "example-computer", "task-row-1")?.session_id).toBe("task-row-1");
+
+    act(() => root.render(
+      <StrictMode>
+        <AssistantActionBar conversation={conversation} />
+        <div data-chat-scroll>
+          <FeedLineView item={{ id: "plan-taskrows-ev", conversation, at, kind: "plan", ref: plan.id }} simplified />
+        </div>
+      </StrictMode>,
+    ));
+    await settle();
+
+    // Collapsed HandoffGroup aggregates all 3 taskRows sessions as working (not starting).
+    expect(summaryEl()!.querySelector('[data-handoff-summary-state="working"]')?.textContent).toBe(stateCount("working", 3));
+    expect(summaryEl()!.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+
+    // Expanding shows each HandoffCard in working state, and the session without updated_at uses todo.updated_at instead of "no activity yet".
+    act(() => toggleBtn()!.click());
+    expect(cards()).toHaveLength(3);
+    for (const card of cards()) {
+      expect(card.querySelector('[data-handoff-state="working"]')?.textContent).toContain(t("lib-state-labels.working"));
+      expect(card.textContent).not.toContain(t("assistant-tasks.handoff_not_active"));
+    }
+  });
+
+  it("renders Done status and completion timestamp on HandoffCard when todo.done_at is set and the session is no longer in store", async () => {
+    const doneAt = "2026-11-10T08:30:00Z";
+    const finishedAgent: Session = { ...agent, session_id: "archived-worker", title: "Finished Worker", state: "idle", status: "idle" } as Session;
+    const doneTodo = linked("done-task", "Done task", [finishedAgent], {
+      done_at: doneAt,
+      updated_at: "2026-11-10T08:20:00Z",
+      agents: [{
+        machine_id: finishedAgent.machine_id,
+        session_id: finishedAgent.session_id,
+        title: finishedAgent.title,
+        linked_at: at,
+        released_at: "2026-11-10T08:25:00Z",
+      }],
+    });
+
+    // Pass no sessions to store -> sessionIn returns undefined, mirroring evicted completed task sessions.
+    await show({ id: "done-task-ev", conversation, at, kind: "task", ref: "done-task" }, [doneTodo], []);
+    const [card] = cards();
+    expect(card).toBeDefined();
+    expect(card!.querySelector('[data-handoff-state="done"]')?.textContent).toContain(TODO_STATUS_INFO.done.label);
+    expect(card!.textContent).not.toContain(t("assistant-tasks.handoff_not_active"));
   });
 });

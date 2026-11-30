@@ -894,3 +894,404 @@ describe("TodosView left-list density, direction header & readable shared blocke
     expect(releasedBtn?.className).toContain("whitespace-nowrap");
   });
 });
+
+describe("TodosView badge deduplication across direction, project, status, and completed history (#18706)", () => {
+  const dedupeKbProjects = [
+    { id: "persona", slug: "persona", name: "Persona Core" },
+    { id: "ops", slug: "ops", name: "Operations" },
+  ];
+
+  const dedupeTodos: Todo[] = [
+    {
+      id: "dir_same_task",
+      title: "Refine list row density",
+      project: "persona",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "  persona core ",
+      wait: { kind: "external_event", waiting_on: "Upstream review" },
+      created_at: iso(8 * HOUR),
+      updated_at: iso(1 * HOUR),
+      view: view("waiting", "external_wait", "waiting", 0),
+    },
+    {
+      id: "dir_same_child",
+      title: "Trim duplicate child badge",
+      part_of: "dir_same_task",
+      project: "persona",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "Persona Core",
+      origin: "conv-main",
+      created_at: iso(7 * HOUR),
+      updated_at: iso(1 * HOUR),
+      view: view("working", "rest", "working", 1),
+    },
+    {
+      id: "dir_same_personal",
+      title: "Draft Persona Core checklist",
+      audience: "human",
+      project: "persona",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "Persona Core",
+      created_at: iso(6 * HOUR),
+      updated_at: iso(2 * HOUR),
+      view: view("todo", "rest", "todo", 0),
+    },
+    {
+      id: "dir_diff_proj",
+      title: "Sync ops runbook",
+      project: "ops",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "Persona Core",
+      origin: "conv-main",
+      created_at: iso(5 * HOUR),
+      updated_at: iso(2 * HOUR),
+      view: view("working", "rest", "working", 2),
+    },
+    {
+      id: "diff_dir_and_proj",
+      title: "Audit growth dashboard",
+      audience: "human",
+      project: "ops",
+      direction_id: "dir-growth",
+      effective_direction_id: "dir-growth",
+      effective_direction_name: "Growth",
+      created_at: iso(5 * HOUR),
+      updated_at: iso(2 * HOUR),
+      view: view("todo", "rest", "todo", 1),
+    },
+    {
+      id: "unsorted_with_dir",
+      title: "Follow up on growth notes",
+      audience: "human",
+      direction_id: "dir-growth",
+      effective_direction_id: "dir-growth",
+      effective_direction_name: "Growth",
+      created_at: iso(4 * HOUR),
+      updated_at: iso(2 * HOUR),
+      view: view("todo", "rest", "todo", 2),
+    },
+    {
+      id: "uncat_dir_with_proj",
+      title: "Triage uncategorized ops item",
+      audience: "human",
+      project: "ops",
+      created_at: iso(4 * HOUR),
+      updated_at: iso(2 * HOUR),
+      view: view("todo", "rest", "todo", 3),
+    },
+    {
+      id: "done_same_proj",
+      title: "Shipped Persona Core cleanup",
+      part_of: "dir_same_task",
+      project: "persona",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "Persona Core",
+      done_at: iso(3 * HOUR),
+      created_at: iso(10 * HOUR),
+      updated_at: iso(3 * HOUR),
+      view: view("done", "closed", "done", 0),
+    },
+    {
+      id: "done_diff_proj",
+      title: "Shipped ops migration",
+      project: "ops",
+      direction_id: "dir-persona",
+      effective_direction_id: "dir-persona",
+      effective_direction_name: "Persona Core",
+      done_at: iso(4 * HOUR),
+      created_at: iso(11 * HOUR),
+      updated_at: iso(4 * HOUR),
+      view: view("done", "closed", "done", 1),
+    },
+    {
+      id: "done_uncat_with_proj",
+      title: "Shipped uncategorized ops item",
+      project: "ops",
+      done_at: iso(5 * HOUR),
+      created_at: iso(12 * HOUR),
+      updated_at: iso(5 * HOUR),
+      view: view("done", "closed", "done", 2),
+    },
+  ];
+
+  const dedupeBoard: TodoBoardProjection = {
+    status_groups: [
+      {
+        key: "in_progress",
+        total_count: 3,
+        visible_count: 2,
+        entries: [
+          { todo_id: "dir_same_task", folded_child_ids: ["dir_same_child"], folded_count: 1 },
+          { todo_id: "dir_diff_proj" },
+        ],
+      },
+      {
+        key: "not_started",
+        total_count: 4,
+        visible_count: 4,
+        entries: [
+          { todo_id: "dir_same_personal" },
+          { todo_id: "diff_dir_and_proj" },
+          { todo_id: "unsorted_with_dir" },
+          { todo_id: "uncat_dir_with_proj" },
+        ],
+      },
+      {
+        key: "done",
+        total_count: 3,
+        visible_count: 3,
+        entries: [
+          { todo_id: "done_same_proj" },
+          { todo_id: "done_diff_proj" },
+          { todo_id: "done_uncat_with_proj" },
+        ],
+      },
+    ],
+    direction_groups: [
+      {
+        direction_id: "dir-persona",
+        label: "Persona Core",
+        counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 1, done: 2, total: 6 },
+        todo_ids: ["dir_same_task", "dir_same_child", "dir_same_personal", "dir_diff_proj", "done_same_proj", "done_diff_proj"],
+      },
+      {
+        direction_id: "dir-growth",
+        label: "Growth",
+        counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 0, total: 2 },
+        todo_ids: ["diff_dir_and_proj", "unsorted_with_dir"],
+      },
+      {
+        direction_id: "",
+        label: "",
+        counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 1, total: 2 },
+        todo_ids: ["uncat_dir_with_proj", "done_uncat_with_proj"],
+      },
+    ],
+    sidebar_tree: [],
+    counts: {
+      needs_you: 0,
+      in_progress: 3,
+      pending_review: 0,
+      waiting: 1,
+      someday: 0,
+      done: 3,
+      open_total: 7,
+    },
+  };
+
+  it("hides matching project badges under named direction headers and completed direction buckets/chips while preserving distinct ones", async () => {
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/kb")) return { items: dedupeKbProjects };
+      return {};
+    });
+
+    await render({
+      todos: dedupeTodos,
+      todoBoard: dedupeBoard,
+      todosV2: true,
+      grouping: "direction",
+      leaders: ["dir-persona", "dir-growth"],
+      conversations: [
+        { machine_id: "m1", session_id: "dir-persona", title: "Persona Core" },
+        { machine_id: "m1", session_id: "dir-growth", title: "Growth" },
+      ],
+    });
+
+    // 1. Named direction section hides matching project badges on task-slim, nested child, and personal-slim rows
+    const personaGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="direction:dir-persona"]')!;
+    expect(personaGroup).toBeTruthy();
+    expect(personaGroup.querySelector('[data-todo="dir_same_task"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(personaGroup.querySelector('[data-todo="dir_same_task"] [data-testid="todo-project-tag"]')).toBeNull();
+    expect(personaGroup.querySelector('[data-todo="dir_same_task"] [data-testid="todo-slim-line2"]')?.getAttribute("data-badge-count")).toBe("0");
+    expect(personaGroup.querySelector('[data-todo="dir_same_task"] [data-testid="todo-slim-cue"]')?.textContent).toContain("Upstream review");
+    expect(personaGroup.querySelector('[data-todo="dir_same_child"] [data-testid="todo-project-tag"]')).toBeNull();
+    expect(personaGroup.querySelector('[data-todo="dir_same_personal"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(personaGroup.querySelector('[data-todo="dir_same_personal"] [data-testid="todo-project-tag"]')).toBeNull();
+
+    // Distinct project badge under the same direction stays visible
+    expect(personaGroup.querySelector('[data-todo="dir_diff_proj"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(personaGroup.querySelector('[data-todo="dir_diff_proj"] [data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+
+    // Uncategorized direction keeps its row's project badge
+    const uncatGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="direction:secretary"]')!;
+    expect(uncatGroup.querySelector('[data-todo="uncat_dir_with_proj"] [data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+
+    // 2. Completed fold grouped by direction (All view: activeDoneDirection === null)
+    const doneFold = host.querySelector<HTMLButtonElement>("[data-testid=todos-done-fold]")!;
+    await act(async () => doneFold.click());
+    await flush();
+
+    const donePersonaGroup = host.querySelector<HTMLElement>('[data-testid="todos-done-direction-group"][data-direction-id="dir-persona"]')!;
+    expect(donePersonaGroup).toBeTruthy();
+    expect(donePersonaGroup.querySelector('[data-todo="done_same_proj"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(donePersonaGroup.querySelector('[data-todo="done_same_proj"] [data-testid="todo-project-tag"]')).toBeNull();
+    expect(donePersonaGroup.querySelector('[data-todo="done_diff_proj"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(donePersonaGroup.querySelector('[data-todo="done_diff_proj"] [data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+
+    const doneUncatGroup = host.querySelector<HTMLElement>('[data-testid="todos-done-direction-group"][data-direction-id="__uncategorized__"]')!;
+    expect(doneUncatGroup.querySelector('[data-todo="done_uncat_with_proj"] [data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+
+    // 3. Selecting a single completed direction filter chip still hides the matching project badge
+    const personaChip = host.querySelector<HTMLButtonElement>('[data-testid="todos-done-direction-chip"][data-direction-id="dir-persona"]')!;
+    await act(async () => personaChip.click());
+    await flush();
+
+    const filteredDoneGroup = host.querySelector<HTMLElement>('[data-testid="todos-done-direction-group"][data-direction-id="dir-persona"]')!;
+    expect(filteredDoneGroup.querySelector('[data-todo="done_same_proj"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(filteredDoneGroup.querySelector('[data-todo="done_same_proj"] [data-testid="todo-project-tag"]')).toBeNull();
+    expect(filteredDoneGroup.querySelector('[data-todo="done_diff_proj"] [data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+  });
+
+  it("hides project badges and matching direction badges inside named project groups while keeping distinct directions and unsorted rows", async () => {
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/kb")) return { items: dedupeKbProjects };
+      return {};
+    });
+
+    await render({
+      todos: dedupeTodos,
+      todoBoard: dedupeBoard,
+      todosV2: true,
+      grouping: "folder",
+      leaders: ["dir-persona", "dir-growth"],
+      conversations: [
+        { machine_id: "m1", session_id: "dir-persona", title: "Persona Core" },
+        { machine_id: "m1", session_id: "dir-growth", title: "Growth" },
+      ],
+    });
+
+    // Named project group "Persona Core": hides project badges on all rows + hides matching direction badge
+    const personaProjGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="todos-kb:persona"]')!;
+    expect(personaProjGroup).toBeTruthy();
+    expect(personaProjGroup.querySelectorAll("[data-testid=todo-project-tag]")).toHaveLength(0);
+    expect(personaProjGroup.querySelector('[data-todo="dir_same_task"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(personaProjGroup.querySelector('[data-todo="dir_same_child"] [data-testid="todo-direction-tag"]')).toBeNull();
+    expect(personaProjGroup.querySelector('[data-todo="dir_same_personal"] [data-testid="todo-direction-tag"]')).toBeNull();
+
+    // Named project group "Operations": hides project badge, keeps distinct direction badges ("Persona Core", "Growth")
+    const opsProjGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="todos-kb:ops"]')!;
+    expect(opsProjGroup).toBeTruthy();
+    expect(opsProjGroup.querySelectorAll("[data-testid=todo-project-tag]")).toHaveLength(0);
+    expect(opsProjGroup.querySelector('[data-todo="dir_diff_proj"] [data-testid="todo-direction-tag"]')?.textContent).toBe("Persona Core");
+    expect(opsProjGroup.querySelector('[data-todo="diff_dir_and_proj"] [data-testid="todo-direction-tag"]')?.textContent).toBe("Growth");
+
+    // Unsorted project group keeps direction badges
+    const unsortedGroup = [...host.querySelectorAll<HTMLElement>('[data-testid="todo-group"]')].find(
+      (el) => el.dataset.group === "todos-project:\u0000",
+    )!;
+    expect(unsortedGroup).toBeTruthy();
+    expect(unsortedGroup.querySelector('[data-todo="unsorted_with_dir"] [data-testid="todo-direction-tag"]')?.textContent).toBe("Growth");
+
+    // Repo-inferred named project group ("persona") hides matching direction badge ("Persona") case-insensitively
+    await act(async () => root.unmount());
+    remountRoot();
+    await render({
+      todos: [
+        {
+          id: "repo_same_dir",
+          title: "Repo task matching direction name",
+          direction_id: "dir-repo-persona",
+          effective_direction_id: "dir-repo-persona",
+          effective_direction_name: "Persona",
+          agents: [{ machine_id: "m1", session_id: "s-repo", cwd: "/work/persona", linked_at: iso(2 * HOUR) }],
+          created_at: iso(3 * HOUR),
+          updated_at: iso(1 * HOUR),
+          view: view("working", "agent_running", "working", 0),
+        },
+      ],
+      todosV2: true,
+      grouping: "folder",
+      leaders: ["dir-repo-persona"],
+      conversations: [{ machine_id: "m1", session_id: "dir-repo-persona", title: "Persona" }],
+    });
+    const repoProjGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="todos-project:persona"]')!;
+    expect(repoProjGroup).toBeTruthy();
+    expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-project-tag"]')).toBeNull();
+    expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-direction-tag"]')).toBeNull();
+  });
+
+  it("deduplicates identical directionLabel and projectLabel on the same row in status grouping and keeps legacy mode intact", async () => {
+    api.mockImplementation(async (path: string) => {
+      if (path.includes("/kb")) return { items: dedupeKbProjects };
+      return {};
+    });
+
+    const statusTodos: Todo[] = [
+      {
+        id: "same_pair_task",
+        title: "No-cue task with matching direction and project",
+        project: "persona",
+        direction_id: "dir-persona-lower",
+        effective_direction_id: "dir-persona-lower",
+        effective_direction_name: "  persona core ",
+        origin: "conv-main",
+        created_at: iso(4 * HOUR),
+        updated_at: iso(1 * HOUR),
+        view: view("working", "rest", "working", 0),
+      },
+      {
+        id: "same_pair_personal",
+        title: "Personal item with matching direction and project",
+        audience: "human",
+        project: "persona",
+        direction_id: "dir-persona",
+        effective_direction_id: "dir-persona",
+        effective_direction_name: "Persona Core",
+        created_at: iso(3 * HOUR),
+        updated_at: iso(1 * HOUR),
+        view: view("todo", "rest", "todo", 0),
+      },
+      {
+        id: "diff_pair_task",
+        title: "No-cue task with distinct direction and project",
+        project: "ops",
+        direction_id: "dir-persona",
+        effective_direction_id: "dir-persona",
+        effective_direction_name: "Persona Core",
+        origin: "conv-main",
+        created_at: iso(2 * HOUR),
+        updated_at: iso(1 * HOUR),
+        view: view("working", "rest", "working", 1),
+      },
+    ];
+
+    await render({
+      todos: statusTodos,
+      todosV2: true,
+      grouping: "status",
+      leaders: ["dir-persona", "dir-persona-lower"],
+      conversations: [
+        { machine_id: "m1", session_id: "dir-persona", title: "Persona Core" },
+        { machine_id: "m1", session_id: "dir-persona-lower", title: "  persona core " },
+      ],
+    });
+
+    // Task row without cue (2 badge slots): renders direction tag once and drops matching project pill
+    const sameTask = host.querySelector<HTMLElement>('[data-todo="same_pair_task"]')!;
+    expect(sameTask.querySelector('[data-testid="todo-direction-tag"]')?.textContent?.trim()).toBe("persona core");
+    expect(sameTask.querySelector('[data-testid="todo-project-tag"]')).toBeNull();
+    expect(sameTask.querySelector('[data-testid="todo-slim-line2"]')?.getAttribute("data-badge-count")).toBe("1");
+
+    // Personal-slim row: renders direction tag once and drops matching project pill
+    const samePersonal = host.querySelector<HTMLElement>('[data-todo="same_pair_personal"]')!;
+    expect(samePersonal.querySelector('[data-testid="todo-direction-tag"]')?.textContent).toBe("Persona Core");
+    expect(samePersonal.querySelector('[data-testid="todo-project-tag"]')).toBeNull();
+
+    // Task row with distinct direction & project still renders both when space permits
+    const diffTask = host.querySelector<HTMLElement>('[data-todo="diff_pair_task"]')!;
+    expect(diffTask.querySelector('[data-testid="todo-direction-tag"]')?.textContent).toBe("Persona Core");
+    expect(diffTask.querySelector('[data-testid="todo-project-tag"]')?.textContent).toBe("Operations");
+
+    // Legacy mode (todos_v2=false) remains completely unaffected
+    await act(async () => patchAssistant({ todos_v2: false }));
+    await flush();
+    expect(host.querySelector("[data-todo-row-layout]")).toBeNull();
+    expect(host.querySelector("[data-testid=todo-direction-tag]")).toBeNull();
+    expect(host.querySelector("[data-testid=todo-project-tag]")).toBeNull();
+  });
+});

@@ -284,4 +284,123 @@ describe("useTranscript notLive recovery and reload", () => {
     await wait(STALE_PULL_EVERY_MS + 2000);
     expect(tr.notLive).toBe(false);
   });
+
+  it("keeps partial=true and notLive=true for degraded durable fallback pages until a live page or catch-up lands", async () => {
+    let returnPartial = true;
+    apiHandler = async (path) => {
+      if (path.includes("after_seq=")) {
+        if (returnPartial) {
+          return { items: [], to_seq: 100, history: "h1", partial: true } as ItemsPage;
+        }
+        return { items: [item(101)], to_seq: 101, history: "h1" } as ItemsPage;
+      }
+      if (returnPartial) {
+        return { items: [item(100)], to_seq: 100, history: "h1", partial: true } as ItemsPage;
+      }
+      return { items: [item(100), item(101)], to_seq: 101, history: "h1" } as ItemsPage;
+    };
+
+    act(() => root.render(<Probe sid="partial-fallback" rev={100} />));
+    await act(async () => {});
+    expect(tr.firstRead).toBe(true);
+    expect(tr.partial).toBe(true);
+    expect(tr.notLive).toBe(true);
+    expect(tr.error).toBe("");
+
+    // Background gap fill runs; while the hub keeps returning partial=true, both flags stay set.
+    await wait(2000);
+    expect(calls.some((c) => c.includes("after_seq=100"))).toBe(true);
+    expect(tr.partial).toBe(true);
+    expect(tr.notLive).toBe(true);
+
+    // Once the live source recovers and returns a non-partial catch-up, partial and notLive both clear.
+    returnPartial = false;
+    await wait(STALE_PULL_EVERY_MS + 2000);
+    expect(tr.partial).toBe(false);
+    expect(tr.notLive).toBe(false);
+    expect(tr.items.map((i) => i.seq)).toEqual([100, 101]);
+  });
+
+  it("resets replacing and sets notLive when a history-rewrite readPage fails without a replay, unblocking subsequent pushes", async () => {
+    let failNextPage = false;
+    apiHandler = async (path) => {
+      if (path.includes("after_seq=")) {
+        return { items: [item(102)], to_seq: 102, history: "h1" } as ItemsPage;
+      }
+      if (failNextPage) throw new Error("rewrite timeout");
+      return { items: [item(100)], to_seq: 100, history: "h1" } as ItemsPage;
+    };
+
+    act(() => root.render(<Probe sid="rewrite-fail-deadlock" rev={100} />));
+    await act(async () => {});
+    expect(tr.replacing).toBe(false);
+    expect(tr.notLive).toBe(false);
+    expect(tr.items.map((i) => i.seq)).toEqual([100]);
+
+    // History changes on WS -> triggers rewritten("h2") -> readPage fails with no replacement replay.
+    failNextPage = true;
+    await act(async () => {
+      listener!.items!({ items: [item(1)], history: "h2", to_seq: 1 } as ItemsEvent);
+      await Promise.resolve();
+    });
+
+    // Must not deadlock in replacing=true; keeps old items on screen while surfacing notLive and error.
+    expect(tr.replacing).toBe(false);
+    expect(tr.notLive).toBe(true);
+    expect(tr.error).toBeTruthy();
+    expect(tr.items.map((i) => i.seq)).toEqual([100]);
+
+    // Subsequent live push on the screen's history is no longer swallowed by a stuck replacing flag.
+    act(() => {
+      listener!.items!({ items: [item(101)], history: "h1", from_seq: 100, to_seq: 101 } as ItemsEvent);
+    });
+    expect(tr.items.map((i) => i.seq)).toEqual([100, 101]);
+    expect(tr.notLive).toBe(false);
+
+    // And a subsequent authoritative replay for the rewritten history still commits cleanly.
+    act(() => {
+      listener!.items!({ items: [item(1)], history: "h2", has_more: false, to_seq: 1 } as ItemsEvent);
+    });
+    expect(tr.history).toBe("h2");
+    expect(tr.items.map((i) => i.seq)).toEqual([1]);
+    expect(tr.notLive).toBe(false);
+    expect(tr.error).toBe("");
+  });
+
+  it("does not clear notLive from a superseded readPage when offPageReads triggers rewritten() on conflicting history", async () => {
+    let pageCalls = 0;
+    let resolveFirst!: (p: ItemsPage) => void;
+    let resolveSecond!: (p: ItemsPage) => void;
+    apiHandler = async () => {
+      pageCalls++;
+      if (pageCalls === 1) return new Promise<ItemsPage>((r) => { resolveFirst = r; });
+      return new Promise<ItemsPage>((r) => { resolveSecond = r; });
+    };
+
+    act(() => root.render(<Probe sid="offpage-conflict" rev={100} />));
+    await act(async () => {});
+    expect(pageCalls).toBe(1);
+
+    // Push arrives during first read with history h2 (sets pendingHistory = "h2").
+    act(() => {
+      listener!.items!({ items: [item(1)], history: "h2", to_seq: 1 } as ItemsEvent);
+    });
+
+    // First read resolves with conflicting history h1 -> offPageReads calls rewritten() -> starts second read.
+    await act(async () => {
+      resolveFirst({ items: [item(100)], history: "h1", to_seq: 100 } as ItemsPage);
+      await Promise.resolve();
+    });
+    expect(pageCalls).toBe(2);
+    expect(tr.replacing).toBe(true);
+
+    // Second read resolves with partial: true -> must keep partial=true and notLive=true.
+    await act(async () => {
+      resolveSecond({ items: [item(1)], history: "h2", to_seq: 1, partial: true } as ItemsPage);
+      await Promise.resolve();
+    });
+    expect(tr.replacing).toBe(false);
+    expect(tr.partial).toBe(true);
+    expect(tr.notLive).toBe(true);
+  });
 });

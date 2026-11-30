@@ -244,10 +244,12 @@ export function CrossAssistantBanner({
   manager,
   ownerName,
   onSwitchAssistant,
+  switchTestId = "integration-detail-switch-assistant",
 }: {
   manager: string;
   ownerName: string;
   onSwitchAssistant?: () => void;
+  switchTestId?: string;
 }) {
   return (
     <div
@@ -259,8 +261,8 @@ export function CrossAssistantBanner({
         <Button
           tone="secondary"
           size="sm"
-          className="touch-hit"
-          testId="integration-detail-switch-assistant"
+          className="touch-hit shrink-0 whitespace-nowrap"
+          testId={switchTestId}
           onClick={onSwitchAssistant}
         >
           {t("settings-integrations.switch_assistant_integrations", { name: ownerName })}

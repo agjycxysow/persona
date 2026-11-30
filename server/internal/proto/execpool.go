@@ -4,8 +4,7 @@ import "time"
 
 // Execution pools (docs/assistant/execution-pools.md): a named capability pool bundles a set of machines (or a
 // stateless direct-API route), one or more ordered ExecutionSpec candidates, and an optional concurrency cap behind
-// one stable id. Legacy model_profiles tiers and direct-API model_config purposes are lazily synthesized as pools on
-// read and materialized into execution.pools on first explicit write without mutating legacy records.
+// one stable id. Pools are only the ones the owner saves in execution.pools (#18707).
 
 // ExecutionPoolID is the typed slug identifier of an execution pool.
 type ExecutionPoolID string
@@ -41,16 +40,12 @@ func (m ExecutionPoolMemberMode) Valid() bool {
 	return m == PoolMembersAutoMatching || m == PoolMembersExplicit
 }
 
-// ExecutionPoolSource records whether a pool was explicitly saved or lazily synthesized from legacy configuration.
+// ExecutionPoolSource records where a pool came from: every pool is one the owner saved.
 type ExecutionPoolSource string
 
 const (
-	// PoolSourceExplicit is a pool explicitly created or materialized in execution.pools.
+	// PoolSourceExplicit is a pool saved in execution.pools.
 	PoolSourceExplicit ExecutionPoolSource = "explicit"
-	// PoolSourceLegacyTier is a pool lazily synthesized from a tier in the active model profile.
-	PoolSourceLegacyTier ExecutionPoolSource = "legacy_tier"
-	// PoolSourceLegacyPurpose is a pool lazily synthesized from a direct-API model_config purpose.
-	PoolSourceLegacyPurpose ExecutionPoolSource = "legacy_purpose"
 )
 
 // ExecutionPoolCandidate is one ordered execution option within a pool.
@@ -94,19 +89,18 @@ type ExecutionPoolConfig struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// MaxConcurrentTasks caps active tasks across the pool; 0 means unlimited.
 	MaxConcurrentTasks int `json:"max_concurrent_tasks,omitempty"`
-	// Source is read-only provenance: explicit, legacy_tier, or legacy_purpose.
+	// Source is read-only provenance: explicit.
 	Source ExecutionPoolSource `json:"source,omitempty"`
-	// LegacyRef is read-only provenance linking back to a legacy tier ("tier:<name>") or purpose ("purpose:<id>").
+	// LegacyRef is read-only provenance of a pool saved from one an older hub generated from a legacy tier
+	// ("tier:<name>") or purpose ("purpose:<id>"); new pools have none.
 	LegacyRef string `json:"legacy_ref,omitempty"`
-	// Updated is when the pool was last materialized or updated (zero for lazily synthesized pools).
+	// Updated is when the pool was last saved.
 	Updated time.Time `json:"updated,omitempty"`
 }
 
 // ExecutionPoolView enriches ExecutionPoolConfig with live readiness and slot availability.
 type ExecutionPoolView struct {
 	ExecutionPoolConfig
-	// Materialized is true when stored in execution.pools and false when lazily synthesized on read.
-	Materialized bool `json:"materialized"`
 	// ReadyMachines lists online member computers currently able to run at least one candidate (non-blocked).
 	ReadyMachines []string `json:"ready_machines"`
 	// ActiveTasks is the number of currently active tasks running on this pool's scope.
@@ -125,29 +119,16 @@ type ExecutionPoolRevision struct {
 	Action string `json:"action"`
 	// Pool is the pool id that was changed, when applicable.
 	Pool ExecutionPoolID `json:"pool,omitempty"`
-	// IDs are the materialized pool ids in this point.
+	// IDs are the saved pool ids in this point.
 	IDs []ExecutionPoolID `json:"ids"`
-}
-
-// ExecutionPoolDefaultSlots binds Persona Core's three system roles to execution pools.
-// Saving slots updates execution.pools.slots and dual-writes compatible legacy model_config.* records.
-type ExecutionPoolDefaultSlots struct {
-	// Chat is the default pool for main conversations and supervision.
-	Chat ExecutionPoolID `json:"chat,omitempty"`
-	// Background is the default pool for background processing (triage, KB, summaries, translation).
-	Background ExecutionPoolID `json:"background,omitempty"`
-	// Agent is the default pool for new coding Agents when no explicit pool is chosen.
-	Agent ExecutionPoolID `json:"agent,omitempty"`
 }
 
 // ExecutionPoolCatalogView is GET /api/v1/execution/pools.
 type ExecutionPoolCatalogView struct {
-	// Revision is the current materialized pool catalog revision.
+	// Revision is the current pool catalog revision.
 	Revision int64 `json:"revision"`
-	// Pools contains all effective pools (materialized plus lazily synthesized legacy pools), sorted by ID.
+	// Pools contains the saved pools, sorted by ID.
 	Pools []ExecutionPoolView `json:"pools"`
-	// DefaultSlots maps Core's three primary roles (chat, background, agent) to pools.
-	DefaultSlots ExecutionPoolDefaultSlots `json:"default_slots"`
 	// Rollbacks lists available rollback points, newest first.
 	Rollbacks []ExecutionPoolRevision `json:"rollbacks"`
 }

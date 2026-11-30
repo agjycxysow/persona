@@ -71,29 +71,11 @@ export function TodoViewHeader({
         </div>
       </div>
       <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
-        {hasTreeDirections && (todosV2 ? (
-          <button
-            type="button"
-            data-testid="todos-direction-details-trigger"
-            aria-label={t("external-sources.direction_details")}
-            aria-haspopup="menu"
-            aria-expanded={Boolean(directionMenu.anchor)}
-            title={t("external-sources.direction_details")}
-            onClick={directionMenu.open}
-            className={cx(
-              "touch-hit inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-inset px-2 text-submeta font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-accent lg:px-2.5",
-              Boolean(directionMenu.anchor) && "bg-hover text-ink",
-            )}
-          >
-            <Icon name="target" size={12} stroke={2} className="shrink-0 text-ink-3" />
-            <span className="hidden lg:inline">{t("todos.header_directions")}</span>
-            <Icon name="chevron" size={10} stroke={2.2} className="hidden shrink-0 text-ink-3 lg:inline-block" />
-          </button>
-        ) : (
+        {!todosV2 && hasTreeDirections && (
           <IconButton icon="target" label={t("external-sources.direction_details")}
             onClick={directionMenu.open} active={Boolean(directionMenu.anchor)} />
-        ))}
-        {hasTreeDirections && directionMenu.anchor && <Menu anchor={directionMenu.anchor} onClose={directionMenu.close} align="right"
+        )}
+        {!todosV2 && hasTreeDirections && directionMenu.anchor && <Menu anchor={directionMenu.anchor} onClose={directionMenu.close} align="right"
           items={directionTree.directions.filter((direction) => !direction.secretary).map((direction) => ({
             key: direction.id,
             label: direction.name || leaderTitles?.find((row) => row.session_id === direction.id)?.title || t("external-sources.untitled"),
@@ -117,7 +99,10 @@ export function TodoViewHeader({
         <Segmented
           label={t("todos.view_label")}
           value={boardOn ? "board" : calendarOn ? "calendar" : "list"}
-          options={[
+          options={todosV2 ? [
+            { v: "list", label: t("todos.view_list") },
+            { v: "calendar", label: t("todos.view_calendar") },
+          ] : [
             { v: "list", label: t("todos.view_list") },
             { v: "calendar", label: t("todos.view_calendar") },
             { v: "board", label: t("todos.view_board") },

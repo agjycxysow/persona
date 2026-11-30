@@ -749,6 +749,8 @@ export interface ItemsEvent {
   more_after?: boolean;
   /** Only on a replay counted back from the end (a subscribe without since_seq): whether older items exist. */
   has_more?: boolean;
+  /** Present when the payload came from a degraded durable fallback rather than a complete live read. */
+  partial?: boolean;
 }
 
 type SessionListener = {

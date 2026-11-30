@@ -523,7 +523,7 @@ func (l *KeyRotationLock) Release() { l.rel() }
 // first; docs/assistant/managers.md "Its own secret.key").
 func (d *DB) OtherManagers(ctx context.Context) (int, error) {
 	var n int
-	err := d.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+	err := d.pool.QueryRow(Control(ctx), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
 		AND coalesce(backend_type, 'client backend') = 'client backend' AND pid <> pg_backend_pid() AND NOT (pid = ANY($1::int4[]))
 		AND (application_name = $2 OR application_name LIKE $2 || '%')`, d.pids.list(), AppManager).Scan(&n)
 	return n, err

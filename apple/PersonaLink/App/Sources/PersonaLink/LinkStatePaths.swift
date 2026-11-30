@@ -5,8 +5,29 @@ import Foundation
 nonisolated enum LinkStatePaths {
     private static var previousHomeKey: String { LegacyNames.product.uppercased() + "_HOME" }
 
+    private struct MacServiceProfileRecord: Decodable {
+        let persona_home: String?
+    }
+
+    static func macServiceProfileURL(home: URL, environment: [String: String]) -> URL {
+        if let xdg = environment["XDG_CONFIG_HOME"],
+           !xdg.isEmpty,
+           xdg.hasPrefix("/"),
+           !hasControlCharacter(xdg),
+           !hasDotDotSegment(xdg) {
+            return URL(fileURLWithPath: clean(xdg), isDirectory: true)
+                .appendingPathComponent("persona/mac-service.json")
+        }
+        return home.appendingPathComponent(".config/persona/mac-service.json")
+    }
+
     static func serviceEnvironment(home: URL, environment: [String: String]) -> [String: String] {
         if environment["PERSONA_HOME"] != nil || environment[previousHomeKey] != nil { return environment }
+        if let configured = macServicePersonaHome(home: home, environment: environment) {
+            var result = environment
+            result["PERSONA_HOME"] = configured
+            return result
+        }
         let names = ["com.persona.node.plist", "com." + LegacyNames.product + ".node.plist"]
         for name in names {
             let plist = home.appendingPathComponent("Library/LaunchAgents/" + name)
@@ -19,6 +40,27 @@ nonisolated enum LinkStatePaths {
             return result
         }
         return environment
+    }
+
+    private static func macServicePersonaHome(home: URL, environment: [String: String]) -> String? {
+        let profileURL = macServiceProfileURL(home: home, environment: environment)
+        guard let data = try? Data(contentsOf: profileURL),
+              let record = try? JSONDecoder().decode(MacServiceProfileRecord.self, from: data),
+              let raw = record.persona_home,
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !hasControlCharacter(raw),
+              raw.hasPrefix("/"),
+              !hasDotDotSegment(raw) else { return nil }
+        let cleaned = clean(raw)
+        return cleaned == "/" ? nil : cleaned
+    }
+
+    private static func hasControlCharacter(_ value: String) -> Bool {
+        value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
+    }
+
+    private static func hasDotDotSegment(_ value: String) -> Bool {
+        value.split(separator: "/", omittingEmptySubsequences: false).contains("..")
     }
 
     static func root(home: URL, environment: [String: String]) -> URL {

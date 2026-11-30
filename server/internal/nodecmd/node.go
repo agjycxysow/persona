@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -90,16 +91,27 @@ func exitNodeUsage(err error) {
 	os.Exit(2)
 }
 
-// residentArgs reads what may follow --attach: --supervised, at most once. Anything else is refused rather than
-// ignored: a mistyped flag would leave the node quietly unable to take updates from the hub.
-func residentArgs(args []string) (supervised bool, err error) {
+// residentArgs reads what may follow --attach: --supervised and --mac-service, each at most once. Anything else is
+// refused rather than ignored: a mistyped flag would leave the node quietly unable to take updates or load its service
+// profile.
+func residentArgs(args []string) (supervised, macService bool, err error) {
 	for _, a := range args {
-		if a != "--supervised" || supervised {
-			return false, fmt.Errorf("node --attach takes only --supervised, not %q (%s node -h for usage)", strings.Join(args, " "), CommandName())
+		switch a {
+		case "--supervised":
+			if supervised {
+				return false, false, fmt.Errorf("node --attach takes only --supervised and --mac-service, not %q (%s node -h for usage)", strings.Join(args, " "), CommandName())
+			}
+			supervised = true
+		case "--mac-service":
+			if macService {
+				return false, false, fmt.Errorf("node --attach takes only --supervised and --mac-service, not %q (%s node -h for usage)", strings.Join(args, " "), CommandName())
+			}
+			macService = true
+		default:
+			return false, false, fmt.Errorf("node --attach takes only --supervised and --mac-service, not %q (%s node -h for usage)", strings.Join(args, " "), CommandName())
 		}
-		supervised = true
 	}
-	return supervised, nil
+	return supervised, macService, nil
 }
 
 // residentSigner is this Mac's node signing setting (nodesign): nil without one, or when it cannot be read (logged).
@@ -119,7 +131,18 @@ func residentSigner(program string) nodeupdate.Signer {
 // supervised describes an external supervisor other than systemd or launchd (nodeupdate.Options): a container's entry
 // script, or persona-link's scheduled-task supervisor on Windows, where there is no exec and the supervisor starts the
 // new program instead.
-func runResident(ctx context.Context, b Build, supervised bool) error {
+func runResident(ctx context.Context, b Build, supervised, macService bool) error {
+	logOut := io.Writer(os.Stderr)
+	if macService {
+		rotLog, err := initMacServiceResident()
+		if err != nil {
+			return err
+		}
+		defer rotLog.Close()
+		logOut = rotLog
+		log.SetOutput(rotLog)
+		defer log.SetOutput(os.Stderr)
+	}
 	stop := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -166,7 +189,7 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 		return files.Exec(updater.Executable(), os.Args, os.Environ())
 	}
 	node.SetResident(b.Program, b.Version)
-	logger := log.New(os.Stderr, "", log.LstdFlags)
+	logger := log.New(logOut, "", log.LstdFlags)
 	node.StartClaudePlugin(ctx, logger) // keeps the Persona plugin for Claude Code installed (node/claudeplugin.go)
 	tctx, tstop := context.WithCancel(context.Background())
 	defer tstop()
@@ -184,6 +207,13 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 	workerDone := make(chan struct{})
+	plan := residentHandoverPlan{
+		updater:   updater,
+		reload:    reload,
+		transport: transport,
+		logger:    logger,
+		program:   b.Program,
+	}
 	go func() {
 		defer close(workerDone)
 		for {
@@ -198,67 +228,11 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 			case <-ctx.Done():
 				return
 			}
-			if updateID != "" {
-				target := updater.PendingTarget(updateID)
-				if err := updater.BeginDrain(updateID); err != nil {
-					logger.Printf("node update: begin drain: %v", err)
-				}
-				reload.ReportUpdateDraining(ctx, updateID, target)
-			}
-			// A build a deployment or tailcat put in place runs signed too; an update's commit signed its own.
-			updater.SignInstalled(ctx)
-			check, err := preflightResidentReplacement(ctx, logger, updater.Executable(), b.Program)
-			if err != nil {
-				if updateID != "" {
-					reload.SetUpdateDraining("", "")
-					updater.PreflightFailed(updateID, err)
-					reload.ReportUpdatePreflightFailure(ctx, updateID, err)
-				}
-				continue
-			}
-			logger.Printf("restart asked for (%s): draining idle work while attach remains available", reason)
-			if err := reload.Prepare(ctx); err != nil {
-				if updateID != "" {
-					reload.SetUpdateDraining("", "")
-					_ = updater.ArmHandover(updateID)
-				}
+			files, ok, stopWorker := plan.run(ctx, reason, updateID)
+			if stopWorker {
 				return
 			}
-			// Windows hands nothing over: its supervisor starts the new program as a new process (nodeupdate.Restart).
-			var files *node.ResidentFiles
-			if node.ResidentHandoverSupported {
-				var err error
-				if files, err = transport.PrepareExec(check.SocketHandover); err != nil {
-					reload.Resume()
-					if updateID != "" {
-						reload.SetUpdateDraining("", "")
-						updater.PreflightFailed(updateID, err)
-						reload.ReportUpdatePreflightFailure(ctx, updateID, err)
-					}
-					logger.Printf("resident reload: cannot retain the attach listener; keeping the current node")
-					continue
-				}
-			}
-			if ctx.Err() != nil {
-				files.Close()
-				if updateID != "" {
-					reload.SetUpdateDraining("", "")
-					_ = updater.ArmHandover(updateID)
-				}
-				return
-			}
-			announce, end := context.WithTimeout(ctx, time.Second)
-			err = reload.Announce(announce)
-			end()
-			if err != nil {
-				files.Close()
-				reload.Resume()
-				reload.CancelAnnouncement()
-				if updateID != "" {
-					reload.SetUpdateDraining("", "")
-					_ = updater.ArmHandover(updateID)
-				}
-				logger.Printf("resident reload: handover was not acknowledged; keeping the current node")
+			if !ok {
 				continue
 			}
 			handover <- residentHandover{files: files, updateID: updateID}
@@ -285,24 +259,129 @@ func runResident(ctx context.Context, b Build, supervised bool) error {
 	select {
 	case ho := <-handover:
 		defer ho.files.Close()
+		if stop.Err() != nil {
+			if ho.updateID != "" {
+				if rbErr := updater.RollbackKeepCurrent(ho.updateID); rbErr != nil {
+					logger.Printf("node update: roll back stopped handover: %v", rbErr)
+				}
+			}
+			return nil // an explicit stop wins over a deployment
+		}
 		if ho.updateID != "" {
 			if err := updater.ArmHandover(ho.updateID); err != nil {
 				logger.Printf("node update: arm handover deadline: %v", err)
 			}
 		}
-		if stop.Err() != nil {
-			return nil // an explicit stop wins over a deployment
-		}
 		if ho.files == nil {
 			logger.Printf("restarting on %s", updater.Executable())
 			markRestart(logger)
-			return nodeupdate.Restart(updater.Executable())
+			restartErr := nodeupdate.Restart(updater.Executable())
+			if restartErr != nil && ho.updateID != "" {
+				_ = updater.RollbackKeepCurrent(ho.updateID)
+			}
+			return restartErr
 		}
 		logger.Printf("restarting on %s with the retained attach listener", updater.Executable())
-		return ho.files.Exec(updater.Executable(), os.Args, os.Environ())
+		execErr := ho.files.Exec(updater.Executable(), os.Args, os.Environ())
+		if execErr != nil && ho.updateID != "" {
+			_ = updater.RollbackKeepCurrent(ho.updateID)
+		}
+		return execErr
 	default:
 		return err
 	}
+}
+
+type residentHandoverPlan struct {
+	updater     *nodeupdate.Manager
+	reload      *node.ResidentReload
+	transport   *node.ResidentTransport
+	logger      *log.Logger
+	program     string
+	preflight   func(context.Context, *log.Logger, string, string) (*nodeupdate.Check, error)
+	prepare     func(context.Context) error
+	prepareExec func(bool) (*node.ResidentFiles, error)
+	announce    func(context.Context) error
+}
+
+func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) (files *node.ResidentFiles, handover, stop bool) {
+	if updateID != "" {
+		target := p.updater.PendingTarget(updateID)
+		if err := p.updater.BeginDrain(updateID); err != nil {
+			p.logger.Printf("node update: begin drain: %v", err)
+		}
+		p.reload.ReportUpdateDraining(ctx, updateID, target)
+	}
+	// A build a deployment or tailcat put in place runs signed too; an update's commit signed its own.
+	p.updater.SignInstalled(ctx)
+	abortKeepCurrent := func(reportErr error) {
+		if updateID == "" {
+			return
+		}
+		p.reload.SetUpdateDraining("", "")
+		if reportErr != nil {
+			p.updater.PreflightFailed(updateID, reportErr)
+			p.reload.ReportUpdatePreflightFailure(ctx, updateID, reportErr)
+			return
+		}
+		if err := p.updater.RollbackKeepCurrent(updateID); err != nil {
+			p.logger.Printf("node update: roll back refused handover: %v", err)
+		}
+	}
+	preflightFn := p.preflight
+	if preflightFn == nil {
+		preflightFn = preflightResidentReplacement
+	}
+	check, err := preflightFn(ctx, p.logger, p.updater.Executable(), p.program)
+	if err != nil {
+		abortKeepCurrent(err)
+		return nil, false, false
+	}
+	p.logger.Printf("restart asked for (%s): draining idle work while attach remains available", reason)
+	prepareFn := p.prepare
+	if prepareFn == nil {
+		prepareFn = p.reload.Prepare
+	}
+	if err := prepareFn(ctx); err != nil {
+		abortKeepCurrent(nil)
+		return nil, false, true
+	}
+	// Windows hands nothing over: its supervisor starts the new program as a new process (nodeupdate.Restart).
+	if node.ResidentHandoverSupported {
+		prepareExecFn := p.prepareExec
+		if prepareExecFn == nil {
+			prepareExecFn = p.transport.PrepareExec
+		}
+		var err error
+		if files, err = prepareExecFn(check.SocketHandover); err != nil {
+			p.reload.Resume()
+			abortKeepCurrent(err)
+			p.logger.Printf("resident reload: cannot retain the attach listener; keeping the current node")
+			return nil, false, false
+		}
+	}
+	if ctx.Err() != nil {
+		files.Close()
+		abortKeepCurrent(nil)
+		return nil, false, true
+	}
+	announceFn := p.announce
+	if announceFn == nil {
+		announceFn = p.reload.Announce
+	}
+	announceCtx, end := context.WithTimeout(ctx, time.Second)
+	err = announceFn(announceCtx)
+	end()
+	if err != nil {
+		files.Close()
+		p.reload.Resume()
+		p.reload.CancelAnnouncement()
+		handoverErr := fmt.Errorf("resident reload handover was not acknowledged: %w", err)
+		abortKeepCurrent(handoverErr)
+		p.logger.Printf("resident reload: handover was not acknowledged; keeping the current node: %v", err)
+		return nil, false, false
+	}
+	return files, true, false
 }
 
 // markRestart leaves the restart mark for a node that starts again as a new process (no exec keeps its sockets):

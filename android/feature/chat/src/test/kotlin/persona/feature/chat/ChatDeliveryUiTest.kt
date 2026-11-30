@@ -339,14 +339,18 @@ class ChatDeliveryUiTest {
                 )
             }
         }
-        // 1. Visible Sending bubble: Brief/Board show PendingBadge once (never duplicated by bottom StatusLine);
-        //    Glass shows OutboxBubble's mark with no redundant bottom StatusLine "发送中" text.
-        for (s in AppStyle.entries) {
-            rule.runOnIdle { style = s; Snapshot.sendApplyNotifications() }
-            rule.waitForIdle()
-            val expectedTextNodes = if (s == AppStyle.Glass) 0 else 1
-            rule.onAllNodesWithText("发送中").assertCountEquals(expectedTextNodes)
-            if (s == AppStyle.Glass) rule.onNodeWithContentDescription("发送中").assertExists()
+        // 1. Visible Queued or Sending bubble: Brief/Board show PendingBadge once (never duplicated by bottom StatusLine);
+        //    Glass shows OutboxBubble's mark with no redundant bottom StatusLine "发送中" text or "连上后自动发送".
+        for (initialState in listOf(DeliveryState.Queued, DeliveryState.Sending)) {
+            outboxFlow.value = listOf(OutboxMessage("m1", key, "正在发的消息", initialState))
+            for (s in AppStyle.entries) {
+                rule.runOnIdle { style = s; Snapshot.sendApplyNotifications() }
+                rule.waitForIdle()
+                val expectedTextNodes = if (s == AppStyle.Glass) 0 else 1
+                rule.onAllNodesWithText("发送中").assertCountEquals(expectedTextNodes)
+                rule.onAllNodesWithText("连上后自动发送").assertCountEquals(0)
+                if (s == AppStyle.Glass) rule.onNodeWithContentDescription("发送中").assertExists()
+            }
         }
         // 2. Unconfirmed receipt stays visible in bottom StatusLine even while a Sending bubble suppresses Submitting.
         receiptsFlow.value = listOf(MessageSendReceipt(key, "older", "unknown", Instant.now()))

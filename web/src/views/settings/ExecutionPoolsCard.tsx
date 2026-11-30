@@ -1,6 +1,6 @@
 // Settings › Models › Execution Pools (docs/assistant/execution-pools.md):
-// Manages 3 default pool slots (chat, background, agent), cross-machine hybrid pools (mixing local CLI sign-ins and
-// shared API gateways with optional late-bound runtime), undoable rollback history and a live routing test.
+// Manages the pools the owner saves: cross-machine hybrid pools (mixing local CLI sign-ins and shared API gateways
+// with optional late-bound runtime), undoable rollback history and a live routing test.
 // Hides silently on older hubs (404).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
@@ -12,11 +12,9 @@ import {
   resolveExecutionPool,
   rollbackExecutionPools,
   saveExecutionPool,
-  saveExecutionPoolSlots,
   type ExecutionPoolCandidate,
   type ExecutionPoolCatalogView,
   type ExecutionPoolConfig,
-  type ExecutionPoolDefaultSlots,
   type ExecutionPoolKind,
   type ExecutionPoolMemberMode,
   type ExecutionPoolResolveResult,
@@ -24,10 +22,10 @@ import {
 } from "../../lib/execution-pools";
 import { ago } from "../../lib/format";
 import { useStore } from "../../lib/store";
-import { Button, Loading, Pill, toast } from "../../ui/atoms";
+import { Button, Loading, toast } from "../../ui/atoms";
 import { useExecutionCatalog } from "../execution/hooks";
 import { slugify, unusedId } from "./execution-pool-ids";
-import { Group, Row, SettingsHint } from "./SettingsParts";
+import { Group, SettingsHint } from "./SettingsParts";
 
 const POOL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const RESERVED_POOL_IDS = new Set(["slots", "rollback", "resolve"]);
@@ -59,8 +57,6 @@ interface PoolDraft {
   routes: RouteRow[];
   aliases: string;
   maxConcurrent: number;
-  materialized: boolean;
-  legacyRef: string;
 }
 
 function routeFromCandidate(c: ExecutionPoolCandidate, kind: ExecutionPoolKind): RouteRow {
@@ -163,8 +159,6 @@ function draftFromPool(p: ExecutionPoolView): PoolDraft {
     routes: rawCands.map((c) => routeFromCandidate(c, kind)),
     aliases: (p.aliases ?? []).join(", "),
     maxConcurrent: p.max_concurrent_tasks ?? 0,
-    materialized: p.materialized,
-    legacyRef: p.legacy_ref || "",
   };
 }
 
@@ -192,8 +186,6 @@ function emptyDraft(catalog: ExecutionCatalog | null): PoolDraft {
     ],
     aliases: "",
     maxConcurrent: 0,
-    materialized: false,
-    legacyRef: "",
   };
 }
 
@@ -230,7 +222,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
   const [busy, setBusy] = useState(false);
   const [round, setRound] = useState(0);
   // The catalog revision the draft being edited started from: a save is checked against it, not against whatever
-  // revision a later reload (a default slot's change) brought, so another device's change is never overwritten
+  // revision a later reload brought, so another device's change is never overwritten
   // silently. A conflict keeps the draft and moves it onto the revision the reload brings.
   const editBase = useRef<number | null>(null);
   const rebaseOnLoad = useRef(false);
@@ -252,7 +244,6 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
         const normalized: ExecutionPoolCatalogView = {
           revision: v.revision ?? 0,
           pools: v.pools ?? [],
-          default_slots: v.default_slots ?? {},
           rollbacks: v.rollbacks ?? [],
         };
         setView(normalized);
@@ -341,23 +332,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     );
   }
 
-  const nodePools = view.pools.filter((p) => (p.kind || "node") === "node");
   const allPools = view.pools;
-
-  const updateSlot = async (key: keyof ExecutionPoolDefaultSlots, value: string) => {
-    if (!view) return;
-    const next: ExecutionPoolDefaultSlots = { [key]: value };
-    setBusy(true);
-    try {
-      await saveExecutionPoolSlots(next);
-      toast(t("execution.pool_slots_saved"));
-      reload();
-    } catch (e) {
-      toast(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const handleSave = async () => {
     if (!draft || !view) return;
@@ -414,12 +389,8 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
     try {
       await deleteExecutionPool(draft.id, view.revision);
       setDirty(false);
-      toast(
-        draft.legacyRef
-          ? t("execution.pool_reverted", { pool: draft.name || draft.id })
-          : t("execution.pool_deleted", { pool: draft.name || draft.id }),
-      );
-      if (!draft.legacyRef) setSelectedID(null);
+      toast(t("execution.pool_deleted", { pool: draft.name || draft.id }));
+      setSelectedID(null);
       reload();
     } catch (e) {
       toast(errorText(e));
@@ -457,33 +428,6 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
 
   return (
     <>
-      <Group title={t("execution.pool_defaults_title")} footer={t("execution.pool_defaults_footer")} anchor="execution-pool-defaults">
-        {(
-          [
-            { key: "chat", label: t("execution.pool_slot_chat"), hint: t("execution.pool_slot_chat_hint"), opts: nodePools },
-            { key: "background", label: t("execution.pool_slot_background"), hint: t("execution.pool_slot_background_hint"), opts: allPools },
-            { key: "agent", label: t("execution.pool_slot_agent"), hint: t("execution.pool_slot_agent_hint"), opts: nodePools },
-          ] as const
-        ).map((slot) => (
-          <Row key={slot.key} label={slot.label} hint={slot.hint} wrapHint stackOnNarrow>
-            <select
-              aria-label={slot.label}
-              className="w-full min-w-0 max-w-full rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field pointer-coarse:min-h-11 sm:w-auto"
-              disabled={busy}
-              value={view.default_slots?.[slot.key] ?? ""}
-              onChange={(e) => void updateSlot(slot.key, e.target.value)}
-            >
-              <option value="">{t("execution.pool_slot_unset")}</option>
-              {slot.opts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.id}
-                </option>
-              ))}
-            </select>
-          </Row>
-        ))}
-      </Group>
-
       <Group title={t("execution.pools_title")} footer={t("execution.pools_footer")} anchor="execution-pools">
         <div className="flex flex-col divide-y divide-line">
           {/* Two-Column Pool List & Inline Editor */}
@@ -523,12 +467,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                         : "hover:bg-hover"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-meta font-medium text-ink">{p.name || p.id}</span>
-                      <Pill tone={p.materialized ? "accent" : undefined}>
-                        {p.materialized ? t("execution.pool_source_explicit") : t("execution.pool_source_legacy")}
-                      </Pill>
-                    </div>
+                    <span className="truncate text-meta font-medium text-ink">{p.name || p.id}</span>
                     <span className="truncate text-submeta text-ink-3">{poolSubtitle(p)}</span>
                   </button>
                 ))}
@@ -809,9 +748,9 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                         {t("execution.pool_test_resolve")}
                       </Button>
                     )}
-                    {!draft.isNew && draft.materialized && (
+                    {!draft.isNew && (
                       <Button size="sm" tone="quiet" disabled={busy} onClick={() => void handleDelete()}>
-                        {draft.legacyRef ? t("execution.pool_revert") : t("execution.pool_delete")}
+                        {t("execution.pool_delete")}
                       </Button>
                     )}
                     {view.rollbacks.length > 0 && (

@@ -17,18 +17,26 @@ export function entriesOf(items: Items): OverviewEntry[] {
   );
 }
 
-/** What a change writes: `list` (entriesOf `items`, changed) with the sections this web does not have (a newer web's)
- *  kept after the entry they followed in `prefs`, the arrangement before. While `prefs` names no section and the
- *  sections are all shown where they are by default, none is written: the list is then one of only cards, which a
- *  default manager from before the sections (#9745's) keeps too. Once one is written they all are, until Reset. */
+/** What a change writes: `list` (entriesOf `items`, changed) with entries from `prefs` that are not projected here
+ *  (another assistant's cards, temporarily absent cards, and a newer web's unknown sections) kept after the entry
+ *  they followed in `prefs`. While `prefs` names no section and the sections are all shown where they are by default,
+ *  none is written: the list is then one of only cards, which a default manager from before the sections (#9745's)
+ *  keeps too. Once one is written they all are, until Reset. */
 export function written(items: Items, list: readonly OverviewEntry[], prefs: readonly OverviewEntry[]): OverviewEntry[] {
   const known = new Set(list.map(entryKey));
+  const kept = new Set<string>();
   const after = new Map<string, OverviewEntry[]>(); // by the key of the entry they followed ("": none)
-  let anchor = "";
+  // A cards-only arrangement places cards after the sections by default; if this edit promotes it to include sections,
+  // unprojected cards from before the first known entry still belong after the sections rather than jumping to the top.
+  const lastSection = !prefs.some(isSection) ? list.findLast(isSection) : undefined;
+  let anchor = lastSection ? entryKey(lastSection) : "";
   for (const e of prefs) {
     const key = entryKey(e);
     if (known.has(key)) anchor = key;
-    else if (isSection(e) && !(SECTIONS as readonly string[]).includes(e.section)) after.set(anchor, [...(after.get(anchor) ?? []), e]);
+    else if ((!isSection(e) || !(SECTIONS as readonly string[]).includes(e.section)) && !kept.has(key)) {
+      kept.add(key);
+      after.set(anchor, [...(after.get(anchor) ?? []), e]);
+    }
   }
   const out = [...(after.get("") ?? []), ...list.flatMap((e) => [e, ...(after.get(entryKey(e)) ?? [])])];
   if (!prefs.some(isSection)) {

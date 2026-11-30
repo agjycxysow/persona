@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -12,16 +11,33 @@ import (
 )
 
 type logicalAuthenticatedKey struct{}
+
+// logicalAuthenticated is an immutable proof that a call came from the active segment of a logical conversation at
+// Epoch, checked against Postgres in one short read (#18578). Live is closed when the verifying call returns: a
+// goroutine that outlives it is verified again instead of inheriting the proof.
 type logicalAuthenticated struct {
 	Machine, Session, PhysicalMachine, PhysicalSession string
 	Epoch                                              int64
-	Lease                                              *atomic.Bool
+	Live                                               <-chan struct{}
+}
+
+// current: the verifying call is still running.
+func (a logicalAuthenticated) current() bool {
+	if a.Live == nil {
+		return false
+	}
+	select {
+	case <-a.Live:
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *Service) Tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	ctx = asToolCall(ctx) // a model waits on it: its node calls are bounded (tool_node_wait.go)
 	if caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok && caller.Machine == call.MachineID && caller.Session == call.SessionID {
-		if caller.Lease != nil && caller.Lease.Load() {
+		if caller.current() {
 			return s.tool(ctx, call)
 		}
 		call.MachineID, call.SessionID = caller.PhysicalMachine, caller.PhysicalSession
@@ -34,24 +50,20 @@ func (s *Service) Tool(ctx context.Context, call ToolCall) proto.ToolResult {
 		return s.tool(ctx, call)
 	}
 	st := s.store().(logicalConversationStore)
-	var result proto.ToolResult
-	err = st.WithConversationEpoch(ctx, machine, session, c.Epoch, func(current *db.LogicalConversation) error {
-		active, ok := current.Active()
-		if !ok || !s.physicalSameMachine(active.MachineID, call.MachineID) || active.SessionID != call.SessionID {
-			return logicalRefusal(ctx, "retired")
-		}
-		lease := &atomic.Bool{}
-		lease.Store(true)
-		defer lease.Store(false)
-		verified := logicalAuthenticated{machine, session, call.MachineID, call.SessionID, current.Epoch, lease}
-		call.MachineID, call.SessionID = machine, session
-		result = s.tool(context.WithValue(ctx, logicalAuthenticatedKey{}, verified), call)
-		return nil
-	})
+	current, err := checkLogicalEpoch(ctx, st, machine, session, c.Epoch)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
-	return result
+	active, ok := current.Active()
+	if !ok || !s.physicalSameMachine(active.MachineID, call.MachineID) || active.SessionID != call.SessionID {
+		return proto.TextResult(logicalRefusal(ctx, "retired").Error(), true)
+	}
+	// No transaction stays open while the tool runs: its node calls take their own leases at the boundary.
+	live := make(chan struct{})
+	defer close(live)
+	verified := logicalAuthenticated{machine, session, call.MachineID, call.SessionID, current.Epoch, live}
+	call.MachineID, call.SessionID = machine, session
+	return s.tool(context.WithValue(ctx, logicalAuthenticatedKey{}, verified), call)
 }
 
 type logicalNodeHandler func(context.Context, string, string, json.RawMessage) (any, bool, error)
@@ -86,81 +98,30 @@ func (s *Service) logicalNodeRequest(ctx context.Context, machine, method string
 	}
 	var out any
 	var handled bool
-	waits := method == "interaction.create" || method == "mcp.tools"
-	var invoke func() error
 	st := s.store().(logicalConversationStore)
-	err = st.WithConversationEpoch(ctx, rootMachine, rootSession, c.Epoch, func(current *db.LogicalConversation) error {
-		active, ok := current.Active()
-		if !ok || !s.physicalSameMachine(active.MachineID, machine) || active.SessionID != session {
-			return logicalRefusal(ctx, "retired")
-		}
-		lease := &atomic.Bool{}
-		lease.Store(true)
-		defer lease.Store(false)
-		verified := logicalAuthenticated{rootMachine, rootSession, machine, session, current.Epoch, lease}
-		if method == "interaction.create" {
-			if reservedCard(ix) {
-				return errReservedCard
-			}
-			if current.Switch != nil && current.Switch.Phase != "active" {
-				return logicalRefusal(ctx, "busy")
-			}
-			// Keep the authenticated physical destination apart from public identity.
-			if routes, ok := s.store().(logicalInteractionStore); ok {
-				if err := routes.ReserveConversationInteraction(ctx, ix, rootMachine, rootSession, machine, session, current.Epoch); err != nil {
-					return err
-				}
-			}
-			ix.MachineID, ix.SessionID = rootMachine, rootSession
-			envelope["interaction"], _ = json.Marshal(ix)
-		} else {
-			// Verify permission against the authenticated physical call before
-			// translating its session identity for logical tool dispatch.
-			if method == "mcp.call" {
-				var permission proto.SourcePermission
-				_ = json.Unmarshal(envelope["source_permission"], &permission)
-				var name string
-				_ = json.Unmarshal(envelope["name"], &name)
-				if permission.Matches(session, name, envelope["args"]) {
-					permission.Session = rootSession
-					envelope["source_permission"], _ = json.Marshal(permission)
-				} else {
-					// A proof already naming the public root was never bound to
-					// this physical caller; it must not become valid after remap.
-					delete(envelope, "source_permission")
-				}
-			}
-			envelope["session_id"], _ = json.Marshal(rootSession)
-		}
-		projected, e := json.Marshal(envelope)
-		if e != nil {
-			return e
-		}
-		invoke = func() error {
-			var err error
+	// One short read authenticates the caller; nothing is held while the request runs or a person answers its
+	// card. A pending card fences a switch in SQL (interactions.status='pending'), and a send's own lease fences
+	// the physical delivery it carries.
+	current, err := checkLogicalEpoch(ctx, st, rootMachine, rootSession, c.Epoch)
+	if err == nil {
+		err = s.logicalProjectNodeRequest(ctx, current, rootMachine, rootSession, machine, session, method, envelope, &ix)
+	}
+	if err == nil {
+		live := make(chan struct{})
+		verified := logicalAuthenticated{rootMachine, rootSession, machine, session, current.Epoch, live}
+		var projected json.RawMessage
+		projected, err = json.Marshal(envelope)
+		if err == nil {
 			out, handled, err = next(context.WithValue(ctx, logicalAuthenticatedKey{}, verified), rootMachine, method, projected)
-			return err
 		}
-		if waits {
-			return nil
-		}
-		return invoke()
-	})
-	if err == nil && waits && invoke != nil {
-		err = invoke()
+		close(live)
 		if err == nil && method == "interaction.create" {
 			// Automatic grants need the same final authority check as UI answers.
 			// A switch may have started while the request prepared its card.
-			err = st.WithConversationEpoch(ctx, rootMachine, rootSession, c.Epoch, func(current *db.LogicalConversation) error {
-				active, ok := current.Active()
-				if !ok || !s.physicalSameMachine(active.MachineID, machine) || active.SessionID != session {
-					return logicalRefusal(ctx, "retired")
-				}
-				if current.Switch != nil && current.Switch.Phase != "active" {
-					return logicalRefusal(ctx, "busy")
-				}
-				return nil
-			})
+			var now *db.LogicalConversation
+			if now, err = checkLogicalEpoch(ctx, st, rootMachine, rootSession, c.Epoch); err == nil {
+				err = s.logicalSegmentCurrent(ctx, now, machine, session, true)
+			}
 			if err != nil {
 				out = nil
 			}
@@ -174,6 +135,62 @@ func (s *Service) logicalNodeRequest(ctx context.Context, machine, method string
 		}
 	}
 	return out, handled || err != nil, err
+}
+
+// logicalSegmentCurrent refuses unless (machine, session) is still c's active segment and, when switching matters,
+// no switch is under way.
+func (s *Service) logicalSegmentCurrent(ctx context.Context, c *db.LogicalConversation, machine, session string, noSwitch bool) error {
+	active, ok := c.Active()
+	if !ok || !s.physicalSameMachine(active.MachineID, machine) || active.SessionID != session {
+		return logicalRefusal(ctx, "retired")
+	}
+	if noSwitch && c.Switch != nil && c.Switch.Phase != "active" {
+		return logicalRefusal(ctx, "busy")
+	}
+	return nil
+}
+
+// logicalProjectNodeRequest checks a node request against current and rewrites envelope to the public root:
+// an interaction's route is reserved, a tool call's permission proof is rebound or dropped.
+func (s *Service) logicalProjectNodeRequest(ctx context.Context, current *db.LogicalConversation, rootMachine, rootSession, machine, session, method string, envelope map[string]json.RawMessage, ix *proto.Interaction) error {
+	if err := s.logicalSegmentCurrent(ctx, current, machine, session, false); err != nil {
+		return err
+	}
+	if method == "interaction.create" {
+		if reservedCard(*ix) {
+			return errReservedCard
+		}
+		if current.Switch != nil && current.Switch.Phase != "active" {
+			return logicalRefusal(ctx, "busy")
+		}
+		// Keep the authenticated physical destination apart from public identity.
+		if routes, ok := s.store().(logicalInteractionStore); ok {
+			if err := routes.ReserveConversationInteraction(ctx, *ix, rootMachine, rootSession, machine, session, current.Epoch); err != nil {
+				return err
+			}
+		}
+		ix.MachineID, ix.SessionID = rootMachine, rootSession
+		envelope["interaction"], _ = json.Marshal(*ix)
+		return nil
+	}
+	// Verify permission against the authenticated physical call before
+	// translating its session identity for logical tool dispatch.
+	if method == "mcp.call" {
+		var permission proto.SourcePermission
+		_ = json.Unmarshal(envelope["source_permission"], &permission)
+		var name string
+		_ = json.Unmarshal(envelope["name"], &name)
+		if permission.Matches(session, name, envelope["args"]) {
+			permission.Session = rootSession
+			envelope["source_permission"], _ = json.Marshal(permission)
+		} else {
+			// A proof already naming the public root was never bound to
+			// this physical caller; it must not become valid after remap.
+			delete(envelope, "source_permission")
+		}
+	}
+	envelope["session_id"], _ = json.Marshal(rootSession)
+	return nil
 }
 
 func (s *Service) logicalInteractionAnswer(ctx context.Context, id string, r proto.Resolution, next func() error) error {
@@ -191,16 +208,17 @@ func (s *Service) logicalInteractionAnswer(ctx context.Context, id string, r pro
 		return next()
 	}
 	st := s.store().(logicalConversationStore)
-	return st.WithConversationEpoch(ctx, route.MachineID, route.SessionID, route.Epoch, func(c *db.LogicalConversation) error {
-		a, ok := c.Active()
-		if !ok || !s.physicalSameMachine(a.MachineID, route.PhysicalMachine) || a.SessionID != route.PhysicalSession {
-			return logicalRefusal(ctx, "retired")
-		}
-		if c.Switch != nil && c.Switch.Phase != "active" {
-			return logicalRefusal(ctx, "busy")
-		}
-		return next()
-	})
+	// The answer travels to the node under a short control lease: no switch can begin between this check and its
+	// delivery, and no connection is held while it goes (#18578).
+	lease, c, err := s.acquireLogicalLease(ctx, st, route.MachineID, route.SessionID, route.Epoch, db.LeaseControl, "interaction.answer", "", false)
+	if err != nil {
+		return err
+	}
+	defer lease.release()
+	if err := s.logicalSegmentCurrent(ctx, c, route.PhysicalMachine, route.PhysicalSession, true); err != nil {
+		return err
+	}
+	return next()
 }
 
 func (s *Service) NodeAnswer(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
@@ -269,13 +287,20 @@ func (s *Service) logicalPublishInteraction(ctx context.Context, ix proto.Intera
 		return false, logicalRefusal(ctx, "unavailable")
 	}
 	fresh := false
-	err = st.WithConversationEpoch(ctx, route.MachineID, route.SessionID, route.Epoch, func(c *db.LogicalConversation) error {
-		a, ok := c.Active()
-		if !ok || !s.physicalSameMachine(a.MachineID, route.PhysicalMachine) || a.SessionID != route.PhysicalSession || ix.MachineID != route.MachineID || ix.SessionID != route.SessionID {
+	// A short control lease covers the read-check-insert below: a switch cannot begin between the freshness check
+	// and the insertion, and once the pending card is in, it fences the switch itself. Only database statements
+	// run under it; no transaction stays open.
+	lease, c, err := s.acquireLogicalLease(ctx, st, route.MachineID, route.SessionID, route.Epoch, db.LeaseControl, "interaction.publish", "", false)
+	if err != nil {
+		return false, err
+	}
+	defer lease.release()
+	err = func() error {
+		if ix.MachineID != route.MachineID || ix.SessionID != route.SessionID {
 			return logicalRefusal(ctx, "retired")
 		}
-		if c.Switch != nil && c.Switch.Phase != "active" {
-			return logicalRefusal(ctx, "busy")
+		if err := s.logicalSegmentCurrent(ctx, c, route.PhysicalMachine, route.PhysicalSession, true); err != nil {
+			return err
 		}
 		record, err := cards.InteractionRecord(ctx, ix.ID)
 		if err != nil {
@@ -328,6 +353,6 @@ func (s *Service) logicalPublishInteraction(ctx context.Context, ix proto.Intera
 			return fmt.Errorf("%w: %s", errInteractionIDReused, ix.ID)
 		}
 		return nil
-	})
+	}()
 	return fresh, err
 }

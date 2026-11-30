@@ -31,7 +31,8 @@ func (s *Service) handOverUnreviewed(ctx context.Context, now time.Time) {
 		return
 	}
 	statuses := map[string]string{} // each side conversation's gone/archived status is checked once
-	away := map[string]bool{}       // each live side conversation is asked after once
+	originKnown := map[string]bool{}
+	away := map[string]bool{} // each live side conversation is asked after once
 	for _, t := range s.todosOf(ctx, "*") {
 		v := t.Supervision
 		if v == nil || t.closedForGood() {
@@ -43,8 +44,11 @@ func (s *Service) handOverUnreviewed(ctx context.Context, now time.Time) {
 		}
 		status, checked := statuses[side]
 		if !checked {
-			status = s.sideConversationStatus(ctx, cfg, side)
+			status, originKnown[side] = s.sideConversationStatusKnown(ctx, cfg, side)
 			statuses[side] = status
+		}
+		if !originKnown[side] {
+			continue // an unreadable origin book holds both immediate and review-timeout handover
 		}
 		if status != "" {
 			s.handOverSideTask(ctx, t, side, cfg.Main, status)
@@ -68,6 +72,9 @@ func (s *Service) handOverArchivedSide(ctx context.Context, id string) {
 	if cfg.Main == "" || !s.sideSupervisor(ctx, cfg, id) {
 		return
 	}
+	if _, known := s.inboxOrigin(ctx, cfg.MachineID, id); !known {
+		return // retry through the next watch after the origin book recovers
+	}
 	for _, t := range s.todosOf(ctx, "*") {
 		if t.closedForGood() || t.Supervision == nil || t.Supervision.Supervisor != id {
 			continue
@@ -83,43 +90,74 @@ func (s *Service) sideSupervisor(ctx context.Context, cfg Settings, supervisor s
 		!s.isLeaderRef(supervisor)
 }
 
-// sideConversationStatus returns "archived" when id is archived, "gone" when the machine confirms id is missing or no
-// longer an assistant conversation, or "" when id is live or cannot be determined right now.
+// sideDigestWaits reports that a side conversation must not receive a supervision digest. Inbox handling conversations
+// are read-only, and archived/deleted/gone conversations stay asleep until handOverSideTask moves the ledger. Unknown
+// origin also waits; inconclusive session or runtime inventory keeps the existing routing behavior.
+func (s *Service) sideDigestWaits(ctx context.Context, cfg Settings, id string) bool {
+	if !s.sideSupervisor(ctx, cfg, id) {
+		return false
+	}
+	status, known := s.sideConversationStatusKnown(ctx, cfg, id)
+	return !known || status != ""
+}
+
+// sideConversationStatus returns "archived" when id is archived or is an Inbox handling conversation, "gone" when
+// the machine confirms id is deleted, missing or no longer an assistant conversation, or "" when id is live or cannot
+// be determined right now.
 func (s *Service) sideConversationStatus(ctx context.Context, cfg Settings, id string) string {
+	status, _ := s.sideConversationStatusKnown(ctx, cfg, id)
+	return status
+}
+
+// sideConversationStatusKnown additionally reports whether the origin book was read. Unknown holds both handover kinds.
+func (s *Service) sideConversationStatusKnown(ctx context.Context, cfg Settings, id string) (status string, known bool) {
+	inbox, known := s.inboxOrigin(ctx, cfg.MachineID, id)
+	if !known {
+		return "", false
+	}
+	if inbox {
+		return "archived", true
+	}
 	if s.isArchived(id) {
-		return "archived"
+		return "archived", true
 	}
 	if cfg.MachineID == "" {
-		return ""
+		return "", true
 	}
 	if c, ok := s.session(ctx, cfg.MachineID, id); ok {
-		if !c.Assistant {
-			return "gone"
+		if c.IsDeleted() || !c.Assistant {
+			return "gone", true
 		}
-		return ""
+		if c.Archived {
+			return "archived", true
+		}
+		return "", true
 	}
 	if d, ok := s.device(ctx, cfg.MachineID); !ok || !d.Online || !d.Reachable {
-		return ""
+		return "", true
 	}
 	list, err := s.sessions(ctx, cfg.MachineID)
 	if err != nil {
-		return ""
+		return "", true
 	}
 	for _, c := range list {
 		if c.SessionID == id {
-			if !c.Assistant {
-				return "gone"
+			if c.IsDeleted() || !c.Assistant {
+				return "gone", true
 			}
-			return ""
+			if c.Archived {
+				return "archived", true
+			}
+			return "", true
 		}
 	}
 	if _, deleted, err := s.deletedConversation(ctx, cfg.MachineID, id); err == nil && deleted {
-		return "gone"
+		return "gone", true
 	}
 	if sideRuntimeInventoryReady(id, list) {
-		return "gone"
+		return "gone", true
 	}
-	return ""
+	return "", true
 }
 
 // conversationAway: conversation id of the assistant's machine is not in a turn, as far as the machine can say: it is

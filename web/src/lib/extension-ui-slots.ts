@@ -1,7 +1,7 @@
 // The sidebar and Overview need extension slot metadata before a page renders.
 import { api } from "./api";
 import { extRoot } from "./extension-api";
-import { itemHeaders } from "./manager-choice";
+import { stampedHeaders } from "./manager-choice";
 
 export type UITone = "neutral" | "positive" | "caution" | "danger";
 
@@ -51,7 +51,10 @@ export function uiPlaces(placement: string, launcher?: string, machine?: string,
   if (!placement || placement === "overview_card") q.set("pages_overview", "1");
   if (launcher) q.set("launcher", launcher);
   if (machine) q.set("machine", machine);
-  return api<{ ui?: UIPlace[] }>(`${extRoot()}/-/ui${q.size ? `?${q}` : ""}`, { headers: itemHeaders(manager) }).then((r) => (Array.isArray(r.ui) ? r.ui.map(placeOf) : []));
+  // A slot refresh must start a new read even while the previous list is in flight.
+  return api<{ ui?: UIPlace[] }>(`${extRoot()}/-/ui${q.size ? `?${q}` : ""}`, {
+    headers: stampedHeaders(manager), dedupe: !!placement,
+  }).then((r) => (Array.isArray(r.ui) ? r.ui.map(placeOf) : []));
 }
 
 /** A place as either kind of hub lists it: the extension's id and name under the new keys (an older hub says plugin,

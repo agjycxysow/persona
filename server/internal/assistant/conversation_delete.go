@@ -278,6 +278,8 @@ func (s *Service) deletionRows(ctx context.Context, machine string, list []proto
 }
 
 func (s *Service) deleteConversation(ctx context.Context, machine, id string) error {
+	// Writes still out on a node for it come back first, with no lock held (conversation_inflight.go).
+	s.conversationsOut.drain(ctx, id, conversationDeleteDrain)
 	// Main replacement and sending cannot race the eligibility check and commit.
 	s.main.mu.Lock()
 	defer s.main.mu.Unlock()
@@ -299,6 +301,9 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 			s.refreshDurableConversationDeletion(ctx, machine, id, row)
 		}
 		return s.finishDeletedConversation(ctx, machine, id)
+	}
+	if s.conversationsOut.busy(id) { // a write is still out on a node for it
+		return &rpc.Error{Code: "conversation_busy", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.busy")}
 	}
 	cfg := s.settings(ctx)
 	if cfg.Main == id || s.isBackground(ctx, id) {
@@ -531,21 +536,7 @@ func (s *Service) conversationParamsAvailable(ctx context.Context, machine strin
 			return nil
 		}
 	}
-	var ids [3]string
-	if p, ok := params.(map[string]any); ok {
-		ids[0], _ = p["session_id"].(string)
-		ids[1], _ = p["resume_session_id"].(string)
-		ids[2], _ = p["new_session_id"].(string)
-	} else {
-		b, _ := json.Marshal(params)
-		var p struct {
-			SessionID string `json:"session_id"`
-			Resume    string `json:"resume_session_id"`
-			New       string `json:"new_session_id"`
-		}
-		_ = json.Unmarshal(b, &p)
-		ids = [3]string{p.SessionID, p.Resume, p.New}
-	}
+	ids := conversationParamIDs(params)
 	for _, id := range ids {
 		if id == "" {
 			continue

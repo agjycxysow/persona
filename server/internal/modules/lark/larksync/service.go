@@ -288,6 +288,48 @@ func (st *syncState) imPollEnabled() bool {
 	return st.prefs.IMPoll == nil || *st.prefs.IMPoll
 }
 
+// botScopesVerified reports whether botID has at least one authorized binding and every authorized binding
+// of botID holds recorded GrantedScopes satisfying its effective tier (no missing scopes and not in
+// HealthScopeMissing). Used to clear stale ApprovalDegraded once OAuth/device-flow tokens prove complete
+// permissions (for example, apps without application:application:patch that fell back to device flow).
+func (st *syncState) botScopesVerified(botID string) bool {
+	hasAuthorized := false
+	for _, b := range st.bindings {
+		if b.BotID != botID || !b.authorized() {
+			continue
+		}
+		hasAuthorized = true
+		if len(b.GrantedScopes) == 0 || b.Health == larksyncwire.HealthScopeMissing {
+			return false
+		}
+		tier := b.Tier
+		if !larksyncwire.ValidTier(tier) {
+			tier = st.tierOf(botID)
+		}
+		if len(larksyncwire.MissingScopes(tier, b.GrantedScopes)) > 0 {
+			return false
+		}
+	}
+	return hasAuthorized
+}
+
+// clearDegradedIfVerified promotes a bot's persisted ApprovalDegraded to ApprovalReady when its authorized
+// bindings prove complete scopes for their tiers. ApprovalAwaiting is left untouched until admin approval.
+func (st *syncState) clearDegradedIfVerified(botID string) {
+	if !st.botScopesVerified(botID) {
+		return
+	}
+	if botID == larksyncwire.PrimaryBot {
+		if st.prefs.PrimaryApproval == larksyncwire.ApprovalDegraded {
+			st.prefs.PrimaryApproval = larksyncwire.ApprovalReady
+		}
+		return
+	}
+	if bot := st.bot(botID); bot != nil && bot.Approval == larksyncwire.ApprovalDegraded {
+		bot.Approval = larksyncwire.ApprovalReady
+	}
+}
+
 // Service is the Lark user sync running inside the extension manager: the bindings' runtimes, the settings' lock,
 // the routes, the connector and the scheduler.
 type Service struct {

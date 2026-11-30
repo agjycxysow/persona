@@ -23,7 +23,8 @@ import (
 // Listing, state, plain-text reads, prompts and keys, process → session, events, closing; starting and renaming through
 // the app's layout document (hostherdrcore_launch.go). No colors, no typing without submitting, no live stream.
 type herdrCoreHost struct {
-	c *herdrcore.Client
+	c         *herdrcore.Client
+	listProcs func(context.Context) (map[int]proc, error) // nil uses listProcs; overridden in tests
 
 	mu       sync.Mutex
 	failedAt time.Time // when the last terminal.list failed (failErr), for Agents right after a failed Snapshot
@@ -99,7 +100,7 @@ func (h *herdrCoreHost) terminals(ctx context.Context) ([]herdrcore.Terminal, er
 			out = append(out, t)
 		}
 	}
-	agentForegrounds(out)
+	agentForegrounds(ctx, out, h.listProcs)
 	return out, nil
 }
 
@@ -110,7 +111,7 @@ func (h *herdrCoreHost) get(ctx context.Context, terminal string) (*herdrcore.Te
 		return nil, err
 	}
 	one := []herdrcore.Terminal{*t}
-	agentForegrounds(one)
+	agentForegrounds(ctx, one, h.listProcs)
 	return &one[0], nil
 }
 

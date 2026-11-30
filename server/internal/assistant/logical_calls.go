@@ -53,7 +53,14 @@ type logicalTransportKey struct{}
 
 // This is the single raw source boundary. Its callers have already resolved and
 // fenced public identity; it never re-applies a physical session's model or role.
-func (s *Service) logicalPhysical(ctx context.Context, machine, method string, params any) (json.RawMessage, error) {
+// It takes no plain context: pc names the basis of the call (an execution lease, a
+// switch-protocol step or a read), and is refused without one (physical_ctx.go).
+func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params any) (json.RawMessage, error) {
+	ctx, err := pc.admit(method)
+	if err != nil {
+		return nil, err
+	}
+	params = pc.fenceParams(method, params)
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
@@ -193,22 +200,27 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		s.logical.mu.Unlock()
 	}
 	var out json.RawMessage
-	withEpoch := st.WithConversationEpoch
+	// Every execution takes a short durable lease (#18578) instead of the FOR SHARE transaction it used to hold
+	// across the node call: acquire (one short transaction) -> deliver with no transaction open -> release.
+	kind, drained := db.LeaseControl, false
+	if logicalSendMethod(method) {
+		kind = db.LeaseSend
+	}
 	var a2aMachine string
 	if a2aDeliveryMethod(method) {
 		a2aMachine = active.MachineID
 		if !s.a2aMachineAllowed(ctx, s.a2aConfig(ctx), a2aMachine) {
 			return nil, true, logicalRefusal(ctx, "unavailable")
 		}
-		// The epoch lock holds a database connection across the node call.
-		// Leave room in the pool for callbacks and regular conversation traffic.
+		// Bound concurrent background deliveries per manager. This no longer guards the pool (a lease holds no
+		// connection); it keeps one busy peer from queueing unbounded node calls.
 		select {
 		case s.a2aLogicalWrites <- struct{}{}:
 			defer func() { <-s.a2aLogicalWrites }()
 		default:
 			return nil, true, logicalRefusal(ctx, "busy")
 		}
-		withEpoch = st.WithDrainedConversationEpoch
+		kind, drained = db.LeaseA2A, true
 	}
 	// The queue may outlive these permissions and dispatch to another physical segment. Its
 	// durable payload and receipt always use the ordinary text prepared by the manager.
@@ -218,7 +230,8 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		p["text"] = diagnostic.plain
 	}
 	dispatched := false
-	deliver := func(current *db.LogicalConversation) error {
+	deliver := func(lease *heldLease, current *db.LogicalConversation) error {
+		ctx := lease.ctx
 		active, ok = current.Active()
 		if !ok {
 			return logicalRefusal(ctx, "unavailable")
@@ -306,7 +319,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 			}
 		}
 		if logicalSendMethod(method) && logicalSourceMayBeRetired(current) {
-			if _, err := s.logicalPhysical(ctx, active.MachineID, "assistant.segment.restore", map[string]any{"session_id": active.SessionID}); err != nil {
+			if _, err := s.logicalPhysical(lease.physical(), active.MachineID, "assistant.segment.restore", map[string]any{"session_id": active.SessionID}); err != nil {
 				return err
 			}
 		}
@@ -321,7 +334,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		physical := cloneLogicalParams(p, active)
 		if withDiagnostic && active.MachineID == machine && active.SessionID == id {
-			// This delivery neither queues nor changes the verified recipient, under the same epoch lock.
+			// This delivery neither queues nor changes the verified recipient, under the same execution lease.
 			physical["text"] = diagnostic.block + diagnostic.plain
 		}
 		for _, key := range []string{"at_item_id", "answer_again_after"} {
@@ -352,7 +365,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		var e error
 		dispatched = true
-		out, e = s.logicalPhysical(ctx, active.MachineID, method, physical)
+		out, e = s.logicalPhysical(lease.physical(), active.MachineID, method, physical)
 		if e == nil && method == "session.modes" {
 			if modes, ok := s.store().(logicalModesStore); ok {
 				value := func(key string) *string {
@@ -368,14 +381,22 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		}
 		return e
 	}
+	withEpoch := func(epoch int64) error {
+		lease, current, err := s.acquireLogicalLease(ctx, st, machine, id, epoch, kind, method, "", drained)
+		if err != nil {
+			return err
+		}
+		defer lease.release()
+		return deliver(lease, current)
+	}
 	epoch := c.Epoch
-	err = withEpoch(ctx, machine, id, epoch, deliver)
+	err = withEpoch(epoch)
 	if logicalSendMethod(method) && !dispatched && errors.Is(err, db.ErrConversationEpoch) {
 		// A switch activated between the read above and the lock: the message is not refused for that. It goes once more
 		// at the conversation's new epoch, where the queue or the new segment takes it (the 409s a switch used to cause).
 		if next, rerr := st.LogicalConversation(ctx, machine, id); rerr == nil && next != nil && !next.Deleted && next.Epoch != epoch {
 			c, epoch = next, next.Epoch
-			err = withEpoch(ctx, machine, id, epoch, deliver)
+			err = withEpoch(epoch)
 		}
 	}
 	if errors.Is(err, db.ErrConversationEpoch) || errors.Is(err, db.ErrConversationSwitchBusy) {

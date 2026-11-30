@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -13,26 +14,27 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 )
 
+func normalizeExplicitRoot(home, root string) string {
+	if root == "~" {
+		return home
+	}
+	if strings.HasPrefix(root, "~/") {
+		return filepath.Join(home, root[2:])
+	}
+	if !filepath.IsAbs(root) {
+		return filepath.Join(home, root)
+	}
+	return filepath.Clean(root)
+}
+
 func explicitRoot(home string) string {
 	if root := Getenv("PERSONA_HOME"); root != "" {
-		if root == "~" {
-			return home
-		}
-		if strings.HasPrefix(root, "~/") {
-			return filepath.Join(home, root[2:])
-		}
-		if !filepath.IsAbs(root) {
-			return filepath.Join(home, root)
-		}
-		return filepath.Clean(root)
+		return normalizeExplicitRoot(home, root)
 	}
 	return ""
 }
 
-func DataDir(home string) string {
-	if root := explicitRoot(home); root != "" {
-		return root
-	}
+func defaultDataDir(home string) string {
 	current, legacy := filepath.Join(home, ".persona"), filepath.Join(home, compat.StateDir)
 	if _, err := os.Lstat(legacy); err == nil {
 		if a, err := os.Stat(current); err == nil {
@@ -43,6 +45,40 @@ func DataDir(home string) string {
 		return legacy
 	}
 	return current
+}
+
+func DataDir(home string) string {
+	if root := explicitRoot(home); root != "" {
+		return root
+	}
+	return defaultDataDir(home)
+}
+
+// MacServiceDataDir resolves PERSONA_HOME for --mac-service using the precedence:
+//  1. Explicit PERSONA_HOME in process env (empty string selects the default root)
+//  2. ~/.config/persona/mac-service.json (respecting XDG_CONFIG_HOME)
+//  3. Legacy ~/Library/LaunchAgents/com.persona.node.plist (or compat.NodeLabel) EnvironmentVariables.PERSONA_HOME
+//  4. Default ~/.persona
+func MacServiceDataDir(home string) (string, error) {
+	if explicit, ok := LookupEnv("PERSONA_HOME"); ok {
+		if explicit != "" {
+			return normalizeExplicitRoot(home, explicit), nil
+		}
+		return defaultDataDir(home), nil
+	}
+	if profilePath := MacServiceProfilePath(home); profilePath != "" {
+		profile, err := LoadMacServiceProfile(profilePath)
+		if err == nil {
+			return profile.PersonaHome(), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	if legacy := legacyMacNodePersonaHome(home); legacy != "" {
+		return legacy, nil
+	}
+	return defaultDataDir(home), nil
 }
 
 func HomeDir() string {

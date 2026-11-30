@@ -132,7 +132,10 @@ func (s *Service) inboxMailBody(ctx context.Context, ref assistantwire.InboxMail
 
 type inboxExpectedSenderKey struct{}
 
-var errInboxSenderChanged = i18n.Err("assistant-outbound.scope_changed")
+var (
+	errInboxSenderChanged       = i18n.Err("assistant-outbound.scope_changed")
+	errOutboundUpgradeTransport = errors.New("message not sent: upgrade the extension manager before using outward-message settings")
+)
 
 // connectorReply sends a reply (or a document's status moves) through connector source at the hub, once per sendID
 // ("": no such guard; inboxSent).
@@ -169,12 +172,12 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 			SenderIdentity bool `json:"sender_identity"`
 		}
 		if err := s.appCall(ctx, AppInbox, assistantwire.InboxMessagePolicy, map[string]any{}, &policy); err != nil || !policy.SenderIdentity {
-			return false, errors.New("message not sent: upgrade the extension manager before using outward-message settings")
+			return false, errOutboundUpgradeTransport
 		}
 	}
-	send := func() (bool, error) {
+	send := func() (bool, string, error) {
 		err := s.appCall(ctx, AppInbox, inboxReplyMethod, params, &sent)
-		return sent.Already, err
+		return sent.Already, sent.MessageRef, err
 	}
 	var err error
 	var already bool
@@ -192,7 +195,7 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 			return false, unrecordedSuggestionReply()
 		}
 	} else {
-		already, err = send()
+		already, _, err = send()
 	}
 	s.inboxSent(sent, sendID)
 	return already, err

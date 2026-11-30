@@ -37,5 +37,7 @@
   "answer_recorded": "Answer recorded.",
   "open_link": "Open link",
   "open_link_host": "Open link · {host}",
-  "open_link_aria": "Open {label}"
+  "open_link_aria": "Open {label}",
+  "show_more": "Show full text",
+  "show_less": "Show less"
 }

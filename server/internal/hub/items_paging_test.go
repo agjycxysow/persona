@@ -231,3 +231,45 @@ func TestStrictExportTranscriptHubContract(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionItemsPreservesCommittedToSeqWhenPresent(t *testing.T) {
+	for _, committed := range []*int{nil, func() *int { v := 2; return &v }()} {
+		name := "absent"
+		if committed != nil {
+			name = "present"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := wireNodeRPC(t, func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+				out := map[string]any{
+					"items":    []proto.Item{{ID: "i#0", Seq: 9, Role: "assistant", Kind: "text", Text: "live"}},
+					"has_more": false,
+					"history":  "agy:s1:projected:live1",
+					"to_seq":   9,
+				}
+				if committed != nil {
+					out["committed_to_seq"] = *committed
+				}
+				return out, nil
+			})
+			h := &Hub{}
+			req := httptest.NewRequest("GET", "/api/v1/sessions/m1/s1/items?turns=1&lazy_images=1", nil)
+			req.SetPathValue("sid", "s1")
+			w := httptest.NewRecorder()
+			h.sessionItems(w, req, m)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			_, has := got["committed_to_seq"]
+			if committed == nil && has {
+				t.Fatalf("committed_to_seq should be omitted when absent, got %v", got)
+			}
+			if committed != nil && (!has || got["committed_to_seq"] != float64(*committed) || got["to_seq"] != float64(9)) {
+				t.Fatalf("expected committed_to_seq=%d and to_seq=9, got %v", *committed, got)
+			}
+		})
+	}
+}

@@ -231,50 +231,63 @@ retry once permissions recover. The scope packs and all three manual setup guide
 
 #### Sync API scope audit
 
-Checked against the official Feishu Open Platform API pages on 2026-11-25. Each row lists a sufficient read
-permission from that endpoint's alternatives, not every possible broader permission or unused response-field scope.
-The API access permission for contacts and its name-field permission are both needed. A document's own sharing,
-export restrictions and the tenant's contact visibility still apply after scopes are granted.
+Checked against the official Feishu Open Platform API pages on 2026-11-30. Each row lists the preferred fine-grained
+read-only scope requested by Persona alongside officially documented read-only equivalents (such as legacy coarse-grained
+read-only scopes) accepted by `larksyncwire.MissingScopes`. The API access permission for contacts and its name-field
+permission are both needed. A document's own sharing, export restrictions and the tenant's contact visibility still
+apply after scopes are granted.
 
-| Reader (official API reference) | Sufficient requested user scope | Tier |
-| --- | --- | --- |
-| [Drive listing](https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/list) | `drive:drive:readonly` | Both |
-| [Linked file metadata](https://open.feishu.cn/document/server-docs/docs/drive-v1/file/batch_query) | `drive:drive.metadata:readonly` | Both |
-| [Readable text download](https://open.feishu.cn/document/server-docs/docs/drive-v1/download/download) | `drive:drive:readonly` or `drive:file:download` | Both |
-| [Docx metadata](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/get) | `docx:document:readonly` | Both |
-| [Docx blocks](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list) | `docx:document:readonly` | Both |
-| [Docx raw content fallback](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content) | `docx:document:readonly` | Both |
-| [Sheet list](https://open.feishu.cn/document/server-docs/docs/sheets-v3/spreadsheet-sheet/query) | `sheets:spreadsheet:readonly` or `drive:drive:readonly` | Both |
-| [Sheet values](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range) | `sheets:spreadsheet:readonly` or `drive:drive:readonly` | Both |
-| [Base tables](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/list) | `bitable:app:readonly` | Both |
-| [Base records](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table-record/list) | `bitable:app:readonly` | Both |
-| [Wiki spaces](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list) | `wiki:wiki:readonly` or `wiki:space:retrieve` | Both |
-| [Wiki children](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list) | `wiki:wiki:readonly` or `wiki:node:retrieve` | Both |
-| [Wiki link resolution](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/get_node) | `wiki:wiki:readonly` | Both |
-| [Minutes metadata](https://open.feishu.cn/document/server-docs/minutes-v1/minute/get) | `minutes:minutes:readonly` | Both |
-| [Minutes transcript](https://open.feishu.cn/document/minutes-v1/minute-transcript/get) | `minutes:minutes.transcript:export` | Both |
-| [Document search (shared documents)](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/search-v2/doc_wiki/search) | `search:docs:read` | Both |
-| [Minutes search](https://open.feishu.cn/document/minutes-v1/minute/search) | `minutes:minutes.search:read` | Both |
-| [Message search and p2p discovery](https://open.feishu.cn/document/server-docs/search-v2/suite-search/create) | `search:message` | Full |
-| [Chat listing](https://open.feishu.cn/document/server-docs/group/chat/list) | `im:chat:read` or `im:chat:readonly` | Full |
-| [Chat name fallback](https://open.feishu.cn/document/server-docs/group/chat/get) | `im:chat:readonly` | Full |
-| [Chat history](https://open.feishu.cn/document/server-docs/im-v1/message/list) | `im:message:readonly` | Full |
-| [Search hit message](https://open.feishu.cn/document/server-docs/im-v1/message/get) | `im:message:readonly` | Full |
-| [Lazy message attachment](https://open.feishu.cn/document/server-docs/im-v1/message/get-2) | `im:message:readonly` | Full |
-| [Sender name API access](https://open.feishu.cn/document/server-docs/contact-v3/user/get) | `contact:contact.base:readonly` | Full |
-| [Sender name field](https://open.feishu.cn/document/server-docs/contact-v3/user/get) | `contact:user.base:readonly` | Full |
+| Reader (official API reference) | Preferred requested user scope | Officially documented read-only equivalents | Tier |
+| --- | --- | --- | --- |
+| [Drive listing](https://open.feishu.cn/document/server-docs/docs/drive-v1/folder/list) | `space:document:retrieve` | `drive:drive:readonly` | Both |
+| [Linked file metadata](https://open.feishu.cn/document/server-docs/docs/drive-v1/file/batch_query) | `drive:drive.metadata:readonly` | — | Both |
+| [Readable text download](https://open.feishu.cn/document/server-docs/docs/drive-v1/download/download) | `drive:file:download` | `drive:file:readonly`, `drive:drive:readonly` | Both |
+| [Docx metadata](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/get) | `docx:document:readonly` | — | Both |
+| [Docx blocks](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/list) | `docx:document:readonly` | — | Both |
+| [Docx raw content fallback](https://open.feishu.cn/document/server-docs/docs/docs/docx-v1/document/raw_content) | `docx:document:readonly` | — | Both |
+| [Sheet list](https://open.feishu.cn/document/server-docs/docs/sheets-v3/spreadsheet-sheet/query) | `sheets:spreadsheet:readonly` | `drive:drive:readonly` (`sheets:spreadsheet:read` covers list only, not values) | Both |
+| [Sheet values](https://open.feishu.cn/document/server-docs/docs/sheets-v3/data-operation/reading-a-single-range) | `sheets:spreadsheet:readonly` | `drive:drive:readonly` | Both |
+| [Base tables](https://open.feishu.cn/document/server-docs/docs/bitable-v1/app-table/list) | `base:table:read` | `bitable:app:readonly` | Both |
+| [Base records](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/bitable-v1/app-table-record/search) | `base:record:retrieve` | `bitable:app:readonly` | Both |
+| [Wiki spaces](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space/list) | `wiki:space:retrieve` | `wiki:wiki:readonly` | Both |
+| [Wiki children](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/list) | `wiki:node:retrieve` | `wiki:wiki:readonly` | Both |
+| [Wiki link resolution](https://open.feishu.cn/document/server-docs/docs/wiki-v2/space-node/get_node) | `wiki:node:read` | `wiki:wiki:readonly` | Both |
+| [Minutes metadata](https://open.feishu.cn/document/server-docs/minutes-v1/minute/get) | `minutes:minutes.basic:read` | `minutes:minutes:readonly` | Both |
+| [Minutes transcript](https://open.feishu.cn/document/minutes-v1/minute-transcript/get) | `minutes:minutes.transcript:export` | `minutes:minute:download` | Both |
+| [Document search (shared documents)](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/search-v2/doc_wiki/search) | `search:docs:read` | — | Both |
+| [Minutes search](https://open.feishu.cn/document/minutes-v1/minute/search) | `minutes:minutes.search:read` | — | Both |
+| [Message search and p2p discovery](https://open.feishu.cn/document/server-docs/search-v2/suite-search/create) | `search:message` | — | Full |
+| [Chat listing](https://open.feishu.cn/document/server-docs/group/chat/list) | `im:chat:read` | `im:chat:readonly` | Full |
+| [Chat name fallback](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/chat/get) | `im:chat:read` | `im:chat:readonly` | Full |
+| [Chat members fallback](https://open.feishu.cn/document/server-docs/group/chat-member/get) | `im:chat.members:read` | `im:chat:readonly` | Full |
+| [Chat history](https://open.feishu.cn/document/server-docs/im-v1/message/list) | `im:message:readonly` | — | Full |
+| [Search hit message](https://open.feishu.cn/document/server-docs/im-v1/message/get) | `im:message:readonly` | — | Full |
+| [Lazy message attachment](https://open.feishu.cn/document/server-docs/im-v1/message/get-2) | `im:message:readonly` | — | Full |
+| [Sender name API access](https://open.feishu.cn/document/server-docs/contact-v3/user/get) | `contact:contact.base:readonly` | — | Full |
+| [Sender name field](https://open.feishu.cn/document/server-docs/contact-v3/user/get) | `contact:user.base:readonly` | — | Full |
 
 Full also requests `im:message.group_msg:get_as_user` and `im:message.p2p_msg:get_as_user` for the
 [owner's group and direct-message history](https://open.feishu.cn/document/ukTMukTMukTM/uYTM5UjL2ETO14iNxkTN/scope-list).
 Both tiers request `offline_access` for refresh authorization; `docs:document.content:read` remains in the document
-pack for compatibility. Full retains `drive:file:download`; the document tier's existing `drive:drive:readonly`
-already covers the readable-file download endpoint. `wiki:node:retrieve` covers child listing, while
-`wiki:wiki:readonly` covers resolving a wiki link; these are different API requirements.
+pack for compatibility.
+
+Enterprise tenants often disallow legacy coarse-grained read-only scopes (`drive:drive:readonly`, `bitable:app:readonly`,
+`wiki:wiki:readonly`, `minutes:minutes:readonly`, `im:chat:readonly`) in favor of fine-grained read-only scopes. New
+registrations and scope additions (`ScopesFor`) therefore request the fine-grained scopes above, while
+`larksyncwire.MissingScopes` treats both the fine-grained scope and its officially documented legacy coarse equivalent as
+satisfied so existing bindings do not show false missing-permission warnings. When an existing binding re-authorizes,
+`larksyncwire.RequestScopesFor` preserves already-granted legacy coarse equivalents to avoid OAuth `20027` on apps that
+have not enabled the newer fine-grained names, while requesting fine-grained scopes for any missing requirement.
+
+Retained coarse scopes with no official fine-grained read-only alternative for the sync's endpoints:
+- `docx:document:readonly` (`docx/v1/documents/:id{,/blocks,/raw_content}` only list `docx:document` and `docx:document:readonly`).
+- `sheets:spreadsheet:readonly` (`sheets/v2/spreadsheets/:token/values/:range` only lists `sheets:spreadsheet{,:readonly}` and `drive:drive{,:readonly}`; `sheets:spreadsheet:read` covers only `sheets/v3/.../sheets/query`).
+- `im:message:readonly` (`im/v1/messages/:id` has no active finer read-only scope; `im:message.history:readonly` is marked historical/offline and does not cover `messages/:id`).
 
 `drive:drive:readonly` does **not** cover the batch metadata endpoint, which needs
 `drive:drive.metadata:readonly` (or the broader write scope). `contact:user.base:readonly` grants the name field,
-but querying another user's contact record also needs `contact:contact.base:readonly`. The p2p chat-name fallback
-needs `im:chat:readonly`, even though `im:chat:read` is sufficient for listing chats.
+but querying another user's contact record also needs `contact:contact.base:readonly`. `im:chat:read` covers both
+chat listing and `GET /open-apis/im/v1/chats/:chat_id`, while `im:chat.members:read` covers `GET /open-apis/im/v1/chats/:chat_id/members`.
 
 A missing permission appears as **Reauthorize to add missing permissions**, with **Authorize Again** available
 even when the grant is far from expiry. First publish/approve the app permissions, then authorize the expanded

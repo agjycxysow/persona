@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -145,11 +146,46 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 	return count
 }
 
-// resolveExecutionPool resolves a pool request to a concrete target with full diagnostics.
+// resolveExecutionPool resolves a pool request to a concrete target with full diagnostics without taking a reservation.
 func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, error) {
+	out, workingActive, err := s.resolveExecutionPoolWorking(ctx, req, lang)
+	if err != nil {
+		return out, err
+	}
+	if out.Kind == proto.ExecutionPoolNode {
+		total := workingActive + s.poolGroupClaims(poolAdmissionGroupName(out.PoolID))
+		out.ActiveTasks = total
+		out.Saturated = out.MaxConcurrentTasks > 0 && total >= out.MaxConcurrentTasks
+	}
+	return out, nil
+}
+
+// reserveExecutionPool resolves a pool request and, for runnable capped node pools, atomically claims one slot in
+// admission.groupClaims under admission.mu so concurrent HTTP starts cannot oversubscribe max_concurrent_tasks.
+func (s *Service) reserveExecutionPool(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, assistantwire.ExecutionPoolReservationID, error) {
+	out, workingActive, err := s.resolveExecutionPoolWorking(ctx, req, lang)
+	if err != nil {
+		return out, "", err
+	}
+	if out.Kind != proto.ExecutionPoolNode {
+		return out, "", nil
+	}
+	if out.Machine == "" || out.Verdict.Level == proto.CombinationBlocked || out.MaxConcurrentTasks <= 0 {
+		total := workingActive + s.poolGroupClaims(poolAdmissionGroupName(out.PoolID))
+		out.ActiveTasks = total
+		out.Saturated = out.MaxConcurrentTasks > 0 && total >= out.MaxConcurrentTasks
+		return out, "", nil
+	}
+	id, inFlight, ok := s.reservePoolGroupSlot(out.PoolID, workingActive, out.MaxConcurrentTasks)
+	out.ActiveTasks = inFlight
+	out.Saturated = !ok
+	return out, id, nil
+}
+
+func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, int, error) {
 	ep, ok := s.lookupEffectivePool(ctx, req.Pool)
 	if !ok {
-		return proto.ExecutionPoolResolveResult{}, errPoolNotFound
+		return proto.ExecutionPoolResolveResult{}, 0, errPoolNotFound
 	}
 	p := ep.config
 	cands := poolCandidates(p)
@@ -174,7 +210,7 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 			Level:       proto.CombinationAllowed,
 			Recommended: true,
 		}
-		return out, nil
+		return out, 0, nil
 	}
 
 	decl := s.execDecl(ctx)
@@ -300,7 +336,7 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 				}},
 			}
 		}
-		return out, nil
+		return out, active, nil
 	}
 
 	// Deterministic ranking:
@@ -375,7 +411,7 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 	default:
 		out.Reason = poolReasonFirst
 	}
-	return out, nil
+	return out, active, nil
 }
 
 // applyTaskPool resolves an optional PlanTask.Pool into machine and launch defaults.

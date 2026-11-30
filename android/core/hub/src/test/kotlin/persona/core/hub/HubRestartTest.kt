@@ -295,10 +295,19 @@ class HubRestartTest {
             fixture.reachable = false
             first.fail()
             fixture.scheduler.runCurrent()
+            assertTrue(fixture.connection.canWaitToSend())
+            assertTrue(fixture.connection.sendGraceRemainingMillis(messageAgeMillis = 0) > 7_000)
             fixture.pump(7_900)
             assertEquals(ConnectionState.Online, fixture.connection.state.value)
             fixture.pump(100)
             assertEquals(ConnectionState.Connecting, fixture.connection.state.value)
+            // After the 8s Online drop grace ends, a freshly created message still gets the 5s connecting grace,
+            // while a message older than 5s has 0 grace left; explicit offline network drops grace to 0 immediately.
+            assertEquals(5_000, fixture.connection.sendGraceRemainingMillis(messageAgeMillis = 0))
+            assertEquals(0, fixture.connection.sendGraceRemainingMillis(messageAgeMillis = 5_000))
+            fixture.connection.updateNetwork(HubNetwork("offline", available = false))
+            assertFalse(fixture.connection.canWaitToSend())
+            assertEquals(0, fixture.connection.sendGraceRemainingMillis(messageAgeMillis = 0))
         }
     }
 

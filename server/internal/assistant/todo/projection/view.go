@@ -24,7 +24,9 @@ import (
 // Someday; a zero time is none.
 type placement struct {
 	assistantwire.TodoSummary
+	boardSection         string
 	wait                 *assistantwire.TodoWait
+	blocker              *assistantwire.TodoActiveBlocker
 	deadline, wake, back time.Time
 }
 
@@ -49,14 +51,26 @@ func View(f Facts, now time.Time) assistantwire.TodoSummary {
 
 // place is f's placement at now, next_change_at included.
 func place(f *Facts, now time.Time) placement {
-	p := read(f, now).place()
+	r := read(f, now)
+	if f.Canonical != nil {
+		return r.canonicalPlace()
+	}
+	p := r.legacyPlace()
 	p.NextChangeAt = nextChange(f, now, p.TodoSummary)
 	return p
 }
 
-// place is the placement the rows and the steps give, without next_change_at.
+// place is used when rendering a related row without its next change.
 func (r *reading) place() placement {
-	p := r.withSteps(r.own())
+	if r.f.Canonical != nil {
+		return r.canonicalPlace()
+	}
+	return r.legacyPlace()
+}
+
+// legacyPlace is the old-client view and the upgrade path for rows with no materialized state.
+func (r *reading) legacyPlace() placement {
+	p := r.withSteps(r.legacyOwn())
 	if p.Section != assistantwire.TodoListSectionTodo {
 		return p
 	}
@@ -74,6 +88,9 @@ func (r *reading) place() placement {
 			p.Line = withArg(p.Line, "remaining", strconv.Itoa(remaining))
 		}
 		p.wait = copyWait(b)
+		if len(r.f.ActiveBlockers) > 0 {
+			p.blocker = &r.f.ActiveBlockers[0]
+		}
 	default:
 		return p
 	}
@@ -81,8 +98,8 @@ func (r *reading) place() placement {
 	return p
 }
 
-// own places the to-do by its own facts, rows 1 to 14.
-func (r *reading) own() placement {
+// legacyOwn places a to-do whose persisted state is not used by this client.
+func (r *reading) legacyOwn() placement {
 	if p, ok := r.closedWork(); ok { // rows 6, 7
 		return p
 	}
@@ -564,14 +581,9 @@ func (r *reading) canWait() (placement, bool) {
 // retries its moment's model failure; within each kind the first such run in the list's order (the newest link first)
 // decides. queued needs the start's admission queue, which the plan keeps and the list does not carry yet.
 func (r *reading) working() (placement, bool) {
-	if r.f.TodosV2 && r.f.ExternalRun != nil &&
-		(r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusRunning || r.f.ExternalRun.Status == assistantwire.TodoExternalRunStatusWaiting) {
-		text := r.f.ExternalRun.Summary
-		if text == "" {
-			text = string(r.f.ExternalRun.Status)
-		}
+	if externalRunActive(r.f) {
 		p := r.at(assistantwire.TodoPhaseWorking, assistantwire.TodoListSectionWorking, assistantwire.TodoReasonAgentRunning)
-		p.Line, p.Since = line(assistantwire.TodoLineKeyWorking, "run", r.f.ExternalRun.Source, "text", text), utc(r.f.ExternalRun.UpdatedAt)
+		r.externalRunWorkLine(&p)
 		return p, true
 	}
 	for _, rn := range r.runs {
@@ -816,16 +828,18 @@ func (r *reading) someday() (placement, bool) {
 // conversation handed it out) with no due date ahead, never an open concern, or any failed start, that nothing moved
 // for 48 hours; never while a computer one of its runs is on did not answer.
 func (r *reading) rest() placement {
-	f := r.f
 	p := r.at(assistantwire.TodoPhaseTodo, assistantwire.TodoListSectionTodo, assistantwire.TodoReasonRest)
-	if f.TodosV2 && f.ExternalRun != nil &&
-		(f.ExternalRun.Status == assistantwire.TodoExternalRunStatusFailed || f.ExternalRun.Status == assistantwire.TodoExternalRunStatusCancelled) {
-		p.Line, p.Since = line(assistantwire.TodoLineKeyFinished, "run", f.ExternalRun.Source), utc(f.ExternalRun.UpdatedAt)
-	}
-	failed := f.StartError != ""
+	r.externalRunEndLine(&p)
+	r.markInactive(&p)
+	return p
+}
+
+func (r *reading) markInactive(p *placement) {
+	f := r.f
+	failed := f.Canonical == nil && f.StartError != ""
 	linked := slices.ContainsFunc(f.Agents, func(a Agent) bool { return a.DismissedAt == nil })
 	if f.Unreached || !failed && (f.Kind == kindConcern || !linked && f.Origin == "") {
-		return p
+		return
 	}
 	from := r.last.Add(inactiveAfter)
 	if due, ok := dueEnd(f); ok && !failed && due.After(from) {
@@ -833,8 +847,9 @@ func (r *reading) rest() placement {
 	}
 	if !r.now.Before(from) {
 		p.Inactive = utc(r.last)
+	} else if f.Canonical != nil {
+		p.NextChangeAt = utc(from)
 	}
-	return p
 }
 
 // ---- steps ----

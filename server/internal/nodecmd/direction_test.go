@@ -26,7 +26,8 @@ func TestDirectionCommandsDispatch(t *testing.T) {
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestDirectionCommandsDispatch$")
-			cmd.Env = append(os.Environ(), "PERSONAD_TEST_DIRECTION_COMMAND="+tc.command)
+			// English whatever the machine's language: the usage line is matched as text.
+			cmd.Env = append(os.Environ(), "PERSONAD_TEST_DIRECTION_COMMAND="+tc.command, "PERSONA_LANG=en")
 			var stdout, stderr strings.Builder
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			if err := cmd.Run(); err != nil {

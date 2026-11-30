@@ -411,4 +411,121 @@ describe("Lark daily sync section", () => {
     await act(async () => confirmBtn.click());
     expect(api.removeSyncBinding).toHaveBeenCalledWith("primary~a1", client);
   });
+
+  it("shows exact missing_scopes for docs_standard and repairs them without upgrading to full_with_im", async () => {
+    vi.useFakeTimers();
+    const missing = ["search:docs:read", "minutes:minutes.search:read"];
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "degraded", primary: true, has_secret: true, missing_scopes: missing },
+      ],
+      bindings: [
+        binding({ key: "primary~a1", bot_id: "primary", tier: "docs_standard", health: "ok", granted_scopes: ["offline_access"], missing_scopes: missing }),
+      ],
+    }));
+
+    const row = rowOf("primary~a1");
+    const scopesBox = row.querySelector<HTMLElement>("[data-lark-sync-missing-scopes]")!;
+    expect(scopesBox).not.toBeNull();
+    expect(scopesBox.textContent).toContain("search:docs:read");
+    expect(scopesBox.textContent).toContain("minutes:minutes.search:read");
+    expect(scopesBox.textContent).toContain(t("settings-larksync.missing_scopes_intro", { count: 2, tier: t("settings-larksync.tier_docs") }));
+    // Bot block does not duplicate the scope list when its binding already displays them.
+    expect(host.querySelectorAll("[data-lark-sync-missing-scopes]")).toHaveLength(1);
+
+    // Click "Add missing permissions" on the docs_standard binding -> calls addSyncScopes with docs_standard (NOT full_with_im).
+    api.addSyncScopes.mockResolvedValue({
+      step: "register",
+      kind: "qr",
+      interval: 5,
+      link: "https://accounts.example.com/register?user_code=DOCS",
+      link_text: "Open",
+      qr: { size: 2, rows: ["10", "01"] },
+    });
+    const repairBtn = [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("settings-larksync.add_missing_scopes"))!;
+    expect(repairBtn).toBeDefined();
+    await act(async () => repairBtn.click());
+    expect(api.addSyncScopes).toHaveBeenCalledWith("primary", "docs_standard", client);
+    expect(text()).toContain(t("settings-larksync.step_scopes"));
+    expect(text()).toContain(t("settings-larksync.step_repair_scopes_hint", { tier: t("settings-larksync.tier_docs") }));
+    expect(host.querySelector(`svg[aria-label="${t("settings-larksync.qr_label")}"]`)).not.toBeNull();
+    expect(host.querySelector<HTMLAnchorElement>('a[href="https://accounts.example.com/register?user_code=DOCS"]')?.textContent).toBe("Open");
+
+    // Once confirmed in Lark, transitions automatically into re-authorization keeping docs_standard.
+    api.registerSyncBot.mockResolvedValueOnce({ done: true });
+    api.authorizeSyncBot.mockResolvedValue({ mode: "browser", url: "https://accounts.example.com/authorize?state=docs" });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(api.registerSyncBot).toHaveBeenCalledWith("primary", "register", client);
+    expect(api.authorizeSyncBot).toHaveBeenCalledWith("primary", expect.stringMatching(/\/lark-oauth$/), "docs_standard", client);
+    expect(text()).toContain(t("settings-larksync.authorize_title"));
+  });
+
+  it("makes the degraded badge clickable to start current-tier scope repair and transitions to authorize", async () => {
+    vi.useFakeTimers();
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "degraded", primary: true, has_secret: true },
+      ],
+      bindings: [],
+    }));
+
+    expect(text()).toContain(t("settings-larksync.degraded_add_scopes_hint", { tier: t("settings-larksync.tier_docs") }));
+    const badge = host.querySelector<HTMLButtonElement>('[data-lark-sync-add-scopes-badge="primary"]')!;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toContain(t("settings-larksync.approval_degraded"));
+
+    api.addSyncScopes.mockResolvedValue({ step: "register", kind: "qr", interval: 5, qr: { size: 2, rows: ["10", "01"] } });
+    await act(async () => badge.click());
+    expect(api.addSyncScopes).toHaveBeenCalledWith("primary", "docs_standard", client);
+    expect(host.querySelector(`svg[aria-label="${t("settings-larksync.qr_label")}"]`)).not.toBeNull();
+
+    // If the QR expires and the user retries, it restarts docs_standard scope repair without removing the bot or upgrading.
+    api.registerSyncBot.mockResolvedValueOnce({ step: "register", kind: "qr", interval: 5, qr: { size: 2, rows: ["10", "01"] }, error: "Expired" });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(text()).toContain("Expired");
+    await click(t("settings-larksync.start_again"));
+    expect(api.addSyncScopes).toHaveBeenCalledTimes(2);
+    expect(api.addSyncScopes).toHaveBeenLastCalledWith("primary", "docs_standard", client);
+    expect(api.removeSyncBot).not.toHaveBeenCalled();
+
+    api.registerSyncBot.mockResolvedValueOnce({ done: true });
+    api.authorizeSyncBot.mockResolvedValue({ mode: "browser", url: "https://accounts.example.com/authorize?state=d2" });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(api.authorizeSyncBot).toHaveBeenCalledWith("primary", expect.stringMatching(/\/lark-oauth$/), "docs_standard", client);
+  });
+
+  it("distinguishes auto-config ApprovalDegraded from missing user scopes and hides missing-scope UI when none are missing", async () => {
+    // Case 1: ApprovalDegraded only because auto-config failed, while binding already holds all granted_scopes (missing_scopes empty).
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "degraded", primary: true, has_secret: true },
+      ],
+      bindings: [
+        binding({ key: "primary~a1", bot_id: "primary", tier: "docs_standard", health: "ok", granted_scopes: ["offline_access", "drive:drive:readonly"] }),
+      ],
+    }));
+
+    expect(host.querySelector("[data-lark-sync-missing-scopes]")).toBeNull();
+    expect(rowOf("primary~a1").textContent).not.toContain(t("settings-larksync.add_missing_scopes"));
+    expect(text()).toContain(t("settings-larksync.degraded_auto_config_hint", { tier: t("settings-larksync.tier_docs") }));
+    expect(text()).not.toContain(t("settings-larksync.degraded_add_scopes_hint", { tier: t("settings-larksync.tier_docs") }));
+    expect(host.querySelector('[data-lark-sync-add-scopes-badge="primary"]')).not.toBeNull();
+
+    // Case 2: Healthy ready bot and binding with no missing scopes renders no missing-scope UI or degraded hints.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await draw(view({
+      bots: [
+        { bot_id: "primary", label: "", role: "chat_and_sync", tier: "docs_standard", approval: "ready", primary: true, has_secret: true },
+      ],
+      bindings: [
+        binding({ key: "primary~a1", bot_id: "primary", tier: "docs_standard", health: "ok", granted_scopes: ["offline_access"] }),
+      ],
+    }));
+
+    expect(host.querySelector("[data-lark-sync-missing-scopes]")).toBeNull();
+    expect(host.querySelector('[data-lark-sync-add-scopes-badge="primary"]')).toBeNull();
+    expect(text()).not.toContain(t("settings-larksync.add_missing_scopes"));
+    expect(text()).not.toContain(t("settings-larksync.approval_degraded"));
+  });
 });

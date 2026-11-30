@@ -1339,7 +1339,7 @@ it("keeps dictation in the draft until the edited text is sent", async () => {
     await act(async () => { mic.click(); });
     await waitForDictation(() => Boolean(recognition));
     expect(host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.disabled).toBe(true);
-    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.dictate_stop")}"]`)!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-dictation.stop")}"]`)!.click());
     expect(host.querySelector("textarea")!.value).toBe("Draft: spoken words");
     expect(send).not.toHaveBeenCalled();
     act(() => void sendDraft("dictate", { type: "replace", text: "Edited words" }));
@@ -1394,6 +1394,7 @@ it("keeps recognized words in the original draft when the conversation changes",
     await waitForDictation(() => Boolean(recognition));
     act(() => recognition.onresult({ results: [{ 0: { transcript: "kept words" }, isFinal: false }] }));
     render("dictate-after-switch");
+    expect(host.querySelector("textarea")!.readOnly).toBe(false);
     render("dictate-before-switch");
     expect(host.querySelector("textarea")!.value).toBe("kept words");
   } finally { vi.unstubAllGlobals(); }
@@ -1417,7 +1418,7 @@ it("appends to an unfocused draft and shows a working cancel icon", async () => 
     act(() => { input.setSelectionRange(0, 0); input.blur(); });
     await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.dictate")}"]`)!.click());
     await waitForDictation(() => Boolean(recognition));
-    const cancel = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.dictate_cancel")}"]`)!;
+    const cancel = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-dictation.cancel")}"]`)!;
     expect(cancel.querySelector("svg path")?.getAttribute("d")).toBeTruthy();
     act(() => recognition.onresult({ results: [{ 0: { transcript: "words" }, isFinal: false }] }));
     expect(input.value).toBe("existing words");
@@ -1429,9 +1430,9 @@ it("appends to an unfocused draft and shows a working cancel icon", async () => 
 });
 
 it.each([
-  ["not-allowed", "dictate_permission"],
-  ["speech-denied", "dictate_speech_permission"],
-  ["audio-capture", "dictate_no_mic"],
+  ["not-allowed", "permission"],
+  ["speech-denied", "speech_permission"],
+  ["audio-capture", "no_mic"],
 ])("shows the specific message for dictation error %s", async (code, key) => {
   type Event = import("../../../../spec/desktop-bridge").DesktopDictationEvent;
   let emit!: (event: Event) => void;
@@ -1449,7 +1450,7 @@ it.each([
       emit({ type: "error", code: code as "not-allowed" | "speech-denied" | "audio-capture" });
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    expect(toast).toHaveBeenLastCalledWith(t(`chat-composer.${key}`), "error");
+    expect(toast).toHaveBeenLastCalledWith(t(`chat-dictation.${key}`), "error");
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -1468,7 +1469,7 @@ it("shows the browser speech-service message for a network error", async () => {
     await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.dictate")}"]`)!.click());
     await waitForDictation(() => Boolean(recognition));
     await act(async () => { recognition.onerror({ error: "network" }); await new Promise(resolve => setTimeout(resolve, 0)); });
-    expect(toast).toHaveBeenLastCalledWith(t("chat-composer.dictate_network"), "error");
+    expect(toast).toHaveBeenLastCalledWith(t("chat-dictation.network"), "error");
   } finally { vi.unstubAllGlobals(); }
 });
 

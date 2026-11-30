@@ -2,9 +2,19 @@
 // TodoListFilterTests. Local times: these run in whatever zone the machine has, as the page does. Wednesday 2026-11-11,
 // noon, is "now"; weeks start on Monday (1) unless a case says otherwise.
 import { describe, expect, it } from "vitest";
-import { hiddenWaiting, listFilterCounts, matchesListFilter, sortTriageGroups, type TodoListFilter } from "./todo-list-filter";
+import {
+  buildChildrenByParent,
+  DEFAULT_STALE_HOURS,
+  hiddenWaiting,
+  isTodoStale,
+  listFilterCounts,
+  matchesListFilter,
+  parseStaleHours,
+  sortTriageGroups,
+  type TodoListFilter,
+} from "./todo-list-filter";
 import { supersededFailedStarts, triageTodos, type TriageGroup } from "./todo-triage";
-import type { Todo } from "./todos";
+import type { SessionLookup, Todo } from "./todos";
 
 const at = (day: number, hour = 9, month = 11) => new Date(2026, month - 1, day, hour).getTime();
 const NOW = at(11, 12);
@@ -52,7 +62,96 @@ describe("the list's filter by due date", () => {
   });
 
   it("counts what each filter would show", () => {
-    expect(listFilterCounts(LIST, NOW, MONDAY)).toEqual({ all: 12, no_due: 2, today: 4, week: 6, month: 9 });
+    expect(listFilterCounts(LIST, NOW, MONDAY)).toEqual({ all: 12, no_due: 2, today: 4, week: 6, month: 9, stale: 0 });
+  });
+});
+
+describe("the stale filter under todos_v2 (#18716)", () => {
+  const HOUR = 3_600_000;
+  const staleTodo = (id: string, hoursAgo: number, patch: Partial<Todo> = {}): Todo =>
+    todo(id, {
+      created_at: iso(NOW - (hoursAgo + 24) * HOUR),
+      updated_at: iso(NOW - hoursAgo * HOUR),
+      ...patch,
+    });
+
+  it("uses 72 h default, parses valid stored thresholds, and falls back on invalid inputs", () => {
+    expect(DEFAULT_STALE_HOURS).toBe(72);
+    expect(parseStaleHours(null)).toBe(72);
+    expect(parseStaleHours("")).toBe(72);
+    expect(parseStaleHours("48.5")).toBe(48.5);
+    for (const invalid of ["0", "-2", "abc", "Infinity", "NaN"]) {
+      expect(parseStaleHours(invalid)).toBe(72);
+    }
+  });
+
+  it("marks open inactive items strictly past 72 h as stale while excluding done, cancelled, someday, and future-scheduled items", () => {
+    const exact72 = staleTodo("exact-72", 72);
+    const over72 = staleTodo("over-72", 73);
+    const doneOld = staleTodo("done-old", 120, { done_at: iso(NOW - 100 * HOUR) });
+    const cancelledOld = staleTodo("cancelled-old", 120, { done_at: iso(NOW - 100 * HOUR), cancelled_at: iso(NOW - 100 * HOUR) });
+    const somedayOld = staleTodo("someday-old", 120, { someday_until: iso(NOW + 48 * HOUR) });
+    const somedayView = staleTodo("someday-view", 120, { view: { phase: "someday", section: "someday", reason: "someday", rank: 0 } as unknown as Todo["view"] });
+    const futureCreated = todo("future-created", { created_at: iso(NOW + 2 * HOUR), updated_at: iso(NOW + 2 * HOUR) });
+    const futureWait = staleTodo("future-wait", 120, { wait: { kind: "date", until: iso(NOW + 24 * HOUR) } });
+    const parkedFuture = staleTodo("parked-future", 120, {
+      supervision: { supervisor: "main", state: "parked", parked: { reason: "Later", until: iso(NOW + 24 * HOUR), waiting_on: "date", count: 1 } },
+    });
+
+    const items = [exact72, over72, doneOld, cancelledOld, somedayOld, somedayView, futureCreated, futureWait, parkedFuture];
+    expect(items.filter((td) => matchesListFilter(td, "stale", NOW, MONDAY)).map((td) => td.id)).toEqual(["over-72"]);
+    expect(listFilterCounts(items, NOW, MONDAY).stale).toBe(1);
+  });
+
+  it("exempts parent goals when direct or nested children have recent activity or live running work", () => {
+    const parentWithActiveChild = staleTodo("parent-active", 120);
+    const recentChild = staleTodo("child-recent", 2, { part_of: "parent-active" });
+
+    const parentWithRunningChild = staleTodo("parent-running", 120);
+    const runningChild = staleTodo("child-running", 100, {
+      part_of: "parent-running",
+      agents: [{ machine_id: "m1", session_id: "s-live", linked_at: iso(NOW - 100 * HOUR) }],
+    });
+
+    const parentWithGrandchild = staleTodo("parent-grand", 120);
+    const oldMidChild = staleTodo("child-mid", 100, { part_of: "parent-grand" });
+    const freshGrandchild = staleTodo("grandchild-fresh", 3, { part_of: "child-mid" });
+
+    const parentWithServerWorking = staleTodo("parent-summary-working", 120, {
+      child_summary: { total: 2, open: 2, needs_you: 0, working: 1, done: 0 },
+    });
+
+    const trulyStaleParent = staleTodo("parent-stale", 120);
+    const trulyStaleChild = staleTodo("child-stale", 96, { part_of: "parent-stale" });
+
+    const all = [
+      parentWithActiveChild,
+      recentChild,
+      parentWithRunningChild,
+      runningChild,
+      parentWithGrandchild,
+      oldMidChild,
+      freshGrandchild,
+      parentWithServerWorking,
+      trulyStaleParent,
+      trulyStaleChild,
+    ];
+
+    const lookup: SessionLookup = (m, s) =>
+      m === "m1" && s === "s-live"
+        ? { machine_id: "m1", session_id: "s-live", title: "Live", cwd: "/", status: "working", state: "working", updated_at: iso(NOW - 100 * HOUR) }
+        : undefined;
+
+    const ctx = { hours: 72, lookup, childrenByParent: buildChildrenByParent(all) };
+    expect(isTodoStale(parentWithActiveChild, NOW, ctx)).toBe(false);
+    expect(isTodoStale(parentWithRunningChild, NOW, ctx)).toBe(false);
+    expect(isTodoStale(runningChild, NOW, ctx)).toBe(false);
+    expect(isTodoStale(parentWithGrandchild, NOW, ctx)).toBe(false);
+    expect(isTodoStale(oldMidChild, NOW, ctx)).toBe(false);
+    expect(isTodoStale(parentWithServerWorking, NOW, ctx)).toBe(false);
+    expect(isTodoStale(trulyStaleParent, NOW, ctx)).toBe(true);
+    expect(isTodoStale(trulyStaleChild, NOW, ctx)).toBe(true);
+    expect(listFilterCounts(all, NOW, MONDAY, ctx).stale).toBe(2);
   });
 });
 

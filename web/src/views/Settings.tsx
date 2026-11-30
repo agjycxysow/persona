@@ -58,7 +58,7 @@ import { ChannelList, ChannelPage } from "./settings/Channels";
 import { ConnectDevice } from "./settings/ConnectDevice";
 import { settingsTarget } from "../lib/channels";
 import { routeSub } from "../lib/extension-market";
-import { otherManager, ownedSub, pinManagerAt, sameManager, useChosenManager, useShownManager } from "../lib/manager-choice";
+import { otherManager, pinManagerAt, sameManager, useChosenManager, useShownManager } from "../lib/manager-choice";
 import { HubSettings } from "./settings/HubSettings";
 import { RecoverySettings } from "./settings/RecoverySettings";
 import { ManagersSettings } from "./settings/ManagersSettings";
@@ -308,16 +308,15 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   useLayoutEffect(() => (
     !restoreHref && ASSISTANT_TABS.has(tab) && canShowIntegration ? pinManagerAt(ASSISTANT_PREFIXES, manager) : undefined
   ), [tab, manager, canShowIntegration, restoreHref]);
-  // Another assistant made current with one of the group's items open (a connector, an extension, a channel, a model
-  // purpose): that item is the last assistant's, so the page goes back to its list, which then lists the new one's.
+  // A new assistant starts at the current category's top level, even when the previous page named an owner.
   const pickSeen = useRef(picked);
   useLayoutEffect(() => {
     if (pickSeen.current === picked) return;
     pickSeen.current = picked;
-    if (restoreHref || !ASSISTANT_TABS.has(tab) || !sub || namedManager) return;
+    if (!ASSISTANT_TABS.has(tab)) return;
     history.replaceState(categoryState(history.state), "", BASE + settingsHref(tab, null, phone));
     setAddress(readSettingsLocation());
-  }, [tab, sub, phone, picked, namedManager, restoreHref]);
+  }, [tab, phone, picked]);
   const settled = !restoreHref && !redirect && !modePending && offered;
   useEffect(() => {
     if (!settled) return;
@@ -408,7 +407,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   };
   const openLegacyIntegration = (k: "extensions" | "channels" | "connectors", id: string, fromList = false) => {
     const next = decodeIntegrationsRoute(k, id);
-    if (next.scope.kind === "current" && integration) next.scope = integration.scope;
+    if (next.scope.kind === "current" && other) next.scope = integrationScope(other);
     if (integration && new URLSearchParams(address.search).has("filter")) next.filter = integration.filter;
     // The old pages own their item spellings, including the legacy Feishu channel.
     let to = settingsHref(k, id, phone, integrationManager(next.scope));
@@ -420,6 +419,8 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     if (!id) return backIntegration();
     openLegacyIntegration(k, id, true);
   };
+  const openLegacyChannel = (id: string) => openLegacyIntegration("channels", id);
+  const openLegacyConnector = (id: string) => openLegacyIntegration("connectors", id);
   const toList = () => {
     configurationOwner.current = new URLSearchParams(location.search).get("manager") ?? configurationOwner.current;
     const steps = stepsToList(history.state);
@@ -432,17 +433,20 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // or the market's, that page; from a category it goes to the list. The Lark bot's settings are a dialog over the
   // Connectors list, not a page, so its address leaves the top bar going to the list.
   const itemOpen = phone && !!sub && itemIsPage(tab) && !(tab === "connectors" && sub === "feishu-bot");
-  const integrationUp = integration && (parent || integration.view.kind !== "list") && !(tab === "sources" && !sub && !parent)
+  const integrationUp = integration && (parent || integration.view.kind !== "list" || (tab === "integrations" && Boolean(other)))
+    && !(tab === "sources" && !sub && !parent)
     && !(tab === "connectors" && sub === "feishu-bot" && !parent);
   const up = integrationUp ? { label: integrationBackLabel(tab, parent?.view) }
     : itemOpen ? { label: t("settings.back_to", { name: tabInfo(tab).label }) } : null;
   const backLabel = advancedChild ? t("settings.back_to", { name: TAB_INFO.advanced.label }) : up?.label ?? t("settings.back");
   const backIntegration = () => {
     if (!integration) return;
-    if (parent) return popSettingsItem();
-    const scope = unavailable ? integrationScope() : integration.scope;
-    const filter = integration.filter === "all" && tab === "channels" ? "channels"
-      : integration.filter === "all" && tab === "connectors" ? "data" : integration.filter;
+    if (parent && !(tab === "integrations" && other && parent.view.kind === "list")) return popSettingsItem();
+    const returnToCurrent = unavailable || (tab === "integrations" && Boolean(other));
+    const scope = integrationScope(returnToCurrent ? undefined : other);
+    const filter = returnToCurrent ? "all"
+      : integration.filter === "all" && tab === "channels" ? "channels"
+        : integration.filter === "all" && tab === "connectors" ? "data" : integration.filter;
     openIntegration({ scope, view: { kind: tab === "sources" ? "data-flow" : "list" }, filter }, "root");
   };
   const goBack = () => {
@@ -528,7 +532,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     const owner = manager ?? namedManager;
     if (owner && isIntegrationTab(target.tab)) {
       const next = decodeIntegrationsRoute(target.tab, target.sub);
-      if (next.scope.kind === "current") next.scope = integrationScope(owner);
+      if (next.scope.kind === "current" && owner !== targetManager) next.scope = integrationScope(owner);
       if (integration) next.filter = integration.filter;
       openIntegration(next, "push", undefined, target.anchor);
     } else {
@@ -543,6 +547,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
     wideIntegrations &&
     tab === "integrations" &&
     canShowIntegration &&
+    !other &&
     Boolean(integration && isIntegrationDetailRoute(integration.view));
   const pageKey = ASSISTANT_TABS.has(tab) ? `${tab}@${namedManager ?? linkedManager ?? targetManager}` : tab;
   const widePage =
@@ -656,19 +661,19 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               ))}
               {tab === "connectors" && canShowIntegration && <Suspense fallback={<Loading />}>{sub && sub !== SENT_SUB && sub !== "feishu-bot" && twoCol ? (
                 <div className="flex gap-6">
-                  <div className="w-[300px] shrink-0"><Connectors manager={namedManager} open={null} openBeside={sub} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} /></div>
-                  <div className="min-w-0 flex-1"><Connectors manager={namedManager} open={sub} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} /></div>
+                  <div className="w-[300px] shrink-0"><Connectors manager={namedManager} open={null} openBeside={sub} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={openLegacyChannel} /></div>
+                  <div className="min-w-0 flex-1"><Connectors manager={namedManager} open={sub} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={openLegacyChannel} /></div>
                 </div>
               ) : (
-                <Connectors manager={namedManager} open={sub} headerBack={phone} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} />
+                <Connectors manager={namedManager} open={sub} headerBack={phone} onOpen={(id) => openLegacyItem("connectors", id)} onChannel={openLegacyChannel} />
               )}</Suspense>}
               {tab === "extensions" && canShowIntegration && <Suspense fallback={<Loading />}>{view?.kind === "extension" && twoCol ? (
                 <div className="flex gap-6">
-                  <div className="w-[300px] shrink-0"><Extensions manager={namedManager} open={null} openBeside={sub} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} onConnector={(id, owner) => openLegacyIntegration("connectors", ownedSub(id, owner))} prefill={extensionPrefill} /></div>
-                  <div className="min-w-0 flex-1"><Extensions manager={namedManager} open={sub} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} onConnector={(id, owner) => openLegacyIntegration("connectors", ownedSub(id, owner))} prefill={extensionPrefill} /></div>
+                  <div className="w-[300px] shrink-0"><Extensions manager={namedManager} open={null} openBeside={sub} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={openLegacyChannel} onConnector={openLegacyConnector} prefill={extensionPrefill} /></div>
+                  <div className="min-w-0 flex-1"><Extensions manager={namedManager} open={sub} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={openLegacyChannel} onConnector={openLegacyConnector} prefill={extensionPrefill} /></div>
                 </div>
               ) : (
-                <Extensions manager={namedManager} open={sub} headerBack={phone} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={(id, owner) => openLegacyIntegration("channels", ownedSub(id, owner))} onConnector={(id, owner) => openLegacyIntegration("connectors", ownedSub(id, owner))} onPageWide={setExtensionPageWide} prefill={extensionPrefill} />
+                <Extensions manager={namedManager} open={sub} headerBack={phone} onOpen={(id) => openLegacyItem("extensions", id)} onBack={backIntegration} onChannel={openLegacyChannel} onConnector={openLegacyConnector} onPageWide={setExtensionPageWide} prefill={extensionPrefill} />
               )}</Suspense>}
               {tab === "shortcuts" && <ShortcutSettings />}
               {tab === "labs" && <Suspense fallback={<Loading />}><LabsSettings /></Suspense>}

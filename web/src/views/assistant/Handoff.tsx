@@ -10,7 +10,7 @@ import { startFailureCardLine } from "../../lib/start-failure";
 import { interruption, TODO_STATUS_INFO, type Todo, type TodoAgent } from "../../lib/todos";
 import { ago, stateOf } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
-import { useStore, type State } from "../../lib/store";
+import { taskSessionLookup, useStore, type State } from "../../lib/store";
 import { PHONE, useMedia } from "../../lib/viewport";
 import type { Session } from "../../lib/types";
 import { cx, useNow } from "../../ui/atoms";
@@ -121,9 +121,9 @@ export function shortSessionId(id: string): string {
   return id.length <= 13 ? id : `${id.slice(0, 8)}…${id.slice(-4)}`;
 }
 
-/** The Agent's session as the store has it now. */
+/** The Agent's session as the store has it now, including open-task rows paged outside sessionSummaries. */
 export function sessionIn(s: State, mid: string, sid: string): Session | undefined {
-  return (s.sessions[mid] ?? []).find((x) => x.session_id === sid) ?? s.sessionSummaries.find((x) => x.machine_id === mid && x.session_id === sid);
+  return taskSessionLookup(s)(mid, sid);
 }
 
 /** "last active 3 minutes ago", from the Agent's latest step or update; undefined without either. `compact`: a phone's
@@ -142,7 +142,9 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const { mid, sid, todo, failure, wake } = handoff;
   const agent = mid && sid ? { mid, sid } : undefined;
   const session = useStore((s) => (agent ? sessionIn(s, agent.mid, agent.sid) : undefined));
-  const closed = useStore((s) => Boolean(todo && s.todos.find((x) => x.id === todo)?.done_at));
+  const todoItem = useStore((s) => (todo ? s.todos.find((x) => x.id === todo) : undefined));
+  const closed = Boolean(todoItem?.done_at);
+  const linkedAgent = agent ? todoItem?.agents?.find((a) => a.machine_id === agent.mid && a.session_id === agent.sid) : undefined;
   useNow(60_000, Boolean(agent)); // "last active" moves on by the minute
   const title = session?.title?.trim() || handoff.agentTitle?.trim() || handoff.title || t("assistant-tasks.task_fallback");
   const badge = t(`assistant-tasks.handoff_wake_${wake}`);
@@ -152,10 +154,15 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
     else if (todo) openTask(todo);
   };
   const state = session ? stateOf(session) : undefined;
+  const closedFallback = !session && closed;
   // a turn the model service cut off, while the task is open: the card says so with why (the row in Needs you continues it)
   const cut = !closed ? interruption(session) : undefined;
   const phone = useMedia(PHONE);
-  const active = lastActive(session, Date.now(), phone);
+  const fallbackAt = (session || closed || linkedAgent?.released_at)
+    ? [todoItem?.done_at, linkedAgent?.released_at, todoItem?.updated_at, linkedAgent?.linked_at]
+      .find((ts): ts is string => Boolean(ts && Number.isFinite(Date.parse(ts))))
+    : undefined;
+  const active = lastActive(session, Date.now(), phone) ?? (fallbackAt ? lastActive({ updated_at: fallbackAt }, Date.now(), phone) : undefined);
   const meta = agent ? (
     <>
       {active ? (
@@ -166,16 +173,21 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
       ) : (
         <span className="truncate text-[12px] leading-4 text-ink-3">{t("assistant-tasks.handoff_not_active")}</span>
       )}
-      {(cut || state) && <span aria-hidden className="shrink-0 text-[12px] leading-4 text-ink-3">·</span>}
+      {(cut || state || closedFallback) && <span aria-hidden className="shrink-0 text-[12px] leading-4 text-ink-3">·</span>}
       {cut ? (
         <span data-handoff-interrupted className="inline-flex min-w-0 items-center gap-1 text-xs text-red">
           <Icon name="info" size={12} className="shrink-0" />
           <span className="truncate">{`${TODO_STATUS_INFO.interrupted.label} · ${cut.reason}`}</span>
         </span>
-      ) : state && (
+      ) : state ? (
         <span data-handoff-state={state} className={cx("inline-flex shrink-0 items-center gap-1 text-[12px] leading-4", state === "needs_you" ? "text-attention" : "text-ink-2")}>
           <StatusMark state={state} size="sm" label={false} />
           {stateName(state)}
+        </span>
+      ) : closedFallback && (
+        <span data-handoff-state="done" className="inline-flex shrink-0 items-center gap-1 text-xs leading-4 text-ink-2">
+          <Icon name="check" size={12} className="shrink-0" />
+          {TODO_STATUS_INFO.done.label}
         </span>
       )}
     </>

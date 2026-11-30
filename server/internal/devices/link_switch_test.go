@@ -257,6 +257,9 @@ func newLSHarness(t *testing.T, o lsOptions) *lsHarness {
 	}
 	mustWrite(t, filepath.Join(root, "linger", me.Username), "", 0o644)
 	mustWrite(t, filepath.Join(h.binOf, "personad"), "#!/bin/sh\nexit 0\n", 0o755)
+	// The probe asks uname what the computer is: answer as the Linux x86_64 computer h.node describes, whatever runs
+	// the test (the mac and riscv refusal cases write their own).
+	mustWrite(t, filepath.Join(h.stubs, "uname"), "#!/bin/sh\ncase \"$1\" in -s) echo Linux;; -m) echo x86_64;; esac\n", 0o755)
 	mustWrite(t, filepath.Join(h.stubs, "systemctl"), "#!/bin/sh\nif [ -e \"$HOME/.no-systemd\" ]; then exit 1; fi\nexit 0\n", 0o755)
 	mustWrite(t, h.pkg, o.stub, 0o755)
 	h.node = &testNode{info: &proto.NodeInfo{Hostname: "box", OS: "linux", Arch: "amd64", Home: "/home/me",

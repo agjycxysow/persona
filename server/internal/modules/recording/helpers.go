@@ -65,14 +65,15 @@ type busTranscript struct {
 	machine, session string
 }
 
-func (b busTranscript) ItemsAfter(ctx context.Context, after int) ([]proto.Item, bool, int, error) {
+func (b busTranscript) ItemsAfter(ctx context.Context, after int) ([]proto.Item, bool, int, string, error) {
 	var res struct {
 		Items     []proto.Item `json:"items"`
 		MoreAfter bool         `json:"more_after"`
 		ToSeq     int          `json:"to_seq"`
+		History   string       `json:"history"`
 	}
 	err := b.s.call(ctx, b.machine, DeviceSessionItems, map[string]any{"session_id": b.session, "after_seq": after, "lazy_images": true}, &res)
-	return res.Items, res.MoreAfter, res.ToSeq, err
+	return res.Items, res.MoreAfter, res.ToSeq, res.History, err
 }
 
 func (b busTranscript) Full(ctx context.Context, id string) (proto.Item, error) {

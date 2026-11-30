@@ -316,8 +316,8 @@ internal suspend fun sendAssistantMessage(
 }
 
 internal fun DeliveryState.pendingStatus(): PendingStatus? = when (this) {
-    DeliveryState.Queued, DeliveryState.WaitingForNetwork -> PendingStatus.Waiting
-    DeliveryState.Sending -> PendingStatus.Sending
+    DeliveryState.Queued, DeliveryState.Sending -> PendingStatus.Sending
+    DeliveryState.WaitingForNetwork -> PendingStatus.Waiting
     DeliveryState.Unknown -> PendingStatus.Unconfirmed
     DeliveryState.Verifying -> PendingStatus.Verifying
     DeliveryState.NeedsConfirmation -> PendingStatus.NeedsReview
@@ -330,7 +330,7 @@ internal fun assistantStatus(session: Session?, messages: List<OutboxMessage>,
     ended = session?.agentState == AgentState.Offline,
     submitting = (submittingId != null && receipts.none { it.clientMessageId == submittingId && it.state != "sending" }) ||
         receipts.any { it.state == "sending" } ||
-        messages.any { message -> message.state == DeliveryState.Sending && receipts.none { it.clientMessageId == message.clientMessageId && it.state != "sending" } },
+        messages.any { message -> (message.state == DeliveryState.Queued || message.state == DeliveryState.Sending) && receipts.none { it.clientMessageId == message.clientMessageId && it.state != "sending" } },
     processing = receipts.any { it.processing },
     unconfirmed = messages.any { it.state in setOf(DeliveryState.Unknown, DeliveryState.Verifying, DeliveryState.NeedsConfirmation) } ||
         receipts.any { it.state == "unknown" },

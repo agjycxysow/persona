@@ -8,13 +8,12 @@
 // naturally. Never renders a full-color <img> bitmap in navigation chrome.
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
-import { defaultManager, managerHeaderFor, onDefaultManager, useChosenManager } from "../../lib/manager-choice";
+import { managerHeaderFor, useShownManager } from "../../lib/manager-choice";
 import { Icon, type IconName } from "../../ui/icons";
 
 type ExtensionLogoModule = typeof import("../../lib/extension-logo");
 
 const NAV_ICON_API_PATH = /^\/extensions\/[A-Za-z0-9_-]{1,64}\/-\/nav-icon\?v=[A-Za-z0-9_.~%+\-]+$/;
-const subscribeDefault = (listener: () => void) => onDefaultManager(listener);
 
 let cachedLogoModule: ExtensionLogoModule | null = null;
 let loadingLogoModule: Promise<ExtensionLogoModule> | null = null;
@@ -169,11 +168,10 @@ function DeferredNavTemplateIcon({
   }, [loader]);
 
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "offline");
-  useChosenManager();
-  const fallbackOwner = useSyncExternalStore(subscribeDefault, defaultManager, () => "");
+  const shown = useShownManager();
   const source = loader ? loader.extensionLogoSource(url) : null;
   const navPath = source?.path && NAV_ICON_API_PATH.test(source.path) ? source.path : null;
-  const resolvedManager = (manager ?? (navPath ? managerHeaderFor(navPath) : undefined)) || fallbackOwner;
+  const resolvedManager = (manager ?? (navPath ? managerHeaderFor(navPath) : undefined)) || shown;
   const host = useRef<HTMLSpanElement>(null);
 
   return (
@@ -198,7 +196,7 @@ function DeferredNavTemplateIcon({
 export interface NavPageIconProps {
   icon: IconName;
   navIconUrl?: string;
-  /** Default manager ("") for default-manager nav_page entries; pass an explicit manager if scoped elsewhere. */
+  /** Owning manager for this nav_page entry; defaults to the currently shown assistant. */
   manager?: string;
   /** Fallback semantic <Icon /> pixel size. */
   size: number;
@@ -209,7 +207,7 @@ export interface NavPageIconProps {
   className?: string;
 }
 
-export function NavPageIcon({ icon, navIconUrl, manager = "", size, templateSize, stroke, className }: NavPageIconProps) {
+export function NavPageIcon({ icon, navIconUrl, manager, size, templateSize, stroke, className }: NavPageIconProps) {
   const glyph = <Icon name={icon} size={size} stroke={stroke} className={className} />;
   const url = navIconUrl?.trim();
   if (!url) return glyph;

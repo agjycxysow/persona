@@ -1224,3 +1224,30 @@ func TestEscalateLeavesADelegatedCard(t *testing.T) {
 		t.Fatalf("pushed %d times", n)
 	}
 }
+
+func TestAskEscalatePreservesLongMultiParagraphReason(t *testing.T) {
+	database := todoTestDB(t)
+	e := newRouteEnv(t, database, true)
+	ix := askPermission("ix_long", "worker-1")
+	ix.ToolInput = []byte(`{"command":"gh pr comment 12 --body done"}`)
+	_ = e.raise(ix)
+	_ = e.noticeWith("lead1", "interaction_id=ix_long")
+
+	para1 := "Context: " + strings.Repeat("a", 150)
+	para2 := "Decision needed: " + strings.Repeat("b", 150)
+	rawReason := "  " + para1 + "\r\n\r\n\r\n  " + para2 + "  \n"
+	wantReason := para1 + "\n\n" + para2
+
+	if _, err := runJSON(t, e.s, "lead1", "ask_escalate", map[string]any{
+		"todo_id":   e.todo.ID,
+		"reason":    rawReason,
+		"recommend": "Allow",
+	}); err != nil {
+		t.Fatalf("ask_escalate failed: %v", err)
+	}
+	waitFor(t, "the push", func() bool { return e.pushesOf("ix_long") == 1 })
+	shown := e.lastShown("ix_long")
+	if shown.Delegate == nil || shown.Delegate.Reason != wantReason {
+		t.Fatalf("escalated reason = %q, want %q", shown.Delegate, wantReason)
+	}
+}

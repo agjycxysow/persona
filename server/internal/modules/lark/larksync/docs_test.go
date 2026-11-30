@@ -131,7 +131,15 @@ func newDocPlatform(t *testing.T, clk *fakeClock) *docPlatform {
 	p.data("/open-apis/sheets/v3/spreadsheets/shtS/sheets/query", map[string]any{"sheets": []any{map[string]any{"sheet_id": "s1", "title": "Q1", "resource_type": "sheet"}}})
 	p.data("/open-apis/sheets/v2/spreadsheets/shtS/values/s1!A1:T200", map[string]any{"valueRange": map[string]any{"values": [][]any{{"Month", "Sales"}, {"Jan", 10}}}})
 	p.data("/open-apis/bitable/v1/apps/bscB/tables", map[string]any{"items": []any{map[string]any{"table_id": "tbl1", "name": "Tasks"}}})
-	p.data("/open-apis/bitable/v1/apps/bscB/tables/tbl1/records", map[string]any{"items": []any{map[string]any{"fields": map[string]any{"Task": "Write tests", "Done": true}}}})
+	p.handle("/open-apis/bitable/v1/apps/bscB/tables/tbl1/records/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("bitable search method = %s, want POST", r.Method)
+		}
+		writeData(w, map[string]any{"items": []any{map[string]any{"fields": map[string]any{
+			"Task": []any{map[string]any{"text": "Write tests", "type": "text"}},
+			"Done": true,
+		}}}})
+	})
 	p.data("/open-apis/wiki/v2/spaces", map[string]any{"items": []any{map[string]any{"space_id": "sp1"}}})
 	p.handle("/open-apis/wiki/v2/spaces/sp1/nodes", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("parent_node_token") {
@@ -480,7 +488,7 @@ func TestLinkedCloudDocsInMessages(t *testing.T) {
 	}})
 	f.data("/open-apis/sheets/v2/spreadsheets/shtShare1/values/s1!A1:T200", map[string]any{"valueRange": map[string]any{"values": [][]any{{"Key", "Val"}, {"A", 1}}}})
 	f.data("/open-apis/bitable/v1/apps/bscShare1/tables", map[string]any{"items": []any{map[string]any{"table_id": "t1", "name": "Items"}}})
-	f.data("/open-apis/bitable/v1/apps/bscShare1/tables/t1/records", map[string]any{"items": []any{map[string]any{"fields": map[string]any{"Name": "Row1"}}}})
+	f.data("/open-apis/bitable/v1/apps/bscShare1/tables/t1/records/search", map[string]any{"items": []any{map[string]any{"fields": map[string]any{"Name": "Row1"}}}})
 
 	res, err := s.Run(t.Context(), b, staticToken("user-tok"), nil, idx)
 	if err != nil {

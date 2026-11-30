@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -25,21 +26,32 @@ const (
 	TierFull = "full_with_im"
 )
 
-// ScopesDocs are the user scopes of TierDocs. offline_access is what gives a refresh token.
+// ScopesDocs are the preferred user scopes of TierDocs. offline_access gives a refresh token.
+// Where the Feishu / Lark open platform documents fine-grained read-only scopes covering every endpoint
+// larksync calls, ScopesDocs requests those fine-grained scopes instead of legacy coarse read-only scopes so
+// enterprise tenants that restrict coarse scopes can approve and authorize the sync cleanly. Legacy coarse
+// scopes remain accepted as satisfied by MissingScopes (see scopeEquivalents).
+//
+// Retained coarse read-only scopes with no official fine-grained replacement for larksync's endpoints:
+//   - docx:document:readonly (GET /open-apis/docx/v1/documents/:id{,/blocks,/raw_content} accept only docx:document{,:readonly})
+//   - sheets:spreadsheet:readonly (GET /open-apis/sheets/v2/spreadsheets/:token/values/:range accepts only
+//     sheets:spreadsheet{,:readonly} or drive:drive{,:readonly}; sheets:spreadsheet:read covers only sheets/query)
 var ScopesDocs = []string{
 	"offline_access",
 	"search:message",
-	"drive:drive:readonly",
+	"space:document:retrieve",
+	"drive:file:download",
 	// batch_query accepts metadata:readonly, not drive:readonly (linked documents in both tiers).
 	"drive:drive.metadata:readonly",
 	"docx:document:readonly",
 	"docs:document.content:read",
 	"sheets:spreadsheet:readonly",
-	"bitable:app:readonly",
-	"wiki:wiki:readonly",
+	"base:table:read",
+	"base:record:retrieve",
+	"wiki:node:read",
 	"wiki:node:retrieve",
 	"wiki:space:retrieve",
-	"minutes:minutes:readonly",
+	"minutes:minutes.basic:read",
 	"minutes:minutes.transcript:export",
 	// Search documents and minutes: finds what is shared with the owner (outside their own Drive) and their minutes.
 	"search:docs:read",
@@ -47,27 +59,194 @@ var ScopesDocs = []string{
 }
 
 // ScopesFullExtra are what TierFull adds to ScopesDocs.
+// Retained coarse read-only scopes with no active fine-grained replacement:
+//   - im:message:readonly (GET /open-apis/im/v1/messages{,/:id,/:id/resources/:key}; im:message.history:readonly
+//     is historical/offline and does not cover GET /open-apis/im/v1/messages/:id)
 var ScopesFullExtra = []string{
+	// Covers both GET /open-apis/im/v1/chats and GET /open-apis/im/v1/chats/:chat_id.
 	"im:chat:read",
-	// GET chats/:chat_id (the p2p name fallback) has a separate read permission from listing chats.
-	"im:chat:readonly",
+	// Covers GET /open-apis/im/v1/chats/:chat_id/members (external sender and p2p name fallback).
+	"im:chat.members:read",
 	"im:message:readonly",
 	"im:message.group_msg:get_as_user",
 	"im:message.p2p_msg:get_as_user",
-	"drive:file:download",
 	// The senders' names, so a message the Lark gateway already put in the knowledge base is recognized.
 	"contact:user.base:readonly",
 	// GET contact/v3/users/:open_id needs API access as well as the name field permission above.
 	"contact:contact.base:readonly",
 }
 
-// ScopesFor is a tier's user scopes; an unknown tier is TierDocs.
+// scopeEquivalents maps a preferred scope in ScopesFor to additional officially documented read-only scopes
+// (legacy coarse-grained or alternate read-only scopes) that satisfy the exact same larksync endpoint(s).
+// Every mapping matches the Feishu / Lark open platform API permission tables audited in
+// testdata/sync_scope_requirements.json and docs/extensions/bots.md; endpoints without an official fine-grained
+// alternative (such as docx/v1 and sheets/v2 values) are intentionally omitted.
+var scopeEquivalents = map[string][]string{
+	// GET /open-apis/drive/v1/files
+	"space:document:retrieve": {"drive:drive:readonly"},
+	// GET /open-apis/drive/v1/files/:file_token/download
+	"drive:file:download": {"drive:file:readonly", "drive:drive:readonly"},
+	// GET /open-apis/sheets/v3/spreadsheets/:token/sheets/query and GET /open-apis/sheets/v2/spreadsheets/:token/values/:range
+	"sheets:spreadsheet:readonly": {"drive:drive:readonly"},
+	// GET /open-apis/bitable/v1/apps/:app_token/tables
+	"base:table:read": {"bitable:app:readonly"},
+	// POST /open-apis/bitable/v1/apps/:app_token/tables/:table_id/records/search
+	"base:record:retrieve": {"bitable:app:readonly"},
+	// GET /open-apis/wiki/v2/spaces/get_node
+	"wiki:node:read": {"wiki:wiki:readonly"},
+	// GET /open-apis/wiki/v2/spaces/:space_id/nodes
+	"wiki:node:retrieve": {"wiki:wiki:readonly"},
+	// GET /open-apis/wiki/v2/spaces
+	"wiki:space:retrieve": {"wiki:wiki:readonly"},
+	// GET /open-apis/minutes/v1/minutes/:minute_token
+	"minutes:minutes.basic:read": {"minutes:minutes:readonly"},
+	// GET /open-apis/minutes/v1/minutes/:minute_token/transcript
+	"minutes:minutes.transcript:export": {"minutes:minute:download"},
+	// GET /open-apis/im/v1/chats and GET /open-apis/im/v1/chats/:chat_id
+	"im:chat:read": {"im:chat:readonly"},
+	// GET /open-apis/im/v1/chats/:chat_id/members
+	"im:chat.members:read": {"im:chat:readonly"},
+}
+
+// ScopesFor is a tier's preferred user scopes; an unknown tier is TierDocs.
 func ScopesFor(tier string) []string {
 	out := append([]string(nil), ScopesDocs...)
 	if tier == TierFull {
 		out = append(out, ScopesFullExtra...)
 	}
 	return out
+}
+
+func scopeSet(scopes []string) map[string]struct{} {
+	have := make(map[string]struct{}, len(scopes))
+	for _, s := range scopes {
+		if s = strings.TrimSpace(s); s != "" {
+			have[s] = struct{}{}
+		}
+	}
+	return have
+}
+
+func scopeSatisfied(required string, have map[string]struct{}) bool {
+	if _, ok := have[required]; ok {
+		return true
+	}
+	for _, eq := range scopeEquivalents[required] {
+		if _, ok := have[eq]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// MissingScopes returns the preferred scopes required by tier (ScopesFor) that are neither granted directly
+// nor satisfied by a verified equivalent read-only scope (such as a legacy coarse-grained read-only scope
+// covering the same endpoints), preserving ScopesFor's order. It returns nil when every requirement is met.
+func MissingScopes(tier string, granted []string) []string {
+	have := scopeSet(granted)
+	var missing []string
+	for _, s := range ScopesFor(tier) {
+		if !scopeSatisfied(s, have) {
+			missing = append(missing, s)
+		}
+	}
+	return missing
+}
+
+// RequestScopesFor returns the user scopes to request during OAuth authorization for tier.
+// For each requirement in ScopesFor(tier), if granted already holds a verified equivalent scope (such as a
+// legacy coarse-grained read-only scope on an existing app) and does not hold the preferred fine-grained name,
+// RequestScopesFor keeps that already-granted equivalent so re-authorizing an existing app does not fail with
+// OAuth 20027 for unapproved new scope names. Missing or brand-new requirements always request the preferred
+// fine-grained scope. The result is deduplicated in tier order.
+func RequestScopesFor(tier string, granted []string) []string {
+	have := scopeSet(granted)
+	req := ScopesFor(tier)
+	seen := make(map[string]struct{}, len(req))
+	out := make([]string, 0, len(req))
+	add := func(s string) {
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range req {
+		if _, ok := have[s]; ok {
+			add(s)
+			continue
+		}
+		picked := s
+		for _, eq := range scopeEquivalents[s] {
+			if _, ok := have[eq]; ok {
+				picked = eq
+				break
+			}
+		}
+		add(picked)
+	}
+	return out
+}
+
+func isScopeChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == ':' || b == '-'
+}
+
+// ContainsScopeToken reports whether text contains scope as a complete scope identifier (not as a prefix or
+// suffix of a longer scope such as im:chat:read inside im:chat:readonly).
+func ContainsScopeToken(text, scope string) bool {
+	if scope == "" {
+		return false
+	}
+	for i := 0; i < len(text); {
+		idx := strings.Index(text[i:], scope)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + len(scope)
+		leftOK := start == 0 || !isScopeChar(text[start-1])
+		rightOK := end == len(text) || !isScopeChar(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+// MissingScopesFromError maps scope identifiers named in a platform scope-refusal error (such as Feishu
+// 99991672) to canonical missing scopes in ScopesFor(tier). Preferred scopes mentioned directly take precedence
+// so broad fallback scopes listed alongside a specific scope (for example drive:drive:readonly listed on a
+// Sheets error) do not blame unrelated readers; only when no preferred scope appears in errText are legacy
+// equivalent scope names mapped to any preferred scopes they cover that are not directly present in granted.
+func MissingScopesFromError(tier, errText string, granted []string) []string {
+	if errText == "" {
+		return nil
+	}
+	req := ScopesFor(tier)
+	var direct []string
+	for _, s := range req {
+		if ContainsScopeToken(errText, s) {
+			direct = append(direct, s)
+		}
+	}
+	if len(direct) > 0 {
+		return direct
+	}
+	have := scopeSet(granted)
+	var mapped []string
+	for _, s := range req {
+		if _, ok := have[s]; ok {
+			continue
+		}
+		for _, eq := range scopeEquivalents[s] {
+			if ContainsScopeToken(errText, eq) {
+				mapped = append(mapped, s)
+				break
+			}
+		}
+	}
+	return mapped
 }
 
 // ValidTier reports whether tier is one of the tiers.

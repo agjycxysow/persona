@@ -56,6 +56,7 @@ type (
 	Secrets             = connectorwire.Secrets
 	SentMessage         = connectorwire.SentMessage
 	Recaller            = connectorwire.Recaller
+	ChatTitleReader     = connectorwire.ChatTitleReader
 	Archive             = connectorwire.Archive
 	ArchiveMedia        = connectorwire.ArchiveMedia
 	History             = connectorwire.History
@@ -64,6 +65,7 @@ type (
 	Grouper             = connectorwire.Grouper
 	EventWriter         = connectorwire.EventWriter
 	Inbox               = connectorwire.Inbox
+	RefInbox            = connectorwire.RefInbox
 	InboxSettler        = connectorwire.InboxSettler
 	Catalog             = connectorwire.Catalog
 	CatalogSource       = connectorwire.CatalogSource
@@ -136,6 +138,7 @@ var (
 	Write             = connectorwire.Write
 	WriteWithApproval = connectorwire.WriteWithApproval
 	RecallerOf        = connectorwire.RecallerOf
+	ChatTitleReaderOf = connectorwire.ChatTitleReaderOf
 	CheckKinds        = connectorwire.CheckKinds
 )
 

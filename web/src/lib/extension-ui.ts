@@ -8,7 +8,7 @@ import { parse as parseRoute, type Route } from "./router";
 // refresh_after and the render context; an item type the web does not know is skipped, never a white page. An
 // inbox_item (docs/extensions/extensions.md "Inbox items") draws the body of an inbox item from the extension's own connector.
 import { api, ApiError, enc } from "./api";
-import { itemHeaders } from "./manager-choice";
+import { stampedHeaders } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
@@ -513,7 +513,7 @@ export const uiPath = (extension: string, ui: string) =>
 /** Draws the view (no action). A view that does not read at all is an error; unknown items are left out. */
 function requestUI<T>(path: string, json: unknown, manager?: string, client?: ScopedAssistantClient) {
   const mutation = { method: "POST", json } as const;
-  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: itemHeaders(manager) });
+  return client ? client.request<T>(path, mutation) : api<T>(path, { ...mutation, headers: stampedHeaders(manager) });
 }
 
 export const renderUI = (extension: string, ui: string, context?: UIContext, state?: string, manager?: string, client?: ScopedAssistantClient) =>

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -11,6 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import persona.core.designsystem.*
+import persona.feature.chat.LocalChatSendFlight
+import persona.feature.chat.sendFlightItem
+import persona.feature.chat.sendFlightTargetBounds
 import java.time.Instant
 import java.time.ZoneId
 
@@ -21,7 +25,8 @@ import java.time.ZoneId
  * the day over its bubble says (iOS `FailedStart.Message.at`).
  */
 internal data class FirstMessage(val text: String, val failed: Boolean = false, val reason: String? = null,
-                                 val space: String? = null, val launcher: String? = null, val at: Long = System.currentTimeMillis())
+                                 val space: String? = null, val launcher: String? = null, val at: Long = System.currentTimeMillis(),
+                                 val flightId: String? = null)
 
 /** Delete on a failed first message, with the same page and Undo identity as the composer had. */
 internal fun deleteAssistantFirstMessage(
@@ -94,10 +99,21 @@ internal fun FirstMessagePending(message: FirstMessage, contentPadding: PaddingV
             verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
             if (PersonaTheme.style == AppStyle.Glass) DayLine(remember(message.at) { Instant.ofEpochMilli(message.at).atZone(ZoneId.systemDefault()).toLocalDate() },
                 Modifier.testTag("assistant-first-day"))
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            val sendFlight = LocalChatSendFlight.current
+            val flightId = message.flightId?.takeUnless { message.failed }
+            Column(
+                Modifier.fillMaxWidth().sendFlightItem(sendFlight, flightId),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
                 // Sessions picked with @ go in front of the words as tags; a forward keeps its card while it waits.
                 if (persona.feature.chat.carriesForward(message.text)) persona.feature.chat.PendingForwardBubble(message.text, "assistant-first")
-                else UserBubble(remember(message.text) { persona.feature.chat.messageWords(message.text) })
+                else {
+                    val words = remember(message.text) { persona.feature.chat.messageWords(message.text) }
+                    UserBubbleFrame(bubbleModifier = Modifier.sendFlightTargetBounds(sendFlight, flightId)) {
+                        ReadingContent { Text(words, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink) }
+                    }
+                }
                 if (message.failed) {
                     PendingBadge(PendingStatus.Refused, reason = message.reason)
                     Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {

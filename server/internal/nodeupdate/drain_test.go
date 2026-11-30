@@ -338,34 +338,146 @@ func TestLongDrainPreservesAdoptInstalledWithoutBackupOrWatchdog(t *testing.T) {
 	assertInstalledUntouched(t, m.exe, installed, target.SHA256)
 }
 
-func TestPreflightFailedStopsDrainAndArmsRollback(t *testing.T) {
+func TestPreflightFailedStopsDrainAndRollsBackWithoutSIGKILL(t *testing.T) {
 	m, data, _ := testManager(t)
 	oldHash := hash(t, m.exe)
-	m.SetTimeoutForTest(500 * time.Millisecond)
+	m.SetTimeoutForTest(250 * time.Millisecond)
 	id := receive(t, m, data, spec(data, "next"))
 	if _, err := m.Commit(t.Context(), id, nil); err != nil {
+		t.Fatal(err)
+	}
+	holder := startHolder(t)
+	start, err := processStart(holder.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := locked(m.exe, func() error {
+		p, err := loadPending(markerPath(m.exe))
+		if err != nil {
+			return err
+		}
+		p.PID = holder.PID
+		p.ProcessStart = start
+		p.ProcessPrecise = osproc.Identify(holder.PID).Start
+		return savePending(p)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	m.ResponseWritten(id)
 	if err := m.BeginDrain(id); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	watchDone := make(chan error, 1)
+	go func() { watchDone <- Watch(ctx, markerPath(m.exe), id, nil) }()
+
 	reason := errors.New("exit status 23")
 	m.PreflightFailed(id, reason)
 
-	p, err := loadPending(markerPath(m.exe))
-	if err != nil {
+	if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+		t.Fatalf("PreflightFailed left pending marker: %v", err)
+	}
+	if _, err := os.Stat(backupPath(m.exe, id)); !os.IsNotExist(err) {
+		t.Fatalf("PreflightFailed left backup binary: %v", err)
+	}
+	if hash(t, m.exe) != oldHash {
+		t.Fatal("PreflightFailed did not restore previous executable")
+	}
+	select {
+	case err := <-watchDone:
+		if err != nil {
+			t.Fatalf("watchdog after PreflightFailed: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("watchdog did not exit cleanly after PreflightFailed: %v", ctx.Err())
+	}
+	// Wait past the shortened watchdog deadline and verify the healthy holder was never killed.
+	if err := waitDrainDuration(ctx, 400*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if p.Draining {
-		t.Fatal("PreflightFailed left Draining=true, which would stall watchdog rollback")
-	}
-	if hash(t, p.Backup) != oldHash {
-		t.Fatal("PreflightFailed disturbed backup")
+	select {
+	case err := <-holder.Done:
+		t.Fatalf("watchdog killed healthy resident after refused handover: %v", err)
+	default:
 	}
 	if _, err := m.Commit(t.Context(), id, nil); !errors.Is(err, reason) {
 		t.Fatalf("retry commit = %v, want %v", err, reason)
 	}
+}
+
+func TestRollbackKeepCurrentEdgeCases(t *testing.T) {
+	t.Run("adopted-binary-untouched", func(t *testing.T) {
+		m, data, _ := testManager(t)
+		refuseWatch(t, m)
+		target := spec(data, "next")
+		id := receive(t, m, data, target)
+		installed := installExternally(t, m, data)
+		if _, err := m.Commit(t.Context(), id, nil); err != nil {
+			t.Fatal(err)
+		}
+		m.ResponseWritten(id)
+		if err := m.BeginDrain(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RollbackKeepCurrent(id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+			t.Fatalf("adopted marker remained after RollbackKeepCurrent: %v", err)
+		}
+		assertInstalledUntouched(t, m.exe, installed, target.SHA256)
+	})
+
+	t.Run("superseded-disk-binary-untouched", func(t *testing.T) {
+		m, data, _ := testManager(t)
+		id := receive(t, m, data, spec(data, "next"))
+		if _, err := m.Commit(t.Context(), id, nil); err != nil {
+			t.Fatal(err)
+		}
+		m.ResponseWritten(id)
+		inter := intermediateFixture(t)
+		interHash := spec(inter, "intermediate").SHA256
+		replaceExternally(t, m.exe, inter)
+		if err := m.RollbackKeepCurrent(id); err != nil {
+			t.Fatal(err)
+		}
+		if hash(t, m.exe) != interHash {
+			t.Fatal("RollbackKeepCurrent overwrote an externally superseded binary")
+		}
+		if _, err := os.Stat(markerPath(m.exe)); !os.IsNotExist(err) {
+			t.Fatalf("marker remained after superseded rollback: %v", err)
+		}
+	})
+
+	t.Run("refreshes-identity-for-next-commit", func(t *testing.T) {
+		m, data, _ := testManager(t)
+		info, err := executableInfo(m.exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.identity = info
+		target := spec(data, "next")
+		id := receive(t, m, data, target)
+		if _, err := m.Commit(t.Context(), id, nil); err != nil {
+			t.Fatal(err)
+		}
+		m.ResponseWritten(id)
+		m.PreflightFailed(id, errors.New("handover rejected"))
+
+		// Restoring backup gives m.exe a new inode; m.identity must follow it so the next commit is not treated as drift.
+		again := receive(t, m, data, target)
+		if _, err := m.Commit(t.Context(), again, nil); err != nil {
+			t.Fatalf("commit after identity refresh failed: %v", err)
+		}
+		p, err := loadPending(markerPath(m.exe))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.From != "old" {
+			t.Fatalf("p.From = %q, want old", p.From)
+		}
+	})
 }
 
 func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing.T) {

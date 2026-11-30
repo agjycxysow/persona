@@ -42,14 +42,19 @@ func (s *Service) askTodoQuestions(ctx context.Context, a askTodo) []proto.Quest
 	return questions
 }
 
-func (s *Service) addExpiredQuestionAsks(ctx context.Context, out map[string]todoAsk) {
+func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]bool, out map[string]todoAsk) {
 	b := &s.askTodos
 	b.mu.Lock()
 	if !s.loadAskTodosLocked(ctx) {
 		b.mu.Unlock()
 		return
 	}
-	records := slices.Clone(b.list)
+	var records []askTodo
+	for _, a := range b.list {
+		if ids == nil || ids[a.TodoID] {
+			records = append(records, a)
+		}
+	}
 	b.mu.Unlock()
 	for _, a := range records {
 		t, exists := s.todoNow(a.TodoID)

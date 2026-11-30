@@ -8,17 +8,29 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const outboundIdentityKey = "assistant.outbound_identity"
 
-var errOutboundAuditUnrecorded = errors.New("message not sent: cannot persist audit")
+// outboundChatTitleTimeout bounds the best-effort read-only chat title lookup
+// before showing a manual message_send approval card. It is a variable so tests
+// can tighten it for deterministic timeout fallback verification.
+var outboundChatTitleTimeout = 1500 * time.Millisecond
+
+var (
+	errOutboundAuditUnrecorded  = errors.New("message not sent: cannot persist audit")
+	errOutboundAlreadyAttempted = errors.New("this message was already attempted; inspect its audit and destination before a manual retry")
+)
 
 // MessageAuthorization is deliberately separate from a computer/directory grant:
 // a repository's "send" permission must never authorize an unrelated chat message.
@@ -128,7 +140,7 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 }
 
 type outboundApproval struct {
-	ID, Kind, Scenario, Identity, Machine, Session, Thread string
+	ID, Kind, Scenario, Identity, Machine, Session, Thread, EditedFrom string
 }
 type outboundApprovalKey struct{}
 
@@ -139,9 +151,22 @@ type outboundAuditStore interface {
 	SettleSend(context.Context, string, string) error
 }
 
+type outboundAuditResultStore interface {
+	SetSentAsUserResult(context.Context, int64, string, string) error
+}
+
+func outboundAuditText(s string) string {
+	if s == "" {
+		return ""
+	}
+	clean := strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
+	raw, _ := json.Marshal(map[string]string{"text": clean})
+	return proto.WrittenText(raw, connector.SentTextMost)
+}
+
 // Persist the complete attempt before contacting the transport. An unavailable
 // audit store stops an automatic send, rather than silently losing its evidence.
-func (s *Service) auditedMessage(ctx context.Context, source, target, text, sendID string, a outboundApproval, send func() (bool, error)) (bool, error) {
+func (s *Service) auditedMessage(ctx context.Context, source, target, text, sendID string, a outboundApproval, send func() (bool, string, error)) (bool, error) {
 	st, ok := s.store().(outboundAuditStore)
 	if !ok {
 		return false, errOutboundAuditUnrecorded
@@ -152,15 +177,18 @@ func (s *Service) auditedMessage(ctx context.Context, source, target, text, send
 		return false, fmt.Errorf("%w: claim attempt: %w", errOutboundAuditUnrecorded, err)
 	}
 	if state != "" {
-		return false, errors.New("this message was already attempted; inspect its audit and destination before a manual retry")
+		return false, errOutboundAlreadyAttempted
 	}
 	marshal := func(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
 	through := map[string]string{"kind": a.Kind, "authorization_id": a.ID, "scenario": a.Scenario, "outcome": "pending"}
 	if a.Kind == "card" {
 		through["interaction_id"] = a.ID
+		if editedFrom := outboundAuditText(a.EditedFrom); editedFrom != "" {
+			through["edited_from"] = editedFrom
+		}
 	}
 	id, err := st.RecordSentAsUser(ctx, db.SentAsUser{Connector: source, Action: "message_send",
-		Text:       proto.WrittenText(marshal(map[string]string{"text": text}), connector.SentTextMost),
+		Text:       outboundAuditText(text),
 		Summary:    clipRunesTo(oneLine(text), 300),
 		Target:     marshal(map[string]string{"chat": target, "thread": a.Thread, "identity": a.Identity}),
 		Origin:     marshal(map[string]string{"machine_id": a.Machine, "session_id": a.Session}),
@@ -169,16 +197,25 @@ func (s *Service) auditedMessage(ctx context.Context, source, target, text, send
 		_ = st.SettleSend(ctx, attempt, "") // no transport call happened
 		return false, fmt.Errorf("%w: %w", errOutboundAuditUnrecorded, err)
 	}
-	already, err := send()
+	already, messageRef, err := send()
 	outcome := "sent"
+	ref := ""
 	if err != nil {
 		outcome = "failed_or_unknown"
 	} else if already {
 		outcome = "already_delivered"
+	} else {
+		ref = proto.CleanMessageRef(messageRef)
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if saveErr := st.SetSentAsUserOutcome(saveCtx, id, outcome); saveErr != nil {
+	var saveErr error
+	if rs, ok := st.(outboundAuditResultStore); ok {
+		saveErr = rs.SetSentAsUserResult(saveCtx, id, outcome, ref)
+	} else {
+		saveErr = st.SetSentAsUserOutcome(saveCtx, id, outcome)
+	}
+	if saveErr != nil {
 		return false, fmt.Errorf("delivery may have occurred; audit %d is pending; inspect before retrying: %w", id, saveErr)
 	}
 	state = db.SendStateDelivered
@@ -242,12 +279,68 @@ func (s *Service) autoSendSuggestion(ctx context.Context, id string, version int
 	return true, err
 }
 
+func (s *Service) lookupOutboundChatTitle(ctx context.Context, channel, target string) string {
+	if channel == "" || target == "" {
+		return ""
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, outboundChatTitleTimeout)
+	defer cancel()
+	var res assistantwire.InboxChatTitleResult
+	if err := s.appCall(lookupCtx, AppInbox, assistantwire.InboxChatTitle,
+		assistantwire.InboxChatTitleParams{Source: channel, Target: target}, &res); err != nil {
+		return ""
+	}
+	return sanitizeOutboundDisplay(res.Title, maxOutboundChatTitleRunes)
+}
+
+func formatOutboundTarget(l i18n.Lang, target, title string) string {
+	title = sanitizeOutboundDisplay(title, maxOutboundChatTitleRunes)
+	if title == "" || title == target {
+		return target
+	}
+	return i18n.T(l, "assistant-outbound.target_with_name", i18n.Args{"name": title, "target": target})
+}
+
+func formatOutboundSendSummary(l i18n.Lang, channel, targetDisplay, identity string, msg parsedOutboundMessage) string {
+	var b strings.Builder
+	b.WriteString(i18n.T(l, "assistant-outbound.send_confirm", i18n.Args{
+		"channel":  channel,
+		"target":   targetDisplay,
+		"identity": i18n.T(l, "assistant-outbound."+identity),
+	}))
+	if len(msg.mentionLabels) > 0 {
+		b.WriteByte('\n')
+		b.WriteString(i18n.T(l, "assistant-outbound.send_mentions", i18n.Args{
+			"mentions": strings.Join(msg.mentionLabels, ", "),
+		}))
+	}
+	b.WriteString("\n\n")
+	b.WriteString(i18n.T(l, "assistant-outbound.send_body", i18n.Args{
+		"text": msg.editableText,
+	}))
+	return b.String()
+}
+
+func isOutboundScopeChanged(err error) bool {
+	var msg *i18n.Message
+	return errors.As(err, &msg) && msg.Key == "assistant-outbound.scope_changed"
+}
+
+func isOutboundPreTransportError(err error) bool {
+	if errors.Is(err, errOutboundAlreadyAttempted) || errors.Is(err, errOutboundUpgradeTransport) || errors.Is(err, errOutboundAuditUnrecorded) {
+		return true
+	}
+	var rpcErr *rpc.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == assistantwire.CodeInboxSendUnrecorded
+}
+
 func (s *Service) toolMessageSend(ctx context.Context, machine, session string, raw json.RawMessage) (string, error) {
 	var in struct {
-		Channel string `json:"channel"`
-		Target  string `json:"target"`
-		Text    string `json:"text"`
-		Key     string `json:"idempotency_key"`
+		Channel  string            `json:"channel"`
+		Target   string            `json:"target"`
+		Text     string            `json:"text"`
+		Mentions []outboundMention `json:"mentions,omitempty"`
+		Key      string            `json:"idempotency_key"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -255,12 +348,20 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		return "", err
 	}
 	if in.Channel != "larkcli" || !validMessageChat(in.Target) || strings.TrimSpace(in.Text) == "" ||
-		len(in.Text) > 16000 || strings.TrimSpace(in.Key) == "" || len(in.Key) > 200 {
+		len(in.Text) > maxOutboundMessageBytes || strings.TrimSpace(in.Key) == "" || len(in.Key) > 200 {
+		return "", errors.New("channel larkcli, an exact oc_ target, text (1–16000 bytes), and a stable idempotency_key are required")
+	}
+	prepared, err := prepareOutboundMessage(in.Text, in.Mentions)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(prepared.wireText) == "" || len(prepared.wireText) > maxOutboundMessageBytes {
 		return "", errors.New("channel larkcli, an exact oc_ target, text (1–16000 bytes), and a stable idempotency_key are required")
 	}
 	if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
 		return "", errors.New("this conversation cannot send outward messages")
 	}
+	sendID := "outbound:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
 	// Read the default under the same lock as identity changes and the grant.
 	s.standingMu.Lock()
 	identity, err := s.outboundIdentity(ctx)
@@ -279,34 +380,135 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 	if grant != nil {
 		a.ID, a.Kind = grant.ID, "standing_authorization"
 		defer s.standingMu.Unlock()
-	} else {
-		s.standingMu.Unlock()
-		now := time.Now().UTC()
-		a.ID, a.Kind = "ix_"+randomHex(6), "card"
-		res, err := s.ask(ctx, proto.Interaction{ID: a.ID, MachineID: machine, SessionID: session,
-			Kind: proto.IxPermission, ToolName: "message_send", SessionTitle: "Persona",
-			OutwardWrite: true, DecisionClass: proto.DecisionOutward,
-			Summary: i18n.T(s.lang(ctx), "assistant-outbound.send_confirm",
-				i18n.Args{"channel": in.Channel, "target": in.Target, "identity": i18n.T(s.lang(ctx), "assistant-outbound."+identity), "text": in.Text}),
-			CreatedAt: now, ExpiresAt: now.Add(settingCardWait)})
+		ctx = context.WithValue(ctx, outboundApprovalKey{}, a)
+		already, err := s.connectorReply(ctx, in.Channel, connectorMessage(in.Target, prepared.wireText), sendID)
 		if err != nil {
 			return "", err
 		}
-		if !res.UserAllowed() {
-			return "", errors.New("the owner did not approve: nothing was sent")
+		if already {
+			return "", i18n.Err("assistant-outbound.already_delivered")
 		}
-		// The owner approved the sender on this card, not a later default.
-		s.standingMu.Lock()
-		defer s.standingMu.Unlock()
+		return `{"sent":true}`, nil
 	}
-	ctx = context.WithValue(ctx, outboundApprovalKey{}, a)
-	already, err := s.connectorReply(ctx, in.Channel, connectorMessage(in.Target, in.Text),
-		"outbound:"+namedClientID(machine+"\n"+session+"\n"+in.Key))
+	s.standingMu.Unlock()
+
+	chatTitle := s.lookupOutboundChatTitle(ctx, in.Channel, in.Target)
+	lang := s.lang(ctx)
+	targetDisplay := formatOutboundTarget(lang, in.Target, chatTitle)
+	summary := formatOutboundSendSummary(lang, in.Channel, targetDisplay, identity, prepared)
+	now := time.Now().UTC()
+	a.ID, a.Kind = "ix_"+randomHex(6), "card"
+
+	var (
+		applyMu      sync.Mutex
+		appliedOK    bool
+		applyFailure error
+	)
+	recordFailure := func(err error) {
+		applyMu.Lock()
+		applyFailure = err
+		applyMu.Unlock()
+	}
+
+	ix := proto.Interaction{
+		ID:            a.ID,
+		MachineID:     machine,
+		SessionID:     session,
+		Kind:          proto.IxPermission,
+		ToolName:      "message_send",
+		SessionTitle:  "Persona",
+		OutwardWrite:  true,
+		DecisionClass: proto.DecisionOutward,
+		Summary:       summary,
+		EditableText:  prepared.editableText,
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(settingCardWait),
+	}
+	op := approvalops.Operation{
+		Replacement: machine + "\x00" + session + "\x00message_send\x00" + in.Channel + "\x00" + in.Target + "\x00" + in.Key,
+		Denied:      "the owner did not approve: nothing was sent.",
+		Unanswered:  "the approval was closed or unanswered before the owner decided: nothing was sent. Do not assume the owner declined and do not retry automatically.",
+		Apply: func(applyCtx context.Context, res proto.Resolution) (string, error) {
+			if s.selfPolicy(applyCtx, session).ConfirmOutbound || s.justMeNow(machine, session) {
+				err := errors.New("this conversation cannot send outward messages")
+				recordFailure(err)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
+			}
+			if !res.UserAllowed() {
+				err := errors.New("the owner did not approve: nothing was sent.")
+				recordFailure(err)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
+			}
+			finalWireText := prepared.wireText
+			edited := false
+			if res.EditedText != "" {
+				if res.Remembered || !res.PlainAllowWithEditedText() {
+					recordFailure(errInvalidEditedAnswer)
+					return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, errInvalidEditedAnswer)
+				}
+				wire, changed, editErr := applyEditedOutboundText(prepared, res.EditedText)
+				if editErr != nil {
+					recordFailure(editErr)
+					return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, editErr)
+				}
+				finalWireText = wire
+				edited = changed
+			}
+			sendApproval := a
+			if edited {
+				sendApproval.EditedFrom = prepared.wireText
+			}
+			// The owner approved the sender on this card, not a later default.
+			s.standingMu.Lock()
+			defer s.standingMu.Unlock()
+			sendCtx := context.WithValue(applyCtx, outboundApprovalKey{}, sendApproval)
+			already, sendErr := s.connectorReply(sendCtx, in.Channel, connectorMessage(in.Target, finalWireText), sendID)
+			if sendErr != nil {
+				recordFailure(sendErr)
+				if isOutboundScopeChanged(sendErr) {
+					return "", fmt.Errorf("%w: %w", approvalops.ErrStale, sendErr)
+				}
+				if isOutboundPreTransportError(sendErr) {
+					return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, sendErr)
+				}
+				return "", sendErr
+			}
+			if already {
+				dupErr := i18n.Err("assistant-outbound.already_delivered")
+				recordFailure(dupErr)
+				return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, dupErr)
+			}
+			applyMu.Lock()
+			appliedOK = true
+			applyMu.Unlock()
+			if edited {
+				out, _ := json.Marshal(struct {
+					Sent   bool   `json:"sent"`
+					Edited bool   `json:"edited"`
+					Text   string `json:"text"`
+				}{Sent: true, Edited: true, Text: res.EditedText})
+				return string(out), nil
+			}
+			return `{"sent":true}`, nil
+		},
+	}
+
+	outcome, err := s.waitPreparedCard(ctx, ix, op)
+	if outcome.Clarifying {
+		return outcome.Text, nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if already {
-		return "", i18n.Err("assistant-outbound.already_delivered")
+	applyMu.Lock()
+	ok := appliedOK
+	failure := applyFailure
+	applyMu.Unlock()
+	if ok {
+		return outcome.Text, nil
 	}
-	return `{"sent":true}`, nil
+	if failure != nil {
+		return "", failure
+	}
+	return "", errors.New(outcome.Text)
 }

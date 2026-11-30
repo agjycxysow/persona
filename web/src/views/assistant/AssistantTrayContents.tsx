@@ -20,6 +20,8 @@ import { TaskActivityDetail } from "./TaskActivityDetail";
 import { FinishedTasks, isDecision, NeedsYouBody, OpenEntry, ParkedTasks, ProgressTaskRow, type AssistantTray } from "./Tasks";
 import { conversationTitle } from "./conversations";
 import { RunningModeToggle, RunningOverviewList } from "./RunningOverview";
+import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
+import { TaskSourceLabel } from "./TaskSourceLabel";
 
 /** What a Needs you row says folded (#5569): its mark, the title and, under it, what it waits for, with the kind at the
  *  end. None for the rows that are one line already (an Agent with no question, a task that only waits, a failed start). */
@@ -56,7 +58,7 @@ function openKey(item: NeedsYouItem): string {
 /** A Needs you row. Open the folded line to answer in place; its expanded title opens the asking Agent (or the task
  *  for a task-level decision), while the chevron folds it again. `verify` draws calm non-attention styling for
  *  completed tasks awaiting optional owner verification (`user_check`). */
-function NeedsYouRow({ item, open, onToggle, onOpenChat, verify = false }: { item: NeedsYouItem; open: boolean; onToggle: () => void; onOpenChat?: () => void; verify?: boolean }) {
+function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, verify = false }: { item: NeedsYouItem; conversation: string; group?: string; open: boolean; onToggle: () => void; onOpenChat?: () => void; verify?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const opened = useRef(open);
   useEffect(() => {
@@ -82,6 +84,9 @@ function NeedsYouRow({ item, open, onToggle, onOpenChat, verify = false }: { ite
   const firstStep = steps?.[0];
   const showStep = firstStep && item.kind === "task" && !item.asks.length && !openAsk(item.todo) && !isDecision(item.todo);
   const shown = showStep ? firstStep : item;
+  // where the task the row shows came from (#18618), unless the Needs you group heading it sits under names that one
+  const source = shown.kind === "task" ? taskSourceId(shown.todo, conversation) : undefined;
+  const sourceTodo = shown.kind === "task" && source && source !== group ? shown.todo : undefined;
   const folded = foldedRow(shown, verify) ?? (steps?.length && shown.kind === "task" ?
     { title: shown.todo.title, kicker: stateName("needs_you") } : undefined);
   // Whether the To-dos page counts this to-do as open (#3331): no attribute on rows that are no to-do. The chip badge
@@ -94,12 +99,27 @@ function NeedsYouRow({ item, open, onToggle, onOpenChat, verify = false }: { ite
       if (ask && !showStep && reviewState(shown.todo) !== "user_check") openAgent(ask.machine_id, ask.session_id);
       else openTask(shown.todo.id);
     } : undefined;
+  const line = !open && folded.line && folded.line !== folded.kicker ? folded.line : undefined;
   const label = <>
     {verify ? <span aria-hidden className="size-2 shrink-0 rounded-full bg-orange" /> : <StatusMark state="needs_you" />}
-    <span className="min-w-0 flex-1">
-      <span className="block truncate font-semibold">{folded.title}</span>
-      {!open && folded.line && folded.line !== folded.kicker && <span className="block truncate text-xs text-ink-2">{folded.line}</span>}
-    </span>
+    {sourceTodo ? (
+      // from another conversation (#18618): the label beside the title, or leading the line under it on a narrow row
+      <span className="@container/task-row min-w-0 flex-1">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 truncate font-semibold">{folded.title}</span>
+          <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} />
+        </span>
+        <span className="flex min-w-0 items-start gap-1.5">
+          <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} />
+          {line && <span className="min-w-0 flex-1 truncate text-xs text-ink-2">{line}</span>}
+        </span>
+      </span>
+    ) : (
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-semibold">{folded.title}</span>
+        {line && <span className="block truncate text-xs text-ink-2">{line}</span>}
+      </span>
+    )}
   </>;
   const chevron = <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />;
   const head = open && openTitle ? (
@@ -235,8 +255,8 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
   );
   const plans = useFeed((s) => s.plans);
   const runningDetails = useMemo(
-    () => (tray === "running" ? partitionRunningDetails({ running: entries.running, todos, sessions, plans }) : undefined),
-    [tray, entries.running, todos, sessions, plans],
+    () => (tray === "running" ? partitionRunningDetails({ running: entries.running, shelved: entries.shelved, todos, sessions, plans }) : undefined),
+    [tray, entries.running, entries.shelved, todos, sessions, plans],
   );
   const [runningMode, setRunningMode] = useState<RunningTrayMode>(() => loadRunningTrayMode());
   const changeRunningMode = (next: RunningTrayMode) => {
@@ -251,9 +271,9 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
     const row = conversations?.find((c) => c.session_id === id);
     return row ? conversationTitle(row) : t("assistant-tasks.needs_group_another");
   };
-  const needsRow = (item: NeedsYouItem) => {
+  const needsRow = (item: NeedsYouItem, group?: string) => {
     const key = openKey(item);
-    return <NeedsYouRow key={item.key} item={item} open={openRows.has(key)} onToggle={() => toggleRow(key)} onOpenChat={close} />;
+    return <NeedsYouRow key={item.key} item={item} conversation={conversation} group={group} open={openRows.has(key)} onToggle={() => toggleRow(key)} onOpenChat={close} />;
   };
   return (
     // The header stays visible while the list and its sticky actions scroll below it.
@@ -306,7 +326,7 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
         {tray === "verify" && <div data-tray-verify className="flex flex-col gap-2 p-2">
           {entries.verify.map((item) => {
             const key = openKey(item);
-            return <NeedsYouRow key={item.key} item={item} open={openRows.has(key)} onToggle={() => toggleRow(key)} verify />;
+            return <NeedsYouRow key={item.key} item={item} conversation={conversation} open={openRows.has(key)} onToggle={() => toggleRow(key)} verify />;
           })}
           {!entries.verify.length && <p className="px-1 py-2 text-sm text-ink-2">{t("assistant-tasks.tray_empty_verify")}</p>}
         </div>}
@@ -319,13 +339,13 @@ export function AssistantTrayContents({ tray, id, label, expanded, toggleExpande
           {!entries.parked.length && <p className="px-3 py-3 text-sm text-ink-2">{t("assistant-tasks.tray_empty_parked")}</p>}
         </div>}
         {tray === "needs" && <div className="flex flex-col gap-2 p-2">
-          {asking.map(needsRow)}
+          {asking.map((item) => needsRow(item))}
           {ownAsks.map((ix) => <OwnAskRow key={ix.id} ix={ix} onOpen={() => openOwn(ix.id)} />)}
-          {rest.map(needsRow)}
+          {rest.map((item) => needsRow(item))}
           {groups.slice(1).map((group) => (
             <section key={group.supervisor} data-needs-supervisor={group.supervisor} aria-label={supervisorTitle(group.supervisor)} className="flex flex-col gap-2">
               <h3 className="truncate px-1 pt-1 text-xs text-ink-2">{supervisorTitle(group.supervisor)}</h3>
-              {[...group.items.filter(isAsking), ...group.items.filter((item) => !isAsking(item))].map(needsRow)}
+              {[...group.items.filter(isAsking), ...group.items.filter((item) => !isAsking(item))].map((item) => needsRow(item, group.supervisor))}
             </section>
           ))}
           {!needsCount && <p className="px-1 py-2 text-sm text-ink-2">{t("assistant-tasks.tray_empty_pending")}</p>}

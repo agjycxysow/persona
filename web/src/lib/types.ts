@@ -894,6 +894,8 @@ export interface ItemsPage {
   history?: string;
   to_seq?: number;
   from_seq?: number;
+  /** Degraded durable-history fallback when the live source read failed or the machine is offline. */
+  partial?: boolean;
 }
 
 export interface Question {

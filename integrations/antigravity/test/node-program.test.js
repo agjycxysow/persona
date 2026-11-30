@@ -70,7 +70,8 @@ test('nodeProgram takes the node\'s program, else personad, else persona-node be
   const personad = f.program(f.bin, 'personad')
   assert.equal(nodeProgram(f.home, {}), personad)
   const named = f.program(join(f.home, 'elsewhere'), 'persona-node')
-  assert.equal(nodeProgram(f.home, { personadBin: named }), named)
+  const old = f.program(join(f.home, 'old'), 'persona-node')
+  assert.equal(compat.daemonBinary(f.home, { [compat.legacyDaemonBinOption]: old }), old)
 })
 
 test('the companion hands its chats the program --personad-bin names', async (t) => {

@@ -32,6 +32,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -451,8 +452,9 @@ func TestPreviewOriginProxyHTTPAndWebSocket(t *testing.T) {
 
 	req, _ := http.NewRequest(http.MethodGet, grant.Origin+"/app/page?x=1&y=2", nil)
 	req.Header.Set("Authorization", "Bearer "+devTok)
-	req.Header.Add("Cookie", "persona_admin_tls=secret-admin; dev_in=keepme")
+	req.Header.Add("Cookie", "persona_admin_tls=secret-admin; "+compat.AdminCookieNames(false)[1]+"=old-admin; dev_in=keepme")
 	req.Header.Set("X-Persona-CSRF", "csrf-secret")
+	req.Header.Set(compat.HeaderName("X-Persona-Client"), "old-client")
 	resp, err := browser.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -483,10 +485,10 @@ func TestPreviewOriginProxyHTTPAndWebSocket(t *testing.T) {
 	}
 	upHdr := rec.httpReq[0]
 	rec.mu.Unlock()
-	if upHdr.Get("Authorization") != "" || upHdr.Get("X-Persona-Csrf") != "" {
+	if upHdr.Get("Authorization") != "" || upHdr.Get("X-Persona-Csrf") != "" || upHdr.Get(compat.HeaderName("X-Persona-Client")) != "" {
 		t.Fatalf("leaked auth headers to dev server: %v", upHdr)
 	}
-	if ck := upHdr.Get("Cookie"); strings.Contains(ck, previewCookieName) || strings.Contains(ck, "persona_admin_tls") || strings.Contains(ck, devTok) || !strings.Contains(ck, "dev_in=keepme") {
+	if ck := upHdr.Get("Cookie"); strings.Contains(ck, previewCookieName) || strings.Contains(ck, "persona_admin_tls") || strings.Contains(ck, compat.AdminCookieNames(false)[1]) || strings.Contains(ck, devTok) || !strings.Contains(ck, "dev_in=keepme") {
 		t.Fatalf("unexpected upstream Cookie header: %q", ck)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,5 +167,180 @@ func TestConversationTimeAcceptsCLIWallTimeInItsProcessZone(t *testing.T) {
 	}
 	if got := conversationTime("2030-01-01T12:34:56-05:00"); got.Hour() != 12 {
 		t.Fatalf("explicit offset changed: %s", got)
+	}
+}
+
+func TestChatTitleUsesCacheAndHonorsVisibilityBoundary(t *testing.T) {
+	c := testConnector(t, "success")
+	if _, ok := connectorwire.ChatTitleReaderOf(c); !ok {
+		t.Fatal("larkcli connector must implement connectorwire.ChatTitleReader")
+	}
+	log := filepath.Join(t.TempDir(), "calls")
+	t.Setenv("LARKCLI_FAKE_LOG", log)
+	reads := func(chat string) int {
+		t.Helper()
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "im chats get --chat-id "+chat+" ")
+	}
+
+	// First read queries im chats get; second read hits chatRecords cache.
+	for range 2 {
+		title, err := c.ChatTitle(context.Background(), "oc_example_group")
+		if err != nil || title != "Example group" {
+			t.Fatalf("ChatTitle(group) = %q, %v; want %q", title, err, "Example group")
+		}
+	}
+	if reads("oc_example_group") != 1 {
+		t.Fatalf("expected 1 GetChat call with cache reuse, got %d", reads("oc_example_group"))
+	}
+
+	// Direct chat with empty record name falls back to in-memory Inbox thing title.
+	c.inboxMu.Lock()
+	c.inboxThings = map[string]connectorwire.InboxThing{
+		"larkcli:chat:oc_example_dm": {
+			Thread: "larkcli:chat:oc_example_dm",
+			Kind:   "dm",
+			Title:  "Example Peer",
+			Tags:   []connectorwire.Tag{{Key: connectorwire.TagChat, Value: "oc_example_dm"}},
+		},
+	}
+	c.inboxMu.Unlock()
+	if title, err := c.ChatTitle(context.Background(), "oc_example_dm"); err != nil || title != "Example Peer" {
+		t.Fatalf("ChatTitle(dm) = %q, %v; want %q", title, err, "Example Peer")
+	}
+
+	// Refused / unknown chat degrades cleanly to empty title without error.
+	if title, err := c.ChatTitle(context.Background(), "oc_example_left"); err != nil || title != "" {
+		t.Fatalf("ChatTitle(left) = %q, %v; want empty", title, err)
+	}
+
+	// Invalid chat IDs never invoke lark-cli.
+	for _, bad := range []string{"", "not_a_chat", "oc_", "oc_bad/id", "oc_bad\nid"} {
+		if title, err := c.ChatTitle(context.Background(), bad); err != nil || title != "" {
+			t.Fatalf("ChatTitle(%q) = %q, %v; want empty", bad, title, err)
+		}
+	}
+
+	// Excluded chat under visibility controls never returns its title.
+	if err := c.SetManagedInboxVisibility([]string{"oc_example_group"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if title, err := c.ChatTitle(context.Background(), "oc_example_group"); err != nil || title != "" {
+		t.Fatalf("excluded group ChatTitle = %q, %v; want empty", title, err)
+	}
+	if title, err := c.ChatTitle(context.Background(), "oc_example_dm"); err != nil || title != "" {
+		t.Fatalf("excluded direct ChatTitle = %q, %v; want empty", title, err)
+	}
+
+	// Cancelled context returns empty without poisoning chatRecords cache.
+	fresh := testConnector(t, "success")
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if title, err := fresh.ChatTitle(cancelledCtx, "oc_example_group"); err != nil || title != "" {
+		t.Fatalf("cancelled ChatTitle = %q, %v; want empty", title, err)
+	}
+	if title, err := fresh.ChatTitle(context.Background(), "oc_example_group"); err != nil || title != "Example group" {
+		t.Fatalf("ChatTitle after cancelled lookup = %q, %v; want %q", title, err, "Example group")
+	}
+}
+
+func TestChatTitleClassifiesChatTypeAndBlocksConcurrentExclusionTOCTOU(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. ChatType="p2p" with empty ChatMode must classify as dm via directChatType
+	//    and be excluded when direct-chat exclusion is enabled.
+	dmBin := filepath.Join(dir, "fake-dm.sh")
+	dmScript := "#!/bin/sh\n" +
+		"printf '{\"ok\":true,\"data\":{\"chat_id\":\"oc_example_dm_typed\",\"chat_type\":\"p2p\",\"name\":\"Named Direct\"}}\\n'\n"
+	if err := os.WriteFile(dmBin, []byte(dmScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	dmConn := &Connector{
+		runner:  adapter.New(adapter.Config{Bin: dmBin, Profile: "example", Timeout: 2 * time.Second, Now: func() time.Time { return now }}),
+		now:     func() time.Time { return now },
+		profile: "example",
+	}
+	if rec := dmConn.conversationChat(context.Background(), "oc_example_dm_typed"); rec.kind != "dm" || rec.name != "Named Direct" {
+		t.Fatalf("conversationChat(ChatType=p2p) = %+v, want kind=dm name=Named Direct", rec)
+	}
+	if err := dmConn.SetManagedInboxVisibility(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if title, err := dmConn.ChatTitle(context.Background(), "oc_example_dm_typed"); err != nil || title != "" {
+		t.Fatalf("excluded direct ChatType=p2p title = %q, %v; want empty", title, err)
+	}
+
+	// 2. Concurrent visibility exclusion while GetChat is in flight must be
+	//    re-verified after GetChat returns (no TOCTOU metadata leak).
+	readyFIFO := filepath.Join(dir, "ready.fifo")
+	goFIFO := filepath.Join(dir, "go.fifo")
+	if err := syscall.Mkfifo(readyFIFO, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(goFIFO, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raceBin := filepath.Join(dir, "fake-toctou.sh")
+	raceScript := "#!/bin/sh\n" +
+		"printf ready > \"" + readyFIFO + "\"\n" +
+		"IFS= read -r _ < \"" + goFIFO + "\"\n" +
+		"printf '{\"ok\":true,\"data\":{\"chat_id\":\"oc_example_race\",\"chat_mode\":\"group\",\"name\":\"Leaked If TOCTOU\"}}\\n'\n"
+	if err := os.WriteFile(raceBin, []byte(raceScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raceConn := &Connector{
+		runner:  adapter.New(adapter.Config{Bin: raceBin, Profile: "example", Timeout: 5 * time.Second, Now: func() time.Time { return now }}),
+		now:     func() time.Time { return now },
+		profile: "example",
+		// Also test untagged inboxThings fallback under explicit exclusion.
+		inboxThings: map[string]connectorwire.InboxThing{
+			"larkcli:chat:oc_example_race": {
+				Thread: "larkcli:chat:oc_example_race",
+				Kind:   "group",
+				Title:  "Fallback Should Stay Hidden",
+			},
+		},
+	}
+
+	type titleRes struct {
+		title string
+		err   error
+	}
+	done := make(chan titleRes, 1)
+	go func() {
+		title, err := raceConn.ChatTitle(context.Background(), "oc_example_race")
+		done <- titleRes{title: title, err: err}
+	}()
+
+	// Wait deterministically until GetChat subprocess is executing.
+	readyF, err := os.Open(readyFIFO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	_, _ = readyF.Read(buf)
+	_ = readyF.Close()
+
+	// Exclude the chat concurrently before GetChat returns.
+	if err := raceConn.SetManagedInboxVisibility([]string{"oc_example_race"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unblock GetChat so it returns the group name.
+	goF, err := os.OpenFile(goFIFO, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = goF.WriteString("go\n")
+	_ = goF.Close()
+
+	select {
+	case got := <-done:
+		if got.err != nil || got.title != "" {
+			t.Fatalf("concurrently excluded ChatTitle = %q, %v; want empty", got.title, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ChatTitle TOCTOU test did not finish")
 	}
 }

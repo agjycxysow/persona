@@ -190,6 +190,10 @@ type Manager struct {
 		extensions extensionGate
 		now        func() time.Time // the admin UI's clock (tests move it)
 	}
+	// leaseGrants: until when each machine's programs' last lease on known readiness runs; extensionLeaseNow is
+	// the lease round's clock (nil: time.Now; tests move it). extension_nodes.go.
+	leaseGrants       leaseGrants
+	extensionLeaseNow func() time.Time
 
 	// kbPostsMu drains admitted connector posts before disabling ingestion and deleting saved content.
 	kbPostsMu sync.RWMutex

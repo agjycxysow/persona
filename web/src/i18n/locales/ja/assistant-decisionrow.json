@@ -37,5 +37,7 @@
   "answer_recorded": "回答を記録しました。",
   "open_link": "リンクを開く",
   "open_link_host": "リンクを開く · {host}",
-  "open_link_aria": "{label} を開く"
+  "open_link_aria": "{label} を開く",
+  "show_more": "全文を表示",
+  "show_less": "折りたたむ"
 }

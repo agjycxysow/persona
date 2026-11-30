@@ -328,11 +328,12 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			share.Release()
 		}()
 	}
-	database, err := db.Open(ctx, o.DatabaseURL, db.ManagerSet)
+	database, err := db.Open(ctx, o.DatabaseURL, db.ManagerSet, managerPools(logf)...)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer database.Close()
+	checkPoolCapacity(ctx, database, logf)
 	// Its own secret.key (keyrotate.go), before anything of it reads a secret; the old key's watcher, if any, stops
 	// before the database closes.
 	keyDone := make(chan struct{})

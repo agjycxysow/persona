@@ -89,6 +89,7 @@ func NorthStarCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		prev, prevUntil := yesterdayUntilNow(ns.Until, loc)
 		if b.Yesterday, err = northStarCommand(ctx, manager, hub, prev.Format(time.DateOnly), "", ns.TimeZone, prevUntil); err == nil {
 			b.yesterdayOK = true
+			b.Yesterday.ProactiveSync = nil // the nested call reads as "that day"; the latest-state gauge is not a yesterday reading
 		}
 		for _, line := range b.lines(i18n.Lang(*brief)) {
 			fmt.Fprintln(stdout, line)
@@ -119,10 +120,20 @@ func northStarCommand(ctx context.Context, manager, hub *db.DB, date, split, tz 
 	if err != nil {
 		return NorthStar{}, err
 	}
-	return northStarCommandWindow(ctx, manager, hub, since, until, at, loc)
+	syncAt := northStarSyncAt(date, now, loc)
+	return northStarCommandWindow(ctx, manager, hub, since, until, at, loc, syncAt)
 }
 
-func northStarCommandWindow(ctx context.Context, manager, hub *db.DB, since, until, at time.Time, loc *time.Location) (NorthStar, error) {
+// northStarSyncAt returns now for a current-day read and zero for a past date, which omits the current-state
+// proactive-sync gauge that cannot be reconstructed for history.
+func northStarSyncAt(date string, now time.Time, loc *time.Location) time.Time {
+	if date == "" || date == now.In(loc).Format(time.DateOnly) {
+		return now
+	}
+	return time.Time{}
+}
+
+func northStarCommandWindow(ctx context.Context, manager, hub *db.DB, since, until, at time.Time, loc *time.Location, syncAt time.Time) (NorthStar, error) {
 	roles, err := rolesNow(ctx, manager)
 	if err != nil {
 		return NorthStar{}, err
@@ -150,7 +161,7 @@ func northStarCommandWindow(ctx context.Context, manager, hub *db.DB, since, unt
 		}
 		extra = append(extra, a)
 	}
-	return readNorthStar(ctx, manager, northStarQuery{Since: since, Until: until, Split: at, Loc: loc, Extra: extra})
+	return readNorthStar(ctx, manager, northStarQuery{Since: since, Until: until, Split: at, Loc: loc, Extra: extra, SyncAt: syncAt})
 }
 
 // attachReadOnly attaches to the database at raw with every transaction read-only (Postgres refuses any write).

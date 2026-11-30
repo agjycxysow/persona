@@ -21,6 +21,10 @@ type NorthStarCard struct {
 	CreatedAt        time.Time
 	UserNotifiedAt   *time.Time
 	AutoAuthorizedAt *time.Time
+	// Status and ResolvedAt are the interaction's terminal state (columns present since migration 0001); the readout
+	// uses them for the pending-authorization point-in-time caliber.
+	Status     string
+	ResolvedAt *time.Time
 }
 
 // NorthStarCards lists the cards created, told to the user or automatically authorized in [since, until]. A database
@@ -32,10 +36,10 @@ func (d *DB) NorthStarCards(ctx context.Context, since, until time.Time) ([]Nort
 		WHERE table_schema = current_schema() AND table_name = 'interactions' AND column_name = 'user_notified_at')`).Scan(&marked); err != nil {
 		return nil, err
 	}
-	q := `SELECT id, machine_id, session_id, '', kind, payload, created_at, NULL::timestamptz, NULL::timestamptz
+	q := `SELECT id, machine_id, session_id, '', kind, payload, created_at, NULL::timestamptz, NULL::timestamptz, status, resolved_at
 		FROM interactions WHERE created_at >= $1 AND created_at <= $2 ORDER BY created_at, id`
 	if marked {
-		q = `SELECT id, machine_id, session_id, todo_id, kind, payload, created_at, user_notified_at, auto_authorized_at
+		q = `SELECT id, machine_id, session_id, todo_id, kind, payload, created_at, user_notified_at, auto_authorized_at, status, resolved_at
 		FROM interactions WHERE (created_at >= $1 AND created_at <= $2)
 		OR (user_notified_at >= $1 AND user_notified_at <= $2)
 		OR (auto_authorized_at >= $1 AND auto_authorized_at <= $2)
@@ -50,7 +54,8 @@ func (d *DB) NorthStarCards(ctx context.Context, since, until time.Time) ([]Nort
 	for rows.Next() {
 		var c NorthStarCard
 		var payload []byte
-		if err := rows.Scan(&c.ID, &c.MachineID, &c.SessionID, &c.TodoID, &c.Kind, &payload, &c.CreatedAt, &c.UserNotifiedAt, &c.AutoAuthorizedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.MachineID, &c.SessionID, &c.TodoID, &c.Kind, &payload, &c.CreatedAt, &c.UserNotifiedAt,
+			&c.AutoAuthorizedAt, &c.Status, &c.ResolvedAt); err != nil {
 			return nil, err
 		}
 		var p struct {

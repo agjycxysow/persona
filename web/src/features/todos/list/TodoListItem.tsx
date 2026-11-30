@@ -71,6 +71,10 @@ function slimMergeTrainBadgeText(badge: MergeTrainTodoBadge): string {
   return mergeTrainBadgeText(badge);
 }
 
+function normalizeBadgeLabel(label?: string): string {
+  return label?.trim().toLowerCase() ?? "";
+}
+
 export const TodoListItem = memo(function TodoListItem({
   todo,
   view,
@@ -79,6 +83,8 @@ export const TodoListItem = memo(function TodoListItem({
   onToggleReorganize,
   slim,
   hideDirectionBadge,
+  hideProjectBadge,
+  contextGroupLabel,
   todosById,
   onSelect,
   onToggleDone,
@@ -100,6 +106,10 @@ export const TodoListItem = memo(function TodoListItem({
   slim?: boolean;
   /** Under todos_v2 (#17938), omit redundant inline direction tag when rows sit inside a direction group. */
   hideDirectionBadge?: boolean;
+  /** Under todos_v2 (#18706), omit redundant inline project tag when rows sit inside a named project group. */
+  hideProjectBadge?: boolean;
+  /** Under todos_v2 (#18706), outer group/filter header label used to suppress matching project/direction badges. */
+  contextGroupLabel?: string;
   /** Optional lookup map passed for waiting slim rows so raw `todo_...` wait targets resolve cleanly. */
   todosById?: ReadonlyMap<string, Todo>;
   onSelect: (id: string) => void;
@@ -150,6 +160,18 @@ export const TodoListItem = memo(function TodoListItem({
     const highPriority = todo.priority === "high" && !todo.done_at;
     const remind = Boolean(todo.remind_at && !todo.reminded_at && !todo.done_at);
     const childSummary = todo.child_summary && todo.child_summary.total > 0 ? todo.child_summary : undefined;
+    const normalizedContextLabel = normalizeBadgeLabel(contextGroupLabel);
+    const normalizedDirectionLabel = normalizeBadgeLabel(view.directionLabel);
+    const normalizedProjectLabel = normalizeBadgeLabel(view.projectLabel);
+    const showDirectionBadge =
+      !hideDirectionBadge &&
+      Boolean(normalizedDirectionLabel) &&
+      normalizedDirectionLabel !== normalizedContextLabel;
+    const showProjectBadge =
+      !hideProjectBadge &&
+      Boolean(normalizedProjectLabel) &&
+      normalizedProjectLabel !== normalizedContextLabel &&
+      !(showDirectionBadge && normalizedProjectLabel === normalizedDirectionLabel);
     const personalSlim = isPersonalSlimRow(todo, {
       hasGoalSummary: Boolean(goalSummary) || Boolean(childSummary) || Boolean(mergeTrainBadge),
       hasParentGoal: Boolean(parentGoalTitle),
@@ -225,7 +247,7 @@ export const TodoListItem = memo(function TodoListItem({
             >
               {todo.title}
             </span>
-            {!hideDirectionBadge && view.directionLabel && (
+            {showDirectionBadge && view.directionLabel && (
               <span
                 data-testid="todo-direction-tag"
                 className="max-w-28 shrink-0 truncate rounded-chip bg-field px-1.5 py-0.5 text-submeta text-ink-2"
@@ -233,7 +255,7 @@ export const TodoListItem = memo(function TodoListItem({
                 {view.directionLabel}
               </span>
             )}
-            {view.projectLabel && (
+            {showProjectBadge && view.projectLabel && (
               <span
                 data-testid="todo-project-tag"
                 title={view.projectLabel}
@@ -340,8 +362,8 @@ export const TodoListItem = memo(function TodoListItem({
         mergeTrain: Boolean(mergeTrainBadge),
         parentGoal: Boolean(parentGoalTitle),
         childWorking: Boolean(childSummary && childSummary.working > 0),
-        direction: !hideDirectionBadge && Boolean(view.directionLabel),
-        project: Boolean(view.projectLabel),
+        direction: showDirectionBadge,
+        project: showProjectBadge,
         repoCount: Boolean(!rowRepoGate && repoCount > 0),
       },
       { hasCue: Boolean(cue), hasAction: showSeenAction || showRestoreAction },
@@ -394,13 +416,13 @@ export const TodoListItem = memo(function TodoListItem({
             </span>
           ) : null;
         case "direction":
-          return !hideDirectionBadge && view.directionLabel ? (
+          return showDirectionBadge && view.directionLabel ? (
             <span key="direction" data-testid="todo-direction-tag" className={cx("max-w-28 shrink-0 truncate text-ink-2", cue && "max-w-[42%]")}>
               {view.directionLabel}
             </span>
           ) : null;
         case "project":
-          return view.projectLabel ? (
+          return showProjectBadge && view.projectLabel ? (
             <span key="project" data-testid="todo-project-tag" className={cx("max-w-24 shrink-0 truncate rounded-chip bg-field px-1.5 text-ink-3", cue && "max-w-[42%]")}>
               {view.projectLabel}
             </span>

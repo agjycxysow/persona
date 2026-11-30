@@ -108,9 +108,12 @@ type Manager struct {
 	exe                     string
 	identity                os.FileInfo
 	version                 string
+	launchd                 bool
 	reason                  string
 	needsRestart            bool
 	upload                  *upload
+	lastFailedID            string
+	lastFailedErr           error
 	restart                 func(string)
 	timer                   *time.Timer
 	sweep                   *time.Timer
@@ -126,6 +129,8 @@ type Manager struct {
 	drainDone    chan struct{}
 	activeDrains atomic.Int32
 }
+
+var currentExecutable = os.Executable
 
 // SetTimeoutForTest overrides the confirmation timeout on a Manager constructed by New.
 // Intended for isolated fixture tests; production always uses ConfirmTimeout.
@@ -161,10 +166,20 @@ func (m *Manager) PendingTarget(id string) string {
 // New resolves the actual running file once. The executable is never inferred
 // from HOME, PATH, an attach socket, or the spelling of argv[0]. The restart callback receives the accepted upload ID.
 func New(version string, restart func(string), opts Options) *Manager {
-	m := &Manager{version: version, restart: restart, timeout: ConfirmTimeout, startWatch: startWatchdog, requireResidentHandover: opts.RequireResidentHandover, signer: opts.Signer, logf: opts.Logf}
+	return newManager(version, "", restart, opts)
+}
+
+// NewForTest constructs a Manager bound to an explicit executable path instead of os.Executable.
+// Intended for isolated cross-package tests; production always uses New.
+func NewForTest(version, exe string, restart func(string), opts Options) *Manager {
+	return newManager(version, exe, restart, opts)
+}
+
+func newManager(version, exe string, restart func(string), opts Options) *Manager {
 	xpc := os.Getenv("XPC_SERVICE_NAME")
 	systemd := runtime.GOOS == "linux" && os.Getenv("INVOCATION_ID") != ""
 	launchd := runtime.GOOS == "darwin" && xpc != "" && xpc != "0"
+	m := &Manager{version: version, launchd: launchd, restart: restart, timeout: ConfirmTimeout, startWatch: startWatchdog, requireResidentHandover: opts.RequireResidentHandover, signer: opts.Signer, logf: opts.Logf}
 	// A declared supervisor counts only where the detached watchdog works and the node can restart onto the new file:
 	// in place (exec) on Linux and macOS, through the supervisor's restart on Windows (Restart).
 	declared := opts.Supervised && (runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows")
@@ -194,7 +209,10 @@ func New(version string, restart func(string), opts Options) *Manager {
 			return m
 		}
 	}
-	exe, err := os.Executable()
+	var err error
+	if exe == "" {
+		exe, err = currentExecutable()
+	}
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
 	}
@@ -215,8 +233,16 @@ func New(version string, restart func(string), opts Options) *Manager {
 		m.reason = "常驻 node 未提供进程重启入口"
 		return m
 	}
+	if launchd && inAppBundle(exe) {
+		m.reason = macAppBundleUpdate
+		return m
+	}
 	if err := m.recover(); err != nil {
 		m.reason = "上次更新尚未安全恢复：" + err.Error()
+		return m
+	}
+	if reason := macLaunchdUpdateReason(context.Background(), runtime.GOOS, launchd, exe, m.signer, os.Getenv(allowAdHocMacUpdateEnv) == "1", func(_ context.Context, p string) bool { return isOfficialSigned(p) }); reason != "" {
+		m.reason = reason
 		return m
 	}
 	f, err := os.CreateTemp(filepath.Dir(exe), ".node-update-probe-*")
@@ -284,6 +310,8 @@ func (m *Manager) Begin(p proto.NodeUpdateBeginParams) (proto.NodeUpdateBeginRes
 		_ = os.Remove(path)
 		return proto.NodeUpdateBeginResult{}, err
 	}
+	m.lastFailedID = ""
+	m.lastFailedErr = nil
 	m.upload = &upload{ID: hex.EncodeToString(random[:]), Spec: p, Path: path, At: time.Now()}
 	m.armExpiryLocked()
 	return proto.NodeUpdateBeginResult{ID: m.upload.ID}, nil
@@ -339,6 +367,9 @@ func (m *Manager) Commit(ctx context.Context, id string, idle func() error) (pro
 	m.expireLocked()
 	u := m.upload
 	if u == nil || u.ID != id {
+		if m.lastFailedID == id && m.lastFailedErr != nil {
+			return proto.NodeUpdateCommitResult{}, m.lastFailedErr
+		}
 		return proto.NodeUpdateCommitResult{}, errors.New("unknown or expired node upload")
 	}
 	result := proto.NodeUpdateCommitResult{ID: id, Accepted: true}
@@ -368,6 +399,9 @@ func (m *Manager) Commit(ctx context.Context, id string, idle func() error) (pro
 	// rollback compare the installed program with that file's sha256, not the upload's (the hub compares versions).
 	stage, newHash := m.signedStage(ctx, u)
 	defer dropCopy(stage, u.Path)
+	if err := macLaunchdStageAllowed(ctx, runtime.GOOS, m.launchd, m.signer, os.Getenv(allowAdHocMacUpdateEnv) == "1", stage, OfficialSigned); err != nil {
+		return proto.NodeUpdateCommitResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return proto.NodeUpdateCommitResult{}, err
 	}
@@ -702,10 +736,102 @@ func (m *Manager) ArmHandover(id string) error {
 	})
 }
 
-// PreflightFailed records why a committed reload could not proceed so a repeated commit returns the same error.
-// The installed file and transaction marker still belong to the rollback watchdog, whose deadline is armed now.
+// RollbackKeepCurrent immediately stops pre-exec draining, restores the previous executable if the staged
+// candidate already replaced it on disk, and removes the transaction marker so any running watchdog
+// exits cleanly without sending SIGKILL to the healthy resident node.
+func (m *Manager) RollbackKeepCurrent(id string) error {
+	if m == nil || id == "" {
+		return nil
+	}
+	m.drainMu.Lock()
+	defer m.drainMu.Unlock()
+	m.mu.Lock()
+	if m.upload != nil && m.upload.ID != id {
+		m.mu.Unlock()
+		return nil
+	}
+	exe := m.exe
+	timeout := m.confirmTimeout()
+	version := m.version
+	if u := m.upload; u != nil && u.ID == id {
+		u.HandoverArmed = true
+	}
+	m.mu.Unlock()
+	m.stopDrainLocked()
+	var freshID os.FileInfo
+	finishUpload := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if freshID != nil {
+			m.identity = freshID
+		}
+		if u := m.upload; u != nil && u.ID == id {
+			if u.PreflightErr != nil {
+				m.lastFailedID = u.ID
+				m.lastFailedErr = u.PreflightErr
+			}
+			m.clearLocked()
+		}
+	}
+	if exe == "" {
+		finishUpload()
+		return nil
+	}
+	if err := locked(exe, func() error {
+		p, err := loadPending(markerPath(exe))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if p.ID != id {
+			return nil
+		}
+		if p.Adopted {
+			return cleanup(p)
+		}
+		armFallback := func() {
+			p.Draining = false
+			p.Deadline = time.Now().Add(timeout)
+			_ = savePending(p)
+		}
+		sum, err := fileHash(p.Exe)
+		if err != nil {
+			armFallback()
+			return err
+		}
+		restored := false
+		if sum == p.NewHash {
+			if err := restore(p); err != nil {
+				if !errors.Is(err, errSuperseded) {
+					armFallback()
+					return err
+				}
+			} else {
+				restored = true
+			}
+		}
+		if err := cleanup(p); err != nil {
+			return err
+		}
+		if restored && p.From == version {
+			if info, err := executableInfo(exe); err == nil {
+				freshID = info
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	finishUpload()
+	return nil
+}
+
+// PreflightFailed records why a committed reload could not proceed so a repeated commit of that same ID returns
+// the same error, then immediately restores the prior executable and clears the watchdog via RollbackKeepCurrent.
 func (m *Manager) PreflightFailed(id string, err error) {
-	if m == nil {
+	if m == nil || id == "" {
 		return
 	}
 	m.mu.Lock()
@@ -713,7 +839,9 @@ func (m *Manager) PreflightFailed(id string, err error) {
 		u.PreflightErr = err
 	}
 	m.mu.Unlock()
-	_ = m.ArmHandover(id)
+	if rbErr := m.RollbackKeepCurrent(id); rbErr != nil {
+		m.logSign("node update: rollback keep current failed: %v", rbErr)
+	}
 }
 
 func (m *Manager) Abort(id string) error {

@@ -46,14 +46,13 @@ func (s *Service) NodeEvent(machine, event string, raw json.RawMessage) bool {
 				if !s.physicalSameMachine(machine, route.PhysicalMachine) || p.SessionID != "" && p.SessionID != route.PhysicalSession {
 					return false
 				}
-				_ = st.WithConversationEpoch(ctx, route.MachineID, route.SessionID, route.Epoch, func(c *db.LogicalConversation) error {
-					a, ok := c.Active()
-					if !ok || !s.physicalSameMachine(a.MachineID, route.PhysicalMachine) || a.SessionID != route.PhysicalSession {
-						return db.ErrConversationEpoch
+				// One short read checks the card's route is still the active segment's; the event is applied with
+				// no transaction open (#18578). A switch cannot pass a pending card, and deletion wins anyway.
+				if c, err := checkLogicalEpoch(ctx, st, route.MachineID, route.SessionID, route.Epoch); err == nil {
+					if a, ok := c.Active(); ok && s.physicalSameMachine(a.MachineID, route.PhysicalMachine) && a.SessionID == route.PhysicalSession {
+						s.nodeEvent(route.MachineID, event, raw)
 					}
-					s.nodeEvent(route.MachineID, event, raw)
-					return nil
-				})
+				}
 				return false
 			}
 		}
@@ -220,14 +219,14 @@ func (s *Service) logicalRebind(ctx context.Context, c *db.LogicalConversation) 
 	}
 	for _, retired := range c.Segments {
 		if retired.State == "retired" || retired.State == "abandoned" {
-			_, _ = s.logicalPhysical(ctx, retired.MachineID, "session.unwatch", map[string]any{"session_id": retired.SessionID})
+			_, _ = s.logicalPhysical(switchProtocolPhysical(ctx, 0), retired.MachineID, "session.unwatch", map[string]any{"session_id": retired.SessionID})
 			if physical := s.physicalDevices(); physical != nil {
 				_ = physical.Follow(ctx, retired.MachineID, retired.SessionID, false)
 			}
 		}
 	}
 	if logicalSourceMayBeRetired(c) {
-		_, _ = s.logicalPhysical(ctx, a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID})
+		_, _ = s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), a.MachineID, "assistant.segment.restore", map[string]any{"session_id": a.SessionID})
 	}
 	s.logical.mu.Lock()
 	watch := append(json.RawMessage(nil), s.logical.watches[[2]string{c.MachineID, c.SessionID}]...)
@@ -238,7 +237,7 @@ func (s *Service) logicalRebind(ctx context.Context, c *db.LogicalConversation) 
 		p["session_id"] = a.SessionID
 		p["since_seq"] = 0
 		p["history"] = a.SourceHistory
-		_, _ = s.logicalPhysical(ctx, a.MachineID, "session.watch", p)
+		_, _ = s.logicalPhysical(switchProtocolPhysical(ctx, c.Epoch), a.MachineID, "session.watch", p)
 	}
 	if s.followed(c.MachineID, c.SessionID) {
 		_ = s.physicalDevices().Follow(ctx, a.MachineID, a.SessionID, true)

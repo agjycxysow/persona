@@ -16,7 +16,7 @@ import { TodoTriageSection } from "./TodoTriageSection";
 import type { useTodoList } from "./useTodoList";
 
 export function TodoListSections({
-  model, projection, todosV2, activeId, reorganizeProps, openFromList, toggleDone, onSeen, openRowMenu,
+  model, projection, todosV2, activeId, reorganizeProps, openFromList, openDirectionSources, toggleDone, onSeen, openRowMenu,
 }: {
   model: ReturnType<typeof useTodoList>;
   projection: ReturnType<typeof useTodoProjection>;
@@ -24,17 +24,19 @@ export function TodoListSections({
   activeId?: string;
   reorganizeProps?: TodoReorganizeSelection;
   openFromList: (id: string) => void;
+  openDirectionSources?: (directionId: string) => void;
   toggleDone: (todo: Todo, open?: boolean) => void;
   onSeen?: (id: string) => void;
   openRowMenu: TodoRowMenuOpener;
 }) {
   const {
-    byStatus, grouping, hasSearch, hiddenWaitingCount, activeFilterSummary, clearAllFilters,
+    byStatus, grouping, hasSearch, listFilter, hiddenWaitingCount, activeFilterSummary, clearAllFilters,
     statusSectionOrder, displayTriaged, hasOlderClosed, boardStatus, views, goalFold, onRestore, closedHistory,
     listSort, directionSections, directionRest, directionUnlisted, completedCountByDirection, reviewDirectionCompleted,
     projectGroups, sectionViews,
   } = model;
   const { serverBoard, fromView, tick, todosById, mergeTrainByTodo, sectionOf, foldChildren } = projection;
+  const forceOpen = hasSearch || listFilter === "stale";
 
   return byStatus ? (
     <div className="flex flex-col gap-1" data-testid="todos-sections" data-todo-source={serverBoard ? "board" : fromView ? "view" : undefined}>
@@ -47,7 +49,7 @@ export function TodoListSections({
             // Under todos_v2 (#14830), low-noise sections (parked, shelved, done, cancelled) start compactly folded;
             // legacy mode keeps fresh outcomes open.
             folded={todosV2 ? sectionStartsFoldedV2(sec) : sectionStartsFolded(sec, displayTriaged.sections[sec], tick)}
-            forceOpen={hasSearch}
+            forceOpen={forceOpen}
             groups={sortTriageGroups(displayTriaged.sections[sec], listSort)}
             count={boardStatus ? boardStatus.sectionCounts[sec] : sectionSize(displayTriaged, sec)}
             views={views}
@@ -86,10 +88,11 @@ export function TodoListSections({
                 reorganize={reorganizeProps}
                 slim={todosV2}
                 foldChildren={foldChildren}
-                forceOpen={hasSearch}
+                forceOpen={forceOpen}
                 mergeTrainByTodo={todosV2 ? mergeTrainByTodo : undefined}
                 completedCount={todosV2 ? (completedCountByDirection.get(dirKey) ?? 0) : 0}
                 onReviewCompleted={todosV2 ? reviewDirectionCompleted : undefined}
+                onOpenDirectionSources={todosV2 ? openDirectionSources : undefined}
                 selectedId={activeId}
                 onSelect={openFromList}
                 onToggleDone={toggleDone}
@@ -108,7 +111,7 @@ export function TodoListSections({
               key={sec}
               section={sec}
               folded={todosV2 ? sectionStartsFoldedV2(sec) : FOLDED_SECTIONS.has(sec)}
-              forceOpen={hasSearch}
+              forceOpen={forceOpen}
               groups={groups}
               count={groups.reduce((n, g) => n + g.members.length, 0)}
               views={views}
@@ -135,7 +138,7 @@ export function TodoListSections({
           reorganize={reorganizeProps}
           slim={todosV2}
           foldChildren={foldChildren}
-          forceOpen={hasSearch}
+          forceOpen={forceOpen}
           mergeTrainByTodo={todosV2 ? mergeTrainByTodo : undefined}
           selectedId={activeId}
           hideUnsortedHeader={todosV2}

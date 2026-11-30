@@ -195,7 +195,9 @@ func (s *Service) todoSeenRoutes() {
 				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 				return
 			}
-			t, err := s.seeTodo(r.Context(), r.PathValue("id"), seen)
+			ctx, id := r.Context(), r.PathValue("id")
+			observation := s.observeTodoWrite(ctx, id, "", false)
+			t, err := s.seeTodo(ctx, id, seen)
 			if errors.Is(err, db.ErrTodoNotFound) {
 				apierr.Write(w, http.StatusNotFound, errors.New("todo not found"))
 				return
@@ -204,7 +206,7 @@ func (s *Service) todoSeenRoutes() {
 				apierr.Write(w, http.StatusInternalServerError, err)
 				return
 			}
-			apierr.WriteJSON(w, map[string]any{"todo": t})
+			apierr.WriteJSON(w, s.todoWriteReply(ctx, id, observation, &t))
 		})
 	}
 	register("PUT", true)

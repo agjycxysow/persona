@@ -41,8 +41,12 @@ func (d *DB) ExpireConversationInput(ctx context.Context, machine, session strin
 		return false, errors.New("invalid input expiry")
 	}
 	expired := false
-	err := conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	err := conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockConversationDelivery(ctx, tx, machine, session, epoch, input); err != nil {
+			return err
+		}
+		// A drain delivering this very attempt holds its lease through the node call (#18578): its outcome settles it.
+		if err := requireNoInputDrainLease(ctx, tx, machine, session, input.ClientMsgID); err != nil {
 			return err
 		}
 		var due bool
@@ -149,7 +153,7 @@ func (d *DB) ResolveExpiredConversationInput(ctx context.Context, machine, sessi
 	if retry {
 		action = "retry"
 	}
-	err = conversationTransaction(ctx, d, func(tx pgx.Tx) error {
+	err = conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
 		var epoch int64
 		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 AND deleted_at IS NULL FOR UPDATE NOWAIT`, machine, session).Scan(&epoch); err != nil {
 			return err

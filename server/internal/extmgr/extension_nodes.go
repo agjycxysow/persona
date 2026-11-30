@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -34,6 +35,11 @@ const (
 	// (plan "Decisions"), renewed every extensionLeaseEvery.
 	extensionLease      = 30 * time.Minute
 	extensionLeaseEvery = 10 * time.Minute
+	// extensionLeaseFanOut machines are renewed at once, each within extensionRenewTimeout; the readiness the round
+	// reads again after a change is bounded by extensionReadinessWait (#18578).
+	extensionLeaseFanOut   = 4
+	extensionRenewTimeout  = 10 * time.Second
+	extensionReadinessWait = 3 * time.Second
 	// extensionNodeOutdated is a machine whose node cannot run plugins' programs (older than #1830).
 	extensionNodeOutdated = "outdated"
 	extensionNodeOffline  = "offline"
@@ -759,6 +765,7 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 	}
 	start := proto.PluginNodeStart{ID: id, StorageID: p.Record.StorageID, Revision: extensionNodeRevision(p), Name: p.Manifest.Name, Version: p.Record.Version, Command: cmd, Args: n.Args, Env: n.Env,
 		RPC: n.SpeaksRPC(), HTTP: n.HTTP, Keep: keep, LeaseSeconds: int(extensionLease / time.Second), Init: init}
+	granted := h.leaseNow().Add(extensionLease)
 	if err := m.call(ctx, "plugin.node.start", start, &st); err != nil {
 		st.Version = p.Record.Version
 		if !nodeOutdated(err) {
@@ -767,6 +774,7 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 		}
 		return fail(err)
 	}
+	h.noteLeaseGrant(m.cfg.ID, id, granted) // started on known readiness: its first lease
 	return st, &prog
 }
 
@@ -794,33 +802,163 @@ func (h *Manager) extensionLeaseLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if h.extensions == nil || h.extensions.reg == nil {
+		h.renewExtensionLeases(ctx)
+	}
+}
+
+// renewExtensionLeases is one round of extensionLeaseLoop (#18578). Which programs a machine keeps comes from the
+// registry's readiness in memory (LeaseReadiness): the round reads the database only when the registry changed since
+// that was read, under extensionReadinessWait on the control pool. Readiness it cannot read (a database error) is
+// unknown, never "not set up": a program is not stopped for it. Its lease is renewed for what is left of the last
+// lease granted on known readiness, and once that has run out, not at all, so a credential revoked meanwhile is not
+// kept alive. The machines are renewed extensionLeaseFanOut at a time, each within extensionRenewTimeout: a slow one
+// holds up no other.
+func (h *Manager) renewExtensionLeases(ctx context.Context) {
+	ps := h.extensions
+	if ps == nil || ps.reg == nil {
+		return
+	}
+	snaps := ps.reg.Snapshots()
+	rctx, cancel := context.WithTimeout(db.Control(ctx), extensionReadinessWait)
+	ready, readErr := ps.reg.LeaseReadiness(rctx)
+	cancel()
+	if readErr != nil {
+		h.logf("plugins' leases: readiness unknown, renewing only what was granted: %v", readErr)
+	}
+	now := h.leaseNow()
+	slots := make(chan struct{}, extensionLeaseFanOut)
+	var wg sync.WaitGroup
+	for _, m := range h.machinesNow() {
+		if !m.isOnline() {
 			continue
 		}
-		for _, m := range h.machinesNow() {
-			if !m.isOnline() {
-				continue
-			}
-			var ids []string
-			for _, p := range h.extensions.reg.Snapshots() {
-				if h.extensions.nodeRunsOn(ctx, p, m) {
-					ids = append(ids, p.Record.ID)
+		var known, unknown []string
+		var left time.Duration
+		for _, p := range snaps {
+			id := p.Record.ID
+			switch eligible, unknownNow := ps.leaseEligibility(p, m, ready, readErr); {
+			case eligible:
+				known = append(known, id)
+			case unknownNow:
+				if until, ok := h.leaseGrant(m.cfg.ID, id); ok && until.Sub(now) >= time.Second {
+					unknown = append(unknown, id)
+					if rest := until.Sub(now); left == 0 || rest < left {
+						left = rest
+					}
 				}
-			}
-			if len(ids) == 0 {
-				continue
-			}
-			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if err := m.call(rctx, "plugin.node.renew", proto.PluginNodeRenew{IDs: ids, LeaseSeconds: int(extensionLease / time.Second)}, nil); err != nil &&
-				!nodeOutdated(err) {
-				h.logf("[%s] plugins' leases: %v", m.cfg.ID, err)
-			}
-			cancel()
-			if m.nodePackageRetryDue() {
-				go h.syncExtensionNodes(ctx, m)
+			default:
+				h.forgetLeaseGrant(m.cfg.ID, id)
 			}
 		}
+		if len(known) == 0 && len(unknown) == 0 {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func(m *Machine) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			h.renewMachineLeases(ctx, m, known, unknown, left, now)
+		}(m)
 	}
+	wg.Wait()
+}
+
+// renewMachineLeases renews m's programs: known for a full lease, unknown for left (what is left of their grant).
+func (h *Manager) renewMachineLeases(ctx context.Context, m *Machine, known, unknown []string, left time.Duration, now time.Time) {
+	ctx, cancel := context.WithTimeout(ctx, extensionRenewTimeout)
+	defer cancel()
+	renew := func(ids []string, lease time.Duration) bool {
+		if len(ids) == 0 {
+			return false
+		}
+		err := m.call(ctx, "plugin.node.renew", proto.PluginNodeRenew{IDs: ids, LeaseSeconds: int(lease / time.Second)}, nil)
+		if err != nil && !nodeOutdated(err) {
+			h.logf("[%s] plugins' leases: %v", m.cfg.ID, err)
+			return false
+		}
+		return err == nil
+	}
+	if renew(known, extensionLease) {
+		for _, id := range known {
+			h.noteLeaseGrant(m.cfg.ID, id, now.Add(extensionLease))
+		}
+	}
+	renew(unknown, left) // the grant stays what it was: nothing is extended on unknown readiness
+	if m.nodePackageRetryDue() {
+		go h.syncExtensionNodes(ctx, m)
+	}
+}
+
+// leaseEligibility is nodeRunsOn with the registry's readiness from memory (ready): eligible, or unknown when the
+// readiness could not be read (readErr) for a program that would otherwise run on m; neither: it does not.
+func (ps *extensions) leaseEligibility(p *extension.Extension, m *Machine, ready map[string]bool, readErr error) (eligible, unknown bool) {
+	if p.Manifest.NodeProgram() == nil || !p.Record.Enabled || p.Problem != "" || !slices.Contains(ps.nodeMachines(p), m.cfg.ID) {
+		return false, false
+	}
+	m.mu.Lock()
+	goos, goarch := m.info.OS, m.info.Arch
+	m.mu.Unlock()
+	if !p.Manifest.NodeRuns(goos, goarch) {
+		return false, false
+	}
+	if readErr != nil {
+		return false, true
+	}
+	return ready[p.Record.ID], false
+}
+
+// leaseGrants are, by machine and plugin, until when the last lease granted on known readiness runs.
+type leaseGrants struct {
+	mu sync.Mutex
+	m  map[string]map[string]time.Time
+}
+
+func (h *Manager) leaseNow() time.Time {
+	if h.extensionLeaseNow != nil {
+		return h.extensionLeaseNow()
+	}
+	return time.Now()
+}
+
+func (h *Manager) noteLeaseGrant(machine, id string, until time.Time) {
+	g := &h.leaseGrants
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.m == nil {
+		g.m = map[string]map[string]time.Time{}
+	}
+	if g.m[machine] == nil {
+		g.m[machine] = map[string]time.Time{}
+	}
+	g.m[machine][id] = until
+}
+
+func (h *Manager) leaseGrant(machine, id string) (time.Time, bool) {
+	g := &h.leaseGrants
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	until, ok := g.m[machine][id]
+	return until, ok
+}
+
+func (h *Manager) forgetLeaseGrant(machine, id string) {
+	g := &h.leaseGrants
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.m[machine], id)
+}
+
+// refreshLeaseReadiness reads the registry's readiness again after a change, so the next lease round answers from
+// memory (best effort, bounded, on the control pool).
+func (ps *extensions) refreshLeaseReadiness(base context.Context) {
+	reg := ps.reg
+	if reg == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(db.Control(context.WithoutCancel(base)), extensionReadinessWait)
+	defer cancel()
+	_ = reg.RefreshLeaseReadiness(ctx)
 }
 
 // extensionNodeEvent takes what a machine says of a plugin's program: its state, or an event for the plugin's program on

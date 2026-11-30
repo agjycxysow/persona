@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -121,4 +123,352 @@ func TestLarkSyncUnavailableWithoutItsStore(t *testing.T) {
 		t.Fatalf("add bot: %d", code)
 	}
 	w.svc.Loop(context.Background()) // returns at once: nothing to schedule
+}
+
+func stringSliceField(t *testing.T, m map[string]any, key string) ([]string, bool) {
+	t.Helper()
+	raw, ok := m[key]
+	if !ok {
+		return nil, false
+	}
+	arr, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("%s is %T, want []any", key, raw)
+	}
+	out := make([]string, len(arr))
+	for i, x := range arr {
+		out[i], _ = x.(string)
+	}
+	return out, true
+}
+
+func TestLarkSyncViewReportsExactMissingScopes(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	keyOK, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_ok", "acc-ok", "ref-ok", time.Hour)
+
+	// Fully granted docs_standard binding omits missing_scopes on both binding and bot.
+	code, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if code != 200 {
+		t.Fatalf("view: %d %v", code, view)
+	}
+	if _, has := view["bindings"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("fully granted binding should omit missing_scopes: %v", view["bindings"])
+	}
+	if _, has := view["bots"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("bot with fully granted binding should omit missing_scopes: %v", view["bots"])
+	}
+
+	// Remove two docs_standard scopes from granted_scopes: view computes exact missing_scopes (no IM scopes).
+	partialDocs := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(s string) bool {
+		return s == "search:docs:read" || s == "minutes:minutes.search:read"
+	})
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryApproval = larksyncwire.ApprovalDegraded
+		b := st.binding(keyOK)
+		b.Tier = larksyncwire.TierDocs
+		b.GrantedScopes = partialDocs
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if code != 200 {
+		t.Fatalf("view partial: %d %v", code, view)
+	}
+	wantDocsMissing := []string{"search:docs:read", "minutes:minutes.search:read"}
+	bView := view["bindings"].([]any)[0].(map[string]any)
+	if got, ok := stringSliceField(t, bView, "missing_scopes"); !ok || !slices.Equal(got, wantDocsMissing) {
+		t.Fatalf("binding missing_scopes = %v (present=%v), want %v", got, ok, wantDocsMissing)
+	}
+	botView := view["bots"].([]any)[0].(map[string]any)
+	if got, ok := stringSliceField(t, botView, "missing_scopes"); !ok || !slices.Equal(got, wantDocsMissing) {
+		t.Fatalf("bot missing_scopes = %v (present=%v), want %v", got, ok, wantDocsMissing)
+	}
+
+	// Legacy healthy binding without recorded GrantedScopes avoids false positives; HealthScopeMissing extracts
+	// required scopes mentioned in LastError.
+	w.addSyncBot(t, "bsync", "cli_sync", larksyncwire.TierDocs)
+	keyLegacy, _ := w.adopt(t, "bsync", "ou_legacy", "acc-leg", "ref-leg", time.Hour)
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(keyLegacy)
+		b.GrantedScopes = nil
+		b.Health = larksyncwire.HealthOK
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	var legacyView, syncBotView map[string]any
+	for _, raw := range view["bindings"].([]any) {
+		if m := raw.(map[string]any); m["key"] == keyLegacy {
+			legacyView = m
+		}
+	}
+	for _, raw := range view["bots"].([]any) {
+		if m := raw.(map[string]any); m["bot_id"] == "bsync" {
+			syncBotView = m
+		}
+	}
+	if _, has := legacyView["missing_scopes"]; has {
+		t.Fatalf("healthy legacy binding without granted_scopes should omit missing_scopes: %v", legacyView)
+	}
+	if _, has := syncBotView["missing_scopes"]; has {
+		t.Fatalf("bot with only healthy legacy binding should omit missing_scopes: %v", syncBotView)
+	}
+
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(keyLegacy)
+		b.Health = larksyncwire.HealthScopeMissing
+		b.LastError = "wiki scope Access denied. One of the following scopes is required: [wiki:node:retrieve]"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	for _, raw := range view["bindings"].([]any) {
+		if m := raw.(map[string]any); m["key"] == keyLegacy {
+			legacyView = m
+		}
+	}
+	for _, raw := range view["bots"].([]any) {
+		if m := raw.(map[string]any); m["bot_id"] == "bsync" {
+			syncBotView = m
+		}
+	}
+	if got, ok := stringSliceField(t, legacyView, "missing_scopes"); !ok || !slices.Equal(got, []string{"wiki:node:retrieve"}) {
+		t.Fatalf("scope_missing legacy binding missing_scopes = %v (present=%v), want [wiki:node:retrieve]", got, ok)
+	}
+	if got, ok := stringSliceField(t, syncBotView, "missing_scopes"); !ok || !slices.Equal(got, []string{"wiki:node:retrieve"}) {
+		t.Fatalf("bot union missing_scopes = %v (present=%v), want [wiki:node:retrieve]", got, ok)
+	}
+	noSecretIn(t, "view with missing_scopes", marshalJSON(t, view), "acc-ok", "ref-ok", "acc-leg", "ref-leg", "primary-secret", "cli_sync-secret", "_enc")
+}
+
+func TestLarkSyncAddScopesCurrentTierDocsStandardAndValidation(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_docs", "acc-1", "ref-1", time.Hour)
+	partialDocs := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(s string) bool {
+		return s == "search:docs:read"
+	})
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryTier = larksyncwire.TierDocs
+		st.prefs.PrimaryApproval = larksyncwire.ApprovalDegraded
+		st.prefs.PrimaryRedirect = testRedirect
+		b := st.binding(key)
+		b.Tier = larksyncwire.TierDocs
+		b.GrantedScopes = partialDocs
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject explicitly invalid tier with 400.
+	if code, _ := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/scopes", `{"tier":"invalid"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid tier: %d, want 400", code)
+	}
+
+	// Request docs_standard scope repair for existing app: must NOT request full_with_im scopes.
+	code, p := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/scopes", `{"tier":"docs_standard"}`)
+	if code != 200 || p["step"] != stepRegister || p["kind"] != "qr" || p["link"] == "" {
+		t.Fatalf("docs_standard scopes begin: %d %v", code, p)
+	}
+	opts := w.reg.lastBegin(t)
+	if opts.AppID != "cli_primary" || !slices.Equal(opts.UserScopes, larksyncwire.ScopesFor(larksyncwire.TierDocs)) {
+		t.Fatalf("docs_standard scopes opts = %+v, want AppID=cli_primary with ScopesDocs only", opts)
+	}
+	if slices.Contains(opts.UserScopes, "im:message.group_msg:get_as_user") {
+		t.Fatalf("docs_standard scope repair unexpectedly included chat scope: %v", opts.UserScopes)
+	}
+
+	w.reg.polls = []botcard.RegisterTicket{{Status: botcard.RegisterDone, AppID: "cli_primary"}}
+	if code, p = w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/register", `{"step":"register"}`); code != 200 || p["done"] != true {
+		t.Fatalf("docs_standard scopes poll: %d %v", code, p)
+	}
+
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	primaryBot := view["bots"].([]any)[0].(map[string]any)
+	if primaryBot["tier"] != larksyncwire.TierDocs || primaryBot["approval"] != larksyncwire.ApprovalReady {
+		t.Fatalf("after docs_standard scopes repair: primary = %v", primaryBot)
+	}
+
+	// Re-authorizing with docs_standard clears missing_scopes once all docs scopes are granted.
+	w.ua.configure = larksyncwire.RedirectReport{Configured: true, Published: true}
+	code, out := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/authorize", `{"redirect_uri":"`+testRedirect+`","tier":"docs_standard"}`)
+	if code != 200 || out["mode"] != modeBrowser {
+		t.Fatalf("authorize after docs repair: %d %v", code, out)
+	}
+	req := w.ua.authorized[len(w.ua.authorized)-1]
+	if !slices.Equal(req.Scopes, larksyncwire.ScopesFor(larksyncwire.TierDocs)) {
+		t.Fatalf("reauth scopes = %v, want TierDocs", req.Scopes)
+	}
+	w.ua.exchange["c-docs"] = larksyncwire.Token{
+		AccessToken: "acc-docs-2", RefreshToken: "ref-docs-2", ExpiresAt: w.now().Add(2 * time.Hour),
+		OpenID: "ou_docs", TenantKey: "t1", Name: "Account ou_docs", Scopes: larksyncwire.ScopesFor(larksyncwire.TierDocs),
+	}
+	code, view = w.do(t, "POST", "/api/v1/bots/feishu/sync/oauth", `{"state":"`+req.State+`","code":"c-docs"}`)
+	if code != 200 {
+		t.Fatalf("oauth callback: %d %v", code, view)
+	}
+	if _, has := view["bindings"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("binding missing_scopes should clear after reauth: %v", view["bindings"])
+	}
+	if _, has := view["bots"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("bot missing_scopes should clear after reauth: %v", view["bots"])
+	}
+
+	// Omitted tier defaults to bot's current tier (full_with_im), and repairing docs_standard on a full_with_im bot
+	// never downgrades the bot's stored tier.
+	w.addSyncBot(t, "bfull", "cli_full", larksyncwire.TierFull)
+	if code, _ := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/bfull/scopes", `{}`); code != 200 {
+		t.Fatalf("omitted tier on full bot: %d", code)
+	}
+	if opts := w.reg.lastBegin(t); opts.AppID != "cli_full" || !slices.Equal(opts.UserScopes, larksyncwire.ScopesFor(larksyncwire.TierFull)) {
+		t.Fatalf("omitted tier opts = %+v, want TierFull", opts)
+	}
+	if code, _ := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/bfull/scopes", `{"tier":"docs_standard"}`); code != 200 {
+		t.Fatalf("docs_standard repair on full bot: %d", code)
+	}
+	if opts := w.reg.lastBegin(t); opts.AppID != "cli_full" || !slices.Equal(opts.UserScopes, larksyncwire.ScopesFor(larksyncwire.TierDocs)) {
+		t.Fatalf("docs_standard on full bot opts = %+v, want ScopesDocs", opts)
+	}
+	w.reg.polls = []botcard.RegisterTicket{{Status: botcard.RegisterDone, AppID: "cli_full"}}
+	if code, p := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/bfull/register", `{"step":"register"}`); code != 200 || p["done"] != true {
+		t.Fatalf("poll docs_standard on full bot: %d %v", code, p)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	for _, raw := range view["bots"].([]any) {
+		if m := raw.(map[string]any); m["bot_id"] == "bfull" && m["tier"] != larksyncwire.TierFull {
+			t.Fatalf("full bot tier was downgraded after docs_standard repair: %v", m)
+		}
+	}
+}
+
+func TestLarkSyncViewAndAuthLegacyCoarseAndFineGrainedScopes(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := context.Background()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_compat", "acc-c", "ref-c", time.Hour)
+
+	legacyCoarseDocs := []string{
+		"offline_access",
+		"search:message",
+		"drive:drive:readonly",
+		"drive:drive.metadata:readonly",
+		"docx:document:readonly",
+		"docs:document.content:read",
+		"bitable:app:readonly",
+		"wiki:wiki:readonly",
+		"minutes:minutes:readonly",
+		"minutes:minutes.transcript:export",
+		"search:docs:read",
+		"minutes:minutes.search:read",
+	}
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		st.prefs.PrimaryTier = larksyncwire.TierDocs
+		st.prefs.PrimaryRedirect = testRedirect
+		b := st.binding(key)
+		b.Tier = larksyncwire.TierDocs
+		b.Health = larksyncwire.HealthOK
+		b.GrantedScopes = legacyCoarseDocs
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Legacy coarse-grained token reports no missing scopes and does not trigger unnecessary reconfigure on authorize;
+	// OAuth authorize preserves already-granted legacy coarse scopes to avoid 20027 on legacy apps.
+	_, view := w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if _, has := view["bindings"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("legacy coarse docs binding unexpectedly reported missing_scopes: %v", view["bindings"])
+	}
+	if _, has := view["bots"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("legacy coarse docs bot unexpectedly reported missing_scopes: %v", view["bots"])
+	}
+	w.ua.configured = nil
+	code, out := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/authorize", `{"redirect_uri":"`+testRedirect+`","tier":"docs_standard"}`)
+	if code != 200 || out["mode"] != modeBrowser {
+		t.Fatalf("legacy reauth: %d %v", code, out)
+	}
+	if len(w.ua.configured) != 0 {
+		t.Fatalf("legacy coarse binding triggered unexpected reconfigure (%v)", w.ua.configured)
+	}
+	req := w.ua.authorized[len(w.ua.authorized)-1]
+	if !slices.Equal(req.Scopes, legacyCoarseDocs) {
+		t.Fatalf("legacy reauth scopes = %v, want preserved legacy %v", req.Scopes, legacyCoarseDocs)
+	}
+
+	// 2. Enterprise fine-grained read-only token (without any replaceable legacy coarse scopes) also reports no missing scopes.
+	fineDocs := []string{
+		"offline_access",
+		"search:message",
+		"space:document:retrieve",
+		"drive:file:readonly",
+		"drive:drive.metadata:readonly",
+		"docx:document:readonly",
+		"docs:document.content:read",
+		"sheets:spreadsheet:readonly",
+		"base:table:read",
+		"base:record:retrieve",
+		"wiki:node:read",
+		"wiki:node:retrieve",
+		"wiki:space:retrieve",
+		"minutes:minutes.basic:read",
+		"minutes:minute:download",
+		"search:docs:read",
+		"minutes:minutes.search:read",
+	}
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.GrantedScopes = fineDocs
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if _, has := view["bindings"].([]any)[0].(map[string]any)["missing_scopes"]; has {
+		t.Fatalf("fine-grained docs binding unexpectedly reported missing_scopes: %v", view["bindings"])
+	}
+
+	// 3. Partial fine-grained token reports only the exact missing preferred fine-grained scope(s), and add-scopes
+	// requests preferred fine-grained scopes without requesting banned legacy coarse scopes.
+	partialFine := slices.DeleteFunc(slices.Clone(fineDocs), func(s string) bool {
+		return s == "base:record:retrieve" || s == "wiki:node:read"
+	})
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.GrantedScopes = partialFine
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	wantPartial := []string{"base:record:retrieve", "wiki:node:read"}
+	if got, ok := stringSliceField(t, view["bindings"].([]any)[0].(map[string]any), "missing_scopes"); !ok || !slices.Equal(got, wantPartial) {
+		t.Fatalf("partial fine-grained binding missing_scopes = %v (present=%v), want %v", got, ok, wantPartial)
+	}
+	if code, _ := w.do(t, "POST", "/api/v1/bots/feishu/sync/bots/primary/scopes", `{"tier":"docs_standard"}`); code != 200 {
+		t.Fatalf("add scopes for partial fine-grained binding: %d", code)
+	}
+	opts := w.reg.lastBegin(t)
+	for _, banned := range []string{"drive:drive:readonly", "bitable:app:readonly", "wiki:wiki:readonly", "minutes:minutes:readonly"} {
+		if slices.Contains(opts.UserScopes, banned) {
+			t.Fatalf("add-scopes requested replaceable legacy coarse scope %s: %v", banned, opts.UserScopes)
+		}
+	}
+
+	// 4. HealthScopeMissing with legacy coarse error maps cleanly without blaming unrelated readers.
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.GrantedScopes = nil
+		b.Health = larksyncwire.HealthScopeMissing
+		b.LastError = "lark sheet values: scope Access denied. One of the following scopes is required: [drive:drive, drive:drive:readonly, sheets:spreadsheet, sheets:spreadsheet:readonly]"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = w.do(t, "GET", "/api/v1/bots/feishu/sync", "")
+	if got, ok := stringSliceField(t, view["bindings"].([]any)[0].(map[string]any), "missing_scopes"); !ok || !slices.Equal(got, []string{"sheets:spreadsheet:readonly"}) {
+		t.Fatalf("sheets 99991672 error missing_scopes = %v (present=%v), want [sheets:spreadsheet:readonly]", got, ok)
+	}
 }

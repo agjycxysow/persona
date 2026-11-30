@@ -228,6 +228,18 @@ func TestExtensionAPI(t *testing.T) {
 	if code, out := call(t, mux, "POST", "/api/v1/examplefeed/rooms/r1/send", master, `{"client_id": "c-1", "text": "hi"}`); code != 200 || out["n"] != float64(1) {
 		t.Fatalf("send: %d %v", code, out)
 	}
+	// The old Lark API's writes (a reply, a reaction, a comment…) are the user's own device's only
+	// (messaging_write_gate.go): the hub's token, even on loopback, is refused before the plugin sees them; its reads
+	// stay open to it, and another prefix's writes are not this gate's.
+	phone := deviceToken("phone-lark", roleFull)
+	for _, path := range []string{"/api/v1/lark/messages/m1/replies", "/api/v1/lark/conversations/c1/messages", "/api/v1/lark//messages/m1/reactions"} {
+		if code, out := call(t, mux, "POST", path, master, `{"text": "hi"}`); code != http.StatusForbidden || out["code"] != codeMessagingWriteNeedsDevice {
+			t.Fatalf("the hub's token wrote %s: %d %v", path, code, out)
+		}
+	}
+	if code, out := call(t, mux, "POST", "/api/v1/lark/messages/m1/replies", phone, `{"text": "hi"}`); code != 200 || out["path"] != "/api/v1/lark/messages/m1/replies" || out["device"] != "phone-lark" {
+		t.Fatalf("the user's own device replies through the old Lark API: %d %v", code, out)
+	}
 	// The hub's own API under a prefix (GET /api/v1/machines, any path under it) never reaches the manager: the hub
 	// gives the extension only prefixes it does not own (hub/extensions_link.go extensionAPIs). The routes the manager
 	// answers under one (a computer's Cua) are its own, not the plugin's.

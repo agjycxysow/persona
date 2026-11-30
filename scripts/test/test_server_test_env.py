@@ -239,7 +239,8 @@ class ServerTestEnvironmentTests(unittest.TestCase):
             profile = remote / "live-profile"
             for path in (checkout / "scripts/test", checkout / "scripts/mock", checkout / "server/internal/hub",
                          checkout / "spec", checkout / "apple", checkout / "web/src/i18n/locales/en",
-                         checkout / "docs", checkout / "scripts/ci", checkout / "sdk/go/ext", checkout / "sdk/go/wire/schema",
+                         checkout / "docs", checkout / "scripts/ci", checkout / "scripts/release",
+                         checkout / "sdk/go/ext", checkout / "sdk/go/wire/schema",
                          checkout / "sdk/templates/go", checkout / "sdk/ts/src", checkout / "sdk/ts/node_modules/typescript",
                          checkout / "schema/extension/examples/invalid", tools, profile):
                 path.mkdir(parents=True)
@@ -253,6 +254,7 @@ class ServerTestEnvironmentTests(unittest.TestCase):
             (checkout / "scripts/ci/wire_types_baseline.json").write_text('{"metrics":{},"wide":[],"exceptions":[]}\n')
             (checkout / "scripts/deploy").mkdir()
             (checkout / "scripts/deploy/db.sh").write_text("# synthetic db script\n")
+            (checkout / "scripts/release/promote_node_release.py").write_text("# synthetic promotion script\n")
             (checkout / "sdk/templates/go/persona-extension.json").write_text('{"template":true}\n')
             sdk = checkout / "sdk/go"
             (sdk / "go.mod").write_text("module example.invalid/fixture-sdk\n")

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -355,9 +354,9 @@ func (s *Service) todosAroundLocked(heads map[string]bool) map[string]bool {
 		}
 	}
 	var steps []string
-	for id, t := range s.todos.todos {
-		if t.PartOf != "" && t.PartOf != id && ids[t.PartOf] {
-			steps = append(steps, id)
+	for parent := range ids {
+		for step := range s.todos.childrenByTodo[parent] {
+			steps = append(steps, step)
 		}
 	}
 	for _, id := range steps {
@@ -382,8 +381,8 @@ func (s *Service) todoViewsCheck(gen uint64, ids map[string]bool, now time.Time)
 }
 
 // todoViewsOf are the views of the to-dos ids at now as a list read works them out; ids hold every to-do their views
-// read (todosAroundLocked). Only their rows and their runs' sessions are read, and a failed start among them reads as
-// superseded when the whole list has it so (todoSuperseded).
+// read (todosAroundLocked). Only their rows and their runs' sessions are read. Legacy failed starts look up
+// related-work keys in the book so they read as the whole list has them.
 func (s *Service) todoViewsOf(ctx context.Context, ids map[string]bool, now time.Time) (todoProjection, error) {
 	cfg, _ := s.settingsLastGood(ctx)
 	list, err := s.collectTodoRows(ctx, false, ids, zoneOf(cfg.Timezone))
@@ -392,28 +391,10 @@ func (s *Service) todoViewsOf(ctx context.Context, ids map[string]bool, now time
 	}
 	var superseded map[string]bool
 	if slices.ContainsFunc(list, func(row listedTodo) bool { return row.StartError != "" }) {
-		superseded = s.todoSuperseded()
+		superseded = s.todoSupersededFor(list)
 	}
-	return s.projectTodoRows(ctx, list, now, superseded, cfg), nil
-}
-
-// todoSuperseded are the failed starts whose work finished in a related to-do anywhere in the list
-// (projection.Superseded), read from each to-do's title, PR, plan, kind and close alone: a related to-do can be any
-// of them, and this is what makes a part of the list read them as the whole does without copying every to-do.
-func (s *Service) todoSuperseded() map[string]bool {
-	s.todos.mu.RLock()
-	keys := make([]projection.Facts, 0, len(s.todos.todos))
-	for _, t := range s.todos.todos {
-		f := projection.Facts{ID: t.ID, Title: t.Title, PRURL: t.PRURL, PlanID: t.PlanID, StartError: t.StartError,
-			Kind: t.Kind}
-		if t.DoneAt != nil {
-			done := *t.DoneAt
-			f.DoneAt = &done
-		}
-		keys = append(keys, f)
-	}
-	s.todos.mu.RUnlock()
-	return projection.Superseded(keys)
+	p := s.projectTodoRows(ctx, list, now, superseded, cfg, true)
+	return p, p.err
 }
 
 // ---- the clock ----

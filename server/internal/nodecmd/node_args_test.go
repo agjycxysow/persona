@@ -24,16 +24,31 @@ func TestResidentArgs(t *testing.T) {
 	for _, c := range []struct {
 		args       []string
 		supervised bool
-	}{{nil, false}, {[]string{"--supervised"}, true}} {
-		got, err := residentArgs(c.args)
-		if err != nil || got != c.supervised {
-			t.Errorf("%q: %v %v", c.args, got, err)
+		macService bool
+	}{
+		{nil, false, false},
+		{[]string{"--supervised"}, true, false},
+		{[]string{"--mac-service"}, false, true},
+		{[]string{"--supervised", "--mac-service"}, true, true},
+		{[]string{"--mac-service", "--supervised"}, true, true},
+	} {
+		sup, mac, err := residentArgs(c.args)
+		if err != nil || sup != c.supervised || mac != c.macService {
+			t.Errorf("%q: (%v, %v, %v), want (%v, %v, nil)", c.args, sup, mac, err, c.supervised, c.macService)
 		}
 	}
-	// A mistyped or repeated flag is refused: ignored, it would leave the node unable to take updates without a word.
-	for _, args := range [][]string{{"--supervise"}, {"supervised"}, {"--supervised", "--supervised"}, {"--supervised", "x"}, {"--stdio"}} {
-		if got, err := residentArgs(args); err == nil || got || !strings.Contains(err.Error(), "--supervised") {
-			t.Errorf("%q: %v %v", args, got, err)
+	// A mistyped or repeated flag is refused: ignored, it would leave the node quietly unable to take updates or load its service profile.
+	for _, args := range [][]string{
+		{"--supervise"},
+		{"supervised"},
+		{"--supervised", "--supervised"},
+		{"--mac-service", "--mac-service"},
+		{"--supervised", "x"},
+		{"--mac-service", "--bogus"},
+		{"--stdio"},
+	} {
+		if sup, mac, err := residentArgs(args); err == nil || sup || mac || !strings.Contains(err.Error(), "--supervised") || !strings.Contains(err.Error(), "--mac-service") {
+			t.Errorf("%q: (%v, %v, %v)", args, sup, mac, err)
 		}
 	}
 }

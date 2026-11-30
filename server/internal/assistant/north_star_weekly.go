@@ -86,7 +86,7 @@ func northStarWeeklyCommand(ctx context.Context, manager, hub *db.DB, date, tz s
 		for day := range days[i] {
 			start := localStart(since.AddDate(0, 0, day))
 			end := localStart(since.AddDate(0, 0, day+1)).Add(-time.Nanosecond)
-			ns, err := northStarCommandWindow(ctx, manager, hub, start, end, time.Time{}, loc)
+			ns, err := northStarCommandWindow(ctx, manager, hub, start, end, time.Time{}, loc, time.Time{})
 			if err != nil {
 				return weeklyNorthStar{}, err
 			}

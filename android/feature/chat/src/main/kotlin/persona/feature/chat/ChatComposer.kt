@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -642,15 +644,24 @@ fun ChatComposer(
         },
     ) {
         ReadingContent {
+            val sendFlight = LocalChatSendFlight.current
             BasicTextField(state.value, { state.beginEdit(); state.value = it },
                 modifier = Modifier.fillMaxWidth().then(if (AdaptiveProbe.enabled) Modifier.semantics { testTagsAsResourceId = true }
                     .testTag("chat-composer-field") else Modifier)
                     .then(if (offersExpand) Modifier.padding(end = ComposerExpandInset) else Modifier)
+                    .then(
+                        if (sendFlight != null) Modifier.onGloballyPositioned { coords ->
+                            if (coords.isAttached) sendFlight.reportSourceBounds(coords.boundsInRoot())
+                        } else Modifier,
+                    )
                     .focusRequester(focusRequester).onFocusChanged {
                         state.focused = it.isFocused
                         if (AdaptiveProbe.enabled) AdaptiveProbe.publishComposerFocus(adaptiveProbePage, it.isFocused)
                     },
-                maxLines = growLines, onTextLayout = { lineCount = it.lineCount },
+                maxLines = growLines, onTextLayout = {
+                    lineCount = it.lineCount
+                    sendFlight?.reportComposerLineCount(it.lineCount)
+                },
                 enabled = enabled, textStyle = PersonaTheme.type.body.copy(color = PersonaTheme.palette.ink),
                 cursorBrush = SolidColor(PersonaTheme.palette.ink),
                 decorationBox = { field ->
@@ -671,35 +682,74 @@ fun ChatComposer(
         onCollapse = { expandedEditor = false; state.focusRequest++ }, enabled = enabled) {
         SendButton(onClick = { expandedEditor = false; send() }, enabled = canSend && hasContent && blockedLabel == null, loading = sending)
     }
+    if (menu) ChatActionsSheet(onDismiss = { menu = false }, title = stringResource(R.string.chat_composer_menu_title),
+        actions = composerMenuActions(session, state, service, working, canClear, useMainCommands, currentImageLimits,
+            mentions, extensionPrompts, onCommand, onPhotos = { room ->
+                launchPicker { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo) to room) }
+            }, onCamera = ::takePhoto, onFiles = { launchPicker { files.launch(arrayOf("*/*")) } },
+            onMention = ::startMention, onClear = { confirmClear = true }))
+    if (confirmClear) ChatComposerClearDialog(agentName, onDismiss = { confirmClear = false }) {
+        confirmClear = false
+        onCommand(SlashCommand.CLEAR)
+    }
+    if (cameraDenied) ChatComposerCameraDialog(onDismiss = { cameraDenied = false })
+}
+
+@Composable
+private fun composerMenuActions(
+    session: SessionKey,
+    state: ChatComposerState,
+    service: ChatComposerService?,
+    working: Boolean,
+    canClear: Boolean,
+    useMainCommands: Boolean,
+    imageLimits: ImageLimits,
+    mentions: ComposerMentions?,
+    extensionPrompts: List<persona.core.contracts.api.ExtensionQuickPrompt>,
+    onCommand: (String) -> Unit,
+    onPhotos: (Int) -> Unit,
+    onCamera: () -> Unit,
+    onFiles: () -> Unit,
+    onMention: () -> Unit,
+    onClear: () -> Unit,
+): List<JAction> {
     // The modules' composer actions (#13847), asked only while the menu is open.
-    val moduleActions = if (menu) persona.core.moduleapi.LocalModuleActions.current.actions(persona.core.moduleapi.MenuSlot.ComposerActions,
-        persona.core.moduleapi.ModuleActionTarget(session.machineId, session.sessionId)) else emptyList()
-    if (menu) ChatActionsSheet(onDismiss = { menu = false }, title = stringResource(R.string.chat_composer_menu_title), actions = buildList {
+    val moduleActions = persona.core.moduleapi.LocalModuleActions.current.actions(persona.core.moduleapi.MenuSlot.ComposerActions,
+        persona.core.moduleapi.ModuleActionTarget(session.machineId, session.sessionId))
+    val resources = LocalResources.current
+    return buildList {
         // Photos picks pictures (hub image limits + overflow file room) and videos (up to 4) sized by what is left.
-        val mediaRoom = composerMediaPickerRoom(state.attachments, currentImageLimits, canSpill = service != null)
-        val photoRoom = composerCanAddPhoto(state.attachments, currentImageLimits, canSpill = service != null)
-        add(JAction(stringResource(R.string.chat_composer_photos), enabled = service != null && mediaRoom > 0) {
-            launchPicker { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo) to mediaRoom) }
-        })
-        add(JAction(stringResource(R.string.chat_composer_take_photo), enabled = service != null && photoRoom) { takePhoto() })
-        add(JAction(stringResource(R.string.chat_composer_files), enabled = service != null) { launchPicker { files.launch(arrayOf("*/*")) } })
+        val mediaRoom = composerMediaPickerRoom(state.attachments, imageLimits, canSpill = service != null)
+        val photoRoom = composerCanAddPhoto(state.attachments, imageLimits, canSpill = service != null)
+        add(JAction(stringResource(R.string.chat_composer_photos), enabled = service != null && mediaRoom > 0) { onPhotos(mediaRoom) })
+        add(JAction(stringResource(R.string.chat_composer_take_photo), enabled = service != null && photoRoom) { onCamera() })
+        add(JAction(stringResource(R.string.chat_composer_files), enabled = service != null) { onFiles() })
         // iOS's Mention a File or Session, after the attachments (`AttachMoreSection.common`): where the composer has an @ list.
-        if (mentions != null) add(JAction(stringResource(R.string.chat_mention)) { menu = false; startMention() })
+        if (mentions != null) add(JAction(stringResource(R.string.chat_mention), onClick = onMention))
         // An Agent's quick messages go out at once and /clear asks first. The main sheet offers neither /clear nor its
         // quick messages: the command stays in the "/" list and the title menu (#18013).
-        extensionPrompts.forEach { prompt -> add(JAction(prompt.title) { menu = false; state.fillQuickPrompt(prompt) }) }
+        extensionPrompts.forEach { prompt -> add(JAction(prompt.title) { state.fillQuickPrompt(prompt) }) }
         if (!useMainCommands) {
-            SlashCommand.all(resources).forEach { command -> add(JAction(command.title) { menu = false; onCommand(command.text) }) }
-            if (canClear && !working) add(JAction(SlashCommand.clearCommand(resources).title, destructive = true) { menu = false; confirmClear = true })
+            SlashCommand.all(resources).forEach { command -> add(JAction(command.title) { onCommand(command.text) }) }
+            if (canClear && !working) add(JAction(SlashCommand.clearCommand(resources).title, destructive = true, onClick = onClear))
         }
-        addAll(moduleActions.asMenuActions { menu = false })
-    })
-    if (confirmClear) JDialog(onDismiss = { confirmClear = false }, title = stringResource(R.string.chat_composer_clear_title),
+        addAll(moduleActions.asMenuActions {})
+    }
+}
+
+@Composable
+private fun ChatComposerClearDialog(agentName: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    JDialog(onDismiss = onDismiss, title = stringResource(R.string.chat_composer_clear_title),
         text = stringResource(R.string.chat_composer_clear_text, agentName),
-        confirm = stringResource(R.string.chat_composer_clear) to { confirmClear = false; onCommand(SlashCommand.CLEAR) }, destructive = true)
-    if (cameraDenied) JDialog(onDismiss = { cameraDenied = false }, title = stringResource(R.string.chat_composer_camera_title),
+        confirm = stringResource(R.string.chat_composer_clear) to onConfirm, destructive = true)
+}
+
+@Composable
+private fun ChatComposerCameraDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    JDialog(onDismiss = onDismiss, title = stringResource(R.string.chat_composer_camera_title),
         text = stringResource(R.string.chat_composer_camera_text, appLabel(context)),
-        confirm = stringResource(R.string.chat_composer_open_settings) to { cameraDenied = false; openAppSettings(context) })
+        confirm = stringResource(R.string.chat_composer_open_settings) to { onDismiss(); openAppSettings(context) })
 }
 
 /** Stacks non-zero-height composer accessory items with [gap], skipping zero-height placeholders so empty slots add no gap. */

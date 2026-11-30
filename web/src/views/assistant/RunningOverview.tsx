@@ -12,12 +12,14 @@ import type { TaskPlan } from "../../lib/feed";
 import { sessionTitle } from "../../lib/format";
 import { openAgent, openTask } from "../../lib/handoff";
 import { stateName } from "../../lib/state-labels";
+import { SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
 import { ProgressTaskRow } from "./Tasks";
+import { TaskSourceLabel } from "./TaskSourceLabel";
 
 /** Compact segmented control for switching the In progress tray between Overview and Details. */
 export function RunningModeToggle({
@@ -110,13 +112,19 @@ function StepRow({ step }: { step: OverviewStep }) {
 
 function OverviewGroupRow({
   group,
+  conversation,
+  todo,
   open,
   onToggle,
 }: {
   group: OverviewGroup;
+  conversation: string;
+  /** The group's to-do, for where it came from (#18618). */
+  todo?: Todo;
   open: boolean;
   onToggle: () => void;
 }) {
+  const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
   const progressLabel = group.progress
     ? t("assistant-tasks.progress_count", { value: group.progress.done, total: group.progress.total })
     : undefined;
@@ -133,23 +141,36 @@ function OverviewGroupRow({
         <span className="mt-1 flex w-4 shrink-0 justify-center">
           <StatusMark state={group.hasActiveAgent ? "working" : "idle"} size="sm" />
         </span>
-        <div className="min-w-0 flex-1">
+        <div className="@container/task-row min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={group.title}>
+            {/* a row with a source keeps its label beside the title; the others are as they were */}
+            <span className={cx("min-w-0 truncate text-sm font-semibold", !sourceTodo && "flex-1")} title={group.title}>
               {group.title}
             </span>
+            {sourceTodo && <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_INLINE} />}
             {group.queued && (
               <span data-overview-queued-badge className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-2">
                 {t("assistant-tasks.overview_status_queued")}
               </span>
             )}
             {progressLabel && (
-              <span data-overview-progress-text className="shrink-0 text-xs text-ink-2 tabular-nums">
+              <span data-overview-progress-text className="ml-auto shrink-0 text-xs text-ink-2 tabular-nums">
                 {progressLabel}
               </span>
             )}
           </div>
-          {group.summary && (
+          {/* too narrow beside the title, the source leads the summary line (#18618) */}
+          {sourceTodo && (
+            <div className={cx("mt-0.5 flex min-w-0 items-start gap-1.5", !group.summary && "@min-[20rem]/task-row:hidden")}>
+              <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} />
+              {group.summary && (
+                <p data-overview-group-summary className="min-w-0 flex-1 truncate text-xs text-ink-2" title={group.summary}>
+                  {group.summary}
+                </p>
+              )}
+            </div>
+          )}
+          {!sourceTodo && group.summary && (
             <p data-overview-group-summary className="mt-0.5 truncate text-xs text-ink-2" title={group.summary}>
               {group.summary}
             </p>
@@ -256,9 +277,10 @@ export function RunningOverviewList({
   toggleShelved: () => void;
 }) {
   const overview = useMemo(
-    () => buildRunningOverview({ running: entries.running, todos, sessions, plans }),
-    [entries.running, todos, sessions, plans],
+    () => buildRunningOverview({ running: entries.running, shelved: entries.shelved, todos, sessions, plans }),
+    [entries.running, entries.shelved, todos, sessions, plans],
   );
+  const todoById = useMemo(() => new Map(todos.map((todo) => [todo.id, todo])), [todos]);
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [showExternal, setShowExternal] = useState(false);
 
@@ -299,6 +321,8 @@ export function RunningOverviewList({
             <OverviewGroupRow
               key={group.key}
               group={group}
+              conversation={conversation}
+              todo={todoById.get(group.todoId)}
               open={expandedGroups.has(group.key)}
               onToggle={() => toggleGroup(group.key)}
             />
@@ -324,6 +348,8 @@ export function RunningOverviewList({
             <OverviewGroupRow
               key={group.key}
               group={group}
+              conversation={conversation}
+              todo={todoById.get(group.todoId)}
               open={expandedGroups.has(group.key)}
               onToggle={() => toggleGroup(group.key)}
             />
@@ -351,6 +377,8 @@ export function RunningOverviewList({
                 <OverviewGroupRow
                   key={group.key}
                   group={group}
+                  conversation={conversation}
+                  todo={todoById.get(group.todoId)}
                   open={expandedGroups.has(group.key)}
                   onToggle={() => toggleGroup(group.key)}
                 />

@@ -5,6 +5,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
+import { TODO_STALE_HOURS_KEY } from "../lib/todo-list-filter";
 import type { Todo } from "../lib/todos";
 
 vi.hoisted(() => {
@@ -104,5 +106,85 @@ describe("the To-dos list's filter and sort", () => {
     // not the default order: the button says so, with no filter on
     expect(host.querySelector("[data-testid=todos-filter-changed]")).not.toBeNull();
     expect(host.querySelector("[data-testid=todos-filter-chip]")).toBeNull();
+  });
+
+  it("omits Stale from legacy filter menu and falls back from a saved stale filter when todos_v2 is off (#18716)", async () => {
+    await act(async () => host.querySelector<HTMLElement>("[data-testid=todos-filter] button")!.click());
+    expect(menuRow(t("todos.filter_stale"))).toBeUndefined();
+
+    // Even if localStorage holds "stale" from a prior todos_v2 session, legacy mode ignores it cleanly.
+    await act(async () => root.unmount());
+    localStorage.setItem("persona.todos.filter", "stale");
+    root = createRoot(host);
+    await act(async () => root.render(<TodosView />));
+    await flush();
+    expect(host.querySelector("[data-testid=todos-filter-chip]")).toBeNull();
+    expect(titles()).toContain("Renew the domain");
+  });
+
+  it("offers Stale filter with live count, removable chip, saved threshold support, and active-child parent exemption under todos_v2 (#18716)", async () => {
+    const HOUR = 3_600_000;
+    const ago = (h: number) => new Date(Date.now() - h * HOUR).toISOString();
+    const staleOpen = todo("stale-open", "Forgotten migration", { created_at: ago(120), updated_at: ago(96) });
+    const freshOpen = todo("fresh-open", "Active feature", { created_at: ago(10), updated_at: ago(1) });
+    const parentActive = todo("parent-active", "Release train parent", { created_at: ago(160), updated_at: ago(120) });
+    const childRunning = todo("child-running", "Running subtask", {
+      part_of: "parent-active",
+      created_at: ago(100),
+      updated_at: ago(90),
+      agents: [{ machine_id: "m1", session_id: "s-run", linked_at: ago(90) }],
+    });
+    const doneOld = todo("done-old", "Completed long ago", { created_at: ago(200), updated_at: ago(150), done_at: ago(150) });
+    const somedayOld = todo("someday-old", "Deferred idea", {
+      created_at: ago(200),
+      updated_at: ago(150),
+      someday_until: new Date(Date.now() + 48 * HOUR).toISOString(),
+    });
+
+    await act(async () => root.unmount());
+    localStorage.clear();
+    seed({
+      todos: [staleOpen, freshOpen, parentActive, childRunning, doneOld, somedayOld],
+      todosLoaded: true,
+      assistant: { machine_id: "m1", main: "main", conversations: [], todos_v2: true },
+      sessions: {
+        m1: [{ machine_id: "m1", session_id: "s-run", title: "Worker", cwd: "/", status: "working", state: "working", updated_at: ago(90) }],
+      },
+      interactions: [],
+      answered: {},
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<TodosView />));
+    await flush();
+
+    // Open filter menu: Stale option shows live count = 1 (only staleOpen; parentActive is exempted by childRunning).
+    await act(async () => host.querySelector<HTMLElement>("[data-testid=todos-filter] button")!.click());
+    const staleItem = menuRow(t("todos.filter_stale"));
+    expect(staleItem).toBeTruthy();
+    expect(staleItem!.textContent).toContain("1");
+
+    // Select Stale filter -> chip appears, only staleOpen renders.
+    await act(async () => staleItem!.click());
+    await flush();
+    const chip = host.querySelector<HTMLButtonElement>("[data-testid=todos-filter-chip]")!;
+    expect(chip).toBeTruthy();
+    expect(chip.textContent).toContain(t("todos.filter_stale"));
+    const visibleIds = [...host.querySelectorAll<HTMLElement>("[data-todo]")].map((el) => el.dataset.todo);
+    expect(visibleIds).toEqual(["stale-open"]);
+
+    // Click chip to clear -> all open rows return.
+    await act(async () => chip.click());
+    await flush();
+    expect(host.querySelector("[data-testid=todos-filter-chip]")).toBeNull();
+    expect([...host.querySelectorAll<HTMLElement>("[data-todo]")].map((el) => el.dataset.todo)).toContain("fresh-open");
+
+    // Respects a saved valid TODO_STALE_HOURS_KEY threshold (e.g., 100h excludes 96h-old staleOpen -> empty state).
+    await act(async () => root.unmount());
+    localStorage.setItem(TODO_STALE_HOURS_KEY, "100");
+    localStorage.setItem("persona.todos.filter", "stale");
+    root = createRoot(host);
+    await act(async () => root.render(<TodosView />));
+    await flush();
+    expect(host.textContent).toContain(t("todos.filter_empty_stale"));
   });
 });

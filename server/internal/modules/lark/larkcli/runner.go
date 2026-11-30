@@ -962,6 +962,163 @@ func (r *Runner) ReplyTextAs(ctx context.Context, identity, messageID, text, ide
 	return r.RunAs(ctx, identity, args...)
 }
 
+const maxMessageIDLen = 200
+
+// Safe, secret-free errors returned by DeleteMessageAs.
+var (
+	ErrInvalidMessageID     = errors.New("invalid lark message id")
+	ErrInvalidIdentity      = errors.New("unsupported message sender identity")
+	ErrDeleteNotRecallable  = errors.New("message cannot be recalled")
+	ErrDeleteRefused        = errors.New("lark-cli refused to recall message")
+	ErrDeleteStartFailed    = errors.New("could not start lark-cli")
+	ErrDeleteOutcomeUnknown = errors.New("could not confirm whether the message was recalled")
+)
+
+// ValidMessageID reports whether id is a safe, non-empty Lark message id
+// suitable for passing to lark-cli without flag, path, or control-character
+// injection.
+func ValidMessageID(id string) bool {
+	if id == "" || len(id) > maxMessageIDLen || id[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// SentMessageID extracts a validated message_id from lark-cli's JSON response
+// for +messages-send or +messages-reply (either top-level or nested under data
+// or data.message). Returns "" when absent, invalid, or an error envelope.
+func SentMessageID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var env struct {
+		OK    *bool           `json:"ok"`
+		Code  json.RawMessage `json:"code"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return ""
+	}
+	if env.OK != nil && !*env.OK {
+		return ""
+	}
+	if c := parseErrorCode(env.Code); c != "" && c != "0" {
+		return ""
+	}
+	if hasJSONError(env.Error) {
+		return ""
+	}
+	var res struct {
+		MessageID string          `json:"message_id"`
+		Message   json.RawMessage `json:"message"`
+	}
+	if err := decodeData(raw, &res); err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(res.MessageID)
+	if id == "" {
+		trimmedMsg := bytes.TrimSpace(res.Message)
+		if len(trimmedMsg) > 0 && trimmedMsg[0] == '{' {
+			var nested struct {
+				MessageID string `json:"message_id"`
+			}
+			if json.Unmarshal(trimmedMsg, &nested) == nil {
+				id = strings.TrimSpace(nested.MessageID)
+			}
+		}
+	}
+	if !ValidMessageID(id) {
+		return ""
+	}
+	return id
+}
+
+// DeleteMessageAs recalls a sent message through `lark-cli im messages delete`
+// using the explicit identity ("bot" or "user").
+// Callers must only invoke this after explicit user confirmation.
+func (r *Runner) DeleteMessageAs(ctx context.Context, identity, messageID string) error {
+	if r == nil {
+		return &Error{Kind: KindNotInstalled}
+	}
+	if identity != "bot" && identity != "user" {
+		return ErrInvalidIdentity
+	}
+	if !ValidMessageID(messageID) {
+		return ErrInvalidMessageID
+	}
+	args := []string{"im", "messages", "delete", "--message-id=" + messageID, "--yes"}
+	res, started, stdoutTruncated, err := r.runCommand(ctx, args, outputJSON, identity, nil, true)
+	if err != nil {
+		if !started {
+			var cliErr *Error
+			if errors.As(err, &cliErr) && cliErr.Kind != KindOther {
+				return err
+			}
+			return ErrDeleteStartFailed
+		}
+		if KindOf(err) == KindTimeout {
+			return err
+		}
+		alreadyGone, cerr := classifyDeleteFailure(res)
+		if alreadyGone {
+			return nil
+		}
+		if cerr != nil {
+			if signedOut(KindOf(cerr)) {
+				r.invalidateAuth()
+			}
+			return cerr
+		}
+		return ErrDeleteOutcomeUnknown
+	}
+	if stdoutTruncated {
+		return ErrDeleteOutcomeUnknown
+	}
+	trimmed := bytes.TrimSpace(res.stdout)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ErrDeleteOutcomeUnknown
+	}
+	var env struct {
+		OK     *bool           `json:"ok"`
+		Code   json.RawMessage `json:"code"`
+		Error  json.RawMessage `json:"error"`
+		DryRun bool            `json:"dry_run"`
+	}
+	if json.Unmarshal(trimmed, &env) != nil {
+		return ErrDeleteOutcomeUnknown
+	}
+	code := parseErrorCode(env.Code)
+	failed := (env.OK != nil && !*env.OK) || hasJSONError(env.Error) || (code != "" && code != "0")
+	if !failed {
+		emptyObj := false
+		if env.OK == nil && code == "" {
+			var obj map[string]json.RawMessage
+			emptyObj = json.Unmarshal(trimmed, &obj) == nil && len(obj) == 0
+		}
+		if !env.DryRun && ((env.OK != nil && *env.OK) || code == "0" || emptyObj) {
+			return nil
+		}
+		return ErrDeleteOutcomeUnknown
+	}
+	alreadyGone, cerr := classifyDeleteFailure(commandResult{stdout: trimmed, stderr: res.stderr})
+	if alreadyGone {
+		return nil
+	}
+	if cerr != nil {
+		if signedOut(KindOf(cerr)) {
+			r.invalidateAuth()
+		}
+		return cerr
+	}
+	return ErrDeleteOutcomeUnknown
+}
+
 func (r *Runner) rawSearch(ctx context.Context, args []string) (json.RawMessage, error) {
 	out, err := r.execute(ctx, args, outputJSON)
 	if err != nil {
@@ -1118,16 +1275,36 @@ func (b *cappedBuffer) bytes() ([]byte, bool) {
 }
 
 func (r *Runner) executeInputProfile(ctx context.Context, args []string, mode outputMode, identity string, input []byte, includeProfile bool) ([]byte, error) {
+	result, started, stdoutTruncated, err := r.runCommand(ctx, args, mode, identity, input, includeProfile)
+	if err != nil {
+		if !started || KindOf(err) == KindTimeout {
+			return nil, err
+		}
+		if classified := classifyFailure(result); classified != nil {
+			if mode != outputAuth && signedOut(classified.Kind) {
+				r.invalidateAuth()
+			}
+			return nil, classified
+		}
+		return nil, cliError(KindOther, err)
+	}
+	if stdoutTruncated {
+		return nil, cliError(KindOther, errors.New("lark-cli output exceeded limit"))
+	}
+	return result.stdout, nil
+}
+
+func (r *Runner) runCommand(ctx context.Context, args []string, mode outputMode, identity string, input []byte, includeProfile bool) (commandResult, bool, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, cliError(KindTimeout, err)
+		return commandResult{}, false, false, cliError(KindTimeout, err)
 	}
 	profile, err := r.resolveProfile(ctx)
 	if err != nil {
-		return nil, err
+		return commandResult{}, false, false, err
 	}
 	bin, err := r.binary(ctx)
 	if err != nil {
-		return nil, err
+		return commandResult{}, false, false, err
 	}
 	argv := args
 	if includeProfile {
@@ -1166,9 +1343,9 @@ func (r *Runner) executeInputProfile(ctx context.Context, args []string, mode ou
 	}
 	if err = cmd.Start(); err != nil {
 		if cctx.Err() != nil {
-			return nil, cliError(KindTimeout, cctx.Err())
+			return commandResult{}, false, false, cliError(KindTimeout, cctx.Err())
 		}
-		return nil, cliError(KindOther, err)
+		return commandResult{}, false, false, cliError(KindOther, err)
 	}
 	id := osproc.Identify(cmd.Process.Pid)
 	procID.Store(&id)
@@ -1181,21 +1358,9 @@ func (r *Runner) executeInputProfile(ctx context.Context, args []string, mode ou
 	stderrBytes, _ := stderr.bytes()
 	result := commandResult{stdout: stdoutBytes, stderr: stderrBytes}
 	if cctx.Err() != nil {
-		return nil, cliError(KindTimeout, cctx.Err())
+		return result, true, stdoutTruncated, cliError(KindTimeout, cctx.Err())
 	}
-	if err != nil {
-		if classified := classifyFailure(result); classified != nil {
-			if mode != outputAuth && signedOut(classified.Kind) {
-				r.invalidateAuth()
-			}
-			return nil, classified
-		}
-		return nil, cliError(KindOther, err)
-	}
-	if stdoutTruncated {
-		return nil, cliError(KindOther, errors.New("lark-cli output exceeded limit"))
-	}
-	return result.stdout, nil
+	return result, true, stdoutTruncated, err
 }
 
 func parseConfigInfo(raw []byte) ConfigInfo {
@@ -1514,4 +1679,140 @@ func scopesFromMessage(message string) []string {
 	}
 	parts := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 	return uniqueStrings(parts)
+}
+
+func parseErrorCode(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var num int64
+	if json.Unmarshal(raw, &num) == nil {
+		return fmt.Sprint(num)
+	}
+	return strings.Trim(s, `"`)
+}
+
+func hasJSONError(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != `""` && s != "false" && s != "{}"
+}
+
+func containsAny(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyDeleteFailure interprets a failed `im messages delete` response without
+// retaining any raw command output. alreadyGone is true only when Feishu
+// explicitly confirms the message is already recalled or deleted (idempotent).
+func classifyDeleteFailure(result commandResult) (alreadyGone bool, err error) {
+	for _, raw := range [][]byte{result.stdout, result.stderr} {
+		if len(raw) == 0 {
+			continue
+		}
+		var env struct {
+			Code  json.RawMessage `json:"code"`
+			Msg   string          `json:"msg"`
+			Error struct {
+				Code           json.RawMessage `json:"code"`
+				Type           string          `json:"type"`
+				Subtype        string          `json:"subtype"`
+				Message        string          `json:"message"`
+				MissingScopes  []string        `json:"missing_scopes"`
+				MissingScopes2 []string        `json:"missingScopes"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &env) != nil {
+			continue
+		}
+		errCode := parseErrorCode(env.Error.Code)
+		if errCode == "0" {
+			errCode = ""
+		}
+		topCode := parseErrorCode(env.Code)
+		if topCode == "0" {
+			topCode = ""
+		}
+		code := firstNonEmpty(errCode, topCode)
+		sub := strings.ToLower(strings.TrimSpace(env.Error.Subtype))
+		typ := strings.ToLower(strings.TrimSpace(env.Error.Type))
+		words := strings.ToLower(env.Msg + " " + env.Error.Message + " " + env.Error.Subtype)
+
+		// Explicit Feishu confirmation that the message is already recalled/deleted.
+		// Never allow a phrase match to override a conflicting structured error code.
+		if code == "230011" || code == "231003" ||
+			(code == "" && containsAny(words, "message is recalled", "message was withdrawn", "message has been withdrawn",
+				"message has been recalled", "already recalled", "already withdrawn")) {
+			return true, nil
+		}
+		// Invalid message_id parameter or past Feishu's recall time window.
+		// Checked before generic token-expiry matching so "recall time expired"
+		// never invalidates user auth.
+		if code == "230001" || code == "230014" || code == "230040" ||
+			containsAny(words, "recall time", "withdrawal time", "withdraw time",
+				"exceed recall", "exceeded recall", "exceed the recall", "exceeded the recall",
+				"cannot recall", "cannot be recalled", "can not recall", "not recallable") {
+			return false, ErrDeleteNotRecallable
+		}
+		if code == "230002" || containsAny(words, "bot not in the chat", "bot is not in the group", "bot_not_in_chat") {
+			return false, &Error{Kind: KindBotNotInChat}
+		}
+		scopes := append(env.Error.MissingScopes, env.Error.MissingScopes2...)
+		if len(scopes) == 0 {
+			scopes = scopesFromMessage(env.Error.Message)
+		}
+		switch {
+		case sub == "rate_limited" || sub == "too_many_requests" || typ == "rate_limit":
+			return false, &Error{Kind: KindRateLimited}
+		case sub == "token_expired" || sub == "expired":
+			return false, cliError(KindExpired, nil)
+		case sub == "not_logged_in" || sub == "unauthorized" || typ == "authentication":
+			return false, cliError(KindNotLoggedIn, nil)
+		case sub == "missing_scope" || sub == "permission_denied" || sub == "forbidden" || typ == "permission":
+			return false, &Error{Kind: KindMissingPermission, MissingScopes: scopes}
+		}
+		switch code {
+		case "230012":
+			return false, fmt.Errorf("%w: the sender cannot recall a message it did not send", ErrDeleteRefused)
+		case "230027":
+			return false, fmt.Errorf("%w: missing permission to recall this message", ErrDeleteRefused)
+		case "230013":
+			return false, fmt.Errorf("%w: the bot is not available to this user", ErrDeleteRefused)
+		case "230006":
+			return false, fmt.Errorf("%w: bot capability is not enabled", ErrDeleteRefused)
+		case "99991672", "99991679", "99991676":
+			return false, &Error{Kind: KindMissingPermission, MissingScopes: scopes}
+		}
+		switch {
+		case typ == "validation" || typ == "invalid_request" || typ == "confirmation_required" || typ == "bad_request" || typ == "client":
+			return false, fmt.Errorf("%w: request rejected", ErrDeleteRefused)
+		case sub == "validation" || sub == "invalid_params" || sub == "invalid_parameter" || sub == "confirmation_required":
+			return false, fmt.Errorf("%w: request rejected", ErrDeleteRefused)
+		}
+	}
+	rawText := string(result.stdout) + "\n" + string(result.stderr)
+	text := strings.ToLower(rawText)
+	switch {
+	case containsAny(text, "recall time", "withdrawal time", "withdraw time",
+		"exceed recall", "exceeded recall", "cannot be recalled", "not recallable"):
+		return false, ErrDeleteNotRecallable
+	case strings.Contains(text, "missing scope") || strings.Contains(text, "missing_scope"):
+		return false, &Error{Kind: KindMissingPermission, MissingScopes: scopesFromMessage(rawText)}
+	case strings.Contains(text, "rate limit") || strings.Contains(text, "too many requests"):
+		return false, &Error{Kind: KindRateLimited}
+	case strings.Contains(text, "token expired") || strings.Contains(text, "token has expired"):
+		return false, &Error{Kind: KindExpired}
+	case strings.Contains(text, "not logged in") || strings.Contains(text, "not signed in"):
+		return false, &Error{Kind: KindNotLoggedIn}
+	}
+	return false, ErrDeleteOutcomeUnknown
 }

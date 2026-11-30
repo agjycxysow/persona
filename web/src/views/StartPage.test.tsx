@@ -36,6 +36,7 @@ const TODAY = "p:example-today/today";
 const todayPlace = { extension: "example-today", extension_name: "Example Today", id: "today", title: "Today", placement: "nav_page", icon: "calendar" };
 const otherPlace = { extension: "example-notes", extension_name: "Notes", id: "notes", title: "Notes", placement: "nav_page" };
 let places: unknown[];
+let placesByManager: Record<string, unknown[] | (() => Promise<unknown[]>)> | null;
 let navigation: { start?: string } | "missing";
 let puts: unknown[];
 let starredIndex: Promise<number> | undefined;
@@ -49,6 +50,7 @@ beforeEach(() => {
   localStorage.setItem("persona.starredMessages", "1"); // Starred is off until switched on in Settings
   history.replaceState(null, "", "/");
   places = [todayPlace, otherPlace];
+  placesByManager = null;
   navigation = {};
   puts = [];
   starredIndex = undefined;
@@ -61,7 +63,24 @@ beforeEach(() => {
         const status = starredIndex ? await starredIndex : 404;
         return Response.json(status === 200 ? { refs: [], can_write: true } : { error: "starred index unavailable" }, { status });
       }
-      if (url.pathname === "/api/v1/extensions/-/ui") return Response.json({ ui: places });
+      if (url.pathname === "/api/v1/managers" && placesByManager) {
+        return Response.json({
+          default: "assistant",
+          managers: [
+            { id: "assistant", name: "Home", online: true, builtin: true },
+            { id: "work", name: "Work", online: true },
+          ],
+        });
+      }
+      if (url.pathname === "/api/v1/extensions/-/ui") {
+        if (placesByManager) {
+          const manager = new Headers(init?.headers).get("X-Persona-Manager") ?? "assistant";
+          const entry = placesByManager[manager] ?? [];
+          const list = typeof entry === "function" ? await entry() : entry;
+          return Response.json({ ui: list });
+        }
+        return Response.json({ ui: places });
+      }
       if (url.pathname === "/api/v1/navigation") {
         if (navigation === "missing") return Response.json({ error: "not found" }, { status: 404 });
         if (init?.method === "PUT") {
@@ -173,6 +192,35 @@ describe("opening on a page that is not there", { timeout: 30_000 }, () => {
     expect(location.pathname).toBe("/routines");
     await hello();
     expect(location.pathname).toBe("/routines");
+  });
+
+  it("waits for the selected assistant's extension slots instead of deciding from the default assistant", async () => {
+    let releaseWork!: (list: unknown[]) => void;
+    const workPending = new Promise<unknown[]>((resolve) => { releaseWork = resolve; });
+    placesByManager = {
+      assistant: [todayPlace],
+      work: () => workPending,
+    };
+    localStorage.setItem("persona.currentManager", "work");
+    const { hello, flush } = await open(TODAY, "sidebar");
+    await hello();
+    // While work's slot read is still in flight, stay on the extension start page.
+    expect(location.pathname).toBe("/extension/example-today/today");
+    // Once work answers without Today (even though default assistant has it), fall back to main chat.
+    releaseWork([otherPlace]);
+    await flush();
+    expect(location.pathname).toBe("/");
+  });
+
+  it("stays on an extension start page when the selected assistant has it even if default does not", async () => {
+    placesByManager = {
+      assistant: [otherPlace],
+      work: [todayPlace],
+    };
+    localStorage.setItem("persona.currentManager", "work");
+    const { hello } = await open(TODAY, "sidebar");
+    await hello();
+    expect(location.pathname).toBe("/extension/example-today/today");
   });
 });
 

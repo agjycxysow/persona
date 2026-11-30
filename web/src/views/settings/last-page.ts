@@ -1,5 +1,5 @@
 import { BASE } from "../../lib/base";
-import { integrationManager, integrationQuery, readIntegrationsAddress } from "./integrations-route";
+import { integrationQuery, readIntegrationsAddress } from "./integrations-route";
 import { MODELS_VIEW_PARAM, requestedModelsPage } from "./models-pages";
 import { ASSISTANT_TABS, itemIsPage, settingsAt, settingsHref, type Tab } from "./nav";
 
@@ -33,7 +33,11 @@ export function sanitizeSettingsDestination(path: string, search: string, hash =
   const view = integration?.view;
   if (view?.kind === "unavailable") return null;
 
-  const owner = integration ? integrationManager(integration.scope) : tab === "hub" ? query.get("manager") : undefined;
+  // Reopening Settings follows the current assistant. This also reduces owned links saved by older clients.
+  if (integration?.scope.kind === "owned" && ASSISTANT_TABS.has(tab)) {
+    return { href: settingsHref(tab, null, true), tab, followsAssistant: false };
+  }
+  const owner = tab === "hub" ? query.get("manager") : undefined;
   const sourcePage = tab === "sources" && view?.kind === "source" && isSourcePageState(view.state);
   const item = (itemIsPage(tab) && view?.kind !== "list") || sourcePage ? sub : null;
   const href = settingsHref(tab, item, true, owner);
@@ -54,7 +58,7 @@ export function sanitizeSettingsDestination(path: string, search: string, hash =
   return {
     href: extras.size ? `${href}&${extras}` : href,
     tab,
-    followsAssistant: Boolean(item && ASSISTANT_TABS.has(tab) && !owner),
+    followsAssistant: Boolean(item && ASSISTANT_TABS.has(tab)),
   };
 }
 

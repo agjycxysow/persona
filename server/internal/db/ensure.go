@@ -29,11 +29,18 @@ func DatabaseName(raw string) string {
 }
 
 // WithDatabase is raw (a postgres:// URL) naming database name instead, everything else (user, password, host,
-// options) as it was.
+// options) as it was. The server is the URL's host or, as pgx reads it, a host= option (a Unix socket's directory:
+// postgres:///persona?host=/var/run/postgresql); a URL with neither names no server. pgx takes only postgres:// and
+// postgresql:// for a URL (postgres:persona is not one). A dbname= or database= option would name the database
+// instead of the path (pgx reads it last), so such a URL is refused rather than left naming the old one.
 func WithDatabase(raw, name string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+	if err != nil || (!strings.HasPrefix(raw, "postgres://") && !strings.HasPrefix(raw, "postgresql://")) ||
+		(u.Host == "" && u.Query().Get("host") == "") {
 		return "", errors.New("not a postgres:// URL")
+	}
+	if q := u.Query(); q.Has("dbname") || q.Has("database") {
+		return "", errors.New("the database is named by a dbname= or database= option: name it in the URL's path instead")
 	}
 	u.Path, u.RawPath = "/"+name, ""
 	return u.String(), nil

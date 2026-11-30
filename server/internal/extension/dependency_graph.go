@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +17,8 @@ type dependencyGraph struct {
 	ctx      context.Context
 	nodes    map[string]*Extension
 	missing  map[string][]string
+	// err is the first error reading a secret: the answers that needed it are not known (LeaseReadiness).
+	err error
 }
 
 func (r *Registry) dependencyGraph(ctx context.Context) *dependencyGraph {
@@ -58,6 +61,12 @@ func (g *dependencyGraph) localMissing(p *Extension) []string {
 		secrets, err := g.registry.Secrets(g.ctx, p.Record.ID)
 		if err != nil {
 			out = append(out, StatusErrorText(l, err))
+			// A message of the registry's own (a secret that does not open) is an answer; anything else (the
+			// database) leaves the answer unknown.
+			var own *i18n.Message
+			if g.err == nil && !errors.As(err, &own) {
+				g.err = err
+			}
 		}
 		set := map[string]bool{}
 		for name, value := range secrets {

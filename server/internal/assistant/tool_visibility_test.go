@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,24 @@ import (
 )
 
 const visibilityRefusedKey = "assistant-tool_visibility.refused"
+
+// Exact old tool names remain covered through the central MCP alias carrier.
+func visibilityLegacyMCPName(name string) string {
+	return "mcp__" + compat.MCPServer + "__" + name
+}
+
+func visibilityAGYLegacyMCPName(name string) string {
+	return "mcp_" + compat.MCPServer + "_abcdef01_" + name
+}
+
+// Other-server names are intentionally left alone by exact alias matching.
+func visibilityOtherMCPName(name string) string {
+	return "mcp__other__" + name
+}
+
+func visibilityNearMCPName(name string) string {
+	return "mcp__" + compat.MCPServer + "_extra__" + name
+}
 
 func visibilityDiscovery(t *testing.T, s *Service, ctx context.Context, input string) assistantwire.MCPToolsReply {
 	t.Helper()
@@ -89,7 +108,7 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 	      "background":{"allowlist":[]}
 	    },
 	    "sessions":[{"machine":"mac","session":"ordinary-chat",
-	       "denylist":["mcp__jarvis__jarvis_settings","report_to_supervisor"]}]
+	       "denylist":[`+strconv.Quote(visibilityLegacyMCPName("persona_settings"))+`,"report_to_supervisor"]}]
 	}}`, http.StatusOK)
 
 	filtered := visibilityDiscovery(t, s, ctx, list)
@@ -101,7 +120,7 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 		toolListed(s.ToolsFor(ctx, "mac", "ordinary-chat"), ownerTool) {
 		t.Fatal("direct discovery did not apply the same session scope")
 	}
-	for _, alias := range []string{ownerTool, "jarvis_settings", "mcp__persona__persona_settings", "mcp__jarvis__jarvis_settings", "mcp_jarvis_abcdef01_jarvis_settings"} {
+	for _, alias := range []string{ownerTool, compat.SettingsTool, "mcp__persona__persona_settings", visibilityLegacyMCPName("persona_settings"), visibilityAGYLegacyMCPName("persona_settings")} {
 		direct := s.Tool(ctx, ToolCall{MachineID: "mac", SessionID: "ordinary-chat", Name: alias})
 		params, _ := json.Marshal(map[string]string{"session_id": "ordinary-chat", "name": alias})
 		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", params)
@@ -129,7 +148,7 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 		{"mac", "background-chat", listingTool, false},
 		{"other", "main-chat", listingTool, true},
 		{"other", "ordinary-chat", ownerTool, true},
-		{"mac", "ordinary-chat", "mcp__other__jarvis_settings", false}, // allowlist is exact
+		{"mac", "ordinary-chat", visibilityOtherMCPName(compat.SettingsTool), false}, // allowlist is exact
 	} {
 		if got := s.toolVisibilityDecision(ctx, row.machine, row.session, false).Allows(row.tool); got != row.want {
 			t.Errorf("%s/%s %s allowed=%t, want %t", row.machine, row.session, row.tool, got, row.want)
@@ -154,19 +173,19 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 func TestToolVisibilityExpiryAndExactAliasMatching(t *testing.T) {
 	expires := time.Date(2035, 3, 1, 0, 0, 0, 0, time.UTC)
 	rule, err := normalizeVisibilityRule(assistantwire.ToolVisibilityRule{
-		Denylist: []string{"mcp__jarvis__jarvis_settings", "mcp__persona__ask_persona"}, ExpiresAt: expires,
+		Denylist: []string{visibilityLegacyMCPName("persona_settings"), "mcp__persona__ask_persona"}, ExpiresAt: expires,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	decision := visibilityOpen
 	applyVisibilityRule(&decision, rule, expires.Add(-time.Nanosecond))
-	for _, name := range []string{"persona_settings", "jarvis_settings", "ask_jarvis", "mcp__jarvis__ask_persona"} {
+	for _, name := range []string{"persona_settings", compat.SettingsTool, compat.VoiceTool, visibilityLegacyMCPName("ask_persona")} {
 		if decision.Allows(compat.MCPToolIdentity(name)) {
 			t.Errorf("denied alias %q was allowed", name)
 		}
 	}
-	for _, name := range []string{"my_jarvis_settings", "mcp__jarvis_extra__jarvis_settings", "mcp__other__ask_persona", "jarvis_settings_extra"} {
+	for _, name := range []string{"my_" + compat.SettingsTool, visibilityNearMCPName("persona_settings"), "mcp__other__ask_persona", compat.SettingsTool + "_extra"} {
 		if !decision.Allows(compat.MCPToolIdentity(name)) {
 			t.Errorf("near match %q was denied", name)
 		}

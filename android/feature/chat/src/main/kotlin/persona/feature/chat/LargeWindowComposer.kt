@@ -39,11 +39,13 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatComposerService
 import persona.core.designsystem.ComposerDropTargetFrame
 import persona.core.designsystem.ComposerHardwareActions
+import persona.core.designsystem.Haptic
 import persona.core.designsystem.LocalComposerHardware
 import persona.core.designsystem.LocalHubImageLimits
 import persona.core.designsystem.LocalLargeWindowInput
 import persona.core.designsystem.ModelPillWidth
 import persona.core.designsystem.hardwareShortcutTextInput
+import persona.core.designsystem.rememberHaptics
 
 /**
  * The production chat composer with large-window input integrations. Compact windows disable every integration but keep
@@ -107,9 +109,14 @@ fun LargeWindowComposer(
         )
     }
 
+    val haptics = rememberHaptics()
     val mainClear = LocalMainChatClear.current?.takeIf { enabled }
     val currentSubmit by rememberUpdatedState {
-        if (!covered && dictate?.active != true) dispatchComposerSend(state, extraContent, mainClear, onPermissions, onWorkflows, onSend)
+        if (!covered && dictate?.active != true) {
+            // Hardware keyboard send bypasses SendButtonBody's haptics.tapped(onClick), so play the same Tap haptic here.
+            haptics(Haptic.Tap)
+            dispatchComposerSend(state, extraContent, mainClear, onPermissions, onWorkflows, onSend)
+        }
     }
     val sendAction = remember { { currentSubmit() } }
     val hasContent = state.hasContent || extraContent

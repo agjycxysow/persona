@@ -82,9 +82,7 @@ func remoteThreadLastActive(t remoteThread) time.Time {
 
 // collectSessionRoutes snapshots all Persona-side route candidates without holding more than one lock at a time.
 func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteIndex {
-	idx := &sessionRouteIndex{
-		bySession: map[string][]proto.SessionRoute{},
-	}
+	idx := &sessionRouteIndex{}
 
 	// 1. Codex public ID ↔ (home, thread) map and connected ready app-server instances (codex_remote.go).
 	if n.codices != nil {
@@ -141,7 +139,11 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 		}
 	}
 
-	// 2. Connected runtimes and any Codex threads their rows name (runtimes_registry.go, runtimecodex.go).
+	// 2. Connected runtimes and any Codex threads their rows name (runtimes_registry.go, runtimecodex.go). Every
+	// session list collects these, so a row that only its runtime can reach is not indexed (#18617): with one
+	// connection, no Codex thread on it and no app-server thread, a row's session is reached by that connection and by
+	// the terminal routes below at most, and routesFor returns nil for a single route whether it is indexed or not.
+	contested := n.contestedPanesSnapshot()
 	if n.runtimes != nil {
 		n.runtimes.mu.Lock()
 		conns := make([]*runtimeConn, 0, len(n.runtimes.conns))
@@ -153,9 +155,10 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 		for _, h := range conns {
 			h.mu.Lock()
 			rtID := h.hello.Runtime
+			alone := len(conns) == 1 && len(h.codexThreads) == 0 && len(idx.appServerByThread) == 0
 			for i := range h.sessions {
 				s := &h.sessions[i]
-				if s.SessionID == "" {
+				if s.SessionID == "" || alone && !terminalRoutes(agents, contested, s.SessionID) {
 					continue
 				}
 				r := proto.SessionRoute{
@@ -164,7 +167,7 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 					Live:       s.Status != proto.StatusOffline,
 					LastActive: utcOrZero(s.UpdatedAt),
 				}
-				idx.bySession[s.SessionID] = append(idx.bySession[s.SessionID], r)
+				idx.addSession(s.SessionID, r)
 				if thread := h.codexThreads[s.SessionID]; thread != "" {
 					if idx.runtimeThread == nil {
 						idx.runtimeThread = map[string]string{}
@@ -183,14 +186,13 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 	}
 
 	// 3. Terminal hosts: contested cross-host panes (ownership.go) plus each live terminal agent pane.
-	contested := n.contestedPanesSnapshot()
 	for id, cands := range contested {
 		for _, a := range cands {
 			if a.PaneID == "" || a.AgentStatus == proto.StatusOffline {
 				continue
 			}
 			r := terminalAgentRoute(a)
-			idx.bySession[id] = append(idx.bySession[id], r)
+			idx.addSession(id, r)
 			if ht, ok := idx.sessionHomeThread[id]; ok && ht.thread != "" {
 				if idx.terminalByThread == nil {
 					idx.terminalByThread = map[string][]proto.SessionRoute{}
@@ -204,7 +206,7 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 			continue
 		}
 		r := terminalAgentRoute(a)
-		idx.bySession[id] = append(idx.bySession[id], r)
+		idx.addSession(id, r)
 		if ht, ok := idx.sessionHomeThread[id]; ok && ht.thread != "" {
 			if idx.terminalByThread == nil {
 				idx.terminalByThread = map[string][]proto.SessionRoute{}
@@ -214,6 +216,24 @@ func (n *Node) collectSessionRoutes(agents map[string]host.Agent) *sessionRouteI
 	}
 
 	return idx
+}
+
+// terminalRoutes: a live terminal pane (a contested candidate or an agent) is a route to session id, as step 3 of
+// collectSessionRoutes indexes them.
+func terminalRoutes(agents map[string]host.Agent, contested map[string][]host.Agent, id string) bool {
+	live := func(a host.Agent) bool { return a.PaneID != "" && a.AgentStatus != proto.StatusOffline }
+	if a, ok := agents[id]; ok && live(a) {
+		return true
+	}
+	return slices.ContainsFunc(contested[id], live)
+}
+
+// addSession indexes r as a route to session id.
+func (idx *sessionRouteIndex) addSession(id string, r proto.SessionRoute) {
+	if idx.bySession == nil {
+		idx.bySession = map[string][]proto.SessionRoute{}
+	}
+	idx.bySession[id] = append(idx.bySession[id], r)
 }
 
 func mergeSessionRoutes(in []proto.SessionRoute) []proto.SessionRoute {
@@ -250,19 +270,26 @@ func mergeSessionRoutes(in []proto.SessionRoute) []proto.SessionRoute {
 // routesFor returns all deduplicated, deterministically sorted Persona-side routes for a session row,
 // or nil when zero or one route exists (single-route rows carry no routes field).
 func (idx *sessionRouteIndex) routesFor(sessionID, sourceThreadID string) []proto.SessionRoute {
-	var raw []proto.SessionRoute
-	raw = append(raw, idx.bySession[sessionID]...)
-
+	var parts [4][]proto.SessionRoute
+	parts[0] = idx.bySession[sessionID]
 	if thread := idx.runtimeThread[sessionID]; thread != "" {
-		raw = append(raw, idx.runtimeByThread[thread]...)
-		raw = append(raw, idx.appServerByThread[thread]...)
-		raw = append(raw, idx.terminalByThread[thread]...)
+		parts[1], parts[2], parts[3] = idx.runtimeByThread[thread], idx.appServerByThread[thread], idx.terminalByThread[thread]
 	} else if ht, ok := idx.sessionHomeThread[sessionID]; ok {
-		raw = append(raw, idx.appServerByHomeThread[ht]...)
-		raw = append(raw, idx.runtimeByThread[ht.thread]...)
+		parts[1], parts[2] = idx.appServerByHomeThread[ht], idx.runtimeByThread[ht.thread]
 	} else if sourceThreadID != "" {
-		raw = append(raw, idx.appServerByThread[sourceThreadID]...)
-		raw = append(raw, idx.runtimeByThread[sourceThreadID]...)
+		parts[1], parts[2] = idx.appServerByThread[sourceThreadID], idx.runtimeByThread[sourceThreadID]
+	}
+	// One candidate or none is a single-route row: nothing to allocate for it (#18617).
+	count := 0
+	for _, p := range parts {
+		count += len(p)
+	}
+	if count <= 1 {
+		return nil
+	}
+	raw := make([]proto.SessionRoute, 0, count)
+	for _, p := range parts {
+		raw = append(raw, p...)
 	}
 
 	merged := mergeSessionRoutes(raw)

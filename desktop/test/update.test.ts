@@ -121,10 +121,10 @@ test("the tray menu keeps Open and Quit and adds the update section between them
   assert.deepEqual(calls, ["check"]);
 });
 
-test("updates exist only in the packaged macOS and Windows apps", () => {
+test("updates exist in packaged desktop apps; development and the explicit off switch have none", () => {
   assert.equal(updatesSupported(true, "darwin", false), true);
   assert.equal(updatesSupported(true, "win32", false), true);
-  assert.equal(updatesSupported(true, "linux", false), false);
+  assert.equal(updatesSupported(true, "linux", false), true);
   assert.equal(updatesSupported(false, "darwin", false), false);
   assert.equal(updatesSupported(true, "win32", true), false);
 });

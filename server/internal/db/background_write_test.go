@@ -174,7 +174,7 @@ func openWriteTestDB(t *testing.T, resetFirstDial bool, serve func(*pgproto3.Bac
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &DB{pool: pool}
+	return &DB{pool: wrapPool(pool)}
 }
 
 func readWriteTestQuery(backend *pgproto3.Backend) string {

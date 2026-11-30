@@ -16,8 +16,8 @@ import persona.core.domain.mapOperationFailure
 
 internal val DeliveryState.pendingStatus: PendingStatus?
     get() = when (this) {
-        DeliveryState.Queued, DeliveryState.WaitingForNetwork -> PendingStatus.Waiting
-        DeliveryState.Sending -> PendingStatus.Sending
+        DeliveryState.Queued, DeliveryState.Sending -> PendingStatus.Sending
+        DeliveryState.WaitingForNetwork -> PendingStatus.Waiting
         DeliveryState.Unknown -> PendingStatus.Unconfirmed
         DeliveryState.Verifying -> PendingStatus.Verifying
         DeliveryState.NeedsConfirmation -> PendingStatus.NeedsReview

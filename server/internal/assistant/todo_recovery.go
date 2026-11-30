@@ -65,6 +65,7 @@ func (s *Service) ResetSupervisedTaskRecovery(ctx context.Context, todoID string
 }
 
 func (s *Service) runRestartRecovery(ctx context.Context, cfg Settings, now time.Time, lists machineSessions) error {
+	ctx = db.Background(ctx) // the manager's own work: the background pool (#18578)
 	st := s.todoRecoveryStore()
 	if st == nil || !cfg.todosV2On() && !cfg.restartAutoResumeOn() {
 		return nil

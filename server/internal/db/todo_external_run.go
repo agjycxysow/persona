@@ -14,6 +14,21 @@ import (
 
 const todoExternalRunIdentity = "todos_external_run_identity"
 
+// ErrTodoExternalRunChanged means the stored binding no longer matches the expected run.
+var ErrTodoExternalRunChanged = errors.New("the external-run binding changed before the update was recorded")
+
+// TodoExternalRunReview binds a review transition to its expected stored run.
+type TodoExternalRunReview struct {
+	Prior *assistantwire.TodoExternalRun
+	Next  assistantwire.TodoExternalRun
+}
+
+// TodoExternalRunFollowUp inserts a durable delivery in the same transaction as the run update.
+type TodoExternalRunFollowUp struct {
+	SettingKey string
+	Edit       func(json.RawMessage) (json.RawMessage, error)
+}
+
 func externalRunParam(run *assistantwire.TodoExternalRun) (any, error) {
 	if run == nil {
 		return nil, nil
@@ -33,14 +48,62 @@ func (d *DB) SetTodoExternalRun(ctx context.Context, id string, run assistantwir
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTodoNotFound
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == todoExternalRunIdentity {
-		return nil, ErrTodoExternalRunLinked
+	if err != nil {
+		return nil, todoExternalRunWriteError(err)
 	}
+	return &out, nil
+}
+
+// CompareAndSetTodoExternalRun records a terminal run and its optional follow-up.
+func (d *DB) CompareAndSetTodoExternalRun(ctx context.Context, id string, run TodoExternalRunReview, at time.Time, wake *TodoExternalRunFollowUp) (row *TodoRow, err error) {
+	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+		current, err := LockTodoTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := putTodoExternalRunReviewTx(ctx, tx, current, run, at); err != nil {
+			return err
+		}
+		if wake != nil {
+			if _, err := d.updateSettingTx(ctx, tx, wake.SettingKey, wake.Edit); err != nil {
+				return err
+			}
+		}
+		row, err = getTodo(ctx, tx, id, false)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return row, nil
+}
+
+// putTodoExternalRunReviewTx writes the run while PutTodoSupervision holds the to-do row lock.
+func putTodoExternalRunReviewTx(ctx context.Context, tx pgx.Tx, current *TodoRow, run TodoExternalRunReview, at time.Time) error {
+	if current.DoneAt != nil {
+		return ErrTodoCompleted
+	}
+	match := current.ExternalRun == nil && run.Prior == nil
+	if current.ExternalRun != nil && run.Prior != nil {
+		match = *current.ExternalRun == *run.Prior
+	}
+	if !match {
+		return ErrTodoExternalRunChanged
+	}
+	raw, err := externalRunParam(&run.Next)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE todos SET external_run = $2, updated_at = $3 WHERE id = $1`, current.ID, raw, at)
+	return todoExternalRunWriteError(err)
+}
+
+func todoExternalRunWriteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == todoExternalRunIdentity {
+		return ErrTodoExternalRunLinked
+	}
+	return err
 }
 
 // ClearTodoExternalRun removes the binding. An open to-do moves updated_at to at; a closed one keeps its time.

@@ -226,6 +226,57 @@
         "$description": "Theme.Motion.needsYouRingOpacity: the ring's color opacity at the start of a breath"
       }
     },
+    "sendFlight": {
+      "duration": {
+        "$type": "duration",
+        "$value": {
+          "value": 520,
+          "unit": "ms"
+        },
+        "$description": "Android Glass send-bubble flight spring duration: composer-to-timeline arc (#18677)"
+      },
+      "bounce": {
+        "$type": "number",
+        "$value": 0.14,
+        "$description": "Android Glass send-bubble flight spring bounce (#18677)"
+      },
+      "compactDuration": {
+        "$type": "duration",
+        "$value": {
+          "value": 460,
+          "unit": "ms"
+        },
+        "$description": "Android Brief and Board send-bubble flight and displacement spring duration (#18677)"
+      },
+      "compactBounce": {
+        "$type": "number",
+        "$value": 0.08,
+        "$description": "Android Brief and Board send-bubble flight spring bounce (#18677)"
+      },
+      "placementDuration": {
+        "$type": "duration",
+        "$value": {
+          "value": 480,
+          "unit": "ms"
+        },
+        "$description": "Android Glass timeline displacement and fallback-rise spring duration during send (#18677)"
+      },
+      "placementBounce": {
+        "$type": "number",
+        "$value": 0.06,
+        "$description": "Android timeline row displacement spring bounce during send (#18677)"
+      },
+      "liftoffScale": {
+        "$type": "number",
+        "$value": 0.94,
+        "$description": "Initial scale of the flying bubble as it detaches from the composer field (#18677)"
+      },
+      "fallbackStartScale": {
+        "$type": "number",
+        "$value": 0.92,
+        "$description": "Initial scale for the degraded bottom-right spring rise when send flight falls back (#18677)"
+      }
+    },
     "reduced": {
       "$type": "duration",
       "$value": {

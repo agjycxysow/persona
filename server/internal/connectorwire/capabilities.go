@@ -77,6 +77,15 @@ type Inbox interface {
 	Reply(ctx context.Context, r InboxReply) error
 }
 
+// RefInbox is an Inbox that can also return the message ref of the reply it sent
+// (for example a Lark message_id), so callers that record the send in the
+// sent-as-user ledger can store it for recall. Like RefActions, it is not a
+// manifest capability; callers find it by type assertion.
+type RefInbox interface {
+	Inbox
+	ReplyRef(ctx context.Context, r InboxReply) (string, error)
+}
+
 // ErrCannotReply is a Reply refused before anything was sent because the thing has no way to be answered through the
 // connector (a read-only document, a thread with no chat to post to). Wrap it (fmt.Errorf("%w: …")) without the
 // thread or other identifiers: the apps get only its kind (inbox_cannot_reply, #9125).

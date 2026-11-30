@@ -1395,6 +1395,14 @@ extension AssistantSidebar {
         return TodoStore.shared.isSupported
     }
 
+    private var showsRoutines: Bool {
+        #if os(iOS)
+        !model.hiddenNavigationPages.contains(.routines)
+        #else
+        true
+        #endif
+    }
+
     @ViewBuilder private func actions(_ all: [Session]) -> some View {
         if let openInbox, let onMachines {
             // The shell's: the places to go (the main conversation is the row above them, `mainItem`).
@@ -1411,7 +1419,9 @@ extension AssistantSidebar {
                 if showsTodos {
                     todosRow { (openTodos ?? openInbox)() }
                 }
-                action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, place: .routines, run: openRoutines)
+                if showsRoutines {
+                    action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, place: .routines, run: openRoutines)
+                }
                 action(String(localized: "Knowledge"), Theme.Icon.knowledge, place: .knowledge, run: openKnowledge)
                 if let openHealth, hasHealth { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", place: .health, run: openHealth) }
                 action(String(localized: "Machines"), Theme.Icon.machines, id: "sidebar-machines", place: .machines, run: onMachines)
@@ -1427,7 +1437,9 @@ extension AssistantSidebar {
             action(String(localized: "New Chat [Quick Actions ea4b29]"), Theme.Icon.conversation, id: "sidebar-new", run: newConversation)
             meetingRow
             starredRow
-            action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, run: openRoutines)
+            if showsRoutines {
+                action(String(localized: "Scheduled Tasks"), Theme.Icon.schedule, run: openRoutines)
+            }
             action(String(localized: "Knowledge"), Theme.Icon.knowledge, run: openKnowledge)
             if let openHealth, hasHealth { action(String(localized: "Health"), Theme.Icon.health, id: "sidebar-health", run: openHealth) }
             extensionRows

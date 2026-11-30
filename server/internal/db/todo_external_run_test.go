@@ -65,3 +65,44 @@ func TestTodoExternalRunPersistenceAndUniqueness(t *testing.T) {
 		t.Fatalf("stored after clear = %+v, %v", stored, err)
 	}
 }
+
+func TestTodoExternalRunReviewRejectsChangedBinding(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	prior := assistantwire.TodoExternalRun{
+		Source: "workflow", RunID: "run-stale", Status: assistantwire.TodoExternalRunStatusRunning, UpdatedAt: now,
+	}
+	next := prior
+	next.Status, next.UpdatedAt = assistantwire.TodoExternalRunStatusDone, now.Add(time.Minute)
+	newer := prior
+	newer.Status, newer.UpdatedAt = assistantwire.TodoExternalRunStatusWaiting, now.Add(2*time.Minute)
+	for _, tc := range []struct {
+		name    string
+		current *assistantwire.TodoExternalRun
+	}{
+		{"unlinked", nil},
+		{"newer", &newer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "external-" + tc.name
+			if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: tc.name, CreatedAt: now, UpdatedAt: now, ExternalRun: tc.current}); err != nil {
+				t.Fatal(err)
+			}
+			r := TodoSupervisionRow{
+				TodoID: id, Supervisor: "supervisor", State: "pending_review", UpdatedAt: now.Add(3 * time.Minute),
+				StateGuard: TodoSupervisionGuard{ExternalRun: &TodoExternalRunReview{Prior: &prior, Next: next}},
+			}
+			if err := d.PutTodoSupervision(ctx, r); !errors.Is(err, ErrTodoExternalRunChanged) {
+				t.Fatalf("stale run write = %v", err)
+			}
+			if rows, err := d.ListTodoSupervision(ctx); err != nil || len(rows) != 0 {
+				t.Fatalf("stale run left a supervision record: %+v, %v", rows, err)
+			}
+			got, err := d.GetTodo(ctx, id)
+			if err != nil || (got.ExternalRun == nil) != (tc.current == nil) ||
+				(got.ExternalRun != nil && *got.ExternalRun != *tc.current) {
+				t.Fatalf("stale completion changed the binding: %+v, %v", got, err)
+			}
+		})
+	}
+}

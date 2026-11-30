@@ -170,6 +170,70 @@ func todoListSums(answers []listAnswer) map[string]json.RawMessage {
 		raw, _ := json.Marshal(cursors)
 		out["closed_cursors"] = raw
 	}
+	return mergeTodoReadMetadata(out, answers)
+}
+
+func mergeTodoReadMetadata(out map[string]json.RawMessage, answers []listAnswer) map[string]json.RawMessage {
+	var contract *assistantwire.TodoReadCapabilities
+	complete := len(answers) > 0
+	revisions := make(map[assistantwire.ManagerID]string)
+	countRevisions := make(map[assistantwire.ManagerID]string)
+	for i := range answers {
+		answer := &answers[i]
+		if len(answers) > 1 {
+			if raw, ok := mergedMember(answer, "todos", "count_revision"); ok {
+				var revision string
+				if json.Unmarshal(raw, &revision) == nil && revision != "" {
+					countRevisions[assistantwire.ManagerID(answer.id)] = revision
+				}
+			}
+		}
+		if raw, ok := mergedMember(answer, "todos", "settings_revision"); ok {
+			var revision string
+			if json.Unmarshal(raw, &revision) == nil && revision != "" {
+				revisions[assistantwire.ManagerID(answer.id)] = revision
+				if i == 0 {
+					if out == nil {
+						out = make(map[string]json.RawMessage)
+					}
+					out["settings_revision"] = raw
+				}
+			}
+		}
+		var peer assistantwire.TodoReadCapabilities
+		raw, _ := mergedMember(answer, "todos", "todo_contract")
+		if json.Unmarshal(raw, &peer) != nil || peer.Version == 0 {
+			complete = false
+			continue
+		}
+		if contract == nil {
+			contract = &peer
+			continue
+		}
+		contract.Version = min(contract.Version, peer.Version)
+		contract.CanonicalStates = contract.CanonicalStates && peer.CanonicalStates
+		contract.ProjectGroups = contract.ProjectGroups && peer.ProjectGroups
+		contract.PrimaryWait = contract.PrimaryWait && peer.PrimaryWait
+		contract.PendingDecisions = contract.PendingDecisions && peer.PendingDecisions
+		contract.WriteCounts = contract.WriteCounts && peer.WriteCounts
+	}
+	if len(answers) > 1 && len(revisions) > 0 || len(countRevisions) > 0 || contract != nil {
+		if out == nil {
+			out = make(map[string]json.RawMessage)
+		}
+		if len(answers) > 1 && len(revisions) > 0 {
+			out["settings_revisions_by_manager"], _ = json.Marshal(revisions)
+		}
+		if complete {
+			out["todo_contract"], _ = json.Marshal(contract)
+		} else if contract != nil {
+			out["todo_contract"] = json.RawMessage("null")
+		}
+		if len(countRevisions) > 0 {
+			out["count_revision"] = json.RawMessage("null")
+			out["count_revisions_by_manager"], _ = json.Marshal(countRevisions)
+		}
+	}
 	return out
 }
 
@@ -186,6 +250,8 @@ func mergeTodoBoards(all []json.RawMessage) (json.RawMessage, bool) {
 	out := map[string]json.RawMessage{}
 	var counts []json.RawMessage
 	sidebar := []json.RawMessage{}
+	pending := []json.RawMessage{}
+	projectGroupsComplete, pendingComplete := true, true
 	for _, raw := range all {
 		var board map[string]json.RawMessage
 		if json.Unmarshal(raw, &board) != nil {
@@ -198,6 +264,12 @@ func mergeTodoBoards(all []json.RawMessage) (json.RawMessage, bool) {
 			}
 		}
 		counts = append(counts, board["counts"])
+		projectGroupsComplete = projectGroupsComplete && board["project_groups"] != nil
+		var decisions []json.RawMessage
+		if json.Unmarshal(board["pending_decisions"], &decisions) != nil {
+			pendingComplete = false
+		}
+		pending = append(pending, decisions...)
 		var nodes []json.RawMessage
 		if json.Unmarshal(board["sidebar_tree"], &nodes) == nil {
 			sidebar = append(sidebar, nodes...)
@@ -206,6 +278,16 @@ func mergeTodoBoards(all []json.RawMessage) (json.RawMessage, bool) {
 	out["sidebar_tree"], _ = json.Marshal(sidebar)
 	out["status_groups"] = mergeTodoBoardGroups(boards, "status_groups", "key", "entries", "total_count", "visible_count")
 	out["direction_groups"] = mergeTodoBoardGroups(boards, "direction_groups", "direction_id", "todo_ids", "counts")
+	if projectGroupsComplete {
+		out["project_groups"] = mergeTodoBoardGroups(boards, "project_groups", "key", "todo_ids", "counts")
+	} else {
+		delete(out, "project_groups")
+	}
+	if pendingComplete {
+		out["pending_decisions"], _ = json.Marshal(pending)
+	} else {
+		delete(out, "pending_decisions")
+	}
 	if sum, ok := sumTodoCounts(counts); ok {
 		out["counts"] = sum
 	}

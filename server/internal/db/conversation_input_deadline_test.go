@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -62,7 +63,9 @@ func TestExpiredUncertainInputReleasesQueueAndSettlesSwitch(t *testing.T) {
 	if c.Switch == nil || c.Switch.OperationID != "op4" || c.Switch.Phase != "active" {
 		t.Fatalf("historical expiry touched the current switch: %+v", c.Switch)
 	}
-	if err := conversationTransaction(ctx, d, func(tx pgx.Tx) error { return requireNoUnresolvedConversationInput(ctx, tx, "root", "chat") }); err != nil {
+	if err := conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
+		return requireNoUnresolvedConversationInput(ctx, tx, "root", "chat")
+	}); err != nil {
 		t.Fatalf("expired input still fences switches: %v", err)
 	}
 	next, err := d.ClaimConversationInput(ctx, "root", "chat", 4)

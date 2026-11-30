@@ -44,6 +44,8 @@ export interface LarkSyncBot {
   has_secret?: boolean;
   /** A registration (its QR step) is under way: asked again with the register route. */
   registering?: boolean;
+  /** Deduplicated union of user scopes missing across this bot's authorized bindings. */
+  missing_scopes?: string[];
 }
 
 export interface LarkSyncBinding {
@@ -57,6 +59,8 @@ export interface LarkSyncBinding {
   health: string;
   error?: string;
   granted_scopes?: string[];
+  /** User scopes required by this binding's tier that are missing from the current authorization. */
+  missing_scopes?: string[];
   authorized_at?: string;
   /** Days left of the authorization; absent when unknown. */
   reauth_due_days?: number;
@@ -216,6 +220,37 @@ export function approvalOf(b: LarkSyncBot): { text: string; tone: Tone } | null 
 
 export function tierText(tier?: string): string {
   return tier === TIER_FULL ? t("settings-larksync.tier_full") : t("settings-larksync.tier_docs");
+}
+
+/** Effective scope tier of a bot (defaults to docs_standard when absent or unknown). */
+export function botTierOf(b: Pick<LarkSyncBot, "tier">): string {
+  return b.tier === TIER_FULL ? TIER_FULL : TIER_DOCS;
+}
+
+/** Effective scope tier of a binding, preserving docs_standard rather than forcing full_with_im. */
+export function bindingTierOf(b: Pick<LarkSyncBinding, "tier">, botTier?: string): string {
+  if (b.tier === TIER_FULL || b.tier === TIER_DOCS) return b.tier;
+  return botTier === TIER_FULL ? TIER_FULL : TIER_DOCS;
+}
+
+/** Trimmed, deduplicated missing user scopes reported by the hub for a bot or binding. */
+export function missingScopesOf(x: Pick<LarkSyncBinding | LarkSyncBot, "missing_scopes">): string[] {
+  if (!Array.isArray(x.missing_scopes)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of x.missing_scopes) {
+    if (typeof raw !== "string") continue;
+    const s = raw.trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
+
+/** Whether a binding is known to lack permissions for its current tier and should offer adding scopes. */
+export function needsAddScopes(b: Pick<LarkSyncBinding, "health" | "missing_scopes">): boolean {
+  return b.health === "scope_missing" || missingScopesOf(b).length > 0;
 }
 
 /** The binding has to be authorized (again) before it can sync. */

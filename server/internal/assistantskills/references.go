@@ -50,9 +50,8 @@ func isAttrNameDelim(b byte) bool {
 	return isTagSpace(b) || b == '=' || b == '/' || b == '"' || b == '\''
 }
 
-// nextLeadingContext extracts one leading <persona-context ...>...</persona-context> (or legacy
-// <jarvis-context ...>...</jarvis-context>) block in O(|text|) time, tracking single/double quotes
-// so a literal '>' inside an attribute value (e.g. title="a > b") does not truncate the opening tag.
+// nextLeadingContext extracts one leading context block in O(|text|) time, recognizing compat.ContextNames.
+// Single/double quotes keep a literal '>' inside an attribute value (e.g. title="a > b") from truncating the opening tag.
 func nextLeadingContext(text string) (tag, rest string, ok bool) {
 	i := 0
 	for i < len(text) && isTagSpace(text[i]) {

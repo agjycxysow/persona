@@ -51,13 +51,14 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/interactions/{id}/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var res proto.Resolution
-		if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
+		if err := decodeBody(w, r, &res, 1<<18); err != nil {
+			writeBodyErr(w, err, err)
 			return
 		}
-		res.AnsweredBy, res.Reason = "", "" // only the assistant's interaction_answer says it answered
-		res.Remembered = false              // only the manager's own "Always allow" answers say so
-		res.Late = false                    // only the history's record of an answer after expiry says so
+		res.AnsweredBy, res.Reason = "", ""     // only the assistant's interaction_answer says it answered
+		res.Remembered = false                  // only the manager's own "Always allow" answers say so
+		res.Late = false                        // only the history's record of an answer after expiry says so
+		res.Pending, res.ApprovalID = false, "" // only internal detachable-hook release sets pending/approval_id
 		id := r.PathValue("id")
 		expected, err := requestedInteractionOccurrence(r)
 		if err != nil {
@@ -413,7 +414,7 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 	if err := s.appCall(ctx, AppInteractions, assistantwire.InteractionsOwnerAction, params, nil); err != nil {
 		return nil, err
 	}
-	r.AnsweredBy, r.Remembered = "", false
+	r.AnsweredBy, r.Remembered, r.Pending, r.ApprovalID = "", false, false, ""
 	if ownerActionProposal(ix) {
 		expectation := &interactionExpectation{occurrence: &ix}
 		if err := s.resolveOwnerProposalAt(ctx, ix, r, ownerActionCardProof(ix, ch), expectation); err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -325,9 +326,33 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 		if !ok {
 			return nil, true, errors.New("this item cannot be replied to")
 		}
-		out, err = in.sendOnce(a.SendID, func() error { return inb.Reply(connectorwire.WithSendIdentity(ctx, a.SenderIdentity), a.Reply) })
+		var messageRef string
+		var sent assistantwire.InboxSent
+		sent, err = in.sendOnce(a.SendID, func() error {
+			rctx := connectorwire.WithSendIdentity(ctx, a.SenderIdentity)
+			if ri, ok := inb.(connector.RefInbox); ok {
+				var refErr error
+				messageRef, refErr = ri.ReplyRef(rctx, a.Reply)
+				return refErr
+			}
+			return inb.Reply(rctx, a.Reply)
+		})
+		if err == nil && !sent.Already {
+			sent.MessageRef = proto.CleanMessageRef(messageRef)
+		}
+		out = sent
 	case assistantwire.InboxMessagePolicy:
 		out = map[string]bool{"sender_identity": true}
+	case assistantwire.InboxChatTitle:
+		var a assistantwire.InboxChatTitleParams
+		_ = json.Unmarshal(p.Params, &a)
+		var res assistantwire.InboxChatTitleResult
+		if reader, ok := connector.ChatTitleReaderOf(in.conn(a.Source)); ok {
+			if title, lookupErr := reader.ChatTitle(ctx, a.Target); lookupErr == nil {
+				res.Title = strings.TrimSpace(title)
+			}
+		}
+		out = res
 	case assistantwire.InboxSettle:
 		var a struct {
 			Source  string   `json:"source"`

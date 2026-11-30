@@ -65,7 +65,7 @@ import { ConnectorConnectionBlock, connectorHasInbox, ConnectorInboxBlock, hasCo
 import {
   BuiltinMark, ConnectorReadError, IntegrationDetailCloseProvider, IntegrationDetailShell, IntegrationSubscriptions,
   isGitHubIntegration, KnowledgeScopeShortcut, LastChannelEvent, originBadgeLabel,
-  ProjectedStatus, SavedRepositoriesShortcut, type IntegrationDetailSlots, type IntegrationOrderedSlot,
+  ProjectedStatus, SavedRepositoriesShortcut, useIntegrationDetailBackLabel, type IntegrationDetailSlots, type IntegrationOrderedSlot,
 } from "./integrations/DetailShell";
 import { FeishuBotDetail } from "./integrations/FeishuBotSection";
 import {
@@ -234,6 +234,7 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
   const storeEnabled = useStore((s) => isIntegrationsV2Active(s.assistant, effectiveManager, picked));
   const mailEnabled = useMailboxEnabled();
   const larkModule = useStore((s) => hubServes(moduleFeature("lark"), s));
+  const inheritedBackLabel = useIntegrationDetailBackLabel();
   const enabled = props.integrationsV2 ?? storeEnabled;
 
   if (!enabled) return <>{props.fallback ?? null}</>;
@@ -254,8 +255,8 @@ export function IntegrationDetail(props: IntegrationDetailProps) {
       return (
         <div data-integration-detail={target.id} data-integration-kind="builtin" data-integration-resource={resourceKey}>
           {back && (
-            <Button tone="quiet" icon="chevronLeft" onClick={back} className="touch-hit -ml-2 mb-3">
-              {t("settings-integrations.back")}
+            <Button tone="quiet" icon="chevronLeft" onClick={back} className="touch-hit -ml-2 mb-3 whitespace-nowrap">
+              {inheritedBackLabel ?? t("settings-integrations.back")}
             </Button>
           )}
           <Group title={projection?.detail.item.name ?? t(mailOff ? "settings-connectors.mail" : "settings-feishubot.title")}>

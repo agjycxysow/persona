@@ -27,21 +27,33 @@ type switchRaceStore struct {
 	locks int
 }
 
-func (st *switchRaceStore) WithConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*db.LogicalConversation) error) error {
+func (st *switchRaceStore) race() error {
 	st.lmu.Lock()
+	defer st.lmu.Unlock()
 	st.locks++
 	if st.busy {
-		st.lmu.Unlock()
 		return db.ErrConversationSwitchBusy
 	}
 	if st.races > 0 {
 		st.races--
 		st.logical[0].Epoch++
-		st.lmu.Unlock()
 		return db.ErrConversationEpoch
 	}
-	st.lmu.Unlock()
-	return st.logicalHistoryMemStore.WithConversationEpoch(ctx, machine, session, epoch, fn)
+	return nil
+}
+
+func (st *switchRaceStore) AcquireConversationLease(ctx context.Context, req db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
+	if err := st.race(); err != nil {
+		return nil, nil, err
+	}
+	return st.logicalHistoryMemStore.AcquireConversationLease(ctx, req)
+}
+
+func (st *switchRaceStore) CheckConversationEpoch(ctx context.Context, machine, session string, epoch int64) (*db.LogicalConversation, error) {
+	if err := st.race(); err != nil {
+		return nil, err
+	}
+	return st.logicalHistoryMemStore.CheckConversationEpoch(ctx, machine, session, epoch)
 }
 
 func switchRaceFixture(t *testing.T, op *db.ConversationSwitch) (*Service, *fakeHub, *switchRaceStore) {

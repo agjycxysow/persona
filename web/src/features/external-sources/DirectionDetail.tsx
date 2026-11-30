@@ -19,12 +19,15 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar }: {
 }) {
   const current = useShownManager();
   const manager = named ?? current;
+  const assistant = useStore((s) => s.assistant);
+  const todosV2 = assistant?.todos_v2 === true && sameManager(assistant.manager ?? manager, manager);
   const allTodos = useStore((s) => s.todos);
   const directions = useExternalRead(useCallback((signal: AbortSignal) => readExternalDirections(manager, signal), [manager]));
   const direction = directions.data?.find((entry) => entry.id === id);
   const title = direction?.name || direction?.title || t("external-sources.untitled");
 
   const activeTodos = useMemo(() => {
+    if (todosV2) return [];
     const now = Date.now();
     return allTodos.filter((td) => {
       if (td.manager && !sameManager(td.manager, manager)) return false;
@@ -34,7 +37,7 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar }: {
       if (td.view?.section === "someday" || (td.someday_until && Date.parse(td.someday_until) > now)) return false;
       return true;
     });
-  }, [allTodos, id, manager]);
+  }, [todosV2, allTodos, id, manager]);
 
   const needsYouCount = useMemo(
     () => activeTodos.filter((td) => td.view?.section === "needs_you" || Boolean(openAsk(td))).length,

@@ -38,5 +38,6 @@ class ReconnectPolicyTest {
         assertFalse(policy.surfaceFreshStart(null))
         assertFalse(policy.surfaceFreshStart(1_499))
         assertTrue(policy.surfaceFreshStart(1_500))
+        assertEquals(5_000, policy.sendConnectGraceMillis)
     }
 }

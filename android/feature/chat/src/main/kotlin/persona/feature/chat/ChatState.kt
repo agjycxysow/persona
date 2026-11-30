@@ -487,7 +487,7 @@ internal fun chatStatusState(
     machineOffline = machine?.online == false,
     submitting = (submittingId != null && receipts.none { it.clientMessageId == submittingId && it.state != "sending" }) ||
         receipts.any { it.state == "sending" } ||
-        messages.any { message -> message.state == DeliveryState.Sending && receipts.none { it.clientMessageId == message.clientMessageId && it.state != "sending" } },
+        messages.any { message -> (message.state == DeliveryState.Queued || message.state == DeliveryState.Sending) && receipts.none { it.clientMessageId == message.clientMessageId && it.state != "sending" } },
     processing = run {
         val undeliveredIds = session?.undelivered.orEmpty().mapTo(HashSet()) { it.id.lowercase() }
         receipts.any { it.processing && it.clientMessageId.lowercase() !in undeliveredIds }

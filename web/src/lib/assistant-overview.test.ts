@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
-import type { RunningItem } from "./assistant-entries";
+import { assistantEntries, type RunningItem } from "./assistant-entries";
+import type { TodoID } from "./ids-wire";
 import {
   buildRunningOverview,
   formatWaitingAfter,
@@ -228,8 +229,9 @@ describe("assistant-overview", () => {
       expect(prGroup.externalWaiting).toBe(true);
       expect(prGroup.summary).toBe(t("assistant-tasks.pr_blocker_conflicts"));
 
-      const noteGroup = overview.queued.find((g) => g.todoId === "t-note")!;
-      expect(noteGroup.queued).toBe(true);
+      // nobody dispatched it: Not started, an active group, not Queued (#7552)
+      const noteGroup = overview.active.find((g) => g.todoId === "t-note")!;
+      expect(noteGroup.queued).toBeFalsy();
       expect(noteGroup.summary).toBe("Check header spacing on");
       expect(noteGroup.summary).not.toContain("ses_1234567890");
     });
@@ -277,12 +279,11 @@ describe("assistant-overview", () => {
   describe("native queued state classification and boundaries", () => {
     const relativeIso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
 
-    it("classifies unstarted, unmet-after, server-queued, and non-external waiting tasks as queued with prerequisite hints", () => {
+    it("classifies unmet-after, server-queued, and non-external waiting tasks as queued with prerequisite hints", () => {
       const prereqA = makeTodo({ id: "dep-a", title: "Prepare schema", created_at: relativeIso(-60_000), updated_at: relativeIso(-30_000) });
       const prereqB = makeTodo({ id: "dep-b", title: "Publish SDK", created_at: relativeIso(-60_000), updated_at: relativeIso(-30_000) });
       const prereqDone = makeTodo({ id: "dep-done", title: "Finished step", done_at: relativeIso(-10_000), created_at: relativeIso(-60_000), updated_at: relativeIso(-10_000) });
 
-      const unstarted = makeTodo({ id: "q-unstarted", title: "Wait for slot", created_at: relativeIso(-20_000), updated_at: relativeIso(-20_000) });
       const afterSingle = makeTodo({ id: "q-after-1", title: "Run migrations", after: ["dep-a", "dep-done"], created_at: relativeIso(-15_000), updated_at: relativeIso(-15_000) });
       const afterMulti = makeTodo({ id: "q-after-2", title: "Deploy web", after: ["dep-a", "dep-b"], created_at: relativeIso(-10_000), updated_at: relativeIso(-10_000) });
       const serverQueued = makeTodo({
@@ -294,7 +295,7 @@ describe("assistant-overview", () => {
       });
       const waitingNonExternal = makeTodo({ id: "q-waiting", title: "Queued placement wait", created_at: relativeIso(-4_000), updated_at: relativeIso(-4_000) });
 
-      const allTodos = [prereqA, prereqB, prereqDone, unstarted, afterSingle, afterMulti, serverQueued, waitingNonExternal];
+      const allTodos = [prereqA, prereqB, prereqDone, afterSingle, afterMulti, serverQueued, waitingNonExternal];
       const byId = new Map(allTodos.map((td) => [td.id, td]));
       const lookup = makeSessionLookup([]);
 
@@ -308,7 +309,6 @@ describe("assistant-overview", () => {
       );
 
       for (const [td, status] of [
-        [unstarted, "not_started"],
         [afterSingle, "not_started"],
         [afterMulti, "follow_up"],
         [serverQueued, "follow_up"],
@@ -318,7 +318,6 @@ describe("assistant-overview", () => {
       }
 
       const running = [
-        makeRunningTask(unstarted, { status: "not_started" }),
         makeRunningTask(afterSingle, { status: "not_started" }),
         makeRunningTask(afterMulti, { status: "follow_up" }),
         makeRunningTask(serverQueued, { status: "follow_up" }),
@@ -328,16 +327,41 @@ describe("assistant-overview", () => {
       const overview = buildRunningOverview({ running, todos: allTodos, sessions: [] });
       expect(overview.active).toHaveLength(0);
       expect(overview.external).toHaveLength(0);
-      expect(overview.queued.map((g) => g.todoId)).toEqual(["q-unstarted", "q-after-1", "q-after-2", "q-server", "q-waiting"]);
-      expect(overview.queued[1].waitingOnTitles).toEqual(["Prepare schema"]);
-      expect(overview.queued[1].summary).toBe(t("assistant-tasks.overview_waiting_after", { title: "Prepare schema" }));
-      expect(overview.queued[2].summary).toBe(t("assistant-tasks.overview_waiting_after_more", { title: "Prepare schema", count: 1 }));
+      expect(overview.queued.map((g) => g.todoId)).toEqual(["q-after-1", "q-after-2", "q-server", "q-waiting"]);
+      expect(overview.queued[0].waitingOnTitles).toEqual(["Prepare schema"]);
+      expect(overview.queued[0].summary).toBe(t("assistant-tasks.overview_waiting_after", { title: "Prepare schema" }));
+      expect(overview.queued[1].summary).toBe(t("assistant-tasks.overview_waiting_after_more", { title: "Prepare schema", count: 1 }));
 
       const details = partitionRunningDetails({ running, todos: allTodos, sessions: [] });
       expect(details.working).toHaveLength(0);
-      expect(details.queued).toHaveLength(5);
-      expect(details.queued[1].waitingAfter).toBe(t("assistant-tasks.overview_waiting_after", { title: "Prepare schema" }));
-      expect(details.queued[2].waitingAfter).toBe(t("assistant-tasks.overview_waiting_after_more", { title: "Prepare schema", count: 1 }));
+      expect(details.queued).toHaveLength(4);
+      expect(details.queued[0].waitingAfter).toBe(t("assistant-tasks.overview_waiting_after", { title: "Prepare schema" }));
+      expect(details.queued[1].waitingAfter).toBe(t("assistant-tasks.overview_waiting_after_more", { title: "Prepare schema", count: 1 }));
+    });
+
+    it("keeps a to-do nobody dispatched out of Queued: it is Not started (#7552)", () => {
+      // todo_create, a leader's piece not handed out, one made by hand: no Agent, no plan, no queue signal
+      const undispatched = makeTodo({ id: "q-undispatched", title: "Decide the release", created_at: relativeIso(-20_000), updated_at: relativeIso(-20_000) });
+      const byId = new Map([[undispatched.id, undispatched]]);
+      const lookup = makeSessionLookup([]);
+      const running = [makeRunningTask(undispatched, { status: "not_started" })];
+      expect(isQueuedTodo(undispatched, { runningItem: running[0], byId, lookup, plans: {} })).toBe(false);
+      expect(isQueuedTodo(undispatched, { runningItem: running[0], byId, lookup })).toBe(false);
+
+      const overview = buildRunningOverview({ running, todos: [undispatched], sessions: [], plans: {} });
+      expect(overview.queued).toHaveLength(0);
+      expect(overview.active.map((g) => g.todoId)).toEqual(["q-undispatched"]);
+      const details = partitionRunningDetails({ running, todos: [undispatched], sessions: [], plans: {} });
+      expect(details.queued).toHaveLength(0);
+      expect(details.working).toHaveLength(1);
+
+      // a prerequisite the hub names but this client has not loaded still holds it: Queued, with no title to show
+      const blocked = makeTodo({ id: "q-unloaded", title: "Ship the build", prerequisite_blockers: ["dep-unloaded"], created_at: relativeIso(-10_000), updated_at: relativeIso(-10_000) });
+      expect(isQueuedTodo(blocked, { runningItem: makeRunningTask(blocked, { status: "not_started" }), byId: new Map([[blocked.id, blocked]]), lookup, plans: {} })).toBe(true);
+      // and so does a loaded one whose title has nothing to show
+      const untitled = makeTodo({ id: "dep-untitled", title: "   ", created_at: relativeIso(-30_000), updated_at: relativeIso(-30_000) });
+      const blockedByUntitled = makeTodo({ id: "q-untitled", title: "Ship the docs", prerequisite_blockers: ["dep-untitled"], created_at: relativeIso(-10_000), updated_at: relativeIso(-10_000) });
+      expect(isQueuedTodo(blockedByUntitled, { runningItem: makeRunningTask(blockedByUntitled, { status: "not_started" }), byId: new Map([[untitled.id, untitled], [blockedByUntitled.id, blockedByUntitled]]), lookup, plans: {} })).toBe(true);
     });
 
     it("keeps Working, Needs Start, starting-in-flight, and Parked strictly excluded from Queued", () => {
@@ -418,6 +442,268 @@ describe("assistant-overview", () => {
       expect(details.working).toHaveLength(3);
       expect(details.queued).toHaveLength(0);
       expect(details.working.length + details.queued.length).toBe(running.length);
+    });
+  });
+
+  describe("full assistantEntries -> overview/details queued edge cases", () => {
+    const relativeIso = (offsetMs: number, base = Date.now()) => new Date(base + offsetMs).toISOString();
+    it("routes projected internal prerequisite todo_handoff into running/queued while keeping explicit generic park parked", () => {
+      const now = Date.now();
+      const depTodo = makeTodo({
+        id: "dep-1",
+        title: "Build shared schema",
+        origin: "main",
+        agents: [{ machine_id: "m1", session_id: "s-dep", linked_at: relativeIso(-60_000) }],
+        created_at: relativeIso(-120_000),
+        updated_at: relativeIso(-10_000),
+      });
+      const projectedPrereq = makeTodo({
+        id: "prereq-projected",
+        title: "Generate web bindings",
+        origin: "main",
+        after: ["dep-1"],
+        prerequisite_blockers: ["dep-1"],
+        wait: { kind: "todo_handoff", handoff_todo_id: "dep-1" as TodoID, waiting_on: "Build shared schema" },
+        view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+        created_at: relativeIso(-90_000),
+        updated_at: relativeIso(-10_000),
+      });
+      const legacyPrereq = makeTodo({
+        id: "prereq-legacy",
+        title: "Wire legacy consumer",
+        origin: "main",
+        after: ["dep-1"],
+        wait: { kind: "todo_handoff" },
+        view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+        created_at: relativeIso(-80_000),
+        updated_at: relativeIso(-10_000),
+      });
+      const mismatchedHandoff = makeTodo({
+        id: "handoff-other",
+        title: "Wait on unrelated handoff",
+        origin: "main",
+        prerequisite_blockers: ["dep-1"],
+        wait: { kind: "todo_handoff", handoff_todo_id: "other-todo" as TodoID, waiting_on: "Unrelated task" },
+        view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+        created_at: relativeIso(-70_000),
+        updated_at: relativeIso(-10_000),
+      });
+      const explicitGenericPark = makeTodo({
+        id: "explicit-park",
+        title: "Hold during release freeze",
+        origin: "main",
+        after: ["dep-1"],
+        prerequisite_blockers: ["dep-1"],
+        supervision: {
+          supervisor: "main",
+          state: "parked",
+          parked: { reason: "Release freeze", until: relativeIso(3_600_000), waiting_on: "external_event", count: 1 },
+        },
+        wait: { kind: "parked", reason: "Release freeze" },
+        view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 },
+        created_at: relativeIso(-60_000),
+        updated_at: relativeIso(-10_000),
+      });
+
+      const depSession = makeSession({ machine_id: "m1", session_id: "s-dep", state: "working", updated_at: relativeIso(-2_000) });
+      const todos = [depTodo, projectedPrereq, legacyPrereq, mismatchedHandoff, explicitGenericPark];
+      const entries = assistantEntries({
+        conversation: "main",
+        main: "main",
+        todos,
+        sessions: [depSession],
+        interactions: [],
+        plans: {},
+        feed: [],
+        now,
+      });
+
+      const runningIds = entries.running.filter((it) => it.kind === "task").map((it) => it.todo.id);
+      const parkedIds = entries.parked.filter((it) => it.kind === "task").map((it) => it.todo.id);
+      expect(runningIds).toContain("prereq-projected");
+      expect(runningIds).toContain("prereq-legacy");
+      expect(parkedIds).toContain("handoff-other");
+      expect(parkedIds).toContain("explicit-park");
+      expect(runningIds).not.toContain("explicit-park");
+
+      const overview = buildRunningOverview({ running: entries.running, shelved: entries.shelved, todos, sessions: [depSession], now });
+      const details = partitionRunningDetails({ running: entries.running, shelved: entries.shelved, todos, sessions: [depSession], now });
+
+      expect(overview.queued.map((g) => g.todoId)).toEqual(expect.arrayContaining(["prereq-projected", "prereq-legacy"]));
+      expect(overview.queued.map((g) => g.todoId)).not.toContain("explicit-park");
+      expect(overview.queued.map((g) => g.todoId)).not.toContain("handoff-other");
+      expect(details.queued.map((q) => q.item.todo.id)).toEqual(expect.arrayContaining(["prereq-projected", "prereq-legacy"]));
+      expect(details.queued.map((q) => q.item.todo.id)).not.toContain("explicit-park");
+
+      // Direct classification check: generic saved park with unmet after must stay non-queued.
+      const byId = new Map(todos.map((td) => [td.id, td]));
+      const lookup = makeSessionLookup([depSession]);
+      expect(isQueuedTodo(explicitGenericPark, { byId, lookup, now })).toBe(false);
+    });
+
+    it("classifies started PlanTask.queue admission waits as Queued in both Overview and Details", () => {
+      const now = Date.now();
+      const queuedSlotTodo = makeTodo({
+        id: "slot-queued",
+        title: "Wait for launcher slot",
+        origin: "main",
+        plan_id: "plan-slot",
+        created_at: relativeIso(-40_000),
+        updated_at: relativeIso(-10_000),
+      });
+      const startingTodo = makeTodo({
+        id: "slot-starting",
+        title: "Starting immediately",
+        origin: "main",
+        plan_id: "plan-slot",
+        created_at: relativeIso(-35_000),
+        updated_at: relativeIso(-5_000),
+      });
+
+      const plans: Record<string, TaskPlan> = {
+        "plan-slot": {
+          id: "plan-slot",
+          conversation: "main",
+          state: "started",
+          created_at: relativeIso(-40_000),
+          tasks: [
+            {
+              title: "Wait for launcher slot",
+              prompt: "Run queued task",
+              machine: "m1",
+              cwd: "/workspace",
+              todo_id: "slot-queued",
+              queue: { key: "launcher:claude", reason: "assistant-tasks.admission_launcher_group_full" },
+            },
+            {
+              title: "Starting immediately",
+              prompt: "Run active task",
+              machine: "m1",
+              cwd: "/workspace",
+              todo_id: "slot-starting",
+            },
+          ],
+        },
+      };
+
+      const todos = [queuedSlotTodo, startingTodo];
+      const entries = assistantEntries({
+        conversation: "main",
+        main: "main",
+        todos,
+        sessions: [],
+        interactions: [],
+        plans,
+        feed: [{ id: "f-plan", conversation: "main", at: relativeIso(-40_000), kind: "plan", ref: "plan-slot" }],
+        now,
+      });
+
+      const overview = buildRunningOverview({ running: entries.running, shelved: entries.shelved, todos, sessions: [], plans, now });
+      const details = partitionRunningDetails({ running: entries.running, shelved: entries.shelved, todos, sessions: [], plans, now });
+
+      expect(overview.queued.map((g) => g.todoId)).toEqual(["slot-queued"]);
+      expect(overview.active.map((g) => g.todoId)).toEqual(["slot-starting"]);
+      expect(details.queued.map((q) => q.item.todo.id)).toEqual(["slot-queued"]);
+      expect(details.working.filter((it) => it.kind === "task").map((it) => it.todo.id)).toEqual(["slot-starting"]);
+    });
+
+    it("excludes legacy external agent blocks, 72h shelved children, and idle open concerns from Queued", () => {
+      const now = Date.now();
+      const stale72h = relativeIso(-72 * 3_600_000);
+
+      const legacyExternalTodo = makeTodo({
+        id: "legacy-ext",
+        title: "Waiting on vendor DNS",
+        origin: "main",
+        agents: [{ machine_id: "m1", session_id: "s-ext", linked_at: relativeIso(-120_000) }],
+        created_at: relativeIso(-180_000),
+        updated_at: relativeIso(-60_000),
+      });
+      const legacyExtSession = makeSession({
+        machine_id: "m1",
+        session_id: "s-ext",
+        state: "idle",
+        work: { phase: "blocked", on: "external", wait: "DNS propagation" },
+        updated_at: relativeIso(-30_000),
+      });
+
+      const parentGoal = makeTodo({
+        id: "goal-parent",
+        title: "Ship release",
+        kind: "concern",
+        origin: "main",
+        created_at: stale72h,
+        updated_at: relativeIso(-10_000),
+      });
+      const activeChild = makeTodo({
+        id: "child-active",
+        title: "Run smoke suite",
+        part_of: "goal-parent",
+        origin: "main",
+        agents: [{ machine_id: "m1", session_id: "s-child", linked_at: relativeIso(-30_000) }],
+        created_at: relativeIso(-60_000),
+        updated_at: relativeIso(-5_000),
+      });
+      const activeChildSession = makeSession({
+        machine_id: "m1",
+        session_id: "s-child",
+        state: "working",
+        updated_at: relativeIso(-2_000),
+      });
+      const shelvedChild = makeTodo({
+        id: "child-shelved",
+        title: "Stale 72h follow-up",
+        part_of: "goal-parent",
+        origin: "main",
+        created_at: stale72h,
+        updated_at: stale72h,
+      });
+
+      const idleConcern = makeTodo({
+        id: "concern-idle",
+        title: "Track quarterly reliability",
+        kind: "concern",
+        origin: "main",
+        created_at: relativeIso(-60_000),
+        updated_at: relativeIso(-30_000),
+      });
+
+      const todos = [legacyExternalTodo, parentGoal, activeChild, shelvedChild, idleConcern];
+      const sessions = [legacyExtSession, activeChildSession];
+      const entries = assistantEntries({
+        conversation: "main",
+        main: "main",
+        todos,
+        sessions,
+        interactions: [],
+        plans: {},
+        feed: [],
+        now,
+      });
+
+      // 72h inactive child is in shelved, not running.
+      expect(entries.shelved.filter((it) => it.kind === "task").map((it) => it.todo.id)).toContain("child-shelved");
+      expect(entries.running.filter((it) => it.kind === "task").map((it) => it.todo.id)).not.toContain("child-shelved");
+
+      const overview = buildRunningOverview({ running: entries.running, shelved: entries.shelved, todos, sessions, now });
+      const overviewWithoutShelvedProp = buildRunningOverview({ running: entries.running, todos, sessions, now });
+      const details = partitionRunningDetails({ running: entries.running, shelved: entries.shelved, todos, sessions, now });
+
+      // Legacy external wait is external, not queued in either view.
+      expect(overview.external.map((g) => g.todoId)).toContain("legacy-ext");
+      expect(overview.queued.map((g) => g.todoId)).not.toContain("legacy-ext");
+      expect(details.queued.map((q) => q.item.todo.id)).not.toContain("legacy-ext");
+
+      // 72h shelved child is NOT reintroduced as a queued step inside the active parent Overview group.
+      const parentGroup = overview.active.find((g) => g.todoId === "goal-parent")!;
+      expect(parentGroup).toBeDefined();
+      expect(parentGroup.steps.map((s) => s.todoId)).toEqual(["child-active"]);
+      const parentGroupNoProp = overviewWithoutShelvedProp.active.find((g) => g.todoId === "goal-parent")!;
+      expect(parentGroupNoProp.steps.map((s) => s.todoId)).toEqual(["child-active"]);
+
+      // Idle childless open concern is NOT misclassified as Queued.
+      expect(overview.queued.map((g) => g.todoId)).not.toContain("concern-idle");
+      expect(details.queued.map((q) => q.item.todo.id)).not.toContain("concern-idle");
     });
   });
 });

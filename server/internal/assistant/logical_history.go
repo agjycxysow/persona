@@ -32,7 +32,7 @@ func (s *Service) physicalHistoryCall(ctx context.Context, machine, method strin
 	}
 	data, handled, err := s.historyCall(ctx, machine, method, raw)
 	if !handled {
-		data, err = s.logicalPhysical(ctx, machine, method, p)
+		data, err = s.logicalPhysical(readOnlyPhysical(ctx), machine, method, p)
 	}
 	if err != nil {
 		return err
@@ -211,6 +211,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 	var coverage []conversationlog.Range
 	end := 0
 	moreSource := false
+	var committedToSeq *int
 	for index, seg := range segs {
 		if p.Before != nil && *p.Before > 0 && seg.Offset >= *p.Before {
 			continue
@@ -337,6 +338,11 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		if err != nil {
 			return page, err
 		}
+		if !forward && (p.Before == nil || *p.Before <= 0) && index == 0 && seg.FrozenEnd == nil &&
+			source.CommittedToSeq != nil && *source.CommittedToSeq >= 0 {
+			projectedCommitted := seg.Offset + *source.CommittedToSeq
+			committedToSeq = &projectedCommitted
+		}
 		if seg.FrozenEnd != nil {
 			segEnd := seg.Offset + *seg.FrozenEnd
 			if p.Through != nil {
@@ -423,6 +429,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		to = from
 	}
 	page.FromSeq, page.ToSeq = &from, &to
+	if committedToSeq != nil && *committedToSeq < to {
+		page.CommittedToSeq = committedToSeq
+	}
 	page.Partial = page.Partial || !conversationlog.Covers(coverage, from, to)
 	if forward {
 		page.MoreAfter = moreSource || to < end

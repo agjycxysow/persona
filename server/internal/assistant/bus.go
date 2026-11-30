@@ -186,7 +186,7 @@ func NewBusHub(o BusOptions) *BusHub {
 				assistantwire.CapabilityAgentSessionArchiveClose, assistantwire.CapabilityAgentSessionIdleArchive, assistantwire.CapabilityAgentNaming, assistantwire.CapabilityAgentAutoname, assistantwire.CapabilityMachinesOwn,
 				assistantwire.CapabilityMeetingAttendance, assistantwire.CapabilityMeetingConversation, assistantwire.CapabilityMeetingPhotos, assistantwire.CapabilityMeetingLiveView,
 				assistantwire.CapabilityMeetingHighlights, assistantwire.CapabilityMeetingNotes, assistantwire.CapabilityMeetingEcho, assistantwire.CapabilityMeetingTranscription, assistantwire.CapabilityMeetingSpeakers,
-				assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
+				assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve,
 				assistantwire.CapabilityTaskInput, assistantwire.CapabilityRecordingDay, assistantwire.CapabilityAssistantSearch, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthTell, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityDirectionSessions, assistantwire.CapabilityHTTPBodyStream, assistantwire.CapabilityAssistantStartServiceTier,
 				assistantwire.CapabilityMCPWait, assistantwire.CapabilitySessionsSideFold, assistantwire.CapabilityCountsView, assistantwire.CapabilityRemoteImages, assistantwire.CapabilityTodoView,
 				assistantwire.CapabilityTodoRevision, assistantwire.CapabilityTodoPlaces, assistantwire.CapabilityTodoAsks, assistantwire.CapabilityTodoTimeline, assistantwire.CapabilityTodoImages, devicewire.SharingCapability, devicewire.DevelopmentPackagesCapability, devicewire.PublishedPackagesCapability,
@@ -778,6 +778,22 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return nil, badRequest(err, s.appLang(ctx, p.Lang))
 		}
 		return res, nil
+	case assistantwire.MethodExecutionPoolReserve:
+		var p assistantwire.ExecutionPoolResolveParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		res, reservationID, err := s.reserveExecutionPool(ctx, p.Request, s.appLang(ctx, p.Lang))
+		if err != nil {
+			return nil, badRequest(err, s.appLang(ctx, p.Lang))
+		}
+		return assistantwire.ExecutionPoolReserveResult{Result: res, ReservationID: reservationID}, nil
+	case assistantwire.MethodExecutionPoolRelease:
+		var p assistantwire.ExecutionPoolReleaseParams
+		if err := decode(&p); err != nil {
+			return nil, err
+		}
+		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseExecutionPoolSlot(p.ReservationID)}, nil
 	case assistantwire.MethodEntitySessionLinks:
 		var p assistantwire.EntitySessionLinksParams
 		if err := decode(&p); err != nil {
@@ -888,24 +904,42 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			if err := json.Unmarshal(params, &p); err != nil {
 				return nil, err
 			}
-			if conversationWrite(p.Method) {
-				s.conversationWrites.RLock()
-				defer s.conversationWrites.RUnlock()
+			// The caller's time bounds the manager's own steps before the node call too (#18578): a database that
+			// cannot answer the checks below answers CodeDeadline in time instead of holding the caller past its own
+			// timeout. The node call (d.Request) applies it again after any hold, as before.
+			pre := ctx
+			if p.TimeoutMS > 0 {
+				var cancel context.CancelFunc
+				pre, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMS)*time.Millisecond)
+				defer cancel()
 			}
-			if p.Method != "session.unwatch" {
-				if err := s.conversationParamsAvailable(ctx, d.Canonical(p.MachineID), p.Params); err != nil {
-					return nil, err
+			machine := d.Canonical(p.MachineID)
+			check := func() error {
+				if p.Method == "session.unwatch" {
+					return nil
 				}
+				return s.conversationParamsAvailable(pre, machine, p.Params)
+			}
+			// A write is checked and counted under conversationWrites, which is never held across a node call
+			// (conversation_inflight.go).
+			if conversationWrite(p.Method) {
+				leave, err := s.admitConversationWrite(p.Params, check)
+				if err != nil {
+					return nil, entryDeadline(pre, err)
+				}
+				defer leave()
+			} else if err := check(); err != nil {
+				return nil, entryDeadline(pre, err)
 			}
 			if devicewire.IsSessionStart(p.Method) {
-				finish := s.beginPlacementBind(ctx, d.Canonical(p.MachineID), p.Params)
+				finish := s.beginPlacementBind(ctx, machine, p.Params)
 				defer func() { raw, _ := reply.(json.RawMessage); finish(raw) }()
 			}
-			if out, handled, err := s.logicalCall(context.WithValue(ctx, logicalTransportKey{}, p), d.Canonical(p.MachineID), p.Method, p.Params); handled {
-				return out, err
+			if out, handled, err := s.logicalCall(context.WithValue(pre, logicalTransportKey{}, p), machine, p.Method, p.Params); handled {
+				return out, entryDeadline(pre, err)
 			}
-			if out, handled, err := s.historyCall(ctx, d.Canonical(p.MachineID), p.Method, p.Params); handled {
-				return out, err
+			if out, handled, err := s.historyCall(pre, machine, p.Method, p.Params); handled {
+				return out, entryDeadline(pre, err)
 			}
 		}
 		if out, ok, err := d.Request(ctx, method, params); ok { // devices.* (devices.go)
@@ -1275,4 +1309,16 @@ func (b *BusHub) HubBuild(ctx context.Context) (version, commit string, err erro
 		return "", "", err
 	}
 	return h.Version, h.Commit, nil
+}
+
+// entryDeadline codes err as the bus's CodeDeadline when it is the call's own time running out before the node answered.
+func entryDeadline(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return err
+	}
+	return &rpc.Error{Code: devicewire.CodeDeadline, Message: err.Error()}
 }

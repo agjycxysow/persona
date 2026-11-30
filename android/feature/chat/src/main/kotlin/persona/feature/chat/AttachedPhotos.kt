@@ -133,18 +133,24 @@ private fun AttachedPhoto(path: String, photos: AttachedPhotos?, single: Boolean
  * Only those there once the machine answers. Nothing when the page cannot open files (no files pane, e.g. Persona' own conversations).
  */
 @Composable
-internal fun FileChips(paths: List<String>, alignEnd: Boolean) {
+internal fun FileChips(paths: List<String>, alignEnd: Boolean, onOpenImage: ((String) -> Boolean)? = null) {
     val actions = LocalChatRowActions.current
-    val open = actions?.openPath ?: return
+    val open = actions?.openPath
+    if (open == null && onOpenImage == null) return
     if (paths.isEmpty()) return
     // Only the paths there on the machine (PathPresence): a path another machine's, or deleted, only failed to open.
-    val presence = actions.paths
+    val presence = actions?.paths
     if (presence != null) LaunchedEffect(presence, paths) { presence.ask(paths) }
-    val shown = if (presence == null) paths else paths.filter(presence::linkable)
+    val candidates = if (open != null) paths else paths.filter(LocalMarkdownPath::isImagePath)
+    val shown = if (presence == null) candidates else candidates.filter(presence::linkable)
     if (shown.isEmpty()) return
     Box(Modifier.fillMaxWidth().padding(top = Tokens.Space.xs), contentAlignment = if (alignEnd) Alignment.CenterEnd else Alignment.CenterStart) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            shown.forEach { path -> PathChip(fileLabel(path), fileIcon(path), onClick = { open(path, null) }) }
+            shown.forEach { path ->
+                PathChip(fileLabel(path), fileIcon(path), onClick = {
+                    if (onOpenImage?.invoke(path) != true) open?.invoke(path, null)
+                })
+            }
         }
     }
 }
@@ -156,7 +162,7 @@ internal fun fileLabel(path: String): String = path.trimEnd('/').substringAfterL
 internal fun fileIcon(path: String): PhIcon {
     if (path.endsWith("/")) return PhIcons.FolderSimple
     return when (path.substringAfterLast('/').substringAfterLast('.', "").lowercase()) {
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "svg" -> PhIcons.Image
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "avif", "ico", "svg" -> PhIcons.Image
         "kt", "kts", "swift", "go", "py", "js", "ts", "tsx", "jsx", "java", "rs", "c", "h", "cpp", "sh", "rb",
         "json", "yaml", "yml", "toml", "html", "css", "sql", "xml", "gradle" -> PhIcons.Code
         "md", "txt", "log", "csv", "pdf" -> PhIcons.FileText

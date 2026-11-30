@@ -181,7 +181,7 @@ The update state lives in the tray menu, between **Open Persona** and **Quit Per
 - Only a check the person asked for leaves a result line. A scheduled check that finds nothing, or fails, changes nothing visible; the next scheduled check retries. A failure never blocks or covers the web UI.
 - An update the platform has accepted stays offered until the app restarts. On macOS that is Squirrel.Mac's own acceptance, not electron-updater's earlier file-downloaded event; a refusal returns to the retry schedule instead of offering a restart that cannot work. Quitting installs it silently; **Restart to update** installs it and reopens Persona. No further checks run in that session.
 - The schedule is fixed (launch, then every four hours, no random delay), so it is the same on every run and unit-tested with a fake clock (`desktop/test/update.test.ts`).
-- Development runs and Linux have no update feed, so the tray shows no update entries there.
+- Development runs have no update feed. The test-only AppImage exercises the shared updater and install-on-quit path; it is not a shipped Linux client.
 - The feed is the one written into the package at build time (`app-update.yml`: this repository's GitHub Releases). No environment variable, setting or hub page can point a packaged app at another feed; `PERSONA_DESKTOP_DISABLE_UPDATE=1` only turns checks off. A test pins that the electron-updater calls which would override the feed are never used.
 - Tray labels and update strings come from `desktop/src/locales` in English, Simplified Chinese and Japanese.
 

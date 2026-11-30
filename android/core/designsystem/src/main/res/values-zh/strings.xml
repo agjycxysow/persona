@@ -396,4 +396,6 @@
     <string name="designsystem_shortcuts_terminal">终端优先接收</string>
     <string name="designsystem_shortcuts_terminal_keys">Esc、Tab、Shift + Tab、Ctrl + C、方向键</string>
     <string name="designsystem_load_image">加载图片</string>
+    <string name="designsystem_show_full_text">展开全文</string>
+    <string name="designsystem_show_less">收起</string>
 </resources>

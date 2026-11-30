@@ -6,5 +6,7 @@
   "extensions": "扩展",
   "cards_collapse": "收起",
   "cards_expand": "展开",
-  "card_see_all": "查看全部"
+  "card_see_all": "查看全部",
+  "page_unavailable": "此助手没有这个页面",
+  "back_to_main": "返回主对话"
 }

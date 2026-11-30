@@ -519,13 +519,37 @@ class RepositoryTests(unittest.TestCase):
             "scale": seconds(r'static let composerPressScale: CGFloat = ([0-9.]+)\n')[0],
             "duration": round(float(press[2]) * 1000), "curve": press[1], "releaseDuration": round(release[4] * 1000),
         }
+        # Android-only motion groups that do not have an iOS Theme.Motion counterpart yet.
+        android_only = {"sendFlight"}
         tokens = {}
         for key, value in self.catalog.values.items():
             parts = key.split(".")
-            if parts[0] == "motion" and len(parts) == 3:
+            if parts[0] == "motion" and len(parts) == 3 and parts[1] not in android_only:
                 tokens.setdefault(parts[1], {})[parts[2]] = value["value"] if isinstance(value, dict) else value
         self.assertEqual(expected, tokens)
         self.assertEqual(self.catalog.values["motion.reduced"], {"value": 0, "unit": "ms"})
+
+    def test_android_send_flight_motion_tokens(self):
+        expected = {
+            "duration": {"value": 520, "unit": "ms"},
+            "bounce": 0.14,
+            "compactDuration": {"value": 460, "unit": "ms"},
+            "compactBounce": 0.08,
+            "placementDuration": {"value": 480, "unit": "ms"},
+            "placementBounce": 0.06,
+            "liftoffScale": 0.94,
+            "fallbackStartScale": 0.92,
+        }
+        for name, value in expected.items():
+            self.assertEqual(self.catalog.values[f"motion.sendFlight.{name}"], value)
+        kt = gen.render_kotlin(self.catalog, "persona.core.designsystem")
+        self.assertIn("object SendFlight {", kt)
+        self.assertIn("const val duration: Int = 520", kt)
+        self.assertIn("const val liftoffScale: Float = 0.94f", kt)
+        css = gen.render_css(self.catalog)
+        self.assertIn("--motion-send-flight-duration: var(--motion-reduced);", css)
+        self.assertIn("--motion-send-flight-compact-duration: var(--motion-reduced);", css)
+        self.assertIn("--motion-send-flight-placement-duration: var(--motion-reduced);", css)
 
     def test_existing_contrast_conflicts_are_not_silenced(self):
         failures = {(r.style, r.mode, r.rule) for r in self.catalog.contrast_results() if not r.passed}

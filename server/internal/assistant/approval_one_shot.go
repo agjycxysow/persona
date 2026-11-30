@@ -40,6 +40,9 @@ func (s *Service) waitOneShotPreparedCard(ctx context.Context, ix proto.Interact
 		if text == "" {
 			text = "The user declined the change: nothing changed."
 		}
+		if note := sanitizeOwnerDenyNote(r.Message); note != "" {
+			text += " Owner note: " + note
+		}
 		return approvalops.Outcome{Text: text}, nil
 	default:
 		text := op.Unanswered

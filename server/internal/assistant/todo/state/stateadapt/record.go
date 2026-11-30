@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/todo/state"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 )
@@ -28,6 +29,23 @@ func Store(snapshot state.Snapshot) Record {
 	var r writer
 	snapshot.Accept(&r)
 	return r.Record
+}
+
+// DisplayOf classifies a restored snapshot with the canonical section table.
+func DisplayOf(snapshot state.Snapshot) assistantwire.TodoDisplayState {
+	var axes reader
+	snapshot.Accept(&axes)
+	r := Store(snapshot)
+	out := assistantwire.TodoDisplayState{
+		Section:   assistantwire.TodoDisplaySection(state.SectionOf(axes.lifecycle, axes.execution).Wire()),
+		Lifecycle: assistantwire.TodoLifecycleCode(r.Lifecycle), ExecutionState: assistantwire.TodoExecutionCode(r.ExecutionState),
+		CloseReason: assistantwire.TodoCloseReasonCode(r.CloseReason),
+		AskID:       assistantwire.TodoAskID(r.AskID), WaitSource: r.WaitSource, WaitReference: r.WaitReference,
+	}
+	if r.WakeAt != nil {
+		out.WakeAt = time.Unix(0, *r.WakeAt).UTC()
+	}
+	return out
 }
 
 type writer struct{ Record }

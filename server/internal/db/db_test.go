@@ -1819,7 +1819,7 @@ func TestInteractionsNotCached(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer one.Close()
-	d = &DB{pool: one}
+	d = &DB{pool: wrapPool(one)}
 	for range 7 {
 		if _, err := d.Interactions(ctx, "m1", "", 10); err != nil {
 			t.Fatal(err)

@@ -58,7 +58,7 @@ beforeEach(async () => {
   await initI18n("en");
   hub.features = ["execution_pools"];
   status = { pools: 200, catalog: 200 };
-  pools = [{ id: "coding", name: "Coding", kind: "node", spec: { runtime: "codex", channel: "gw" }, source: "explicit", materialized: true, ready_machines: [], active_tasks: 0, available_slots: -1 }];
+  pools = [{ id: "coding", name: "Coding", kind: "node", spec: { runtime: "codex", channel: "gw" }, source: "explicit", ready_machines: [], active_tasks: 0, available_slots: -1 }];
   requests = [];
   onPage.mockClear();
   onPurpose.mockClear();
@@ -66,7 +66,7 @@ beforeEach(async () => {
     const url = String(input);
     requests.push(url);
     if (url.endsWith("/execution/pools")) {
-      return status.pools === 200 ? json({ revision: 1, pools, default_slots: {}, rollbacks: [] }) : json({ error: "not found" }, status.pools);
+      return status.pools === 200 ? json({ revision: 1, pools, rollbacks: [] }) : json({ error: "not found" }, status.pools);
     }
     if (url.includes("/execution/catalog")) {
       return status.catalog === 200 ? json({ runtimes: [{ runtime: "codex" }], channels: [], machines: [] }) : json({ error: "not found" }, status.catalog);
@@ -97,7 +97,7 @@ describe("the pages a hub has", () => {
     expect(shown()).toBe("pools");
     expect(segments().map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
     expect(document.getElementById("settings-execution-pools")).not.toBeNull();
-    expect(host.querySelector('[data-settings-group="execution-pool-defaults"]')).not.toBeNull();
+    expect(host.querySelector('[data-settings-group="execution-pool-defaults"]')).toBeNull();
     expect(host.querySelector('[data-settings-group="execution-pools"]')).not.toBeNull();
     // a page is drawn when it is first opened: nothing of the others yet, nor asked of the hub
     expect(panels()).toEqual(["pools"]);
