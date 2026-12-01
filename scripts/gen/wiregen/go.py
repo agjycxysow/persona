@@ -70,12 +70,14 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         d = defs[t.ref]
         if d.kind == "enum" and not d.closed:
             return "string"
+        qualified = t.ref
+        if d.external and packages[d.external][0]:
+            qualified = f"{packages[d.external][1]}.{t.ref}"
         if d.kind in ("enum", "id", "text"):
-            qualified = f"{packages[d.external][1]}.{t.ref}" if d.external else t.ref
             return ("*" if pointer else "") + qualified
         if d.kind == "opaque":
             return t.ref
-        return ("*" if optional else "") + t.ref
+        return ("*" if optional else "") + qualified
 
     def field_line(f: Field, force_optional: bool = False) -> list[str]:
         optional = force_optional or not f.required
@@ -217,7 +219,11 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         elif d.kind == "struct":
             out += comment("// ", named(d.name, d.doc))
             out.append(f"type {d.name} struct {{")
-            for f in d.fields:
+            fields = d.fields
+            if d.embedded:
+                out.append(f"\t{d.embedded}")
+                fields = fields[len(defs[d.embedded].fields):]
+            for f in fields:
                 out += field_line(f)
             if d.extra:
                 out += ["\t// Extra keys stay at this object's level on the wire; they cannot replace declared fields.",
@@ -284,7 +290,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         out += [f"// requiredJSON{name} preserves required fields only inside stream payloads.",
                 f"type requiredJSON{name} {name}", ""]
         out += marshaler(defs[name], "requiredJSON" + name)
-    registered = [d.name for d in defs.values() if d.kind in ("struct", "union") and not d.union]
+    registered = [d.name for d in defs.values() if d.kind in ("struct", "union") and not d.union and not d.external]
     if registered:  # a file of IDs or enums only has nothing to read examples into
         out += [f"// {registry} makes a value of each definition, for tests that read examples by definition name.",
                 f"var {registry} = map[string]func() any{{"]
@@ -296,7 +302,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
     uses_errors = any(re.search(r"\berrors\.", line) for line in out if not line.lstrip().startswith("//"))
     imports = [f'\t"{p}"' for p, used in (("encoding/json", uses_json), ("errors", uses_errors), ("time", uses_time))
                if used]
-    shared = sorted({packages[d.external][0] for d in defs.values() if d.external})
+    shared = sorted({packages[d.external][0] for d in defs.values() if d.external and packages[d.external][0]})
     if shared:
         imports += [""] * bool(imports) + [f'\t"{p}"' for p in shared]
     head = [*(header or GO_HEADER), ""] + ([package_doc] if package_doc else []) + [f"package {package}", ""]

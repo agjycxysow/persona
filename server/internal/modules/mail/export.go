@@ -47,7 +47,7 @@ func (s *Service) ImportAccount(data []byte) (*MailAccount, error) {
 	}
 	a := e.MailAccount
 	a.Password, a.OAuth, a.Error = e.Password, e.OAuth, ""
-	a.ID, a.Email = strings.TrimSpace(a.ID), strings.TrimSpace(a.Email)
+	a.ID, a.Email = MailAccountID(strings.TrimSpace(a.ID.String())), strings.TrimSpace(a.Email)
 	if a.ID == "" || a.Email == "" {
 		return nil, errors.New("mail: the account to import needs an id and an email")
 	}
@@ -55,13 +55,13 @@ func (s *Service) ImportAccount(data []byte) (*MailAccount, error) {
 		return nil, errors.New("mail: the account to import signs in with OAuth but has no credentials")
 	}
 	if a.Status == "" {
-		a.Status = "ok"
+		a.Status = MailAccountStatusOK
 	}
 
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
 	s.mu.Lock()
-	if _, ok := s.accts[a.ID]; ok {
+	if _, ok := s.accts[a.ID.String()]; ok {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("account %s %w", a.ID, ErrAccountExists)
 	}
@@ -73,7 +73,7 @@ func (s *Service) ImportAccount(data []byte) (*MailAccount, error) {
 	}
 	s.mu.Unlock()
 
-	if err := s.commitAccount(a.ID, &a, false, nil); err != nil {
+	if err := s.commitAccount(a.ID.String(), &a, false, nil); err != nil {
 		return nil, err
 	}
 	return publicAccount(&a), nil

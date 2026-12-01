@@ -442,6 +442,11 @@ nonisolated final class AgentSortShadow: @unchecked Sendable {
             report(.init(rule: "held-set-scope", input: input, presentation: presentation))
             return
         }
+        // By Project in a hub's space order (#19150): the core orders spaces by the app's own rule only.
+        guard settings.grouping != "space" || settings.spaceOrders.isEmpty else {
+            report(.init(rule: "space-order-scope", input: input, presentation: presentation))
+            return
+        }
         lock.lock()
         compared += 1
         lock.unlock()

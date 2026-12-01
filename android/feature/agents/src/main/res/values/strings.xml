@@ -832,4 +832,17 @@
     <string name="agents_worktree_branch_pattern">The branch name has a sequence Git doesn\'t allow</string>
     <string name="agents_worktree_branch_edges">The branch name can\'t start or end that way</string>
     <string name="agents_worktree_branch_parts">No part of a branch name can start with . or end with .lock</string>
+    <string name="agents_orch_section">Orchestrator</string>
+    <string name="agents_orch_planner">Planner model</string>
+    <string name="agents_orch_executor">Executor model</string>
+    <string name="agents_orch_planner_short">Planner</string>
+    <string name="agents_orch_executor_short">Executor</string>
+    <string name="agents_orch_role_effort">Thinking depth</string>
+    <string name="agents_orch_hint">Choose which models handle planning and execution for this Orchestrator model. Selecting a model with multiple reasoning variants lets you pick its thinking depth.</string>
+    <string name="agents_orch_follow_default">Follow default</string>
+    <string name="agents_orch_follow_resolved">Follow default (%1$s)</string>
+    <string name="agents_orch_custom_action">Custom model ID…</string>
+    <string name="agents_orch_custom_placeholder">Model ID (optional)</string>
+    <string name="agents_orch_err_recursive">Planner and Executor cannot use an Orchestrator model.</string>
+    <string name="agents_orch_err_model_id">Orchestrator role model ID is invalid.</string>
 </resources>

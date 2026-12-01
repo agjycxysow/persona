@@ -204,7 +204,7 @@ nonisolated struct CodedFailure: Hashable, Sendable, Identifiable {
         if action == nil, code == "node_unreachable" { action = "wake_computer" }
         if action == nil, code == "no_machine" { action = "add_computer" }
         if action == nil, code == "machine_pending" { action = "confirm_computer" }
-        self.init(code: code, error: api.message, detail: str("detail"), action: action, machine: str("machine_name"),
+        self.init(code: code, error: api.userMessage ?? api.message, detail: str("detail"), action: action, machine: api.machineName,
                   launcher: str("launcher"), requestID: str("request_id") ?? api.requestID)
     }
 

@@ -137,9 +137,9 @@ func TestProjectionReadsTheManagersWords(t *testing.T) {
 	auto := base("auto")
 	auto.DoneAt, auto.DoneBy = ago(1), db.DoneByAuto
 	asked := func(id, outcome string, briefing bool) listedTodo {
-		a := &todoAsk{Outcome: outcome, Verdict: "Needs your decision", AskedAt: *ago(2), Question: "Which one?"}
+		a := &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcome, Verdict: "Needs your decision", AskedAt: *ago(2), Question: "Which one?"}}
 		if briefing {
-			a.ForBriefing, a.Deadline, a.Default = true, ptrTo(now.Add(time.Hour)), defaultTaken
+			a.ForBriefing, a.Deadline, a.Default = true, now.Add(time.Hour), defaultTaken
 		}
 		return listedTodo{Todo: base(id), Ask: a}
 	}

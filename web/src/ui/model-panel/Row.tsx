@@ -114,8 +114,8 @@ export function Row({ row, second, describes, keepSecond, asButton, dense, route
     ro.observe(el);
     return () => ro.disconnect();
   }, [name]);
-  // a typed ID's row is its ID already; a preset's second line describes it
-  const hasId = row.kind !== "typed" && row.kind !== "preset";
+  // a typed ID's row is its ID already; a preset's second line describes it; a provider-default row uses synthetic "default"
+  const hasId = row.kind !== "typed" && row.kind !== "preset" && !model.providerDefault;
   const idLine = hasId && cut ? "always" : hasId && !describes && model.id !== name ? "touch" : null;
   const idContext = describes ? provider.name : second || provider.name;
   const key = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -170,6 +170,17 @@ export function Row({ row, second, describes, keepSecond, asButton, dense, route
         </span>
         <span ref={nameEl} title={row.kind === "typed" ? model.id : cut ? name : undefined} className={cx("min-w-0 truncate leading-5 font-medium", model.custom && stars && "font-mono")}>{name}</span>
         {row.latest && <span data-row-latest className="shrink-0 text-submeta leading-5 text-ink-3">{t("ui-modelpanel.latest")}</span>}
+        {row.kind === "model" && model.currentDefault && !model.providerDefault && (
+          <span
+            data-current-default-badge=""
+            className={cx(
+              "shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-submeta font-medium shadow-hairline",
+              row.current ? "bg-surface text-ink-2" : "bg-inset text-ink-3",
+            )}
+          >
+            {t("ui-modelpanel.current_default")}
+          </span>
+        )}
         {tier && (
           <span data-price-tier={tier} aria-label={t("ui-modelpanel.price_tier", { tier })} title={t("ui-modelpanel.price_tier", { tier })} className="shrink-0 text-[11px] leading-none font-semibold tracking-[0.5px] text-ink-2">
             {"$".repeat(tier)}

@@ -117,7 +117,7 @@ func NewWithKey(dataDir, keyPath string, recs Records) (*Service, error) {
 		return nil, err
 	}
 	for _, a := range accounts {
-		s.accts[a.ID] = a
+		s.accts[a.ID.String()] = a
 	}
 	s.wg.Add(1)
 	go s.sweep()

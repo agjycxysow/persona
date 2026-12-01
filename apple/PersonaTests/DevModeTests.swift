@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 import Testing
@@ -296,4 +297,138 @@ struct DevModeTests {
         #expect(out.contains("0123456789ABCDEF0123456789ABCDEF01"))
         #expect(out.contains("\"appBuildVersion\" : \"612\""))
     }
+
+    /// Deep MetricKit `callStackTree` payloads (hundreds to thousands of nested `subFrames`) must scrub cleanly on a
+    /// 512 KB background worker stack without overflowing the stack or losing the tree to Foundation's 512-container
+    /// `JSONSerialization` limit (#18817).
+    @Test func deepMetricKitCallStackTreeScrubsOnBackgroundStack() throws {
+        let frames = 600
+        var leaf = """
+        {"binaryName":"Persona","binaryUUID":"0123456789ABCDEF0123456789ABCDEF01","offsetIntoBinaryTextSegment":42,\
+        "note":"leaf https://h.example.com/leaf?token=s3cr3t for leaf@example.com"}
+        """
+        for i in 0..<frames {
+            leaf = """
+            {"binaryName":"SwiftUICore","binaryUUID":"ABCDEF0123456789ABCDEF0123456789AB","offsetIntoBinaryTextSegment":\(i * 16),\
+            "subFrames":[\(leaf)]}
+            """
+        }
+        let payload = Data("""
+        {"timeStampBegin":"2026-11-30 09:00:00","timeStampEnd":"2026-11-30 09:24:00","crashDiagnostics":[{\
+        "version":"1.0.0","diagnosticMetaData":{"appBuildVersion":"612","virtualMemoryRegionInfo":"rw-\\/rwx",\
+        "exceptionReason":{"composedMessage":"top https://h.example.com/top?token=abc for top@example.com"}},\
+        "callStackTree":{"callStackPerThread":true,"callStacks":[{"threadAttributed":true,"callStackRootFrames":[\(leaf)]}]}}]}
+        """.utf8)
+
+        let work = DevMetricsScrubWork(payload)
+        let raw = Unmanaged.passRetained(work).toOpaque()
+        var attr = pthread_attr_t()
+        #expect(pthread_attr_init(&attr) == 0)
+        defer { pthread_attr_destroy(&attr) }
+        #expect(pthread_attr_setstacksize(&attr, 512 * 1024) == 0)
+        var tid: pthread_t?
+        let created = pthread_create(&tid, &attr, devMetricsScrubOnThread, raw)
+        #expect(created == 0)
+        #expect(pthread_join(try #require(tid), nil) == 0)
+
+        let out = try #require(String(data: work.output, encoding: .utf8))
+        #expect(out != "{}")
+        #expect(out.contains("top /top for <email>"))
+        #expect(out.contains("leaf /leaf for <email>"))
+        #expect(!out.contains("example.com"))
+        #expect(!out.contains("s3cr3t"))
+        #expect(out.contains("0123456789ABCDEF0123456789ABCDEF01"))
+        #expect(out.contains("\"virtualMemoryRegionInfo\" : \"rw-/rwx\""))
+        #expect(out.components(separatedBy: "\"subFrames\"").count - 1 == frames)
+    }
+
+    @Test func metricKitScrubHandlesEscapesArraysAndInvalidJSON() throws {
+        // Escapes, surrogate pairs, numbers, literals, empty containers and key inheritance into arrays.
+        let valid = Data("""
+        {"keptList":[],"emptyObj":{},"binaryUUID":["0123456789ABCDEF0123456789ABCDEF01"],\
+        "notes":["line1\\nline2\\t\\"q\\"\\\\\\/ \\u0041 \\uD83D\\uDE00 https://h.example.com/p?token=z"],\
+        "nums":[-0,0,42,-3.14,1.5e-2,2E+3],"flags":[true,false,null]}
+        """.utf8)
+        let scrubbed = DevMetrics.scrubbed(valid)
+        let parsed = try #require(JSONSerialization.jsonObject(with: scrubbed) as? [String: Any])
+        #expect((parsed["binaryUUID"] as? [String]) == ["0123456789ABCDEF0123456789ABCDEF01"])
+        let notes = try #require(parsed["notes"] as? [String])
+        #expect(notes == ["line1\nline2\t\"q\"\\/ A 😀 /p"])
+        #expect((parsed["keptList"] as? [Any])?.isEmpty == true)
+        #expect((parsed["emptyObj"] as? [String: Any])?.isEmpty == true)
+        let flags = try #require(parsed["flags"] as? [Any])
+        #expect(flags.count == 3 && flags[0] as? Bool == true && flags[1] as? Bool == false && flags[2] is NSNull)
+
+        // Malformed, non-JSON, scalar, truncated, bad-escape, lone-surrogate and invalid-UTF-8 inputs all fall back to {}.
+        let invalid: [Data] = [
+            Data(),
+            Data("not json".utf8),
+            Data("\"top-level string\"".utf8),
+            Data("123".utf8),
+            Data("{\"a\":1,}".utf8),
+            Data("[1,]".utf8),
+            Data("{\"a\":1}{\"b\":2}".utf8),
+            Data("{\"a\":\"unterminated".utf8),
+            Data("{\"a\":\"bad\\qescape\"}".utf8),
+            Data("{\"a\":\"\\uD800\"}".utf8),
+            Data("{\"a\":\"\\uDC00\"}".utf8),
+            Data("{\"a\":01}".utf8),
+            Data([0x7B, 0x22, 0x61, 0x22, 0x3A, 0x22, 0xFF, 0x22, 0x7D]),
+        ]
+        for bad in invalid {
+            #expect(DevMetrics.scrubbed(bad) == Data("{}".utf8))
+        }
+    }
+
+    @Test func metricKitSkipsAlreadyStoredAndMalformedPayloadsOnRedelivery() throws {
+        let dir = scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DevStore(directory: dir)
+        let metrics = DevMetrics(store: store)
+        let ended = Self.t0
+
+        // Valid diagnostic payload written once; redelivery leaves the existing file untouched.
+        let rawDiag = Data("{\"msg\":\"https://h.example.com/a?token=secret\"}".utf8)
+        metrics.keepDiagnostic(rawDiag, ended: ended)
+        let diagName = "diagnostics-\(DevMetrics.name(ended))-\(DevMetrics.digest(rawDiag)).json"
+        #expect(store.hasMetric(name: diagName))
+        let diagURL = store.metrics.appending(path: diagName)
+        let saved = try String(contentsOf: diagURL, encoding: .utf8)
+        #expect(saved.contains("\"/a\"") && !saved.contains("secret"))
+        // Overwrite with sentinel and redeliver: `hasMetric` short-circuits before scrubbing/writing.
+        try Data("{\"sentinel\":true}".utf8).write(to: diagURL)
+        metrics.keepDiagnostic(rawDiag, ended: ended)
+        #expect(try String(contentsOf: diagURL, encoding: .utf8) == "{\"sentinel\":true}")
+
+        // Malformed payload falls back to {} once and is also skipped on redelivery.
+        let badDiag = Data("not-valid-json".utf8)
+        metrics.keepDiagnostic(badDiag, ended: ended)
+        let badName = "diagnostics-\(DevMetrics.name(ended))-\(DevMetrics.digest(badDiag)).json"
+        #expect(store.hasMetric(name: badName))
+        #expect(try String(contentsOf: store.metrics.appending(path: badName), encoding: .utf8) == "{}")
+
+        // Metric payload skips `makeJSON` completely when the file is already on disk.
+        var calls = 0
+        metrics.keepMetric(begin: ended.addingTimeInterval(-3600), end: ended) {
+            calls += 1
+            return Data("{\"ok\":1}".utf8)
+        }
+        metrics.keepMetric(begin: ended.addingTimeInterval(-3600), end: ended) {
+            calls += 1
+            return Data("{\"ok\":2}".utf8)
+        }
+        #expect(calls == 1)
+    }
+}
+
+private nonisolated final class DevMetricsScrubWork: @unchecked Sendable {
+    let input: Data
+    var output = Data()
+    init(_ input: Data) { self.input = input }
+}
+
+private nonisolated func devMetricsScrubOnThread(_ ptr: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let work = Unmanaged<DevMetricsScrubWork>.fromOpaque(ptr).takeRetainedValue()
+    work.output = DevMetrics.scrubbed(work.input)
+    return nil
 }

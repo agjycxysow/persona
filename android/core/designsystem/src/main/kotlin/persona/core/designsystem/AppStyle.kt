@@ -105,6 +105,22 @@ class AppStyleStore(context: Context) {
         false
     }
 
+    /** Settings › Appearance: Return Key Sends in the chat composer (#8178); off by default. */
+    private val currentReturnKeySends = MutableStateFlow(readReturnKeySends())
+    val returnKeySends: StateFlow<Boolean> = currentReturnKeySends.asStateFlow()
+    fun setReturnKeySends(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_RETURN_KEY_SENDS, true) else remove(KEY_RETURN_KEY_SENDS)
+        }.apply()
+        currentReturnKeySends.value = enabled
+    }
+
+    private fun readReturnKeySends(): Boolean = try {
+        preferences.getBoolean(KEY_RETURN_KEY_SENDS, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
     private val currentSidebar = MutableStateFlow(SidebarLayout.fromKey(preferences.getString(KEY_SIDEBAR, null)))
     val sidebar: StateFlow<SidebarLayout> = currentSidebar.asStateFlow()
 
@@ -233,6 +249,7 @@ class AppStyleStore(context: Context) {
         const val KEY_NATIVE_INBOX_CHATS = "native-inbox-chats"
         const val KEY_LARK_HOME_MESSAGES = "integrations.lark.enabled"
         const val KEY_NEEDS_YOU_AUTO_OPEN = "needs_you_auto_open"
+        const val KEY_RETURN_KEY_SENDS = "return_key_sends"
         const val KEY_AGENT_ICON_BACKDROP = "agent_icon_backdrop"
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
     }

@@ -47,6 +47,7 @@
   "model_count": "{count} 个模型",
   "current_launcher": "当前",
   "default_launcher": "默认",
+  "current_default": "当前默认",
   "quick_picks": "最近与收藏",
   "recommended": "推荐",
   "launchers": "启动器",

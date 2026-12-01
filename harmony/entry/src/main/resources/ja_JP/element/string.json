@@ -10855,6 +10855,126 @@
     {
       "name": "connector_status_starting",
       "value": "起動中"
+    },
+    {
+      "name": "edit_as_new",
+      "value": "編集して再送信"
+    },
+    {
+      "name": "rewind_to_here",
+      "value": "ここまで戻す"
+    },
+    {
+      "name": "rewind_assistant_consequence",
+      "value": "会話の内容のみをここまで戻します。すでに送信されたタスク、メッセージ、設定は自動では取り消されません。"
+    },
+    {
+      "name": "edit_message_placeholder",
+      "value": "メッセージを編集"
+    },
+    {
+      "name": "edit_notice_agent_single",
+      "value": "送信するとこのメッセージが置き換わり、元のバージョンは履歴に折りたたまれます（パソコンのコードファイルは戻りません）。"
+    },
+    {
+      "name": "edit_notice_agent_turns",
+      "value": "送信するとこのメッセージが置き換わり、後続の {count} 件のやり取りが履歴に折りたたまれます（パソコンのコードファイルは戻りません）。"
+    },
+    {
+      "name": "edit_notice_assistant_single",
+      "value": "送信するとこのメッセージが置き換わり、元のバージョンは履歴に折りたたまれます（すでに送信されたタスク、メッセージ、設定は自動では取り消されません）。"
+    },
+    {
+      "name": "edit_notice_assistant_turns",
+      "value": "送信するとこのメッセージが置き換わり、後続の {count} 件のやり取りが履歴に折りたたまれます（すでに送信されたタスク、メッセージ、設定は自動では取り消されません）。"
+    },
+    {
+      "name": "edit_notice_hidden_turns",
+      "value": "折りたたまれたバックグラウンド更新 {count} 件を含みます。"
+    },
+    {
+      "name": "edit_updating",
+      "value": "更新中…"
+    },
+    {
+      "name": "edit_retry_send",
+      "value": "再送信"
+    },
+    {
+      "name": "edit_branch_changed_notice",
+      "value": "編集中に会話が更新されました。確認してからもう一度送信してください。"
+    },
+    {
+      "name": "edit_review_again",
+      "value": "再確認"
+    },
+    {
+      "name": "branch_viewing_banner",
+      "value": "履歴バージョンを表示中（{current}/{total}）・読み取り専用"
+    },
+    {
+      "name": "branch_return_current",
+      "value": "現在のバージョンに戻る（{current}/{total}）"
+    },
+    {
+      "name": "branch_return_current_short",
+      "value": "現在のバージョンへ"
+    },
+    {
+      "name": "branch_composer_readonly",
+      "value": "続けるには現在のバージョンに戻ってください"
+    },
+    {
+      "name": "branch_rewound_tail",
+      "value": "巻き戻した履歴 {count} 件・表示"
+    },
+    {
+      "name": "branch_version_a11y",
+      "value": "編集済み、バージョン {current}/{total}"
+    },
+    {
+      "name": "branch_prev_version",
+      "value": "前のバージョン"
+    },
+    {
+      "name": "branch_next_version",
+      "value": "次のバージョン"
+    },
+    {
+      "name": "branch_partial_notice",
+      "value": "履歴が長いため、先頭と末尾のみ表示しています。"
+    },
+    {
+      "name": "branch_unavailable",
+      "value": "このサーバーでは履歴バージョンを表示できません"
+    },
+    {
+      "name": "session_revision_before_compact",
+      "value": "会話の整理より前のメッセージは巻き戻せません"
+    },
+    {
+      "name": "session_revision_retired_segment",
+      "value": "切り替え前のメッセージは巻き戻せません"
+    },
+    {
+      "name": "session_revision_switching",
+      "value": "会話の切り替えが完了するまでお待ちください"
+    },
+    {
+      "name": "session_revision_queued",
+      "value": "送信待ちのメッセージが終わるまでお待ちください"
+    },
+    {
+      "name": "session_revision_images_unsupported",
+      "value": "画像付きメッセージのその場編集には対応していません"
+    },
+    {
+      "name": "rewind_block_archived",
+      "value": "先にこの会話のアーカイブを解除してください"
+    },
+    {
+      "name": "rewind_block_guest",
+      "value": "ゲスト会話は巻き戻せません"
     }
   ]
 }

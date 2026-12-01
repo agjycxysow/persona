@@ -162,6 +162,70 @@ struct MaxWidthLayout: Layout {
     }
 }
 
+/// Trailing-aligns the user bubble within `width - gutterMinWidth` and places an optional status mark in the outer
+/// leading gutter aligned to the single-line center or multi-line last line, keeping bubble width and height invariant.
+struct UserBubbleGutterLayout: Layout {
+    var gutterMinWidth: CGFloat = 48
+    var lastLineAnchor: CGFloat = Theme.Space.l + Theme.Space.s
+
+    nonisolated static func layoutFrames(
+        containerOrigin: CGPoint = .zero,
+        containerWidth: CGFloat,
+        bubbleSize: CGSize,
+        markSize: CGSize?,
+        lastLineAnchor: CGFloat = Theme.Space.l + Theme.Space.s
+    ) -> (bubbleFrame: CGRect, markFrame: CGRect?) {
+        let bubbleX = containerOrigin.x + max(0, containerWidth - bubbleSize.width)
+        let bubbleFrame = CGRect(x: bubbleX, y: containerOrigin.y, width: bubbleSize.width, height: bubbleSize.height)
+        guard let markSize else { return (bubbleFrame, nil) }
+        let anchorY = containerOrigin.y + max(bubbleSize.height / 2, bubbleSize.height - lastLineAnchor)
+        let markX = max(containerOrigin.x, bubbleX - markSize.width)
+        let markY = anchorY - markSize.height / 2
+        return (bubbleFrame, CGRect(x: markX, y: markY, width: markSize.width, height: markSize.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let bubble = subviews.first else { return .zero }
+        let bubbleProposal = ProposedViewSize(
+            width: proposal.width.map { max(0, $0 - gutterMinWidth) },
+            height: proposal.height
+        )
+        let bubbleSize = bubble.sizeThatFits(bubbleProposal)
+        let totalWidth = proposal.width ?? (bubbleSize.width + gutterMinWidth)
+        return CGSize(width: totalWidth, height: bubbleSize.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let bubble = subviews.first else { return }
+        let bubbleProposal = ProposedViewSize(
+            width: max(0, bounds.width - gutterMinWidth),
+            height: bounds.height
+        )
+        let bubbleSize = bubble.sizeThatFits(bubbleProposal)
+        let mark = subviews.count > 1 ? subviews[1] : nil
+        let markSize = mark?.sizeThatFits(ProposedViewSize(width: gutterMinWidth, height: nil))
+        let frames = Self.layoutFrames(
+            containerOrigin: bounds.origin,
+            containerWidth: bounds.width,
+            bubbleSize: bubbleSize,
+            markSize: markSize,
+            lastLineAnchor: lastLineAnchor
+        )
+        bubble.place(
+            at: frames.bubbleFrame.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(bubbleSize)
+        )
+        if let mark, let markFrame = frames.markFrame {
+            mark.place(
+                at: markFrame.origin,
+                anchor: .topLeading,
+                proposal: ProposedViewSize(markFrame.size)
+            )
+        }
+    }
+}
+
 extension EnvironmentValues {
     /// Opens a path mentioned in the conversation on the session's machine (set by ChatView).
     @Entry var openFile: FileOpener? = nil
@@ -237,9 +301,15 @@ struct UserBubble: View, Equatable {
     var external: AutoConversationSource? = nil
     /// Which extension that was, whose own icon that line draws when it can (#10358).
     var opener: ConversationOpener? = nil
+    /// Version switcher state (`‹ 2/2 ›`) for messages replaced by an in-place edit (#18238).
+    var branchSwitcher: BranchSwitcherState? = nil
+    var onBranchPrev: (() -> Void)? = nil
+    var onBranchNext: (() -> Void)? = nil
     /// Only the message itself: the chat page re-evaluates its body on every hub push, and without this every row on
     /// screen (and in the lazy list's buffer) ran its body again too (about 45 a push on a long Persona conversation).
-    nonisolated static func == (a: Self, b: Self) -> Bool { a.item == b.item && a.external == b.external && a.opener == b.opener }
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.item == b.item && a.external == b.external && a.opener == b.opener && a.branchSwitcher == b.branchSwitcher
+    }
     @Environment(\.openFile) private var openFile
     @Environment(\.loadImage) private var loadImage
     @Environment(\.chatPin) private var pin
@@ -261,8 +331,7 @@ struct UserBubble: View, Equatable {
             }
             if !d.attached.isEmpty { AttachedFileCards(files: d.attached) }
             if !shown.isEmpty || !quotes.isEmpty {
-                HStack {
-                    Spacer(minLength: 48)
+                UserBubbleGutterLayout {
                     let fold = BubbleFoldKey(id: item.id)
                     UserBubbleBody(quotes: quotes, text: d.words, paths: d.pathRefs, comments: d.comments, lead: d.lead, fold: fold)
                         .messageLongPress(id: item.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
@@ -281,6 +350,9 @@ struct UserBubble: View, Equatable {
             if d.cardSource != nil {
                 Text("From a card").font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                     .accessibilityIdentifier("assistant-card-source")
+            }
+            if let branchSwitcher, let onBranchPrev, let onBranchNext {
+                BranchSwitcherPill(state: branchSwitcher, onPrevious: onBranchPrev, onNext: onBranchNext)
             }
         }
         .lookUpFiles(d.asked)
@@ -379,15 +451,42 @@ struct PeerMessage: View {
     }
 }
 
+private struct SendingClockTaskKey: Equatable {
+    let id: UUID
+    let active: Bool
+}
+
 /// A message just sent from this phone, before the transcript has it: drawn like a sent bubble right away, with a
-/// quiet clock while the request runs, the clock and "Sends when connected" while it waits for the network (Outbox.swift),
-/// and a red "Resend" when it failed. A long press gives an action bar like a sent message's, with Copy, Select Text and
-/// Share (#6427): one that never went out can be copied rather than typed again. One only on this phone (failed or
-/// waiting) ends the bar in Delete / Don't Send, as its mark's menu does (#4626).
+/// quiet delayed clock while sending (hidden once the hub accepts the message), the clock and "Sends when connected"
+/// immediately while waiting for the network (Outbox.swift), and a red "Resend" immediately when it failed. A long
+/// press gives an action bar like a sent message's, with Copy, Select Text and Share (#6427): one that never went out
+/// can be copied rather than typed again. One only on this phone (failed or waiting) ends the bar in Delete / Don't
+/// Send, as its mark's menu does (#4626).
 struct PendingBubble: View {
+    static let sendMarkDelayMS = 500
+
+    nonisolated static func shouldShowSendingClock(
+        state: PendingMessage.State,
+        sendPhase: ChatSendFeedback.Phase?,
+        elapsedMS: Int
+    ) -> Bool {
+        state == .sending && sendPhase != .processing && elapsedMS >= sendMarkDelayMS
+    }
+
+    nonisolated static func scopedSendPhase(
+        for messageID: UUID,
+        feedbackID: UUID?,
+        phase: ChatSendFeedback.Phase?
+    ) -> ChatSendFeedback.Phase? {
+        feedbackID == messageID ? phase : nil
+    }
+
     var msg: PendingMessage
+    var sendPhase: ChatSendFeedback.Phase? = nil
     var retry: () -> Void
     var discard: () -> Void
+    @State private var showSendingClock = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.viewImages) private var viewImages
     @Environment(\.chatImages) private var chatImages
     @Environment(\.rowMemoScope) private var memoScope
@@ -396,7 +495,10 @@ struct PendingBubble: View {
     var body: some View {
         let parsed = ContextRef.parse(msg.text)
         let shown = AttachedFile.parse(parsed.rest).rest
+        let quotes = ContextRef.quotes(parsed.refs) ?? []
+        let shouldRevealClock = msg.state == .sending && sendPhase != .processing
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+            if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "pending-" + msg.id.uuidString) }
             let files = AttachedFile.parse(msg.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
             if !msg.images.isEmpty {
@@ -419,11 +521,27 @@ struct PendingBubble: View {
                     }
                 }
             }
-            HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                Spacer(minLength: 40)
+            UserBubbleGutterLayout {
+                let split = MessageComments.inBubble(shown)
+                let fold = BubbleFoldKey(id: "pending-" + msg.id.uuidString) // folded as a sent bubble is (#5676)
+                UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote,
+                               fold: fold)
+                    .opacity(msg.state == .failed || msg.state == .waiting ? 0.6 : 1)
+                    .messageLongPress(id: msg.id.uuidString, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
+                        UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
+                    }
                 switch msg.state {
-                case .sending: Image(systemName: Theme.Icon.time).font(Theme.Font.label).foregroundStyle(.tertiary)
-                case .sent: EmptyView()
+                case .sending:
+                    if shouldRevealClock && showSendingClock {
+                        ThemedIcon(Theme.Icon.time)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.tertiary)
+                            .padding(.trailing, Theme.Space.s)
+                            .transition(.opacity)
+                            .accessibilityHidden(true)
+                    }
+                case .sent:
+                    EmptyView()
                 case .waiting:
                     Menu {
                         Button(action: retry) { Label("Retry Now [Message Views f40f4f]", systemImage: Theme.Icon.retry) }
@@ -431,6 +549,8 @@ struct PendingBubble: View {
                     } label: {
                         ThemedIcon(Theme.Icon.time).font(Theme.Font.caption).foregroundStyle(.secondary)
                             .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
+                            .padding(.trailing, Theme.Space.s)
+                            .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: .trailing)
                             .contentShape(.rect)
                     }
                     .accessibilityLabel("Waiting for network, will send once connected")
@@ -440,6 +560,9 @@ struct PendingBubble: View {
                         Button(role: .destructive, action: discard) { Label("Delete", systemImage: Theme.Icon.delete) }
                     } label: {
                         ThemedIcon(Theme.Icon.errorFilled).font(Theme.Font.body).foregroundStyle(Theme.danger)
+                            .padding(.trailing, Theme.Space.s)
+                            .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: .trailing)
+                            .contentShape(.rect)
                     }
                     .accessibilityLabel("Failed to send. Resend or delete.")
                     // The menu's items as actions too: VoiceOver's Actions rotor, and the Runtime CLI (`activate`
@@ -447,18 +570,27 @@ struct PendingBubble: View {
                     .accessibilityAction(named: Text("Resend"), retry)
                     .accessibilityAction(named: Text("Delete"), discard)
                 }
-                let split = MessageComments.inBubble(shown)
-                let fold = BubbleFoldKey(id: "pending-" + msg.id.uuidString) // folded as a sent bubble is (#5676)
-                UserBubbleBody(quotes: ContextRef.quotes(parsed.refs) ?? [], text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote,
-                               fold: fold)
-                    .opacity(msg.state == .failed || msg.state == .waiting ? 0.6 : 1)
-                    .messageLongPress(id: msg.id.uuidString, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
-                        UserBubbleBody(quotes: ContextRef.quotes(parsed.refs) ?? [], text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
-                    }
             }
             if msg.state == .waiting {
                 Text("Sends when connected").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                     .transition(.opacity)
+            } else if msg.state == .failed, msg.editGroupID != nil {
+                HStack(spacing: Theme.Space.s) {
+                    if let failure = msg.failure, !failure.isEmpty {
+                        Text(failure)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(Theme.danger)
+                            .lineLimit(2)
+                    }
+                    Button(action: retry) {
+                        Label("Retry send [Rewind Edit]", systemImage: Theme.Icon.retry)
+                            .font(Theme.Font.labelStrong)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .themedButton()
+                    .accessibilityIdentifier("chat.editRetrySend")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -466,6 +598,15 @@ struct PendingBubble: View {
         .messageActionBar(id: msg.id.uuidString, text: shown, isUser: true, date: msg.createdAt, pending: true,
                           delete: .of(msg, run: discard))
         .transition(.move(edge: .bottom).combined(with: .opacity))
+        .task(id: SendingClockTaskKey(id: msg.id, active: shouldRevealClock)) {
+            showSendingClock = false
+            guard shouldRevealClock else { return }
+            try? await Task.sleep(for: .milliseconds(Self.sendMarkDelayMS))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : Theme.Motion.reveal) {
+                showSendingClock = true
+            }
+        }
     }
 }
 
@@ -489,13 +630,22 @@ struct UndeliveredBubble: View {
     var body: some View {
         let parsed = ContextRef.parse(message.text)
         let shown = AttachedFile.parse(parsed.rest).rest
+        let quotes = ContextRef.quotes(parsed.refs) ?? []
         let heldStatus = message.heldStatus
         let reason = message.error ?? String(localized: "The assistant could not start")
         VStack(alignment: .trailing, spacing: Theme.Space.sm) {
+            if quotes.isEmpty, !parsed.refs.isEmpty { ContextGroup(refs: parsed.refs, key: "undelivered-" + message.id) }
             let files = AttachedFile.parse(message.text).files
             if !files.isEmpty { AttachedFileCards(files: files) }
-            HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                Spacer(minLength: 40)
+            UserBubbleGutterLayout {
+                let split = MessageComments.inBubble(shown)
+                let fold = BubbleFoldKey(id: "undelivered-" + message.id)
+                UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote,
+                               fold: fold)
+                    .opacity(0.6)
+                    .messageLongPress(id: "undelivered-" + message.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
+                        UserBubbleBody(quotes: quotes, text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
+                    }
                 Menu {
                     if message.canRetry {
                         Button(action: retry) { Label("Retry", systemImage: Theme.Icon.retry) }
@@ -511,8 +661,8 @@ struct UndeliveredBubble: View {
                                 .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
                         }
                     }
-                    .frame(minWidth: message.heldForComputer ? Theme.Size.tapTarget : nil,
-                           minHeight: message.heldForComputer ? Theme.Size.tapTarget : nil)
+                    .padding(.trailing, Theme.Space.s)
+                    .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget, alignment: .trailing)
                     .contentShape(.rect)
                 }
                 .disabled(!canManage)
@@ -525,14 +675,6 @@ struct UndeliveredBubble: View {
                         Button("Delete", action: requestDelete)
                     }
                 }
-                let split = MessageComments.inBubble(shown)
-                let fold = BubbleFoldKey(id: "undelivered-" + message.id)
-                UserBubbleBody(quotes: ContextRef.quotes(parsed.refs) ?? [], text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote,
-                               fold: fold)
-                    .opacity(0.6)
-                    .messageLongPress(id: "undelivered-" + message.id, opens: { fold.openOnPress(scope: memoScope, pin: pin) }) {
-                        UserBubbleBody(quotes: ContextRef.quotes(parsed.refs) ?? [], text: split?.rest ?? shown, comments: split?.comments ?? [], lead: split?.quote)
-                    }
             }
             Group {
                 if let heldStatus {

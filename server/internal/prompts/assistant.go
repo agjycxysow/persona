@@ -52,6 +52,7 @@ type AssistantMachine struct {
 // AssistantClaudeMD is the assistant directory's CLAUDE.md (assistant/claude_md).
 type AssistantClaudeMD struct {
 	WorkGuide    bool
+	ModelLed     bool
 	Owner        string // "" is "user"
 	Machines     []AssistantMachine
 	Notes        string // Settings › Assistant › About me, trimmed
@@ -497,6 +498,7 @@ func RenderSnapshotWorkflow(w SnapshotWorkflow) string {
 // saying so first (assistant/context). Node puts what changed of it at the start of each message (TurnContext).
 type AssistantContext struct {
 	ScheduledWorkPlan bool // Inline instructions for a granted scheduled round when the manager uses persona-work.
+	ModelLed          bool
 	Main              bool
 	Leader            bool // a direction lead supervises its planned tasks and explicitly assigned Agents
 	Owner             string
@@ -546,6 +548,8 @@ type TaskRun struct {
 	// InboxWorthy, InboxEvery: the task's inbox setting (#6430): a run puts a row in the Inbox only when it finds something
 	// worth a look (inbox_post), or the manager puts one after every run.
 	InboxWorthy, InboxEvery bool
+	// DirectionTodos is the current unassigned work for a run sent back to a direction's lead conversation.
+	DirectionTodos string
 	// Facts: the run's facts Persona worked out (RenderBriefFacts), above the task's prompt; "" for a task without them.
 	Facts string
 	State string // formatted scheduled-task state and update instructions

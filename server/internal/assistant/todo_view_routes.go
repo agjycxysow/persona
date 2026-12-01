@@ -28,15 +28,10 @@ import (
 // blockers and board projection, and the cursor for closed rows beyond the bounded default window.
 type todosList struct {
 	assistantwire.TodoReadMetadata
-	CountRevision  string                            `json:"count_revision,omitempty"`
-	Todos          []listedTodo                      `json:"todos"`
-	Counts         assistantwire.TodoCounts          `json:"counts"`
-	SharedBlockers []assistantwire.TodoSharedBlocker `json:"shared_blockers,omitempty"`
-	Board          *todoBoardProjection              `json:"board,omitempty"`
-	// ClosedNextCursor and ClosedHasMore let a client ask the existing paginated read for closed rows older than the
-	// default window. They are absent when the whole closed list is already in Todos.
-	ClosedNextCursor string `json:"closed_next_cursor,omitempty"`
-	ClosedHasMore    bool   `json:"closed_has_more,omitempty"`
+	assistantwire.TodoBoardRead
+	assistantwire.TodoClosedWindow
+	Todos  []listedTodo             `json:"todos"`
+	Counts assistantwire.TodoCounts `json:"counts"`
 	// Partial: an extension's list left out a to-do it cannot be told about yet (todoUntold), which is not one that
 	// was deleted: read the list again later (#12216). Never on a device's list.
 	Partial bool `json:"partial,omitempty"`

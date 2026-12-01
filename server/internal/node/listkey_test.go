@@ -53,7 +53,7 @@ func listKeyFmt(list []proto.Session) string {
 		}
 		fmt.Fprintf(&b, "source:%s/%s/%s/%s/%v/%v/%s/%s\n", s.SourceKind, s.SourceThreadID, s.SourceInstanceID, s.ReadOnlyReason, capsFmt(s.Capabilities), s.Attached, s.CodexRoute, s.CodexRouteNote)
 		for _, t := range s.Background {
-			b.WriteString(t.ID + ",")
+			b.WriteString(string(t.ID) + ",")
 		}
 		b.WriteString(fmt.Sprint(s.BackgroundWaiting) + ",")
 		b.WriteString(fmt.Sprint(uint32(s.BackgroundStalledSince)) + "\n")
@@ -117,6 +117,9 @@ func capsFmt(c *proto.SessionCapabilities) string {
 	}
 	if c.RewindCode != nil {
 		key += fmt.Sprintf(" rewind_code=%v", *c.RewindCode)
+	}
+	if c.EditInPlace {
+		key += " edit_in_place=true"
 	}
 	if c.PluginInput {
 		key += " plugin_input=true"
@@ -259,6 +262,7 @@ func listKeyVariants() (proto.Session, map[string]proto.Session) {
 		"caps_modes":              func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Modes: proto.CanModes(false)} },
 		"caps_rewind":             func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Rewind: proto.CanModes(true)} },
 		"caps_rewind_code":        func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{RewindCode: proto.CanModes(true)} },
+		"caps_edit_in_place":      func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{EditInPlace: true} },
 		"caps_model":              func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Model: proto.CanModes(false)} },
 		"caps_close":              func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Close: proto.CanModes(true)} },
 		"caps_rename":             func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Rename: proto.CanModes(true)} },

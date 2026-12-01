@@ -61,7 +61,7 @@ func (s *Service) ListMessages(ctx context.Context, opts ListOptions) (*ListResu
 	}
 
 	if opts.AccountID != "" {
-		a, err := s.account(opts.AccountID)
+		a, err := s.account(opts.AccountID.String())
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +362,7 @@ func (s *Service) summaryFrom(a *MailAccount, mailbox string, m *imapclient.Fetc
 	}
 	if m.Envelope != nil {
 		sum.Subject = m.Envelope.Subject
-		sum.MessageID = m.Envelope.MessageID
+		sum.MessageID = MailMessageID(m.Envelope.MessageID)
 		sum.From = firstAddress(m.Envelope.From)
 		for _, addr := range m.Envelope.To {
 			if e := addr.Addr(); e != "" {

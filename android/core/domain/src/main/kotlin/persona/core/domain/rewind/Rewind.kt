@@ -4,56 +4,107 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.api.DeliveryState
+import persona.core.contracts.api.RewindReason
 import persona.core.contracts.api.RewindTarget
 
 /**
- * "Rewind to here" (#2436, web `lib/rewind.ts`): go back in a Claude session to before one of your messages. The node drives
- * Claude Code's own /rewind in the session's terminal (node/rewind.go), so what the app says is which message: its
- * text, which of the messages with that text it is counting from the end, and how many came after it. Both Claude's
- * list and the transcript are read from the end, so older pages not loaded yet change nothing; the node checks all
- * three against its screen and stops, changing nothing, when they disagree. A session whose node declares
- * capabilities.rewind (a runtime's, a Codex thread) names the message the same way; the runtime or Codex goes back itself.
+ * "Rewind to here" (#2436) and in-place bubble editing (#18238): go back to before one of your messages.
+ *
+ * The node identifies a message by exact `target_item_id` when supported (headless Assistant and newer nodes), and
+ * continues receiving `prompt`, `occurrence` from the end, and `prompts_after` for backwards compatibility with older
+ * terminal Claude / Codex / runtime nodes.
  */
 object Rewind {
     /** One message of yours as Claude lists it: the lines of one transcript entry are one message. */
-    data class Prompt(val id: String, val raw: String)
+    data class Prompt(val id: String, val raw: String, val imageOnly: Boolean = false)
 
     private fun entryOf(item: Item) = item.id.substringBefore('#')
 
-    /** Your messages in order. Photos alone are a message too (Claude lists them), with no text; a queued one is not yet. */
+    private fun isUserAuthored(item: Item): Boolean =
+        item.role == "user" &&
+            item.queued != true &&
+            item.wake != true &&
+            item.from.isNullOrEmpty() &&
+            item.injected == null &&
+            item.source?.kind.isNullOrEmpty()
+
+    /** Your messages in order. Photos alone are a message too (Claude lists them), with no text; queued or system-injected rows are not. */
     fun prompts(items: List<Item>): List<Prompt> {
         val out = ArrayList<Prompt>()
         var entry = ""
         for (item in items) {
-            if (item.role != "user" || item.queued == true) continue
+            if (!isUserAuthored(item)) continue
             if (!(item.kind == "text" || (item.kind == "image" && item.toolUseId == null))) continue
             if (out.isNotEmpty() && entryOf(item) == entry) {
                 if (item.kind == "text" && !item.text.isNullOrEmpty()) {
                     val last = out.last()
-                    out[out.lastIndex] = last.copy(raw = if (last.raw.isEmpty()) item.text!! else last.raw + "\n" + item.text)
+                    val combined = if (last.raw.isEmpty()) item.text!! else last.raw + "\n" + item.text
+                    out[out.lastIndex] = last.copy(raw = combined, imageOnly = false)
                 }
                 continue
             }
             entry = entryOf(item)
-            out += Prompt(item.id, if (item.kind == "text") item.text.orEmpty() else "")
+            val isImageOnly = item.kind == "image"
+            out += Prompt(
+                id = item.id,
+                raw = if (item.kind == "text") item.text.orEmpty() else "",
+                imageOnly = isImageOnly,
+            )
         }
         return out
     }
 
     private fun squash(s: String) = s.replace(Regex("\\s+"), "")
 
-    /** Which message [messageId] (its first item's id) stands for, in the node's words; null when it has no words. */
-    fun target(items: List<Item>, messageId: String): RewindTarget? {
+    /**
+     * Which message [messageId] (its first item's id, or any item id belonging to its transcript entry) stands for,
+     * in the node's words; null when not found, or when it has no text and [allowImageOnly] is false.
+     */
+    fun target(
+        items: List<Item>,
+        messageId: String,
+        expectedHistory: String? = null,
+        reason: RewindReason = RewindReason.Rewind,
+        allowImageOnly: Boolean = false,
+    ): RewindTarget? {
         val all = prompts(items)
-        val at = all.indexOfFirst { it.id == messageId }
-        if (at < 0 || all[at].raw.isBlank()) return null
-        val same = squash(all[at].raw)
-        return RewindTarget(all[at].raw, 1 + all.drop(at + 1).count { squash(it.raw) == same }, all.size - 1 - at)
+        val entryPrefix = messageId.substringBefore('#')
+        val at = all.indexOfFirst { it.id == messageId }.takeIf { it >= 0 }
+            ?: all.indexOfFirst { it.id.substringBefore('#') == entryPrefix }
+        if (at < 0) return null
+        val match = all[at]
+        if (match.raw.isBlank() && !allowImageOnly) return null
+        val same = squash(match.raw)
+        val occurrence = if (same.isEmpty()) 1 else 1 + all.drop(at + 1).count { squash(it.raw) == same }
+        return RewindTarget(
+            prompt = match.raw,
+            occurrence = occurrence,
+            promptsAfter = all.size - 1 - at,
+            targetItemId = messageId,
+            expectedHistory = expectedHistory?.takeIf(String::isNotBlank),
+            reason = reason,
+        )
+    }
+
+    /** How many later user turns follow [messageId] in [items] (0 when it is the latest user message). */
+    fun laterTurnsAfter(items: List<Item>, messageId: String): Int {
+        val all = prompts(items)
+        val entryPrefix = messageId.substringBefore('#')
+        val at = all.indexOfFirst { it.id == messageId }.takeIf { it >= 0 }
+            ?: all.indexOfFirst { it.id.substringBefore('#') == entryPrefix }
+        return if (at < 0) 0 else (all.size - 1 - at).coerceAtLeast(0)
+    }
+
+    /** Whether any assistant/work items follow [messageId] (so replacing it folds at least its own reply). */
+    fun hasItemsAfter(items: List<Item>, messageId: String): Boolean {
+        val entryPrefix = messageId.substringBefore('#')
+        val lastOfEntry = items.indexOfLast { it.id == messageId || it.id.substringBefore('#') == entryPrefix }
+        return lastOfEntry >= 0 && lastOfEntry < items.lastIndex
     }
 
     /**
      * Why "Rewind to here" is off for a session right now: [ClaudeOnly] where the node says nothing and it is no Claude in a
-     * terminal, [Unsupported] where the node says it can't (capabilities.rewind false).
+     * terminal, [Unsupported] where the node says it can't (capabilities.rewind false or Assistant without rewind=true).
      */
     enum class Block { ClaudeOnly, Unsupported, Offline, NeedsYou, Working }
 
@@ -61,35 +112,70 @@ object Rewind {
     fun outgoing(states: List<DeliveryState>): Boolean = states.any { it != DeliveryState.Rejected && it != DeliveryState.Refused }
 
     /**
-     * Why the session cannot rewind now, null when it can ([busy]: something of yours is on its way). The node's
-     * capabilities.rewind wins where it says (a runtime's session or a Codex thread it can rewind, #6294; web `rewindBlock`);
-     * without it, only Claude in a terminal.
+     * Why the session cannot rewind now, null when it can ([busy]: something of yours is on its way).
+     * Assistant conversations are allowed only when `capabilities.rewind == true` (#18238).
      */
     fun block(session: Session?, busy: Boolean): Block? {
-        if (session == null || session.assistant) return Block.ClaudeOnly
-        when (session.capabilities?.rewind) {
-            false -> return Block.Unsupported
-            null -> if (session.sourceKind != null || (session.agent != null && session.agent != "claude")) return Block.ClaudeOnly
-            true -> Unit
+        if (session == null) return Block.ClaudeOnly
+        if (session.archived || session.guest || session.origin == "guest" || session.space == "guest" ||
+            session.isSubagent || '@' in session.sessionId
+        ) {
+            return Block.Unsupported
+        }
+        if (session.assistant) {
+            if (session.capabilities?.rewind != true) return Block.Unsupported
+        } else {
+            when (session.capabilities?.rewind) {
+                false -> return Block.Unsupported
+                null -> if (session.sourceKind != null || (session.agent != null && session.agent != "claude")) return Block.ClaudeOnly
+                true -> Unit
+            }
         }
         val state = session.agentState
         return when {
             state == AgentState.Offline || session.starting -> Block.Offline
             state == AgentState.NeedsYou || session.pendingInteractions > 0 -> Block.NeedsYou
-            busy || state == AgentState.Working -> Block.Working
+            busy || state == AgentState.Working || session.compaction?.state == "running" -> Block.Working
             else -> null
         }
     }
 
     /**
-     * "Code and conversation" is offered: the node's capabilities.rewind_code where it declares rewind (false where its
-     * runtime or Codex puts no files back); a Claude terminal (nothing declared) keeps both (web `rewindCode`).
+     * "Code and conversation" is offered: never on Assistant conversations (#18238); otherwise the node's
+     * capabilities.rewind_code where it declares rewind, or both for a legacy Claude terminal (web `rewindCode`).
      */
-    fun restoresCode(session: Session?): Boolean = session?.capabilities?.rewindCode ?: (session?.capabilities?.rewind != true)
+    fun restoresCode(session: Session?): Boolean {
+        if (session == null || session.assistant) return false
+        return session.capabilities?.rewindCode ?: (session.capabilities?.rewind != true)
+    }
 
     /**
      * "Branch to new chat" is offered on a reply that is a transcript line of its own (`<uuid>#<n>`): lines without a uuid are
      * `line<seq>`, which the node cannot find (web `moreActions`).
      */
     fun forkable(itemId: String): Boolean = itemId.contains('#') && !itemId.startsWith("line")
+
+    /** Evaluates the shared rewind/edit eligibility contract (`spec/fixtures/rewind-edit/eligibility.json`, #18238). */
+    fun evaluate(input: RewindEligibilityInput): RewindEligibility = evaluateEligibility(input)
+
+    /** Evaluates rewind and in-place edit eligibility for a live [session] and [item]. */
+    fun eligibility(
+        session: Session?,
+        item: Item,
+        viewerRole: String = "full",
+        readOnly: Boolean = false,
+        localSending: Boolean = false,
+        switching: Boolean = false,
+        hasImages: Boolean = false,
+        imageOnly: Boolean = false,
+    ): RewindEligibility = evaluateLiveEligibility(
+        session = session,
+        item = item,
+        viewerRole = viewerRole,
+        readOnly = readOnly,
+        localSending = localSending,
+        switching = switching,
+        hasImages = hasImages,
+        imageOnly = imageOnly,
+    )
 }

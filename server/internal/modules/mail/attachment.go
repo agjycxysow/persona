@@ -26,7 +26,7 @@ func attachmentMetadata(h *gomail.AttachmentHeader, body io.Reader, index int, d
 	sum := sha256.New()
 	fmt.Fprintf(sum, "%d\x00%s\x00%s\x00", index, name, ct)
 	n, err := io.Copy(io.MultiWriter(sum, dst), body)
-	return Attachment{ID: strconv.Itoa(index) + "-" + hex.EncodeToString(sum.Sum(nil)), Filename: name, Mime: ct, Size: n}, err
+	return Attachment{ID: MailAttachmentID(strconv.Itoa(index) + "-" + hex.EncodeToString(sum.Sum(nil))), Filename: name, Mime: ct, Size: n}, err
 }
 
 // nextPart is r.NextPart past the parts go-message can only partly decode. A part in an unknown charset comes back
@@ -206,7 +206,7 @@ func (s *Service) attachment(ctx context.Context, accountID string, uid uint32, 
 					if err != nil {
 						return err
 					}
-					if metadata.ID != id {
+					if metadata.ID.String() != id {
 						return fmt.Errorf("attachment not found")
 					}
 					found = true
@@ -288,7 +288,7 @@ func (s *Service) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": metadata.Filename}))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("ETag", `"`+metadata.ID+`"`)
+	w.Header().Set("ETag", `"`+metadata.ID.String()+`"`)
 	// ServeContent handles Range, If-Range, Content-Range and 416 over decoded bytes.
 	http.ServeContent(w, r, metadata.Filename, time.Time{}, file)
 }

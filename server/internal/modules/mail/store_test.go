@@ -218,7 +218,7 @@ func TestRoleOf(t *testing.T) {
 	cases := []struct {
 		name  string
 		attrs []string
-		want  string
+		want  MailboxRole
 	}{
 		{"INBOX", nil, RoleInbox},
 		{"inbox", nil, RoleInbox},

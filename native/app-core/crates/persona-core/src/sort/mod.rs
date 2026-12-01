@@ -375,6 +375,8 @@ struct Row {
     just_finished: bool,
     space_id: String,
     space_name: String,
+    /// Its directory: By Project gathers agents in no space by it (`space_groups`).
+    cwd: String,
     slot_index: Option<i64>,
     slot_id: String,
     /// The five-phase view, present only with `Settings::agent_view`.
@@ -452,6 +454,7 @@ impl Row {
             just_finished: session.work.as_ref().is_some_and(|work| work.just_finished),
             space_id: session.space_id.clone().unwrap_or_else(|| "-".to_owned()),
             space_name,
+            cwd: session.cwd.clone(),
             slot_index: session.slot_index,
             slot_id: session.slot_id.clone().unwrap_or_default(),
             view,
@@ -1266,37 +1269,82 @@ struct Space<'a> {
     muted: bool,
 }
 
+/// Adds `row` to the space keyed `id`, opening it named after the row.
+fn add_to_space<'a>(spaces: &mut BTreeMap<String, Space<'a>>, id: String, row: &'a Row) {
+    let space = spaces.entry(id.clone()).or_insert_with(|| Space {
+        id,
+        machine_id: row.machine_id.clone(),
+        group: row.group.clone(),
+        manager: row.manager.clone(),
+        name: row.space_name.clone(),
+        members: Vec::new(),
+        priority: u8::MAX,
+        sort_date: None,
+        quiet: true,
+        pinned: false,
+        muted: false,
+    });
+    let row_priority = row.view.as_ref().map_or_else(
+        || priority(row.counted_state()),
+        |view| u8::try_from(view.rank.clamp(0, 2_550) / 10).unwrap_or(u8::MAX),
+    );
+    space.priority = space.priority.min(row_priority);
+    space.sort_date = space.sort_date.max(row.sort_date);
+    space.quiet &= if row.view.is_some() {
+        row.view_idle() && !row.is_waiting && !row.held
+    } else {
+        row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held
+    };
+    space.members.push(row);
+}
+
+/// The directory most of a space's agents run in (ties: the first by name); None when none says one.
+fn main_cwd(members: &[&Row]) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in members.iter().filter(|row| !row.cwd.is_empty()) {
+        *counts.entry(row.cwd.as_str()).or_default() += 1;
+    }
+    // BTreeMap iterates by name: the first of the most common wins a tie.
+    let top = counts.values().copied().max()?;
+    counts
+        .into_iter()
+        .find(|(_, n)| *n == top)
+        .map(|(cwd, _)| cwd.to_owned())
+}
+
 fn space_groups(rows: &[&Row], input: &Input, quick: Quick, recent_sort: bool) -> (Vec<Group>, bool) {
     let mut spaces: BTreeMap<String, Space> = BTreeMap::new();
+    let mut loose: Vec<&Row> = Vec::new();
     for row in rows.iter().copied().filter(|row| row.listed) {
-        let machine_path = row.machine_path.clone();
-        let space = spaces
-            .entry(format!("{}/{}", machine_path, row.space_id))
-            .or_insert_with(|| Space {
-                id: format!("{}/{}", machine_path, row.space_id),
-                machine_id: row.machine_id.clone(),
-                group: row.group.clone(),
-                manager: row.manager.clone(),
-                name: row.space_name.clone(),
-                members: Vec::new(),
-                priority: u8::MAX,
-                sort_date: None,
-                quiet: true,
-                pinned: false,
-                muted: false,
-            });
-        let row_priority = row.view.as_ref().map_or_else(
-            || priority(row.counted_state()),
-            |view| u8::try_from(view.rank.clamp(0, 2_550) / 10).unwrap_or(u8::MAX),
-        );
-        space.priority = space.priority.min(row_priority);
-        space.sort_date = space.sort_date.max(row.sort_date);
-        space.quiet &= if row.view.is_some() {
-            row.view_idle() && !row.is_waiting && !row.held
-        } else {
-            row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held
-        };
-        space.members.push(row);
+        // By Project (#19119): an agent in no space (outside any terminal) belongs to its directory's project, below.
+        if row.space_id == "-" || row.space_id.is_empty() {
+            loose.push(row);
+            continue;
+        }
+        add_to_space(&mut spaces, format!("{}/{}", row.machine_path, row.space_id), row);
+    }
+    if !loose.is_empty() {
+        // It joins the one space on its computer whose main directory that is; a directory two spaces share is
+        // neither's. Otherwise each directory's agents are a group of their own, and those with none the computer's.
+        let mut owners: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+        for space in spaces.values() {
+            if let (Some(row), Some(cwd)) = (space.members.first(), main_cwd(&space.members)) {
+                owners
+                    .entry((row.machine_path.clone(), cwd))
+                    .and_modify(|owner| *owner = None)
+                    .or_insert_with(|| Some(space.id.clone()));
+            }
+        }
+        for row in loose {
+            let id = if row.cwd.is_empty() {
+                format!("{}/-", row.machine_path)
+            } else if let Some(Some(owner)) = owners.get(&(row.machine_path.clone(), row.cwd.clone())) {
+                owner.clone()
+            } else {
+                format!("{}/-/{}", row.machine_path, row.cwd)
+            };
+            add_to_space(&mut spaces, id, row);
+        }
     }
     let mut spaces: Vec<Space> = spaces.into_values().collect();
     for space in &mut spaces {

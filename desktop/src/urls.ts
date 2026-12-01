@@ -24,8 +24,18 @@ export function inHub(hub: HubAddress, candidate: string | URL): boolean {
   return url.origin === hub.url.origin && url.pathname.startsWith(hub.url.pathname);
 }
 
-/** Only the hub's main document may request microphone or camera access. */
-export function hubMediaPermission(hub: HubAddress | undefined, mainFrame: boolean, requestingURL: string | undefined): boolean {
+const HUB_MAIN_FRAME_PERMISSIONS = new Set(["media", "local-fonts"]);
+
+/** Hub session permissions: notifications resolve for the web preference (OS notifications come from Electron),
+ *  while device and local font access belong strictly to the configured hub's main document. */
+export function allowHubPermission(
+  hub: HubAddress | undefined,
+  permission: string,
+  mainFrame: boolean,
+  requestingURL: string | undefined,
+): boolean {
+  if (permission === "notifications") return true;
+  if (!HUB_MAIN_FRAME_PERMISSIONS.has(permission)) return false;
   return !!hub && mainFrame && !!requestingURL && inHub(hub, requestingURL);
 }
 

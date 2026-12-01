@@ -192,6 +192,39 @@ func TestModelConfigurationPatchIsSparseAndVersioned(t *testing.T) {
 	}
 }
 
+func TestModelConfigurationKeepsPinWhenLauncherDefaultChanges(t *testing.T) {
+	const purpose = "agent.new"
+	const original = "gpt-6.2-sol"
+	const next = "gpt-6.2-astra"
+	for _, tc := range []struct {
+		name, modelJSON, override, after string
+	}{
+		{"pinned", `"gpt-6.2-sol"`, original, original},
+		{"following", "null", "", next},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _ := modelService(t)
+			launcher := storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", Model: original}}
+			putLaunchers(t, s, launcher)
+			body := fmt.Sprintf(`{"revision":0,"provider":"launcher.cx","model":%s}`, tc.modelJSON)
+			if r := modelRequest(s, "PATCH", purpose, body); r.Code != http.StatusOK {
+				t.Fatalf("save model: %d %s", r.Code, r.Body.String())
+			}
+			check := func(want string) {
+				t.Helper()
+				p := purposeOf(t, s, purpose)
+				if p.Override != (ModelBinding{Provider: "launcher.cx", Model: tc.override}) || p.Effective.Model != want {
+					t.Fatalf("override = %+v, effective model = %q, want override %q and effective model %q", p.Override, p.Effective.Model, tc.override, want)
+				}
+			}
+			check(original)
+			launcher.Model = next
+			putLaunchers(t, s, launcher)
+			check(tc.after)
+		})
+	}
+}
+
 func TestModelConfigurationPreservesLegacyBaselines(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.ownModels = true
@@ -1255,5 +1288,27 @@ func TestTriageDefaultEffortIsOffAndHonoursMessagesAPI(t *testing.T) {
 	b, err = s.resolveModel(ctx, "inbox.triage")
 	if err != nil || b.Effort != "low" {
 		t.Fatalf("explicit Messages effort was not preserved: %+v, %v", b, err)
+	}
+}
+
+// The model agent.new resolves to is explicit for the start: a managed gateway node keeps that Claude ID instead of
+// dropping it as a mere default (node launcher_settings.go). A caller's own explicit_model stays.
+func TestAgentNewModelIsExplicit(t *testing.T) {
+	s, _, _ := modelService(t)
+	ctx := context.Background()
+	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.ag", Model: "claude-opus-5-5"})
+	params := map[string]any{}
+	if err := s.applyModel(ctx, "agent.new", params); err != nil {
+		t.Fatal(err)
+	}
+	if params["model"] != "claude-opus-5-5" || params["explicit_model"] != "claude-opus-5-5" {
+		t.Fatalf("model %v, explicit_model %v, want claude-opus-5-5", params["model"], params["explicit_model"])
+	}
+	params = map[string]any{"model": "claude-sonnet-5-5", "explicit_model": "claude-sonnet-5-5"}
+	if err := s.applyModel(ctx, "agent.new", params); err != nil {
+		t.Fatal(err)
+	}
+	if params["explicit_model"] != "claude-sonnet-5-5" {
+		t.Fatalf("caller's explicit_model replaced: %v", params["explicit_model"])
 	}
 }

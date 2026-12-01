@@ -109,15 +109,15 @@ func TestAttachmentNamesReadAndDownload(t *testing.T) {
 		t.Fatalf("mail_read: %+v", read)
 	}
 	for _, a := range msg.Attachments {
-		if line := "- " + cjkName + " (application/pdf, 3 bytes) id=" + a.ID + "\n"; !strings.Contains(read.Content[0].Text, line) {
+		if line := "- " + cjkName + " (application/pdf, 3 bytes) id=" + a.ID.String() + "\n"; !strings.Contains(read.Content[0].Text, line) {
 			t.Fatalf("mail_read lacks %q:\n%s", line, read.Content[0].Text)
 		}
 		response := httptest.NewRecorder()
-		service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/mail/messages/acc_test/"+itoa(uid)+"/attachments/"+a.ID, nil))
+		service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/mail/messages/acc_test/"+itoa(uid)+"/attachments/"+a.ID.String(), nil))
 		_, params, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
 		if response.Code != http.StatusOK || response.Body.String() != "abc" || err != nil || params["filename"] != cjkName ||
 			response.Header().Get("Content-Type") != "application/pdf" {
-			t.Fatalf("download %s: %d %q %v %v", a.ID, response.Code, response.Body.String(), response.Header(), err)
+			t.Fatalf("download %s: %d %q %v %v", a.ID.String(), response.Code, response.Body.String(), response.Header(), err)
 		}
 	}
 }

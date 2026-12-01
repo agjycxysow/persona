@@ -1,5 +1,7 @@
 import { decisionSourceItem } from './InteractionHistory';
 import { TranscriptReducer, TranscriptSync, TranscriptItem, TranscriptBatch, TranscriptAction, TranscriptSnapshot } from '../core/Domain';
+import type { TailBranchSummary } from '../core/RewindEdit';
+import { parseTailBranches } from '../core/RewindEdit';
 import { HubRepository, segment } from './HubRepository';
 import { ResourceRow, Wire } from './Wire';
 import { LocalStore } from '../platform/LocalStore';
@@ -8,8 +10,11 @@ import { boundedTranscriptCache } from '../core/TranscriptCache';
 // A visible conversation owns its subscription, paging and continuity state.
 export class TranscriptModel {
   decisionSource(toolUseId: string): string { return decisionSourceItem(this.reducer.items, toolUseId); }
+  history(): string { return this.reducer.history || ''; }
+  tailBranches(): readonly TailBranchSummary[] { return this.latestTailBranches.slice(); }
   private reducer: TranscriptReducer = new TranscriptReducer();
   private sync: TranscriptSync = new TranscriptSync(this.reducer);
+  private latestTailBranches: TailBranchSummary[] = [];
   private active: boolean = true;
   private historyReady: boolean = false;
   private fillRunning: boolean = false;
@@ -38,10 +43,15 @@ export class TranscriptModel {
     if (!history || history === this.reducer.history) return false;
     // Cursors, in-flight fills and open folds belong to one version of the file.
     this.sync = new TranscriptSync(this.reducer);
+    this.latestTailBranches = [];
     this.fillRunning = false;
     this.fillRequested = false;
     this.historyReady = false;
     return true;
+  }
+  private observeTailBranches(data: Record<string, Object>, authoritative: boolean): void {
+    if (Wire.has(data, 'tail_branches')) this.latestTailBranches = parseTailBranches(data['tail_branches']);
+    else if (authoritative) this.latestTailBranches = [];
   }
   private currentRead(owner: TranscriptSync): boolean { return this.active && owner === this.sync; }
   private cursorWasReplaced(batch: TranscriptBatch): boolean {
@@ -92,6 +102,7 @@ export class TranscriptModel {
       if (owner !== this.sync && Wire.text(data, 'history') !== this.reducer.history) { this.refreshAgain = true; return; }
       const batch = this.batch(data);
       this.observeHistory(batch.history);
+      this.observeTailBranches(data, true);
       owner = this.sync;
       await this.drive(owner.settle(this.reducer.latest(batch)));
       if (this.currentRead(owner)) { this.historyReady = Wire.has(data, 'has_more'); this.emit(); }
@@ -116,6 +127,7 @@ export class TranscriptModel {
     if (!this.active || Wire.text(data, 'machine_id') !== this.row.machine || Wire.text(data, 'session_id') !== (this.row.session || this.row.id)) return;
     const batch = this.batch(data);
     if (this.observeHistory(batch.history)) this.historyReady = batch.fromSeq === 0 || (batch.backlog === true && batch.hasMore !== undefined);
+    this.observeTailBranches(data, Wire.text(data, 'type') === 'items_replace');
     if (Wire.text(data, 'type') === 'items_replace') this.sync.reload(batch.items, batch.history || null, batch.toSeq || null, batch.hasMore === true);
     else {
       const gap = this.reducer.apply(batch);

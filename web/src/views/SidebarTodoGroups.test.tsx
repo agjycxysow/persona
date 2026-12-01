@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { todoID } from "../lib/ids-wire";
 // "By to-do" (#6458): the to-dos and the group of agents on no to-do are one kind of row at the top level, each a sticky
 // group heading with its chevron, mark, title, count and state; the group's explanation is behind its ⓘ and is what it
 // says when open and empty; the rows that fold groups select no text. Agents opened by hand in a terminal are in the
@@ -170,10 +171,10 @@ describe("By to-do's rows (#6458)", () => {
       status_groups: [],
       direction_groups: [],
       sidebar_tree: [
-        { todo_id: "sub_urgent", section: "needs_you", item_type: "task", folded_count: 0, needs_you_count: 1, active_count: 0 },
-        { todo_id: "goal_a", section: "in_progress", item_type: "task", child_ids: ["sub_b"], surfaced_child_ids: ["sub_urgent"], folded_count: 1, needs_you_count: 0, active_count: 2 },
+        { todo_id: todoID("sub_urgent"), section: "needs_you", item_type: "task", folded_count: 0, needs_you_count: 1, active_count: 0 },
+        { todo_id: todoID("goal_a"), section: "in_progress", item_type: "task", child_ids: [todoID("sub_b")], surfaced_child_ids: [todoID("sub_urgent")], folded_count: 1, needs_you_count: 0, active_count: 2 },
       ],
-      counts: { needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
     };
     const tree = consumeBoardSidebarTree(goalSessions, machines, goalTodos, board, { spaces: [], sessions: [] }, Date.now(), { keepEmpty: true });
     show(<TodoTreeView tree={tree} activeKey="" {...stable} />);

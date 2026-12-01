@@ -315,7 +315,7 @@ func (s *Service) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	before, _ := strconv.ParseUint(q.Get("before_uid"), 10, 32)
 	res, err := s.ListMessages(r.Context(), ListOptions{
-		AccountID: q.Get("account_id"),
+		AccountID: MailAccountID(q.Get("account_id")),
 		Mailbox:   q.Get("mailbox"),
 		Limit:     limit,
 		BeforeUID: uint32(before),

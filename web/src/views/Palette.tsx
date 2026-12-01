@@ -256,7 +256,7 @@ export interface PaletteProps {
   resolveInboxRoute?: (item: InboxItem) => Route;
   /** Controlled Agents-list filter callback replacing `filterAgentList(query)`. */
   onFilterAgentList?: (query: string) => void;
-  /** Controlled visibility of "Filter Agents list"; skips `useShowFilter()`. */
+  /** Controlled visibility of "Filter Agents list"; defaults to shown. */
   showAgentsFilter?: boolean;
   /** Controlled notification callback replacing `toast(message)`. */
   onNotify?: (message: string) => void;

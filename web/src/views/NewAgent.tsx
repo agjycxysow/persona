@@ -29,9 +29,11 @@ import { agentId, providerAgent } from "../lib/agent-kind";
 import { modelPurpose, modelSummary, type ModelBinding } from "../lib/model-config";
 import { formatFollowDetail, resolveFollowBinding, resolvedStartModel } from "../lib/new-agent-follow";
 import {
-  defaultModel, effortChoices, effortRule, fitEffort, followedBinding, inlineTextStart, launcherAgent, listedModel, listedModes, machineLaunchers, nativeOmpStart, pickerLauncher, startCatalogHost, startPicks, tierLeftOut, type PickerTier,
+  defaultModel, effortChoices, effortRule, fitEffort, followedBinding, inlineTextStart, launcherAgent, listedModel, listedModes, machineLaunchers, nativeOmpStart, pickerLauncher, startCatalogHost, startPicks, tierLeftOut, type OrchestratorConfig, type PickerTier,
   type UnavailableLauncher,
 } from "../lib/launcher-models";
+import { OrchestratorPickers } from "./settings/OrchestratorPickers";
+import { isOrchestratorModelId, normalizeOrchestratorConfig, resolveOrchestratorRoleDefaults, validateRoleModelInput } from "../lib/orchestrator-models";
 import { choiceCarries, type ModelChoice } from "../lib/new-agent-panel";
 import { readModels } from "../lib/session-models";
 import { startSpeedOptions, startSpeedTier } from "../lib/session-speed";
@@ -60,7 +62,6 @@ import { CODEX_APP_SOURCE, projectsFolder, startsInDesktopApp } from "../lib/des
 import { initialLauncher, launcherBlock } from "../lib/launcher-health";
 import { opensAsOrcaChat, type DefaultOpens } from "../lib/orca-chat";
 import { navigate } from "../lib/router";
-import { hasFinePointer } from "../lib/viewport";
 import { providersPath } from "../lib/readiness";
 import { settingsHref } from "./settings/nav";
 import { LauncherBlockedHelp } from "./LauncherBlockedHelp";
@@ -157,6 +158,10 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // this start's model (an id from the list; "": the default) and effort ("": the launcher's), never saved
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
+  const [orchestrator, setOrchestrator] = useState<OrchestratorConfig | undefined>(undefined);
+  const [executionRoute, setExecutionRoute] = useState<{ runtime?: string; channel?: string }>({});
+  useEffect(() => setExecutionRoute({}), [mid]);
+  const explicitRoute = !launcher && Boolean(executionRoute.runtime || executionRoute.channel);
   // the presets this computer offers (tiers of the profile in use), and the one picked: it fills the launcher, model and
   // effort as picking them by hand would; a pick by hand after it unmarks it. Never saved.
   const [tiers, setTiers] = useState<PickerTier[]>([]);
@@ -330,6 +335,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const carrying = useRef<ModelChoice | null>(null);
   const formTop = useRef<HTMLDivElement>(null);
   const firstMessage = useRef<HTMLTextAreaElement>(null);
+  const advancedOptions = useRef<HTMLDetailsElement>(null);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
 
@@ -350,6 +356,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     }
     submitted.current = false;
     setEffort("");
+    setOrchestrator(undefined);
     setProviderMode("");
     presetModeRestore.current = null;
     setTier(null);
@@ -507,6 +514,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     const picked = !runs ? "" : own ? card.model : chosen ? machineModel(loadRecentSetups(), machine, chosen) : "";
     setLauncher(chosen);
     setModel(picked);
+    setOrchestrator(undefined);
   };
 
   useEffect(() => {
@@ -527,6 +535,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     // nothing of the computer before goes to this one unless restoreLauncher puts it back (a read that fails leaves none)
     setLauncher("");
     setModel("");
+    setOrchestrator(undefined);
     setTiers([]);
     setTier(null);
     presetModeRestore.current = null;
@@ -612,7 +621,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const followed = followedBinding(launcher, unified ? configured : null);
   const listLauncher = launchersOf === mid ? pickerLauncher(launcher, followed) : "";
   const listEntry = launchers.find((l) => l.name === listLauncher);
-  const desktopStart = startsInDesktopApp(listEntry);
+  const desktopStart = !explicitRoute && startsInDesktopApp(listEntry);
   const opensIn = desktopStart ? undefined : workspace?.host ?? (host || undefined);
   const hosts = picked ? startHosts(picked) : [];
   const hostDefault = picked ? currentHosts(picked).default : "";
@@ -627,8 +636,8 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const models = useModelList(open ? mid : "", listLauncher, catalogHost);
   // an older hub has no list (null): no model is picked
   useEffect(() => {
-    if (!tier && models.list === null) setModel("");
-  }, [models.list, tier]);
+    if (!explicitRoute && !tier && models.list === null) setModel("");
+  }, [models.list, tier, explicitRoute]);
   // A choice made by hand (a model or the follow row picked in the panel, a preset, Try anyway): the launcher, model and
   // effort it runs on. A preset is marked until something else is picked (picking its own setup again keeps it).
   const pickModel = (c: ModelChoice, preset: PickerTier | null = null) => {
@@ -643,14 +652,21 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       setProviderMode(presetModeRestore.current.providerMode);
       presetModeRestore.current = null;
     }
+    setExecutionRoute({ runtime: c.runtime, channel: c.channel });
     setLauncher(c.launcher);
     setModel(c.model);
-    setEffort(c.effort);
+    if (preset) {
+      setOrchestrator(normalizeOrchestratorConfig(preset.orchestrator));
+    } else if (c.launcher !== launcher || (c.model && !isOrchestratorModelId(c.model))) {
+      setOrchestrator(undefined);
+    }
+    setEffort(isOrchestratorModelId(c.model) ? "" : c.effort);
   };
   // a preset: the launcher, model, effort and optional permission mode it fills in (the model is checked once the list is in)
   const pickTier = (x: PickerTier) => {
     const base = presetModeRestore.current ?? { mode, providerMode };
     pickModel({ launcher: x.launcher, model: x.model ?? "", effort: x.effort ?? "" }, x);
+    setOrchestrator(normalizeOrchestratorConfig(x.orchestrator));
     const targetLauncher = launchers.find((l) => l.name === x.launcher);
     const targetAgent = launcherAgent(x.launcher, launchers, undefined);
     const { agyModes: targetAgyModes, claudeModes: targetClaudeModes, providerModes: targetProviderModes } = launcherPermissionKinds(targetAgent, targetLauncher);
@@ -673,11 +689,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       presetModeRestore.current = null;
     }
   };
-  const followDefault = () => pickModel({ launcher: "", model: "", effort: "" });
+  const followDefault = () => {
+    pickModel({ launcher: "", model: "", effort: "" });
+    setOrchestrator(undefined);
+  };
 
   // Where it opens, when the machine enables more than one engine (#2576).
   useEffect(() => { setHost(""); }, [open, mid]);
-  const agent = launcherAgent(listLauncher, launchers, models.list);
+  const agent = explicitRoute && executionRoute.runtime ? executionRoute.runtime : launcherAgent(listLauncher, launchers, models.list);
   const nativeOmp = nativeOmpStart(agent, listEntry, startHost);
   const previousCatalog = useRef({ host: opensIn, nativeOmp, launcher: listLauncher, agent });
   useLayoutEffect(() => {
@@ -862,20 +881,36 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const effortsKey = efforts.join(" ");
   const effortsSettled = rule !== "listed" || models.list !== undefined || Boolean(models.error);
   useEffect(() => {
-    if (!tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
-  }, [effortsKey, effortsSettled, tier]);
+    if (!explicitRoute && !tier && effortsSettled) setEffort((e) => fitEffort(e, effortsKey ? effortsKey.split(" ") : []));
+  }, [effortsKey, effortsSettled, tier, explicitRoute]);
   // offered with Claude Code whose effort can be set here; grayed when this computer's Claude Code is known to be too old
   const ultracodeShown = !desktopStart && !loadingModels && efforts.length > 0 && ultracodeStartOffered(features, agent);
   // what of the picked preset this launcher can't take, said once its list is in
-  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp, explicitModel: Boolean(tier?.model) };
+  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp };
   const picks = startPicks({ ...startModelOptions, model, effort });
   // A preset's explicit setup is not sent until its launcher's catalog confirms it. A failed or absent catalog
   // stays fail-closed instead of silently dropping the model or effort and starting on Model settings.
-  const presetNeedsModels = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+  const presetNeedsModels = Boolean(tier && (tier.model || tier.effort || tier.orchestrator) && listLauncher === tier.launcher
     && (models.loading || (models.list === undefined && !models.error)));
-  const presetCatalogFailed = Boolean(tier && (tier.model || tier.effort) && listLauncher === tier.launcher
+  const presetCatalogFailed = Boolean(tier && (tier.model || tier.effort || tier.orchestrator) && listLauncher === tier.launcher
     && !models.loading && (models.list === null || Boolean(models.error)));
   const startModel = resolvedStartModel({ model: picks.model, followed, launcher: listEntry, list: models.list });
+  const startEffectiveModel = (startModel || model || followed.model || (models.list ? defaultModel(models.list.models)?.id : "") || "").trim();
+  const startIsOrchestrator = agent === "agy" && isOrchestratorModelId(startEffectiveModel);
+  const startOrchDefaults = startIsOrchestrator
+    ? resolveOrchestratorRoleDefaults({
+        models: models.list?.models ?? [],
+        selectedModel: startEffectiveModel,
+        inherited: !model && listLauncher === defaultRuns ? configured?.orchestrator : undefined,
+        localDefault: models.list?.local_default,
+      })
+    : undefined;
+  const startOrchestrator = startIsOrchestrator ? normalizeOrchestratorConfig(orchestrator) : undefined;
+  const startOrchProblem = startIsOrchestrator
+    ? [orchestrator?.planner, orchestrator?.executor].some(
+        (val) => Boolean(val && validateRoleModelInput(val, models.list?.models ?? []).problem !== undefined),
+      )
+    : false;
   const speedModel = !loadingModels && !desktopStart && agent === "codex" && features.includes("session_start_service_tier") && models.list?.supports_start_service_tier
     ? (startModel ? listedModel(models.list.models, startModel) : defaultModel(models.list.models))
     : undefined;
@@ -904,13 +939,12 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // knowledge entry's New agent), which a card would replace.
   const cards = useMemo(() => recentCards(recents, machines), [recents, machines]);
   const presetFolder = Boolean(preset?.machineId && preset.cwd !== undefined);
-  // Opened on a place (a project's +, a space's or a board card's New agent, #13523): where it starts is settled, so the
-  // caret goes to the first message, as picking a recent setup puts it. With a fine pointer only: on a touch screen the
-  // keyboard would come up over the sheet before it is read (the Dialog keeps it down for that, ui/overlay.ts).
-  const placed = presetFolder || Boolean(preset?.workspace);
+  // Every opening starts at the task, including a phone-width sheet and a reopen without a remount.
   useEffect(() => {
-    if (open && placed && hasFinePointer()) firstMessage.current?.focus();
-  }, [open, placed]);
+    if (!open) return;
+    if (advancedOptions.current) advancedOptions.current.open = false;
+    firstMessage.current?.focus({ preventScroll: true });
+  }, [open]);
   const settled = launchersOf === mid && !loadingModels;
   const pickedCard = pickedSetup ? cards.find((c) => setupKey(c.setup) === pickedSetup) : undefined;
   const pickedShown = pickedCard && (!settled || formHolds(pickedCard.setup, { machine: mid, cwd, launcher, model, mode, effort })) ? pickedSetup : "";
@@ -942,7 +976,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   };
 
   const start = () => {
-    if (!open || submitted.current || loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
+    if (!open || submitted.current || loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || startOrchProblem || !workspaceCurrent || !online.some((m) => m.id === mid) || !(cwd.trim() || desktopScratch) || (needsFirst && !prompt.trim() && !projectDocument)) return;
     if (documentBlocked || (projectDocument && (projectDocument.owner !== credentialOwner()
       || projectDocument.manager !== (getState().machines.find((m) => m.id === mid)?.manager || defaultManager())))) return;
     // Read ownership at admission too: credential/store changes can precede React's next render.
@@ -986,9 +1020,14 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       ? inlineTextStart(launchers.find((l) => l.name === listLauncher), opensIn ?? hostDefault, snapshot.text, snapshot.attachments.length)
       : undefined;
     // what every start of this sheet goes with (each run of a comparison too)
-    const launcherDefaultEffort = agent === "agy" && !!launcher && !picks.effort;
+    const launcherDefaultEffort = agent === "agy" && !startIsOrchestrator && !!launcher && !picks.effort;
     const serviceTier = startSpeedTier(speedModel, speed);
-    const target = { launcher: projectDocument || desktopStart || serviceTier ? listLauncher : launcher, ...picks, serviceTier,
+    const target = {
+      ...(explicitRoute ? executionRoute : {}),
+      launcher: explicitRoute ? "" : projectDocument || desktopStart || serviceTier ? listLauncher : launcher,
+      ...picks,
+      ...(startIsOrchestrator ? { effort: undefined, orchestrator: startOrchestrator } : explicitRoute ? { model: model || undefined, effort: effort || undefined } : {}),
+      serviceTier,
       nameHint: projectDocument ? `${projectDocument.snapshot.project}/${projectDocument.snapshot.document} r${projectDocument.snapshot.revision}` : undefined,
       launcherDefaultEffort: launcherDefaultEffort || undefined, permissionMode: permissionMode || undefined,
       host: projectDocument ? documentHost : opensIn, ultracode: ultra,
@@ -1105,6 +1144,15 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
       </>
     );
 
+  const advancedEffort = startIsOrchestrator ? "" : explicitRoute ? effort : picks.effort ?? "";
+  const advancedSummary = [
+    !desktopScratch && cwd.trim() ? shortPath(cwd) : "",
+    inWorktree && worktreeOffered && !desktopScratch ? wtBranch.trim() || t("newagent.worktree") : "",
+    runCount > 1 ? t("newagent.advanced_runs", { count: runCount }) : "",
+    claudeModes ? (effectiveClaudeMode ? modeTitle(effectiveClaudeMode) : "") : providerModes && providerMode ? listedModeOption(providerMode).title : "",
+    advancedEffort ? effortTitle(advancedEffort) : "",
+  ].filter(Boolean).join(" · ");
+
   return (
     <ProjectDocumentContext value={{
       open, scope: documentScope, busy: wtBusy, attached: projectDocument?.snapshot ?? null, blocked: documentBlocked,
@@ -1126,17 +1174,176 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         width={520}
         footer={
           <>
-            <span className="mr-auto min-w-0 truncate text-[11.5px] text-ink-3">{desktopScratch ? t("newagent.temporary_session") : cwd ? shortPath(cwd) : t("newagent.pick_folder")}</span>
+            {desktopScratch && <span className="mr-auto min-w-0 truncate text-[11.5px] text-ink-3">{t("newagent.temporary_session")}</span>}
             <Button tone="quiet" onClick={dismiss}>
               {t("common.cancel")}
             </Button>
-            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
+            <Button tone="primary" busy={wtBusy} disabled={loadingModels || presetUnavailable || presetNeedsModels || presetCatalogFailed || startOrchProblem || execBlocked || !workspaceCurrent || !targetOnline || !(cwd.trim() || desktopScratch) || Boolean(documentBlocked) || (needsFirst && !prompt.trim() && !projectDocument)} onClick={start}>
               {runCount > 1 ? t("newagent.start_runs", { count: runCount }) : t("newagent.start")}
             </Button>
           </>
         }
       >
         <div ref={formTop} className="flex flex-col gap-4">
+          <Field label={t(needsFirst ? "newagent.first_message" : "newagent.first_message_optional")}>
+            <div className={cx("flex flex-col gap-2 rounded-control bg-inset shadow-hairline focus-within:shadow-[0_0_0_1px_var(--line-strong)]", dragging && "outline-2 outline-accent")}
+              onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+              onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}>
+              {/* an Inbox item handed to a new Agent (#5933) shows as forwarded from where it came ("Lark · <title>"); shown
+                  only: it goes as the <persona-context> an Agent target gets */}
+              {forwards.length > 0 && <div className="px-2 pt-2" data-new-agent-forward>{forwards.length > 1 ? <Suspense fallback={null}><ForwardGroupBar forwards={forwards} onRemove={() => setForwards([])} /></Suspense> : <ForwardBar forward={forwards[0].kind === "context" ? { ...forwards[0], attrs: { author: forwards[0].title } } : forwards[0]} onRemove={() => setForwards([])} />}</div>}
+              {attachments.length > 0 && <div className="px-3 pt-2"><AttachmentTray attachments={attachments} onRemove={(id) => {
+                releaseAttachments(attachments.filter((a) => a.id === id));
+                setAttachments((current) => current.filter((a) => a.id !== id));
+              }} /></div>}
+              <ProjectDocumentSource />
+              <textarea
+                ref={firstMessage}
+                autoFocus
+                value={prompt}
+                onChange={(e) => { promptRevision.current++; setPrompt(e.target.value); }}
+                onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); }
+                }}
+                rows={3}
+                aria-label={t("newagent.first_message")}
+                placeholder={keys ? t("newagent.prompt_placeholder_keys", { keys }) : t("newagent.prompt_placeholder")}
+                className="w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-3"
+              />
+              <div className="flex items-center gap-2 px-2 pb-2">
+                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.currentTarget.files) addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
+                <button type="button" aria-label={t("newagent.add_files")} title={t("newagent.add_files")} onClick={() => fileInput.current?.click()} className="flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"><Icon name="plus" size={16} stroke={2} /></button>
+                {/* the hint gives way to the model pill (on a phone it is only the + button's tooltip) */}
+                <span title={t("newagent.attach_hint")} className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3 max-sm:hidden">{t("newagent.attach_hint")}</span>
+                <span className="ml-auto flex min-w-0 shrink justify-end" data-testid="new-agent-model">
+                  <NewAgentModel
+                    mid={mid}
+                    host={opensIn}
+                    startHost={startHost}
+                    launchers={launchers}
+                    ready={settled}
+                    onRetry={launchersFailed ? retryLaunchers : undefined}
+                    choice={{ launcher, model, effort, ...(explicitRoute ? executionRoute : {}) }}
+                    runs={runs}
+                    configured={unified ? configured : null}
+                    tiers={tiers}
+                    unavailable={skipped}
+                    follow={unified ? { label: t("newagent.follow_row"), active: launcher === "", detail: followDetail, warning: defaultBlock?.reason } : undefined}
+                    fallback={modelDefault || t("chat-modelpill.default_model")}
+                    speed={speedOptions && speedKey ? { options: speedOptions, value: speed, onChange: (value) => setSpeedChoice({ key: speedKey, value }) } : undefined}
+                    ultracode={ultracodeShown ? <div data-testid="new-agent-ultracode"><UltracodeStartRow on={ultracode} onChange={setUltracode} blocked={ultracodeBlocked} /></div> : undefined}
+                    ultracodeOn={ultracodeShown && !ultracodeBlocked && ultracode}
+                    onChoice={pickModel}
+                    onPreset={(name) => {
+                      const x = tiers.find((v) => v.name === name);
+                      if (x) pickTier(x);
+                    }}
+                    onFollow={followDefault}
+                    onHelp={(name) => {
+                      // a provider left out here: its page in Settings, where "Computers" turns its own-service rule off
+                      if (!skipped.some((u) => u.name === name)) return setHelpFor(name);
+                      dismiss();
+                      navigate(providersPath(name));
+                    }}
+                    onConfigure={() => {
+                      dismiss();
+                      navigate(settingsHref("models", null, false, null, "providers"));
+                    }}
+                  />
+                </span>
+              </div>
+            </div>
+            {runs && launchersOf === mid && startIsOrchestrator && (
+              <div className="mt-2" data-testid="new-agent-orchestrator">
+                <OrchestratorPickers
+                  compact
+                  models={models.list?.models ?? []}
+                  value={orchestrator}
+                  defaults={startOrchDefaults}
+                  onChange={setOrchestrator}
+                />
+              </div>
+            )}
+            <ModelNotes>
+              {orcaChat && (
+                <Note data-testid="new-agent-orca-chat" icon="info">
+                  {t(orcaChat.dropped ? "newagent.opens_orca_chat_own" : "newagent.opens_orca_chat", { name: orcaChat.display_name || orcaChat.launcher })}
+                </Note>
+              )}
+              {dropped && (
+                <Note data-testid="new-agent-dropped" icon="info">{t("newagent.carry_dropped", { name: dropped.name, computer: dropped.computer })}</Note>
+              )}
+              {launchersFailed && (
+                // this computer's launchers couldn't be read (#10952): why, and Retry; Start still runs its default
+                <Note data-testid="new-agent-launchers-failed" icon="warning" tone="orange">
+                  {t("newagent.launchers_failed")} <span className="text-ink-3">{launchersFailed}</span>{" "}
+                  <button type="button" onClick={retryLaunchers} className="touch-hit whitespace-nowrap text-accent-ink hover:underline">
+                    {t("newagent.retry")}
+                  </button>
+                </Note>
+              )}
+              {runs && models.list === undefined && models.error && !models.loading && (
+                <Note data-testid="new-agent-models-failed" icon="warning" tone="orange">{t("newagent.models_failed")}</Note>
+              )}
+              {presetNeedsModels && (
+                <Note data-testid="new-agent-preset-loading" icon="info">{t("newagent.preset_loading")}</Note>
+              )}
+              {presetCatalogFailed && (
+                <Note data-testid="new-agent-preset-models-failed" icon="warning" tone="orange">{t("newagent.preset_models_failed")}</Note>
+              )}
+              {runsBlock && (
+                // what runs this time can't start here (#1643): one flow of words that wraps (a phone has no hover), the link a unit
+                <Note data-testid="new-agent-blocked" icon="warning" tone="orange">
+                  <Pill tone="orange">{t("newagent.runs_this_time")}</Pill>{" "}
+                  <ProviderName of={namedLauncher(runs, names)} className="text-ink-2" idClassName="text-[11px]" /> <span className="text-ink-3">{runsBlock.reason}</span>{" "}
+                  <button
+                    type="button"
+                    aria-expanded={helpFor === runs}
+                    aria-controls={helpFor === runs ? "new-agent-blocked-help" : undefined}
+                    aria-label={t("newagent.how_to_fix_named", { name: launcherTitle(runs, names) })}
+                    onClick={() => setHelpFor((open) => (open === runs ? "" : runs))}
+                    className="whitespace-nowrap text-accent-ink hover:underline"
+                  >
+                    {t("newagent.how_to_fix")}
+                  </button>
+                </Note>
+              )}
+              {tier && (
+                <Note data-testid="new-agent-preset-hint" icon={tierMissed.length ? "warning" : "layers"} tone={tierMissed.length ? "orange" : undefined}>
+                  {tierMissed.length
+                    ? t("newagent.preset_left_out", { what: tierMissed.map((v) => (v === tier.effort ? effortTitle(v) : v)).join(" · ") })
+                    : t("newagent.preset_picked", { name: tier.name, what: tier.description || tierRuns(tier, names) })}
+                </Note>
+              )}
+            </ModelNotes>
+            <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
+              <ExecutionCheck
+                machine={mid}
+                launcher={runs}
+                runtime={explicitRoute ? executionRoute.runtime : undefined}
+                channel={explicitRoute ? executionRoute.channel : undefined}
+                model={model}
+                effort={startIsOrchestrator ? "" : effort}
+                onBlocked={setExecBlocked}
+                onPick={(p) => pickModel({ ...p, model: p.model ?? "", effort: p.effort ?? "" })}
+              />
+            </div>
+            {helpLauncher && helpBlock && (
+              <LauncherBlockedHelp
+                launcher={helpLauncher}
+                block={helpBlock}
+                onTryAnyway={() => pickModel({ launcher: helpLauncher.name, model: "", effort: "" })}
+                onAddProvider={() => {
+                  dismiss();
+                  navigate("/settings?tab=models&add=1"); // the provider wizard, as readiness's connect_model
+                }}
+                onClose={() => setHelpFor("")}
+              />
+            )}
+          </Field>
           {presetUnavailable && <p role="alert" className="text-xs text-red">{t("newagent.desktop_unavailable", { app: presetSource === "codex_app" ? "Codex" : "Claude" })}</p>}
           {presetProject && !desktopProjectId && <p role="status" className="text-xs text-ink-3">{t("newagent.desktop_project_detached")}</p>}
           {cards.length > 0 && !presetFolder && (
@@ -1180,6 +1387,17 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             </div>
           </Field>
 
+          <details ref={advancedOptions} data-testid="new-agent-advanced" className="group rounded-card bg-inset shadow-hairline">
+            <summary aria-controls="new-agent-advanced-content" className="flex cursor-pointer list-none items-center gap-3 px-4 py-2.5 pointer-coarse:min-h-11">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-meta text-ink">{t("newagent.advanced_options")}</span>
+                <span className="mt-0.5 block truncate text-submeta text-ink-3">{advancedSummary || t("newagent.advanced_summary")}</span>
+              </span>
+              {advancedSummary && <span className="shrink-0 text-submeta text-ink-3">{t("newagent.advanced_configured")}</span>}
+              <Icon name="chevron" size={12} stroke={2} className="shrink-0 -rotate-90 text-ink-3 transition-transform duration-150 group-open:rotate-0" />
+            </summary>
+            <div id="new-agent-advanced-content" className="border-t border-line bg-inset">
+          <div className="flex flex-col gap-4 p-3">
           {workspace ? <Field label={t("newagent-workspace.destination")}>
             <div data-testid="new-agent-workspace" className="flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-3 py-2.5 text-[12.5px] text-ink shadow-hairline">
               <span className="font-medium [overflow-wrap:anywhere]">{workspace.label || baseName(workspace.cwd) || t("newagent-workspace.destination")}</span>
@@ -1473,151 +1691,25 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
             </Field>
           )}
 
-          <Field label={t(needsFirst ? "newagent.first_message" : "newagent.first_message_optional")}>
-            <div className={cx("flex flex-col gap-2 rounded-control bg-inset shadow-hairline focus-within:shadow-[0_0_0_1px_var(--line-strong)]", dragging && "outline-2 outline-accent")}
-              onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
-              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
-              onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(e.dataTransfer.files); }}>
-              {/* an Inbox item handed to a new Agent (#5933) shows as forwarded from where it came ("Lark · <title>"); shown
-                  only: it goes as the <persona-context> an Agent target gets */}
-              {forwards.length > 0 && <div className="px-2 pt-2" data-new-agent-forward>{forwards.length > 1 ? <Suspense fallback={null}><ForwardGroupBar forwards={forwards} onRemove={() => setForwards([])} /></Suspense> : <ForwardBar forward={forwards[0].kind === "context" ? { ...forwards[0], attrs: { author: forwards[0].title } } : forwards[0]} onRemove={() => setForwards([])} />}</div>}
-              {attachments.length > 0 && <div className="px-3 pt-2"><AttachmentTray attachments={attachments} onRemove={(id) => {
-                releaseAttachments(attachments.filter((a) => a.id === id));
-                setAttachments((current) => current.filter((a) => a.id !== id));
-              }} /></div>}
-              <ProjectDocumentSource />
-              <textarea
-                ref={firstMessage}
-                value={prompt}
-                onChange={(e) => { promptRevision.current++; setPrompt(e.target.value); }}
-                onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); }
-                }}
-                rows={3}
-                aria-label={t("newagent.first_message")}
-                placeholder={keys ? t("newagent.prompt_placeholder_keys", { keys }) : t("newagent.prompt_placeholder")}
-                className="w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-3"
-              />
-              <div className="flex items-center gap-2 px-2 pb-2">
-                <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.currentTarget.files) addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
-                <button type="button" aria-label={t("newagent.add_files")} title={t("newagent.add_files")} onClick={() => fileInput.current?.click()} className="flex size-7 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"><Icon name="plus" size={16} stroke={2} /></button>
-                {/* the hint gives way to the model pill (on a phone it is only the + button's tooltip) */}
-                <span title={t("newagent.attach_hint")} className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3 max-sm:hidden">{t("newagent.attach_hint")}</span>
-                <span className="ml-auto flex min-w-0 shrink justify-end" data-testid="new-agent-model">
-                  <NewAgentModel
-                    mid={mid}
-                    host={opensIn}
-                    startHost={startHost}
-                    launchers={launchers}
-                    ready={settled}
-                    onRetry={launchersFailed ? retryLaunchers : undefined}
-                    choice={{ launcher, model, effort }}
-                    runs={runs}
-                    configured={unified ? configured : null}
-                    tiers={tiers}
-                    unavailable={skipped}
-                    follow={unified ? { label: t("newagent.follow_row"), active: launcher === "", detail: followDetail, warning: defaultBlock?.reason } : undefined}
-                    fallback={modelDefault || t("chat-modelpill.default_model")}
-                    speed={speedOptions && speedKey ? { options: speedOptions, value: speed, onChange: (value) => setSpeedChoice({ key: speedKey, value }) } : undefined}
-                    ultracode={ultracodeShown ? <div data-testid="new-agent-ultracode"><UltracodeStartRow on={ultracode} onChange={setUltracode} blocked={ultracodeBlocked} /></div> : undefined}
-                    ultracodeOn={ultracodeShown && !ultracodeBlocked && ultracode}
-                    onChoice={pickModel}
-                    onPreset={(name) => {
-                      const x = tiers.find((v) => v.name === name);
-                      if (x) pickTier(x);
-                    }}
-                    onFollow={followDefault}
-                    onHelp={(name) => {
-                      // a provider left out here: its page in Settings, where "Computers" turns its own-service rule off
-                      if (!skipped.some((u) => u.name === name)) return setHelpFor(name);
-                      dismiss();
-                      navigate(providersPath(name));
-                    }}
-                    onConfigure={() => {
-                      dismiss();
-                      navigate(settingsHref("models", null, false, null, "providers"));
-                    }}
-                  />
-                </span>
-              </div>
+          {efforts.length > 0 && (
+            <Field label={t("ui-modelpanel.effort")}>
+              <select
+                aria-label={t("ui-modelpanel.effort")}
+                data-testid="new-agent-effort"
+                value={effort}
+                onChange={(e) => pickModel({ launcher, model, effort: e.target.value, ...(explicitRoute ? executionRoute : {}) })}
+                className="h-9 w-full rounded-control bg-field px-3 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+              >
+                <option value="">{t("newagent.follow_launcher")}</option>
+                {efforts.map((value) => <option key={value} value={value}>{effortTitle(value)}</option>)}
+              </select>
+            </Field>
+          )}
+          </div>
             </div>
-            <ModelNotes>
-              {orcaChat && (
-                <Note data-testid="new-agent-orca-chat" icon="info">
-                  {t(orcaChat.dropped ? "newagent.opens_orca_chat_own" : "newagent.opens_orca_chat", { name: orcaChat.display_name || orcaChat.launcher })}
-                </Note>
-              )}
-              {dropped && (
-                <Note data-testid="new-agent-dropped" icon="info">{t("newagent.carry_dropped", { name: dropped.name, computer: dropped.computer })}</Note>
-              )}
-              {launchersFailed && (
-                // this computer's launchers couldn't be read (#10952): why, and Retry; Start still runs its default
-                <Note data-testid="new-agent-launchers-failed" icon="warning" tone="orange">
-                  {t("newagent.launchers_failed")} <span className="text-ink-3">{launchersFailed}</span>{" "}
-                  <button type="button" onClick={retryLaunchers} className="touch-hit whitespace-nowrap text-accent-ink hover:underline">
-                    {t("newagent.retry")}
-                  </button>
-                </Note>
-              )}
-              {runs && models.list === undefined && models.error && !models.loading && (
-                <Note data-testid="new-agent-models-failed" icon="warning" tone="orange">{t("newagent.models_failed")}</Note>
-              )}
-              {presetNeedsModels && (
-                <Note data-testid="new-agent-preset-loading" icon="info">{t("newagent.preset_loading")}</Note>
-              )}
-              {presetCatalogFailed && (
-                <Note data-testid="new-agent-preset-models-failed" icon="warning" tone="orange">{t("newagent.preset_models_failed")}</Note>
-              )}
-              {runsBlock && (
-                // what runs this time can't start here (#1643): one flow of words that wraps (a phone has no hover), the link a unit
-                <Note data-testid="new-agent-blocked" icon="warning" tone="orange">
-                  <Pill tone="orange">{t("newagent.runs_this_time")}</Pill>{" "}
-                  <ProviderName of={namedLauncher(runs, names)} className="text-ink-2" idClassName="text-[11px]" /> <span className="text-ink-3">{runsBlock.reason}</span>{" "}
-                  <button
-                    type="button"
-                    aria-expanded={helpFor === runs}
-                    aria-controls={helpFor === runs ? "new-agent-blocked-help" : undefined}
-                    aria-label={t("newagent.how_to_fix_named", { name: launcherTitle(runs, names) })}
-                    onClick={() => setHelpFor((open) => (open === runs ? "" : runs))}
-                    className="whitespace-nowrap text-accent-ink hover:underline"
-                  >
-                    {t("newagent.how_to_fix")}
-                  </button>
-                </Note>
-              )}
-              {tier && (
-                <Note data-testid="new-agent-preset-hint" icon={tierMissed.length ? "warning" : "layers"} tone={tierMissed.length ? "orange" : undefined}>
-                  {tierMissed.length
-                    ? t("newagent.preset_left_out", { what: tierMissed.map((v) => (v === tier.effort ? effortTitle(v) : v)).join(" · ") })
-                    : t("newagent.preset_picked", { name: tier.name, what: tier.description || tierRuns(tier, names) })}
-                </Note>
-              )}
-            </ModelNotes>
-            <div data-testid="new-agent-execution" className="mt-1.5 empty:hidden">
-              <ExecutionCheck
-                machine={mid}
-                launcher={runs}
-                model={model}
-                effort={effort}
-                onBlocked={setExecBlocked}
-                onPick={(p) => pickModel({ launcher: p.launcher, model: p.model ?? "", effort: p.effort ?? "" })}
-              />
-            </div>
-            {helpLauncher && helpBlock && (
-              <LauncherBlockedHelp
-                launcher={helpLauncher}
-                block={helpBlock}
-                onTryAnyway={() => pickModel({ launcher: helpLauncher.name, model: "", effort: "" })}
-                onAddProvider={() => {
-                  dismiss();
-                  navigate("/settings?tab=models&add=1"); // the provider wizard, as readiness's connect_model
-                }}
-                onClose={() => setHelpFor("")}
-              />
-            )}
-          </Field>
+          </details>
+
+
         </div>
       </Dialog>
       {adding.dialog}

@@ -31,7 +31,7 @@ internal object BoundedInboxJson {
                 input.mark(1)
                 val first = input.read()
                 if (first == -1) return@use JsonObject(emptyMap())
-                if (first !in listOf(9, 10, 13, 32)) { input.reset(); break }
+                if (first != 9 && first != 10 && first != 13 && first != 32) { input.reset(); break }
             }
             try { JsonCodec.decodeFromStream(JsonObject.serializer(), input) }
             catch (error: SerializationException) {

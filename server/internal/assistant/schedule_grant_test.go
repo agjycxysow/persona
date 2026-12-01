@@ -190,30 +190,31 @@ func TestScheduledRoundStartsTheKindItsOwnerGranted(t *testing.T) {
 	}
 }
 
-// With the opt-in guide, a granted round gets its planning steps inline. File reads
+// With the work guide on, a granted round gets its planning steps inline. File reads
 // or a native skill call still require the owner's Start, even for a covered kind.
 func TestWorkGuideScheduledGrant(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		enabled   bool
-		tool      string
-		automatic bool
+		name       string
+		guide      *bool
+		tool       string
+		wantInline bool
+		automatic  bool
 	}{
-		{"default", false, "ToolSearch", true},
-		{"enabled", true, "ToolSearch", true},
-		{"native skill read", true, "Skill", false},
-		{"reference file read", true, "Read", false},
+		{"default", nil, "ToolSearch", true, true},
+		{"opted out", ptr(false), "ToolSearch", false, true},
+		{"native skill read", nil, "Skill", true, false},
+		{"reference file read", nil, "Read", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGrantFixture(t, granted(depsTask()))
-			setSettings(t, g.s, func(v *Settings) { v.WorkGuide = ptr(tc.enabled) })
+			setSettings(t, g.s, func(v *Settings) { v.WorkGuide = tc.guide })
 			machine, session := g.round("deps", nil, toolUse(tc.tool), toolResult())
 			if !g.s.cleanRoundSession(session) {
 				t.Fatal("expected the scheduler to start a separate granted round")
 			}
 			const inline = "Leave user_requested false"
 			round := g.s.Context(t.Context(), ContextParams{SessionID: session})
-			if strings.Contains(round.Text, inline) != tc.enabled {
+			if strings.Contains(round.Text, inline) != tc.wantInline {
 				t.Fatalf("unexpected scheduled instructions: %q", round.Text)
 			}
 			if other := g.s.Context(t.Context(), ContextParams{SessionID: "ordinary-chat"}); strings.Contains(other.Text, inline) {

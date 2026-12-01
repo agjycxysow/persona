@@ -82,15 +82,23 @@ fun ExpandedComposer(
     val focus = remember { FocusRequester() }
     val hardwareModifier = if (hardware == null) Modifier else Modifier.onPreviewKeyEvent { event ->
         if (value.composition != null) return@onPreviewKeyEvent false
+        val nativeCode = event.nativeKeyEvent.keyCode
+        val isEscape = event.key == Key.Escape || nativeCode == android.view.KeyEvent.KEYCODE_ESCAPE
+        val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter ||
+            nativeCode == android.view.KeyEvent.KEYCODE_ENTER ||
+            nativeCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+        val isCtrlOrMeta = event.isCtrlPressed || event.isMetaPressed ||
+            event.nativeKeyEvent.isCtrlPressed || event.nativeKeyEvent.isMetaPressed ||
+            (event.nativeKeyEvent.metaState and (android.view.KeyEvent.META_CTRL_MASK or android.view.KeyEvent.META_META_MASK)) != 0
         when {
-            event.key == Key.Escape -> {
+            isEscape -> {
                 if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                     val collapse = hardware.collapseForEscape
                     if (collapse != null) collapse(onCollapse) else onCollapse()
                 }
                 true
             }
-            (event.key == Key.Enter || event.key == Key.NumPadEnter) && (event.isCtrlPressed || event.isMetaPressed) -> {
+            isEnter && isCtrlOrMeta -> {
                 if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && hardware.send != null) {
                     val collapse = hardware.collapseForSend
                     if (collapse != null) collapse(onCollapse) else onCollapse()

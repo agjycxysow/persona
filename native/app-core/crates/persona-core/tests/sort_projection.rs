@@ -246,6 +246,65 @@ fn agents_list_projection_replays_every_fixture() {
     eprintln!("sort projection: {count} cases replayed, with full expected-object equality");
 }
 
+/// By Project (#19119): an agent in no space joins the one space on its computer whose main directory is its own;
+/// otherwise each directory's agents are a group of their own (a directory two spaces share is neither's), and those
+/// with no directory the computer's. They were one group per computer, named after whichever came first.
+#[test]
+fn agents_in_no_space_group_by_their_directory() {
+    let row = |machine: &str, id: &str, space: Option<&str>, cwd: &str| {
+        serde_json::json!({"machine_id": machine, "session_id": id, "space_id": space, "space_name": space,
+                           "cwd": cwd, "state": "idle", "status": "idle"})
+    };
+    let input: Input = serde_json::from_value(serde_json::json!({
+        "sessions": [
+            row("mac", "herdr", Some("w1"), "/home/u/school/course"),
+            row("mac", "outside", None, "/home/u/school/course"),
+            row("mac", "notes-1", None, "/home/u/notes"),
+            row("mac", "notes-2", None, "/home/u/notes"),
+            row("mac", "draft", None, "/home/u/drafts"),
+            row("pc", "elsewhere", None, "/home/u/school/course"),
+            row("mac", "api-1", Some("w2"), "/home/u/api"),
+            row("mac", "api-2", Some("w3"), "/home/u/api"),
+            row("mac", "api-outside", None, "/home/u/api"),
+            row("mac", "nowhere", None, ""),
+        ],
+        "machines": [{"id": "mac", "name": "Mac"}, {"id": "pc", "name": "PC"}], "pins": {}, "mutes": {},
+        "settings": {"grouping": "space", "quick": "all", "expanded_quiet": []}
+    }))
+    .expect("agents in no space");
+    let projection = serde_json::to_value(persona_core::sort::project(&input)).unwrap();
+    let mut groups: Vec<(String, Vec<String>)> = projection["groups"]
+        .as_array()
+        .expect("groups")
+        .iter()
+        .map(|group| {
+            let mut rows: Vec<String> = group["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row.as_str().unwrap().to_owned())
+                .collect();
+            rows.sort();
+            (group["id"].as_str().unwrap().to_owned(), rows)
+        })
+        .collect();
+    groups.sort();
+    let expected: Vec<(String, Vec<String>)> = [
+        ("mac/-", vec!["mac/nowhere"]),
+        ("mac/-//home/u/api", vec!["mac/api-outside"]),
+        ("mac/-//home/u/drafts", vec!["mac/draft"]),
+        ("mac/-//home/u/notes", vec!["mac/notes-1", "mac/notes-2"]),
+        ("mac/w1", vec!["mac/herdr", "mac/outside"]),
+        ("mac/w2", vec!["mac/api-1"]),
+        ("mac/w3", vec!["mac/api-2"]),
+        ("pc/-//home/u/school/course", vec!["pc/elsewhere"]),
+    ]
+    .into_iter()
+    .map(|(id, rows)| (id.to_owned(), rows.into_iter().map(str::to_owned).collect()))
+    .collect();
+    assert_eq!(groups, expected);
+}
+
 #[test]
 fn multi_hub_preferences_scoped_pin_mute_and_order_match_ios() {
     let input: Input = serde_json::from_value(serde_json::json!({

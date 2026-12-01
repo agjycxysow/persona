@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { todoID } from "../../../lib/ids-wire";
+import { todoBlockerID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 import type { Todo } from "../../../lib/todos";
@@ -15,20 +17,20 @@ describe("TodosView detail active_blockers strip under todos_v2 (#16138)", () =>
       view: view("parked", "external_wait", "parked", 0),
       active_blockers: [
         {
-          id: "blk_pr",
+          id: todoBlockerID("blk_pr"),
           kind: "external_pr",
           target_ref: "https://github.com/nwverse/persona/pull/16135",
           state: "active",
         },
         {
-          id: "blk_merge",
+          id: todoBlockerID("blk_merge"),
           kind: "merge_train",
           target_ref: "nwverse/persona",
           state: "active",
           attempts: 2,
         },
         {
-          id: "blk_todo",
+          id: todoBlockerID("blk_todo"),
           kind: "todo_done",
           target_ref: "todo_prereq_1",
           state: "active",
@@ -140,8 +142,8 @@ describe("TodosView detail active_blockers strip under todos_v2 (#16138)", () =>
           failNextPost = false;
           throw new Error("duplicate blocker");
         }
-        const body = (init as { json?: { kind: string; target_ref: string } })?.json;
-        const created = { id: "blk_added_1", kind: body!.kind, target_ref: body!.target_ref, state: "active" };
+        const body = (init as { json?: { kind: "external_pr"; target_ref: string } })?.json;
+        const created = { id: todoBlockerID("blk_added_1"), kind: body!.kind, target_ref: body!.target_ref, state: "active" as const };
         currentTodos = currentTodos.map((td) =>
           td.id === "unblocked_task" ? { ...td, active_blockers: [...(td.active_blockers ?? []), created] } : td,
         );
@@ -278,11 +280,11 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
       origin: "conv-main",
       notes: "Tracking issue #1282: wait for prerequisite pipeline governance.",
       supervision: { supervisor: "main", state: "parked", done_when: [] },
-      wait: { kind: "external_event", waiting_on: "Govern Steam extension pipeline" },
+      primary_wait: { kind: "todo_handoff", target_kind: "todo", todo_id: todoID("todo_prereq_local"), waiting_on: "Earlier title" },
       active_blockers: [
-        { id: "blk_local", kind: "todo_done", target_ref: "todo_prereq_local", state: "active" },
+        { id: todoBlockerID("blk_local"), kind: "todo_done", target_ref: "todo_prereq_local", state: "active" },
         {
-          id: "blk_stage",
+          id: todoBlockerID("blk_stage"),
           kind: "todo_stage",
           target_ref: "todo_prereq_stage",
           target_title: "Authoritative server stage title",
@@ -346,7 +348,7 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
       agents: [{ machine_id: "m1", session_id: "s-past", linked_at: iso(3 * HOUR), released_at: iso(1 * HOUR), title: "Past worker" }],
       supervision: { supervisor: "main", state: "", done_when: ["All integration tests green"] },
       wait: { kind: "person_reply", waiting_on: "Release owner approval on staging rollout", wake_condition: "Owner replies" },
-      active_blockers: [{ id: "blk_pr", kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17938", state: "active" }],
+      active_blockers: [{ id: todoBlockerID("blk_pr"), kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17938", state: "active" }],
       created_at: iso(4 * HOUR),
       updated_at: iso(1 * HOUR),
       view: view("parked", "external_wait", "parked", 0),
@@ -389,12 +391,12 @@ describe("TodosView right-pane hierarchy reorder, compact chrome, blocker title 
     expect(host.querySelector<HTMLElement>("[data-testid=todo-plan-project]")?.className).toContain("max-w-56");
   });
 
-  it("uses wait.waiting_on as readable title fallback when a single internal todo blocker is not loaded locally", async () => {
+  it("uses the primary wait caption as readable title fallback when a single internal todo blocker is not loaded locally", async () => {
     const blockedUnloaded: Todo = {
       id: "todo_blocked_unloaded",
       title: "Downstream task",
-      wait: { kind: "external_event", waiting_on: "Archived prerequisite title" },
-      active_blockers: [{ id: "blk_archived", kind: "todo_done", target_ref: "todo_archived_999", state: "active" }],
+      primary_wait: { kind: "todo_handoff", target_kind: "todo", todo_id: todoID("todo_archived_999"), waiting_on: "Archived prerequisite title" },
+      active_blockers: [{ id: todoBlockerID("blk_archived"), kind: "todo_done", target_ref: "todo_archived_999", state: "active" }],
       created_at: iso(3 * HOUR),
       updated_at: iso(1 * HOUR),
       view: view("parked", "external_wait", "parked", 0),

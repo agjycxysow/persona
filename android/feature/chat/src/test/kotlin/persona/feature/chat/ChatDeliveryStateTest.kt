@@ -257,19 +257,22 @@ class ChatDeliveryStateTest {
         val unknownReceipt = MessageSendReceipt(key, "m2", "unknown", java.time.Instant.parse("2026-11-29T10:00:02Z"))
         val submittingOnly = persona.core.designsystem.StatusLineState(submitting = true)
 
-        // Visible Queued or Sending bubble hides footer Submitting in both Glass and Brief/Board from frame 1.
-        for (glass in listOf(true, false)) {
-            assertTrue("glass=$glass", outboxShowsSendingIndicator(DeliveryState.Queued, null, glass))
-            assertTrue("glass=$glass", outboxShowsSendingIndicator(DeliveryState.Sending, null, glass))
-            assertNull(
-                "queued glass=$glass",
-                assistantChatFooterStatus(submittingOnly, listOf(queuedMsg), emptyMap(), emptyList(), emptyList(), glass),
-            )
-            assertNull(
-                "sending glass=$glass",
-                assistantChatFooterStatus(submittingOnly, listOf(sendingMsg), emptyMap(), emptyList(), emptyList(), glass),
-            )
-        }
+        // Brief/Board show PendingBadge(Sending) immediately and suppress footer Submitting; Glass delays its outer
+        // clock 500ms so footer Submitting remains the single immediate progress home.
+        assertFalse(outboxShowsSendingIndicator(DeliveryState.Queued, null, glass = true))
+        assertFalse(outboxShowsSendingIndicator(DeliveryState.Sending, null, glass = true))
+        assertEquals(
+            StatusLineKind.Submitting,
+            resolveStatusLine(assistantChatFooterStatus(submittingOnly, listOf(queuedMsg), emptyMap(), emptyList(), emptyList(), glass = true)!!)?.kind,
+        )
+        assertEquals(
+            StatusLineKind.Submitting,
+            resolveStatusLine(assistantChatFooterStatus(submittingOnly, listOf(sendingMsg), emptyMap(), emptyList(), emptyList(), glass = true)!!)?.kind,
+        )
+        assertTrue(outboxShowsSendingIndicator(DeliveryState.Queued, null, glass = false))
+        assertTrue(outboxShowsSendingIndicator(DeliveryState.Sending, null, glass = false))
+        assertNull(assistantChatFooterStatus(submittingOnly, listOf(queuedMsg), emptyMap(), emptyList(), emptyList(), glass = false))
+        assertNull(assistantChatFooterStatus(submittingOnly, listOf(sendingMsg), emptyMap(), emptyList(), emptyList(), glass = false))
         // Sent + "sending" receipt shows PendingBadge in Brief/Board (suppresses footer), but no mark in Glass (keeps fallback).
         assertNull(
             assistantChatFooterStatus(submittingOnly, listOf(sentMsg), emptyMap(), listOf(sendingReceipt), emptyList(), glass = false),
@@ -280,14 +283,13 @@ class ChatDeliveryStateTest {
                 assistantChatFooterStatus(submittingOnly, listOf(sentMsg), emptyMap(), listOf(sendingReceipt), emptyList(), glass = true)!!,
             )?.kind,
         )
-        // Refused outbox overlaid with active Sending retry via composerDeliveries counts as a visible sending bubble.
+        // Refused outbox overlaid with active Sending retry via composerDeliveries suppresses footer in Brief/Board, keeps it on Glass.
         val retryOverlay = mapOf("m1" to ComposerDelivery(DeliveryState.Sending))
-        for (glass in listOf(true, false)) {
-            assertNull(
-                "retry overlay glass=$glass",
-                assistantChatFooterStatus(submittingOnly, listOf(refusedMsg), retryOverlay, emptyList(), emptyList(), glass),
-            )
-        }
+        assertNull(assistantChatFooterStatus(submittingOnly, listOf(refusedMsg), retryOverlay, emptyList(), emptyList(), glass = false))
+        assertEquals(
+            StatusLineKind.Submitting,
+            resolveStatusLine(assistantChatFooterStatus(submittingOnly, listOf(refusedMsg), retryOverlay, emptyList(), emptyList(), glass = true)!!)?.kind,
+        )
         // No visible sending bubble (empty outbox or only WaitingForNetwork) keeps the Submitting fallback.
         for (glass in listOf(true, false)) {
             assertFalse("waiting glass=$glass", outboxShowsSendingIndicator(DeliveryState.WaitingForNetwork, null, glass))

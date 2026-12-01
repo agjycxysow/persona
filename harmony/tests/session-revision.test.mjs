@@ -13,6 +13,8 @@ registerHooks({
       if (specifier === '@kit.ArkTS') return { url: 'persona-revision:arkts', shortCircuit: true };
       if (specifier === '../core/SessionRevision')
         return { url: new URL('../core/SessionRevision.ts', context.parentURL).href, shortCircuit: true };
+      if (specifier === '../core/RewindEdit')
+        return { url: new URL('../core/RewindEdit.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -200,7 +202,8 @@ test('a truncated rewind hydrates the full raw item, sends exact protocol fields
   assert.equal(state.dispatched[0].method, 'GET');
   assert.equal(state.dispatched[0].path, '/api/v1/sessions/m1/s1/items/' + encodeURIComponent(targetId) + '/full');
   assert.deepEqual(state.dispatched[1].body, {
-    prompt: text, occurrence: 2, prompts_after: 1, restore: 'code_and_conversation'
+    prompt: text, occurrence: 2, prompts_after: 1, restore: 'code_and_conversation',
+    target_item_id: targetId, reason: 'rewind'
   });
   assert.equal(state.dispatched[1].path, '/api/v1/sessions/m1/s1/rewind');
   assert.equal(outcome.state, 'done');
@@ -233,10 +236,22 @@ test('queued and tool-use image rows cannot rewind, while a normal image-only me
   assert.equal(toolImage.revision.canRewind(toolImageId), false);
   const imageId = '33333333-3333-4333-8333-333333333333#0';
   const imageOnly = fixture({ items: [item(imageId, 1, 'user', 'image')] });
-  assert.equal(imageOnly.revision.canRewind(imageId), true);
+  assert.equal(imageOnly.revision.canRewind(imageId), false);
+  assert.equal(imageOnly.revision.rewindBlock(imageId), 'session_revision_no_text');
   const outcome = await imageOnly.revision.rewind(imageId, 'conversation', imageOnly.revision.fingerprint(imageId));
   assert.equal(outcome.error, 'session_revision_no_text');
   assert.equal(imageOnly.state.attempts.length, 0);
+
+  const imageOnlyModern = fixture({
+    session: { capabilities: { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true } },
+    items: [item(imageId, 1, 'user', 'image')],
+    result: { prompt: '', restore: 'conversation', input_cleared: true, code_restored: false }
+  });
+  assert.equal(imageOnlyModern.revision.canRewind(imageId), true);
+  assert.equal(imageOnlyModern.revision.canEditInPlace(imageId), false);
+  const modernOutcome = await imageOnlyModern.revision.rewind(imageId, 'conversation', imageOnlyModern.revision.fingerprint(imageId));
+  assert.equal(modernOutcome.state, 'done');
+  assert.equal(imageOnlyModern.state.dispatched[0].body.target_item_id, imageId);
 });
 
 test('owner and target changes after durable journal begin prevent dispatch', async () => {

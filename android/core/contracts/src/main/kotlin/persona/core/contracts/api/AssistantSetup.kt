@@ -109,6 +109,11 @@ data class AssistantConfig(
      * off by default (or follows manager.json); null from a hub before it.
      */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
+    /**
+     * Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766):
+     * `guided` (default) or `model_led`; null from a hub before it.
+     */
+    @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
 ) {
     /** Whether the main conversation folds its background rounds: on unless turned off, also on a hub that omits it. */
     val backgroundFolded: Boolean get() = mainBackgroundFolded ?: true
@@ -124,6 +129,10 @@ data class AssistantConfig(
     /** Choices accepted by this hub: three modes when it knows `auto_supervision_mode`, else All and Off. */
     val supervisionModeChoices: List<AutoSupervisionMode>
         get() = if (supportsSupervisionOutcomes) AutoSupervisionMode.ALL_MODES else AutoSupervisionMode.LEGACY_MODES
+
+    /** The task orchestration policy in effect, or null when absent/blank on an older hub (#18766). */
+    val effectiveOrchestrationPolicy: OrchestrationPolicy?
+        get() = orchestrationPolicy?.takeUnless { it.wire.isBlank() }
 }
 
 /**
@@ -176,6 +185,8 @@ data class AssistantConfigUpdate(
     @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
     /** Consolidate durable preferences into memory (#18472). */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
+    /** Task orchestration policy (`guided` / `model_led`, #18766). */
+    @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
 ) {
     companion object {
         const val CLEAR_MAIN = "-"
@@ -267,6 +278,35 @@ object AutoSupervisionModeSerializer : KSerializer<AutoSupervisionMode> {
     override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.AutoSupervisionMode", PrimitiveKind.STRING)
     override fun deserialize(decoder: Decoder): AutoSupervisionMode = AutoSupervisionMode.fromWire(decoder.decodeString())
     override fun serialize(encoder: Encoder, value: AutoSupervisionMode) = encoder.encodeString(value.wire)
+}
+
+/**
+ * Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766).
+ * Preserves unknown future hub values without coercing them to a known option.
+ */
+@Serializable(with = OrchestrationPolicySerializer::class)
+sealed interface OrchestrationPolicy {
+    val wire: String
+
+    data object Guided : OrchestrationPolicy { override val wire: String = "guided" }
+    data object ModelLed : OrchestrationPolicy { override val wire: String = "model_led" }
+    data class Unknown(override val wire: String) : OrchestrationPolicy
+
+    companion object {
+        val OPTIONS: List<OrchestrationPolicy> = listOf(Guided, ModelLed)
+
+        fun fromWire(value: String): OrchestrationPolicy = when (value) {
+            Guided.wire -> Guided
+            ModelLed.wire -> ModelLed
+            else -> Unknown(value)
+        }
+    }
+}
+
+object OrchestrationPolicySerializer : KSerializer<OrchestrationPolicy> {
+    override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.OrchestrationPolicy", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder): OrchestrationPolicy = OrchestrationPolicy.fromWire(decoder.decodeString())
+    override fun serialize(encoder: Encoder, value: OrchestrationPolicy) = encoder.encodeString(value.wire)
 }
 
 /**

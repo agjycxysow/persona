@@ -90,7 +90,7 @@ struct HealthTrendsTests {
     }
 
     @Test func aDeviceWithoutHealthSaysSo() async {
-        let model = HealthTrendsModel(deps: .init(access: { .notNeeded }, requestAccess: { false },
+        let model = HealthTrendsModel(deps: .init(access: { .unavailable }, requestAccess: { false },
                                                   daily: { _, _ in Issue.record("read on a device without Health"); return [:] },
                                                   now: { Self.now }))
         await model.load()

@@ -217,7 +217,7 @@ func (s *Service) FinishGoogleOAuth(ctx context.Context, req OAuthFinishRequest)
 	if err != nil {
 		return nil, err
 	}
-	a.OAuth = &OAuthCreds{ClientID: s.googleClientID, RefreshToken: tr.RefreshToken}
+	a.OAuth = &OAuthCreds{ClientID: OAuthClientID(s.googleClientID), RefreshToken: tr.RefreshToken}
 	s.storeAccess(a.OAuth, tr.AccessToken, tr.ExpiresIn)
 	if err := s.testAccount(ctx, a); err != nil {
 		return nil, err
@@ -342,7 +342,7 @@ func (s *Service) accessToken(ctx context.Context, id string, creds *OAuthCreds)
 		return c.token, nil
 	}
 	form := url.Values{
-		"client_id":     {creds.ClientID},
+		"client_id":     {creds.ClientID.String()},
 		"refresh_token": {creds.RefreshToken},
 		"grant_type":    {"refresh_token"},
 	}
@@ -388,7 +388,7 @@ func (s *Service) rotateRefresh(id string, creds *OAuthCreds, refresh string, c 
 	// Verification can rotate credentials before the account has been committed.
 	// A stale refresh after deletion/re-authorization must not recreate that account.
 	if updated != nil {
-		if err := s.commitAccount(updated.ID, updated, false, publish); err != nil {
+		if err := s.commitAccount(updated.ID.String(), updated, false, publish); err != nil {
 			logf("mail: save the rotated refresh token: %v", err)
 			return
 		}

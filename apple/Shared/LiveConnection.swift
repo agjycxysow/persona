@@ -27,11 +27,12 @@ nonisolated enum ServerEvent: Sendable {
     /// sessions new or different, whole, and the ids gone (docs/protocol/protocol.md「Session deltas」).
     case sessionsDelta(machineID: String, upsert: [Session], remove: [String])
     /// A lightweight hint, never an authoritative row checkpoint. `changes`: which rows changed since which revision,
-    /// when the hub can say (`SessionListChanges`).
-    case sessionsList(revision: String, changes: SessionListChanges? = nil)
+    /// when the hub can say (`SessionListChanges`). `spaceOrder`: the Agents list's space order changed while no row
+    /// did (a pin, #19150): a list that reads the order reads again even at the revision it holds.
+    case sessionsList(revision: String, changes: SessionListChanges? = nil, spaceOrder: Bool = false)
     /// hasMore is nil when the event cannot know (a catch-up after since_seq): only pages from the end tell. moreAfter:
     /// the hub capped a catch-up, more came after these.
-    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool)
+    case items(SessionKey, [Item], backlog: Bool, hasMore: Bool?, span: ItemSpan, moreAfter: Bool, tailBranches: [BranchSummary]? = nil)
     case screen(SessionKey, text: String, status: SessionStatus)
     case delta(SessionKey, text: String)
     /// Claude's current status line; nil clears it on recovery, turn end or unwatch.
@@ -77,6 +78,8 @@ nonisolated enum ServerEvent: Sendable {
     case savedPrompts(manager: String?)
     /// An invalidation for the assistant's starred snapshots. The event does not carry saved text.
     case starredMessages(manager: String?)
+    /// An assistant's settings or Labs switches changed on another device (`assistant_settings`): re-read `GET /api/v1/assistant`.
+    case assistantSettings(manager: String?)
     /// The personas the hub offers changed, e.g. a tiered look moved to another tier (docs/apple/persona.md): list them again.
     case personas
     /// The avatar chosen on the hub changed (another device chose one, or the hub went back to the default when its
@@ -139,6 +142,7 @@ nonisolated enum ServerEvent: Sendable {
         /// Session-list revisions are opaque strings; health-item revisions are integers.
         var revision: JSONValue?
         var items: [Item]?
+        var tailBranches: [BranchSummary]?
         var backlog: Bool?
         var hasMore: Bool?
         var moreAfter: Bool?
@@ -222,18 +226,21 @@ nonisolated enum ServerEvent: Sendable {
         var changed: JSONValue?
         /// A `sessions_list` hint's starting revision; raw, so another message's `since` of another shape cannot break it.
         var since: JSONValue?
+        /// A `sessions_list` hint's `"space_order": true` (#19150); raw, as `since`.
+        var spaceOrder: JSONValue?
 
         enum CodingKeys: String, CodingKey {
             case type, machines, sessions, live, upsert, remove, revision, items, backlog, text, status, interaction, id, name, args, event, message, error, revs, fleet, history
             case features, epoch, seq, full, cols, rows, data, unsupported, state, desktops, mesh, channel, build, update, item, view, action, key, conversation, plan
             case plugin, badge, invalidate, cwd, dirs, git, operation, auth, source, conversations, account, reason, answers, resolution, manager
             case effective, changed, since
+            case spaceOrder = "space_order"
             case answeredBy = "answered_by", createdAt = "created_at", recordingID = "recording_id"
             case extensionID = "extension"
             case hubID = "hub_id", hubName = "hub_name", protocolVersion = "protocol", minAppBuild = "min_app_build", publicURL = "public_url"
             case settingsChanged = "settings_changed", olAccount = "ol_account"
             case machineID = "machine_id", sessionID = "session_id", hasMore = "has_more", callID = "call_id",
-                 moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq",
+                 moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches",
                  lastAssistantMessage = "last_assistant_message", feedIDs = "feed_ids", sessionIDs = "session_ids"
         }
     }
@@ -277,14 +284,17 @@ nonisolated enum ServerEvent: Sendable {
         case "sessions":
             guard let m = e.machineID else { return nil }
             return .sessions(machineID: m, (e.sessions ?? []).map { var s = $0; s.machineID = m; return s })
-        case "sessions_list": return e.revision?.string.map { .sessionsList(revision: $0, changes: SessionListChanges(since: e.since, changed: e.changed)) }
+        case "sessions_list":
+            return e.revision?.string.map { .sessionsList(revision: $0, changes: SessionListChanges(since: e.since, changed: e.changed),
+                                                          spaceOrder: e.spaceOrder == .bool(true)) }
         case "sessions_delta":
             guard let m = e.machineID else { return nil }
             return .sessionsDelta(machineID: m, upsert: (e.upsert ?? []).map { var s = $0; s.machineID = m; return s }, remove: e.remove ?? [])
         case "items":
             guard let key else { return nil }
             return .items(key, e.items ?? [], backlog: e.backlog ?? false, hasMore: e.hasMore,
-                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq), moreAfter: e.moreAfter ?? false)
+                          span: ItemSpan(history: e.history, from: e.fromSeq, to: e.toSeq), moreAfter: e.moreAfter ?? false,
+                          tailBranches: e.tailBranches)
         case "screen":
             guard let key else { return nil }
             return .screen(key, text: e.text ?? "", status: e.status ?? .unknown)
@@ -328,6 +338,7 @@ nonisolated enum ServerEvent: Sendable {
         case "todos": return .todos
         case "assistant_saved_prompts": return .savedPrompts(manager: e.manager?.string)
         case "assistant_starred": return .starredMessages(manager: e.manager?.string)
+        case "assistant_settings": return .assistantSettings(manager: e.manager?.string)
         case "text_lookup_changed": return .textLookupChanged
         case "personas": return .personas
         case "look":
@@ -399,8 +410,8 @@ nonisolated extension ServerEvent {
         switch self {
         case .machines(let list): return .machines(list.map { var m = $0; m.group = group; return m })
         case .sessions(let machine, let list): return .sessions(machineID: machine, list.map { var s = $0; s.group = group; return s })
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter):
-            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter)
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches):
+            return .items(k(key), items, backlog: backlog, hasMore: hasMore, span: span, moreAfter: moreAfter, tailBranches: tailBranches)
         case .screen(let key, let text, let status): return .screen(k(key), text: text, status: status)
         case .delta(let key, let text): return .delta(k(key), text: text)
         case .live(let key, let live): return .live(k(key), live)
@@ -414,7 +425,7 @@ nonisolated extension ServerEvent {
         case .sendReceipt(let receipt): var receipt = receipt; receipt.key.group = group; return .sendReceipt(receipt)
         case .sessionsList, .hello, .interactionResolved, .interactionResolvedOccurrence, .interactionReanswered, .toolCall, .revs, .lark, .messaging, .agents, .inbox, .fleet, .hubUpdate, .desktops, .todos,
              .personas, .look, .managers, .directions, .healthIntake, .healthItems, .healthStrength, .assistantPages, .assistantFeed, .assistantView, .assistantViewAction, .assistantViewBlock, .taskPlan, .pluginBadge,
-             .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages,
+             .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantSettings,
              .textLookupChanged: return self
         }
     }

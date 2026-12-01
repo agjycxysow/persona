@@ -115,6 +115,7 @@ struct ClaudeSettingsView: View {
 
     @ViewBuilder private func row(_ s: APIClient.ClaudeSetting) -> some View {
         let value = s.value ?? s.default
+        let includesDefault = s.key == "model" || s.default == nil || s.default == .null || s.default?.string == ""
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             switch s.type {
             case "bool":
@@ -122,19 +123,85 @@ struct ClaudeSettingsView: View {
                     title(s)
                 }
             case "enum":
-                Picker(selection: Binding(get: { value?.string ?? "" }, set: { v in Task { await set(s.key, .string(v)) } })) {
-                    ForEach(s.options ?? [], id: \.self) { Text(AgentSettingOptions.name($0, key: s.key)).tag($0) }
+                let current = value?.string ?? ""
+                let options = AgentSettingOptions.enumOptions(for: s, currentValue: value?.string)
+                Picker(selection: Binding(
+                    get: { current },
+                    set: { v in Task { await set(s.key, v.isEmpty ? .null : .string(v)) } }
+                )) {
+                    if includesDefault { Text("Default [Prompt Composer 844b8c]").tag("") }
+                    ForEach(options, id: \.value) { option in
+                        Text(option.label).tag(option.value)
+                    }
                 } label: { title(s) }
+                .lineLimit(1)
             default:
                 title(s)
+                let draft = strings[s.key] ?? value?.string ?? ""
+                let cleaned = ModelID.cleaned(draft)
+                let isRoleField = s.key == "orchestrator.planner" || s.key == "orchestrator.executor"
+                let isModelField = s.key == "model" || isRoleField
+                let canSubmit = !isModelField || cleaned.isEmpty
+                    || (ModelID.isValid(cleaned) && (!isRoleField || !OrchestratorModelLogic.isOrchestratorModelID(cleaned)))
                 TextField(s.default?.string.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Not set"),
                           text: Binding(get: { strings[s.key] ?? value?.string ?? "" }, set: { strings[s.key] = $0 }))
-                    .onSubmit { Task { await set(s.key, .string(strings[s.key] ?? "")) } }
+                    .onSubmit {
+                        guard canSubmit else { return }
+                        Task { await set(s.key, cleaned.isEmpty ? .null : .string(cleaned)) }
+                    }
                     .submitLabel(.done)
+                if isModelField {
+                    ModelIDValidationHint(text: draft, accessibilityPrefix: "claude-setting-model-\(s.key)") { slug in
+                        strings[s.key] = slug
+                        Task { await set(s.key, .string(slug)) }
+                    }
+                    if isRoleField && OrchestratorModelLogic.isOrchestratorModelID(cleaned) {
+                        Label("Planner and Executor cannot use an Orchestrator model.", systemImage: Theme.Icon.error)
+                            .font(Theme.Font.label)
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            if let ignored = s.ignoredValue, !ignored.isEmpty {
+                HStack(spacing: Theme.Space.m) {
+                    if let suggestion = ignoredSuggestion(s) {
+                        Button {
+                            Task { await set(s.key, .string(suggestion)) }
+                        } label: {
+                            Text("Use “\(suggestion)”").lineLimit(1)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(Theme.Font.label)
+                        .accessibilityIdentifier("claude-setting-ignored-fix-\(s.key)")
+                    }
+                    Button {
+                        Task { await set(s.key, .null) }
+                    } label: {
+                        Text("Reset to Default").lineLimit(1)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(Theme.danger)
+                    .accessibilityIdentifier("claude-setting-ignored-reset-\(s.key)")
+                }
             }
         }
         .padding(.vertical, Theme.Space.xxs)
         .disabled(settingsRef != ref || loading)
+    }
+
+    private func ignoredSuggestion(_ s: APIClient.ClaudeSetting) -> String? {
+        guard s.key == "model", let ignored = s.ignoredValue, !ignored.isEmpty else { return nil }
+        return ModelID.suggestedSlug(for: ignored, candidates: (s.options ?? []).map { ($0, $0) })
+    }
+
+    private func ignoredDetail(_ s: APIClient.ClaudeSetting, ignored: String) -> String {
+        guard s.key == "model" else { return s.detail }
+        if let suggestion = ignoredSuggestion(s) {
+            return String(localized: "Saved model \"\(ignored)\" in config.toml is invalid and cannot be sent by Codex. Use \"\(suggestion)\" instead, or reset to default.")
+        }
+        return String(localized: "Saved model \"\(ignored)\" in config.toml is invalid and cannot be sent by Codex. Choose a valid model or reset to default.")
     }
 
     private func title(_ s: APIClient.ClaudeSetting) -> some View {
@@ -143,7 +210,14 @@ struct ClaudeSettingsView: View {
                 Text(s.title)
                 if s.value == nil { Text("Default [Prompt Composer 844b8c]").font(Theme.Font.label).foregroundStyle(.tertiary) }
             }
-            Text(s.detail).font(Theme.Font.label).foregroundStyle(.secondary)
+            if let ignored = s.ignoredValue, !ignored.isEmpty {
+                Label(ignoredDetail(s, ignored: ignored), systemImage: Theme.Icon.error)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(s.detail).font(Theme.Font.label).foregroundStyle(.secondary)
+            }
         }
     }
 

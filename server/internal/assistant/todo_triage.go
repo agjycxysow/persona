@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -336,7 +337,7 @@ func triageOpenPRs(t Todo, now time.Time) []TodoPRStatus {
 
 // openPRSnapshotState maps fresh open non-draft PR facts (or a non-draft target repo gate) to a snapshot status key.
 // Empty when no open non-draft PR applies.
-func openPRSnapshotState(prs []TodoPRStatus, gate *repoGate) string {
+func openPRSnapshotState(prs []TodoPRStatus, gate *assistantwire.RepoGate) string {
 	if len(prs) > 0 {
 		for _, p := range prs {
 			if p.Conflicts {

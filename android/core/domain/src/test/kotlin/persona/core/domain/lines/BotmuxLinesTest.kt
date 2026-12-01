@@ -22,7 +22,7 @@ class BotmuxLinesTest {
     private fun reply(text: String, final: Boolean = false) = Botmux("reply", text, final = final)
 
     private val exchange = listOf(
-        item(1, "text", "user", "<user_message>\nship it\n</user_message>", botmux = Botmux("message", "ship it", "Alex Chen", "user")),
+        item(1, "text", "user", "<user_message>\nship it\n</user_message>", botmux = Botmux("message", "ship it", "Alex Rivera", "user")),
         item(2, "tool_use", id = "a", text = "botmux send 'Building'", botmux = reply("Building")),
         item(3, "tool_result", "user", "sent", id = "a"),
         // failed, and still running: neither reached Lark

@@ -370,7 +370,7 @@ func TestTodoTopologyPostgresManualWaitConfirmation(t *testing.T) {
 	if err := json.Unmarshal(body.Body.Bytes(), &result); err != nil || result.Blocker.ID == "" {
 		t.Fatalf("add manual wait: %+v, %v", result, err)
 	}
-	path := "/api/v1/todos/" + task.ID + "/blockers/" + result.Blocker.ID + "/satisfy"
+	path := "/api/v1/todos/" + task.ID + "/blockers/" + string(result.Blocker.ID) + "/satisfy"
 	if w := e.doAs("read", http.MethodPost, path, ""); w.Code != http.StatusForbidden {
 		t.Fatalf("read-only confirmation = %d, want 403", w.Code)
 	}

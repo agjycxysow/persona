@@ -1,25 +1,36 @@
 package persona.core.designsystem
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -29,6 +40,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -36,6 +49,7 @@ import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,7 +66,10 @@ import java.io.File
 class ComposerDensityTest {
     @get:Rule val rule = createComposeRule()
 
-    @After fun reset() = LayoutDensity.apply(LayoutDensity.Default)
+    @After fun reset() {
+        LayoutDensity.apply(LayoutDensity.Default)
+        HardwareKeyboardActivity.clear()
+    }
 
     @Test fun homeGlassFrameUsesBubbleCornersInCompactOnly() = assertBubbleCornerScale(home = true)
 
@@ -317,6 +334,245 @@ class ComposerDensityTest {
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             val name = "composer-${if (isCompact) "compact" else "standard"}-${if (isDark) "dark" else "light"}${if (scale == 1f) "" else "-large-text"}.png"
             File(out, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Test fun hardwareKeyboardFloatingImeSignalRequiresConnectedKeyboardAndClosedSoftIme() {
+        var hardKeyboardHidden by mutableStateOf(Configuration.HARDKEYBOARDHIDDEN_YES)
+        var overrideValue by mutableStateOf<Boolean?>(null)
+        var defaultSignal = false
+        var softImeOpenSignal = false
+        var noKeyboardSignal = false
+        var undefinedKeyboardSignal = false
+
+        rule.setContent {
+            val config = Configuration(LocalConfiguration.current).apply {
+                this.hardKeyboardHidden = hardKeyboardHidden
+            }
+            CompositionLocalProvider(
+                LocalConfiguration provides config,
+                LocalHardwareKeyboardFloatingIme provides overrideValue,
+            ) {
+                defaultSignal = isHardwareKeyboardFloatingIme(imeBottomPx = 0, navigationBarBottomPx = 48, density = 1f)
+                softImeOpenSignal = isHardwareKeyboardFloatingIme(
+                    hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO,
+                    imeBottomPx = 240,
+                    navigationBarBottomPx = 48,
+                    density = 1f,
+                )
+                noKeyboardSignal = isHardwareKeyboardFloatingIme(
+                    hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES,
+                    keyboard = Configuration.KEYBOARD_NOKEYS,
+                    connectedAlphabeticKeyboard = false,
+                    physicalKeyObserved = false,
+                    imeBottomPx = 0,
+                    navigationBarBottomPx = 48,
+                    density = 1f,
+                )
+                undefinedKeyboardSignal = isHardwareKeyboardFloatingIme(
+                    hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_UNDEFINED,
+                    keyboard = Configuration.KEYBOARD_UNDEFINED,
+                    connectedAlphabeticKeyboard = false,
+                    physicalKeyObserved = false,
+                    imeBottomPx = 0,
+                    navigationBarBottomPx = 48,
+                    density = 1f,
+                )
+            }
+        }
+
+        rule.runOnIdle {
+            assertFalse("touch/no external keyboard defaults to false", defaultSignal)
+            assertFalse("external keyboard with software IME open must remain false", softImeOpenSignal)
+            assertFalse("HARDKEYBOARDHIDDEN_YES must be false", noKeyboardSignal)
+            assertFalse("HARDKEYBOARDHIDDEN_UNDEFINED must be false", undefinedKeyboardSignal)
+        }
+
+        rule.runOnIdle { hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO }
+        rule.runOnIdle {
+            assertTrue("external keyboard connected with software IME closed enables floating IME layout", defaultSignal)
+            assertFalse("software IME open (> 0px) disables floating IME layout even with external keyboard", softImeOpenSignal)
+        }
+
+        rule.runOnIdle { overrideValue = false }
+        rule.runOnIdle {
+            assertFalse("LocalHardwareKeyboardFloatingIme=false overrides Configuration", defaultSignal)
+        }
+
+        rule.runOnIdle {
+            hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES
+            overrideValue = true
+        }
+        rule.runOnIdle {
+            assertTrue("LocalHardwareKeyboardFloatingIme=true overrides Configuration", defaultSignal)
+        }
+    }
+
+    @Test fun hardwareKeyboardFloatingImePlacesExpandedToolbarAboveFieldAndPreservesFieldIdentity() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var home by mutableStateOf(false)
+        var useShellSurface by mutableStateOf(false)
+        var expanded by mutableStateOf(false)
+        var hardKeyboardHidden by mutableStateOf(Configuration.HARDKEYBOARDHIDDEN_NO)
+        var value by mutableStateOf(TextFieldValue("hello world", TextRange(2, 7)))
+        var focused by mutableStateOf(false)
+        var disposals = 0
+        var addClicks = 0
+        var mentionClicks = 0
+        var modeClicks = 0
+        var pillClicks = 0
+        var micClicks = 0
+        var sendClicks = 0
+
+        rule.setContent {
+            LayoutDensity.apply(LayoutDensity.Standard)
+            val focusRequester = remember { FocusRequester() }
+            val config = Configuration(LocalConfiguration.current).apply {
+                this.hardKeyboardHidden = hardKeyboardHidden
+            }
+            CompositionLocalProvider(
+                LocalConfiguration provides config,
+                LocalHomeChrome provides if (home) HomeChrome(emptyList(), "chat", {}, {}) else null,
+            ) {
+                PersonaTheme(style = style, reduceMotion = true) {
+                    ComposerFrame(
+                        modifier = Modifier.width(360.dp).testTag("frame"),
+                        expanded = expanded,
+                        useShellSurface = useShellSurface,
+                        accessory = {
+                            JChip("Default: agy", Modifier.testTag("acc-chip"))
+                        },
+                        leading = {
+                            JIconButton(PhIcons.Plus, "Add", { addClicks++ }, Modifier.testTag("add"))
+                            if (expanded) {
+                                JIconButton(PhIcons.At, "Mention", { mentionClicks++ }, Modifier.testTag("mention"))
+                                JIconButton(PhIcons.SlidersHorizontal, "Mode", { modeClicks++ }, Modifier.testTag("mode"))
+                            }
+                        },
+                        trailing = {
+                            if (expanded && style == AppStyle.Glass) {
+                                if (useShellSurface) Spacer(Modifier.weight(1f))
+                                JChip("Sonnet 4.6", Modifier.testTag("model-pill"), onClick = { pillClicks++ })
+                            }
+                            JIconButton(PhIcons.Microphone, "Dictate", { micClicks++ }, Modifier.testTag("mic"))
+                            SendButton({ sendClicks++ }, Modifier.testTag("send"))
+                        },
+                    ) {
+                        DisposableEffect(Unit) { onDispose { disposals++ } }
+                        BasicTextField(
+                            value = value,
+                            onValueChange = { value = it },
+                            modifier = Modifier.fillMaxWidth().testTag("field")
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { focused = it.isFocused },
+                            textStyle = PersonaTheme.type.body.copy(color = PersonaTheme.palette.ink),
+                        )
+                    }
+                }
+            }
+        }
+
+        data class Case(val style: AppStyle, val home: Boolean, val shell: Boolean)
+        val cases = listOf(
+            Case(AppStyle.Brief, home = false, shell = false),
+            Case(AppStyle.Board, home = false, shell = false),
+            Case(AppStyle.Glass, home = false, shell = false),
+            Case(AppStyle.Glass, home = true, shell = false),
+            Case(AppStyle.Glass, home = false, shell = true),
+        )
+
+        for (c in cases) {
+            val label = "${c.style}(home=${c.home},shell=${c.shell})"
+            rule.runOnIdle {
+                style = c.style
+                home = c.home
+                useShellSurface = c.shell
+                expanded = false
+                hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO
+                addClicks = 0; mentionClicks = 0; modeClicks = 0; pillClicks = 0; micClicks = 0; sendClicks = 0
+            }
+            rule.waitForIdle()
+            val disposalsBefore = disposals
+            // Focus the field, set a non-collapsed selection, and expand with hardware keyboard connected (toolbar above field).
+            rule.onNodeWithTag("field").performClick()
+            rule.runOnIdle {
+                value = TextFieldValue("hello world", TextRange(2, 7))
+                expanded = true
+            }
+            rule.waitForIdle()
+
+            rule.onNodeWithTag("field").assertIsFocused()
+            assertEquals("$label field must not be disposed across focus/expand", disposalsBefore, disposals)
+            assertEquals("$label draft text preserved", "hello world", value.text)
+            assertEquals("$label selection preserved", TextRange(2, 7), value.selection)
+            assertTrue("$label focus callback reports focused", focused)
+
+            val frame = rule.onNodeWithTag("frame").getUnclippedBoundsInRoot()
+            val acc = rule.onNodeWithTag("acc-chip").getUnclippedBoundsInRoot()
+            val add = rule.onNodeWithTag("add").getUnclippedBoundsInRoot()
+            val mention = rule.onNodeWithTag("mention").getUnclippedBoundsInRoot()
+            val mode = rule.onNodeWithTag("mode").getUnclippedBoundsInRoot()
+            val mic = rule.onNodeWithTag("mic").getUnclippedBoundsInRoot()
+            val send = rule.onNodeWithTag("send").getUnclippedBoundsInRoot()
+            val field = rule.onNodeWithTag("field").getUnclippedBoundsInRoot()
+
+            // 1. Accessory sits at top, expanded toolbar sits below accessory and ABOVE the input field.
+            assertTrue("$label accessory above toolbar (${acc.bottom} <= ${add.top})", acc.bottom <= add.top + 0.5.dp)
+            assertTrue("$label add button above field (${add.bottom} <= ${field.top})", add.bottom <= field.top + 0.5.dp)
+            assertTrue("$label mention button above field (${mention.bottom} <= ${field.top})", mention.bottom <= field.top + 0.5.dp)
+            assertTrue("$label mode button above field (${mode.bottom} <= ${field.top})", mode.bottom <= field.top + 0.5.dp)
+            assertTrue("$label toolbar buttons do not overlap horizontally", add.right <= mention.left + 0.5.dp && mention.right <= mode.left + 0.5.dp)
+
+            if (c.style == AppStyle.Glass) {
+                val pill = rule.onNodeWithTag("model-pill").getUnclippedBoundsInRoot()
+                assertTrue("$label Glass model pill above field (${pill.bottom} <= ${field.top})", pill.bottom <= field.top + 0.5.dp)
+                assertTrue("$label Glass mic above field (${mic.bottom} <= ${field.top})", mic.bottom <= field.top + 0.5.dp)
+                assertTrue("$label Glass send above field (${send.bottom} <= ${field.top})", send.bottom <= field.top + 0.5.dp)
+                assertTrue("$label Glass toolbar controls do not overlap horizontally",
+                    mode.right <= pill.left + 0.5.dp && pill.right <= mic.left + 0.5.dp && mic.right <= send.left + 0.5.dp)
+            } else {
+                // Brief and Board keep mic and send on the input row to the right of the text field.
+                assertTrue("$label trailing controls sit beside field without overlap",
+                    field.right <= mic.left + 0.5.dp && mic.right <= send.left + 0.5.dp)
+            }
+
+            // 2. Field sits at the bottom of ComposerFrame: bottom gap <= 14dp (and + 48dp 3-button nav bar <= 62dp < 81dp WeType flip threshold).
+            val fieldToFrameBottom = frame.bottom - field.bottom
+            assertTrue("$label field bottom gap to frame bottom ($fieldToFrameBottom) <= 14dp", fieldToFrameBottom <= 14.dp)
+            assertTrue("$label field bottom to screen bottom with 48dp nav bar (${fieldToFrameBottom + 48.dp}) <= 62dp",
+                fieldToFrameBottom + 48.dp <= 62.dp)
+
+            // 3. Every control is visible and clickable.
+            rule.onNodeWithTag("add").assertIsDisplayed().performClick()
+            rule.onNodeWithTag("mention").assertIsDisplayed().performClick()
+            rule.onNodeWithTag("mode").assertIsDisplayed().performClick()
+            if (c.style == AppStyle.Glass) {
+                rule.onNodeWithTag("model-pill").assertIsDisplayed().performClick()
+            }
+            rule.onNodeWithTag("mic").assertIsDisplayed().performClick()
+            rule.onNodeWithTag("send").assertIsDisplayed().performClick()
+            rule.runOnIdle {
+                assertEquals("$label add click", 1, addClicks)
+                assertEquals("$label mention click", 1, mentionClicks)
+                assertEquals("$label mode click", 1, modeClicks)
+                if (c.style == AppStyle.Glass) assertEquals("$label model pill click", 1, pillClicks)
+                assertEquals("$label mic click", 1, micClicks)
+                assertEquals("$label send click", 1, sendClicks)
+            }
+
+            // 4. Disconnecting hardware keyboard (or opening software IME) restores the original bottom toolbar without disposing field.
+            rule.runOnIdle { hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES }
+            val softFrame = rule.onNodeWithTag("frame").getUnclippedBoundsInRoot()
+            val softAdd = rule.onNodeWithTag("add").getUnclippedBoundsInRoot()
+            val softField = rule.onNodeWithTag("field").getUnclippedBoundsInRoot()
+            val softFieldToFrameBottom = softFrame.bottom - softField.bottom
+            assertTrue("$label default/soft-IME layout places field above bottom toolbar (${softField.bottom} <= ${softAdd.top})",
+                softField.bottom <= softAdd.top + 0.5.dp)
+            assertTrue("$label default/soft-IME field bottom gap ($softFieldToFrameBottom) >= 44dp",
+                softFieldToFrameBottom >= 44.dp)
+            assertEquals("$label switching toolbar position must not dispose field", disposalsBefore, disposals)
+            assertEquals("$label draft text still preserved", "hello world", value.text)
+            assertEquals("$label selection still preserved", TextRange(2, 7), value.selection)
         }
     }
 

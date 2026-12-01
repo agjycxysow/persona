@@ -261,19 +261,19 @@ func TestTodosV2FoldedMetadataIncludesClosedHistoryOutsideTheWindow(t *testing.T
 	if _, present := rows[closedParent]; present {
 		t.Fatal("the closed parent should be outside the 50-row window")
 	}
-	entries, sidebar := map[string]todoBoardEntry{}, map[string]todoBoardSidebarNode{}
+	entries, sidebar := map[string]assistantwire.TodoBoardEntry{}, map[string]assistantwire.TodoBoardSidebarNode{}
 	for _, group := range list.Board.StatusGroups {
 		for _, entry := range group.Entries {
-			entries[entry.TodoID] = entry
+			entries[string(entry.TodoID)] = entry
 		}
 	}
 	for _, node := range list.Board.SidebarTree {
-		sidebar[node.TodoID] = node
+		sidebar[string(node.TodoID)] = node
 	}
-	want := todoChildSummary{Total: closed + 1, Done: closed, Open: 1}
+	want := assistantwire.TodoChildSummary{Total: closed + 1, Done: closed, Open: 1}
 	for _, tc := range []struct {
 		source            string
-		summary           *todoChildSummary
+		summary           *assistantwire.TodoChildSummary
 		resolved, missing string
 	}{
 		{"list row", rows["todo_goal"].ChildSummary, rows["todo_followup"].ParentTitle, rows["todo_missing_parent"].ParentTitle},
@@ -351,10 +351,10 @@ func TestTodosClosedLimitBoundsClosedButKeepsOpenAndWholeListNumbers(t *testing.
 		}
 	}
 	var closedNext struct {
-		Todos      []listedTodo         `json:"todos"`
-		NextCursor string               `json:"closed_next_cursor"`
-		HasMore    bool                 `json:"closed_has_more"`
-		Board      *todoBoardProjection `json:"board"`
+		Todos      []listedTodo                       `json:"todos"`
+		NextCursor string                             `json:"closed_next_cursor"`
+		HasMore    bool                               `json:"closed_has_more"`
+		Board      *assistantwire.TodoBoardProjection `json:"board"`
 	}
 	if err := json.Unmarshal(boundedBody, &closedNext); err != nil {
 		t.Fatal(err)
@@ -383,27 +383,27 @@ func TestTodosClosedLimitBoundsClosedButKeepsOpenAndWholeListNumbers(t *testing.
 	boardIDs := map[string]bool{}
 	for _, group := range closedNext.Board.StatusGroups {
 		for _, entry := range group.Entries {
-			boardIDs[entry.TodoID] = true
-			for _, id := range entry.FoldedChildIDs {
-				boardIDs[id] = true
+			boardIDs[string(entry.TodoID)] = true
+			for _, id := range entry.FoldedChildIds {
+				boardIDs[string(id)] = true
 			}
-			for _, id := range entry.SurfacedChildIDs {
-				boardIDs[id] = true
+			for _, id := range entry.SurfacedChildIds {
+				boardIDs[string(id)] = true
 			}
 		}
 	}
 	for _, group := range closedNext.Board.DirectionGroups {
-		for _, id := range group.TodoIDs {
-			boardIDs[id] = true
+		for _, id := range group.TodoIds {
+			boardIDs[string(id)] = true
 		}
 	}
 	for _, node := range closedNext.Board.SidebarTree {
-		boardIDs[node.TodoID] = true
-		for _, id := range node.ChildIDs {
-			boardIDs[id] = true
+		boardIDs[string(node.TodoID)] = true
+		for _, id := range node.ChildIds {
+			boardIDs[string(id)] = true
 		}
-		for _, id := range node.SurfacedChildIDs {
-			boardIDs[id] = true
+		for _, id := range node.SurfacedChildIds {
+			boardIDs[string(id)] = true
 		}
 	}
 	for _, id := range []string{"todo_bench000000", "todo_bench000001", "todo_bench000002"} {

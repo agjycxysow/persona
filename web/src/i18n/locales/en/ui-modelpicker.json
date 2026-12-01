@@ -1,6 +1,7 @@
 {
   "not_in_list": "Not in the list",
   "default": "Default",
+  "current_default": "Current default",
   "loading": "Loading models…",
   "load_failed": "Couldn't load models",
   "retry": "Retry",

@@ -10,5 +10,7 @@
   "features_activation": "Right away, in every tab of this browser.",
   "features_rollback": "Turn it back on. Nothing was deleted, so everything is where you left it.",
   "module_voice": "Voice chat",
-  "module_voice_hint": "Start a voice chat with Persona or an Agent from the composer, with live captions."
+  "module_voice_hint": "Start a voice chat with Persona or an Agent from the composer, with live captions.",
+  "module_weekly_review": "Weekly review",
+  "module_weekly_review_hint": "Persona looks back over your week and presents it page by page."
 }

@@ -1202,6 +1202,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
   work shows "Tool 5". Use timeout-bounded waits, not success-only `until grep`.
 - Hand-off write-back card (#5932): `MOCK_TASKS=1 MOCK_HANDOFF_CARD=1` puts an item handed to the main conversation, with that conversation's reply suggestion, into the Inbox and its write-back card into the main conversation's feed, so the chat draws the card and "Wrap up: 示例客户" over the composer; confirming the card files the item as replied. `MOCK_HANDOFF_CARD=sent` starts with the reply sent.
 - Hand to AI per source (#2121): `MOCK_INBOX_EVENTS=1 MOCK_EVENT_MUTES=1` gives three events their mute options. The two mail notifications ("构建失败：主分支" and "会议室变更通知") share one sender, so handing one off preselects that target, marked Last time, on the other (`InboxHandOffBarTests`). With `MOCK_INBOX_EVENTS=legacy MOCK_EVENT_MUTES=1` the same two open as plain item pages, and `InboxHandOffSheetTests` checks the Hand to AI sheet the same way.
+- Try again on failed handling (#19152): with `MOCK_INBOX_EVENTS=1`, `POST /api/v1/inbox/{id}/retry` puts the failed event `lark:oc_demo6:600` back to looking with "请 AI 分身再试一次" in its chain, and answers 409 `inbox_retry_stale` with the item for anything not failed; `GET /mock/inbox_retry` lists the requests. `MOCK_INBOX_RETRY=old` answers 404, as a hub from before the route; the apps then send "请再试一次。" as an instruction at `version: 0`, which the mock's `/suggestion` takes on an event with no suggestion, as the hub does. UI suite `InboxDetailTimelineUITests/testTryAgainAsksTheHubToRetryTheHandling` taps Try again and checks one retry request and no instruction in `/mock/sent`.
 - GitHub thread page (#1055): `MOCK_GITHUB_INBOX=1`, `-tab mail -openInboxItem github:review12` opens fictional example-org/example-repo#12:
   header (status/branches/three labels), Markdown description, request-changes/approve reviews, inline comment/reply, three checks (failed test logs), events.
   Comments are in `/mock/sent` and appended to timeline. `github:ci7` (CI failure) isn't a PR, opens hub-collected text. Data: `gh_thread_page` in `scripts/mock/github_mock.py`.
@@ -1660,6 +1661,25 @@ Idle-space ordering (`QuietSpaceOrderTests`, #2443): `MOCK_QUIET=order PORT=<por
 `TEST_RUNNER_PERSONA_QUIET_ORDER_HUB=<mock URL>`, `-only-testing:PersonaUITests/QuietSpaceOrderTests`.
 Fixture tab order 41 / 52 / 1 minutes ago must expand as 1 / 41 / 52; cards, compact list, collapse/reopen covered.
 `TEST_RUNNER_PERSONA_UI_STYLE=glass|beautiful` plus actual light/dark covers ordinary cards/capsules; `TEST_RUNNER_PERSONA_SHOTS=<directory>`, `TEST_RUNNER_PERSONA_STYLE` filename-only.
+
+The hub's space order (#19276, `scripts/mock/space_order_mock.py`): `MOCK_SESSIONS_LIST=1 MOCK_SPACE_ORDER=1 PORT=<port>`
+gives one computer a space that needs you, one finished and unseen, one working, two idle and a pinned Agent that needs
+you in one of the idle ones, and the hub's `sessions_space_order` (a pin's PUT sends the `sessions_list` hint with
+`space_order`); `=old` is the same fixture from an older hub, `=reverse` sends the order backwards so a shot shows the
+app drawing the hub's order, and `GET /mock/space_order` says how many pages asked for it. Pair with `-pairURL`, then
+`-tab dev -dev.grouping space`. Unit tests: `AgentSpaceOrderTests`.
+
+Idle spaces' long press and Agents outside any terminal (`IdleSpaceMenuUITests`, #19119): `MOCK_LOOSE=1 PORT=<port>` puts on
+Mac Studio an idle herdr space "course", an Agent with no space in its folder and two in folders of their own;
+`TEST_RUNNER_PERSONA_IDLE_SPACES_HUB=<mock URL>`, `-only-testing:PersonaUITests/IdleSpaceMenuUITests`. By Project lists one
+"course" with 2 Agents and a group each for notes and drafts; the long press on an idle row, a folder group and a space
+header opens the space's menu (on an iPad only the idle row's: the sidebar's foot covers the last rows).
+`TEST_RUNNER_PERSONA_SHOTS=<directory>` keeps the screens, `TEST_RUNNER_PERSONA_SHOT_TAG` names them.
+
+Close Space… and Archived Agents (`CloseSpaceUITests`, #19202): `MOCK_LOOSE=1 MOCK_AGENT_ARCHIVES=1 MOCK_SPACE_DIRTY=2 PORT=<port>`,
+`TEST_RUNNER_PERSONA_CLOSE_SPACE_HUB=<mock URL>`, `-only-testing:PersonaUITests/CloseSpaceUITests`: the "course" space's long press,
+the sheet from the mock's preview (two Agents, two uncommitted files), the close, its Undo, a second close, and one Agent restored from
+Agents › ⋯ › Archived Agents. Same `TEST_RUNNER_PERSONA_SHOTS` / `TEST_RUNNER_PERSONA_SHOT_TAG`.
 
 Quick filters (All / Needs you / Unread / Working, counts follow machine filter), compact list (≥2.5× card rows, persisted across restart), space-title collapse (state counts remain,
 persisted; collapse/expand all; collapsed-space ⋯ Open Space), space ⋯ Mark All as Seen (N), browsing Unread keeps seen entries until reselecting filter,

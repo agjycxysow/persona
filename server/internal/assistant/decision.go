@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Decisions the owner can answer (#3804, docs/assistant/todos.md "Decisions the owner can answer"). A supervised task
@@ -70,11 +71,7 @@ var (
 
 // DecisionOption is one option of a decision: its optional stable id, its
 // localizable label, and what choosing it leads to.
-type DecisionOption struct {
-	ID      string `json:"id,omitempty"`
-	Label   string `json:"label"`
-	LeadsTo string `json:"leads_to"`
-}
+type DecisionOption = assistantwire.TodoDecisionOption
 
 // Legacy terminal controls use either the action followed by its location or the terminal followed
 // by its Resume control. Match a complete instruction so an alternative, negation, or a different
@@ -206,13 +203,26 @@ func cleanDecisionText(s string) string {
 // readDecision checks a review's decision: every part there, the recommended option first among two to four. The
 // error names everything missing at once, and what to do when nothing needs the owner.
 func readDecision(why, reason, recommend, cost string, options []DecisionOption) (reviewDecision, error) {
+	return readDecisionForPolicy(why, reason, recommend, cost, options, false)
+}
+
+func readDecisionForPolicy(why, reason, recommend, cost string, options []DecisionOption, modelLed bool) (reviewDecision, error) {
 	d := reviewDecision{WhyOwner: strings.TrimSpace(why), Reason: clip(cleanDecisionText(reason), decisionReasonMaxRunes), Recommend: clip(oneLine(recommend), 120),
 		CostOfWaiting: clip(oneLine(cost), decisionCostOfWaitingMaxRunes)}
 	for _, o := range options {
 		o.Label, o.LeadsTo = clip(oneLine(o.Label), 120), clip(oneLine(o.LeadsTo), decisionOptionLeadsToMaxRunes)
+		if modelLed && o.Label != "" && o.LeadsTo == "" {
+			o.LeadsTo = o.Label
+		}
 		if o.Label != "" || o.LeadsTo != "" {
 			d.Options = append(d.Options, o)
 		}
+	}
+	if modelLed && d.Recommend == "" && len(d.Options) >= 2 && d.Options[0].Label != "" {
+		d.Recommend = d.Options[0].Label
+	}
+	if modelLed && d.CostOfWaiting == "" {
+		d.CostOfWaiting = "Delayed until decided."
 	}
 	var missing []string
 	if !slices.Contains(whyOwners, d.WhyOwner) {
@@ -227,7 +237,7 @@ func readDecision(why, reason, recommend, cost string, options []DecisionOption)
 	switch n := len(d.Options); {
 	case n < 2 || n > 4:
 		missing = append(missing, "options (2 to 4, the recommended first, each {label, leads_to})")
-	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || o.LeadsTo == "" }):
+	case slices.ContainsFunc(d.Options, func(o DecisionOption) bool { return o.Label == "" || (!modelLed && o.LeadsTo == "") }):
 		missing = append(missing, "options (each needs a label and leads_to: what choosing it leads to)")
 	case d.Recommend != "":
 		i := slices.IndexFunc(d.Options, func(o DecisionOption) bool { return o.Label == d.Recommend })
@@ -252,21 +262,12 @@ func readDecision(why, reason, recommend, cost string, options []DecisionOption)
 // conversation; Title its name, "" when it has none), when, and the owner's message that led to it (the one its brief
 // froze, else the first one they typed to the task). ByAssistant: the
 // to-do records no message of the owner's, so it is told as started by the assistant, not guessed.
-type askFrom struct {
-	Conversation string    `json:"conversation,omitempty"`
-	Title        string    `json:"title,omitempty"`
-	Main         bool      `json:"main,omitempty"`
-	At           time.Time `json:"at"`
-	Message      string    `json:"message,omitempty"`
-	ByAssistant  bool      `json:"by_assistant,omitempty"`
-	// StartedBy: who started it when the task's brief says so and it was not the owner (assistant, leader, routine, hub).
-	StartedBy string `json:"started_by,omitempty"`
-}
+type askFrom = assistantwire.TodoDecisionOrigin
 
 // decisionBackground is what the hub adds to task t's decision: where it came from, and where it stands (its latest
 // agent's closeout when it wrote one, else its work line; "" when neither is known).
 func (s *Service) decisionBackground(ctx context.Context, t Todo) (*askFrom, string) {
-	from := &askFrom{Conversation: t.Origin, At: t.CreatedAt, ByAssistant: true}
+	from := &askFrom{Conversation: wireids.ConversationID(t.Origin), At: t.CreatedAt, ByAssistant: true}
 	here := s.settings(ctx)
 	if t.Origin != "" && t.Origin == here.Main {
 		from.Main = true
@@ -634,7 +635,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 }
 
 // routeDecisionAnswer is an explicitly addressed chat answer, not an inference from arbitrary conversation text.
-// The original round fences stale tabs; only a delivered, recorded answer ends the pending decision.
+// The original round fences stale tabs. A recurring check's answer is recorded for the supervisor and returns no routed item.
 func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, asked, text string) (FeedItem, error) {
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
@@ -657,9 +658,9 @@ func (s *Service) routeDecisionAnswer(ctx context.Context, conversation, id, ask
 }
 
 // answerDecisionText is the owner's own words answering task id's decision (asked: its round) from the asks route
-// (todo_asks_routes.go), which names no conversation: the words go where the hub's other relays to the task go, and
-// words no Agent can receive are still the owner's answer, recorded and handed to the supervisor as a chosen option
-// is (result.undelivered). A zero result means the round is over.
+// (todo_asks_routes.go), which names no conversation. A recurring check's answer goes to the supervisor. Other words
+// go where the hub's relays to the task go. If no Agent can receive them, the answer is recorded and handed to the
+// supervisor (result.undelivered). A zero result means the round is over.
 func (s *Service) answerDecisionText(ctx context.Context, id, asked, text string) (acceptResult, error) {
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
@@ -718,10 +719,10 @@ func (a *acceptAsk) manualTerminalAnswer(text string, agents []TodoAgent) bool {
 	return matches(a.Recommend) || slices.ContainsFunc(a.Options, func(o DecisionOption) bool { return matches(o.Label) })
 }
 
-// answerDecisionTextLocked answers task t's decision with text, its caller holding t's action lock: relayed to its
-// Agent in its origin conversation (none for a to-do no conversation opened, as chooseOption relays), recorded as a
-// manual decision whose source is the routed item, the round ended. undeliverable: words no Agent can take are
-// recorded and handed to the supervisor instead of failing. A zero result means the round is over.
+// answerDecisionTextLocked records the owner's text and ends the round under t's action lock. For a recurring check
+// it signals the supervisor. For an ordinary decision it relays to the Agent, using the routed item as the record's
+// source. If undeliverable is true, words no Agent can take are recorded for the supervisor. A zero result means
+// the round is over.
 func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t Todo, asked, text string, undeliverable bool) (FeedItem, acceptResult, error) {
 	id := t.ID
 	a, err := s.askRound(ctx, id, asked)
@@ -752,21 +753,25 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 		s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", decisionText(text), decisionTextRecorded)
 		return FeedItem{}, acceptResult{taken: true, supervisorHandled: true}, nil
 	}
-	item, sendErr := s.routeToTaskChecked(ctx, t.Origin, id, text, func(cur Todo) bool {
-		return cur.DoneAt == nil && !acceptAskStale(a, cur)
-	})
-	if sendErr != nil {
-		if !undeliverable || !decisionWaitsForSupervisor(sendErr) {
-			return FeedItem{}, acceptResult{}, sendErr
+	var item FeedItem
+	var sendErr error
+	if a.Check == "" {
+		item, sendErr = s.routeToTaskChecked(ctx, t.Origin, id, text, func(cur Todo) bool {
+			return cur.DoneAt == nil && !acceptAskStale(a, cur)
+		})
+		if sendErr != nil {
+			if !undeliverable || !decisionWaitsForSupervisor(sendErr) {
+				return FeedItem{}, acceptResult{}, sendErr
+			}
+			s.logf("task %s: decision in words to agent: %v", id, sendErr)
 		}
-		s.logf("task %s: decision in words to agent: %v", id, sendErr)
 	}
 	at := decisionNow()
 	row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: id,
 		Question: cmp.Or(a.Reason, i18n.T(s.botLang(ctx), "assistant-reports.verdict_decide")),
 		Choice:   decisionText(text), Source: db.DecisionManual, SourceMessage: item.ID, CreatedAt: at}
 	if _, err := s.insertDecision(ctx, st, row); err != nil {
-		if sendErr == nil { // its Agent has the words: say so, never "nothing was taken" (the to-do may be gone by now)
+		if a.Check == "" && sendErr == nil { // The Agent already has the words.
 			err = wordsSent{err}
 		}
 		return FeedItem{}, acceptResult{}, err
@@ -775,14 +780,22 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	s.decisionsChanged(ctx, id, at)
 	result := acceptSucceeded()
 	delivery := decisionTextAgent
-	if sendErr != nil {
+	switch {
+	case a.Check != "":
+		delivery = decisionTextRecorded
+		if err := s.checkDecided(ctx, t, a, row.Choice, false); err != nil {
+			return FeedItem{}, acceptResult{}, err
+		}
+	case sendErr != nil:
 		delivery = decisionTextRecorded
 		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, text, sendErr)
 		if err != nil {
 			return FeedItem{}, acceptResult{}, err
 		}
-	} else if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
-		return FeedItem{}, acceptResult{}, wordsSent{err}
+	default:
+		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
+			return FeedItem{}, acceptResult{}, wordsSent{err}
+		}
 	}
 	s.endAskWithTextDelivery(ctx, id, a.AskedAt, "", row.Choice, delivery)
 	return item, result, nil

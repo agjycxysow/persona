@@ -149,7 +149,7 @@ export const CLIENT_VERSION = "1";
  */
 export const CLIENT_PONG_TIMEOUT = 45;
 // Keep the socket replay features at 4–6 so the store can reuse them without repeating their strings.
-export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "approval_mirrors", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views"];
+export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "approval_mirrors", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views", "counts_view"];
 
 // A read the hub has not answered by then fails instead of loading forever (#4492): a restarting hub, a stuck node or a
 // half-dead network. Longer than the hub's own cut-offs for asking a computer (30–40 s), so when the hub has an error
@@ -565,6 +565,10 @@ function hubWorded(e: ApiError): boolean {
 
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
+    // Prefer the hub's localized, computer-named explanation when provided (5xx computer calls & mode refusals),
+    // keeping HTTP status and X-Request-Id as secondary detail on 5xx.
+    const um = typeof e.body.user_message === "string" ? e.body.user_message.trim() : "";
+    if (um) return e.status >= 500 && e.status < 600 ? `${um} (HTTP ${e.status}${e.requestId ? `, ${e.requestId}` : ""})` : um;
     const business = businessFailureText(e);
     if (business) return business;
     // Keep both the status and the original reason for diagnostics and existing error-specific explanations.

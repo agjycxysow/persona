@@ -89,6 +89,10 @@ const (
 	// MethodRetireCall forwards only session.stop_if_idle and propagates cancellation.
 	// An old manager refuses it; unlike a file call, it has no unconditional fallback.
 	MethodRetireCall = "devices.retire_call"
+	// MethodReadCall forwards strictly idempotent read-only node queries and propagates
+	// caller cancellation end-to-end (hub -> manager -> node), falling back to MethodCall
+	// only when an older manager returns unknown method (#18578 PR-3).
+	MethodReadCall = "devices.read_call"
 	// EventNotify {machine_id, event, params}: a one-way event to a node (terminal input, a port's bytes).
 	EventNotify = "devices.notify"
 	// EventConfig Config: what the hub hands the manager changed (an entry added on the admin page, the mesh, the
@@ -130,6 +134,7 @@ var (
 	CallMethod                 = buswire.Method[NodeCall, json.RawMessage]{Name: MethodCall}
 	FileCallMethod             = buswire.Method[NodeCall, json.RawMessage]{Name: MethodFileCall}
 	RetireCallMethod           = buswire.Method[NodeCall, json.RawMessage]{Name: MethodRetireCall}
+	ReadCallMethod             = buswire.Method[NodeCall, json.RawMessage]{Name: MethodReadCall}
 	AcceptMethod               = buswire.Method[Accept, buswire.None]{Name: MethodAccept}
 	UpdateNodesMethod          = buswire.Method[buswire.None, buswire.None]{Name: MethodUpdateNodes}
 	PairConnectorMethod        = buswire.Method[PairConnector, PairConnectorReply]{Name: MethodPairConnector}
@@ -146,6 +151,46 @@ var (
 type MachineEngine struct {
 	MachineID string              `json:"machine_id"`
 	Choice    *proto.EngineChoice `json:"choice,omitempty"`
+}
+
+var readCallMethodList = []string{
+	"session.items",
+	"session.get",
+	"sessions.list",
+	"session.transcript",
+	"file.list",
+	"file.read",
+	"file.stat",
+	"file.search",
+	"git.status",
+	"git.diff",
+	"git.log",
+	"worktree.status",
+	"node.info",
+	"node.doctor",
+	"proc.list",
+	"services.list",
+	"storage.list",
+	"network.list",
+	"skills.list",
+}
+
+// IsReadCallMethod reports whether a node RPC method is a side-effect-free read that is safe to
+// route over devices.read_call with end-to-end cancellation propagation (#18578 PR-3).
+func IsReadCallMethod(method string) bool {
+	for _, m := range readCallMethodList {
+		if m == method {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadCallMethods returns the allowlisted read-only node methods that accept cancellation.
+func ReadCallMethods() []string {
+	out := make([]string, len(readCallMethodList))
+	copy(out, readCallMethodList)
+	return out
 }
 
 // CodeNotOwnList: the manager does not keep its own list of computers (the hub did not hand it MachinesOwn, or its
@@ -590,22 +635,32 @@ var TransferRoutes = []string{
 
 // MetricsRoutes are the machines' monitoring's routes (internal/devices metrics.go), relayed the same way: every
 // machine's latest sample and its last hour, one machine's history, the token usage (all, one machine's range, the
-// history: the days, the last days by the hour, and by project: usage_projects.go).
+// history: the days, one day by machine and by model, the last days by the hour, and by project: usage_projects.go).
 var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
 	"GET /api/v1/usage",
 	"GET /api/v1/usage/days",
+	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)
 	"GET /api/v1/usage/hours",
 	"GET /api/v1/usage/projects",
 	"GET /api/v1/usage/projects/detail",
 }
 
+// The usage dialog's routes (docs/server/usage-windows.md "Account details" and "Refresh now"): the accounts under the
+// email and plan local collectors reported, and Refresh now. The hub relays them for a user's own device only.
+const (
+	UsageDetailsRoute = "GET /api/v1/usage/windows/details"
+	UsageRefreshRoute = "POST /api/v1/usage/windows/refresh"
+)
+
 // UsageRoutes are the subscription usage windows' routes (internal/devices usagewindows.go, docs/server/usage-windows.md),
 // relayed the same way: the manager asks the machines it connects and the account-pool gateways, and merges them.
 var UsageRoutes = []string{
 	"GET /api/v1/usage/windows",
+	UsageDetailsRoute,
+	UsageRefreshRoute,
 }
 
 // AdminUsageRoutes are the admin UI's usage sources page (internal/devices admin_usage.go): the hub relays them from
@@ -621,10 +676,11 @@ var AdminUsageRoutes = []string{
 
 // Error codes that cross the bus (the node's own coded errors go through as they are).
 const (
-	CodeNoDevice       = "no_device"       // the manager has no such machine
-	CodeMachineOffline = "machine_offline" // its node is not connected
-	CodeNodeClosed     = "node_closed"     // the connection to its node dropped during the call
-	CodeDeadline       = "deadline"        // the call's time ran out with the node on it (it may have done it)
+	CodeNoDevice         = "no_device"         // the manager has no such machine
+	CodeMachineOffline   = "machine_offline"   // its node is not connected
+	CodeNodeReconnecting = "node_reconnecting" // the connection to its node just dropped and is reconnecting; nothing was sent
+	CodeNodeClosed       = "node_closed"       // the connection to its node dropped during the call
+	CodeDeadline         = "deadline"          // the call's time ran out with the node on it (it may have done it)
 	// CodeHandoffRefused: secret.stage, or a session.start with a secret_ticket, asked by the hub or another manager:
 	// only the manager that connects the computer makes a hand-off, after its own card (docs/extensions/secret-providers.md).
 	CodeHandoffRefused = "handoff_refused"

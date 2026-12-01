@@ -131,16 +131,22 @@ func (s *Store) ClaimLegacyExternalInbox(ctx context.Context, events []assistant
 	return err == nil, err
 }
 
-// WithExternalInboxSweep serializes planning and delivery across overlapping manager
-// processes. The lock's transaction holds no rows while the worker calls a model or node.
-func (s *Store) WithExternalInboxSweep(ctx context.Context, run func() error) error {
-	return s.database.Transaction(ctx, func(tx pgx.Tx) error {
-		var locked bool
-		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(15517, 0)`).Scan(&locked); err != nil || !locked {
-			return err
-		}
-		return run()
-	})
+const externalInboxSweepLeaseName = "persona.external_inbox_sweep"
+
+// AcquireExternalInboxSweepLease claims the named background lease that serializes external inbox
+// planning and delivery across overlapping manager processes without holding a DB transaction (#18578).
+func (s *Store) AcquireExternalInboxSweepLease(ctx context.Context, holder string, ttl time.Duration) (*db.ManagerBackgroundLease, error) {
+	return s.database.AcquireManagerBackgroundLease(ctx, externalInboxSweepLeaseName, holder, ttl)
+}
+
+// RenewExternalInboxSweepLease extends the active external inbox sweep lease between checkpoints.
+func (s *Store) RenewExternalInboxSweepLease(ctx context.Context, lease *db.ManagerBackgroundLease, ttl time.Duration) error {
+	return s.database.RenewManagerBackgroundLease(ctx, lease, ttl)
+}
+
+// ReleaseExternalInboxSweepLease releases the external inbox sweep lease held by this sweep.
+func (s *Store) ReleaseExternalInboxSweepLease(ctx context.Context, lease *db.ManagerBackgroundLease) error {
+	return s.database.ReleaseManagerBackgroundLease(ctx, lease)
 }
 
 func (s *Store) ReadyExternalInboxEvents(ctx context.Context, now time.Time, limit int) ([]assistantwire.ExternalInboxWork, error) {

@@ -33,7 +33,7 @@ func TestParseMessageThreadingHeaders(t *testing.T) {
 			raw := "From: a@example.com\r\nSubject: s\r\n" + tc.headers + "\r\nbody\r\n"
 			msg := &MailMessage{References: []string{}}
 			parseMessage([]byte(raw), msg)
-			if msg.MessageID != tc.messageID || msg.InReplyTo != tc.inReplyTo || !slices.Equal(msg.References, tc.references) {
+			if msg.MessageID.String() != tc.messageID || msg.InReplyTo != tc.inReplyTo || !slices.Equal(msg.References, tc.references) {
 				t.Fatalf("Message-ID %q, In-Reply-To %q, References %q; want %q, %q, %q",
 					msg.MessageID, msg.InReplyTo, msg.References, tc.messageID, tc.inReplyTo, tc.references)
 			}

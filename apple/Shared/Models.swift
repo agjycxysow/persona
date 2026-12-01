@@ -777,9 +777,6 @@ nonisolated struct Launcher: Codable, Identifiable, Hashable, Sendable {
     var runtimeAgent: String? { agentType?.isEmpty == false ? agentType : agent }
     /// Starting it needs a first message: a Codex on a computer that cannot open it without one.
     var needsFirstMessage: Bool { isCodex && promptOptional != true }
-    /// It runs omp (docs/integrations/omp.md): omp's own config.yml picks its model and thinking level, so a start on it
-    /// takes no permission mode, effort, ultracode or model, and its first message goes with the start.
-    var isOmp: Bool { runtimeAgent == "omp" }
 
     enum CodingKeys: String, CodingKey {
         case name, model, agent, assistant, health, source
@@ -881,6 +878,74 @@ nonisolated struct UnavailableLauncher: Codable, Identifiable, Hashable, Sendabl
     }
 }
 
+/// Server catalog defaults for an Antigravity Orchestrator model (`orchestrator` on `AgentModel`).
+nonisolated struct OrchestratorSpec: Codable, Hashable, Sendable {
+    var defaultPlanner: String? = nil
+    var defaultExecutor: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case defaultPlanner = "default_planner"
+        case defaultExecutor = "default_executor"
+    }
+}
+
+/// Selected planner and executor sub-models for an Antigravity Orchestrator model (`orchestrator` wire object).
+nonisolated struct OrchestratorConfig: Codable, Hashable, Sendable {
+    var planner: String? = nil
+    var executor: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case planner, executor
+    }
+
+    init(planner: String? = nil, executor: String? = nil) {
+        self.planner = planner
+        self.executor = executor
+    }
+
+    var isEmpty: Bool { Self.clean(planner) == nil && Self.clean(executor) == nil }
+
+    func normalized() -> OrchestratorConfig? {
+        let p = Self.clean(planner)
+        let e = Self.clean(executor)
+        guard p != nil || e != nil else { return nil }
+        return OrchestratorConfig(planner: p, executor: e)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let planner = Self.clean(planner) { try c.encode(planner, forKey: .planner) }
+        if let executor = Self.clean(executor) { try c.encode(executor, forKey: .executor) }
+    }
+
+    private static func clean(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+}
+
+/// Local CLI configuration defaults reported for an unmanaged launcher without exposing host paths.
+nonisolated struct LocalCLIDefault: Codable, Hashable, Sendable {
+    var model: String?
+    var modelName: String?
+    var effort: String?
+    var orchestrator: OrchestratorConfig? = nil
+    var originFile: String?
+    var settingsTarget: String?
+    var warning: String?
+    var ignoredModel: String?
+    var suggestedModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case model, effort, orchestrator, warning
+        case modelName = "model_name"
+        case originFile = "origin_file"
+        case settingsTarget = "settings_target"
+        case ignoredModel = "ignored_model"
+        case suggestedModel = "suggested_model"
+    }
+}
+
 /// What a launcher's agent offers in its own /model menu (`GET /api/v1/machines/{id}/launchers/{name}/models`,
 /// docs/assistant/model-config.md「Choosing a model for a new Agent」): Claude Code's aliases and its gateway's models, or Codex's model/list.
 nonisolated struct LauncherModels: Codable, Hashable, Sendable {
@@ -895,10 +960,12 @@ nonisolated struct LauncherModels: Codable, Hashable, Sendable {
 
     /// The node confirms this launcher and host can honor a model for this start. Absent on older nodes.
     var supportsStartModel: Bool? = nil
+    var localDefault: LocalCLIDefault? = nil
 
     enum CodingKeys: String, CodingKey {
         case agent, models, locked, machine
         case supportsStartModel = "supports_start_model"
+        case localDefault = "local_default"
     }
 
     /// The agent takes a model ID typed by hand (#1644): Claude Code's `--model` / `/model` and Codex's `--model` take any
@@ -930,14 +997,19 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
     /// Other spellings the hub folded into this row because they run the same model and context window (#10365).
     /// Absent from an older hub, which lists every spelling as its own row.
     var aliases: [String]?
+    /// Map of effort level -> effort-suffixed model ID for launchers like Antigravity.
+    var effortModels: [String: String]? = nil
+    /// Default planner/executor role models reported for Antigravity Orchestrator catalog entries.
+    var orchestrator: OrchestratorSpec? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, resolved, efforts, custom, aliases
-        case isDefault = "default", defaultEffort = "default_effort"
+        case id, name, description, resolved, efforts, custom, aliases, orchestrator
+        case isDefault = "default", defaultEffort = "default_effort", effortModels = "effort_models"
     }
 
     init(id: String, name: String, description: String? = nil, resolved: String? = nil, isDefault: Bool = false,
-         efforts: [String]? = nil, defaultEffort: String? = nil, custom: Bool = false, aliases: [String]? = nil) {
+         efforts: [String]? = nil, defaultEffort: String? = nil, custom: Bool = false, aliases: [String]? = nil,
+         effortModels: [String: String]? = nil, orchestrator: OrchestratorSpec? = nil) {
         self.id = id
         self.name = name
         self.description = description
@@ -947,6 +1019,8 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
         self.defaultEffort = defaultEffort
         self.custom = custom
         self.aliases = aliases
+        self.effortModels = effortModels
+        self.orchestrator = orchestrator
     }
 
     init(from decoder: Decoder) throws {
@@ -960,6 +1034,8 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
         defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
         custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
         aliases = try c.decodeIfPresent([String].self, forKey: .aliases)
+        effortModels = try c.decodeIfPresent([String: String].self, forKey: .effortModels)
+        orchestrator = try c.decodeIfPresent(OrchestratorSpec.self, forKey: .orchestrator)
     }
 }
 
@@ -1024,6 +1100,9 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
     var rewind: Bool?
     /// Rewind Code and Chat as well (`rewind_code`).
     var rewindCode: Bool?
+    /// In-place message editing (`edit_in_place`, #18238): server supports `target_item_id`, `edit_group_id`,
+    /// `reuse_images_from_item_id`, and historical branch endpoints.
+    var editInPlace: Bool?
     /// The permission modes an agent that is not Claude Code's takes (#8261, `permission_modes`: Paseo's Grok, OpenCode
     /// or Codex): `default`, its own approval, and `bypassPermissions` where it has an Allow Everything
     /// (`Session.listedModes`). Nil from an older node, on any other row, or a value this app cannot read.
@@ -1032,6 +1111,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case read, send, interrupt, approve, terminal, attach, modes, takeover, close, rename, model, rewind
         case rewindCode = "rewind_code"
+        case editInPlace = "edit_in_place"
         case permissionModes = "permission_modes"
     }
 
@@ -1050,6 +1130,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         model = try? c.decodeIfPresent(Bool.self, forKey: .model)
         rewind = try? c.decodeIfPresent(Bool.self, forKey: .rewind)
         rewindCode = try? c.decodeIfPresent(Bool.self, forKey: .rewindCode)
+        editInPlace = try? c.decodeIfPresent(Bool.self, forKey: .editInPlace)
         permissionModes = try? c.decodeIfPresent([String].self, forKey: .permissionModes)
     }
 }
@@ -1257,6 +1338,12 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     var assistant: Bool
     /// An assistant conversation moved out of the sidebar (listed under Archived; nothing is deleted).
     var archived: Bool? = nil
+    /// Guest conversation flag (`guest`, #18238); guest sessions do not support rewind or in-place editing.
+    var guest: Bool? = nil
+    /// Runtime/model switch currently in flight (`switching`, #18238); transiently blocks rewind/edit.
+    var switching: Bool? = nil
+    /// Server-reported pending input awaiting delivery (`pending_input`, #18238); transiently blocks rewind/edit.
+    var pendingInput: Bool? = nil
     /// Manager-owned visibility; active supervised tasks are exempt.
     var hiddenByDirectory: Bool? = nil
     /// The assistant's space it belongs to (the hub's `space`, docs/assistant/health.md): `healthSpace` for a health conversation,
@@ -1691,7 +1778,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case ultracode, ultracodeNote = "ultracode_note", ultracodePending = "ultracode_pending", ultracodeLostAt = "ultracode_lost_at"
         case repoRoot = "repo_root", worktree, branch
         case machineID = "machine_id", sessionID = "session_id", paneID = "pane_id", tabID = "tab_id",
-             workspaceID = "workspace_id", agentName = "agent_name", startedByPersona = "started_by_persona", assistant, archived, state, view,
+             workspaceID = "workspace_id", agentName = "agent_name", startedByPersona = "started_by_persona", assistant, archived, guest, switching, pendingInput = "pending_input", state, view,
              assistantSpace = "space",
              spaceKind = "space_kind", host, spaceID = "space_id", spaceName = "space_name", spaceIndex = "space_index", parentSpaceID = "parent_space_id",
              slotID = "slot_id", slotName = "slot_name", slotIndex = "slot_index", paneIndex = "pane_index", seenAt = "seen_at", stateSince = "state_since", queued, background, loop, goal, subagents, workflows, ports,
@@ -1776,6 +1863,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
             ?? legacy.decodeIfPresent(Bool.self, forKey: HubNaming.Field(LegacyNames.startedByField)) ?? false
         assistant = try c.decodeIfPresent(Bool.self, forKey: .assistant) ?? false
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived)
+        guest = try? c.decodeIfPresent(Bool.self, forKey: .guest)
+        switching = try? c.decodeIfPresent(Bool.self, forKey: .switching)
+        pendingInput = try? c.decodeIfPresent(Bool.self, forKey: .pendingInput)
         hiddenByDirectory = try c.decodeIfPresent(Bool.self, forKey: .hiddenByDirectory)
         assistantSpace = try c.decodeIfPresent(String.self, forKey: .assistantSpace).flatMap { $0.isEmpty ? nil : $0 }
         spaceKind = try c.decodeIfPresent(String.self, forKey: .spaceKind)
@@ -2663,10 +2753,64 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     var botmux: [BotmuxMessage]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case items, tools, thoughts, until, images, tasks, changes, usage, botmux
+        case items, tools, thoughts, until, images, tasks, changes, usage, botmux, calls
         case toolViews = "tool_views"
         case supervisionUser = "supervision_user"
         case throughSeq = "through_seq", throughID = "through_id"
+    }
+
+    init(items: Int, tools: Int, thoughts: Int, until: Date? = nil, throughSeq: Int, throughID: String,
+         images: [FoldImage]? = nil, tasks: [FoldTasks]? = nil, supervisionUser: Bool? = nil,
+         changes: [FoldChange]? = nil, usage: [TokenUsage]? = nil, toolViews: [FoldToolView]? = nil,
+         botmux: [BotmuxMessage]? = nil) {
+        self.items = items
+        self.tools = tools
+        self.thoughts = thoughts
+        self.until = until
+        self.throughSeq = throughSeq
+        self.throughID = throughID
+        self.images = images
+        self.tasks = tasks
+        self.supervisionUser = supervisionUser
+        self.changes = changes
+        self.usage = usage
+        self.toolViews = toolViews
+        self.botmux = botmux
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let calls = (try? c.decodeIfPresent(Int.self, forKey: .calls)) ?? 0
+        items = (try? c.decodeIfPresent(Int.self, forKey: .items)) ?? calls
+        tools = (try? c.decodeIfPresent(Int.self, forKey: .tools)) ?? calls
+        thoughts = (try? c.decodeIfPresent(Int.self, forKey: .thoughts)) ?? 0
+        until = try? c.decodeIfPresent(Date.self, forKey: .until)
+        throughSeq = (try? c.decodeIfPresent(Int.self, forKey: .throughSeq)) ?? 0
+        throughID = (try? c.decodeIfPresent(String.self, forKey: .throughID)) ?? ""
+        images = try? c.decodeIfPresent([FoldImage].self, forKey: .images)
+        tasks = try? c.decodeIfPresent([FoldTasks].self, forKey: .tasks)
+        supervisionUser = try? c.decodeIfPresent(Bool.self, forKey: .supervisionUser)
+        changes = try? c.decodeIfPresent([FoldChange].self, forKey: .changes)
+        usage = try? c.decodeIfPresent([TokenUsage].self, forKey: .usage)
+        toolViews = try? c.decodeIfPresent([FoldToolView].self, forKey: .toolViews)
+        botmux = try? c.decodeIfPresent([BotmuxMessage].self, forKey: .botmux)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(items, forKey: .items)
+        try c.encode(tools, forKey: .tools)
+        try c.encode(thoughts, forKey: .thoughts)
+        try c.encodeIfPresent(until, forKey: .until)
+        try c.encode(throughSeq, forKey: .throughSeq)
+        try c.encode(throughID, forKey: .throughID)
+        try c.encodeIfPresent(images, forKey: .images)
+        try c.encodeIfPresent(tasks, forKey: .tasks)
+        try c.encodeIfPresent(supervisionUser, forKey: .supervisionUser)
+        try c.encodeIfPresent(changes, forKey: .changes)
+        try c.encodeIfPresent(usage, forKey: .usage)
+        try c.encodeIfPresent(toolViews, forKey: .toolViews)
+        try c.encodeIfPresent(botmux, forKey: .botmux)
     }
 }
 
@@ -2921,6 +3065,14 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     var toolViews: [ExtensionView]? = nil
     /// Display-only BotMux metadata; text remains the original transcript.
     var botmux: BotmuxMessage? = nil
+    /// True when this item precedes the last compaction boundary (`before_compact`, #18238).
+    var beforeCompact: Bool? = nil
+    /// True when this item belongs to a retired engine/host segment (`retired_segment`, #18238).
+    var retiredSegment: Bool? = nil
+    /// Version switcher metadata attached by the server on messages replaced by in-place edit (`branch_group`, #18238).
+    var branchGroup: BranchGroup? = nil
+    /// Present on `GET .../items/{iid}/full` when the requested item lives in an archived branch (`branch_ref`, #18238).
+    var branchRef: BranchRef? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, seq, ts, role, kind, text, image, queued, from, wake, fold, task, compact, injected, source, outcome, usage, model, botmux
@@ -2929,6 +3081,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
         case toolUseID = "tool_use_id", toolName = "tool_name", toolInput = "tool_input", isError = "is_error", fullSize = "full_size",
              clientMsgID = "client_msg_id", supervisionUser = "supervision_user"
         case toolViews = "tool_views"
+        case beforeCompact = "before_compact", retiredSegment = "retired_segment", branchGroup = "branch_group", branchRef = "branch_ref"
     }
 
     /// The text without the line the hub adds where it cut it (the app offers the whole text itself).

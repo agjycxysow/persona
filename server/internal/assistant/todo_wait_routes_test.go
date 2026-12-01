@@ -134,7 +134,7 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 		{
 			Todo: Todo{ID: "t1", Title: "Deploy release"},
 			ActiveBlockers: []assistantwire.TodoActiveBlocker{
-				{ID: "b1", Kind: assistantwire.TodoActiveBlockerKindExternalPR, TargetRef: "https://github.com/example/app/pull/77", State: assistantwire.TodoBlockerStateActive},
+				{ID: "b1", Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/app/pull/77", State: assistantwire.TodoBlockerStateActive},
 			},
 		},
 		{

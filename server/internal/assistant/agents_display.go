@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentlistview/agentlistviewadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -18,17 +19,29 @@ const agentsUseHerdrTabNameKey = "agents.use_herdr_tab_name"
 const agentsSortByActivityKey = "agents.sort_by_activity"
 const agentsShowFilterKey = "agents.show_filter"
 
+// The Agents list's grouping and sort (#18750): one choice every client follows, the words agentlistviewadapt knows.
+const agentsGroupingKey = "agents.grouping"
+const agentsSortKey = "agents.sort"
+
+// The Agents list's row style (#18851), the same words as the iPhone's.
+const agentsRowStyleKey = "agents.row_style"
+
 // agentsDisplay is the answer of GET / PUT display-settings. SortByActivity and ShowFilter are the effective values: the
 // saved choice, else manager.json's agents.sort_by_activity / agents.show_filter, else off.
 // BotmuxOwnerUnionID is the BotMux Owner Union ID, "" for none (agents_botmux_owner.go); always sent, so a client knows
-// this manager takes it.
+// this manager takes it. Grouping and Sort are the Agents list's (#18750), "" while nobody chose one; a saved Sort also
+// decides SortByActivity (on for updated only), and without one Sort follows a saved or configured SortByActivity
+// (updated on, structural off).
 type agentsDisplay struct {
-	ShowBotmux         bool                     `json:"show_botmux"`
-	Configured         bool                     `json:"configured"`
-	UseHerdrTabName    bool                     `json:"use_herdr_tab_name"`
-	SortByActivity     bool                     `json:"sort_by_activity"`
-	ShowFilter         bool                     `json:"show_filter"`
-	BotmuxOwnerUnionID proto.BotmuxOwnerUnionID `json:"botmux_owner_union_id"`
+	ShowBotmux         bool                         `json:"show_botmux"`
+	Configured         bool                         `json:"configured"`
+	UseHerdrTabName    bool                         `json:"use_herdr_tab_name"`
+	SortByActivity     bool                         `json:"sort_by_activity"`
+	ShowFilter         bool                         `json:"show_filter"`
+	BotmuxOwnerUnionID proto.BotmuxOwnerUnionID     `json:"botmux_owner_union_id"`
+	Grouping           assistantwire.AgentsGrouping `json:"grouping"`
+	Sort               assistantwire.AgentsSort     `json:"sort"`
+	RowStyle           assistantwire.AgentsRowStyle `json:"row_style"`
 }
 
 func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) {
@@ -44,8 +57,9 @@ func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) 
 	if err == nil {
 		_, err = st.Setting(ctx, agentsUseHerdrTabNameKey, &out.UseHerdrTabName)
 	}
+	activitySaved := false
 	if err == nil {
-		_, err = st.Setting(ctx, agentsSortByActivityKey, &out.SortByActivity)
+		activitySaved, err = st.Setting(ctx, agentsSortByActivityKey, &out.SortByActivity)
 	}
 	if err == nil {
 		_, err = st.Setting(ctx, agentsShowFilterKey, &out.ShowFilter)
@@ -53,7 +67,43 @@ func (s *Service) readAgentsDisplay(ctx context.Context) (agentsDisplay, error) 
 	if err == nil {
 		out.BotmuxOwnerUnionID, err = s.readBotmuxOwner(ctx)
 	}
+	if err == nil {
+		err = readAgentsListView(ctx, st, &out, activitySaved || agents.SortByActivity != nil)
+	}
 	return out, err
+}
+
+// readAgentsListView fills out's Grouping and Sort from what was saved (#18750). A saved word this version does not know
+// (written by a newer one) reads as unset. Without a saved sort, a saved or configured sort_by_activity (`activityKnown`)
+// stands for one.
+func readAgentsListView(ctx context.Context, st interface {
+	Setting(context.Context, string, any) (bool, error)
+}, out *agentsDisplay, activityKnown bool) error {
+	var grouping assistantwire.AgentsGrouping
+	found, err := st.Setting(ctx, agentsGroupingKey, &grouping)
+	if err != nil {
+		return err
+	}
+	if found {
+		out.Grouping, _ = agentlistviewadapt.Grouping(grouping)
+	}
+	var sort assistantwire.AgentsSort
+	if found, err = st.Setting(ctx, agentsSortKey, &sort); err != nil {
+		return err
+	}
+	if order, bad := agentlistviewadapt.Order(sort); found && bad == nil {
+		out.Sort, out.SortByActivity = order.Sort, order.SortByActivity
+	} else if activityKnown {
+		out.Sort = agentlistviewadapt.OrderOfActivity(out.SortByActivity).Sort
+	}
+	var style assistantwire.AgentsRowStyle
+	if found, err = st.Setting(ctx, agentsRowStyleKey, &style); err != nil {
+		return err
+	}
+	if found {
+		out.RowStyle, _ = agentlistviewadapt.RowStyle(style)
+	}
+	return nil
 }
 
 func (s *Service) useHerdrTabName(ctx context.Context) bool {
@@ -98,7 +148,11 @@ func (s *Service) agentsDisplayRoutes() {
 			ShowFilter      *bool `json:"show_filter"`
 			// BotmuxOwnerUnionID: a union_id (on_…, trimmed) or "" to clear it.
 			BotmuxOwnerUnionID *string `json:"botmux_owner_union_id"`
-			OnlyIfUnset        bool    `json:"only_if_unset"`
+			// Grouping and Sort: one of the words agentlistviewadapt knows (#18750); any other is a 400.
+			Grouping    *assistantwire.AgentsGrouping `json:"grouping"`
+			Sort        *assistantwire.AgentsSort     `json:"sort"`
+			RowStyle    *assistantwire.AgentsRowStyle `json:"row_style"`
+			OnlyIfUnset bool                          `json:"only_if_unset"`
 		}
 		err := decodeBody(w, r, &in, 1<<16)
 		sent := 0
@@ -107,12 +161,38 @@ func (s *Service) agentsDisplayRoutes() {
 				sent++
 			}
 		}
-		if in.BotmuxOwnerUnionID != nil {
-			sent++
+		for _, set := range []bool{in.BotmuxOwnerUnionID != nil, in.Grouping != nil, in.Sort != nil, in.RowStyle != nil} {
+			if set {
+				sent++
+			}
 		}
 		if err != nil || sent != 1 || in.OnlyIfUnset && in.ShowBotmux == nil {
-			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter or botmux_owner_union_id, with only_if_unset allowed for show_botmux"))
+			writeBodyErr(w, err, errors.New("send one of show_botmux, use_herdr_tab_name, sort_by_activity, show_filter, botmux_owner_union_id, grouping, sort or row_style, with only_if_unset allowed for show_botmux"))
 			return
+		}
+		var grouping assistantwire.AgentsGrouping
+		if in.Grouping != nil {
+			if grouping, err = agentlistviewadapt.Grouping(*in.Grouping); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		var style assistantwire.AgentsRowStyle
+		if in.RowStyle != nil {
+			if style, err = agentlistviewadapt.RowStyle(*in.RowStyle); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		// a sort and the older switch are saved together, the sort first: GET reads a saved sort before the switch
+		var order assistantwire.AgentsOrder
+		if in.Sort != nil {
+			if order, err = agentlistviewadapt.Order(*in.Sort); err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+		} else if in.SortByActivity != nil {
+			order = agentlistviewadapt.OrderOfActivity(*in.SortByActivity)
 		}
 		var owner proto.BotmuxOwnerUnionID
 		if in.BotmuxOwnerUnionID != nil {
@@ -140,8 +220,14 @@ func (s *Service) agentsDisplayRoutes() {
 			err = st.PutSetting(r.Context(), agentsShowBotmuxKey, *in.ShowBotmux)
 		} else if in.UseHerdrTabName != nil {
 			err = st.PutSetting(r.Context(), agentsUseHerdrTabNameKey, *in.UseHerdrTabName)
-		} else if in.SortByActivity != nil {
-			err = st.PutSetting(r.Context(), agentsSortByActivityKey, *in.SortByActivity)
+		} else if in.SortByActivity != nil || in.Sort != nil {
+			if err = st.PutSetting(r.Context(), agentsSortKey, order.Sort); err == nil {
+				err = st.PutSetting(r.Context(), agentsSortByActivityKey, order.SortByActivity)
+			}
+		} else if in.Grouping != nil {
+			err = st.PutSetting(r.Context(), agentsGroupingKey, grouping)
+		} else if in.RowStyle != nil {
+			err = st.PutSetting(r.Context(), agentsRowStyleKey, style)
 		} else if in.BotmuxOwnerUnionID != nil {
 			err = st.PutSetting(r.Context(), agentsBotmuxOwnerKey, string(owner))
 		} else {

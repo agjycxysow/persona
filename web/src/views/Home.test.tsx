@@ -561,9 +561,11 @@ describe("tasks in progress", () => {
   });
 
   it("shows partial completion without counting a working child as done", () => {
+    // A parent with no direct Agents rolls up active subtasks directly to Working (#19166),
+    // matching Server, To-dos, Android, and HarmonyOS, while keeping its done/total subtask count.
     const parent = todo("parent", { child_summary: { ...summary, done: 1, total: 3, open: 2 } });
     const html = renderTask([parent], []);
-    expect(html).toContain('data-testid="task-status">子任务进行中<');
+    expect(html).toMatch(/class="[^"]*text-orange" data-testid="task-status">工作中</);
     expect(html).toContain("子任务 · 1/3");
   });
 

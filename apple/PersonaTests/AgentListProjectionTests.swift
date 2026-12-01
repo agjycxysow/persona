@@ -665,14 +665,16 @@ import PersonaWire
         #expect(AgentSearchScope.all.isSearch(query: "x"))
     }
 
-    /// By Repository: a worktree with no Agent is found by its name or path under Full Text only; under Title it is
-    /// not a result (it has no title), and with nothing searched the list is as before.
+    /// By Repository, with Show Empty Workspaces on (#14670 hides them otherwise): a worktree with no Agent is found by
+    /// its name or path under Full Text only; under Title it is not a result (it has no title), and with nothing searched
+    /// the list is as before.
     @Test func aWorktreeWithoutAnAgentIsAFullTextResultOnly() {
         let machine = Machine(id: "fixture-box", name: "Box", kind: "ssh", online: true)
         let empty = HostWorkspace(machineID: "fixture-box", source: "orca", sourceID: "ws-login", title: "login-page",
                                   cwd: "/code/login-page", group: "")
         var settings = AgentListProjection.Settings()
         settings.grouping = "repo"
+        settings.showEmptyWorkspaces = true
         let rest = AgentListProjection.build(.init(sessions: [], machines: [machine], settings: settings, workspaces: [empty]))
         #expect(!rest.tree.isEmpty)
         settings.query = "login"

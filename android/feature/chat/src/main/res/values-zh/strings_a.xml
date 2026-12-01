@@ -24,7 +24,6 @@
     <string name="chat_delivery_invalid">消息内容不符合要求</string>
     <string name="chat_delivery_out_of_scope">这个模型供应商没有设为在这台电脑上用。可以在 设置 › 模型供应商 里改它在哪些电脑上用。</string>
     <string name="chat_delivery_refused">电脑未接受这条消息</string>
-    <string name="chat_delivery_delivered_waiting">已送达，等待对话记录</string>
     <string name="chat_delivery_cancel">取消发送</string>
     <string name="chat_delivery_edit">撤回编辑</string>
     <string name="chat_delivery_retry">重试</string>

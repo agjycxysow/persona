@@ -8,6 +8,8 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoPRStatus
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoPhase
 import persona.core.contracts.generated.TodoWaitKind
 import persona.core.contracts.generated.TodoWaitPRBlocker
 import persona.core.contracts.parseTime
@@ -57,7 +59,14 @@ fun Todo.triageStatus(
     if (!startError.isNullOrEmpty()) return TriageStatus.Failed
     if (isDone) return TriageStatus.Done
     val active = currentAgents
-    if (active.isEmpty()) return TriageStatus.NotStarted
+    if (active.isEmpty()) {
+        val summary = view
+        if (summary != null && (summary.steps?.total ?: 0) > 0) {
+            if (summary.phase == TodoPhase.Working || summary.section == TodoListSection.Working) return TriageStatus.Working
+            if (summary.phase == TodoPhase.Waiting || summary.section == TodoListSection.Waiting) return TriageStatus.Waiting
+        }
+        return TriageStatus.NotStarted
+    }
     var hasSupervisorWork = false
     var interrupted = false
     var limit = false
@@ -98,6 +107,26 @@ fun Todo.triageStatus(
         waiting -> TriageStatus.Waiting
         else -> TriageStatus.FollowUp
     }
+}
+
+/** Active status rolled up from open direct `part_of` subtasks when a parent to-do has no direct agents yet. */
+fun activeSubtaskStatus(
+    parentId: String,
+    todos: List<Todo>,
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+): TriageStatus? {
+    var rolled: TriageStatus? = null
+    for (child in todos) {
+        if (child.partOf != parentId || child.id == parentId || child.isDone || child.isCancelled || child.id.startsWith("todo_od_")) continue
+        when (child.triageStatus(lookup, now, pendingCards)) {
+            TriageStatus.Working -> return TriageStatus.Working
+            TriageStatus.Waiting -> rolled = TriageStatus.Waiting
+            else -> Unit
+        }
+    }
+    return rolled
 }
 
 /** The ask that is open now: one with a verdict and the moment it was asked (web `openAsk`). */
@@ -494,7 +523,25 @@ fun triageTodos(
 ): TriageResult {
     val list = if (quiet) todos else todos.filter { !it.quiet }
     val superseded = known ?: supersededFailedStarts(list)
-    val placed = list.associate { it.id to it.triage(lookup, now, restored[it.id] ?: 0, zone, superseded = it.id in superseded, pendingCards = pendingCards) }
+    val placed = list.associate { it.id to it.triage(lookup, now, restored[it.id] ?: 0, zone, superseded = it.id in superseded, pendingCards = pendingCards) }.toMutableMap()
+    // Roll up running part_of subtasks onto an open idle parent so it moves into Working even without a server view.
+    val workingChildLast = HashMap<String, Long>()
+    for (td in list) {
+        val parentId = td.partOf?.trim().orEmpty()
+        if (parentId.isEmpty() || parentId == td.id || td.isDone || td.isCancelled || td.id.startsWith("todo_od_")) continue
+        val tr = placed[td.id] ?: continue
+        if (tr.section == TriageSection.Working) {
+            workingChildLast[parentId] = maxOf(workingChildLast[parentId] ?: 0L, tr.last)
+        }
+    }
+    for (td in list) {
+        if (td.isDone || td.isCancelled) continue
+        val childLast = workingChildLast[td.id] ?: continue
+        val own = placed[td.id] ?: continue
+        if (own.section == TriageSection.Other && own.rule == TriageRule.Rest) {
+            placed[td.id] = Triage(TriageSection.Working, TriageRule.AgentRunning, maxOf(own.last, childLast))
+        }
+    }
 
     val roots = relatedRoots(list)
     val byRoot = LinkedHashMap<String, MutableList<Todo>>()

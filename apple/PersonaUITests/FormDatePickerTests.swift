@@ -13,9 +13,8 @@ final class FormDatePickerTests: XCTestCase {
                                 "XXL": "UICTContentSizeCategoryXXL", "XXXL": "UICTContentSizeCategoryXXXL",
                                 "AX5": "UICTContentSizeCategoryAccessibilityXXXL"]
     private static let languages = ["zh": ("(zh-Hans)", "zh_CN"), "en": ("(en)", "en_US"), "ja": ("(ja)", "ja_JP")]
-    /// The page's "+" and a sheet's Cancel, as each language says them (the mock's to-dos are in Chinese in all three).
+    /// The page's "+", as each language says it (the mock's to-dos are in Chinese in all three).
     private static let newToDo = ["zh": "新建待办", "en": "New To-Do", "ja": "新しいToDo"]
-    private static let cancel = ["zh": "取消", "en": "Cancel", "ja": "キャンセル"]
 
     @MainActor func testDatePickersAtTheTextSizes() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
@@ -64,7 +63,7 @@ final class FormDatePickerTests: XCTestCase {
         shot("reschedule-\(language)-\(size)")
         row(reschedule, "rescheduleDue-\(language)-\(size)")
         if check { fits(reschedule, "\(language) \(size) Change Due Date") }
-        app.buttons[Self.cancel[language]!].firstMatch.tap()
+        app.buttons["sheet-close"].firstMatch.tap() // the sheet's ✕ (`SheetClose`, #9844), whatever the language
         XCTAssertTrue(wait { !reschedule.exists }, "\(language) \(size): Change Due Date closes")
 
         app.buttons[Self.newToDo[language]!].firstMatch.tap()

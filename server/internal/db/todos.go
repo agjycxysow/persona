@@ -843,7 +843,7 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 // AutoDoneTodo delivers a task while the judged work still belongs to the open round. A final guard can roll back
 // activity arriving during the write.
 func (d *DB) AutoDoneTodo(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, runs ...*TodoRun) (row *TodoRow, closed bool, err error) {
-	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+	err = d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
 		if err != nil {
 			return err

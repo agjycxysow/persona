@@ -34,33 +34,7 @@ import (
 // deadline, "never" when it never is; responses, the fixed answers the accept route takes besides an option. A
 // decision from before #3804 has none of them.
 type todoAsk struct {
-	Outcome   string    `json:"outcome,omitempty"`
-	Verdict   string    `json:"verdict"`
-	Summary   string    `json:"summary,omitempty"`
-	Recommend string    `json:"recommend,omitempty"`
-	Link      string    `json:"link,omitempty"`
-	AskedAt   time.Time `json:"asked_at"`
-	Risk      string    `json:"risk,omitempty"`
-
-	Terminal       *SessionRef      `json:"resume_terminal,omitempty"`
-	TerminalOption string           `json:"terminal_option,omitempty"`
-	Question       string           `json:"question,omitempty"`
-	WhyOwner       string           `json:"why_owner,omitempty"`
-	Options        []DecisionOption `json:"options,omitempty"`
-	CostOfWaiting  string           `json:"cost_of_waiting,omitempty"`
-	From           *askFrom         `json:"from,omitempty"`
-	Stands         string           `json:"stands,omitempty"`
-	Background     string           `json:"background,omitempty"`
-	Deadline       *time.Time       `json:"deadline,omitempty"`
-	Default        string           `json:"default,omitempty"`
-	Responses      []string         `json:"responses,omitempty"`
-	// Response: the fixed answer the owner already gave it while it still waits (explain_first).
-	Response string `json:"response,omitempty"`
-	// Suggestion: the owner gave this go-ahead for this directory three times; the decision offers a standing
-	// authorization for it (rule_suggest.go, #4929).
-	Suggestion *proto.RuleSuggestion `json:"suggestion,omitempty"`
-	// ForBriefing: it can wait and nothing was pushed for it yet: the next briefing lists it (decision_wait.go).
-	ForBriefing bool `json:"for_briefing,omitempty"`
+	assistantwire.TodoDecisionAsk
 	// Questions retains an expired ask_user card's original form, including multiple questions/selections.
 	Questions []proto.Question `json:"questions,omitempty"`
 }
@@ -87,9 +61,9 @@ type listedTodo struct {
 	Orphaned               *TodoOrphan                       `json:"orphaned,omitempty"`
 	View                   *assistantwire.TodoSummary        `json:"view,omitempty"`
 	Wait                   *assistantwire.TodoWait           `json:"wait,omitempty"`
-	RepoGate               *repoGate                         `json:"repo_gate,omitempty"`
+	RepoGate               *assistantwire.RepoGate           `json:"repo_gate,omitempty"`
 	ItemType               string                            `json:"item_type,omitempty"`
-	ChildSummary           *todoChildSummary                 `json:"child_summary,omitempty"`
+	ChildSummary           *assistantwire.TodoChildSummary   `json:"child_summary,omitempty"`
 	ParentTitle            string                            `json:"parent_title,omitempty"`
 	EffectiveDirectionID   string                            `json:"effective_direction_id,omitempty"`
 	EffectiveDirectionName string                            `json:"effective_direction_name,omitempty"`
@@ -165,7 +139,11 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 	l, web := s.botLang(ctx), s.webBase(ctx)
 	out := map[string]todoAsk{}
 	for _, w := range s.acceptanceRoundsOf(ctx, false, ids) {
-		a := todoAsk{Outcome: w.ask.Outcome, Verdict: clip(oneLine(verdictText(l, &w.ask, w.delivery)), decisionSummaryMaxRunes), AskedAt: w.ask.AskedAt}
+		a := todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{
+			Outcome: w.ask.Outcome,
+			Verdict: clip(oneLine(verdictText(l, &w.ask, w.delivery)), decisionSummaryMaxRunes),
+			AskedAt: w.ask.AskedAt,
+		}}
 		var agents []TodoAgent
 		if !w.ask.Conclusion {
 			a.Summary, a.Link = w.verificationDetails(web, a.Verdict)
@@ -179,14 +157,13 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 					agents = task.Agents
 					for _, option := range w.ask.Options {
 						if target := decisionTerminal(task, option.Label, w.ask.AskedAt); target != nil {
-							a.Terminal, a.TerminalOption = target, option.Label
+							a.ResumeTerminal, a.TerminalOption = decisionAskTerminal(*target), option.Label
 							break
 						}
 					}
-					if ref := w.ask.ResumeTerminal; a.Terminal == nil && ref != nil {
+					if ref := w.ask.ResumeTerminal; a.ResumeTerminal == nil && ref != nil {
 						if ag, bound := findActiveLinkedAgent(task, ref.MachineID, ref.SessionID); bound && !ag.LinkedAt.After(w.ask.AskedAt) {
-							target := *ref
-							a.Terminal = &target
+							a.ResumeTerminal = decisionAskTerminal(*ref)
 						}
 					}
 				}
@@ -195,17 +172,22 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			a.ForBriefing = w.ask.ForBriefing
 			a.WhyOwner, a.Options, a.CostOfWaiting = w.ask.WhyOwner, w.ask.Options, w.ask.CostOfWaiting
 			a.From, a.Stands, a.Background = w.ask.From, w.ask.Stands, backgroundText(l, loc, &w.ask)
-			a.Suggestion = s.askSuggestion(ctx, w.todo, &w.ask, l)
+			if suggestion := s.askSuggestion(ctx, w.todo, &w.ask, l); suggestion != nil {
+				a.Suggestion = decisionAskSuggestion(*suggestion)
+			}
 			switch {
 			case !w.ask.Deadline.IsZero() && w.ask.Reversible && w.ask.DueAt.IsZero() && a.Recommend != "" && !w.ask.manualTerminalRecommendation(agents):
-				d := w.ask.Deadline
-				a.Deadline, a.Default = &d, defaultTaken
+				a.Deadline, a.Default = w.ask.Deadline, defaultTaken
 			case w.ask.WhyOwner != "" || !w.ask.Deadline.IsZero():
 				// Never taken: it cannot be undone, others will see it, the owner asked for the background first, or its
 				// default did not reach the agent.
 				a.Default = defaultNever
-				if d := w.ask.Deadline; !d.IsZero() && w.ask.DueAt.IsZero() {
-					a.Deadline = &d
+				// Kept once handled at or after it (the reminder, a default that failed there): the decision still waits and
+				// its row says by how long (#18758). One handled before it (the owner answered, asked for the background) has
+				// nothing more to happen at it and stays unlisted. By the record, not the clock, so the list stays the same
+				// bytes while nothing changes.
+				if d := w.ask.Deadline; !d.IsZero() && (w.ask.DueAt.IsZero() || !w.ask.DueAt.Before(d)) {
+					a.Deadline = d
 				}
 			}
 		}

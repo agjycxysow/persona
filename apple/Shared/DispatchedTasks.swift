@@ -13,6 +13,7 @@ nonisolated enum DispatchedTasks {
         /// Why a plan's task did not start, before there is a to-do to say so.
         var error: String? = nil
         var placementWait: String? = nil
+        var quotaNote: String? = nil
         /// The conversation the card is in: its failed receipt, if any, says why a task did not start.
         var conversation: String? = nil
         /// The Agent this card opens. Empty while the card still stands for the task.
@@ -80,7 +81,7 @@ nonisolated enum DispatchedTasks {
                 Entry(id: "plan:\(plan.id):\(index)", todoID: task.todoID,
                       title: task.todoID.flatMap(titleOf) ?? task.title,
                       wake: task.continues?.isEmpty == false ? "continuation" : nil,
-                      error: task.error, placementWait: task.placementWait, conversation: item.conversation)
+                      error: task.error, placementWait: task.placementWait, quotaNote: task.error == nil ? task.dispatch?.quotaNote : nil, conversation: item.conversation)
             }
         case .task:
             guard let id = item.ref else { return [] }

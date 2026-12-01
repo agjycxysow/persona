@@ -212,7 +212,5 @@
   "botmux_owner_source": "可以在运行 BotMux 的电脑上的 ~/.botmux/bots.json（ownerUnionId 或 allowedUsers）里找到，也可以在飞书开放平台查到。",
   "sort_by_activity": "Agents 按最近更新排序",
   "sort_by_activity_hint": "关闭时保持固定顺序；开启后按最近活动排序，仅在鼠标移出侧边栏时重新排列。",
-  "show_agents_filter": "Agents 列表显示筛选",
-  "show_agents_filter_hint": "在 Agents 列表顶部显示「筛选」按钮与条件标签。关闭后隐藏并清除当前筛选条件。",
   "botmux_owner_details": "以机器人所有者身份发消息"
 }

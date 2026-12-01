@@ -30,15 +30,29 @@ describe("WorkGroup", () => {
     expect(renderToStaticMarkup(<PlanCard id="p" todos={[{ content: "读", status: "pending" }]} />)).toContain(coarse);
   });
 
-  it("while live: only a collapsed summary, spinner and clock, with no preview", () => {
+  it("while live: only a collapsed summary, spinner and trailing inline clock, with no preview or flex-1 gap", () => {
     const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls", description: "看目录" }, false)], true)} p={props} />);
     expect(html).toContain('data-work-group="live"');
     expect(html).toContain(">正在工作…<");
+    expect(html).toContain("data-work-elapsed");
     expect(html).toMatch(/font-mono text-\[12px\][^>]*>(\d+[smh]? ?)+<|font-mono text-\[12px\][^>]*>[\d天小时分 ]+</);
+    expect(html).not.toContain("flex-1");
+    expect(html.indexOf(">正在工作…<")).toBeLessThan(html.indexOf("data-work-summary"));
+    expect(html.indexOf("data-work-summary")).toBeLessThan(html.indexOf("data-work-elapsed"));
+    expect(html.indexOf("data-work-elapsed")).toBeLessThan(html.lastIndexOf("<svg"));
     expect(html).not.toContain("data-live-preview");
     expect(html).not.toContain(">看目录<");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-work-detail"); // a lazy Collapse: nothing until it opens
+  });
+
+  it("while live with hideClock: keeps Working… and step summary inline without an elapsed timer", () => {
+    const html = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false)], true)} p={{ ...props, hideClock: true }} />);
+    expect(html).toContain(">正在工作…<");
+    expect(html).toContain("已执行 1 步");
+    expect(html).not.toContain("data-work-elapsed");
+    expect(html).not.toContain("flex-1");
+    expect(html).not.toMatch(/·<\/span><svg/);
   });
 
   it("done: no leading layers icon; the completed summary's disclosure follows its label", () => {
@@ -281,14 +295,16 @@ describe("the user's bubble and the answer", () => {
     expect(bubbleLines("x".repeat(31))).toBe(2);
   });
 
-  it("past 14 lines it folds while it is still being sent too, dimmed (#1996)", () => {
+  it("past 14 lines it folds while sending too, stays solid online, and dims only when dimmed (#1996)", () => {
     const long = Array.from({ length: 20 }, (_, i) => `第 ${i} 行`).join("\n");
     const html = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending />);
     expect(html).toContain("max-h-[10lh] overflow-y-auto");
     expect(html).toContain(">展开<");
-    expect(html).toContain("opacity-60");
+    expect(html).not.toContain("opacity-60");
     // Sending is the chat's status line under the last message (ChatView), not a second line under the bubble
     expect(html).not.toContain(">发送中…<");
+    const dimmedHtml = renderToStaticMarkup(<UserBubble msg={msg(long)} mid="m" sid="s" pending dimmed />);
+    expect(dimmedHtml).toContain("opacity-60");
   });
 
   it("leaves 12% on its left like a merged bubble, so it never runs the whole width (#1996)", () => {
@@ -352,7 +368,12 @@ describe("summarizeWorkSteps", () => {
 
     const liveHtml = renderToStaticMarkup(<WorkGroup g={group([tool("t1", "Bash", { command: "ls" }, false), tool("t2", "Read", { file_path: "/a" })], true)} p={props} />);
     expect(liveHtml).toContain(">正在工作…<");
+    expect(liveHtml).toContain("data-work-elapsed");
     expect(liveHtml).toContain("已执行 2 步");
+    expect(liveHtml).not.toContain("flex-1");
+    expect(liveHtml.indexOf(">正在工作…<")).toBeLessThan(liveHtml.indexOf("data-work-summary"));
+    expect(liveHtml.indexOf("data-work-summary")).toBeLessThan(liveHtml.indexOf("data-work-elapsed"));
+    expect(liveHtml.indexOf("data-work-elapsed")).toBeLessThan(liveHtml.lastIndexOf("<svg"));
   });
 });
 

@@ -9,7 +9,7 @@
   "scope_user": "User",
   "scope_assistant": "Assistant",
   "scope_errors": "Errors",
-  "filter_harness": "Harness",
+  "filter_harness": "Agent tool",
   "filter_project": "Project",
   "filter_model": "Model",
   "filter_machine": "Machine",

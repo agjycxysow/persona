@@ -58,10 +58,10 @@ internal sealed interface EditRefusal {
     /** A hub without the routes (a plain 404). */
     data object HubTooOld : EditRefusal
     /**
-     * Anything else the node refused (502 `internal`): iOS says the service failed rather than repeat the node's words, with
-     * the hub's request id ([HubFailure.requestId], `X-Request-Id`) to find its log line.
+     * Anything else the node refused (502 `internal`): prefer the hub's localized [userMessage] when present, falling
+     * back to the generic service-unavailable wording, with the hub's request id ([HubFailure.requestId], `X-Request-Id`).
      */
-    data class Unavailable(val status: Int, val requestId: String? = null) : EditRefusal
+    data class Unavailable(val status: Int, val requestId: String? = null, val userMessage: String? = null) : EditRefusal
     /** The connection, or another failure: said as a folder that could not be read says it. */
     data class Other(val error: Throwable) : EditRefusal
 }
@@ -77,7 +77,7 @@ internal fun editRefusal(error: Throwable, name: String?): EditRefusal {
         failure.code == "not_found" -> EditRefusal.Gone
         failure.code == "node_outdated" -> EditRefusal.NodeOutdated(failure.message)
         failure.code == null && status == 404 -> EditRefusal.HubTooOld
-        failure.code == "internal" && status >= 500 -> EditRefusal.Unavailable(status, failure.requestId)
+        failure.code == "internal" && status >= 500 -> EditRefusal.Unavailable(status, failure.requestId, failure.userMessage)
         else -> EditRefusal.Other(error)
     }
 }
@@ -106,7 +106,11 @@ internal fun editRefusalText(resources: Resources, refusal: EditRefusal): String
     EditRefusal.Gone -> resources.getString(R.string.files_edit_gone)
     is EditRefusal.NodeOutdated -> refusal.message
     EditRefusal.HubTooOld -> resources.getString(R.string.files_edit_hub_too_old)
-    is EditRefusal.Unavailable -> withRequest(resources, resources.getString(R.string.files_edit_unavailable, refusal.status), refusal.requestId)
+    is EditRefusal.Unavailable -> {
+        val base = refusal.userMessage?.takeIf { it.isNotBlank() }?.let { "$it (HTTP ${refusal.status})" }
+            ?: resources.getString(R.string.files_edit_unavailable, refusal.status)
+        withRequest(resources, base, refusal.requestId)
+    }
     is EditRefusal.Other -> filesLoadError(resources, refusal.error).let { text ->
         val failure = refusal.error as? HubFailure
         if ((failure?.status ?: 0) >= 500) withRequest(resources, text, failure?.requestId) else text

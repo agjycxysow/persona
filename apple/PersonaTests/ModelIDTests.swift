@@ -55,4 +55,14 @@ struct ModelIDTests {
         #expect(ModelID.cleaned("  vendor/model-x\n") == "vendor/model-x")
         #expect(ModelID.problem(ModelID.cleaned(" a b ")) == .space)
     }
+
+    @Test func suggestsValidSlugsFromDisplayNamesAndCandidates() {
+        #expect(ModelID.suggestedSlug(for: "GPT-6.2 Sol") == "gpt-6.2-sol")
+        #expect(ModelID.suggestedSlug(for: "  gpt-6.2-sol\n") == "gpt-6.2-sol")
+        #expect(ModelID.suggestedSlug(for: "Codex Mini", candidates: [("codex-mini-latest", "Codex Mini")]) == "codex-mini-latest")
+        #expect(ModelID.suggestedSlug(for: "gpt 6.2 sol", candidates: [("gpt-6.2-sol", "GPT-6.2 Sol")]) == "gpt-6.2-sol")
+        #expect(ModelID.suggestedSlug(for: "gpt-6.2-sol") == nil)
+        #expect(ModelID.suggestedSlug(for: "a;b") == nil)
+        #expect(ModelID.suggestedSlug(for: "   ") == nil)
+    }
 }

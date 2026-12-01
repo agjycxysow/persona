@@ -42,6 +42,13 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 			}
 			return d.Call(ctx, p)
 		})
+	case devicewire.MethodReadCall:
+		return handleDeviceRequest(devicewire.ReadCallMethod, decode, func(p devicewire.NodeCall) (json.RawMessage, error) {
+			if !devicewire.IsReadCallMethod(p.Method) {
+				return nil, &rpc.Error{Code: "invalid_params", Message: "devices.read_call requires a read-only node method"}
+			}
+			return d.Call(ctx, p)
+		})
 	case devicewire.MethodHoldStart:
 		return handleDeviceRequest(devicewire.HoldStartMethod, decode, func(p devicewire.HoldStartRequest) (devicewire.HoldStartReply, error) {
 			return d.holdStart(ctx, p)
@@ -335,6 +342,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	d.metricsRoutes(mux)
 	d.usageRoutes(mux)
 	d.usageHistoryRoutes(mux)
+	d.usageDayRoutes(mux)
 	d.usageProjectRoutes(mux)
 	d.usageWindowRoutes(mux)
 	d.adminUsageRoutes(mux)

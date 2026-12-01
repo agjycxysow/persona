@@ -212,7 +212,5 @@
   "botmux_owner_source": "BotMux を実行しているコンピューターの ~/.botmux/bots.json（ownerUnionId または allowedUsers）か、Feishu / Lark Open Platform で確認できます。",
   "sort_by_activity": "Agents を最近の更新順に並べる",
   "sort_by_activity_hint": "オフでは固定の順序。オンでは最新のアクティビティ順で、ポインターがサイドバーの外にあるときだけ並べ替えます。",
-  "show_agents_filter": "Agents リストにフィルターを表示",
-  "show_agents_filter_hint": "Agents リストに「フィルター」ボタンと条件を表示します。オフにすると非表示になり、適用中のフィルターも解除されます。",
   "botmux_owner_details": "ボットの所有者としてメッセージを送る"
 }

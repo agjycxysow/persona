@@ -27,7 +27,7 @@ func newServiceWithAccount(t *testing.T, srv *testIMAP) *Service {
 
 	a := srv.testAccount()
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 	if err := s.store.save([]*MailAccount{a}); err != nil {
 		t.Fatalf("save account: %v", err)
@@ -603,13 +603,13 @@ func TestListMessagesAllAccounts(t *testing.T) {
 	}
 	accounts, _ := s.store.load()
 	for _, a := range accounts {
-		s.accts[a.ID] = a
+		s.accts[a.ID.String()] = a
 	}
 	b := srvB.testAccount()
 	b.ID = "acc_b"
 	b.Email = "second@example.com"
 	b.Username = "me@example.com"
-	s.accts[b.ID] = b
+	s.accts[b.ID.String()] = b
 
 	srvA.appendMessage(t, "INBOX", rawMessage("From A", "a@example.com", "a"))
 	srvB.appendMessage(t, "INBOX", rawMessage("From B", "b@example.com", "b"))
@@ -623,7 +623,7 @@ func TestListMessagesAllAccounts(t *testing.T) {
 	}
 	ids := map[string]bool{}
 	for _, m := range res.Messages {
-		ids[m.AccountID] = true
+		ids[m.AccountID.String()] = true
 	}
 	if !ids["acc_test"] || !ids["acc_b"] {
 		t.Fatalf("merged accounts = %v", ids)

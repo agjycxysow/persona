@@ -20,6 +20,21 @@ import {
   ScopedTabRoutes,
   sessionCapabilities,
 } from "../../entry/src/main/ets/core/Domain.ts";
+import {
+  countLaterTurns,
+  evaluateRewindEligibility,
+  parseBranchGroup,
+  parseBranchPayload,
+  parseTailBranches,
+  projectBranchView,
+  resolveBranchStep,
+  splitEditablePrefix,
+} from "../../entry/src/main/ets/core/RewindEdit.ts";
+import {
+  sessionRevisionEntry,
+  sessionRevisionPrompts,
+  sessionRevisionTarget,
+} from "../../entry/src/main/ets/core/SessionRevision.ts";
 
 const fixtureRoot = new URL("../../../spec/fixtures/", import.meta.url);
 const continuityFiles = [
@@ -536,4 +551,176 @@ test("tab stacks and selected tabs remain scoped by group and manager", () => {
   assert.deepStrictEqual(routes.stack(assistant, "agents"), []);
   assert.equal(routes.selectedTab(assistant, "assistant"), "assistant");
   assert.equal(routes.stack(worker, "agents")[0].requestId, "request-a");
+});
+
+const rewindEligibilityFixture = readJson("rewind-edit/eligibility.json");
+for (const scenario of rewindEligibilityFixture.cases) {
+  test(`rewind-edit eligibility fixture ${scenario.name}`, () => {
+    const rawSession = scenario.input.session;
+    const rawCaps = rawSession.capabilities;
+    const rawItem = scenario.input.item;
+    const result = evaluateRewindEligibility(
+      scenario.input.viewer_role,
+      {
+        sessionId: rawSession.session_id,
+        assistant: rawSession.assistant === true,
+        assistantKind: rawSession.assistant_kind ?? "",
+        agent: rawSession.agent ?? "",
+        sourceKind: rawSession.source_kind ?? null,
+        isSubagent: rawSession.is_subagent === true,
+        guest: rawSession.guest === true,
+        archived: rawSession.archived === true,
+        readOnly: rawSession.read_only === true,
+        state: rawSession.state ?? "",
+        starting: rawSession.starting === true,
+        pendingInteractions: rawSession.pending_interactions ?? 0,
+        hasQueuedMessages: rawSession.has_queued_messages === true,
+        hasPendingInput: rawSession.has_pending_input === true,
+        switching: rawSession.switching === true,
+        localSending: rawSession.local_sending === true,
+        capabilities: rawCaps === null || rawCaps === undefined
+          ? null
+          : {
+              read: rawCaps.read,
+              send: rawCaps.send,
+              rewind: rawCaps.rewind,
+              rewindCode: rawCaps.rewind_code,
+              editInPlace: rawCaps.edit_in_place,
+            },
+      },
+      {
+        id: rawItem.id,
+        role: rawItem.role,
+        kind: rawItem.kind,
+        text: rawItem.text ?? "",
+        hasImages: rawItem.has_images === true,
+        imageOnly: rawItem.image_only === true,
+        queued: rawItem.queued === true,
+        wake: rawItem.wake === true,
+        from: rawItem.from ?? "",
+        injected: rawItem.injected === true,
+        sourceKind: rawItem.source_kind ?? "",
+        beforeCompact: rawItem.before_compact === true,
+        retiredSegment: rawItem.retired_segment === true,
+      },
+    );
+    assert.deepStrictEqual(
+      {
+        show_edit_action: result.showEditAction,
+        action_label: result.actionLabel,
+        can_edit_in_place: result.canEditInPlace,
+        can_rewind: result.canRewind,
+        can_rewind_code: result.canRewindCode,
+        block_reason: result.blockReason,
+        confirm_notice: result.confirmNotice,
+      },
+      scenario.expected,
+    );
+  });
+}
+
+const rewindBranchViewFixture = readJson("rewind-edit/branch_view.json");
+for (const scenario of rewindBranchViewFixture.cases) {
+  test(`rewind-edit branch view fixture ${scenario.name}`, () => {
+    const payloads = {};
+    for (const [branchId, rawPayload] of Object.entries(scenario.input.branch_payloads ?? {})) {
+      const parsed = parseBranchPayload(rawPayload);
+      assert.notEqual(parsed, undefined, `Expected valid branch payload for ${branchId}`);
+      payloads[branchId] = parsed;
+    }
+    const projection = projectBranchView({
+      active_items: scenario.input.active_items ?? [],
+      active_feed: scenario.input.active_feed ?? [],
+      tail_branches: parseTailBranches(scenario.input.tail_branches ?? []),
+      branch_payloads: payloads,
+      selected_branch: scenario.input.selected_branch ?? null,
+    });
+    assert.deepStrictEqual(
+      {
+        viewing_history: projection.viewing_history,
+        composer_read_only: projection.composer_read_only,
+        banner: projection.banner,
+        visible_item_ids: projection.visible_item_ids,
+        visible_feed_ids: projection.visible_feed_ids,
+        switchers: projection.switchers,
+        tail_disclosure: projection.tail_disclosure,
+      },
+      scenario.expected,
+    );
+  });
+}
+
+test("session revision accepts non-UUID item IDs, rejects synthetic IDs, and excludes non-user turns", () => {
+  assert.equal(sessionRevisionEntry("turn-1#0"), "turn-1");
+  assert.equal(sessionRevisionEntry("12#0"), "12");
+  assert.equal(sessionRevisionEntry("codex-u1#0"), "codex-u1");
+  assert.equal(sessionRevisionEntry("segment:seg-2:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#1"), "segment:seg-2:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+  for (const synthetic of ["fold:1#0", "local:op-1#0", "held:h1#0", "recap:r1#0", "visible-1#0", "plain-without-hash", "#0", "turn-1#abc"]) {
+    assert.equal(sessionRevisionEntry(synthetic), undefined, `Expected ${synthetic} to be rejected`);
+  }
+
+  const items = [
+    { id: "turn-1#0", seq: 1, role: "user", kind: "text", text: "First question" },
+    { id: "turn-2#0", seq: 2, role: "user", kind: "text", text: "Wake", wake: true },
+    { id: "turn-3#0", seq: 3, role: "user", kind: "text", text: "Peer", from: "agent-2" },
+    { id: "turn-4#0", seq: 4, role: "user", kind: "text", text: "Injected", injected: true },
+    { id: "turn-5#0", seq: 5, role: "user", kind: "text", text: "Mail", source: { kind: "mail" } },
+    { id: "turn-6#0", seq: 6, role: "user", kind: "image", text: "" },
+    { id: "turn-7#0", seq: 7, role: "user", kind: "text", text: "Second question" },
+  ];
+  const prompts = sessionRevisionPrompts(items);
+  assert.deepStrictEqual(prompts.map((p) => p.entry), ["turn-1", "turn-6", "turn-7"]);
+  assert.equal(prompts[1].imageOnly, true);
+  assert.equal(sessionRevisionTarget(items, "turn-6#0", undefined, false), undefined);
+  const imageTarget = sessionRevisionTarget(items, "turn-6#0", undefined, true);
+  assert.equal(imageTarget?.itemId, "turn-6#0");
+  assert.equal(imageTarget?.promptsAfter, 1);
+
+  const counts = countLaterTurns(items, "turn-1#0", sessionRevisionEntry);
+  assert.deepStrictEqual(counts, { turnsAfter: 2, hiddenBackgroundTurns: 4 });
+});
+
+test("branch version stepping navigates across multiple versions and back to active, and editable prefix stays intact", () => {
+  const activeItems = [
+    {
+      id: "u2_v3#0",
+      seq: 9,
+      role: "user",
+      kind: "text",
+      text: "Version 3",
+      branch_group: {
+        group_id: "bg_multi",
+        anchor_item_id: "a1#0",
+        current_index: 3,
+        total: 3,
+        versions: [
+          { branch_id: "br_1", version_index: 1, kind: "edit" },
+          { branch_id: "br_2", version_index: 2, kind: "edit" },
+          { version_index: 3, current: true, item_id: "u2_v3#0" },
+        ],
+      },
+    },
+  ];
+  assert.notEqual(parseBranchGroup(activeItems[0].branch_group), undefined);
+  assert.deepStrictEqual(resolveBranchStep(activeItems, null, "bg_multi", -1), {
+    kind: "branch",
+    selected: { group_id: "bg_multi", branch_id: "br_2" },
+  });
+  assert.deepStrictEqual(resolveBranchStep(activeItems, null, "bg_multi", 1), { kind: "none" });
+  assert.deepStrictEqual(resolveBranchStep(activeItems, { group_id: "bg_multi", branch_id: "br_2" }, "bg_multi", -1), {
+    kind: "branch",
+    selected: { group_id: "bg_multi", branch_id: "br_1" },
+  });
+  assert.deepStrictEqual(resolveBranchStep(activeItems, { group_id: "bg_multi", branch_id: "br_2" }, "bg_multi", 1), {
+    kind: "active",
+  });
+  assert.deepStrictEqual(resolveBranchStep(activeItems, { group_id: "bg_multi", branch_id: "br_1" }, "bg_multi", -1), {
+    kind: "none",
+  });
+
+  const split = splitEditablePrefix("<persona-context kind=\"quote\">ctx</persona-context>\n\nHello world", "Hello world");
+  assert.deepStrictEqual(split, {
+    prefix: "<persona-context kind=\"quote\">ctx</persona-context>\n\n",
+    editable: "Hello world",
+  });
 });

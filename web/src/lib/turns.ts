@@ -1,4 +1,5 @@
-import { CONTEXT_RE, FILE_RE, PERSONA_SERVERS, canonicalTool } from "./compatibility";
+import { FILE_RE, PERSONA_SERVERS, canonicalTool, replaceContextBlocks } from "./compatibility";
+import { unescapeContextBody } from "./context-body";
 import { splitInlineTrailer } from "./inline-mentions";
 // Items → what the chat shows (docs/apple/ios.md "Information architecture"): every user message opens a segment; the segment shows
 // the message, one work row folding the tools / thoughts / notices / intermediate replies, and the agent's last
@@ -59,6 +60,10 @@ export interface UserMessage {
   botmux?: Botmux;
   /** An explicitly promoted main-chat round keeps this conversation input behind its source disclosure by default. */
   promotedRelay?: boolean;
+  /** Earlier than the latest compaction boundary (Item.before_compact, #18238). */
+  beforeCompact?: boolean;
+  /** Belongs to a retired segment before an engine or machine switch (Item.retired_segment, #18238). */
+  retiredSegment?: boolean;
 }
 
 /** A <persona-file kind="video" path="…" name="…" size="…" duration="…"/> in a message (docs/protocol/protocol.md "Sending video"). */
@@ -137,6 +142,7 @@ export function mergeItems(have: Item[], batch: Item[]): Item[] {
   for (const it of batch) {
     const old = byId.get(it.id);
     let next = old?.supervisionUser ? { ...it, supervisionUser: true } : it;
+    if (old?.branch_group && !next.branch_group) next = { ...next, branch_group: old.branch_group };
     if (old?.fold?.supervision_user && next.fold && old.fold.through_seq === next.fold.through_seq) next = { ...next, fold: { ...next.fold, supervision_user: true } };
     byId.set(it.id, next);
   }
@@ -245,10 +251,10 @@ export function parseUserText(raw: string): { text: string; inlineTrailer?: stri
   const contexts: Context[] = [];
   const files: AttachedFile[] = [];
   const photos: string[] = [];
-  let text = withoutViewErrors(raw).replace(CONTEXT_RE, (_, attrs: string, body: string) => {
-    const { kind, title, url, ...rest } = tagAttrs(attrs);
+  let text = replaceContextBlocks(withoutViewErrors(raw), (block) => {
+    const { kind, title, url, ...rest } = tagAttrs(block.attrs);
     if (kind === "skill-instructions" || isInterjectContext({ kind, title })) return "";
-    const words = body.trim();
+    const words = unescapeContextBody(block.body).trim();
     contexts.push({ kind: kind ?? "context", title, url, text: kind === "forward" ? splitInlineTrailer(words).text : words, ...(Object.keys(rest).length ? { attrs: rest } : {}) });
     return "";
   });
@@ -322,6 +328,8 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
       }
       lastUserEntry = entry;
       cur.user!.client_msg_id ??= it.client_msg_id || undefined;
+      if (it.before_compact) cur.user!.beforeCompact = true;
+      if (it.retired_segment) cur.user!.retiredSegment = true;
       if (it.kind === "image") cur.user!.images.push(it);
       else {
         if (it.botmux) cur.user!.botmux ??= it.botmux;
@@ -1011,6 +1019,8 @@ export interface ChatLinesOptions {
   /** The session's live state is currently unknown (for example, a runtime summary lagging behind the transcript):
    *  the latest turn may still be running or finalizing, so it is not marked empty until a definite settled state lands. */
   statusUnknown?: boolean;
+  /** The latest unanswered turn is awaiting a confirming full-page transcript read before being marked empty. */
+  confirmingEmpty?: boolean;
 }
 
 const COMPACT_COMMAND_RE = /^\/compact(?:\s|$)/;
@@ -1077,12 +1087,12 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
   const source = feed.at(-1);
   // The live exchange is the owner of the latest source item, not the last drawn block.
   const attentionReply = opts.latestReplyNeedsAttention && opts.foldRoutineRelayReplies ? feed.findLast(isAnswerText)?.id : undefined;
-  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown) && source
+  const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) && source
     ? blocks.find((b) => b.kind === "turn" && (b.turn.ordered.some((i) => i.id === source.id) || b.turn.trailing.some((i) => i.id === source.id)))
     : undefined;
   const latestTurnId = latestTurn && latestTurn.kind === "turn" ? latestTurn.turn.id : undefined;
   const liveId = opts.live ? latestTurnId : undefined;
-  const waitingId = (opts.needsYou || opts.statusUnknown) ? latestTurnId : undefined;
+  const waitingId = (opts.needsYou || opts.statusUnknown || opts.confirmingEmpty) ? latestTurnId : undefined;
   const out: ChatLine[] = [];
   // A result can land after another segment or user input; associate it with its original call, not its position.
   const results = new Map(items.filter((i) => i.kind === "tool_result" && i.tool_use_id).map((i) => [i.tool_use_id!, i]));
@@ -1280,6 +1290,13 @@ export function withSessionTurnError(
     ? [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined } }]
     : lines;
   return [...head, errLine];
+}
+
+/** Clears emptyResponse on the trailing segment while a confirming full-page transcript read is in flight. */
+export function withoutTrailingEmptyResponse(lines: ChatLine[]): ChatLine[] {
+  const last = lines.at(-1);
+  if (!last || last.kind !== "segment" || !last.seg.emptyResponse) return lines;
+  return [...lines.slice(0, -1), { ...last, seg: { ...last.seg, emptyResponse: undefined } }];
 }
 
 /** Several recaps in a row (nothing else between) are one line, keeping the first one's id. */

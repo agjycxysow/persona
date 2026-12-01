@@ -98,6 +98,10 @@ import SwiftUI
             let missing = LinkModel()
             missing.show(nil, running: false, serviceInstalled: false, endpoints: endpoints, machine: "macbook")
             png(MenuView(model: missing, now: now), dark: dark, to: dir.appendingPathComponent("menu-service-missing-\(mode).png"))
+            let approval = LinkModel()
+            approval.show(menus[0].1, running: false, serviceInstalled: true, endpoints: endpoints, machine: "macbook",
+                          serviceSnapshot: ServiceManager.Snapshot(connector: .requiresApproval, node: .requiresApproval))
+            png(MenuView(model: approval, now: now), dark: dark, to: dir.appendingPathComponent("menu-service-requires-approval-\(mode).png"))
             let first = LinkModel()
             first.show(nil, running: false, serviceInstalled: false)
             png(MenuView(model: first, now: now), dark: dark, to: dir.appendingPathComponent("menu-first-launch-\(mode).png"))

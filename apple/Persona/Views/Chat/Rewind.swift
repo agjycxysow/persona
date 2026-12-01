@@ -35,18 +35,28 @@ nonisolated enum Rewind {
         var cut: Bool
     }
 
-    /// What the chat's session offers once Rewind to Here is tapped (#6294): whose words its lines are, and whether its
-    /// files can go back too.
+    /// What the chat's session offers once Rewind to Here is tapped (#6294, #18238): whose words its lines are,
+    /// whether its files can go back too, whether it is an assistant conversation, and whether in-place edit is declared.
     struct Offer: Equatable, Sendable {
-        /// The node declared rewind (`capabilities.rewind`: a runtime's session, a Codex thread). Its lines are its own
-        /// (`<seq>#<n>`, not Claude's uuids), and there is no Claude input box on the computer to speak of.
+        /// The node declared rewind (`capabilities.rewind`: a runtime's session, a Codex thread, or an assistant conversation).
+        /// Its lines are its own (`<seq>#<n>`, not Claude's uuids), and there is no Claude input box on the computer to speak of.
         var declared = false
-        /// Rewind Code and Chat is offered too (`Session.rewindsCode`).
+        /// Rewind Code and Chat is offered too (`Session.rewindsCode`); always false for assistant conversations.
         var code = true
+        /// Assistant conversation: conversation-only rewind with plain baseline notice.
+        var assistant = false
+        /// Server supports `edit_in_place` (including image-only targets and branch archives).
+        var editInPlace = false
     }
 
     static func offer(_ session: Session?) -> Offer {
-        Offer(declared: session?.capabilities?.rewind == true, code: session?.rewindsCode ?? true)
+        let assistant = session?.assistant == true
+        return Offer(
+            declared: session?.capabilities?.rewind == true,
+            code: assistant ? false : (session?.rewindsCode ?? true),
+            assistant: assistant,
+            editInPlace: session?.capabilities?.editInPlace == true
+        )
     }
 
     /// `<transcript line uuid>#<n>` → the line's uuid; nil for items that are not a transcript line of their own
@@ -81,13 +91,16 @@ nonisolated enum Rewind {
     private static func squash(_ s: String) -> String { s.filter { !$0.isWhitespace } }
 
     /// Which message the bubble with this item id stands for, in the words the node needs; nil when it cannot be told
-    /// apart (no words) or is not one of your transcript messages. `full` replaces the text of a message the page cut.
-    static func target(_ items: [Item], id: String, full: String? = nil, anyLine: Bool = false) -> Target? {
+    /// apart (no words unless `allowImageOnly` is true) or is not one of your transcript messages. `full` replaces the text of a message the page cut.
+    static func target(_ items: [Item], id: String, full: String? = nil, anyLine: Bool = false, allowImageOnly: Bool = false) -> Target? {
         guard let entry = entry(of: id, anyLine: anyLine) else { return nil }
         var all = prompts(items, anyLine: anyLine)
         guard let at = all.firstIndex(where: { $0.entry == entry }) else { return nil }
         if let full { all[at].raw = full }
-        guard !all[at].raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if all[at].raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard allowImageOnly else { return nil }
+            return Target(prompt: "", occurrence: 1, promptsAfter: all.count - 1 - at)
+        }
         let same = squash(all[at].raw)
         return Target(prompt: all[at].raw,
                       occurrence: 1 + all[(at + 1)...].filter { squash($0.raw) == same }.count,
@@ -102,20 +115,26 @@ nonisolated enum Rewind {
         return mine.first?.id
     }
 
-    /// Whether the menu offers it at all: a Claude conversation of an agent (not the assistant's, not a subagent or a
-    /// thread another source lists), or a session whose node says it can (`capabilities.rewind`: a runtime's session, a
-    /// Codex thread, #6294). Nil when it does not; otherwise why it is off right now ("" when it is on).
+    /// Whether the menu offers it at all: a Claude conversation of an agent, or any session (including assistant
+    /// conversations, #18238) whose node/hub declares `capabilities.rewind == true`. Nil when it does not;
+    /// otherwise why it is off right now ("" when it is on).
     static func block(_ session: Session?) -> String? {
-        guard let s = session, !s.assistant, !s.sessionID.contains("@") else { return nil }
-        if s.capabilities?.rewind != true {
+        guard let s = session, !s.sessionID.contains("@"), s.isSubagent != true else { return nil }
+        if s.archived == true || !s.canSend || s.isStopped || s.isTerminalOnly { return nil }
+        if s.guest == true || s.origin == "guest" || s.assistantSpace == "guest" { return nil }
+        if s.assistant {
+            guard s.capabilities?.rewind == true else { return nil }
+        } else if s.capabilities?.rewind != true {
             // Not declared (an older node) or declared off: an Agent's own Claude row, as before.
             guard s.sourceKind == nil else { return nil }
             if let agent = s.agent, agent != "claude" { return String(localized: "Claude only") }
             if s.capabilities?.rewind == false { return nil }
         }
         if s.state == .offline || s.starting == true { return StateName.notRunning.text }
+        if s.switching == true || s.compaction?.state == .running { return RewindEditBlockReason.switching.localizedLabel }
         if s.state == .needsYou || s.pendingInteractions > 0 { return StateName.needsYou.text }
         if s.state == .working { return StateName.working.text }
+        if s.ownQueuedCount > 0 || s.pendingInput == true || !(s.undelivered ?? []).isEmpty { return RewindEditBlockReason.queued.localizedLabel }
         return ""
     }
 
@@ -126,9 +145,17 @@ nonisolated enum Rewind {
         var codeRestored: Bool?
         /// Claude's input box was emptied: the message goes into the app's composer instead.
         var inputCleared: Bool?
+        /// Archived historical branch created by this rewind (`branch_id`, #18238).
+        var branchID: String?
+        /// Branch group ID for pairing an in-place edit replacement (`branch_group_id`, #18238).
+        var branchGroupID: String?
+        /// Updated transcript history token after rewind (`history`, #18238).
+        var history: String?
 
         enum CodingKeys: String, CodingKey {
-            case prompt, restore, codeRestored = "code_restored", inputCleared = "input_cleared"
+            case prompt, restore, history
+            case codeRestored = "code_restored", inputCleared = "input_cleared"
+            case branchID = "branch_id", branchGroupID = "branch_group_id"
         }
     }
 
@@ -144,6 +171,12 @@ nonisolated enum Rewind {
     /// The hub's refusal in words for the toast.
     static func failure(_ error: Error) -> String {
         if let e = error as? APIError {
+            if e.code == "before_compact" {
+                return String(localized: "Messages before a conversation summary can't be rewound or edited in place. Use Edit as new instead.")
+            }
+            if e.code == "retired_segment" {
+                return String(localized: "Messages from an earlier engine or computer can't be rewound or edited in place. Use Edit as new instead.")
+            }
             if (e.status == 404 || e.status == 405) && e.code != "gone" { return String(localized: "This hub doesn't support rewinding yet. Update it first.") }
             if e.status == 403 { return String(localized: "Rewinding needs a device with full access") }
             return e.localizedDescription
@@ -164,7 +197,7 @@ private struct RewindDialogs: ViewModifier {
     @State private var confirmCode: RewindAsk?
 
     func body(content: Content) -> some View {
-        let block = menu.rewindBlock() ?? ""
+        let block = menu.rewinding.flatMap { menu.rewindItemBlock?($0.id) } ?? menu.rewindBlock() ?? ""
         // A session whose node declares rewind (#6294) restores files only where it says so, and has no Claude input box.
         let offer = menu.rewindOffer()
         content
@@ -185,6 +218,7 @@ private struct RewindDialogs: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text(!block.isEmpty ? String(localized: "Can't rewind right now: \(block)")
+                    : offer.assistant ? String(localized: "Go back to before this message. Tasks, messages, or settings already issued won't be undone.")
                     : offer.declared ? String(localized: "Go back to before this message: everything after it is removed from the conversation.")
                     : String(localized: "Go back to before this message: everything after it is removed from Claude, and this message goes back into the input box."))
             }

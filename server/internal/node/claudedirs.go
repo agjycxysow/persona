@@ -52,6 +52,7 @@ type claudeDirs struct {
 	scan             func() map[int]procEnv
 	scanChecked      func() (map[int]procEnv, bool)
 	scanCheckedFresh func() (map[int]procEnv, bool) // a test seam for the forced expiration scan
+	procEnv          func(int) (string, error)      // optional test seam for per-PID environment lookup
 
 	// runs: session a live claude runs -> that claude, when the scan read its command line (offlauncher.go).
 	runs map[string]claudeRun
@@ -409,10 +410,44 @@ func (n *Node) globProjects(pattern ...string) []string {
 	return out
 }
 
+// procConfigDirOf returns CLAUDE_CONFIG_DIR from pid's own environment when readable,
+// falling back to the cached byPID map. Isolated test nodes without cdirs or with a stubbed
+// process scan skip real host environment reads unless cdirs.procEnv is explicitly configured.
+func (n *Node) procConfigDirOf(pid int) string {
+	if pid <= 0 || n.sessionScope != nil || n.cdirs == nil {
+		return ""
+	}
+	d := n.cdirs
+	d.mu.Lock()
+	cached := d.byPID[pid]
+	customEnv := d.procEnv
+	stubbedScan := d.scan != nil
+	d.mu.Unlock()
+	readEnv := readProcEnviron
+	if customEnv != nil {
+		readEnv = customEnv
+	} else if stubbedScan {
+		return cached
+	}
+	if env, err := readEnv(pid); err == nil {
+		if pe := parseProcEnv(env); pe.ConfigDir != "" {
+			return pe.ConfigDir
+		}
+	}
+	return cached
+}
+
 // claudeSessionFile is sessions/<pid>.json of that claude: in the directory its environment names when known, else
 // the newest one among the config directories (a stale file of a reused pid may sit in another).
 func (n *Node) claudeSessionFile(pid int) string {
 	name := filepath.Join("sessions", strconv.Itoa(pid)+".json")
+	if dir := n.procConfigDirOf(pid); dir != "" {
+		if p := n.claudeSessionFileIn(dir, name); p != "" {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
+	}
 	if d := n.cdirs; d != nil {
 		n.refreshClaudeDirs()
 		d.mu.Lock()
@@ -816,8 +851,9 @@ func parseProcEnv(env string) procEnv {
 }
 
 // scanClaudeProcesses maps this user's running claude processes to the variables procEnv keeps from their
-// environment and command line. Linux reads the environ of the claudes in the shared walk of this user's /proc entries
-// (userProcesses); macOS asks ps once for all; Windows reads the process table (scanClaudeProcessesOS). Windows keeps
+// environment and command line. Linux and macOS read the environment of the claudes in the shared walk of this user's
+// processes (userProcesses: /proc, or macOS's process table), and nobody else's; Windows reads the process table
+// (scanClaudeProcessesOS). Windows keeps
 // no command line, and so leaves out the processes that set none of the variables (default directory and endpoint):
 // how the start's --mcp-config path reaches claude through PowerShell and Git Bash is not verified, and a different
 // spelling would list every Agent off its launcher (offlauncher.go).
@@ -835,7 +871,7 @@ func scanClaudeProcessesChecked() (map[int]procEnv, bool) {
 	return scanClaudeProcessesCheckedMode(false)
 }
 
-// scanClaudeProcessesCheckedFresh bypasses the shared Linux process snapshot. Discovery calls it immediately before
+// scanClaudeProcessesCheckedFresh bypasses the shared process snapshot (Linux, macOS). Discovery calls it immediately before
 // hiding a temporary root; otherwise a process that started after that snapshot but before discovery could still be
 // missed for the snapshot's ten-second lifetime.
 func scanClaudeProcessesCheckedFresh() (map[int]procEnv, bool) {
@@ -847,31 +883,31 @@ func scanClaudeProcessesCheckedMode(fresh bool) (map[int]procEnv, bool) {
 	if runtime.GOOS == "windows" {
 		return scanClaudeProcessesOSChecked()
 	}
-	if runtime.GOOS == "linux" {
-		var procs map[int][]string
-		var complete bool
-		if fresh {
-			procs, complete = readProcArgvChecked("/proc", uint32(os.Getuid()))
-		} else {
-			procs, complete = userProcessesChecked()
-		}
+	if procs, complete, ok := userProcessArgv(fresh); ok {
 		for pid, argv := range procs {
 			if !isClaudeCmd(argv) {
-				continue
+				continue // read no environments of other processes
 			}
-			env, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+			env, err := readProcEnviron(pid)
 			if err != nil {
 				if !os.IsNotExist(err) { // exited since the walk is fine; unreadable is not
 					complete = false
 				}
 				continue
 			}
-			pe := parseProcEnv(string(env))
+			pe := parseProcEnv(env)
 			pe.Cmd, pe.MCPConfig = true, claudeMCPConfigs(argv)
 			out[pid] = pe
 		}
 		return out, complete
 	}
+	return scanClaudeProcessesPS()
+}
+
+// scanClaudeProcessesPS is the scan from `ps -E`, which prints every process of the user with its environment: what
+// macOS runs when its process table cannot be listed in-process (userProcessArgv).
+func scanClaudeProcessesPS() (map[int]procEnv, bool) {
+	out := map[int]procEnv{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b, err := exec.CommandContext(ctx, "ps", "-E", "-ww", "-o", "pid=,command=", "-U", strconv.Itoa(os.Getuid())).Output()

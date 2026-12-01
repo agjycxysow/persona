@@ -573,7 +573,7 @@ describe("SettingsToc integration with real Settings pages", () => {
       "standing-memory",
       "task-lessons",
       "runs-on",
-      "claude-interactive",
+      "advanced-automation",
     ]) {
       expect(host.querySelector(`[data-settings-group="${anchor}"]`), `missing group anchor ${anchor}`).not.toBeNull();
     }

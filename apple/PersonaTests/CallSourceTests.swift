@@ -121,6 +121,7 @@ struct CallSourceTests {
             "Persona/Recording/MeetingReplay.swift": ("meeting replay: refused, audio-session changes skipped", "LiveCallGate.liveNow"),
             "Modules/ScreenShare/VNCPiP.swift": ("picture in picture: the session left alone", "LiveCallGate.callIsLive"),
             "Persona/Recording/MeetingSpeaker.swift": ("a meeting recording's answers: a recording a call paused leaves the call's route alone", "LiveCallGate.callIsLive"),
+            "Persona/Recording/ReplySpeechPlayback.swift": ("a reply read aloud: skipped during a live call", "LiveCallGate.liveNow"),
         ]
         let calls = ["setCategory(", "setActive(", "overrideOutputAudioPort(", "setPreferredInput(", "setMode("]
         var found: Set<String> = []
@@ -161,6 +162,19 @@ struct CallSourceTests {
         let offQueue = try #require(deactivate.range(of: "LiveCallGate.sessionQueue.sync"))
         let offLive = try #require(deactivate.range(of: "!LiveCallGate.liveNow", range: offQueue.upperBound..<deactivate.endIndex))
         #expect(offLive.lowerBound < (deactivate.range(of: "setActive(false")?.lowerBound ?? deactivate.startIndex))
+        // A reply read aloud asks on the session queue before it takes the session and before it lets it go: a call
+        // that went live first keeps its own session, and the reply is not read (#18266).
+        let speech = try Self.lines("Persona/Recording/ReplySpeechPlayback.swift")
+        let speak = try #require(Self.body(speech, "func activate()"))
+        let speakQueue = try #require(speak.range(of: "LiveCallGate.sessionQueue.async"))
+        let speakLive = try #require(speak.range(of: "!LiveCallGate.liveNow", range: speakQueue.upperBound..<speak.endIndex))
+        for call in ["setCategory(", "setActive(true)"] {
+            #expect(speakLive.lowerBound < (speak.range(of: call)?.lowerBound ?? speak.startIndex), "\(call) runs before reply speech's call gate")
+        }
+        let quiet = try #require(Self.body(speech, "func deactivate()"))
+        let quietQueue = try #require(quiet.range(of: "LiveCallGate.sessionQueue.async"))
+        let quietLive = try #require(quiet.range(of: "!LiveCallGate.liveNow", range: quietQueue.upperBound..<quiet.endIndex))
+        #expect(quietLive.lowerBound < (quiet.range(of: "setActive(false")?.lowerBound ?? quiet.startIndex))
     }
 
     /// Nothing in the app ends a live call to Persona by itself (#9290 follow-up): every way into a voice chat asks the call

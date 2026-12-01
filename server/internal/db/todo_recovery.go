@@ -146,19 +146,6 @@ func (d *DB) UpdateTodoRecoveryState(ctx context.Context, before, after TodoReco
 	return updated, err
 }
 
-// WithTodoRecoverySweep serializes dispatch across overlapping manager processes. The lock owns no
-// checkpoint writes, so the intent commits before the RPC and survives the connection that owns the lock.
-func (d *DB) WithTodoRecoverySweep(ctx context.Context, sweep func() error) error {
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		var locked bool
-		err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('persona.todo_recovery', 0))`).Scan(&locked)
-		if err != nil || !locked {
-			return err
-		}
-		return sweep()
-	})
-}
-
 // ResetTodoRecoveryState resets recovery_attempts to 0 and clears last_recovered_at when a task
 // resumes normal progress or completes.
 func (d *DB) ResetTodoRecoveryState(ctx context.Context, todoID string, at time.Time) error {

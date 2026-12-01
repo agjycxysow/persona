@@ -149,6 +149,9 @@ struct DispatchHandoffCardBody: View, Equatable {
                     badge
                 }
                 metaLine
+                if let note = entry.quotaNote {
+                    Text(note).font(Theme.Font.caption).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if entry.detailTodoID != nil {

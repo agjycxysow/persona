@@ -83,5 +83,10 @@
   "overlap_hint_title": "本机读取的重置时间与 {name} 一致，可能对应同一订阅账号，两个来源均会分别保留展示。",
   "overlap_stale_summary": "已过期 · 可能与 {name} 重复",
   "overlap_stale_show": "展开已过期重复账号 {name}",
-  "overlap_stale_hide": "收起已过期重复账号 {name}"
+  "overlap_stale_hide": "收起已过期重复账号 {name}",
+  "refresh_now": "立即刷新",
+  "refresh_loading": "正在刷新…",
+  "refresh_success": "已刷新",
+  "refresh_error": "刷新失败，仍显示上次的额度",
+  "details_unavailable": "暂时无法读取账号资料，仍可查看额度"
 }

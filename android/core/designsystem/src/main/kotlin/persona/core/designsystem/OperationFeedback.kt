@@ -66,13 +66,27 @@ fun operationFeedback(error: Throwable): OperationFeedback {
     }
     val delivered = if ((error as? persona.core.contracts.api.AgentOperationFailure)?.uncertain == true && failure.delivered == null)
         "unknown" else failure.delivered
+    if (code == "plan_overlap" && failure.message.isNotBlank() && !failure.message.startsWith("HTTP ")) {
+        return OperationFeedback(UiText.Plain(failure.message), FailureAction.None)
+    }
     // The hub words these refusals in the request's language (docs/assistant/onboarding.md 4.6, apierr.codeActions); for the
     // other codes its `error` is raw detail (node_unreachable: "rpc: connection closed"), never shown.
     val words = failure.message.takeIf { (code in HubWordedCodes || code in ProviderScopeCodes) && failure.status != null && it.isNotBlank() && !it.startsWith("HTTP ") }
     val mapped = operationFeedback(mapOperationFailure(code, delivered, failure.retryable, category), words)
     // A provider outside that computer's scope: the hub names the provider and the computer, which the app's words cannot.
     if (code in ProviderScopeCodes && words != null && mapped.action == FailureAction.EditProvider) return mapped.copy(text = UiText.Plain(words))
+    // Prefer the hub's localized, computer-named explanation on 5xx failures and mode refusals (keeping action/offline/hubWords).
+    formatHubUserMessage(failure)?.let { return mapped.copy(text = UiText.Plain(it)) }
     return mapped
+}
+
+internal fun formatHubUserMessage(failure: HubFailure): String? {
+    val msg = failure.userMessage?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val status = failure.status ?: return msg
+    if (status !in 500..599) return msg
+    val suffix = failure.requestId?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { "HTTP $status, $it" } ?: "HTTP $status"
+    return "$msg ($suffix)"
 }
 
 /**

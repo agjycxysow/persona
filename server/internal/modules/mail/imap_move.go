@@ -47,7 +47,7 @@ func (s *Service) moveAccount(accountID string, uid uint32, req MoveRequest) (*M
 		(req.To == "") == (req.ToMailbox == "") || strings.ContainsRune(req.Mailbox+req.ToMailbox, 0) {
 		return nil, invalidMove
 	}
-	switch req.To {
+	switch MailboxRole(req.To) {
 	case "", RoleArchive, RoleJunk, RoleTrash, RoleInbox:
 	default:
 		return nil, invalidMove
@@ -59,7 +59,7 @@ func (s *Service) moveAccount(accountID string, uid uint32, req MoveRequest) (*M
 	if err != nil {
 		return nil, err
 	}
-	if req.To == RoleArchive && (a.Provider == ProviderGmail || strings.EqualFold(a.IMAPHost, "imap.gmail.com")) {
+	if MailboxRole(req.To) == RoleArchive && (a.Provider == ProviderGmail || strings.EqualFold(a.IMAPHost, "imap.gmail.com")) {
 		return nil, moveGmailArchive
 	}
 	return a, nil
@@ -72,7 +72,7 @@ func sameMailbox(a, b string) bool {
 
 func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 	var attr imap.MailboxAttr
-	switch req.To {
+	switch MailboxRole(req.To) {
 	case RoleArchive:
 		attr = imap.MailboxAttrArchive
 	case RoleJunk:
@@ -94,7 +94,7 @@ func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 		if attr != "" && hasAttr(box.Attrs, attr) {
 			return box.Mailbox, nil
 		}
-		if fallback == "" && roleOf(box.Mailbox, box.Attrs) == req.To {
+		if fallback == "" && roleOf(box.Mailbox, box.Attrs) == MailboxRole(req.To) {
 			fallback = box.Mailbox
 		}
 	}

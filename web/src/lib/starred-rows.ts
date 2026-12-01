@@ -64,4 +64,11 @@ export function useStarMark(source: StarSource | undefined): StarMark {
   return useSyncExternalStore(subscribe, () => (key && rows.get(key)) || empty, () => empty);
 }
 
+/** Snapshot of all starred-row keys for lazy navigation highlights. */
+export function useStarredRowsSnapshot(): ReadonlyMap<string, StarMark> {
+  return useSyncExternalStore(subscribe, () => rows, () => emptyRows);
+}
+
+const emptyRows: ReadonlyMap<string, StarMark> = new Map();
+
 export { useCanStar, useStarAccess } from "./starred-summary";

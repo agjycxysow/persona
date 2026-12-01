@@ -221,9 +221,9 @@ class OutboxMessageSenderTest {
         sender.close()
     }
 
-    /** The computer asleep (502 node_unreachable) or the assistant restarting (503): it is started once they are back. */
+    /** The computer asleep (502 node_unreachable), reconnecting (503 node_reconnecting), or assistant restarting (503): started once back. */
     @Test fun aStartRefusedWhileOfflineIsStartedLater() = runTest {
-        for ((status, code) in listOf(502 to "node_unreachable", 503 to "assistant_offline")) {
+        for ((status, code) in listOf(502 to "node_unreachable", 503 to "node_reconnecting", 503 to "assistant_offline")) {
             val store = MemoryOutboxStore()
             val transport = FakeTransport(online = false)
             transport.answers += MessageTransportResult.Accepted

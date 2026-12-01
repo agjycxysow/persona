@@ -589,14 +589,14 @@ func TestTodosV2SharedBlockersAndRollback(t *testing.T) {
 			Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
 			Label:   "acme/core#88",
 			URL:     "https://github.com/acme/core/pull/88",
-			TodoIDs: prIDs,
+			TodoIds: prIDs,
 			Count:   2,
 		},
 		{
 			Key:     "target:vendor ops",
 			Kind:    assistantwire.TodoSharedBlockerKindExternalTarget,
 			Label:   "Vendor Ops",
-			TodoIDs: tgtIDs,
+			TodoIds: tgtIDs,
 			Count:   2,
 		},
 	}

@@ -117,6 +117,35 @@ Nothing is ever taken away by a failure. "No new information" means the fold cha
 - This PR's first commit (a6d5d78dfb) wrote `limit_models` without `limit_resets`. It was never merged to `main` nor deployed; the same rule happens to read it.
 - Of that draft format, a record with several families and one shared `resets_at` would read as every family resetting then. That gives a reset to a family whose reset was unknown. As the format never reached `main`, it is not handled.
 
+Before an availability decision, the manager also reconciles cached sessions that name the launcher and report
+`usage_limit` with a future reset. This covers limits already present when the hub reconnects, without another
+model request. Expired limits are ignored, and an old stopped turn cannot override a newer successful check.
+Tier dispatch records and synchronous task-plan responses include skipped candidates' reasons and known resets.
+Antigravity's `Individual quota reached` check output is a subscription limit; its `Resets in 72h` duration is
+anchored to the check time and kept within the existing maximum recovery horizon.
+
+### Account-aware tier dispatch
+
+A model profile groups model settings and tiers. Its ID is independent of the account a candidate runs on.
+A tier candidate addresses an execution through its launcher or runtime and channel. The node publishes one
+launcher per name on each computer. Configure two sign-ins as separately startable aliases or instances, or on
+different computers. Fixed tasks consider only candidates on their chosen computer. Flexible tasks can use the
+same launcher on another suitable computer if its account is available.
+
+When a node can identify the account instance on both the launcher and the turn, tier dispatch matches the
+computer and the node's opaque quota scope. A literal Claude Code configuration directory or Codex home uses
+a digest of its canonical path. A registered runtime such as the Antigravity companion uses its registration
+identity and launcher. Aliases pointing to the same known profile share its quota evidence. An older node or a
+launcher with no known scope uses the existing machine-and-launcher evidence. Subscription Usage row IDs and
+gateway sources describe reporting. They do not select credentials for a start. Provider-wide headroom cannot
+exclude a known account instance. An explicitly configured gateway pool still uses its own capacity.
+
+The hub retains observed account resets in its existing health settings even after a session closes. A
+confirmed limit with a future reset excludes that account. The dispatch card carries the localized choice and
+estimated wait at dispatch time. When every eligible candidate is unavailable and at least one reset is
+known, the refusal gives the earliest known recovery. A queued receipt may carry the estimate before
+dispatch, and the card refreshes from the actual decision.
+
 ## Error categories (`classifyLauncherError`)
 
 | Category | Matches | Automatic repair |
@@ -168,7 +197,7 @@ Health records can't catch that in time: the periodic checks are off by default,
 Every new Agent is now held to what its target computer can start before anything goes out (`launcher_fit.go`, `fitLauncher`): `task_plan`'s card and its dispatch (`startTaskAgent`, on the computer a flexible task lands on), `agent_start`, the App's New Agent (`agents.start_params`) and a message resuming an Agent started outside Persona (`agents.resume_params`).
 
 - **What the computer has**: `machineLaunchers` (its own list without the hidden ones, plus Persona-managed ones), the launchers `hub.json` names for it, plain `claude` and every managed launcher (both run anywhere). The same answer backs `launcherAvailable`, which keeps the main chat off a launcher that is gone.
-- **An implicit default it lacks** (the caller named no launcher or tier; only the `agent.new` binding or a profile gave the launcher): the start runs on `claude` when the computer has Claude Code (its node reported a version, or its list names `claude`), otherwise on the first launcher in its list that takes a prompt (not a runtime's), otherwise on `claude` anyway.
+- **An implicit default it lacks** (the caller named no launcher or tier; only the `agent.new` binding or a profile gave the launcher): the start gives way to the computer's highest-priority startable launcher (`agy` companion first, then Claude Code with plain `claude` first when present, then other non-Codex startable launchers, with Codex only as a last-resort fallback, or plain `claude` when none is listed).
   The default's model and effort are dropped (the new launcher runs its own default model; an effort the caller gave stays). An explicitly chosen model is preserved instead: the fallback starts that model rather than the replacement's default.
   The task's `why` says so in the user's language ("<launcher> isn't on <computer>, so this runs on claude with its default model"; with an explicit model, it says the chosen model is preserved), and the plan card names the launcher that will run: the plan is changed when the card is made, or, when the computer's list couldn't be read then, at dispatch (the card updates).
   `agent_start` puts the same line on its confirmation and in its answer (`Note: …`).

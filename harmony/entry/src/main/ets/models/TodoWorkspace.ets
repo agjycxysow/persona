@@ -198,6 +198,7 @@ export class TodoWorkspaceItem {
   project: string = '';
   priority: string = '';
   partOf: string = '';
+  childSummaryWorking: number = 0;
   hubView: TodoHubRow | undefined;
   wait: TodoWait | undefined;
   waitUnknownKind: string = '';
@@ -243,6 +244,7 @@ export class TodoWorkspaceItem {
     this.project = Wire.text(data, 'project');
     this.priority = Wire.text(data, 'priority');
     this.partOf = Wire.text(data, 'part_of');
+    this.childSummaryWorking = Math.max(0, Wire.number(Wire.object(data, 'child_summary'), 'working'));
     this.hubView = TodoHubRow.read(data);
     const parsedWait = parseTodoWait(Wire.object(data, 'wait'));
     this.wait = parsedWait?.wait;
@@ -265,6 +267,11 @@ export class TodoWorkspaceItem {
   }
 
   isDone(): boolean { return !!this.doneAt; }
+  hasActiveStepView(): boolean {
+    if (this.isDone()) return false;
+    if (this.childSummaryWorking > 0) return true;
+    return !!this.hubView && this.hubView.stepsTotal > 0 && ['working', 'waiting'].includes(this.hubView.section);
+  }
   activeAgents(): TodoWorkspaceAgent[] { return this.agents.filter((agent: TodoWorkspaceAgent) => agent.isActive()); }
   previousAgents(): TodoWorkspaceAgent[] { return this.agents.filter((agent: TodoWorkspaceAgent) => !agent.isActive()); }
   data(): Record<string, Object> { return Wire.parse(this.raw); }
@@ -393,7 +400,16 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
     !['merge', 'deploy', 'verify'].includes(todo.stage);
   if (hasOpenPr || ['merged', 'off'].includes(deliveryState) || todo.prUrl && ['merge', 'deploy', 'verify'].includes(todo.stage)) return 'followup';
   if (working) return 'working';
+  if (!active.length && todo.hasActiveStepView()) return 'working';
   return active.length ? 'followup' : 'not_started';
+}
+
+export function activeSubtaskWorkspaceStatus(parentId: string, todos: TodoWorkspaceItem[], sessions: ResourceRow[]): string {
+  for (const child of todos) {
+    if (child.partOf !== parentId || child.id === parentId || child.isDone() || child.id.startsWith('todo_od_')) continue;
+    if (todoWorkspaceStatus(child, sessions) === 'working') return 'working';
+  }
+  return '';
 }
 
 function normalizedTitle(value: string): string {
@@ -1373,7 +1389,15 @@ export class TodoWorkspace {
     return session.state || Wire.text(session.data(), 'state', Wire.text(session.data(), 'status')) || 'followup';
   }
 
-  state(todo: TodoWorkspaceItem): string { return todoWorkspaceStatus(todo, this.sessions); }
+  state(todo: TodoWorkspaceItem): string {
+    const own = todoWorkspaceStatus(todo, this.sessions);
+    if (own === 'not_started' && !todo.isDone() && activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions)) return 'working';
+    return own;
+  }
+
+  hasActiveSubtasks(todo: TodoWorkspaceItem): boolean {
+    return !todo.isDone() && (todo.hasActiveStepView() || !!activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions));
+  }
 
   stateLabelKey(todo: TodoWorkspaceItem): string { return 'todo_state_' + this.state(todo); }
 

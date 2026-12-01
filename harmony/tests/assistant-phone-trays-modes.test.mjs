@@ -516,3 +516,37 @@ test('the two-line recovery headline uses the native first break and preserves t
  assert.match(question,/@Param secondaryText:ResourceColor=Colors\.secondary/);
  assert.match(source,/question:this\.recovery\.question!,secondaryText:this\.sheetSecondary/);
 });
+
+test('SessionComposerModes prefers Hub userMessage over generic failed/result_unknown on mode change errors', async () => {
+  const row=session('s-mode-um','idle',{permission_mode:'default',bypass_available:true});
+  let failure=null;
+  const repo={
+    mutations:{blocked:()=>[]},
+    async call(path,verb='GET') {
+      if (verb==='GET') return {models:[]};
+      throw failure;
+    },
+  };
+  const client={
+    connected:true,
+    decision:null,
+    profile:{id:'group',manager:'owner'},
+    selected:{kind:'session',manager:'owner',group:'group',machine:'machine',session:'s-mode-um',id:'s-mode-um'},
+    sessions:[row],
+    canCompose:()=>true,
+    scope:()=>'owner',
+    connectionGeneration:()=>1,
+    target:()=>'machine:s-mode-um',
+    repo:()=>repo,
+    operationBlocked:()=>false,
+    refresh:async()=>{},
+  };
+  const modes=new SessionComposerModes();
+  await modes.load(client,false,false);
+  failure=Object.assign(new Error('internal'),{status:502,code:'internal',resultUnknown:true,userMessage:'Studio couldn’t complete this request. (HTTP 502, 84907326)'});
+  assert.equal(await modes.change(client,'permission_mode','bypassPermissions',()=>true),false);
+  assert.equal(modes.error,'Studio couldn’t complete this request. (HTTP 502, 84907326)');
+  failure=Object.assign(new Error('internal'),{status:502,code:'internal',resultUnknown:true,userMessage:''});
+  assert.equal(await modes.change(client,'permission_mode','bypassPermissions',()=>true),false);
+  assert.equal(modes.error,'result_unknown');
+});

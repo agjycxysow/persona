@@ -98,6 +98,7 @@ data class ItemsEvent(
     val backlog: Boolean = false,
     @SerialName("has_more") val hasMore: Boolean? = null,
     @SerialName("more_after") val moreAfter: Boolean = false,
+    @SerialName("tail_branches") val tailBranches: List<TailBranch>? = null,
 ) : ServerEvent
 
 @KeepGeneratedSerializer

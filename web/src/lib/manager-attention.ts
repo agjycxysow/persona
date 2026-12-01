@@ -11,7 +11,8 @@ import { supervisorHeld, supervisorHeldOnly } from "./supervisor-held";
 import { useShownManager } from "./manager-choice";
 import { installedManagers, multiManager, ownerIn, useRoster, type ManagerList } from "./managers";
 import { isMuted } from "./session-actions";
-import { directoryVisibleCards, useFullAgentSessions } from "./sessions";
+import { directoryVisibleCards, useCompleteAgentSessions, useFullAgentSessions } from "./sessions";
+import { agentsNeedsYouCount, currentCountsHub } from "./counts-view";
 import { useStore } from "./store";
 import type { Interaction, Session } from "./types";
 
@@ -60,11 +61,25 @@ export function waitingAgents(list: ManagerList, sessions: readonly Session[], i
   return Object.fromEntries([...waiting].map(([id, keys]) => [id, keys.size]));
 }
 
+/** The switcher's Persona-conversation part stays on today's local rule until it consumes `persona_cards` (step 12).
+ *  Only cards whose home is a known Persona conversation join: Agents and sessionless cards are already in the view. */
+function personaConversationCards(list: ManagerList, sessions: readonly Session[], interactions: readonly Interaction[], mutes: AgentMutes): Record<string, number> {
+  const conversations = sessions.filter((s) => s.assistant);
+  const keys = new Set(conversations.map((s) => JSON.stringify([ownerIn(list, s.manager), `${s.machine_id}/${s.session_id}`])));
+  const cards = interactions.filter((ix) => ix.session_id && keys.has(JSON.stringify([ownerIn(list, ix.manager), `${requestHomeMachine(ix)}/${requestHome(ix)}`])));
+  return waitingAgents(list, conversations, cards, mutes);
+}
+
 /** Each installed assistant's count: its agents waiting plus its inbox items that need the user (none where the
  *  roster has no `inbox_needs_you`). */
-export function managerBadges(list: ManagerList, sessions: readonly Session[], interactions: readonly Interaction[], mutes: AgentMutes = NO_MUTES): Record<string, number> {
+export function managerBadges(list: ManagerList, sessions: readonly Session[], interactions: readonly Interaction[], mutes: AgentMutes = NO_MUTES, serverAgents?: (manager: string) => number | undefined, personaSessions: readonly Session[] = sessions): Record<string, number> {
   const agents = waitingAgents(list, sessions, interactions, mutes);
-  return Object.fromEntries(installedManagers(list).map((m) => [m.id, (agents[m.id] ?? 0) + Math.max(0, m.inbox_needs_you ?? 0)]));
+  let persona: Record<string, number> | undefined;
+  return Object.fromEntries(installedManagers(list).map((m) => {
+    const canonical = serverAgents?.(m.id);
+    const local = canonical === undefined ? agents[m.id] ?? 0 : canonical + ((persona ??= personaConversationCards(list, personaSessions, interactions, mutes))[m.id] ?? 0);
+    return [m.id, local + Math.max(0, m.inbox_needs_you ?? 0)];
+  }));
 }
 
 const NONE: Record<string, number> = {};
@@ -75,9 +90,13 @@ export function useManagerBadges(): Record<string, number> {
   const roster = useRoster();
   const several = multiManager(roster);
   const { sessions } = useFullAgentSessions(several);
+  const complete = useCompleteAgentSessions(several).sessions;
   const interactions = useStore((s) => directoryVisibleCards(s.interactions));
   const mutes = useStore((s) => s.mutes);
-  return useMemo(() => (several ? managerBadges(roster, sessions, interactions, mutes) : NONE), [several, roster, sessions, interactions, mutes]);
+  const counts = useStore((s) => ({ views: s.countsViews, features: s.features }));
+  return useMemo(() => (several ? managerBadges(roster, sessions, interactions, mutes,
+    (id) => agentsNeedsYouCount(counts.views, currentCountsHub(), counts.features, roster, id), complete) : NONE),
+  [several, roster, sessions, complete, interactions, mutes, counts]);
 }
 
 /** Whether an assistant other than the current one has something waiting: the dot on the sidebar's avatar. */

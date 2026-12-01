@@ -205,4 +205,9 @@
     <string name="assistant_settings_memory_dreaming_hint">主对话在个人电脑上空闲时，将你明确表达的长期偏好和纠正整理成一条可编辑的记忆。</string>
     <string name="assistant_settings_memory_dreaming_footer">默认关闭。每天最多使用「信息处理」模型整理一次，只查看主对话中你近期亲自发送的文字（不包含健康空间、其他对话和工具输出）。整理出的记忆随时可在此编辑或删除。</string>
     <string name="assistant_settings_memory_dreaming_unconfirmed">hub 未能确认偏好记忆整理设置，请重新加载后再试。</string>
+    <string name="assistant_settings_orchestration_policy">任务编排方式</string>
+    <string name="assistant_settings_orchestration_policy_caption">「原则优先」保留所有安全与审批护栏，将细碎流程规则收敛为简洁原则，并在任务结单后提示剩余待办，适合主力强模型。</string>
+    <string name="assistant_settings_orchestration_policy_guided">标准引导（默认）</string>
+    <string name="assistant_settings_orchestration_policy_model_led">原则优先</string>
+    <string name="assistant_settings_orchestration_policy_unconfirmed">助手未能确认任务编排方式设置，请重新加载后再试。</string>
 </resources>

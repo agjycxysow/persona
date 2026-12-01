@@ -11,6 +11,7 @@ import persona.core.contracts.api.*
 import persona.core.designsystem.UiText
 import persona.core.designsystem.failureReasonText
 import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
 import persona.feature.chat.ChatLinkContext
 import persona.feature.chat.ComposerUploadLimiter
 import persona.feature.chat.ForwardMessage
@@ -170,6 +171,7 @@ internal data class NewAgentState(
     val workspace: persona.core.contracts.api.AgentWorkspace? = null,
     /** The folder picked before [workspace], which "Choose by folder" brings back. */
     val folderBeforeWorkspace: String = "",
+    val orchestrator: OrchestratorConfig? = null,
 ) {
     val locked get() = !initialized || starting || pending != null || created != null
     /**
@@ -208,7 +210,7 @@ internal data class NewAgentState(
      */
     val opensAsOrcaChat: persona.core.contracts.api.DefaultOpens? get() {
         val opens = defaultOpens ?: return null
-        if (!following || pickedTier != null || sentModel != null || ultracode && agentType == "claude") return null
+        if (!following || pickedTier != null || sentModel != null || sentOrchestrator != null || ultracode && agentType == "claude") return null
         if (workspace?.source?.let { it != OrcaHost } == true) return null
         val mode = if (claudeModes) selection.mode else ""
         return opens.takeIf { mode.isEmpty() || mode in it.permissionModes }
@@ -280,17 +282,50 @@ internal data class NewAgentState(
     val listedEffortControl: Boolean get() = providerModes == null && listedEffortLauncher
     /** The efforts a listed-effort launcher takes (#8261): only those its model lists, none while not known. */
     val providerEfforts: List<String> get() = if (!listedEffortLauncher) emptyList() else modelEfforts.orEmpty()
-    /** The effort a start sends under the existing Claude Code / provider rules; an unsupported preset effort is omitted. */
+    /** The model id used to evaluate Orchestrator role availability and defaults. */
+    val activeOrchestratorModelId: String get() {
+        val explicit = model.trim()
+        if (explicit.isNotEmpty()) return explicit
+        configuredModel.trim().takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.localDefault?.model?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.models?.firstOrNull { it.isDefault }?.id?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        return runningLauncher?.model?.trim().orEmpty()
+    }
+    val isOrchestratorActive: Boolean get() =
+        agentType == "agy" && (
+            OrchestratorModelLogic.isOrchestratorModelId(activeOrchestratorModelId) ||
+                OrchestratorModelLogic.isOrchestratorModelRow(
+                    modelList?.models?.firstOrNull { it.id == activeOrchestratorModelId },
+                )
+            )
+    val orchestratorDefaults: OrchestratorConfig? get() {
+        if (!isOrchestratorActive) return null
+        val inherited = if (following && model.isEmpty()) {
+            follow?.purpose?.effectiveResolved?.orchestrator ?: follow?.purpose?.effective?.orchestrator
+        } else null
+        return OrchestratorModelLogic.resolveRoleDefaults(
+            modelId = activeOrchestratorModelId,
+            models = modelList?.models.orEmpty(),
+            inherited = inherited,
+            localDefault = modelList?.localDefault?.takeIf { model.isEmpty() },
+        )
+    }
+    val orchestratorProblem: Boolean get() =
+        isOrchestratorActive && OrchestratorModelLogic.hasProblems(orchestrator, modelList?.models.orEmpty())
+    val sentOrchestrator: OrchestratorConfig? get() =
+        if (isOrchestratorActive) OrchestratorModelLogic.normalize(orchestrator) else null
+    /** The effort a start sends under the existing Claude Code / provider rules; an unsupported or Orchestrator effort is omitted. */
     val sentEffort: String? get() {
+        if (isOrchestratorActive) return null
         val efforts = modelEfforts
         return if (claudeModes) selection.effort.takeIf { it.isNotEmpty() && (efforts == null || it in efforts) }
             else providerEffort.takeIf { it.isNotEmpty() && it in providerEfforts }
     }
-    /** A preset with an explicit model or effort waits for the list that can validate it before Start becomes available. */
+    /** A preset with an explicit model, effort, or Orchestrator config waits for the list that can validate it before Start becomes available. */
     val presetNeedsModels: Boolean get() {
         val tier = pickedTier ?: return false
         if (ompCli && !ompStart) return false
-        return (!tier.model.isNullOrEmpty() || !tier.effort.isNullOrEmpty()) && models.loading &&
+        return (!tier.model.isNullOrEmpty() || !tier.effort.isNullOrEmpty() || tier.orchestrator?.normalized() != null) && models.loading &&
             models.machineId == machineId && models.launcher == modelLauncher
     }
     /** What of the picked preset cannot reach the agent, once its model list has answered; empty while that list loads. */
@@ -331,6 +366,12 @@ private fun NewAgentState.settled(): NewAgentState {
         next = next.copy(selection = next.selection.copy(effort = ""))
     }
     if (next.providerEffort.isNotEmpty() && next.providerEffort !in next.providerEfforts) next = next.copy(providerEffort = "")
+    if (!next.isOrchestratorActive && next.orchestrator != null) {
+        next = next.copy(orchestrator = null)
+    } else if (next.isOrchestratorActive) {
+        if (next.selection.effort.isNotEmpty()) next = next.copy(selection = next.selection.copy(effort = ""))
+        if (next.providerEffort.isNotEmpty()) next = next.copy(providerEffort = "")
+    }
     return next
 }
 
@@ -461,7 +502,7 @@ internal class NewAgentViewModel(
         mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null,
             tiers = emptyList(), profile = null, pickedTier = null, recent = emptyList(),
             browser = null, browsing = false, loading = true, error = null, models = NewAgentModels(), model = "", pickedSetup = null,
-            workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "") }
+            workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "", orchestrator = null) }
         val forwarded = prefillPhotos
         prefillPhotos = emptyList()
         var lost = 0
@@ -634,10 +675,20 @@ internal class NewAgentViewModel(
         val picked = current.tiers.firstOrNull { it.name == tier.name } ?: return
         val launcher = current.launchers.firstOrNull { it.name == picked.launcher } ?: return
         if (launcher.block != null && !allowBlocked) return
+        val tierIsOrch = launcher.agentType == "agy" && OrchestratorModelLogic.isOrchestratorModelId(picked.model)
         mutable.update {
-            it.copy(selection = it.selection.copy(launcher = picked.launcher, effort = picked.effort.orEmpty()),
-                providerEffort = picked.effort.orEmpty(), model = picked.model.orEmpty(), pickedTier = picked,
-                error = null, pickedSetup = null)
+            it.copy(
+                selection = it.selection.copy(
+                    launcher = picked.launcher,
+                    effort = if (tierIsOrch) "" else picked.effort.orEmpty(),
+                ),
+                providerEffort = if (tierIsOrch) "" else picked.effort.orEmpty(),
+                model = picked.model.orEmpty(),
+                orchestrator = if (picked.model.isNullOrEmpty() || tierIsOrch) picked.orchestrator?.normalized() else null,
+                pickedTier = picked,
+                error = null,
+                pickedSetup = null,
+            )
         }
         loadModels()
     }
@@ -648,8 +699,41 @@ internal class NewAgentViewModel(
         if (current.locked || !current.canPickModel) return
         val entry = current.modelList?.models?.firstOrNull { it.id == id }
         val model = if (entry == null) current.typedModel(id).orEmpty() else entry.id.takeUnless { entry.isDefault }.orEmpty()
-        mutable.update { it.copy(model = model, pickedTier = if (model == it.model) it.pickedTier else null,
-            error = null, pickedSetup = null).settled() }
+        val targetModelId = model.ifEmpty {
+            current.configuredModel.ifEmpty {
+                current.modelList?.localDefault?.model
+                    ?: current.modelList?.models?.firstOrNull { it.isDefault }?.id
+                    ?: current.runningLauncher?.model.orEmpty()
+            }
+        }
+        val pickedOrch = current.agentType == "agy" && (
+            OrchestratorModelLogic.isOrchestratorModelId(targetModelId) ||
+                OrchestratorModelLogic.isOrchestratorModelRow(entry)
+            )
+        mutable.update {
+            it.copy(
+                model = model,
+                pickedTier = if (model == it.model) it.pickedTier else null,
+                selection = if (pickedOrch) it.selection.copy(effort = "") else it.selection,
+                providerEffort = if (pickedOrch) "" else it.providerEffort,
+                orchestrator = if (pickedOrch) it.orchestrator else null,
+                error = null,
+                pickedSetup = null,
+            ).settled()
+        }
+    }
+    fun orchestrator(value: OrchestratorConfig?) {
+        if (state.value.locked || state.value.loading) return
+        val normalized = OrchestratorModelLogic.normalize(value)
+        mutable.update {
+            val changed = !OrchestratorModelLogic.equal(it.orchestrator, normalized)
+            it.copy(
+                orchestrator = value,
+                pickedTier = if (!changed) it.pickedTier else null,
+                error = null,
+                pickedSetup = null,
+            )
+        }
     }
     private suspend fun modelConfig(machineId: String?): NewAgentModelConfig = try {
         val purpose = if (machineId == null) service.newAgentModel() else service.newAgentModel(machineId)
@@ -666,7 +750,7 @@ internal class NewAgentViewModel(
                 workspace = it.workspace.takeUnless { folder }, folderBeforeWorkspace = if (folder) "" else it.folderBeforeWorkspace,
                 // another folder: its repository is asked again (the switch never shows one folder's answer for another)
                 repo = it.repo.takeIf { _ -> value.cwd == it.selection.cwd })
-            (if (next.modelLauncher != it.modelLauncher) next.copy(model = "") else next.afterTargetChange(it)).settled() }
+            (if (next.modelLauncher != it.modelLauncher) next.copy(model = "", orchestrator = null) else next.afterTargetChange(it)).settled() }
         loadModels()
     }
     fun forwardContext(value: String?) {
@@ -763,7 +847,8 @@ internal class NewAgentViewModel(
         if (previous == null && (current.selection.cwd.isBlank() || (current.selection.launcher.isBlank() && !current.following) ||
                 current.startMachine?.online != true ||
                 (current.space != null && current.space.machineId != current.machineId) ||
-                (current.promptRequired && current.prompt.isBlank() && usableForward(current.context) == null) || current.attachmentsHold != null)) return
+                (current.promptRequired && current.prompt.isBlank() && usableForward(current.context) == null) ||
+                current.attachmentsHold != null || current.orchestratorProblem)) return
         mutable.update { it.copy(starting = true, error = null) }
         viewModelScope.launch {
             try {
@@ -824,6 +909,7 @@ internal class NewAgentViewModel(
             nameHint = typed.takeIf { async }, model = current.sentModel,
             ultracode = true.takeIf { current.ultracode && agentType == "claude" },
             host = workspace?.source,
+            orchestrator = current.sentOrchestrator,
         )
         return AgentStartOperation(UUID.randomUUID().toString(), request,
             firstMessage = first.takeIf { async }, firstMessageId = UUID.randomUUID().toString().takeIf { async && first != null },
@@ -1132,7 +1218,7 @@ private fun NewAgentState.filled(setup: RecentSetup): NewAgentState {
             effort = if (claude) setup.effort else selection.effort),
         model = if (known) setup.model else "", pickedSetup = setup, pickedTier = null, focusPrompt = focusPrompt + 1,
         // a recent setup starts by its folder (#7259)
-        workspace = null, folderBeforeWorkspace = "",
+        workspace = null, folderBeforeWorkspace = "", orchestrator = null,
     )
 }
 

@@ -45,7 +45,7 @@ func TestApproveCardWithClassStampsInteraction(t *testing.T) {
 		return proto.Resolution{Allow: &allow}, nil
 	}}}
 
-	r, _ := h.approveCardWithClass(context.Background(), asker{machine: "m1", session: "s1"}, "mail_send", "Send mail", json.RawMessage(`{}`), proto.DecisionOutward)
+	r, _ := h.approveCardWithClass(context.Background(), asker{machine: "m1", session: "s1"}, "mail_send", "Send mail", json.RawMessage(`{}`), proto.DecisionOutward, false)
 	if r.Allow == nil || !*r.Allow {
 		t.Fatalf("mail_send was not allowed: %+v", r)
 	}
@@ -53,7 +53,7 @@ func TestApproveCardWithClassStampsInteraction(t *testing.T) {
 		t.Fatalf("mail_send card = %+v, want DecisionOutward + OutwardWrite", seen)
 	}
 
-	r, _ = h.approveCardWithClass(context.Background(), asker{machine: "m1", session: "s1"}, "cloud_host_action", "Stop host", json.RawMessage(`{"action":"stop"}`), proto.DecisionIrreversible)
+	r, _ = h.approveCardWithClass(context.Background(), asker{machine: "m1", session: "s1"}, "cloud_host_action", "Stop host", json.RawMessage(`{"action":"stop"}`), proto.DecisionIrreversible, false)
 	if r.Allow == nil || !*r.Allow {
 		t.Fatalf("cloud_host_action was not allowed: %+v", r)
 	}
@@ -119,5 +119,17 @@ func TestAnswerComputerElicitStampsInPersonDecisionClass(t *testing.T) {
 	}
 	if seen.DecisionClass != proto.DecisionInPerson {
 		t.Fatalf("AnswerComputerElicit DecisionClass = %q, want %q (card=%+v)", seen.DecisionClass, proto.DecisionInPerson, seen)
+	}
+}
+
+func TestExtensionSelfSettingsStampsOwnerKnows(t *testing.T) {
+	if got := proto.SettingDecisionClass("extension.enkeep-memory", "set", false); got != proto.DecisionOwnerKnows {
+		t.Fatalf("extension.enkeep-memory SettingDecisionClass = %q, want %q", got, proto.DecisionOwnerKnows)
+	}
+	if got := proto.SettingDecisionClass("mail.accounts", "add", true); got != proto.DecisionInPerson {
+		t.Fatalf("mail.accounts add SettingDecisionClass = %q, want %q", got, proto.DecisionInPerson)
+	}
+	if got := proto.SettingDecisionClass("mail.accounts", "remove", false); got != proto.DecisionIrreversible {
+		t.Fatalf("mail.accounts remove SettingDecisionClass = %q, want %q", got, proto.DecisionIrreversible)
 	}
 }

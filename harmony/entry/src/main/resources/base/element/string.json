@@ -10855,6 +10855,126 @@
     {
       "name": "connector_status_starting",
       "value": "Starting"
+    },
+    {
+      "name": "edit_as_new",
+      "value": "Edit as new"
+    },
+    {
+      "name": "rewind_to_here",
+      "value": "Rewind to here"
+    },
+    {
+      "name": "rewind_assistant_consequence",
+      "value": "Only the conversation returns to this point. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_message_placeholder",
+      "value": "Edit message"
+    },
+    {
+      "name": "edit_notice_agent_single",
+      "value": "Sending replaces this message and saves the previous version in history. Code files on your computer are not restored."
+    },
+    {
+      "name": "edit_notice_agent_turns",
+      "value": "Sending replaces this message and folds {count} later turns into history. Code files on your computer are not restored."
+    },
+    {
+      "name": "edit_notice_assistant_single",
+      "value": "Sending replaces this message and saves the previous version in history. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_notice_assistant_turns",
+      "value": "Sending replaces this message and folds {count} later turns into history. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_notice_hidden_turns",
+      "value": "Includes {count} folded background updates."
+    },
+    {
+      "name": "edit_updating",
+      "value": "Updating…"
+    },
+    {
+      "name": "edit_retry_send",
+      "value": "Retry send"
+    },
+    {
+      "name": "edit_branch_changed_notice",
+      "value": "The conversation changed while you were editing. Review before sending."
+    },
+    {
+      "name": "edit_review_again",
+      "value": "Review again"
+    },
+    {
+      "name": "branch_viewing_banner",
+      "value": "Viewing version {current}/{total} · Read-only"
+    },
+    {
+      "name": "branch_return_current",
+      "value": "Return to current ({current}/{total})"
+    },
+    {
+      "name": "branch_return_current_short",
+      "value": "Return to current"
+    },
+    {
+      "name": "branch_composer_readonly",
+      "value": "Return to the current version to keep chatting"
+    },
+    {
+      "name": "branch_rewound_tail",
+      "value": "{count} rewound history · View"
+    },
+    {
+      "name": "branch_version_a11y",
+      "value": "Edited message, version {current} of {total}"
+    },
+    {
+      "name": "branch_prev_version",
+      "value": "Previous version"
+    },
+    {
+      "name": "branch_next_version",
+      "value": "Next version"
+    },
+    {
+      "name": "branch_partial_notice",
+      "value": "Showing the start and end of a long historical branch."
+    },
+    {
+      "name": "branch_unavailable",
+      "value": "Historical version is unavailable on this server"
+    },
+    {
+      "name": "session_revision_before_compact",
+      "value": "Messages before earlier conversation summarization cannot be rewound"
+    },
+    {
+      "name": "session_revision_retired_segment",
+      "value": "Messages from before switching computers or models cannot be rewound"
+    },
+    {
+      "name": "session_revision_switching",
+      "value": "Wait for the conversation switch to finish"
+    },
+    {
+      "name": "session_revision_queued",
+      "value": "Wait for queued messages to send first"
+    },
+    {
+      "name": "session_revision_images_unsupported",
+      "value": "Editing messages with images in place is not supported here"
+    },
+    {
+      "name": "rewind_block_archived",
+      "value": "Unarchive this conversation first"
+    },
+    {
+      "name": "rewind_block_guest",
+      "value": "Guest conversations cannot be rewound"
     }
   ]
 }

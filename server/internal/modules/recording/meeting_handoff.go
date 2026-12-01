@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Handing a meeting to an Agent after it (#8852, docs/assistant/meeting-minutes.md "Handing a meeting to an Agent"):
@@ -116,7 +117,8 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), handoffSendWait)
 	defer cancel()
-	h := recordingwire.MeetingHandoff{ID: rand.Text(), At: time.Now().UTC(), MachineID: in.MachineID, SessionID: in.SessionID,
+	h := recordingwire.MeetingHandoff{ID: recordingwire.MeetingHandoffID(rand.Text()), At: time.Now().UTC(),
+		MachineID: wireids.MachineID(in.MachineID), SessionID: wireids.SessionID(in.SessionID),
 		Title: in.Title, Transcript: transcript, State: recordingwire.HandoffSent}
 	h.Problem = s.handoffSend(ctx, e, rec, recordingwire.SessionRef{MachineID: in.MachineID, SessionID: in.SessionID}, in.Text, transcript)
 	if h.Problem != "" {

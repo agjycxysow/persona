@@ -48,6 +48,14 @@ nonisolated final class DevStore: @unchecked Sendable {
         lock.withLock { append(line.replacingOccurrences(of: "\n", with: " ") + "\n", to: errors) }
     }
 
+    /// Whether a MetricKit payload file with `name` is already on disk (`pastPayloads` / `pastDiagnosticPayloads` repeat them).
+    func hasMetric(name: String) -> Bool {
+        lock.withLock {
+            let url = metrics.appending(path: name)
+            return fm.fileExists(atPath: url.path(percentEncoded: false))
+        }
+    }
+
     /// Writes a MetricKit payload's JSON as `name` unless it is there already (`pastPayloads` repeats them).
     func writeMetric(_ data: Data, name: String) {
         lock.withLock {

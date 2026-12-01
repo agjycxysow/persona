@@ -2,7 +2,7 @@
 // browser's password manager, shown only on request), the "Advanced" disclosure, a radio group of choices, and a check's
 // status line.
 import { useId, useState } from "react";
-import { Collapse, cx, SECRET_INPUT, Spinner, Switch } from "../../ui/atoms";
+import { cx, SECRET_INPUT, Spinner, Switch } from "../../ui/atoms";
 import { CheckMark } from "../../ui/CheckMark";
 import { Icon } from "../../ui/icons";
 import { inputClass, textareaClass } from "../assistant/parts";
@@ -140,21 +140,8 @@ export function KeyField({ label, value, onChange, hint, error, placeholder, byR
   );
 }
 
-/** "Advanced": folded by default. */
-export function Disclosure({ title, open, onToggle, children, badge }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode; badge?: string }) {
-  return (
-    <div className="rounded-card bg-inset shadow-hairline">
-      <button type="button" onClick={onToggle} aria-expanded={open} className="touch-hit flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink">
-        <Icon name="chevron" size={10} stroke={2.4} className="transition-transform duration-150" style={{ transform: open ? "none" : "rotate(-90deg)" }} />
-        <span className="whitespace-nowrap">{title}</span>
-        {badge && <span className="truncate text-[11px] font-normal text-ink-3">{badge}</span>}
-      </button>
-      <Collapse open={open} lazy>
-        <div className="flex flex-col gap-3 px-3 pt-1 pb-3">{children}</div>
-      </Collapse>
-    </div>
-  );
-}
+/** "Advanced": folded by default. Shared from SettingsParts so ordinary settings do not inherit the provider form's dependencies. */
+export { Disclosure } from "./SettingsParts";
 
 // The tick of a role="checkbox" row (ui/CheckMark.tsx, which the chat draws too); Inbox imports it from here.
 export { CheckMark };

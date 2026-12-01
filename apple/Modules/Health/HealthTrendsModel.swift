@@ -16,7 +16,7 @@ import PersonaWire
 
         static var live: Deps {
             Deps(access: { HealthAccess.cachedStatus() },
-                 requestAccess: { await HealthAccess.request() != .notDetermined },
+                 requestAccess: { await HealthAccess.request().isUsable },
                  daily: { metric, days in try await HealthTool.daily(metric.rawValue, days: days) },
                  now: { Date() })
         }
@@ -48,7 +48,7 @@ import PersonaWire
     func load() async {
         guard !Task.isCancelled else { return }
         switch deps.access() {
-        case .notNeeded: state = .unavailable; return
+        case .unavailable, .notNeeded: state = .unavailable; return
         case .notDetermined: state = .needsAccess; return
         default: break
         }

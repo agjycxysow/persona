@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -198,7 +199,7 @@ func TestExplicitParkOutranksStoppedExternalWait(t *testing.T) {
 	session.Work.Phase = proto.WorkWorking
 	check(triageWorking, ruleAgentRunning)
 	session.Work.Phase = proto.WorkBlocked
-	todo.Ask = &todoAsk{Outcome: outcomeDecide, Verdict: "Choose a release track", AskedAt: now}
+	todo.Ask = &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: "Choose a release track", AskedAt: now}}
 	check(triageWaiting, ruleOwnerDecides)
 	todo.Ask = nil
 	session.State = proto.StateNeedsYou
@@ -279,7 +280,7 @@ func TestTriageWaitingForMergeUsesFreshMatchingPRFacts(t *testing.T) {
 	decision.Supervision = &Supervision{State: reviewNeedsUser}
 	assertNotPR("owner review", decision, nil)
 	decision = withFacts()
-	decision.Ask = &todoAsk{Outcome: outcomeDecide}
+	decision.Ask = &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide}}
 	assertNotPR("owner ask", decision, nil)
 }
 

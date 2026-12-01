@@ -12,7 +12,7 @@ import PersonaWire
 
 /// What the user has allowed for one group of phone data.
 enum PhoneAuthStatus: String, Sendable {
-    case notDetermined, granted, denied, limited, notNeeded
+    case notDetermined, granted, denied, limited, notNeeded, unavailable
 
     var isUsable: Bool { self == .granted || self == .limited || self == .notNeeded }
 
@@ -23,6 +23,7 @@ enum PhoneAuthStatus: String, Sendable {
         case .denied: String(localized: "Denied")
         case .limited: String(localized: "Limited [Phone Tool Registry 027f40]")
         case .notNeeded: String(localized: "Not Needed")
+        case .unavailable: String(localized: "Unavailable")
         }
     }
 }

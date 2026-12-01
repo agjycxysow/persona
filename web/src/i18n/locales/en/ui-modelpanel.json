@@ -47,6 +47,7 @@
   "model_count": "{count} models",
   "current_launcher": "Current",
   "default_launcher": "Default",
+  "current_default": "Current default",
   "quick_picks": "Recent and favorites",
   "recommended": "Recommended",
   "launchers": "Launchers",

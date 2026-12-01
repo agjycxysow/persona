@@ -4,6 +4,9 @@ import { flipSpaceMute, flipSpacePin } from "../lib/agent-actions";
 import { isSpaceMuted, unreadOf, type SpaceLike } from "../lib/agent-filter";
 import type { AgentMutes } from "../lib/agent-groups";
 import { credentialOwner, errorText } from "../lib/api";
+import { openCloseSpace, spaceCloseScope } from "../lib/close-space-request";
+import { groupCloseSpaceTarget } from "../lib/close-space";
+import { useFullDeviceAccess } from "../lib/full-device-access";
 import { shownManager } from "../lib/manager-choice";
 import { isSpacePinned, type AgentPins } from "../lib/pins";
 import { getState, refresh, refreshTodos, setSpacesSupported, useStore } from "../lib/store";
@@ -106,6 +109,7 @@ export interface SpaceMenuProps {
   onLinkTodo?: (sp: SpaceLike) => void;
   /** "Open space page" (/space/…) leads the menu; the space's own page leaves it out. */
   openPage?: boolean;
+  byProject?: boolean;
   deps?: SpaceMenuDeps;
 }
 
@@ -307,8 +311,11 @@ export function SpaceMenu({
   onMarkSeen,
   onLinkTodo,
   openPage = true,
+  byProject = false,
   deps,
 }: SpaceMenuProps) {
+  const allowCloseSpace = useFullDeviceAccess(byProject);
+  const closeScope = byProject ? spaceCloseScope() : -1;
   const scopeDep = deps?.scopeKey;
   const readScope = useCallback(() => (typeof scopeDep === "function" ? scopeDep() : (scopeDep ?? "")), [scopeDep]);
   const scopeSubscribe = deps?.subscribeScopeKey && typeof scopeDep === "function" ? deps.subscribeScopeKey : noopSubscribe;
@@ -612,6 +619,12 @@ export function SpaceMenu({
       }] : []),
     ];
 
+    const groupId = first?.space_id || first?.workspace_id;
+    const closeTarget = allowCloseSpace && groupId ? groupCloseSpaceTarget(machines, sp.machineId, groupId, sp.name) : undefined;
+    if (closeTarget) rawItems.push({
+      key: "close-space", label: t("close-space.menu"), icon: "x", danger: true, divider: true,
+      onSelect: () => openCloseSpace(closeTarget, closeScope),
+    });
     const items = fenceMenuItems(rawItems, isMenuCurrent);
     const fencedFold = fold ? { ...fold, toggle: () => { if (isMenuCurrent()) fold.toggle(); } } : undefined;
     // A runtime's space (Paseo's project, a runtime's folder) is no terminal host's workspace: no herdr ID to copy.

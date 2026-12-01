@@ -108,6 +108,7 @@ type Host interface {
 	Delivery() DeliveryPort
 	DayRecap() DayRecapPort
 	Prompts() PromptPort
+	WeeklyReview() WeeklyReviewPort
 }
 
 // BackgroundJob is a module-owned loop. Run inherits Service.Run's cancellation; an off module never starts it.

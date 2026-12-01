@@ -35,7 +35,7 @@ func testMoveRequest(t *testing.T, srv *testIMAP, mailbox string) (uint32, MoveR
 	if err != nil {
 		t.Fatal(err)
 	}
-	return uint32(uid), MoveRequest{Mailbox: mailbox, UIDValidity: status.UIDValidity, To: RoleArchive}
+	return uint32(uid), MoveRequest{Mailbox: mailbox, UIDValidity: status.UIDValidity, To: string(RoleArchive)}
 }
 
 func moveBoxCount(t *testing.T, srv *testIMAP, mailbox string) uint32 {
@@ -125,7 +125,7 @@ func TestMailMoveProtocolAndUndo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, s := moveServer(t, tc.caps...)
 			uid, req := testMoveRequest(t, srv, "INBOX")
-			req.To = RoleTrash
+			req.To = string(RoleTrash)
 			srv.appendMessage(t, "INBOX", rawMessage("Keep in inbox", "a@example.com", "body"), imap.FlagDeleted)
 			srv.appendMessage(t, "Trash", rawMessage("Keep in trash", "a@example.com", "body"), imap.FlagDeleted)
 			var extended atomic.Bool
@@ -188,8 +188,8 @@ func TestMailMoveRefusals(t *testing.T) {
 	}{
 		{"no capabilities", func(*MoveRequest) {}, nil, 422, "unsupported"},
 		{"same explicit source", func(r *MoveRequest) { r.To, r.ToMailbox = "", "inbox" }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
-		{"same role source", func(r *MoveRequest) { r.To = RoleInbox }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
-		{"bad role", func(r *MoveRequest) { r.To = RoleDrafts }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
+		{"same role source", func(r *MoveRequest) { r.To = string(RoleInbox) }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
+		{"bad role", func(r *MoveRequest) { r.To = string(RoleDrafts) }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
 		{"two destinations", func(r *MoveRequest) { r.ToMailbox = "Trash" }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
 		{"no destination", func(r *MoveRequest) { r.To = "" }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
 		{"no validity", func(r *MoveRequest) { r.UIDValidity = 0 }, []imap.Cap{imap.CapMove}, 400, "invalid_params"},
@@ -214,7 +214,7 @@ func TestMailMoveDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid, req := testMoveRequest(t, srv, "INBOX")
-	req.To = RoleJunk
+	req.To = string(RoleJunk)
 	observeMove(t, srv, s, nil, imapProxyScript{reply: func(line string, _ bool) string {
 		if strings.HasPrefix(line, "* LIST ") && strings.Contains(line, "Filtered") {
 			if strings.Contains(line, "()") {
@@ -273,9 +273,9 @@ func TestMailMoveGmailArchive(t *testing.T) {
 			if logins.Load() != 0 || len(commands()) != 0 {
 				t.Fatal("Gmail archive reached IMAP")
 			}
-			for _, box := range []string{RoleJunk, RoleTrash, RoleInbox, "explicit"} {
+			for _, box := range []string{string(RoleJunk), string(RoleTrash), string(RoleInbox), "explicit"} {
 				source := "INBOX"
-				if box == RoleInbox {
+				if box == string(RoleInbox) {
 					source = "Drafts"
 				}
 				uid, req := testMoveRequest(t, srv, source)

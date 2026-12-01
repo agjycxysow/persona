@@ -36,7 +36,15 @@ import (
 const assistantOnRuntime = "runtime"
 
 // assistantCall are the calls about an assistant conversation on a runtime that the assistant answers (node.handle).
-var assistantCall = map[string]bool{"session.send": true, "session.interrupt": true, "session.close": true, "session.modes": true, "assistant.permissions.reset": true}
+var assistantCall = map[string]bool{
+	"session.send":                true,
+	proto.MethodSessionSendUnseen: true,
+	"session.interrupt":           true,
+	"session.close":               true,
+	"session.modes":               true,
+	"session.rewind":              true,
+	"assistant.permissions.reset": true,
+}
 
 // gateToolTimeout bounds one run of a gated command as a runtime's tool (ol events waits at most 300 s by its own
 // flags).
@@ -123,13 +131,28 @@ func (n *Node) assistantEnvForRuntimeLease(h *runtimeConn, cwd, session string) 
 	return env, release, bind
 }
 
+type runtimeOrchestratorKey struct{}
+
+func withRuntimeOrchestrator(ctx context.Context, orch *proto.OrchestratorConfig) context.Context {
+	n := orch.Normalized()
+	if n == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, runtimeOrchestratorKey{}, n)
+}
+
+func runtimeOrchestratorFrom(ctx context.Context) *proto.OrchestratorConfig {
+	orch, _ := ctx.Value(runtimeOrchestratorKey{}).(*proto.OrchestratorConfig)
+	return orch
+}
+
 // assistantSendRuntime is assistantSend on a runtime (h, nil when it is not connected): a new conversation is started
 // there (session.start with assistant), then the message goes with the snapshot as its context unless public is true,
 // the conversation's permission mode and its memory directory; a new conversation's first message also carries the
 // instructions only a runtime needs (memory, Feishu). Runtimes that advertise caps.supervision_policy receive manager-owned
 // supervision_instructions as an explicit protocol field on session.start and session.send; non-capable runtimes keep
 // the runtimePolicyDropped boundary (refusing supervision deliveries, dropping policy for owner messages).
-func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd, launcher, text string, images []proto.Image, mode string, public, strict, modeExplicit bool, selected []assistantskills.Entry, previousStopAt int64, modelEffortPolicy ...string) (string, error) {
+func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd, launcher, text string, images []proto.Image, mode string, public, strict, modeExplicit bool, origin string, originKnown bool, selected []assistantskills.Entry, previousStopAt int64, modelEffortPolicy ...string) (string, error) {
 	hasInput := strings.TrimSpace(text) != "" || len(images) != 0
 	if id != "" && hasInput {
 		if active := n.runtimes.activeCompaction(id); active != nil && !active.silent {
@@ -168,6 +191,18 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if h == nil {
 		return "", errRuntimeAway(launcher)
 	}
+	if origin == originInbox {
+		if !n.runtimeSupportsInbox(h) {
+			return "", refusal(
+				proto.CodeLauncherIncompatible,
+				i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+				map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+			)
+		}
+		if mode == "auto" || mode == proto.ModePlan {
+			mode = proto.ModeDefault
+		}
+	}
 	supportsPolicy := h.supervisionPolicy()
 	remote := h.remoteAgent()
 	wasRemote := st.RemoteAgent
@@ -180,14 +215,40 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if supportsPolicy && id != "" && known && st.SupervisionInstructions != policy && n.runtimeStatus(h, id) == proto.StatusWorking {
 		return "", refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
 	}
+	startedNew := id == ""
+	originChanged := !startedNew && ((known && assistantOriginToolPolicy(st.Origin) != assistantOriginToolPolicy(origin)) || (!known && origin == originInbox))
+	if originChanged {
+		if status := n.runtimeStatus(h, id); status == proto.StatusWorking || status == proto.StatusBlocked {
+			return "", errAssistantOriginBusy
+		}
+		if !hasInput {
+			return "", errors.New("changing runtime assistant origin requires input to restart the worker")
+		}
+	}
 	var agyChannel *agyChannelSpec
 	isAgy := h.agent() == agyAgent
+	localAgy := isAgy && localAgyCompactionRuntime(h)
 	if isAgy {
 		var err error
 		agyChannel, err = n.agyChannelFor(ctx, launcher)
 		if err != nil {
 			return "", err
 		}
+	}
+	orch := runtimeOrchestratorFrom(ctx)
+	if err := orch.Validate(); err != nil {
+		return "", refusal("invalid_orchestrator_model", err.Error(), nil)
+	}
+	if !orch.Empty() {
+		if !isAgy {
+			return "", errors.New("orchestrator settings require an Antigravity runtime")
+		}
+		if pickedModel != "" && !proto.IsOrchestratorModelID(pickedModel) {
+			return "", refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+		}
+	}
+	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
+		pickedEffort = ""
 	}
 	n.assistantRuntimeSkillsForSend(cwd)
 	memDir := n.memoryForUse(cwd)
@@ -205,7 +266,14 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if pickedEffort != "" {
 		turn["effort"] = pickedEffort
 	}
-	startedNew := id == ""
+	if orch != nil {
+		turn["orchestrator"] = orch
+	}
+	var inboxPolicy *inboxRuntimePolicy
+	if origin == originInbox {
+		p := n.inboxRuntimePolicy()
+		inboxPolicy = &p
+	}
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
 		if environment != nil {
@@ -220,30 +288,82 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if pickedEffort != "" {
 			startParams["effort"] = pickedEffort
 		}
+		if orch != nil {
+			startParams["orchestrator"] = orch
+		}
 		if mode != "" {
 			startParams["permission_mode"] = mode
 		}
 		if supportsPolicy && policy != "" {
 			startParams["supervision_instructions"] = policy
 		}
+		var pendingOrigin *pendingOriginStart
+		if origin == originInbox {
+			originToken := randHex(16)
+			pendingOrigin = n.runtimes.beginOriginStart(h, originToken, originInbox, launcher, cwd, "")
+			defer n.runtimes.endOriginStart(originToken)
+			startParams["origin"] = originInbox
+			startParams["origin_token"] = originToken
+			startParams["inbox_policy"] = *inboxPolicy
+		}
+		requestedStartMode := mode
+		startAutoDegraded := false
 		s, err := n.runtimeStartWith(ctx, h, startParams)
-		if err != nil && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
+		if err != nil && origin != originInbox && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
 			mode = proto.ModeBypass
+			startAutoDegraded = true
 			startParams["permission_mode"] = mode
 			s, err = n.runtimeStartWith(ctx, h, startParams)
 		}
 		if err != nil {
 			releaseEnv()
+			if pendingOrigin != nil {
+				if attestedID, ok := n.runtimes.attestedSessionOf(pendingOrigin); ok && attestedID != "" {
+					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
+				}
+			}
 			return "", n.localizeSupervisionRefusal(ctx, err)
 		}
+		if origin == originInbox {
+			attestedID, attested := n.runtimes.attestedSessionOf(pendingOrigin)
+			if !attested || attestedID == "" || s.SessionID == "" || s.SessionID != attestedID {
+				releaseEnv()
+				if s.SessionID != "" {
+					n.closeUnattestedRuntimeSession(ctx, h, s.SessionID)
+				}
+				if attestedID != "" && attestedID != s.SessionID {
+					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
+				}
+				return "", errors.New("antigravity inbox session failed origin attestation")
+			}
+			if s.PermissionMode == "auto" || s.PermissionMode == proto.ModePlan ||
+				(requestedStartMode != proto.ModeBypass && s.PermissionMode == proto.ModeBypass) {
+				releaseEnv()
+				n.closeUnattestedRuntimeSession(ctx, h, s.SessionID)
+				return "", errors.New("antigravity inbox session escalated permission mode")
+			}
+		}
 		if s.PermissionMode != "" {
+			if origin != originInbox && requestedStartMode == "auto" && s.PermissionMode == proto.ModeBypass {
+				startAutoDegraded = true
+			}
 			mode = s.PermissionMode
 		}
+		if startAutoDegraded {
+			st.AutoDegraded = true
+		}
 		id = s.SessionID
+		if localAgy && id != "" {
+			defer n.typing.lock(id)()
+		}
 		if id == "" {
 			releaseEnv()
 		} else {
 			bindEnv(id)
+			if persisted, ok := n.state.get(id); ok {
+				st = persisted
+				known = true
+			}
 		}
 		st.AwaitingFirstMessage = true
 		if supportsPolicy {
@@ -254,15 +374,33 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		st.RemoteAgent = true
 		n.gates().markRemote(id)
 	}
-	n.noteModes(id, mode, pickedEffort)
-	if m := n.assistantModeOf(id); m != "" {
-		turn["mode"] = m
+	// Defer persisting st.Origin and mode changes across an origin-policy transition until session.send succeeds (or
+	// session.attest_origin atomically persists Origin=inbox), so a failed send neither weakens an existing Inbox
+	// session nor elevates its permission mode nor hides originChanged on retry.
+	deferOriginPersist := !startedNew && originChanged
+	if deferOriginPersist {
+		if mode != "" {
+			turn["mode"] = mode
+		} else if origin != originInbox {
+			if m := n.assistantModeOf(id); m != "" {
+				turn["mode"] = m
+			}
+		}
+	} else {
+		n.noteModes(id, mode, pickedEffort)
+		if m := n.assistantModeOf(id); m != "" {
+			turn["mode"] = m
+		}
 	}
-	if !known || (isAgy && !st.RuntimeAssistant) || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (startedNew && supportsPolicy && policy != "") || (remote && !wasRemote) {
+	originStateChanged := !deferOriginPersist && (st.Origin != origin || st.OriginKnown != originKnown)
+	if !known || (isAgy && !st.RuntimeAssistant) || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (startedNew && supportsPolicy && policy != "") || (remote && !wasRemote) || originStateChanged {
 		if st.StartedAt.IsZero() {
 			st.StartedAt = time.Now().UTC()
 		}
 		st.Launcher, st.Cwd = launcher, cwd
+		if !deferOriginPersist {
+			st.Origin, st.OriginKnown = origin, originKnown
+		}
 		if isAgy {
 			st.RuntimeAssistant = true
 		}
@@ -271,15 +409,34 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		}
 		n.state.put(id, st)
 	}
-	n.persistModes(id, mode, pickedEffort, modeExplicit)
+	if !deferOriginPersist {
+		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		if startedNew {
+			if st.AutoDegraded {
+				n.setAutoDegraded(id, true)
+			} else if mode != "" {
+				n.setAutoDegraded(id, false)
+			}
+		} else if modeExplicit && mode != "" && mode != "auto" {
+			n.setAutoDegraded(id, false)
+		}
+	}
 	if !hasInput {
+		if localAgy && startedNew {
+			n.observeAgyCompactionsLocked(id, true)
+		}
 		awaitList(n.notifySessionsSoon())
 		return id, nil
 	}
-	if !startedNew && isAgy {
+	if !startedNew && !originChanged && isAgy {
 		if err := n.agyIdleCompactBeforeInput(ctx, h, id, text, images, true, true); err != nil {
 			return "", err
 		}
+	}
+	var agyCompaction *agyCompactionCursor
+	if localAgy {
+		agyCompaction = n.observeAgyCompactionsLocked(id, startedNew)
+		defer n.observeAgyCompactionsLocked(id, false)
 	}
 	// A message that is only a slash command goes on its own: with the context block in front, an agent that runs its own
 	// commands (Antigravity's /compact) takes the line for plain text, records it as `/compact/compact` and runs nothing.
@@ -336,6 +493,26 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if supportsPolicy {
 		params["supervision_instructions"] = policy
 	}
+	var resumePendingOrigin *pendingOriginStart
+	if origin == originInbox {
+		params["origin"] = originInbox
+		if inboxPolicy != nil {
+			params["inbox_policy"] = *inboxPolicy
+		}
+		// Always issue a fresh one-time origin_token on inbox session.send (including right after session.start)
+		// so that if the worker crashed and respawned before session.send, the companion can synchronously
+		// re-attest the new worker PID before loadSession.
+		resumeToken := randHex(16)
+		resumePendingOrigin = n.runtimes.beginOriginStart(h, resumeToken, originInbox, launcher, cwd, id)
+		defer n.runtimes.endOriginStart(resumeToken)
+		params["origin_token"] = resumeToken
+		if !startedNew && originChanged {
+			params["restart_worker"] = true
+		}
+	} else if originChanged {
+		params["origin"] = ""
+		params["restart_worker"] = true
+	}
 	compactCommand := command && runtimeCommandWord(text) == "/compact"
 	var beforeSend *proto.Session
 	if h.agent() == "agy" && (!command || compactCommand) {
@@ -350,19 +527,49 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if !command {
 		n.ttft.arm(id, sentAt, "")
 	}
+	requestedSendMode, _ := params["mode"].(string)
+	sendAutoDegraded := false
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.send", id)
 	err := h.peer.Call(cctx, "session.send", params, &said)
-	if err != nil && h.agent() == agyAgent && params["mode"] == "auto" && isAgyAutoModeUnavailableErr(err) {
+	if err != nil && origin != originInbox && h.agent() == agyAgent && params["mode"] == "auto" && isAgyAutoModeUnavailableErr(err) {
 		mode = proto.ModeBypass
 		params["mode"] = mode
-		n.noteModes(id, mode, pickedEffort)
-		n.persistModes(id, mode, pickedEffort, modeExplicit)
+		sendAutoDegraded = true
+		if !deferOriginPersist {
+			n.noteModes(id, mode, pickedEffort)
+			n.persistModes(id, mode, pickedEffort, modeExplicit)
+			n.setAutoDegraded(id, true)
+		}
 		rctx, rcancel := context.WithTimeout(ctx, runtimeCallTimeout)
 		err = h.peer.Call(rctx, "session.send", params, &said)
 		rcancel()
+	} else if err == nil && origin != originInbox && h.agent() == agyAgent && requestedSendMode == "auto" && len(said) > 0 {
+		var sendResp struct {
+			PermissionMode string `json:"permission_mode"`
+		}
+		if json.Unmarshal(said, &sendResp) == nil && sendResp.PermissionMode == proto.ModeBypass {
+			mode = proto.ModeBypass
+			sendAutoDegraded = true
+			if !deferOriginPersist {
+				n.noteModes(id, mode, pickedEffort)
+				n.persistModes(id, mode, pickedEffort, modeExplicit)
+				n.setAutoDegraded(id, true)
+			}
+		}
 	}
 	finishAgy(err, false)
+	if err == nil && origin == originInbox && !startedNew && originChanged && resumePendingOrigin != nil {
+		if attestedID, attested := n.runtimes.attestedSessionOf(resumePendingOrigin); !attested || attestedID != id {
+			n.closeUnattestedRuntimeSession(ctx, h, id)
+			return "", errors.New("antigravity inbox session failed origin re-attestation")
+		}
+	}
 	if err != nil {
+		if origin == originInbox && !startedNew && originChanged && resumePendingOrigin != nil {
+			if attestedID, attested := n.runtimes.attestedSessionOf(resumePendingOrigin); attested && attestedID == id {
+				n.closeUnattestedRuntimeSession(ctx, h, id)
+			}
+		}
 		if !command && !maybeDelivered(err) {
 			n.ttft.disarm(id, sentAt)
 		}
@@ -370,6 +577,30 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			return "", n.localizeSupervisionRefusal(ctx, err)
 		}
 		return "", fmt.Errorf("%s: %w", h.label(), err)
+	}
+	if deferOriginPersist {
+		cur, _ := n.state.get(id)
+		cur.Origin, cur.OriginKnown = origin, originKnown
+		if cur.Launcher == "" {
+			cur.Launcher = launcher
+		}
+		if cur.Cwd == "" {
+			cur.Cwd = cwd
+		}
+		if isAgy {
+			cur.RuntimeAssistant = true
+		}
+		n.state.put(id, cur)
+		n.noteModes(id, mode, pickedEffort)
+		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		if sendAutoDegraded {
+			n.setAutoDegraded(id, true)
+		} else if modeExplicit && mode != "" && mode != "auto" {
+			n.setAutoDegraded(id, false)
+		}
+		if origin != originInbox {
+			n.runtimes.demoteAttestedWorker(h, id)
+		}
 	}
 	n.state.clearStopAfterAssistantInput(id, previousStopAt)
 	if h.agent() == agyAgent {
@@ -393,7 +624,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if compactCommand {
 		// The runtime summarizes the conversation: the blocks it was told are gone, so the next message tells it everything
 		// again, as after Persona's own compaction.
-		n.contextCompacted(id)
+		n.explicitRuntimeContextCompacted(id, agyCompaction)
 	}
 	awaitList(n.notifySessionsSoon()) // as a Claude conversation's send: not the whole list's time
 	return id, nil
@@ -449,9 +680,13 @@ func isAgyAutoModeUnavailableErr(err error) bool {
 }
 
 // assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
-// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions).
-func (n *Node) assistantSendResult(id string) map[string]any {
+// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
+// means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
+func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
 	res := map[string]any{"session_id": id}
+	if queued {
+		res["queued"] = true
+	}
 	if id != "" {
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m
@@ -486,6 +721,23 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 	err := h.peer.Call(cctx, "session.interrupt", map[string]any{"session_id": id}, &out)
 	finishAgy(err, runtimeAnswerFlag(out, "settled"))
 	return err
+}
+
+// closeUnattestedRuntimeSession immediately terminates a runtime session that failed origin attestation or
+// self-escalated permissions, clearing any bound worker PID so no turn or MCP call can use it.
+func (n *Node) closeUnattestedRuntimeSession(ctx context.Context, h *runtimeConn, id string) {
+	if id == "" {
+		return
+	}
+	if n.runtimes != nil {
+		n.runtimes.clearAttestedWorker(h, id)
+	}
+	if h == nil || h.peer == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = h.peer.Call(cctx, "session.close", map[string]any{"session_id": id}, nil)
 }
 
 // runtimeStartWith starts a session on h with params (cwd and the rest) and lists it right away (runtimeStart).

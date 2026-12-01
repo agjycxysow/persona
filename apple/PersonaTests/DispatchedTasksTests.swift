@@ -50,6 +50,18 @@ struct DispatchedTasksTests {
         #expect(entries.map(\.id) == ["plan:plan:0", "plan:plan:1", "plan:plan:2"])
     }
 
+    @Test func quotaDetourFromTheHubReachesTheHandoffCard() throws {
+        let raw = """
+        {"title":"Check files","prompt":"Work","machine":"computer","cwd":"/example","todo_id":"one",
+         "dispatch":{"quota_note":"Using Backup instead. Primary is expected to recover in about 2 hr."}}
+        """
+        let task = try JSONDecoder().decode(PlanTask.self, from: Data(raw.utf8))
+        let p = plan([task])
+        let entries = try #require(DispatchedTasks.entries(for: feed(.plan), plans: [p.id: p],
+                                                          titleOf: { _ in nil }, fallback: "Task"))
+        #expect(entries.first?.quotaNote == "Using Backup instead. Primary is expected to recover in about 2 hr.")
+    }
+
     @Test func planTasksHaveNoDuplicateFeedLink() {
         let p = plan([task("Planned", id: "one")])
         #expect(DispatchedTasks.entries(for: feed(.task, ref: "one"), plans: [p.id: p], titleOf: { _ in nil }, fallback: "Task") == [])

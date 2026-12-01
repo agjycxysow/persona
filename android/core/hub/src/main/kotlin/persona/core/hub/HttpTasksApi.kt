@@ -53,6 +53,7 @@ private const val TODO_REVISION_FEATURE = "todo_revision"
 private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
 private const val TODO_PAGE_LIMIT = 200
 private const val MAX_TODO_PAGES = 256
+private val JsonMediaType = "application/json".toMediaType()
 
 internal data class TasksRequestOptions(
     val headers: Map<String, String> = emptyMap(),
@@ -79,7 +80,7 @@ class HttpTasksApi internal constructor(
         connection.request(
             path = path,
             method = method,
-            body = body?.toString()?.toRequestBody("application/json".toMediaType()),
+            body = body?.toString()?.toRequestBody(JsonMediaType),
             headers = options.headers,
             buffered = options.buffered,
             readTimeoutSeconds = if (options.slow) START_ANSWER_READ_TIMEOUT_SECONDS else null,

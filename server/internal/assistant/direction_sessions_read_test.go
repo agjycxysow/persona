@@ -237,8 +237,8 @@ func TestDirectionReadTodosV2SharesBoardAttribution(t *testing.T) {
 		if group.DirectionID == "conv_lead_a" {
 			historicalLabel = group.Label
 		}
-		for _, id := range group.TodoIDs {
-			groupOf[id] = group.DirectionID
+		for _, id := range group.TodoIds {
+			groupOf[string(id)] = string(group.DirectionID)
 		}
 	}
 	for id, want := range map[string]string{parent: "conv_lead_a", openChild: "conv_lead_a", closedChild: "conv_lead_a", explicit: "conv_lead_b"} {

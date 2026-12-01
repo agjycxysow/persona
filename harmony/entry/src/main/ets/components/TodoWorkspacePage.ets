@@ -1656,12 +1656,12 @@ export struct TodoWorkspacePage {
     Button({type:ButtonType.Capsule}) {
       Row({space:5}) {
         SymbolGlyph(handoff ? $r('sys.symbol.paperplane') : this.workspace.selected.isDone() ? $r('sys.symbol.arrow_counterclockwise') : Symbols.check)
-          .fontSize(Tokens.interfaceFontVp(17,nativeEnvironment.fontScale)).fontColor([handoff ? Colors.onAction : Colors.ink])
+          .fontSize(Tokens.interfaceFontVp(17,nativeEnvironment.fontScale)).fontColor([handoff && !this.workspace.hasActiveSubtasks(this.workspace.selected) ? Colors.onAction : Colors.ink])
         Text(this.footerWords(handoff)).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).fontWeight(600)
-          .fontColor(handoff ? Colors.onAction : Colors.ink).maxLines(1)
+          .fontColor(handoff && !this.workspace.hasActiveSubtasks(this.workspace.selected) ? Colors.onAction : Colors.ink).maxLines(1)
       }.justifyContent(FlexAlign.Center).width('100%')
-    }.width('100%').height(this.detailFooterHeight()).padding({left:8,right:8}).backgroundColor(handoff ? Colors.action : Colors.surface)
-      .border({width:handoff ? 0 : PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:this.detailFooterHeight()/2})
+    }.width('100%').height(this.detailFooterHeight()).padding({left:8,right:8}).backgroundColor(handoff && !this.workspace.hasActiveSubtasks(this.workspace.selected) ? Colors.action : Colors.surface)
+      .border({width:handoff && !this.workspace.hasActiveSubtasks(this.workspace.selected) ? 0 : PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:this.detailFooterHeight()/2})
       .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark)).enabled(this.workspace.detailEditable() && !this.workspace.saving)
       .onClick(() => { if (handoff) { Haptics.tap(); this.onCreateAgent(this.workspace.todoResource(this.workspace.selected)); } else this.changeCompletion(); })
       .id(handoff ? 'todo.handToAgent' : 'todo.toggleDone')

@@ -475,7 +475,9 @@ on-demand model panel, not the everyday Assistant home (#6887).
   comment field or use its labeled image button. The editor reuses the composer's removable attachment tiles.
   Saving and reopening a note keeps its pictures. Escape discards a new comment or restores the note and pictures
   from before the edit. All pictures in the draft share the message's limits. The editor starts loading when a
-  passage is selected or the comments list is opened.
+  passage is selected or the comments list is opened. The comment card keeps the words selected. Its jump brings the
+  reply into view and flashes the passage in the displayed language when it can be found, or highlights the whole
+  reply with the existing message jump outline.
 - Files (iOS `FileAttachmentsBar`, #8361): + › Files never types into the draft. Each file is a card in a row above the
   field that scrolls sideways like the photos' strip, 6 pt apart: `box56` tall and `box160` wide (a new size: a name of
   about 14 characters whole, and the next card showing) on `Fill.well` with the card radius,
@@ -667,13 +669,30 @@ on-demand model panel, not the everyday Assistant home (#6887).
   `GraphicsLayer`); Brief and Board share the words. What you see is what you share: a reply's cards are drawn as the
   chat draws them, with nothing to use, and a card that only draws live is its fallback, never its JSON (#7261,
   `docs/assistant/assistant-views.md` "Sharing a reply as a picture").
-- A message sent from here and not in the transcript yet (iOS `PendingBubble`): drawn as a sent bubble at once, with a
-  mark before it, level with its last line: a quiet clock while it sends; a clock while it waits for the network, whose
-  small menu is Retry Now and Don't Send, with "Sends when connected" under the bubble; a red mark once it failed, with
-  Resend and Delete. Waiting or failed, the bubble is at 0.6. The long press ends in the mark's own word (Don't Send or
-  Delete). A failed one with messages sent after it sits before the first of them, at the end of the exchange it was
-  written in (`ChatLines.placeFailed`; Android in every style, `placeFailed`). Android draws the bubble so on Glass
-  (`OutboxBubble`, #4339 C9) and keeps its status line for a delivery the phone has to check.
+- A message sent from here and not in the transcript yet (iOS `PendingBubble`, web `UserBubble` + `SendGutterMark`, Android
+  `OutboxBubble` on Glass): drawn as a solid 100% opaque bubble at once on online send — only genuine exception
+  states (waiting for network, unconfirmed/in-doubt, or failed/held) dim the bubble to 0.6. Status marks live in a
+  dedicated outer-leading gutter outside the bubble's fixed max-width allocation (`UserBubbleGutterLayout` in
+  `apple/Persona/Views/Chat/MessageViews.swift`, `UserBubbleFrame` in
+  `android/core/designsystem/src/main/kotlin/persona/core/designsystem/Chat.kt`, `SendGutterMark` in
+  `web/src/views/chat/SegmentView.tsx`), optically centered on one-line bubbles or aligned with the last line on
+  multi-line bubbles (`8 pt` / `8 dp` trailing gap while interactive touch targets fit inside the outer gutter), and
+  keep an invariant wrapper tree (`MessageActions` `disabled` in `web/src/views/chat/MessageActions.tsx`; single
+  `Layout` tree on Android and iOS) so send-state transitions produce `0` reflow and zero remount flash.
+  - While sending online, the quiet clock hides during the first `500 ms` grace window so fast sends never flicker,
+    fades in smoothly (`reveal`, disabled under Reduce Motion) only past `500 ms`, and clears immediately when a hub
+    `processing` receipt arrives or delivery finishes.
+  - While waiting for the network, a clock mark with `Retry Now` / `Don't Send` and `"Sends when connected"` under the
+    bubble shows at `0 ms`; once failed, a red mark with `Resend` / `Delete` shows at `0 ms`. The long press ends in
+    the mark's own word (`Don't Send` or `Delete`).
+  - Pending bubbles render the same rich blocks (`ContextGroup`, forwards, attached files, and attached images) before
+    echo as transcript bubbles (`ChatPageReaderContent.kt` raw text; `PendingBubble` and `UndeliveredBubble`
+    `ContextGroup`). Immediate `"Sending…"` feedback stays owned by the single active status slot (never duplicated by
+    overlap with a second ready or bubble badge) and transitions directly to `"Processing…"` on receipt (#18838).
+  - A failed message with messages sent after it sits before the first of them, at the end of the exchange it was
+    written in (`ChatLines.placeFailed`; Android in every style, `placeFailed`). Android draws the bubble so on Glass
+    (`OutboxBubble`, #4339 C9) and keeps its status line for a delivery the phone has to check (`OutboxStatus` uses
+    `Processing` rather than `"Delivered, waiting for the chat history"`).
 - Files sent with a message (iOS `AttachedFileCards`, #8361; web `FileCards`, Android `FileCards.kt`): above your bubble,
   right-aligned, one card each, at most `box280` wide: a video or a recording plays (`AttachedVideoCard`), any other file
   opens the file viewer (`AttachedDocumentCard`: an `avatarL` tile of its kind in the accent's tint, the name in
@@ -1449,7 +1468,8 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
   semibold `--ink`), account count and newest sample age (11 px `--ink-3`); every account inside, soonest 7d reset first,
   each with a `5h` and a `7d` row: a bar filled left to right to `r%`, `r%` in the bar's colour, and the reset text. The
   colour comes from the headroom over the protection reserve, `h = r − R` (`R = 100 − protect_percent`, 0 without one;
-  `remainingTone`): `--green` from 20, `--orange` from 5, `--red` under 5. A protected window draws a hatched `--orange`
+  `remainingTone`): `--green` from the alert level (20 by default; Settings › General, browser-local), `--orange` from 5, `--red`
+  under 5. A protected window draws a hatched `--orange`
   zone on the left `[0, R]`, a 2 px `--orange` line at `R` and a "Keep R%" flag; at `r ≤ R` scheduling is paused: the
   bar is red and the reset reads "Paused · …". The pace tick sits at `100 − expected used`; a bar shorter than it is
   "Ahead of pace". The collapsed strip shows the two accounts with the least headroom as "N% left". Under the cards,
@@ -1582,7 +1602,7 @@ field for these sessions.
 
 `Chip` (look neutral, tint or outline), `CountBadge` (99+ cap), `LinkBadge`, `Monogram`, `ChatAvatar`, `AgentMark`, `CodingAgentAvatar`, `HostingEngineBadge`, `BrandMark`, `SessionAvatar`, `ThreadAvatar`. An agent named by its kind reads the same on every client, using the product's own spelling (TRAE CLI, with opencode and pi in lower case): `spec/fixtures/agent-names/names.json`, which the web's `agentName` and the iPhone's `AgentKind(usageAgent:)` are tested against (#10042). Chips are text-only and read as their text. Decorative marks are hidden from VoiceOver when adjacent text names them. Sources are in `apple/Persona/DesignSystem/Components.swift` and neighbors.
 
-**Coding Agent mark and hosting-engine badge** (#17797, #18058; web `web/src/ui/CodingAgentAvatar.tsx` + `web/src/lib/coding-agent-avatar.ts` + `web/src/ui/coding-agent-avatar-parts.tsx`, Apple `apple/Persona/DesignSystem/CodingAgentAvatar.swift` + `apple/Shared/Design/EngineBadgeTokens.swift`, Android `android/core/designsystem/src/main/kotlin/persona/core/designsystem/AgentMarks.kt` + `HostingEngine.kt` + `AgentMarkOf.kt`): audience is people working in **Agents** (list rows, Agent session headers, and the opt-in coding-Agent mixed feed inside Messages; everyday **Assistant** screens and personal Agent avatars/charge rings from #17065 are unchanged). Each coding Agent renders as its **bare Agent/harness brand mark** with **no circular background disc** (`18 px` in compact Web sidebar rows aligned with `ShellRow`, `22 px` / `22 pt` in session headers, `24–28 px` / `24–28 pt` in chat-list/avatar/archive rows). Resolution is **agent-first**: any recognized coding Agent (`claude`, `codex`, `agy`, `trae`, `gemini`, `opencode`, `cursor`, `pi`, `grok`, `kimi`, `dsh`, `copilot`, or a Paseo provider whose `launcher` / `agent_label` names a known Agent) always draws its own Agent mark and name regardless of `session.model` (Principle 5); model vendor marks act only as a fallback when the Agent is unrecognized (or bare Paseo without a branded launcher/label), degrading finally to a single uppercase letter on a compact monogram tile. Brands with official brand colors render in color—Claude coral (`#D97757`), Antigravity 4-color gradient, Gemini 4-color gradient, DeepSeek brand blue (`#4D6BFE`), and TRAE green paired for light/dark contrast (`#00914C` / `#32F08C`)—while monochrome brands (`codex`, `opencode`, `cursor`, `grok`, `pi`, `kimi`, `copilot`) stay foreground-adaptive. When hosted, a bare full-bleed `HostingEngineBadge` with **no solid circle fill** and a surface-matched cutout halo sits at the bottom-right corner using official upstream marks where published (`orca` from `stablyai/orca`, `paseo` from `getpaseo/paseo`, `t3code` from `pingdotgg/t3code`) and bold geometric glyphs for `herdr`, `herdr-core`, `cindy`, `tern`, `rex`, `botmux` (or a bold initial for custom hosts; omitted when unhosted). Live status dots (`StatusMark` / `StatusDot` / `JStatusDot`) or remote-computer signal arcs (`RemoteSignal`) stay at the top-right corner outside the icon's `role="img"` / `.accessibilityElement(children: .ignore)` node so assistive tech announces both the Agent + hosting engine (`Claude Code · Orca`) and live status. Web loads all 12 brand SVGs and 9 engine SVGs via `?no-inline` masked/image assets (with vendor/engine lookup tables deferred via `avatarParts` on-demand loading from #18057) to keep `FIRST_SCREEN_BUDGET` low. Why a separate corner-badge layout: `AgentMark`'s `</>` CLI indicator sits at the lower right, so hosted rows give that slot to `HostingEngineBadge` and reserve the top right for status/remote state.
+**Coding Agent mark and hosting-engine badge** (#17797, #18058; web `web/src/ui/CodingAgentAvatar.tsx` + `web/src/lib/coding-agent-avatar.ts` + `web/src/ui/coding-agent-avatar-parts.tsx`, Apple `apple/Persona/DesignSystem/CodingAgentAvatar.swift` + `apple/Shared/Design/EngineBadgeTokens.swift`, Android `android/core/designsystem/src/main/kotlin/persona/core/designsystem/AgentMarks.kt` + `HostingEngine.kt` + `AgentMarkOf.kt`): audience is people working in **Agents** (list rows, Agent session headers, and the opt-in coding-Agent mixed feed inside Messages; everyday **Assistant** screens and personal Agent avatars/charge rings from #17065 are unchanged). Each coding Agent renders as its **bare Agent/harness brand mark** with **no circular background disc** (`18 px` in compact Web sidebar rows aligned with `ShellRow`, `22 px` / `22 pt` in session headers, `24–28 px` / `24–28 pt` in chat-list/avatar/archive rows). Resolution is **agent-first**: any recognized coding Agent (`claude`, `codex`, `agy`, `trae`, `gemini`, `opencode`, `cursor`, `pi`, `grok`, `kimi`, `dsh`, `copilot`, or a Paseo provider whose `launcher` / `agent_label` names a known Agent) always draws its own Agent mark and name regardless of `session.model` (Principle 5); model vendor marks act only as a fallback when the Agent is unrecognized (or bare Paseo without a branded launcher/label), degrading finally to a single uppercase letter on a compact monogram tile. Brands with official brand colors render in color—Claude coral (`#D97757`), Antigravity 4-color gradient, Gemini 4-color gradient, DeepSeek brand blue (`#4D6BFE`), and TRAE green paired for light/dark contrast (`#00914C` / `#32F08C`)—while monochrome brands (`codex`, `opencode`, `cursor`, `grok`, `pi`, `kimi`, `copilot`) stay foreground-adaptive. When hosted, a bare full-bleed `HostingEngineBadge` with **no solid circle fill** and a surface-matched cutout halo sits at the bottom-right corner using official upstream marks where published (`orca` from `stablyai/orca`, `paseo` from `getpaseo/paseo`, `t3code` from `pingdotgg/t3code`; plus `herdr` from `herdrdev/herdr`, `herdr-core` from `herdrdev/herdr-app`, `cindy` from `makecindy/cindy`, and `tern` from `stencil.so/tern` on Web and Apple) and bold geometric glyphs where upstream publishes raster-only artwork (`rex`, `botmux`; or a bold initial for custom hosts; omitted when unhosted). Live status dots (`StatusMark` / `StatusDot` / `JStatusDot`) or remote-computer signal arcs (`RemoteSignal`) stay at the top-right corner outside the icon's `role="img"` / `.accessibilityElement(children: .ignore)` node so assistive tech announces both the Agent + hosting engine (`Claude Code · Orca`) and live status. Web loads all 12 brand SVGs and 9 engine SVGs via `?no-inline` masked/image assets (with vendor/engine lookup tables deferred via `avatarParts` on-demand loading from #18057) to keep `FIRST_SCREEN_BUDGET` low. Why a separate corner-badge layout: `AgentMark`'s `</>` CLI indicator sits at the lower right, so hosted rows give that slot to `HostingEngineBadge` and reserve the top right for status/remote state.
 
 The web has the same `CountBadge` (`web/src/ui/CountBadge.tsx`, #4538) in three tones: `needs` for what waits for the user (for now the web's other Needs-you counts' look, `--attention` on the neutral field as the sidebar's badges; #4653 turns all of them to the Needs-you blue at once), `neutral` for a passive total, `accent` for a selected item or a mention. It shows nothing at zero and "99+" past 99, is 18 px high (16 px `dense`), and its exact number is spoken unless the host control's label already says it (`label={false}`). The Inbox section bar (#9053) uses it first, so it is a module of its own, off the first screen, while only that page draws it; the web's other counts keep their own pills until #4538 moves them.
 
@@ -1931,7 +1951,7 @@ machine path.
 
 **Web complete Agents list loading** (#12231): while the first complete baseline is still being read, an unfiltered grouped sidebar may show the first authoritative summary page as neutral rows under the existing **Loading…** line, once the default grouping's to-dos are available. These rows have no provisional group headings, group counts, Pinned or Recent sections, or empty-filter result; they do not seed filter membership or saved workspace placement. The complete snapshot replaces the preview atomically with the ordinary groups and counts. Filtered and chat-list views, failures, and older hubs' pushed rows keep their existing loading behavior.
 
-Toasts: error, success or info; one slot, so a new toast replaces the old. Duration 2.5 s, 4 s for errors, 5 s with an action (`apple/Persona/DesignSystem/Toasts.swift:57`). Drawn in a pass-through window and announced to VoiceOver. About 255 call sites. Loading and error shapes are inconsistent across screens (DS-15, DS-16). Web toasts are dark capsules at the bottom (2.8 / 5.2 / at least 8 s with an action, #18014). On a narrow web screen (#11442) they sit in the part the soft keyboard leaves visible and rise clear of the chat's dock or the open sheet's footer (`--toast-lift`, `web/src/ui/toast-lift.tsx`), so a toast never covers a control; only a mouse pointer holds one, so a tapped toast still runs out, and an action's touch target meets the close button's instead of being covered by it. Android draws the same toast (`JToastHost`, one per window: the root's, and the image viewer's) and keeps system toasts for places where no Persona screen shows (DS-25).
+Toasts: error, success or info; one slot, so a new toast replaces the old. Duration 2.5 s, 4 s for errors, 5 s with an action (`apple/Persona/DesignSystem/Toasts.swift:57`). Drawn in a pass-through window and announced to VoiceOver, under the top bar; on the Inbox list at the bottom of its column, above its search field (#19082: at the top it covered the section bar and the source chips; docs/apple/shell.md "Connection status and toasts"). About 255 call sites. Loading and error shapes are inconsistent across screens (DS-15, DS-16). Web toasts are dark capsules at the bottom (2.8 / 5.2 / at least 8 s with an action, #18014). On a narrow web screen (#11442) they sit in the part the soft keyboard leaves visible and rise clear of the chat's dock or the open sheet's footer (`--toast-lift`, `web/src/ui/toast-lift.tsx`), so a toast never covers a control; only a mouse pointer holds one, so a tapped toast still runs out, and an action's touch target meets the close button's instead of being covered by it. Android draws the same toast (`JToastHost`, one per window: the root's, and the image viewer's) and keeps system toasts for places where no Persona screen shows (DS-25).
 
 **Error notices** (web, #5157, #5313; cindy's `ErrorNotice`, `ErrorBanner` and `ErrorMessageCard`, which the owner asked this part of the chat to follow, 2026-11-12): a model error in the chat, and the subscription usage limit that stands in for one (with the same red mark: cindy shows a usage limit as an error banner), is `ErrorNotice`: a `rounded-xl` card, 1 px `--line` border, `bg-surface`, 12 px padding; a 16 px `alertCircle` mark in `--red`, 2 px down; what happened in 13 / 20 `--ink` (it wraps); what helps in 12 / 20 `--ink-2`; then a wrapping row (8 px above and between) of the caller's buttons, 28 px tall (`Button size="sm"`: a height in `className` does not win over the button's own 32 px) with a 44 px touch target (`touch-hit`), followed by **Error details** / **Hide details** (a quiet button with a 12 px chevron, `aria-expanded`) when there is something to unfold; the details 8 px under it, the raw text in a `bg-inset` well with `rounded-control`, 8 px padding, 12 / 20 mono `--ink-2`, every character kept (`pre-wrap`, `break-all`) and scrolling past 160 px. No red fill and no red ring: red is only the state's mark, per 5.3 and "Color hierarchy and quiet surfaces" in `docs/web/web.md`. The status code and how many times in a row moved from the head into the details, so the head says only what happened and what helps. The card is drawn with 12 px padding, cindy's live banner's, also for an older error: cindy's in-stream record uses 8 px, but here one card shape serves both.
 
@@ -2219,6 +2239,10 @@ still opens it directly (principle 2).
 | Tap on a saved place's map | moves the place there (#4248); search and Use Current Location do the same without the gesture |
 | Drag the sidebar (iPad, open Duo; #4206) | at its one width, the line between the column and the page follows the finger: from the window's leading edge (a finger's width in) while the column is away, from the line beside it (a tap target wide) while it shows. Pictures of the screen taken as the finger lands, the top and side bars in them, are stretched or squeezed with it, both blurred (most at 80 pt), with a 3 pt guide line in the theme color on the line; where the column lies over the page the page's picture stays and darkens as the column comes out. Let go, a flick above 500 pt/s or past halfway decides out or away, else it snaps back; the line springs there (with Reduce Motion it is there at once) and the pictures fade. Where the page can go back, its swipe back keeps the edge. The rows' own swipes and the list's scroll start only once the drag has failed (it fails at once off the line or moving up and down). The sidebar button is the plain alternative. Where it is left is remembered with the column's shown state. The column is never resized |
 | Hold a to-do on the calendar | after 0.35 s held still it follows the finger (a pointer: once it moves) to another time, day or All Day row; saved on release with Undo in the toast; "Change Due Date…" for VoiceOver (`docs/assistant/todos.md`, "Calendar") |
+| Swipe sideways on the calendar (iOS) | the day, a phone's few days and an iPad's week follow the finger and settle on a page; the week's strip turns a week; the month scrolls up and down instead; never from the screen's left edge, which stays the system's Back on the pushed To-dos page (#18857) |
+| Hold an empty hour on the calendar (iOS) | after 0.35 s held still (a pointer too) "New To-Do" appears, ringed in the accent, its time in the hours' column, and follows the finger a quarter hour at a time with a selection tick each; New To-Do opens due where it is let go. A tap there makes nothing; a hold on a to-do picks it up; VoiceOver: each hour's "New To-Do" action (#18857) |
+| Pinch the calendar's hours (iOS) | the day's and the few days' hours grow or shrink about the fingers, 40–150 pt an hour, kept per device; the pages hold still meanwhile (#18857) |
+| Go up or down a level of the calendar (iOS) | the month opens out of its place in the year, a day out of its place in the month (`Theme.Motion.layout`), and closes back into it going up; a fade under Reduce Motion (#18857) |
 | Long press / trailing swipe on an extension's row or tile | its extra actions (`.extensionRowActions`, UI version 6): the menu has them all, usual ones first and destructive ones red and last; the swipe has those marked `swipe`, the destructive one at the edge, never run by a full swipe; one with `confirm` asks in an alert with Cancel; VoiceOver has them as the row's actions |
 
 Every gesture-only action needs a plain alternative for VoiceOver and Switch Control (see the audit).
@@ -2298,7 +2322,7 @@ Which action gives which haptic, on both (#4209; the rule iOS follows):
 | Pressing Approve, Deny or a choice | tap on the press; success when the answer went through |
 | Archive a conversation or an Agent | tap, then its "Archived" notice (iOS `archiveConversation`; marking a to-do done on today's To-dos list plays none) |
 | Done or Move Back on one Inbox item, by swipe, menu or the Lark chat's button | tap, both ways (iOS `setDone(_ item:)`); many at once (Mark all as seen, Clear all, the picked rows' Mark done) buzz success when filed and tap when put back (iOS `run`). Android's conversation rows count as one item (#4210) |
-| A to-do ticked, put in Someday, deleted or added on the To-dos list, and its Undo (iOS, hubs with `todo_view`, from #10465's switch-on) | tap, as Done on an Inbox item; error when the hub turns the write down |
+| A to-do ticked, put in Someday, deleted or added on the To-dos list, and its Undo (iOS, hubs with `todo_view`, from #10465's switch-on); a to-do ticked on the calendar (#18857) | tap, as Done on an Inbox item; error when the hub turns the write down |
 | Save, an answer or approval that went through | success |
 | A request newly arrives, or what the user acted on changed and must wait | attention |
 | An operation failed | error, paired with its error notice |
@@ -2596,6 +2620,24 @@ mark and follows chat scrolling when the track is idle. Previews appear on deman
 first. Selecting a question opens and highlights its context. Jump to bottom restores the latest messages. The
 implementation and checks are in [User-input rail](../web/web.md#user-input-rail-15813).
 
+When the opt-in Assistant Labs switch **Highlight important turns in chat timeline** (`timeline_highlights`, #18813,
+#18867) is enabled, the rail distinguishes five deterministic importance tiers using four redundant cues — existing
+semantic color tokens (`--orange`, `--red`, `--attention`, `--green`), bar width and thickness, a 5–6 px left geometric
+micro-shape (`◆` Needs your input, `▲` Error/Interrupted, `★` Starred, `◇` Confirmed, `■` Delivered), and a preview-card
+semantic pill row (plus full spoken labels). Ordinary user turns remain muted baseline marks (`6 × 1 px`, follow-ups
+`4 × 1 px`). The active reading turn keeps its semantic color and shape instead of overwriting them with `--ink`, adding
+a `2 × 10 px` `--ink` left-edge pointer bar so important turns remain recognizable while reading. Visible non-user turns
+that hit an important category (for example supervision confirmation cards, failed scheduled tasks, or accepted reports)
+shorten by 3 px with a dashed bar and carry an origin label in the preview card; silently folded background rounds stay
+excluded. When a turn carries both P0/P1 and `starred`, a 3 px `--attention` dot sits at the bar's right end so stars
+are never hidden. Above 120 turns, the rail defaults to an important-preserving compressed overview that folds ordinary
+stretches into expandable micro-dots while guaranteeing 1:1 slots for all important, active, and recent turns (with top
+and bottom overflow jump badges when important turns exceed viewport capacity, and an inline toggle back to all ticks).
+Collapsed-by-default hover/focus micro-controls provide previous/next important jump (`↑`/`↓`, `Shift+↑`/`Shift+↓`) and a
+rail-only category filter popover; touch and narrow viewports also expose an **Important turns** bottom drawer in the
+chat `⋯` menu. Turning `timeline_highlights` off restores the exact baseline rail with zero impact on first-screen
+bundle size.
+
 ### 4.8 Pending requests
 
 Manager-created Agent question cards keep their identity and the current form when answer delivery fails. A
@@ -2842,12 +2884,24 @@ For everyday Assistant users on the web (#16313), Open on a personal verificatio
 The worker transcript is one secondary action away. Follow up in chat places a removable task quote above the
 existing draft in the originating conversation. Opening or removing the quote leaves the Pass action available.
 
+**When a Needs you row started waiting** (web, #18758): a folded Needs you row has a third line under its summary,
+`text-xs` in `--ink-3`: when it started waiting, then its deadline when it has one. The time is the card's `created_at`,
+an open ask's `asked_at` (for an expired ask_user to-do the question's own time, never when it became a to-do), a
+personal verification's latest review, or a plan's or message card's own time; relative within a day ("12 minutes
+ago"), the date and time past it, the exact time on hover; a question or decision says it was asked. A deadline reads
+"due 18:00", "40 min left" in `--orange` under the last hour, and "1 day past due" in `--red` past it, followed by
+"still waiting for you" when the recommendation is never taken by default. A row with no time it can trust has no
+line. Order, kicker and the source label (#18618) are unchanged, and an opened row drops the line with its summary.
+Why a line of its own and not the kicker column: the kicker says what kind of wait it is, and a time of several parts
+would push it off a narrow row. iOS follows; Android after it, as #17115 does.
+
 The task cards follow `docs/design/task-cards.md`, which holds the state tables and the reasons.
 
-An automatically approved plan enters the conversation as a hand-off, with a link to its task or Agent. Start,
-Edit, Dismiss and the trust checkbox belong to plans waiting for the owner. Start on an older copy of an already
-started plan returns its hand-off. An open web plan labels the ultracode control as default, on or off, and known Codex launches
-omit this Claude Code control.
+An automatically approved plan enters the conversation as a hand-off. When it cannot start before a task is created,
+the hand-off shows the reason in plain words. An admitted retry of the same failed task updates that card in place.
+Start, Edit, Dismiss and the trust checkbox belong to plans waiting for the owner. A stale Start on an admitted or
+failed automatic plan returns its current hand-off. An open web plan labels the ultracode control as default, on or off, and
+known Codex launches omit this Claude Code control.
 
 - **One card per task, when it is handed out** (#8237, replacing #5569's conclusion cards): the hand-off card is a task's only card in the chat, and it updates in place: its state word follows the task, and a start that failed or a turn the model service cut off reads as such on it, in the danger color, with why in plain words (a raw error stays in the task's details; one naming no known cause reads "Didn't start. Open it for details."). Receipts (done, stopped, failed to start, interrupted), reviews and reports are not drawn, old ones in the history neither, and nothing in the chat says where progress went. The task's row says it: In Progress and Needs You below. iOS, the web and Android since #8237 (Android: #8312). A failed start's and an interrupted task's Needs you row keeps `--danger-wash` with `--ink` words, as the conclusion cards had (contrast in D10 of `docs/design/task-cards.md`).
 - **Waiting for a computer** (#18034): when an approved task waits for automatic placement, the hand-off card and In Progress row show the hub's latest placement reason in the existing secondary line. A capacity or connection wait keeps its usual place in In Progress. Starting and failure take over once the wait ends. The Assistant snapshot and `todo_get` use the same reason.
@@ -2860,6 +2914,10 @@ omit this Claude Code control.
 - **Persona reviewing rows.** The supervisor-review tray names whose turn it is: its status stays "Supervisor reviewing", even after the task's Agent stops. Its neutral follow-up mark is not an Agent-stopped mark. Finished rows keep their completion mark and label; open rows in In progress use the Agent-only column described above. The separate Waiting for merge group keeps its PR blockers.
 - **To-do state chips** use at most half the title area and truncate, so their text cannot hide the task's title on a narrow screen.
 - **Hard-coded font sizes.** `text-[13px]` and its kin may only fall: `scripts/ci/web_font_ratchet.py` (`docs/operations/testing.md`).
+
+A task that uses a different account because its preferred account is exhausted shows the hub's choice and
+estimated recovery in the existing hand-off card's secondary text. If no candidate can run, the card's failure
+line gives the earliest known recovery. Queued receipts identify a provisional decision as an estimate.
 
 ### 4.8.1 Records of interruptions
 
@@ -2899,6 +2957,8 @@ separate, read-only document with the same palette tokens, plain text only and w
 Web: `web/src/sharing/`, `web/public-share/`; Android: `AgentShareSheet`; server contract in #3604.
 
 ### 4.10 Web workspace selection and management
+
+**Close Space** serves people managing their Agents and terminal workspaces. Use the same space action in the heading's More and context menus and in the menu for a single workspace. Use the shared `Dialog` (a sheet at phone widths), `Button` and action toast. Start with a loading state, keep the confirmation in the footer, and disable it when the hub blocks the preview. Name each session by its title and list what will happen to open shells and uncommitted files. Show the actual result and any partial failure. Undo restores the sessions to the list. The closed workspace and terminals stay closed. See `docs/web/web.md`.
 
 In Agents' repository tree, the workspace title and its leading disclosure button toggle the same remembered fold at every depth. A title also selects the exact workspace, including an empty one; opening an Agent uses that Agent’s own row, never the workspace title or a descendant chosen by proximity. A visible overflow button offers the same actions as the context menu, including on touch devices. The desktop sidebar and phone Agents page share these rows and actions rather than adding a management destination.
 
@@ -3193,7 +3253,7 @@ Current gaps against this contract are listed in `docs/design/HIG_AUDIT.md`. No 
 | Inline selection comment images | Tracked in #5785 | Paste or pick, preview, remove | Outside #14518 scope | Web first |
 | Motion | token set | 150/220/300 ms | Glass: the iOS state and layout springs, the composer's send swap and press | web differs |
 | Reduce Motion | environment value | CSS strip, busy exempt | animator scale only | different policy |
-| Toast | capsule, top | dark capsule, bottom | capsule, top (`JToastHost`) | web differs |
+| Toast | capsule, top (the Inbox list: bottom, #19082) | dark capsule, bottom | capsule, top (`JToastHost`; the Inbox: #19088) | web differs |
 | Haptics | 4 kinds, 443 sites | none | 4 kinds, every copy plus some actions | thin on Android beyond copy |
 | Icons | SF Symbols | custom strokes | Phosphor, by meaning (`spec/icons/meanings.json`) | web has no map |
 | Text size setting | Small/Standard/Large | same ratios | none | missing on Android |
@@ -3201,6 +3261,7 @@ Current gaps against this contract are listed in `docs/design/HIG_AUDIT.md`. No 
 | Composer references | Picker results use each client's existing composer | Inline references at the caret (#15409) | Picker results use each client's existing composer | platform-specific editing |
 | Chat question rail | Outside scope of #15813 | Dense scroll track and on-demand preview and jump | Outside scope of #15813 | Web interaction |
 | Extension page setup | Outside scope of #16553 | Missing settings and a link to that installation's settings on a direct page visit | Outside scope of #16553 | Web deep-link recovery |
+| Outward-message privacy | Existing approval cards | Owner-confirmed mode in outward-message settings | Existing approval cards | Hub applies the same send policy to every client |
 | Assistant update status | Outside scope of #15687 | Live update and idle-restart notice in Assistant | Outside scope of #15687 | web change |
 | Tokens source | hand-written | hand-written | generated from `spec/tokens` | Apple and Android drift fails a test; the web is unchecked |
 
@@ -3561,6 +3622,26 @@ a page's title is "Ownership line (#15017)" below. What the iPhone and iPad do o
 - **No watch cards in Settings.** Settings home and Settings › Extensions draw extensions' `overview_card` places; one
   whose extension id starts with "-" (Dashboards' watch cards, `g_…`, which the hub lists only to the web's Overview) is
   never asked for or drawn there.
+
+## Presenting a weekly review (#19125)
+
+The weekly review (`docs/assistant/weekly-review.md`) is the first content Persona presents a page at a time. Its
+presenter is a pattern of its own because none of the existing ones fits: a dashboard scrolls and is edited, a chat
+card sits in a conversation, and a document preview shows every page at once.
+
+- **One page per screen**, its title and lead on top in the page's own words (the hub's), then what the page's kind
+  shows: big numbers in cards, a list of rows (title, then a quiet line of detail, project and time), bars against the
+  largest value, or a day-by-hour grid whose cells are as strong as their count against the busiest. A kind the client
+  does not know shows its rows and bars, never nothing.
+- **Turning pages**: the arrow keys, Page Up / Page Down, the space bar, Home / End, a horizontal swipe, the previous /
+  next buttons and the dots at the bottom (each dot is a button named for its page). Keys are left alone while a field
+  has focus. The header says where the review is (`2 / 6`).
+- **Full screen** on request (the header's expand button) where the browser allows it; it hides the way back until it
+  is left. System screen mirroring shows it as it is.
+- **States**: Preparing (a spinner and one line; the page reads the review again by itself), failed (the hub's reason
+  and Try again), not found or not loaded (the error and Retry).
+- **Where it lives**: no sidebar entry. The review comes to the owner (push, chat card) or is opened from its Settings
+  category, so the primary screens are unchanged while it is off (principle 2).
 
 ## Sidebar icon colors (#10822)
 
@@ -5170,3 +5251,90 @@ Headers use the existing sidebar glyph, spacing, type and disclosure tokens; eve
 Foreground extension navigation supersedes older HTTP results, and unsuccessful tab changes restore authoritative selection.
 The UI change self-check follows principles 1–4 and 7; light/dark simulator review and optimized-build measurements remain
 required on an Apple build host before merge.
+
+## Connection model recommendations and refresh (web)
+
+Audience: people configuring model connections in Settings › Models › Connections, and specialists choosing an Agent
+model. Reuse the existing model select and form input tokens. A passthrough connection offers its recommendations
+plus an adjacent optional custom model ID field; typing an ID keeps the execution's other dimensions unchanged.
+Fixed connections retain their list-only choice. Connection details offer Refresh models with immediate busy state,
+a disabled duplicate action while pending, localized success/failure feedback and the saved list kept on failure.
+The refresh is explicit and never adds work to a conversation send. No new style or token is introduced.
+
+| Surface | Discovery and selection parity for this change |
+| --- | --- |
+| Hub | One explicit discovery operation updates the shared recommendations; manual overrides and process isolation are preserved. |
+| Web | Connections has manual refresh; passthrough model fields combine recommendations and a custom ID. |
+| Android | Existing catalog-alias readers keep their read-only compatibility projection; no native refresh or model-input UI changes. |
+| Apple | No execution-catalog reader or native UI changes in this change. |
+
+## Machines hot-update status
+
+Audience: people managing their connected computers. Reuse the deployment strip and its existing
+spacing, status role and button components. `switching` explains that conversations continue;
+`legacy_runners` counts distinct conversations on an older reported version and explains their
+automatic transition after finishing. The strip wraps on narrow screens. No setting or style is
+added. Apply principles 1, 2, 4 and 7: no new choice, capability-based disclosure, one consistent
+count, and an explicit switching state through confirmation. Assistant chat gains no engineering
+metadata. English, Simplified Chinese and Japanese ship together.
+
+The deployment detail stepper keeps its legacy idle/drain sequence for older nodes and uses
+transfer → switching → done after a hot switch has been observed. Assistant's existing update
+notice says people can keep chatting during switching, without exposing node or Runner terms.
+
+## In-place message editing and read-only history branches (#18238)
+
+Audience: everyday Assistant users editing or revising an earlier message, and Agents users revising a turn in any
+rewind-capable Agent session. Everyday Assistant copy uses plain words ("Edit", "Rewind to here", "Version 1/2") and
+never exposes transcript internals (`parentUuid`, JSONL, `compact_boundary`, or segment IDs). This is a bug fix enabled
+by default without any user-facing Labs toggle (Principles 1, 2, 3, 4, 6, and 7; Super Rules 0, 2, 4, and 5).
+
+- **Honest menu labeling (shared fixtures `spec/fixtures/rewind-edit/eligibility.json`)**:
+  - When a session and message support conversation rewind (`capabilities.rewind == true`, or legacy Claude terminal
+    Agent rows) and lie inside the editable boundary (not `before_compact`, not `retired_segment`, not a non-user
+    injected/supervision/followup item), the primary menu action is **Edit** (`编辑` / `編集`) and opens the inline
+    in-place editor; **Rewind to here** (`回退到这里` / `ここまで戻す`) remains in the secondary/more menu (offering
+    "Rewind Code and Chat" only when `capabilities.rewind_code` allows it, never on Assistant chats).
+  - When rewind is structurally unavailable (unsupported runtime/launcher, older node/CLI without Assistant rewind,
+    `before_compact`, `retired_segment`, sub-Agent, guest), the action is strictly labeled **Edit as new** (`编辑并重发` /
+    `編集して再送信`) and copies the message into the bottom composer. Never label a resend-as-new action as bare "Edit".
+  - When a rewind-capable session is temporarily blocked (`offline`, `switching`, `needs_you`, `working`, `queued`),
+    keep the label **Edit** disabled with the block hint rather than silently falling back to resend-as-new.
+  - Read-only viewers and archived sessions hide edit and rewind actions.
+- **In-place edit bubble and zero-side-effect cancel**:
+  - Choosing **Edit** turns that user bubble in place into an inline editor reusing existing input and surface tokens,
+    leaving any unsent draft in the bottom composer untouched. On desktop Web, pressing `↑` / `Esc Esc` in an empty
+    composer continues to jump directly into in-place editing of the last editable user message.
+  - Below the inline editor sit a single plain-language notice and two single-line, non-wrapping buttons (**Cancel** and
+    **Send**, with Send disabled when the text is unchanged):
+    - Agent session: sending replaces this message and folds N later turns into a historical branch without restoring
+      code files on the computer.
+    - Assistant conversation: sending replaces this message and folds N later turns into a historical branch, and
+      explicitly states that tasks, messages, or settings already issued will not be automatically undone.
+  - Pressing **Cancel** or `Esc` restores the original bubble immediately with **zero network requests**.
+- **Optimistic feedback and two-phase failure recovery (Super Rule 5 / Principle 7)**:
+  - Submitting immediately updates the bubble locally with a clear updating state and collapses superseded turns.
+  - Execution runs `POST …/rewind` (`restore: "conversation"`, `target_item_id`, `expected_history`, `reason: "edit"`)
+    before `POST …/messages` (`client_msg_id`, `edit_group_id`). If the branch changed while editing, block submission,
+    keep the edited text, and ask the user to review and confirm again.
+  - If `rewind` fails, roll back the optimistic state, keep the full edited text in the inline editor, and never send a
+    new message. If `rewind` succeeds and `messages` fails, keep the failed bubble with the edited text and offer
+    **Retry send** without automatically re-running `rewind`.
+- **Read-only history branch switcher (shared fixtures `spec/fixtures/rewind-edit/branch_view.json`)**:
+  - The active branch is shown by default. An edited user bubble with prior versions displays a quiet pill **`‹ 2/2 ›`**
+    at its corner using secondary ink and hairline border tokens (accessible label naming the current and total
+    versions).
+  - Tapping `‹` lazily fetches `GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}` and swaps the
+    conversation from that message onward in place with the historical version's items and attributed `assistant_feed`
+    cards. Tool execution inside historical branches stays collapsed by default (Super Rule 2).
+  - While viewing history, show a calm read-only bar above the branch ("Viewing version 1/2 · Read-only" + "Return to
+    current (2/2)") and replace the bottom composer with a read-only prompt bar ("Return to the current version to keep
+    chatting"). Copying and quoting historical messages remain available; continuing a chat from an old branch is not
+    offered.
+  - After a pure **Rewind to here** with no replacement message yet, show a single quiet disclosure row at the bottom
+    ("1 rewound history · View") that opens the detached tail branch read-only on tap.
+- **Cross-platform parity and Web budget**:
+  - Web, iOS, Android, and HarmonyOS all validate their eligibility and branch-view logic against
+    `spec/fixtures/rewind-edit/eligibility.json` and `spec/fixtures/rewind-edit/branch_view.json`.
+  - On Web, the inline edit bubble, branch history viewer, and new localization strings load lazily off the first screen
+    so `FIRST_SCREEN_BUDGET` adds zero bytes.

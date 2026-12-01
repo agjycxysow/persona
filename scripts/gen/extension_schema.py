@@ -107,29 +107,26 @@ def declared_package(out: Path, suffix: str, derived: str) -> str:
     return derived
 
 
-# The wire files whose x-id definitions every other wire schema may name in a property's x-id (#15397).
-SHARED_WIRE = ("ids.schema.json",)
-
-
 def shared_outputs(defs: dict[str, Def], target: str, out: Path):
-    """Where the shared files' IDs that defs use come from in target, for a file written to out: TypeScript and
-    ArkTS a relative module, Go an import path and package; Swift and Kotlin need the ID's file in the same module
-    or package, and nothing to import."""
+    """Where referenced wire types come from: TypeScript and ArkTS a relative module, Go an import path
+    when needed, Swift and Kotlin the same module or package."""
     files = sorted({d.external for d in defs.values() if d.external})
     found = {}
     for f in files:
         theirs = json.loads((WIRE_DIR / f).read_text()).get("x-out", {}).get(target)
         if not theirs:
-            raise SchemaError(f"{out.name}: uses IDs of {f}, which generates no {target}")
+            raise SchemaError(f"{out.name}: uses types of {f}, which generates no {target}")
         theirs = ROOT / theirs
         if target in ("ts", "arkts"):
             rel = os.path.relpath(theirs.with_suffix(""), out.parent)
             found[f] = rel if rel.startswith(".") else "./" + rel
+        elif target == "go" and theirs.parent == out.parent:
+            found[f] = ("", theirs.parent.name)
         elif target == "go":
             module = re.search(r"^module\s+(\S+)", (ROOT / "server/go.mod").read_text(), re.M).group(1)
             found[f] = (module + "/" + theirs.parent.relative_to(ROOT / "server").as_posix(), theirs.parent.name)
         elif target in ("swift", "kotlin") and theirs.parent != out.parent:
-            raise SchemaError(f"{out.name}: the {target} IDs of {f} are in {theirs.parent}, not beside it")
+            raise SchemaError(f"{out.name}: the {target} types of {f} are in {theirs.parent}, not beside it")
     return found
 
 
@@ -138,7 +135,8 @@ def wire_outputs() -> dict[Path, str]:
     kotlin, arkts, rust). Go and Kotlin take the package of the directory they are written to. Each file's defect hook
     (closed enums with x-unknown "count") is named after the schema: todo-view → TodoViewWire."""
     out: dict[Path, str] = {}
-    for path in sorted(WIRE_DIR.glob("*.schema.json")):
+    schemas = sorted(WIRE_DIR.glob("*.schema.json"))
+    for path in schemas:
         doc = json.loads(path.read_text())
         targets = doc.get("x-out", {})
         if not set(targets) <= set(WIRE_TARGETS) or not targets:
@@ -148,7 +146,7 @@ def wire_outputs() -> dict[Path, str]:
         except_ = doc.get("x-typed-except", [])
         if not isinstance(except_, list) or not set(except_) <= set(targets):
             raise SchemaError(f"{path.name}: x-typed-except lists targets of its x-out")
-        shared = tuple(f for f in SHARED_WIRE if f != path.name)
+        shared = tuple(p.name for p in schemas if p != path)
         typed_defs = _model.load(WIRE_DIR, [path.name], shared=shared)
         open_defs = _model.load(WIRE_DIR, [path.name], shared=shared, typed=False) if except_ else typed_defs
 

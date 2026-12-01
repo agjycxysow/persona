@@ -83,5 +83,10 @@
   "overlap_hint_title": "このローカル計測は {name} とリセット時刻が一致しています。両方の取得元を別々に表示しています",
   "overlap_stale_summary": "古いデータ · {name} と重複の可能性",
   "overlap_stale_show": "古い重複アカウント {name} を表示",
-  "overlap_stale_hide": "古い重複アカウント {name} を非表示"
+  "overlap_stale_hide": "古い重複アカウント {name} を非表示",
+  "refresh_now": "今すぐ更新",
+  "refresh_loading": "更新中…",
+  "refresh_success": "更新しました",
+  "refresh_error": "更新できませんでした。前回の数値を表示しています。",
+  "details_unavailable": "アカウント情報を取得できません。使用量は引き続き表示されます。"
 }

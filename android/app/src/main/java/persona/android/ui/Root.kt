@@ -780,32 +780,13 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
         val demoBadge = if (session.demo != null) stringResource(R.string.app_demo_badge) else null
         val items = navigationItems(badges)
         val extensionPages = slotsState?.navPages.orEmpty()
-        val starredState = persona.feature.chat.LocalStarredMessagesStore.current?.state?.collectAsStateWithLifecycle()?.value
-        val starredPages = starredState?.count?.let { count ->
-            listOf(
-                NavItem(
-                    "starred",
-                    stringResource(persona.feature.assistant.R.string.assistant_starred_title),
-                    PersonaIcons.pluginStar,
-                    badge = count,
-                ),
-            )
-        }.orEmpty()
-        val messagePages = if (showLarkMessages) listOf(
-            NavItem(
-                "messages",
-                stringResource(persona.feature.inbox.R.string.inbox_lark_messages_title),
-                PersonaIcons.messagesApp,
-            ),
-        ) else emptyList()
-        val sidebarPages = starredPages + messagePages + listOfNotNull(
-            NavItem("machines", stringResource(R.string.app_machines), PhIcons.Desktop).takeIf { !merged || session.metrics != null },
-        ) +
-            extensionPages.map { page ->
-                NavItem(extensionRailKey(page.extension, page.id), page.title.ifBlank { page.id }, extensionNavIcon(page.icon),
-                    badge = page.badge?.text?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                    dot = page.badge?.text?.trim()?.let { it.isNotEmpty() && it.toIntOrNull() == null } == true)
-            }
+        val sidebarPages = ShellTopNavigationPages(
+            starredState = persona.feature.chat.LocalStarredMessagesStore.current?.state?.collectAsStateWithLifecycle()?.value,
+            showLarkMessages = showLarkMessages,
+            merged = merged,
+            hasMetrics = session.metrics != null,
+            extensionPages = extensionPages,
+        )
         // The window decides the layout (WindowSizeClass and the fold posture), never the device model: split screen,
         // free-form windows, rotation and folding all just recompose this.
         val windowSize = LocalWindowInfo.current.containerSize
@@ -1591,6 +1572,40 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
  * A fold where the window's middle is, for captures on emulators whose system image reports no FoldingFeature
  * (debug launches only): "tabletop" is a horizontal half-open hinge, "book" a vertical one.
  */
+@Composable
+private fun ShellTopNavigationPages(
+    starredState: persona.feature.chat.StarredMessagesState?,
+    showLarkMessages: Boolean,
+    merged: Boolean,
+    hasMetrics: Boolean,
+    extensionPages: List<persona.core.contracts.api.ExtensionUiPlace>,
+): List<NavItem> {
+    val starredPages = starredState?.count?.let { count ->
+        listOf(
+            NavItem(
+                "starred",
+                stringResource(persona.feature.assistant.R.string.assistant_starred_title),
+                PersonaIcons.pluginStar,
+                badge = count,
+            ),
+        )
+    }.orEmpty()
+    val messagePages = if (showLarkMessages) listOf(
+        NavItem(
+            "messages",
+            stringResource(persona.feature.inbox.R.string.inbox_lark_messages_title),
+            PersonaIcons.messagesApp,
+        ),
+    ) else emptyList()
+    return starredPages + messagePages + listOfNotNull(
+        NavItem("machines", stringResource(R.string.app_machines), PhIcons.Desktop).takeIf { !merged || hasMetrics },
+    ) + extensionPages.map { page ->
+        NavItem(extensionRailKey(page.extension, page.id), page.title.ifBlank { page.id }, extensionNavIcon(page.icon),
+            badge = page.badge?.text?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            dot = page.badge?.text?.trim()?.let { it.isNotEmpty() && it.toIntOrNull() == null } == true)
+    }
+}
+
 private fun pretendFold(real: androidx.compose.material3.adaptive.WindowAdaptiveInfo, posture: String, size: androidx.compose.ui.unit.IntSize): androidx.compose.material3.adaptive.WindowAdaptiveInfo {
     val tabletop = posture == "tabletop"
     val bounds = if (tabletop) androidx.compose.ui.geometry.Rect(0f, size.height / 2f - 1f, size.width.toFloat(), size.height / 2f + 1f)

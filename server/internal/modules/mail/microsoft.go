@@ -234,7 +234,7 @@ func (s *Service) FinishMicrosoftOAuth(ctx context.Context, req OAuthFinishReque
 	if err != nil {
 		return nil, err
 	}
-	a.OAuth = &OAuthCreds{Provider: oauthMicrosoft, ClientID: clientID, RefreshToken: tr.RefreshToken}
+	a.OAuth = &OAuthCreds{Provider: oauthMicrosoft, ClientID: OAuthClientID(clientID), RefreshToken: tr.RefreshToken}
 	s.storeAccess(a.OAuth, tr.AccessToken, tr.ExpiresIn)
 	if err := s.testAccount(ctx, a); err != nil {
 		return nil, outlookHint(err)

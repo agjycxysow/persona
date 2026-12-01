@@ -727,13 +727,16 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 				if err != nil {
 					return err
 				}
-				handoff, err = json.Marshal(h)
+				handoff, err = json.Marshal(boundLogicalHandoffSummary(h))
 				if err != nil {
 					return err
 				}
 			}
 			if err = st.PutConversationHandoff(ctx, c.MachineID, c.SessionID, op.OperationID, handoff); err != nil {
 				return err
+			}
+			if source, fallback := handoffSummaryMeta(handoff); source != "" || fallback != "" {
+				s.recordConversationSwitchSummary(ctx, c.MachineID, c.SessionID, op.OperationID, source, fallback)
 			}
 		}
 		method := "assistant.segment.receipt"
@@ -895,6 +898,9 @@ func (s *Service) advanceLogicalConversation(ctx context.Context, st logicalSwit
 			s.sealLogicalSource(ctx, source, retiredEpoch+1)
 		}
 		s.logicalRebind(ctx, c)
+		if c != nil && s.supervises(ctx, c.SessionID) {
+			s.syncAgyIdleCompactionToNodes(ctx)
+		}
 	}
 	if c == nil {
 		return nil
@@ -1263,9 +1269,14 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 		// degrade to a partial handoff carrying any persisted summary instead of blocking failover.
 		if a, ok := c.Active(); ok && (errors.Is(busError(err), apierr.ErrOffline) || errors.Is(busError(err), rpc.ErrClosed) || s.machinePhysicallyOffline(ctx, a.MachineID)) {
 			h.Partial = true
+			h.SummarySource = proto.HandoffSummaryNone
+			h.SummaryFallback = "source machine offline"
 			if history, ok := s.store().(conversationHistoryStore); ok {
 				if source, herr := history.ConversationHistory(ctx, a.MachineID, a.SessionID); herr == nil && source != nil && source.SummaryKnown {
 					h.Summary = strings.TrimSpace(source.Summary)
+					if h.Summary != "" {
+						h.SummarySource = proto.HandoffSummaryPersisted
+					}
 				}
 			}
 			return h, nil
@@ -1287,20 +1298,24 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 			}
 			if source != nil && source.SummaryKnown && strings.TrimSpace(source.Summary) != "" {
 				h.Summary = source.Summary
+				h.SummarySource = proto.HandoffSummaryPersisted
 				return h, nil
 			}
 		}
 	}
 	// The source engine's own compaction result is always preferred. The logical
-	// handoff already reads persisted summaries; ask its active source once too.
+	// handoff already reads persisted summaries; ask its active source live once too,
+	// bypassing any stale empty database summary cache.
 	if a, ok := c.Active(); ok {
 		var source mainHandoff
-		if err = s.physicalHistoryCall(ctx, a.MachineID, DeviceAssistantHandoff, map[string]any{"session_id": a.SessionID}, &source); err == nil && strings.TrimSpace(source.Summary) != "" {
+		if err = s.physicalHistoryCall(withLiveHistoryRead(ctx), a.MachineID, DeviceAssistantHandoff, map[string]any{"session_id": a.SessionID}, &source); err == nil && strings.TrimSpace(source.Summary) != "" {
 			h.Summary = source.Summary
+			h.SummarySource = proto.HandoffSummaryRuntime
 			return h, nil
 		}
 	}
 	if len(h.Recent) == 0 {
+		h.SummarySource = proto.HandoffSummaryNone
 		return h, nil
 	}
 	page, err := s.logicalHistoryPage(ctx, st, c, historyParams{Limit: 500, LazyImages: true})
@@ -1350,9 +1365,22 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	return h, nil
 }
 
+// logicalHandoffSummaryMaxBytes keeps the generated continuation summary to one bounded page even if a model
+// ignores its output-token budget. Recent turns retain their own existing collection bounds.
+const logicalHandoffSummaryMaxBytes = 12000
+
+func boundLogicalHandoffSummary(h mainHandoff) mainHandoff {
+	if len(h.Summary) > logicalHandoffSummaryMaxBytes {
+		h.Summary = clipUTF8Bytes(h.Summary, logicalHandoffSummaryMaxBytes)
+		h.Partial = true
+	}
+	return h
+}
+
 // logicalSummaryTimeout bounds the one attempt a switch makes at a new handoff summary. The summary is a nicety: a
-// switch never waits on the knowledge-processing model past it. A variable so tests can shorten it.
-var logicalSummaryTimeout = 20 * time.Second
+// switch never waits on the knowledge-processing model past it, while giving large histories enough room to finish.
+// A variable so tests can shorten it.
+var logicalSummaryTimeout = 60 * time.Second
 
 // summarizeLogicalHandoff asks run once, within logicalSummaryTimeout, for the handoff's summary. The switch never
 // depends on that model: when it is paused, not set up, fails, answers nothing or does not answer in time, the
@@ -1365,14 +1393,24 @@ func summarizeLogicalHandoff(ctx context.Context, h mainHandoff, previousSummary
 	result, err := waitLogicalSummary(ctx, run)
 	if err == nil && strings.TrimSpace(result.Text) != "" {
 		h.Summary = result.Text
+		h.SummarySource = proto.HandoffSummaryModel
+		h.SummaryFallback = ""
+		h = boundLogicalHandoffSummary(h)
 		return h, "", nil
 	}
 	if ctx.Err() != nil {
 		return h, "", ctx.Err()
 	}
+	fallback := logicalSummaryFallback(err)
 	h.Summary = previousSummary
+	if strings.TrimSpace(previousSummary) != "" {
+		h.SummarySource = proto.HandoffSummaryPrevious
+	} else {
+		h.SummarySource = proto.HandoffSummaryNone
+	}
+	h.SummaryFallback = fallback
 	h.Partial = true
-	return h, logicalSummaryFallback(err), nil
+	return h, fallback, nil
 }
 
 // logicalSummaryFallback says, for the log, why a handoff went without a new summary.

@@ -357,6 +357,11 @@ func (e *engine) photoUncite(r *Recording, n int, listed bool) error {
 	if !e.photosRemake(r) && !cited {
 		return nil
 	}
+	if cited {
+		if now := e.now().UTC(); r.Complete && now.After(r.Updated) {
+			r.Updated = now
+		}
+	}
 	if err := st.putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
 		return err
 	}

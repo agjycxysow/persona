@@ -233,6 +233,16 @@ internal fun ChatActions.inGroup(names: GroupNames): ChatActions {
         override suspend fun catalogPrices(ids: List<String>) = source.catalogPrices(ids)
         override suspend fun fork(session: Session, atItemId: String) = source.fork(names.rawSession(session), atItemId)
         override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = source.rewind(names.rawSession(session), target, restore)
+        override suspend fun sendEditedMessage(
+            session: Session,
+            text: String,
+            clientMessageId: String,
+            editGroupId: String?,
+            reuseImagesFromItemId: String?,
+            clearDraft: String?,
+        ) = source.sendEditedMessage(
+            names.rawSession(session), text, clientMessageId, editGroupId, reuseImagesFromItemId, clearDraft,
+        )
         override suspend fun codexTakeoverInfo(session: Session) = source.codexTakeoverInfo(names.rawSession(session))
         override suspend fun codexTakeover(session: Session, token: String, confirmStop: Boolean) =
             names.session(source.codexTakeover(names.rawSession(session), token, confirmStop))

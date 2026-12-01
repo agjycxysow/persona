@@ -28,7 +28,6 @@ Set saved-source links. [] clears; absent/empty titles keep. Reread conflicts. M
         "properties": {
           "url": {
             "type": "string",
-            "description": "Exact issue/PR URL; use url or kind+number, not both.",
             "minLength": 1
           },
           "kind": {
@@ -56,7 +55,39 @@ Set saved-source links. [] clears; absent/empty titles keep. Reread conflicts. M
             ]
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "url"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "kind"
+                  ]
+                },
+                {
+                  "required": [
+                    "number"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "kind",
+              "number"
+            ],
+            "not": {
+              "required": [
+                "url"
+              ]
+            }
+          }
+        ]
       }
     }
   },

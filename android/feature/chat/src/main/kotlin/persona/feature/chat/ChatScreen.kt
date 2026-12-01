@@ -145,6 +145,27 @@ fun ChatScreen(
     }
 }
 
+@Composable
+private fun ChatCanSendState(canSend: Boolean) = rememberUpdatedState(canSend)
+
+@Composable
+private fun ChatReadOnlyState(readOnly: Boolean) = rememberUpdatedState(readOnly)
+
+@Composable
+private fun ChatUserSendStarted(sendFlight: ChatSendFlightController): (String, ChatComposerDraft, List<ChatLinkContext>, String) -> Unit =
+    remember(sendFlight) {
+        { id: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String ->
+            sendFlight.beginSend(
+                clientMessageId = id,
+                displayText = draft.text,
+                wireText = wireText,
+                hasAttachments = draft.attachments.isNotEmpty(),
+                hasLinkContexts = contexts.isNotEmpty(),
+            )
+            Unit
+        }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 private fun ChatPage(
@@ -244,7 +265,7 @@ private fun ChatPage(
     val foldsBackground = pageTrays.foldsBackground
     val supervisingConversation = pageTrays.supervisingConversation
     val pageRequests = rememberChatPageRequests(key, chrome, renderStyle, composerService, snapshot, sessionList, machines,
-        allRequests, allMessages)
+        allRequests, allMessages, session)
     val machine = pageRequests.machine
     var taps by pageRequests.taps
     var interactionFeedback by pageRequests.interactionFeedback
@@ -309,22 +330,11 @@ private fun ChatPage(
     val timelineFollow = flags.timelineFollow
     val submittedContextState = flags.submittedContexts
     val sendFlight = rememberChatSendFlightController(key)
-    val onUserSendStarted = remember(sendFlight) {
-        { id: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String ->
-            sendFlight.beginSend(
-                clientMessageId = id,
-                displayText = draft.text,
-                wireText = wireText,
-                hasAttachments = draft.attachments.isNotEmpty(),
-                hasLinkContexts = contexts.isNotEmpty(),
-            )
-            Unit
-        }
-    }
+    val onUserSendStarted = ChatUserSendStarted(sendFlight)
     val onUserSendCancelled = remember(sendFlight) { { id: String -> sendFlight.cancelSend(id) } }
     val interactionController = rememberChatInteractionController(key, sender, interactions, sessions, composer,
-        composerService, scope, res, feedback, haptics, pageRequests, pageTrays, rememberUpdatedState(canSend),
-        rememberUpdatedState(readOnly), statusSheetState,
+        composerService, scope, res, feedback, haptics, pageRequests, pageTrays, ChatCanSendState(canSend),
+        ChatReadOnlyState(readOnly), statusSheetState,
         deliveryActions, clearingPaneState, pageCloseout.drawnSwitch, switchSession, tasks, timelineFollow, submittedContextState,
         onUserSendStarted = onUserSendStarted, onUserSendCancelled = onUserSendCancelled)
     var notice by interactionController.notice
@@ -376,13 +386,15 @@ private fun ChatPage(
     // live one (it folds and opens as while it runs), but nothing is at work, so its line reads "Waiting for you" with no
     // clock, as the header does (web goes by the same state).
     val waitingOnYou = turnWaitsOnYou(session, key, requests)
-    val pageProjection = rememberChatPageProjection(snapshot, session, key, requests, live, openWork, timeline,
+    val rewindEdit = rememberChatPageFeedAndBranches(key, tasks, repository, chrome.actions, session, snapshot, readOnly,
+        sending || Rewind.outgoing(messages.map { it.state }), composer, res, scope, sessions::refresh)
+    val viewSnapshot = rewindEdit.displayedSnapshot
+    val pageProjection = rememberChatPageProjection(viewSnapshot, session, key, requests, live, openWork, timeline,
         projectionVersionState.intValue, flags.projectedFrom)
     val projectedFrom by flags.projectedFrom
     val projection = pageProjection.projection
     val runningSince = pageProjection.runningSince
     val liveWorkLines = pageProjection.liveWorkLines
-    val taskFeeds = rememberChatPageTaskFeeds(tasks, key)
     // The chat jumps to a task's notice through the task host's navigation.
     // The message a hub link named (`?at=`, #2194) while it is being landed on: like a search hit, its drawer opens.
     var overviewOpen by flags.overviewOpen
@@ -391,8 +403,8 @@ private fun ChatPage(
     val pageModeChanges = rememberChatPageModeChanges(key, repository, scope, session, renderStyle, timeline,
         timelineVersionState, projection)
     val modeChanges = pageModeChanges.changes
-    val pageLines = rememberChatPageLines(key, renderStyle, snapshot, session, foldsBackground, supervisingConversation, tasks, taskTodos, search,
-        openWork, projection, taskFeeds.feed, taskFeeds.plans, taskFeeds.cards, childCards.list, modeChanges = modeChanges,
+    val pageLines = rememberChatPageLines(key, renderStyle, viewSnapshot, session, foldsBackground, supervisingConversation, tasks, taskTodos, search,
+        openWork, projection, rewindEdit.displayedFeed, rewindEdit.taskPlans, rewindEdit.taskCards, childCards.list, modeChanges = modeChanges,
         modeChangesUntil = pageModeChanges.until)
     var jumpItem by pageLines.jumpItem
     val assistantPresentation = pageLines.assistantPresentation
@@ -433,16 +445,26 @@ private fun ChatPage(
     val compactGlassAgent = glass && agentChat && !embedded && !LocalLargeWindowInput.current &&
         !window.expanded && !window.tabletop && LocalSplitDetail.current == null
     val errorLine = snapshot.error?.takeIf { glass && agentChat }
-    // Persona's conversation says it too, by Persona's name (#4339 C18): a new conversation's first message waits there.
+    val status = chatStatusState(res, snapshot, session, machine, messages, requests, taps.busy || controls.busy,
+        operationUnknown = taps.uncertain.isNotEmpty() || controls.pending != null, awaiting = awaitingStatus,
+        submittingId = sendingId.takeIf { sending } ?: submittedDraft?.first, receipts = sendReceipts)
+    val assistantFooterStatus = if (renderStyle == ChatRenderStyle.Assistant) {
+        assistantChatFooterStatus(status, messages, composerDeliveries, sendReceipts, keptMessages, glass)
+    } else null
+    // Only Assistant renders a footer StatusLine with sayState = true; Agent chat passes sayState = false
+    // to ChatSessionStatusLine, so its inline readyLine remains the single message-stream progress row.
+    val footerShowsSendProgress = assistantFooterStatus != null
+    // Persona's conversation says it too, by Persona's name (#4339 C18): a new conversation's first message waits there,
+    // except while footer send progress already holds the single active status slot.
     val personaName = persona.core.designsystem.LocalPersonaName.current
-    val readyLine = if (readOnly) null else gettingReady(res, session, messages, liveWork = liveWorkLines.isNotEmpty(),
+    val readyLine = if (readOnly || footerShowsSendProgress) null else gettingReady(res, session, messages, liveWork = liveWorkLines.isNotEmpty(),
         name = if (agentChat) chatAgentName(session) else personaName)
     val tailRows = listOfNotNull(ERROR_ROW.takeIf { errorLine != null }, READY_ROW.takeIf { readyLine != null })
     // Rows before the lines in the list: the tail rows and the unsent messages.
     // The newest "while you were away" recap open as the last line until tapped or typing starts (Glass, an Agent's chat).
     val pageRecap = rememberChatPageRecap(key, composer, readOnly, lines, glass, agentChat)
     val openRecap = pageRecap.openRecap
-    val pageReader = rememberChatPageReader(key, repository, snapshot, chatList, lines, liveItems)
+    val pageReader = rememberChatPageReader(key, repository, viewSnapshot, chatList, lines, liveItems)
     var planSheet by pageReader.planSheet
     val planSheetState = pageReader.planSheet
     var sheetPlan by pageReader.sheetPlan
@@ -566,17 +588,19 @@ private fun ChatPage(
     val quoteTarget: (MessageTarget) -> Unit = { target ->
         // Over the box as a quote that goes with the next message, the draft left as it is (iOS #986).
         linkContexts = withQuote(linkContexts, messageQuote(target.text, target.user, session?.agentLabel ?: "Claude", target.id))
+        if (rewindEdit.branchView.viewingHistory) rewindEdit.branchHistory.returnToCurrent()
         composer.focusRequest++
     }
     // Quote in the menu of a selected message's words quotes the words picked (iOS Select Text › Quote).
     val quoteWords: (MessageTarget, String) -> Unit = { target, words ->
         linkContexts = withQuote(linkContexts, messageQuote(words, target.user, session?.agentLabel ?: "Claude", target.id, ChatLinkContext.PART_SELECTION))
+        if (rewindEdit.branchView.viewingHistory) rewindEdit.branchHistory.returnToCurrent()
         composer.focusRequest++
     }
     val messageMenuState = remember(key) { MessageMenuState() }
     val forkRewind = rememberChatPageForkRewind(key, chrome, renderStyle, session, readOnly, historyReadOnly,
         pageSession.managerOffline, child == null && workflowAgent == null, canSend, sending, messages, snapshot.items,
-        composer, flags, interactionController.notice, res, scope, sessions)
+        composer, flags, interactionController.notice, res, scope, sessions, snapshot.history, rewindEdit.branchView.viewingHistory)
     val onFork = forkRewind.onFork
     val rewindMenu = forkRewind.rewindMenu
     val forking by flags.forking
@@ -592,7 +616,7 @@ private fun ChatPage(
     val messageMenu = messageMenuState
     val viewerState = messageActions.viewer
     var viewer by viewerState
-    val lastUserId = remember(snapshot.items) { snapshot.items.lastOrNull { it.role == "user" && it.kind == "text" }?.id }
+    val lastUserId = remember(viewSnapshot.items) { viewSnapshot.items.lastOrNull { it.role == "user" && it.kind == "text" }?.id }
     val continueText = stringResource(R.string.chat_screen_continue_message)
     val rowActions = messageActions.actions
     val exhausted = messageActions.exhausted
@@ -631,18 +655,7 @@ private fun ChatPage(
     // Drawn whatever the composer area shows: a read-only assistant conversation's task cards open their sheet too. A
     // wide window's page is drawn over the chat instead (below).
     if (pushedDetail == null) taskHost?.let { AssistantTaskSheets(it) }
-    interactionController.routeAttachmentPrompt.value?.let { prompt ->
-        JDialog(
-            onDismiss = { interactionController.routeAttachmentPrompt.value = null },
-            title = res.getString(R.string.chat_tasks_route_attachment_title, prompt.title),
-            text = res.getString(R.string.chat_tasks_route_attachment_body),
-            confirm = res.getString(R.string.chat_tasks_route_attachment_persona) to prompt.sendToPersona,
-            dismiss = res.getString(R.string.chat_tasks_route_attachment_task) to {
-                interactionController.routeAttachmentPrompt.value = null
-                openTaskChatOrDetail(taskHost, prompt.todoId)
-            },
-        )
-    }
+    ChatRouteAttachmentDialog(interactionController.routeAttachmentPrompt, taskHost, res)
     if (backgroundOpen) CompositionLocalProvider(LocalAssistantTaskHost provides taskHost) {
         AssistantBackgroundRecords(assistantPresentation.background, key, loader,
             onToggle = ::toggle, onFold = ::expand, folding = folding, foldErrors = foldErrors, hideTaskPrompts = foldsBackground,
@@ -670,10 +683,10 @@ private fun ChatPage(
     val pendingDay = pageListKeys.pendingDay
     val listKeys = pageListKeys.listKeys
     ChatPageListEffects(key, repository, chatList, search, lines, listKeys,
-        ready = !snapshot.loading && (snapshot.items.isEmpty() || lines.isNotEmpty() ||
-            (renderStyle.compactToolSummary && projectedFrom === snapshot.items && assistantPresentation.foreground.isEmpty())) &&
-            (unreadEntry == null || markdownReadyFor == snapshot.items), entry = unreadEntry,
-        hasOlder = snapshot.hasOlder, loadingOlder = snapshot.loadingOlder, loading = snapshot.loading,
+        ready = !viewSnapshot.loading && (viewSnapshot.items.isEmpty() || lines.isNotEmpty() ||
+            (renderStyle.compactToolSummary && projectedFrom === viewSnapshot.items && assistantPresentation.foreground.isEmpty())) &&
+            (unreadEntry == null || markdownReadyFor == viewSnapshot.items), entry = unreadEntry,
+        hasOlder = viewSnapshot.hasOlder, loadingOlder = viewSnapshot.loadingOlder, loading = viewSnapshot.loading,
         onFreeze = ::freezeTimeline, onFollow = ::followTimeline, feedback = feedback, notice = interactionController.notice,
         res = res, foldErrors = foldErrors.keys, decisionSource = chrome.decisionSource,
         offline = connection == ConnectionState.WaitingForNetwork, jumpItem = pageLines.jumpItem, headerFold = headerFold,
@@ -682,9 +695,6 @@ private fun ChatPage(
             chatList.programmaticScroll || overlay || chromeOverlay || fullText != null || linkVisible || statusSheet ||
             terminalHelp || taskPageVisible || pushedDetail != null || lifecycle != Lifecycle.State.RESUMED || !snapshot.verified,
         currentLinesByKey = pageReader.currentLinesByKey, reportedSeen = pageReader.reportedSeen)
-    val status = chatStatusState(res, snapshot, session, machine, messages, requests, taps.busy || controls.busy,
-        operationUnknown = taps.uncertain.isNotEmpty() || controls.pending != null, awaiting = awaitingStatus,
-        submittingId = sendingId.takeIf { sending } ?: submittedDraft?.first, receipts = sendReceipts)
     val replacement = if (snapshot.replaced) sessionList.firstOrNull { candidate ->
         session != null && candidate.key != key && SessionRuntimeState.map(session, listOf(candidate), true).replaced
     } else null
@@ -701,7 +711,7 @@ private fun ChatPage(
     val liveAnswerId = if (live && !waitingOnYou) projection.liveTurnId?.let { id ->
         projection.turns.firstOrNull { it.id == id }?.answer?.item?.id
     } else null
-    val replyUsage = rememberReplyUsage(snapshot.items, projection.lines,
+    val replyUsage = rememberReplyUsage(viewSnapshot.items, projection.lines,
         persona = renderStyle == ChatRenderStyle.Assistant, hideAnswerId = liveAnswerId, catalog = actionsService)
     val starredChat = rememberStarredChat(key, renderStyle, session, personaName)
     CompositionLocalProvider(LocalChatMarkdownCache provides markdownCache, LocalChatRowActions provides rowActions,
@@ -709,8 +719,8 @@ private fun ChatPage(
         persona.core.designsystem.LocalAssistantCards provides cardsHost, LocalChatSubagents provides subagentLinks, LocalSubagentFolds provides subagentFolds, LocalChatWorkflows provides workflowCards,
         LocalChatTaskIndex provides projection.tasks, LocalChatJumpToCall provides callJumps::jump, LocalToolNames provides toolNames,
         LocalReplyUsage provides replyUsage, LocalLiveAnswerId provides liveAnswerId, LocalChatChildren provides childCards,
-        LocalStarredChatContext provides starredChat,
-        LocalChatSendFlight provides sendFlight,
+        LocalStarredChatContext provides starredChat, LocalChatSendFlight provides sendFlight,
+        LocalInPlaceEdit provides rewindEdit.inPlaceEdit, LocalBranchHistory provides rewindEdit.branchHistory, LocalBranchView provides rewindEdit.branchView,
         LocalSubagentHarness provides session?.let { subagentHarness(it, res) }) {
         // Under the files pane or the terminal's cover: hidden from screen readers too.
         val isListScrolling = remember(list) { { list.isScrollInProgress } }
@@ -892,13 +902,16 @@ private fun ChatPage(
                     },
                     bottomBar = footer@ {
                         if (messageMenu.forwardPick.selected != null) {
-                            ForwardPickFooter(messageMenu.forwardPick, snapshot.items, Modifier.onSizeChanged { footerHeight = it.height })
+                            ForwardPickFooter(messageMenu.forwardPick, viewSnapshot.items, Modifier.onSizeChanged { footerHeight = it.height })
                             return@footer
+                        }
+                        val historyBanner = rewindEdit.branchView.banner
+                        if (rewindEdit.branchView.composerReadOnly && historyBanner != null) {
+                            HistoryReadOnlyComposerBar(historyBanner, rewindEdit.branchHistory::returnToCurrent, Modifier.onSizeChanged { footerHeight = it.height }); return@footer
                         }
                         ChatFooterColumn(trayFooterBudget, Modifier.onSizeChanged { footerHeight = it.height }) {
                             if (renderStyle == ChatRenderStyle.Assistant) {
-                                assistantChatFooterStatus(status, messages, composerDeliveries, sendReceipts, keptMessages, glass)
-                                    ?.let { StatusLine(it) }
+                                assistantFooterStatus?.let { StatusLine(it) }
                             }
                             if (renderStyle != ChatRenderStyle.Assistant) ChatSessionStatusLine(status, session, snapshot.turnDurationSeconds, projection.turns.lastOrNull()?.toolCount ?: 0,
                                 onDetails = { statusSheet = true }, terminal = terminal, draftSaveError = statusBindings.draftSaveError,
@@ -1179,8 +1192,8 @@ private fun ChatPage(
                 ) { pagePaddingValues ->
                     ChatPageReaderContent(pagePaddingValues, closeoutShown, closeoutWork, key, chatList, search, lines, list, listKeys,
                         foldsHeader, headerScroll, contentPlans, renderStyle, planSheetState, sheetPlanState, glass, agentChat,
-                        scope, timeline, timelineVersionState, ::freezeTimeline, pageReader.newestVisibleItem, readThrough, snapshot,
-                        deferCount = snapshot.streamingItemIds.isNotEmpty(), placed = placed, pendingDay = pendingDay,
+                        scope, timeline, timelineVersionState, ::freezeTimeline, pageReader.newestVisibleItem, readThrough, viewSnapshot,
+                        deferCount = viewSnapshot.streamingItemIds.isNotEmpty(), placed = placed, pendingDay = pendingDay,
                         heldRows = held.rows, heldActions = heldActions.takeUnless { readOnly },
                         undeliveredRows = keptMessages, undeliveredBusy = undeliveredBusy,
                         onUndeliveredAction = if (readOnly || chrome.actions == null) null else ::undeliveredAction,
@@ -1198,26 +1211,23 @@ private fun ChatPage(
                         onFullText = { item -> readFullText(key, item) }, loader = loader, session = session,
                         earlierEngines = earlierEngines, onReadEarlierText = ::readFullText,
                         machineName = machines.firstOrNull { it.id == key.machineId }?.name, subagentCards = subagentCards,
-                        messageMenu = messageMenu, turnLauncher = session?.launcher,
-                        hasPendingCards = requests.isNotEmpty())
+                        messageMenu = messageMenu, turnLauncher = session?.launcher, hasPendingCards = requests.isNotEmpty())
                 }
                 ChatSendFlightOverlay(sendFlight)
             }
-            ChatPageOverlays(pushedDetail, taskHost, search, searchableItems, projection.turns.size, snapshot.hasOlder,
+            ChatPageOverlays(pushedDetail, taskHost, search, searchableItems, projection.turns.size, viewSnapshot.hasOlder,
                 repository, key, snapshot.history, terminalHelpState, activitySheetState, session, readOnly, canSend,
                 { send(it) }, chrome.onOpenPath, statusSheetState, status, messages, deliveryActions,
                 if (readOnly) null else ::deliveryAction, replacement, chrome.onOpenSession, chrome.onConnectionDetails,
                 terminal, snapshot.turnDurationSeconds, notice ?: snapshot.error, recovery, machine,
                 statusBindings.draftSaveError, fullTextState, sheetPlanState, planSheetState, renderStyle, composer,
                 messageMenu, quoteTarget,
-                onContext = { text -> linkContexts = linkContexts + messageContext(session?.displayTitle(renderStyle != ChatRenderStyle.Assistant && chrome.preferHerdrTabName) ?: res.getString(R.string.chat_screen_untitled), text, context.resources)
-                    notice = res.getString(R.string.chat_screen_added_context) },
+                onContext = { text -> linkContexts = linkContexts + messageContext(session?.displayTitle(renderStyle != ChatRenderStyle.Assistant && chrome.preferHerdrTabName) ?: res.getString(R.string.chat_screen_untitled), text, context.resources); notice = res.getString(R.string.chat_screen_added_context) },
                 onNotice = { notice = it }, onFork = onFork, rewindMenu = rewindMenu,
-                onDelete = { target -> messages.firstOrNull { it.clientMessageId == target.id }?.let { message ->
-                    deliveryAction(message, if (message.state.allows(DeliveryAction.Cancel)) DeliveryAction.Cancel else DeliveryAction.Delete)
-                } }, viewerState, chatList, backgroundActions = chrome.actions,
-                backgroundConnection = chrome.connection, backgroundFiles = chrome.files,
-                imageLimits = imageLimits, canUploadPhotos = composerService != null)
+                onDelete = { target -> messages.firstOrNull { it.clientMessageId == target.id }?.let { message -> deliveryAction(message, if (message.state.allows(DeliveryAction.Cancel)) DeliveryAction.Cancel else DeliveryAction.Delete) } },
+                viewerState, chatList, backgroundActions = chrome.actions, backgroundConnection = chrome.connection, backgroundFiles = chrome.files,
+                imageLimits = imageLimits, canUploadPhotos = composerService != null,
+                eligibilityOf = rewindEdit.eligibilityOf, onEditTarget = rewindEdit.onEditTarget, viewingHistory = rewindEdit.branchView.viewingHistory)
             pageTakeover?.let { CodexTakeoverDialogs(it) }
         }
     }

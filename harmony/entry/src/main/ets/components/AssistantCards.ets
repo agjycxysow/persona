@@ -543,9 +543,16 @@ export struct AssistantCards {
           }
         }
         if (this.feed.planActionError(this.planId(item)) && this.feed.planIsFresh(this.planId(item))) Row({ space: Tokens.gap }) {
-          Text(tr(this.feed.planActionError(this.planId(item)))).fontSize(Tokens.meta).fontColor(Colors.needs).layoutWeight(1)
-          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('refresh')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('refresh', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('refresh')).bindTips(tr('refresh')).enabled(!this.feed.planLoading(this.planId(item)))
-            .onClick(() => this.feed.refreshPlan(this.planId(item))).accessibilityText(tr('refresh'))
+          Text(this.feed.planActionMessage(this.planId(item)) || tr(this.feed.planActionError(this.planId(item)))).fontSize(Tokens.meta).fontColor(Colors.needs).layoutWeight(1)
+          if (this.feed.planActionTodoId(this.planId(item))) {
+            Button(tr('assistant_detail_open_task'), { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.TEXTUAL })
+              .fontSize(Tokens.meta).fontColor(Colors.link)
+              .onClick(() => this.openTodo(this.feed.planActionTodoId(this.planId(item))))
+              .id('assistant.plan.overlap.open')
+          } else {
+            Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('refresh')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('refresh', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('refresh')).bindTips(tr('refresh')).enabled(!this.feed.planLoading(this.planId(item)))
+              .onClick(() => this.feed.refreshPlan(this.planId(item))).accessibilityText(tr('refresh'))
+          }
         }.width('100%')
       }
     }.width('100%').padding(Tokens.page).alignItems(HorizontalAlign.Start)

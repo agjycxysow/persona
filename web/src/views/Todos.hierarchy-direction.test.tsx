@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../lib/ids-wire";
 // Integration tests for #16939 (Sub-PR 2): effective direction resolution across list rows & TodoDetail,
 // unified TodoDetail ownership strip & subtasks on all templates, parent/child hierarchy in Status/Direction/Project
 // groupings, discoverable labeled grouping switcher, and strict todos_v2=false zero-regression guard.
@@ -196,38 +197,38 @@ describe("TodosView effective direction, unified detail hierarchy, and grouping 
         visible_count: 3,
         entries: [
           {
-            todo_id: "goal_parent",
-            folded_child_ids: ["personal_child"],
+            todo_id: todoID("goal_parent"),
+            folded_child_ids: [todoID("personal_child")],
             folded_count: 1,
           },
           // Intentionally unnested child in status view (simulates fold_children=false or surfaced item)
-          { todo_id: "cross_child" },
-          { todo_id: "leader_legacy" },
+          { todo_id: todoID("cross_child") },
+          { todo_id: todoID("leader_legacy") },
         ],
       },
       {
-        key: "other",
+        key: "other" as TodoBoardProjection["status_groups"][number]["key"],
         total_count: 1,
         visible_count: 1,
-        entries: [{ todo_id: "personal_dir" }],
+        entries: [{ todo_id: todoID("personal_dir") }],
       },
     ],
     direction_groups: [
       {
-        direction_id: "dir-platform",
+        direction_id: conversationID("dir-platform"),
         label: "Platform Stream",
         counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, done: 0, total: 4 },
-        todo_ids: ["personal_child", "goal_parent", "leader_legacy", "personal_dir"],
+        todo_ids: [todoID("personal_child"), todoID("goal_parent"), todoID("leader_legacy"), todoID("personal_dir")],
       },
       {
-        direction_id: "dir-growth",
+        direction_id: conversationID("dir-growth"),
         label: "Growth Stream",
         counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-        todo_ids: ["cross_child"],
+        todo_ids: [todoID("cross_child")],
       },
     ],
     sidebar_tree: [],
-    counts: {
+    counts: { can_wait: 0, todo: 0, cancelled: 0,
       needs_you: 0,
       in_progress: 4,
       pending_review: 0,

@@ -45,6 +45,9 @@ type Hello struct {
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).
 	Mutes *Mutes `json:"mutes,omitempty"`
+	// Pins are the pinned spaces / agents (the hub's settings pins) of the manager's own machines only (as
+	// fleet.pins); nil from an older hub or while the hub cannot read them (fleet.pins brings them later).
+	Pins *Pins `json:"pins,omitempty"`
 	// LegacyConfig is what of the hub's hub.json the hello carried before config.own (managerconf.HelloSections:
 	// owner, notes, Agents, kb, ai, a card's wait, the inbox's models and AI twin machine), raw. Only in the handshake's
 	// answer to a built-in manager the hub did not start (its hello's deploy is not "child"), which takes them over into
@@ -120,6 +123,10 @@ type Placement struct {
 	TaskExecutionLegacyFallback *bool `json:"task_execution_legacy_fallback,omitempty"`
 	// NodeUpdateHandoffGraceSeconds bounds natural-idle update waits before new headless turns are refused (default 60).
 	NodeUpdateHandoffGraceSeconds *int `json:"node_update_handoff_grace_seconds,omitempty"`
+	// AssistantRewindOff disables Assistant conversation rewind and in-place editing when set to true via
+	// manager.json ("assistant_rewind_enabled": false). Default is enabled (false); never disables read-only viewing
+	// of already saved historical branches (#18238).
+	AssistantRewindOff bool `json:"assistant_rewind_off,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.
@@ -280,7 +287,8 @@ type ModelBinding struct {
 	// ConfigDir is the main chat's only: the Claude profile its new conversations start in (#4633). None is Persona's
 	// own profile (the default); "legacy" is this computer's existing Claude Code setup. Kept across a provider change;
 	// an existing conversation keeps the profile it was started in.
-	ConfigDir string `json:"config_dir,omitempty"`
+	ConfigDir    string                   `json:"config_dir,omitempty"`
+	Orchestrator proto.OrchestratorConfig `json:"orchestrator,omitzero"`
 }
 
 // NotifyRequest is notify.request's params.

@@ -205,6 +205,8 @@ class QuietTasksUiTest {
         rule.onNodeWithText("Retry").performClick()
         rule.runOnIdle { assertEquals(listOf("failed"), api.retried); assertNull(host.sheet.value) }
         rule.onNodeWithText("Remove").performClick()
+        rule.runOnIdle { assertEquals(emptyList<String>(), api.removed) }
+        rule.onAllNodesWithText("Remove").onLast().performClick()
         rule.runOnIdle { assertEquals(listOf("failed"), api.removed); assertNull(host.sheet.value) }
         rule.onNodeWithText("Continue").performClick()
         rule.runOnIdle { assertEquals(listOf("failed", "cut"), api.retried); assertNull(host.sheet.value) }

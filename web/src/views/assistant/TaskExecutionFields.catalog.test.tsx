@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TaskExecutionFields } from "./TaskExecutionFields";
 import { blankTask, taskInputSettings, type Task } from "../../lib/routines";
-import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
+import { agyModels, claudeModels, codexDefaultModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import { getState } from "../../lib/store";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { t } from "../../i18n";
@@ -186,6 +186,19 @@ it("pins a sibling variant when only an inherited task's effort changes", async 
   await setEffort("high");
   expect(body()).toMatchObject({ model: `${neon}-high` });
   expect(body()).not.toHaveProperty("effort");
+});
+
+it("distinguishes Follow main chat / Follow launcher default from the concrete current default row", async () => {
+  await editExecution({}, codexDefaultModels());
+  expect(taskPicker().textContent).toContain(t("assistant-taskeditor.follow_assistant"));
+  await act(async () => taskPicker().click());
+  const options = [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+  expect(options[0].textContent).toContain(t("assistant-taskeditor.follow_assistant"));
+  expect(options[0].querySelector("[data-current-default-badge]")).toBeNull();
+  const concrete = options.find((node) => node.textContent?.includes("GPT-6.2 Sol"))!;
+  expect(concrete.querySelector("[data-current-default-badge]")?.textContent).toBe(t("ui-modelpicker.current_default"));
+  const other = options.find((node) => node.textContent?.includes("GPT-6.2 Astra"))!;
+  expect(other.querySelector("[data-current-default-badge]")).toBeNull();
 });
 
 it.each([

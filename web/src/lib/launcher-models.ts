@@ -12,6 +12,16 @@ import { CODEX_EFFORTS, EFFORTS } from "./session-actions";
 import { launcherTitle, type Named } from "./provider-names";
 import type { Launcher, Session } from "./types";
 
+export interface OrchestratorSpec {
+  default_planner?: string;
+  default_executor?: string;
+}
+
+export interface OrchestratorConfig {
+  planner?: string;
+  executor?: string;
+}
+
 export interface AgentModel {
   /** What a start sends as `model` (Claude Code's aliases too: opus, sonnet…). */
   id: string;
@@ -19,11 +29,13 @@ export interface AgentModel {
   description?: string;
   /** The concrete model an alias stands for with this launcher's settings. */
   resolved?: string;
-  /** What the agent runs when no model is given: picking it is the same as picking none. */
+  /** What the agent runs when no model is given. A concrete ID is still selectable. */
   default?: boolean;
   /** Thinking efforts it takes, weakest first; none: no effort setting. */
   efforts?: string[];
   default_effort?: string;
+  /** Default Planner & Executor roles for Antigravity Orchestrator models. */
+  orchestrator?: OrchestratorSpec;
   /** Native speed choices (Codex serviceTiers), preserved rather than inferred from the model name. */
   service_tiers?: Session["service_tiers"];
   /** An ID the user typed before that ran here, remembered on the hub for this computer and launcher (#1644): listed
@@ -47,6 +59,18 @@ export function effortOfModel(row: Pick<AgentModel, "effort_models"> | undefined
   return Object.entries(row.effort_models).find(([, id]) => id.toLowerCase() === target)?.[0];
 }
 
+export interface LocalCLIDefault {
+  model?: string;
+  model_name?: string;
+  effort?: string;
+  orchestrator?: OrchestratorConfig;
+  origin_file?: string;
+  settings_target?: string;
+  warning?: string;
+  ignored_model?: string;
+  suggested_model?: string;
+}
+
 export interface LauncherModels {
   /** What the launcher runs: claude, codex, traex, a runtime's agent. */
   agent: string;
@@ -58,6 +82,8 @@ export interface LauncherModels {
   supports_start_model?: boolean;
   /** This launcher's Codex start on the queried host accepts a native service tier. */
   supports_start_service_tier?: boolean;
+  /** Local CLI config default and warning summary for unmanaged launchers. */
+  local_default?: LocalCLIDefault;
 }
 
 /** What "Model configuration" runs when a launcher picker is left alone (GET /machines/{mid}/launchers's `default`, #2455):
@@ -66,6 +92,7 @@ export interface LauncherDefault {
   provider?: string;
   model?: string;
   effort?: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode?: string;
   /** The purpose names no model and `model` is its launcher's own default: a session running on that launcher answers
    *  as its transcript's model, which is what this default runs (`assistantSetup`). */
@@ -82,6 +109,7 @@ export interface PickerTier {
   /** "" or absent: the launcher's default (the model settings' when the launcher is theirs). */
   model?: string;
   effort?: string;
+  orchestrator?: OrchestratorConfig;
   permission_mode?: string;
   /** When to use it. */
   description?: string;
@@ -261,6 +289,9 @@ export function effortRule(agent: string, l?: Pick<Launcher, "permission_modes">
  *  the effort its model reports (`effortRule`); the rest keep their own. */
 export const takesEffort = (agent: string, l?: Pick<Launcher, "permission_modes">) => effortRule(agent, l) !== "none";
 
+/** The catalog entry that stands for following the launcher default. */
+export const LAUNCHER_DEFAULT_MODEL_ID = "default";
+
 export function defaultModel(models: AgentModel[]): AgentModel | undefined {
   return models.find((m) => m.default);
 }
@@ -289,7 +320,7 @@ export function defaultDetail(models: AgentModel[], followed: ModelBinding): str
   if (followed.model) return followed.model;
   const d = defaultModel(models);
   if (!d) return "";
-  return d.resolved || (d.id === "default" ? "" : d.id);
+  return d.resolved || (d.id === LAUNCHER_DEFAULT_MODEL_ID ? "" : d.id);
 }
 
 /** A row's second line: the concrete model, else the id when it says more than the name. */
@@ -308,8 +339,8 @@ export function matches(fields: (string | undefined)[], query: string): boolean 
  *  first when it matches, then the rest in the agent's order. */
 export function modelRows<M extends AgentModel>(models: M[], query: string, followed: ModelBinding = {}): { showDefault: boolean; rows: M[] } {
   const d = defaultModel(models);
-  const showDefault = !query.trim() || matches([t("lib-launcher-models.default"), "default", defaultDetail(models, followed), d && modelName(d), d?.name, d?.id, d?.resolved, d?.description], query);
-  const rows = models.filter((m) => m !== d && matches([modelName(m), m.name, m.id, m.resolved, ...(m.aliases ?? []), m.description], query));
+  const showDefault = !query.trim() || matches([t("lib-launcher-models.default"), LAUNCHER_DEFAULT_MODEL_ID, defaultDetail(models, followed), d && modelName(d), d?.name, d?.id, d?.resolved, d?.description], query);
+  const rows = models.filter((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && matches([modelName(m), m.name, m.id, m.resolved, ...(m.aliases ?? []), m.description], query));
   return { showDefault, rows };
 }
 
@@ -342,11 +373,9 @@ interface StartModelOptions {
   followed?: ModelBinding;
   launcher?: Pick<Launcher, "permission_modes" | "source">;
   nativeOmp?: boolean;
-  /** A preset named the model explicitly, even when the catalog marks that same model as its default. */
-  explicitModel?: boolean;
 }
 
-/** What a start sends: the model only when it is not the default and the launcher lets it through, the effort only where
+/** What a start sends: a concrete pick when the launcher lets it through, the effort only where
  *  the start takes one (`effortRule`, by the agent and the launcher that runs) and only one the model takes. A launcher
  *  that takes typed IDs can accept one when its list couldn't be read (`undefined`); an older hub's `null` sends none. */
 export function startPicks(o: StartModelOptions & { model: string; effort: string }): { model?: string; effort?: string } {
@@ -356,9 +385,8 @@ export function startPicks(o: StartModelOptions & { model: string; effort: strin
   const out: { model?: string; effort?: string } = {};
   const m = o.list?.models.find((x) => x.id === o.model);
   if (m) {
-    // the default entry goes too when the model settings' own model would run instead (a preset picked it, #2225; the
-    // picker's "Default" row picks ""). A preset that names the default is explicit too: Model settings must not replace it.
-    if ((!m.default || o.explicitModel || (o.followed?.model && o.followed.model !== m.id)) && !o.list?.locked) out.model = m.id;
+    // A saved preset can name Claude's default alias to override the model from Model settings (#2225).
+    if (!o.list?.locked && (m.id !== LAUNCHER_DEFAULT_MODEL_ID || (o.followed?.model && o.followed.model !== m.id))) out.model = m.id;
   } else if (o.model && o.list !== null && typedModelOffered(o.agent, o.list) && validModelId(o.model)) {
     out.model = o.model;
   }
@@ -372,8 +400,8 @@ export function startPicks(o: StartModelOptions & { model: string; effort: strin
 export function tierLeftOut(tier: PickerTier, o: StartModelOptions): string[] {
   const picks = startPicks({ ...o, model: tier.model ?? "", effort: tier.effort ?? "" });
   const out: string[] = [];
-  // the list's default is what runs with no model sent (startPicks sends it when the model settings would run another)
-  const implicitDefault = !terminalOmp(o.agent, o.launcher) && !o.list?.locked && o.list?.models.some((m) => m.id === tier.model && m.default);
+  const implicitDefault = tier.model === LAUNCHER_DEFAULT_MODEL_ID && !terminalOmp(o.agent, o.launcher)
+    && !o.list?.locked && o.list?.models.some((m) => m.id === tier.model);
   if (tier.model && picks.model !== tier.model && !implicitDefault) out.push(tier.model);
   if (tier.effort && picks.effort !== tier.effort) out.push(tier.effort);
   return out;

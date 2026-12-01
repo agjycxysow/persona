@@ -9,7 +9,7 @@
   "scope_user": "ユーザー",
   "scope_assistant": "アシスタント",
   "scope_errors": "エラー",
-  "filter_harness": "ハーネス",
+  "filter_harness": "Agent ツール",
   "filter_project": "プロジェクト",
   "filter_model": "モデル",
   "filter_machine": "マシン",

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -296,6 +297,10 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		"file.copy":              true,
 		"file.zip":               true,
 		nodeproto.StopIfIdle:     true,
+		"usage.windows.refresh":  true,
+	}
+	for _, rm := range devicewire.ReadCallMethods() {
+		peer.Cancels[rm] = true
 	}
 	// Every event goes on to the hub, the forwarded ports' bytes among them (the hub is their end, ports.go there).
 	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel}
@@ -339,20 +344,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			m.mu.Unlock()
 			return
 		}
-		// Close does not wait for an admitted callback: finish it before detach, or drop it when it arrives after.
-		select {
-		case <-peer.Done():
-			return
-		default:
-		}
-		m.eventRetire.Lock()
-		defer m.eventRetire.Unlock()
-		select {
-		case <-peer.Done():
-			return
-		default:
-		}
-		m.onEvent(event, params)
+		m.dispatchPeerEvent(peer, event, params)
 	}
 	// The node's answer to rpc.lanes can come after the wait for it ran out: the switch happens then, said here.
 	var lanesLate atomic.Int32 // 1: the wait ran out; 2: said

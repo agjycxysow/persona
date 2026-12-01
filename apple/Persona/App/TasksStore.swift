@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import PersonaWire
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Task presentation for the hub-level group's assistant conversations (docs/assistant/unified-entry.md): todos come from
 /// TodoStore's shared index; plans and each conversation's feed stay here. Feeds refresh when shown and on
@@ -47,6 +50,8 @@ final class TasksStore {
     private(set) var undone: Set<String> = []
     /// Plans being started or dismissed (their card shows it and takes no second tap).
     private(set) var busyPlans: Set<String> = []
+    /// Open plans whose last Start attempt was refused as overlapping an existing to-do (`code: "plan_overlap"`).
+    private(set) var planOverlaps: [String: PlanOverlapNotice] = [:]
     /// Send, dismissal and Undo share admission for the exact feed card.
     private(set) var busyMessages: Set<String> = []
     /// A bounded read stopped before its frozen recovery cursor completed; the next refresh resumes it.
@@ -57,6 +62,9 @@ final class TasksStore {
     @ObservationIgnored private var feedAPIs: [String: APIClient] = [:]
     @ObservationIgnored private var messageWrites: [String: UInt] = [:]
     @ObservationIgnored private let showToast: (Toast) -> Void
+    @ObservationIgnored private let sessionLookup: (@MainActor (SessionKey) -> Session?)?
+    @ObservationIgnored private let openTodoHandler: (@MainActor (String) -> Void)?
+    @ObservationIgnored private let openURLHandler: (@MainActor (URL) -> Void)?
     @ObservationIgnored private let todoStore: TodoStore
     @ObservationIgnored private let viewStore: AssistantViewsStore
     @ObservationIgnored private var generation: UInt = 0
@@ -65,10 +73,16 @@ final class TasksStore {
     @ObservationIgnored private var todayAsked: [String: String] = [:]
 
     init(todoStore: TodoStore = .shared, viewStore: AssistantViewsStore = AssistantViewsStore(),
-         toast: @escaping (Toast) -> Void = { AppModel.shared.toast = $0 }) {
+         toast: @escaping (Toast) -> Void = { AppModel.shared.toast = $0 },
+         sessionLookup: (@MainActor (SessionKey) -> Session?)? = nil,
+         openTodo: (@MainActor (String) -> Void)? = nil,
+         openURL: (@MainActor (URL) -> Void)? = nil) {
         self.todoStore = todoStore
         self.viewStore = viewStore
         self.showToast = toast
+        self.sessionLookup = sessionLookup
+        self.openTodoHandler = openTodo
+        self.openURLHandler = openURL
     }
 
     /// Entering or leaving Demo Mode, or another hub: nothing of the other side may show.
@@ -90,6 +104,7 @@ final class TasksStore {
         error = nil
         todayAsked = [:]
         busyPlans = []
+        planOverlaps = [:]
         busyMessages = []
         laterMessages = []
         laterDecisions = []
@@ -234,6 +249,7 @@ final class TasksStore {
 
     func received(_ plan: TaskPlan) {
         if plans[plan.id] != plan { plans[plan.id] = plan }
+        if plan.state != .open { planOverlaps[plan.id] = nil }
     }
 
     /// A suggested rule was answered, or is no longer offered (#5802): the plans held here drop it. The hub sends no
@@ -303,16 +319,36 @@ final class TasksStore {
     /// The task's agents as the app knows them now (the Agents page's sessions), with their last line and step: a card
     /// follows each new step of an agent that only runs tools (`AppModel.sessionWithLine(_:)`).
     func sessions(_ todo: TodoItem) -> [Session] {
-        let model = AppModel.shared
-        let group = model.hub?.group ?? ""
-        return todo.activeAgents.compactMap { model.sessionWithLine(SessionKey(group: group, machineID: $0.machineID, sessionID: $0.sessionID)) }
+        let group = AppModel.shared.hub?.group ?? ""
+        let lookup = sessionLookup ?? { AppModel.shared.sessionWithLine($0) }
+        return todo.activeAgents.compactMap { lookup(SessionKey(group: group, machineID: $0.machineID, sessionID: $0.sessionID)) }
     }
 
     func state(_ todo: TodoItem) -> TaskState {
         let state = TaskState(todo: todo, sessions: sessions(todo))
         // A hub from before #1077 leaves the todo open when the agent did not start; its plan still says why.
         if state == .notStarted, todo.agents.isEmpty, planError(todo) != nil { return .failed }
+        if state == .notStarted, !todo.isDone, !todo.isCancelled, let rolled = activeSubtaskState(for: todo) {
+            return rolled
+        }
         return state
+    }
+
+    /// Rolled-up active state from the server's step view (`hasActiveStepView`) or open direct `part_of` subtasks.
+    private func activeSubtaskState(for todo: TodoItem) -> TaskState? {
+        var rolled = todoStore.views[todo.id]?.activeStepTaskState
+        if rolled == .working { return .working }
+        for child in todos.values {
+            guard child.partOf == todo.id, child.id != todo.id,
+                  !child.isDone, !child.isCancelled, !child.id.hasPrefix("todo_od_") else { continue }
+            var childState = TaskState(todo: child, sessions: sessions(child))
+            if childState == .notStarted, let viewState = todoStore.views[child.id]?.activeStepTaskState {
+                childState = viewState
+            }
+            if childState == .working { return .working }
+            if childState == .waiting || child.wait != nil { rolled = .waiting }
+        }
+        return rolled
     }
 
     /// Why the task's agent did not start: the todo's own word, else its plan's (nil while it may still start).
@@ -675,21 +711,67 @@ final class TasksStore {
         return model.api?.manager(model.feedManager(of: plan.conversation, group: model.hub?.group ?? ""))
     }
 
-    func start(_ plan: TaskPlan, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false) async {
-        guard let api = client(for: plan), !busyPlans.contains(plan.id) else { return }
+    func start(_ plan: TaskPlan, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
+               api injected: APIClient? = nil) async {
+        guard let api = injected ?? client(for: plan), !busyPlans.contains(plan.id) else { return }
         let ticket = generation
+        planOverlaps[plan.id] = nil
         busyPlans.insert(plan.id)
         defer { if generation == ticket { busyPlans.remove(plan.id) } }
         do {
             let started = try await api.startPlan(plan.id, edits: edits, remember: remember, scheduleGrant: scheduleGrant)
             guard generation == ticket else { return }
             received(started)
-            reloadTodos()
+            reloadTodos(api: injected)
             Haptics.success()
+        } catch let apiError as APIError where apiError.code == "plan_overlap" {
+            guard generation == ticket else { return }
+            let notice = PlanOverlapNotice(error: apiError) ?? PlanOverlapNotice(message: apiError.message)
+            planOverlaps[plan.id] = notice
+            self.error = notice.message
+            let action = notice.hasTarget ? Toast.Action(title: String(localized: "Open Task")) { [weak self] in
+                self?.openPlanOverlap(notice)
+            } : nil
+            showToast(Toast(notice.message, style: .error, action: action))
         } catch {
             guard generation == ticket else { return }
             self.error = error.localizedDescription
-            AppModel.shared.toast = Toast(String(localized: "Didn't start: \(error.localizedDescription) [Tasks Store 38bbb7]"), style: .error)
+            showToast(Toast(String(localized: "Didn't start: \(error.localizedDescription) [Tasks Store 38bbb7]"), style: .error))
+        }
+    }
+
+    /// Opens the existing to-do referenced by a `plan_overlap` refusal, preferring native navigation by `todo_id` (or
+    /// a parsed `/todos/<id>` URL) before falling back to opening a safe `http(s)` URL.
+    func openPlanOverlap(_ notice: PlanOverlapNotice) {
+        if let id = notice.todoID {
+            if let openTodoHandler {
+                openTodoHandler(id)
+            } else {
+                openExistingTodo(id)
+            }
+            return
+        }
+        if let url = notice.todoURL {
+            if let openURLHandler {
+                openURLHandler(url)
+            } else if let opened = AppModel.shared.openOwnLink(url) {
+                if case .sheet(let page) = opened { AppModel.shared.linkSheet = page }
+            } else {
+                #if os(iOS) || os(visionOS)
+                UIApplication.shared.open(url)
+                #endif
+            }
+        }
+    }
+
+    private func openExistingTodo(_ id: String) {
+        if todos[id] == nil { reloadTodos() }
+        let model = AppModel.shared
+        if model.selectedTabNow == .assistant, let todo = todos[id],
+           leadSession(todo) != nil || startFailure(todo) != nil {
+            detailTask = id
+        } else {
+            model.linkSheet = .todo(id)
         }
     }
 

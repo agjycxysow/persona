@@ -45,8 +45,15 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     /// The Agent preset the assistant chose, resolved when this task starts.
     var tier: String?
 
+    nonisolated struct Dispatch: Decodable, Hashable, Sendable {
+        var quotaNote: String?
+        enum CodingKeys: String, CodingKey { case quotaNote = "quota_note" }
+    }
+
+    var dispatch: Dispatch?
+
     enum CodingKeys: String, CodingKey {
-        case title, prompt, machine, cwd, launcher, model, permission, ultracode, readonly, why, error, queue, brief, schedule
+        case title, prompt, machine, cwd, launcher, model, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch
         case todoID = "todo_id", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with"
     }
 
@@ -98,6 +105,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         schedule = (try? c.decodeIfPresent(String.self, forKey: .schedule)).flatMap { $0?.isEmpty == false ? $0 : nil }
         scheduleTitle = (try? c.decodeIfPresent(String.self, forKey: .scheduleTitle)) ?? nil
         tier = try c.decodeIfPresent(String.self, forKey: .tier)
+        dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -178,6 +186,90 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// User-facing refusal from `POST /api/v1/task-plans/{id}/start` when overlapping work is already tracked
+/// (HTTP 409, `code: "plan_overlap"`). Keeps the hub's localized plain-language message and resolves a navigable target
+/// from `todo_id` or `todo_url`.
+nonisolated struct PlanOverlapNotice: Equatable, Sendable {
+    var message: String
+    var todoID: String?
+    var todoTitle: String?
+    var todoURL: URL?
+
+    var hasTarget: Bool { todoID != nil || todoURL != nil }
+
+    init?(error: APIError) {
+        guard error.code == "plan_overlap" else { return nil }
+        let rawMessage = (error.userMessage ?? error.message).trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = rawMessage.isEmpty ? fallback : rawMessage
+
+        let explicitID = error.fields["todo_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = error.fields["todo_title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawURL = error.fields["todo_url"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.todoTitle = title?.isEmpty == false ? title : nil
+
+        let parsed = Self.parseTarget(todoID: explicitID, rawURL: rawURL)
+        self.todoID = parsed.todoID
+        self.todoURL = parsed.url
+    }
+
+    init(message: String, todoID: String? = nil, todoTitle: String? = nil, todoURL: URL? = nil) {
+        let trimmedID = todoID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = todoTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = message
+        self.todoID = trimmedID?.isEmpty == false ? trimmedID : nil
+        self.todoTitle = trimmedTitle?.isEmpty == false ? trimmedTitle : nil
+        self.todoURL = todoURL
+    }
+
+    /// Resolves a native to-do ID first (`todo_id`, then `/todos/<id>`, `/todos?id=…`, `persona://…` or
+    /// `http(s)://…/todos/<id>`), keeping a safe `http(s)` URL fallback for links that do not resolve directly.
+    static func parseTarget(todoID explicitID: String?, rawURL: String) -> (todoID: String?, url: URL?) {
+        let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeHTTPURL: URL? = {
+            guard !trimmedURL.isEmpty, let url = URL(string: trimmedURL),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty else { return nil }
+            return url
+        }()
+        if let id = explicitID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            return (id, safeHTTPURL)
+        }
+        guard !trimmedURL.isEmpty else { return (nil, nil) }
+        if trimmedURL.hasPrefix("/"), !trimmedURL.hasPrefix("//"),
+           let comps = URLComponents(string: trimmedURL), comps.scheme == nil, comps.host == nil,
+           let id = todoID(fromPath: comps.percentEncodedPath, query: comps.queryItems ?? []) {
+            return (id, nil)
+        }
+        guard let url = URL(string: trimmedURL) else { return (nil, nil) }
+        if let (page, _) = HubPageLink.appPage(url), case .todo(let id) = page, !id.isEmpty {
+            return (id, nil)
+        }
+        if let safeHTTPURL, let comps = URLComponents(url: safeHTTPURL, resolvingAgainstBaseURL: false) {
+            if let id = todoID(fromPath: comps.percentEncodedPath, query: comps.queryItems ?? []) {
+                return (id, safeHTTPURL)
+            }
+            return (nil, safeHTTPURL)
+        }
+        return (nil, nil)
+    }
+
+    private static func todoID(fromPath encodedPath: String, query: [URLQueryItem]) -> String? {
+        let parts = encodedPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let decoded = parts.map { $0.removingPercentEncoding }
+        guard !decoded.contains(nil) else { return nil }
+        let segments = decoded.compactMap { $0 }
+        if case .todo(let id)? = HubPageLink.page(path: segments, query: query), !id.isEmpty {
+            return id
+        }
+        if segments.count >= 2, segments[segments.count - 2] == "todos" {
+            let candidate = segments[segments.count - 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty { return candidate }
+        }
+        return nil
+    }
+}
+
 /// How an interrupted receipt's task was dealt with, as the hub worked it out (#3834; docs/protocol/protocol.md
 /// "Tasks and the chat feed").
 nonisolated enum InterruptResolution: String, Codable, Hashable, Sendable {
@@ -230,8 +322,13 @@ nonisolated struct FeedItem: Codable, Hashable, Identifiable, Sendable {
     /// The plan id (`plan`) or the todo id (everything else).
     var ref: String?
     var body: JSONValue?
+    /// Item ID this feed entry is attributed after when projected inside a historical branch (`after_item_id`, #18238).
+    var afterItemID: String? = nil
 
-    enum CodingKeys: String, CodingKey { case id, conversation, at, kind, ref, body }
+    enum CodingKeys: String, CodingKey {
+        case id, conversation, at, kind, ref, body
+        case afterItemID = "after_item_id"
+    }
 
     /// A plan card carries the plan in its body: drawn even when the `task_plan` event for it was missed or raced.
     var plan: TaskPlan? {

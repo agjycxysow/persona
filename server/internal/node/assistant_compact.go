@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -49,6 +48,12 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 	n.mu.Lock()
 	p := n.procs[id]
 	n.mu.Unlock()
+	if p.cacheWarmTripped() {
+		if !n.recycleTrippedCacheWarm(p, false) {
+			return cacheWarmBusy(ctx)
+		}
+		p = nil
+	}
 	if p != nil && p.alive() {
 		p.mu.Lock()
 		busy, compacting := p.busy, p.compacting
@@ -120,6 +125,9 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			if held := n.takeAssistant(id); held != nil {
 				stopAndWait([]*assistantProc{held})
 			}
+		} else if agentKind == "claude" && st.Guest == nil && current.MainCompactWindow > 0 {
+			// An older or unavailable hub leaves the saved window in effect.
+			execution.MainCompactWindow = n.mainWindowOn(launcher, current.MainCompactWindow)
 		}
 		if current.SupervisionResolved {
 			execution.SupervisionInstructions = current.SupervisionInstructions
@@ -328,9 +336,6 @@ func lastCompactSummary(r io.Reader) (summary string, at int) {
 	return summary, at
 }
 
-// anyContextRe is every block Persona put before a message (the snapshot, an earlier handoff, a relay's note).
-var anyContextRe = lazyre.New(`(?s)<` + compat.ContextPattern() + `[^>]*>.*?</` + compat.ContextPattern() + `>\s*`)
-
 // recentTurns are the text of the user's and the assistant's messages after line `after`, the newest last, within
 // handoffTurns messages and handoffRecentMax characters.
 func recentTurns(items []proto.Item, after int) []HandoffTurn {
@@ -339,7 +344,7 @@ func recentTurns(items []proto.Item, after int) []HandoffTurn {
 		if it.Seq <= after || it.Kind != proto.KindText || (it.Role != "user" && it.Role != "assistant") {
 			continue
 		}
-		text := strings.TrimSpace(anyContextRe.ReplaceAllString(it.Text, ""))
+		text := strings.TrimSpace(compat.StripContextBlocks(it.Text, "", true))
 		if text == "" {
 			continue
 		}

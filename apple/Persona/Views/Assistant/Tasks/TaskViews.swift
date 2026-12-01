@@ -202,6 +202,16 @@ struct PlanCard: View {
                 .buttonStyle(.plain)
             }
             if let title = grantTitle { PlanScheduleGrant(title: title, choices: picked) }
+            if let overlap = store.planOverlaps[plan.id] {
+                NoticeBanner(text: overlap.message, tone: .danger, lineLimit: nil) {
+                    if overlap.hasTarget {
+                        Button(String(localized: "Open Task")) { store.openPlanOverlap(overlap) }
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityIdentifier("plan.overlap.open")
+                    }
+                }
+                .accessibilityIdentifier("plan.overlap")
+            }
             if !actionsPinned { PlanActions(plan: plan, choices: picked) }
         }
         .card(padding: Theme.Space.l)

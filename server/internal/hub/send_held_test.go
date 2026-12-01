@@ -82,7 +82,7 @@ func holdHub(t *testing.T, row proto.Session) (*Hub, *Machine, *holdManager) {
 			k.relayed = append(k.relayed, req)
 			k.mu.Unlock()
 			return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"ok":true}`)}, nil
-		case devicewire.MethodCall:
+		case devicewire.MethodCall, devicewire.MethodReadCall:
 		default:
 			return map[string]any{}, nil
 		}

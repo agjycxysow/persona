@@ -504,7 +504,20 @@ private fun SettingsPageContent(
         "agy" -> ClaudeSettingsPage(services.sessions, services.machines.takeUnless { services.demo }, back, AgentSettingsKind.Agy,
             owns = { assistant.ownsOn(it.id, it.manager) })
         "models" -> purpose?.let { id -> ModelPurposePage(services.models.takeUnless { services.demo }, id, onBack = { purpose = null },
-                providers = services.providers.takeUnless { services.demo }, manager = purposeManager, machines = machines) }
+                providers = services.providers.takeUnless { services.demo }, manager = purposeManager, machines = machines,
+                onOpenOrigin = { target ->
+                    when (val parsed = parseOriginJumpTarget(target)) {
+                        is OriginJumpTarget.Purpose -> onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute(parsed.id, purposeManager))
+                            ?: run { purpose = parsed.id }
+                        is OriginJumpTarget.Agent -> when (parsed.tab) {
+                            "claude" -> open(SettingsPage.ClaudeCode)
+                            "codex" -> open(SettingsPage.Codex)
+                            "agy" -> open(SettingsPage.Agy)
+                        }
+                        OriginJumpTarget.Providers -> open(SettingsPage.Providers)
+                        null -> Unit
+                    }
+                }) }
             ?: ModelConfigurationPage(services.models.takeUnless { services.demo }, back,
                 onPurpose = { id, owner -> onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute(id, owner)) ?: run { purposeManager = owner; purpose = id } },
                 providers = services.providers.takeUnless { services.demo }, onProviders = { open(SettingsPage.Providers) }, machines = machines,

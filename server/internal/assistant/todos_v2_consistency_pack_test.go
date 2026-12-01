@@ -83,7 +83,10 @@ func TestTodosV2ConsistencyPackDirectionTreeDirectionID(t *testing.T) {
 	var boardLeadB []string
 	for _, g := range board.DirectionGroups {
 		if g.DirectionID == "conv_lead_b" {
-			boardLeadB = sortedIDs(g.TodoIDs...)
+			for _, id := range g.TodoIds {
+				boardLeadB = append(boardLeadB, string(id))
+			}
+			slices.Sort(boardLeadB)
 		}
 	}
 	if !slices.Equal(boardLeadB, v2["conv_lead_b"]) {

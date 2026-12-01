@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../lib/ids-wire";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 import type { Todo, TodoBoardProjection } from "../lib/todos";
@@ -151,9 +152,9 @@ describe("TodosView server-owned board projection consumption (#15800)", () => {
         total_count: 3,
         visible_count: 3,
         entries: [
-          { todo_id: "order_second" },
-          { todo_id: "goal_child_surfaced" },
-          { todo_id: "order_first" },
+          { todo_id: todoID("order_second") },
+          { todo_id: todoID("goal_child_surfaced") },
+          { todo_id: todoID("order_first") },
         ],
       },
       {
@@ -162,9 +163,9 @@ describe("TodosView server-owned board projection consumption (#15800)", () => {
         visible_count: 1,
         entries: [
           {
-            todo_id: "goal_parent",
-            folded_child_ids: ["goal_child_folded"],
-            surfaced_child_ids: ["goal_child_surfaced"],
+            todo_id: todoID("goal_parent"),
+            folded_child_ids: [todoID("goal_child_folded")],
+            surfaced_child_ids: [todoID("goal_child_surfaced")],
             folded_count: 1,
           },
         ],
@@ -172,19 +173,19 @@ describe("TodosView server-owned board projection consumption (#15800)", () => {
     ],
     direction_groups: [
       {
-        direction_id: "dir-platform",
+        direction_id: conversationID("dir-platform"),
         label: "Platform Server Label",
         counts: { needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, done: 0, total: 3 },
-        todo_ids: ["goal_child_surfaced", "goal_parent", "goal_child_folded"],
+        todo_ids: [todoID("goal_child_surfaced"), todoID("goal_parent"), todoID("goal_child_folded")],
       },
       {
-        direction_id: "",
+        direction_id: conversationID(""),
         counts: { needs_you: 2, in_progress: 0, pending_review: 0, waiting: 0, done: 0, total: 2 },
-        todo_ids: ["order_second", "order_first"],
+        todo_ids: [todoID("order_second"), todoID("order_first")],
       },
     ],
     sidebar_tree: [],
-    counts: {
+    counts: { can_wait: 0, todo: 0, cancelled: 0,
       needs_you: 9,
       in_progress: 2,
       pending_review: 0,

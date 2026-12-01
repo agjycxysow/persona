@@ -838,6 +838,43 @@ class ChatRepositoriesTest {
         assertFalse(snapshot.replaced)
     }
 
+    @Test fun tailBranchesPropagateAcrossHttpAndSocketEventsAndBranchDelegatesToTransport() = runTest {
+        val tail1 = TailBranch(branchId = "br_1", groupId = "bg_1", anchorItemId = "a1#0", kind = "rewind", itemCount = 2)
+        val tail2 = TailBranch(branchId = "br_2", groupId = "bg_2", anchorItemId = "a2#0", kind = "rewind", itemCount = 3)
+        val branchPayload = ConversationBranch(branchId = "br_1", groupId = "bg_1", items = listOf(item(2)))
+        val connection = FakeConnection()
+        val fetched = mutableListOf<Pair<SessionKey, String>>()
+        val transport = FakeChatTransport().apply {
+            fetch = {
+                ItemsResponse(
+                    items = listOf(item(1)),
+                    history = "h1",
+                    fromSeq = it.afterSeq,
+                    toSeq = 1,
+                    tailBranches = listOf(tail1),
+                )
+            }
+            branchFetch = { s, id -> fetched += s to id; branchPayload }
+        }
+        val repository = HubChatRepository(transport, connection, FakeItemsCache(CachedChat()), FakeSessions(), backgroundScope)
+        var snapshot = ChatSnapshot()
+        backgroundScope.launch { repository.observe(key).collect { snapshot = it } }
+        runCurrent()
+        assertEquals(listOf(tail1), snapshot.tailBranches)
+
+        // Socket ItemsEvent updates tailBranches on same history, and clears them cleanly on history reset when omitted.
+        connection.events.emit(ItemsEvent(key.machineId, key.sessionId, listOf(item(2)), fromSeq = 1, toSeq = 2, history = "h1", tailBranches = listOf(tail1, tail2)))
+        runCurrent()
+        assertEquals(listOf(tail1, tail2), snapshot.tailBranches)
+
+        connection.events.emit(ItemsEvent(key.machineId, key.sessionId, listOf(item(1)), fromSeq = 0, toSeq = 1, history = "h2", tailBranches = null))
+        runCurrent()
+        assertEquals("History switch without tail_branches clears stale tails", emptyList<TailBranch>(), snapshot.tailBranches)
+
+        assertEquals(branchPayload, repository.branch(key, "br_1"))
+        assertEquals(listOf(key to "br_1"), fetched)
+    }
+
     private fun JsonObject.type() = getValue("type").jsonPrimitive.content
 
     /** Records each save as it starts, then waits for [disk] when one is set. */

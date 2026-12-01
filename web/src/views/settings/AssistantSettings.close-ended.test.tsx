@@ -58,7 +58,9 @@ async function click(node: HTMLElement) { await act(async () => { node.click(); 
 
 it("shows the hub's value, off by default, with the follow-up switches", async () => {
   await render();
+  expect(stored.close_ended_terminals).toBe(false);
   expect(closing()!.getAttribute("aria-checked")).toBe("false");
+  expect(writes).toEqual([]);
   expect(host.textContent).toContain("Agent follow-up");
   expect(host.textContent).toContain(t("settings-assistantsettings.close_ended_terminals_hint"));
 });

@@ -48,6 +48,7 @@ import { Home } from "./views/Home";
 import { PersonaAssistant } from "./views/PersonaAssistant";
 import { NewWorktreeHost } from "./views/NewWorktreeHost";
 import { CloseAgentHost } from "./views/CloseAgentHost";
+import { CloseSpaceHost } from "./views/CloseSpaceHost";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
 import { selectWorkspace } from "./lib/workspace-selection";
@@ -819,6 +820,7 @@ function Shell() {
       )}
       <NewWorktreeHost />
       <CloseAgentHost />
+      <CloseSpaceHost />
       <ForwardHost />
       <WorktreeActionsHost onOpenWorkspace={openWorkspaceInTree} />
       {/* tab title with the "Needs you" count, favicon badge, optional sounds (#2332): a leaf, so a sessions push re-renders

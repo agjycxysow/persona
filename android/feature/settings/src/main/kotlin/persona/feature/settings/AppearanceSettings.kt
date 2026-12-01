@@ -91,6 +91,8 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         SidebarOptions(store)
         Spacer(Modifier.height(Tokens.Space.m))
         NeedsYouAutoOpenOption(store)
+        Spacer(Modifier.height(Tokens.Space.m))
+        ReturnKeySendsOption(store)
         if (agentsDisplay != null) SeenAgentsOptions(agentsDisplay)
     }
 }
@@ -171,6 +173,22 @@ private fun NeedsYouAutoOpenOption(store: AppStyleStore) {
             onCheckedChange = store::setNeedsYouAutoOpen,
             modifier = Modifier.testTag("settings-needs-you-auto-open"),
             subtitle = stringResource(R.string.settings_needs_you_auto_open_hint),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 3,
+        )
+    }
+}
+
+@Composable
+private fun ReturnKeySendsOption(store: AppStyleStore) {
+    val returnKeySends by store.returnKeySends.collectAsState()
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            title = stringResource(R.string.settings_return_key_sends),
+            checked = returnKeySends,
+            onCheckedChange = store::setReturnKeySends,
+            modifier = Modifier.testTag("settings-return-key-sends"),
+            subtitle = stringResource(R.string.settings_return_key_sends_hint),
             subtitleLines = Int.MAX_VALUE,
             titleLines = 3,
         )

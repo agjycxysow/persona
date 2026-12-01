@@ -13,12 +13,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
-	"github.com/nwverse/persona/server/internal/compat"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -93,6 +92,7 @@ type Todo struct {
 	WaitState           *assistantwire.TaskWaitState `json:"wait_state,omitempty"`
 	runtimeAt           time.Time
 	runtimeObservedWait bool
+	runtimeBlock        *taskRuntimeBlock
 	// Stage is how far its work got (plan, develop, review, merge, deploy, verify; "" not known) and PRURL the PR it
 	// named, read off its agents' replies (reports.go, #2768); the apps draw the stage bar from them.
 	Stage    string        `json:"stage,omitempty"`
@@ -1192,7 +1192,7 @@ func (s *Service) todoRoutes() {
 			}
 		}
 		var sharedBlockers []assistantwire.TodoSharedBlocker
-		var board *todoBoardProjection
+		var board *assistantwire.TodoBoardProjection
 		var metadata assistantwire.TodoReadMetadata
 		var countRevision string
 		if !isExtension {
@@ -1213,7 +1213,7 @@ func (s *Service) todoRoutes() {
 					board.ProjectGroups = boardProjectGroups(list, p.repos, s.todoProjectTitles(ctx, p.facts))
 					board.PendingDecisions = s.pendingBoardDecisions(ctx, list)
 					if writes == s.trevision.writes.Load() {
-						countRevision = s.todoCountRevision(writes, cfg)
+						countRevision = s.todoCountRevision(writes, cfg, board.Counts)
 					}
 				}
 			}
@@ -1232,13 +1232,12 @@ func (s *Service) todoRoutes() {
 		}
 		apierr.WriteJSON(w, todosList{
 			TodoReadMetadata: metadata,
-			CountRevision:    countRevision,
+			TodoBoardRead: assistantwire.TodoBoardRead{
+				CountRevision: countRevision, SharedBlockers: sharedBlockers, Board: board,
+			},
+			TodoClosedWindow: assistantwire.TodoClosedWindow{ClosedNextCursor: closedNext, ClosedHasMore: closedHasMore},
 			Todos:            list,
 			Counts:           counts,
-			SharedBlockers:   sharedBlockers,
-			Board:            board,
-			ClosedNextCursor: closedNext,
-			ClosedHasMore:    closedHasMore,
 			Partial:          partial,
 		})
 	})
@@ -2382,6 +2381,9 @@ func (s *Service) failTodoIf(ctx context.Context, id, reason string, keep func(T
 // began; false when the user got there first (done it, reopened it), it is gone, or it is a concern (never closed on
 // its own, concerns.go).
 func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time.Time, runs ...*db.TodoRun) (bool, error) {
+	if err := s.outboundCompletionError(ctx, id); err != nil {
+		return false, err
+	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return false, err
 	}
@@ -2399,15 +2401,16 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 		}
 	}
 	defer unlock()
+	s.refreshLogicalIndex()
+	if t, ok := s.todoNow(id); ok && t.DoneAt == nil {
+		if err := s.investigationCloseError(ctx, t); err != nil {
+			return false, err
+		}
+	}
 	guard := func() error {
 		if t, ok := s.todoNow(id); ok {
 			if err := s.taskCloseSnapshotError(t, time.Now()); err != nil {
 				return err
-			}
-			if t.DoneAt == nil {
-				if err := s.investigationCloseError(ctx, t); err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -2613,7 +2616,9 @@ var (
 // context block (<persona-context>, as older ones were, #3182).
 func cleanPromptTitle(prompt string) string {
 	s := strings.TrimSpace(prompt)
-	if contextLeadRe.MatchString(s) {
+	if _, end := compat.FindLeadingContextBlocks(s); end > 0 {
+		s = s[end:]
+	} else if contextLeadRe.MatchString(s) {
 		if loc := contextCloseRe.FindStringIndex(s); loc != nil {
 			s = s[loc[1]:]
 		} else if endTagIdx := strings.Index(s, ">"); endTagIdx != -1 {
@@ -2624,7 +2629,7 @@ func cleanPromptTitle(prompt string) string {
 	}
 	for _, line := range strings.Split(s, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !contextOpenRe.MatchString(trimmed) {
+		if trimmed != "" && !contextLeadRe.MatchString(trimmed) {
 			return trimmed
 		}
 	}

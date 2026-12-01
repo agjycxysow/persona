@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -16,13 +17,17 @@ import (
 
 // ---- calls through the manager ----
 
-// deviceBusMethod keeps cancellation scoped to guarded retirement and the long file operations the node can cancel.
+// deviceBusMethod keeps cancellation scoped to guarded retirement, long file operations, and
+// side-effect-free read-only queries (devices.read_call, #18578).
 func deviceBusMethod(method string) buswire.Method[devicewire.NodeCall, json.RawMessage] {
 	if method == nodeproto.StopIfIdle {
 		return devicewire.RetireCallMethod
 	}
 	if method == "file.copy" || method == "file.zip" {
 		return devicewire.FileCallMethod
+	}
+	if devicewire.IsReadCallMethod(method) {
+		return devicewire.ReadCallMethod
 	}
 	return devicewire.CallMethod
 }
@@ -79,9 +84,9 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 	caller := managerBusCaller{id: owner, call: b.h.callBusAsIs}
 	res, err := buswire.Call(ctx, caller, busMethod, p)
 	var rpcErr *rpc.Error
-	if busMethod == devicewire.FileCallMethod && errors.As(err, &rpcErr) && rpcErr.Code == bus.CodeUnknownMethod {
-		// An older manager rejects file_call before reaching the node. Preserve its existing copy / zip behavior;
-		// only this explicit refusal may repeat the request, and the fallback intentionally does not propagate cancel.
+	if (busMethod == devicewire.FileCallMethod || busMethod == devicewire.ReadCallMethod) && errors.As(err, &rpcErr) && rpcErr.Code == bus.CodeUnknownMethod {
+		// An older manager rejects file_call / read_call before reaching the node. Preserve legacy
+		// behavior by falling back to devices.call only on this explicit unknown-method refusal.
 		res, err = buswire.Call(ctx, caller, devicewire.CallMethod, p)
 	}
 	if err != nil {
@@ -154,6 +159,8 @@ func deviceError(id string, err error) error {
 	switch re.Code {
 	case devicewire.CodeMachineOffline, devicewire.CodeNoDevice:
 		return &nodeError{msg: re.Message, kind: errOffline}
+	case devicewire.CodeNodeReconnecting:
+		return &nodeError{msg: re.Message, kind: apierr.ErrReconnecting}
 	case devicewire.CodeNodeClosed:
 		return &nodeError{msg: re.Message, kind: rpc.ErrDropped}
 	case devicewire.CodeDeadline:

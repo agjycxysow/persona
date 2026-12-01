@@ -161,7 +161,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) error {
 // without the angle brackets (the form MailSummary.MessageID has). It is empty when the message did not go. Whether the
 // provider keeps that Message-ID on the message it delivers has not been verified.
 func (s *Service) SendMessage(ctx context.Context, req SendRequest) (string, error) {
-	a, err := s.account(req.AccountID)
+	a, err := s.account(req.AccountID.String())
 	if err != nil {
 		return "", err
 	}

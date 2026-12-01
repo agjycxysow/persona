@@ -81,7 +81,7 @@ class HttpInboxAssistantTransport private constructor(
                 context.ensureActive()
                 checkScope()
                 request(url.apiPath(), method,
-                    body?.toString()?.toRequestBody("application/json".toMediaType()), false, readTimeoutSeconds).use { response ->
+                    body?.toString()?.toRequestBody(JsonMediaType), false, readTimeoutSeconds).use { response ->
                     BoundedInboxJson.read(response.body) { context.ensureActive(); checkScope() }
                         .also { context.ensureActive(); checkScope() }
                 }
@@ -418,8 +418,8 @@ class HttpInboxAssistantTransport private constructor(
         val path = requireNotNull(base.hubPath(media)) { "Invalid media origin" }
         require(document && path.startsWith("/api/v1/lark/raw/documents/") ||
             path.startsWith("/api/v1/lark/media/") ||
-            Regex("/api/v1/lark/messages/[^/]+/media/.+").matches(path) ||
-            Regex("/api/v1/avatars/[^/]+/[^/]+").matches(path)) { "Invalid media path" }
+            LarkMessageMediaPath.matches(path) ||
+            AvatarPath.matches(path)) { "Invalid media path" }
         return request(path + (media.encodedQuery?.let { "?$it" } ?: ""), "GET", null, true, null).use { response ->
                 checkScope()
                 requireNotNull(response.body).bytes()
@@ -432,6 +432,10 @@ class HttpInboxAssistantTransport private constructor(
         /** Cold-starting an assistant conversation on a node can exceed the default 15 s HTTP read timeout. */
         internal const val CREATE_CONVERSATION_TIMEOUT_SECONDS = 45L
 
+        private val JsonMediaType = "application/json".toMediaType()
+        private val LarkMessageMediaPath = Regex("/api/v1/lark/messages/[^/]+/media/.+")
+        private val AvatarPath = Regex("/api/v1/avatars/[^/]+/[^/]+")
+
         // Different repositories and pairing scopes can refresh at the same time.
         internal val jsonDecodeGate = Semaphore(1)
 
@@ -441,10 +445,13 @@ class HttpInboxAssistantTransport private constructor(
             // Never forward pairing credentials to redirected media or repeat ambiguous writes.
             val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false).build()
+            val timeoutClients = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
             return { path, method, body, buffered, readTimeoutSeconds ->
                 val target = base.hubUrl(path).withRequestManager()
                 val caller = if (readTimeoutSeconds != null) {
-                    http.newBuilder().readTimeout(readTimeoutSeconds, TimeUnit.SECONDS).build()
+                    timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
+                        http.newBuilder().readTimeout(seconds, TimeUnit.SECONDS).build()
+                    }
                 } else {
                     http
                 }

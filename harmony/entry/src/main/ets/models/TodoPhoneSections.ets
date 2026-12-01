@@ -64,6 +64,7 @@ function phoneRowStatus(todo:TodoWorkspaceItem,row:TodoPhoneRowContext,states:Se
   else if (states.has('working')) state='working';
   else if (states.has('waiting')) state='waiting';
   else if (row.activeAgents) state='followup';
+  else if (!done && todo.hasActiveStepView()) state=todo.hubView?.section==='waiting' ? 'waiting' : 'working';
   row.taskState=state;
   row.shownState=state;
   switch (state) {
@@ -216,7 +217,7 @@ export class TodoPhoneSections {
     if (todo.startError) section=superseded ? 'done' :
       this.now-last<172800000 ? 'needs_you' : concern ? 'other' : 'done';
     else if (!todo.isDone() && (asks || interrupted || need)) section='needs_you';
-    else if (!todo.isDone() && !limit && !unread && working) section='working';
+    else if (!todo.isDone() && !limit && !unread && (working || todo.hasActiveStepView())) section='working';
     else if (todo.isDone()) section=todo.kind==='concern' && current(doneAt) ? 'just_done' : 'done';
     else if (!concern && reviewState==='accepted' && Wire.text(review,'verdict')==='accepted') section='done';
     else if (!concern && delivery==='live') section='just_done';

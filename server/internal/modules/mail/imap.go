@@ -134,7 +134,7 @@ func listOptions(caps imap.CapSet, status *imap.StatusOptions) *imap.ListOptions
 }
 
 // roleOf maps a mailbox name and its SPECIAL-USE attributes to a role.
-func roleOf(name string, attrs []imap.MailboxAttr) string {
+func roleOf(name string, attrs []imap.MailboxAttr) MailboxRole {
 	if strings.EqualFold(name, "INBOX") {
 		return RoleInbox
 	}

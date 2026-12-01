@@ -2,7 +2,8 @@
 // Todos and the assistant's tasks against the iPhone (#2975): the todos page's loading and empty states, a todo's
 // detail on a narrow screen, the list's time, unlinking an agent; the task board and the plan card's "Edit".
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../lib/lazy-page";
 import { getState } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
@@ -22,6 +23,7 @@ vi.mock("react-dom", async (importOriginal) => ({
 const { TodosView } = await import("./Todos");
 const { PlanCard } = await import("./assistant/Tasks");
 const { TaskBoard } = await import("./assistant/TaskBoard");
+beforeAll(() => loadPages(), 60_000);
 
 const hour = 3600_000;
 const iso = (agoMs: number) => new Date(Date.now() - agoMs).toISOString();

@@ -54,8 +54,8 @@ func TestTodoBoardProjectGroupsAndExactPRWaitPostgres(t *testing.T) {
 		t.Fatalf("unexpected board: %+v", list)
 	}
 	for _, group := range list.Board.ProjectGroups {
-		if len(group.Repositories) != 1 || group.Counts != (todoBoardProjectCounts{Total: 1, Open: 1}) ||
-			!slices.Equal(group.TodoIDs, []wireids.TodoID{byRepo[group.Repositories[0].RepoID]}) {
+		if len(group.Repositories) != 1 || group.Counts != (assistantwire.TodoBoardProjectCounts{Total: 1, Open: 1}) ||
+			!slices.Equal(group.TodoIds, []wireids.TodoID{byRepo[group.Repositories[0].RepoID]}) {
 			t.Fatalf("incorrect repository grouping: %+v", group)
 		}
 	}
@@ -64,7 +64,7 @@ func TestTodoBoardProjectGroupsAndExactPRWaitPostgres(t *testing.T) {
 		t.Fatalf("missing primary wait: %+v", list.Todos)
 	}
 	for i, w := range []*assistantwire.TodoPrimaryWait{first, second} {
-		if w.TargetKind != assistantwire.TodoWaitTargetPullRequest || w.PRNumber != 123 ||
+		if w.TargetKind != assistantwire.TodoWaitTargetKindPullRequest || w.PrNumber != 123 ||
 			w.BlockerID == "" || byRepo[w.RepoID].String() != list.Todos[i].ID {
 			t.Fatalf("wrong target identity: %+v", w)
 		}

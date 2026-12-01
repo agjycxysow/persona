@@ -107,6 +107,12 @@ nonisolated struct LauncherModelChoice: Equatable {
         return ModelID.problem(id)?.text
     }
 
+    /// Suggests a valid model slug when `query` looks like a display name or has outer whitespace.
+    func suggestedCustomID(_ query: String) -> String? {
+        guard customProblem(query) != nil else { return nil }
+        return ModelID.suggestedSlug(for: query, candidates: list.models.map { ($0.id, $0.displayName) })
+    }
+
     /// The picked id when the list does not have it (Model Settings' from before, or one typed in); nil: none.
     var unlisted: String? { !picked.isEmpty && selected == nil ? picked : nil }
 
@@ -220,6 +226,17 @@ struct LauncherModelPicker: View {
                     Label(problem, systemImage: Theme.Icon.error)
                         .font(Theme.Font.secondary).foregroundStyle(Theme.cautionText)
                         .accessibilityIdentifier("newChat.model.problem")
+                    if let suggestion = choice.suggestedCustomID(query) {
+                        Button {
+                            picked = suggestion
+                            Haptics.tap()
+                            dismiss()
+                        } label: {
+                            Label(String(localized: "Use “\(suggestion)”"), systemImage: Theme.Icon.done)
+                                .lineLimit(1)
+                        }
+                        .accessibilityIdentifier("newChat.model.suggestion")
+                    }
                 }
             } else if shown.isEmpty && !query.isEmpty {
                 ContentUnavailableView.search(text: query)
@@ -353,6 +370,19 @@ struct TypedModelSheet: View {
                     } else {
                         Text([ModelID.rule, note].compactMap { $0 }.joined(separator: "\n"))
                             .accessibilityIdentifier("typedModel.rule")
+                    }
+                }
+                if problem != nil,
+                   let suggestion = ModelID.suggestedSlug(for: text, candidates: (models.list?.models ?? []).map { ($0.id, $0.displayName) }) {
+                    Section {
+                        Button {
+                            text = suggestion
+                            Haptics.tap()
+                        } label: {
+                            Label(String(localized: "Use “\(suggestion)”"), systemImage: Theme.Icon.done)
+                                .lineLimit(1)
+                        }
+                        .accessibilityIdentifier("typedModel.suggestion")
                     }
                 }
                 if let locked = models.list?.locked {

@@ -153,6 +153,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `disk_offload` (version 1, #14576) | `offload.` | `id`, `name` (1–40 characters: the disk map offers "Offload to <name>"), `kinds?` (1–3 of `file`, `dir`, `app`, each once; omitted means `file`, `dir`), `restore?` (items can be brought back) | Process speaks the protocol | A provider for a computer's disk usage map: the map lists the enabled contributions, draws what the provider already holds of that computer beside the local map (`offload.inventory`), and, after the user confirmed and the computer's own protection rules agreed to every path, starts an offload or restore (`offload.run`, followed with `offload.job`, the optional `offload.cancel`; `schema/extension/offload.schema.json`). Asked by the manager only, each answer held to the schema; see "Disk offload" below |
 | `cloud_hosts` (version 1) | `cloud.` | `id`, `name` (1–40 characters: what the apps call the provider), `vendor` (a short lowercase id the apps draw as text), `custom_actions?` (at most 8, each id once: `id`, `title` (1–40 characters), `safety` (`read`, `confirm` or `destructive`), `confirm` (the confirmation's sentence, required unless `safety` is `read`)) | Process speaks the protocol; a sandboxed program reaches the vendor's API only through `permissions.network` | A provider for rented computers: the manager lists the instances of the user's accounts (`cloud.instances`, `cloud.instance`), binds a computer to its instance at the user's word, and, after the hub's safety gate passed, asks for an action (`cloud.action`: start, stop, reboot, hard reset, force stop, read the addresses back, snapshot, console, or a declared custom action; the optional `cloud.snapshots`; `schema/extension/cloud.schema.json`). Asked by the manager only, each answer held to the schema and re-checked; see "Cloud hosts" below |
 | `track_kinds` (version 1, #14574) | `track_kinds.` | `id`, `title`, `config` (`schema: 1`, the declarative `assistantwire.TrackKindConfig`: template, context, categories, rhythms, attention, supervision, usage, assembly, capture target, channels and sidebar) | Declarative only; the manager validates every field and option | The headless assistant track registry and execution policy. The optional `space-conversations` extension contributes the `space` kind. An extension-provided kind is read-only through the custom-kind API; disabling its provider hides its surface but preserves existing records and conversations. |
+| `web_shells` (version 1, #15396) | — | `id` (`a-z0-9_-`, not `builtin` / `default`), `name` (1–40 characters), `description?` (≤ 200 characters), `dir` (a directory in the package containing `index.html`) | Declarative is enough; every file stays inside `dir` (no symlinks or hidden files, ≤ 512 files, ≤ 8 MiB per file, ≤ 16 MiB total) | Opt-in custom Web/Desktop frontend shells served on the hub origin (**Settings › Advanced › Appearance**, `GET /api/v1/extensions/-/web-shells`), with a guaranteed `?shell=builtin` escape hatch and `/pake/*` fallback to the built-in OPAQUE assets; see "Web shells" below |
 
 Extension points the hub doesn't know: the extension still installs (it may be written for a newer hub), that item has no effect, and the preview and list show a warning. When adding extension points later (knowledge base sources, link recognition…), add a row to this table.
 
@@ -671,15 +672,16 @@ so the extension does not need to read the hub's or the manager's data directory
 | Method | Parameters | Returns | Scope |
 | --- | --- | --- | --- |
 | `kb.list` | `{kind,tag?,limit?,offset?,since?}` | `{items,tags,total,next_offset?}` | `kb.read` |
-| `kb.recent` | `{since,until?,kinds?,limit?,offset?}` | `{items,total,next_offset?}`: what came in from every source, newest first | `kb.read` |
+| `kb.recent` | `{since,until?,kinds?,limit?,offset?,by_modified?}` | `{items,total,next_offset?}`: what came in from every source, newest first (`by_modified: true` filters and sorts by `modified_at`, falling back to `updated`) | `kb.read` |
 | `kb.get` | `{kind,id,recent_chars?}` | `{detail}` | `kb.read` |
 | `kb.day` | `{id,day}`, day is `YYYY-MM-DD` | `{day,messages,prev,next,sent_origin}`; `messages[].n` is the 1-based line number in the source file | `kb.read`; `sent.read` adds origin marks |
 | `kb.search` | `{query,messages?,limit?}` | `{hits}` | `kb.read` |
 | `kb.update` | `{kind,id,...fields to update,evidence?,unlock?}` | `{id,before?,ignored?}` | `kb.write` |
 | `kb.owner` | `{}` | `{name,aliases,handles:[{kind,value}]}` | `kb.read` |
 | `kb.put_recording` | `{id,started_at,title?,ended_at?,language?,minutes?,transcript?,projects?,meeting?}` | `{id,revision,created?,unchanged?,minutes_version?}`: the extension's own recording ("Writing recordings and minutes" below) | `kb.write` |
+| `kb.put_doc` | `{id,title,body,summary?,category?,tags?,sensitive?,at?,projects?,expected_revision?}` | `{id,revision,created?,unchanged?,sensitive?,category?,modified_at?}`: the extension's own controlled document under `docs/` | `kb.write` |
 
-The params, answers, error codes and events are described in `schema/extension/kb.schema.json`; the Go SDK has them as `ext.Hub`'s `KBList`, `KBRecent`, `KBGet`, `KBDay`, `KBSearch`, `KBUpdate`, `KBPutRecording` and `KBOwner`.
+The params, answers, error codes and events are described in `schema/extension/kb.schema.json`; the Go SDK has them as `ext.Hub`'s `KBList`, `KBRecent`, `KBGet`, `KBDay`, `KBSearch`, `KBUpdate`, `KBPutRecording`, `KBPutDoc` and `KBOwner`.
 
 kind is `projects`, `chats`, `people`, `docs`, `meetings`, `events`, `recordings` or `topics` (knowledge points by subject; `kb.get` adds `points`, `docs/assistant/knowledge.md` "Topics"). list returns 30 by default, at most 200, with offset starting at 0;
 if not finished, continue with next_offset. Paging is not a snapshot when things change between requests, so extensions should deduplicate and re-read when needed. search searches messages by default, 40 by default, at most 200;
@@ -1409,7 +1411,7 @@ that token can already message the main conversation as the user, and an event i
 
 | Method | Parameters | Returns | Scope |
 | --- | --- | --- | --- |
-| `assistant.event` | `{key, title, severity?, body?, action_hint?, state?, replace?}` | `{delivery}` | `assistant.events` |
+| `assistant.event` | `{key, title, severity?, body?, action_hint?, state?, replace?, conversation_id?}` | `{delivery}` | `assistant.events` |
 
 The schema is `schema/extension/assistant.schema.json`; the Go SDK has it as `ext.Hub.AssistantEvent` (the fake hub in `sdk/go/exttest` refuses it without the scope).
 
@@ -1422,12 +1424,13 @@ The schema is `schema/extension/assistant.schema.json`; the Go SDK has it as `ex
 | `action_hint` | What the extension suggests be done: a suggestion for the assistant to weigh, not an order | 500 |
 | `state` | Where the thing the key names is now, in the extension's words (`firing`, `resolved`…) | 64 |
 | `replace` | `false` keeps an earlier event with the same key as a message of its own. Absent is `true` | |
+| `conversation_id` | Optional target active owner assistant conversation id. Absent delivers to the main conversation | 128 |
 
 Params are strict: an unknown field, a missing `key` or `title`, an unknown `severity` or a field over its limit is `invalid_params`
 (nothing is cut). Fields are trimmed.
 
-- **Only the existing main conversation.** The event goes to the conversation the user made main (`PUT /api/v1/assistant {"main": …}`). Without one the call fails with
-  `no_main_conversation`: nothing is started, restarted or replaced, and nothing is kept. This is what makes it different from `assistant.ask`'s
+- **Only an existing owner assistant conversation.** When `conversation_id` is absent or empty, the event goes to the conversation the user made main (`PUT /api/v1/assistant {"main": …}`); without one the call fails with
+  `no_main_conversation`. When `conversation_id` is set, the event is routed directly to that active owner assistant conversation (and fails with `not_found` — never falling back to main — if it is missing, deleted, archived, a coding agent session, a guest conversation, a meeting room, or a background supervisor session). Nothing is started, restarted or replaced, and nothing is kept. This is what makes it different from `assistant.ask`'s
   `POST /api/v1/assistant/conversations` with `main: true`, which starts a new main conversation, and from `agents.control`'s
   `POST /api/v1/sessions/{mid}/{sid}/messages`, which is the user's own voice.
 - **Delivery.** `delivered`: the main conversation was idle and the event went in now. `queued`: it is running (or its computer could not take the message just now), so the event waits in the same persisted
@@ -1442,7 +1445,7 @@ Params are strict: an unknown field, a missing `key` or `title`, an unknown `sev
 - **Who is speaking** is the manager's word: the extension's id and name come from its registration, never from the params, and an event is not a hop of a chain between conversations.
 - **Limits.** At most 20 calls per extension in 10 minutes (refused ones count too), then `rate_limited` with `data.retry_after` in seconds; and at most 10 events of one extension waiting in the queue, then `queue_full`
   (a replacement still goes through). They stop a faulty extension from filling the main conversation; a monitor that tells what changed is far below them.
-- **Errors**: `permission_denied` (`{scope: "assistant.events"}`), `invalid_params`, `no_main_conversation` (do not retry until the user has one), `rate_limited`, `queue_full`, `assistant_offline` and `machine_offline` (try again).
+- **Errors**: `permission_denied` (`{scope: "assistant.events"}`), `invalid_params`, `no_main_conversation` (when targeting main and the user has none; do not retry until they have one), `not_found` (when an explicit `conversation_id` does not match an active owner assistant conversation), `rate_limited`, `queue_full`, `assistant_offline` and `machine_offline` (try again).
 
 ```json
 {"permissions":{"hub":["assistant.events"]}}
@@ -5264,3 +5267,14 @@ App-configured upstreams need no hub restart: changing settings/keys restarts th
 - A real-time service speaking the public GPT-Live protocol (company-hosted): typed utterance, model speech/captions, delegation to main chat, function tools and connection through an `ssh` jump host all tested.
 - Codex dialect: implemented from Codex source (`codex-rs` realtime_websocket), unit-tested with a fake upstream; an OpenAI-compatible gateway's `/v1/live` needs a voice-capable Codex account,
   otherwise handshake returns `503 no eligible upstream account` (shown unchanged in the app by the extension).
+
+## Web shells
+
+`contributes.web_shells` (version 1, #15396) lets a purely declarative extension ship an optional static Web/Desktop frontend bundle (`dir` inside the package, containing `index.html` and static assets) without modifying Persona core or growing the built-in first-screen bundle.
+
+- **Packaging & limits**: every file under `dir` must be a regular file inside the package (no symlinks, no hidden path segments, `index.html` required, at most 512 files, 8 MiB per file, and 16 MiB total per web shell). `personad extension pack` bundles every declared `web_shells[].dir`, and `personad extension` previews and installs check these bounds before accepting a package.
+- **Discovery & multi-manager consistency**: enabled contributions are merged across managers in default-first order by `GET /api/v1/extensions/-/web-shells` (also in `extwire.KeptRoutes`), deduplicated by `<extension>/<shell-id>` so every listed entry matches the manager that serves it. `extensions.report` carries only lightweight descriptors and content digests (`WebShellRef`); the hub fetches one shell's static files on demand via `HubWebShellBundle` (`web_shell.bundle`) and caches them in memory by digest, keeping reports well below `bus.MaxMessage`.
+- **Opt-in same-origin activation**: installing a `web_shells` extension never activates it automatically, and cross-site GET `?shell=...` links cannot activate a custom shell. The user opts in explicitly per browser from **Settings › Advanced › Appearance** (same-origin `persona_web_shell` cookie, `SameSite=Lax`, clearing built-in Service Worker caches before reload). Native mobile clients ignore `web_shells`.
+- **Same-origin API & Service Worker isolation**: when selected, the hub serves the extension's bundle on the hub origin with `X-Persona-Web-Shell`, `Vary: Cookie`, private cache headers, and `<base>` rewriting for reverse-proxy subpaths; `/pake/*` falls back to built-in OPAQUE assets when unbundled. Custom Web Shells cannot register a Hub-origin Service Worker (`Service-Worker: script` returns `404`), and the built-in Service Worker drops its caches and unregisters itself on `X-Persona-Web-Shell` responses.
+- **Guaranteed fallback**: navigating to `?shell=builtin` on any Web UI path (for example `/?shell=builtin`) bypasses the Service Worker, clears the shell cookie server-side, sends `Clear-Site-Data: "cache"` (preserving `localStorage` login tokens), and redirects to a strictly same-origin path back to the built-in Web UI. Disabling or uninstalling the active shell extension automatically falls back to the built-in Web UI.
+- **Permission consent**: `web_shells` IDs are part of `extension.Digest` and `MorePermissions`, and `ExplainWith` discloses that the extension renders an opt-in Web/Desktop UI on the hub origin. A reference 4-layer workspace template lives in `sdk/templates/web-shell/`.

@@ -1,5 +1,7 @@
 import type { BackgroundRound } from '../core/BackgroundActivity';
 import { activityFeedRound, splitBackgroundRounds } from '../core/BackgroundActivity';
+import type { TailBranchSummary, ViewerRole } from '../core/RewindEdit';
+import { parseBranchGroup } from '../core/RewindEdit';
 import type { HubAccess } from '../core/HubAccess';
 import { liftedMessageWords } from '../core/Markdown';
 import type { ConversationRecapItem } from './Wire';
@@ -294,10 +296,21 @@ export class ClientModel {
   setWorkspace(workspace: SessionWorkspace | undefined): void { if (this.workspace && this.workspace !== workspace) this.workspace.hide(); this.workspace = workspace; }
   selectWorkspaceTab(index: number): void { this.workspace?.selectTab(index); }
   @Trace transcriptHistoryReady: boolean = false;
+  @Trace tailBranches: TailBranchSummary[] = [];
+  viewerRole: ViewerRole = 'full';
   private transcript: TranscriptModel | undefined;
   private transcriptKey: string = '';
   private revisionItems: TranscriptItem[] = [];
+  private revisionHistory: string = '';
   transcriptItems(): readonly TranscriptItem[] { return this.revisionItems.slice(); }
+  transcriptHistory(): string { return this.revisionHistory; }
+  hasLocalSendInFlight(): boolean { return this.operationState === 'pending' || this.activeMessages.size > 0; }
+  revisionSessionRow(row: ResourceRow = this.selected): ResourceRow { return this.sessionRow(row); }
+  revisionConversationRow(row: ResourceRow = this.selected): ResourceRow | undefined {
+    const sid = row.session || row.id;
+    return this.conversations.find((item: ResourceRow) => (item.session || item.id) === sid &&
+      (!row.machine || !item.machine || item.machine === row.machine));
+  }
 
   private activityOwner: string = '';
   private activityRounds: readonly BackgroundRound[] = [];
@@ -635,7 +648,7 @@ export class ClientModel {
         this.stopReconnect(); this.error = error.resultUnknown ? 'result_unknown' : error.code; return;
       }
       if (error.status === 401 || error.status === 403) this.stopReconnect();
-      this.error = error.resultPending ? 'pending' : error.resultUnknown ? 'result_unknown' : error.status === 401 ? 'welcome' :
+      this.error = error.resultPending ? 'pending' : error.userMessage ? error.userMessage : error.resultUnknown ? 'result_unknown' : error.status === 401 ? 'welcome' :
         error.status === 403 ? 'permission_denied' : error.status === 409 || error.status === 410 ? 'request_updated' : 'failed';
     } else this.error = ['offline', 'pending_action'].includes(error.message) ? error.message : 'failed';
   }
@@ -1435,6 +1448,8 @@ export class ClientModel {
   rememberDictationLocale(locale: string): void { dictationPreference.remember(locale); }
   private publishTranscript(items: readonly TranscriptItem[], running: boolean): void {
     this.revisionItems = items.slice();
+    this.revisionHistory = this.transcript ? this.transcript.history() : '';
+    this.tailBranches = this.transcript ? this.transcript.tailBranches().slice() : [];
     const isMain = this.isMainActivityRow(this.selected);
     const projection = isMain ? splitBackgroundRounds(items, running) : undefined;
     this.activityOwner = isMain ? this.target() : '';
@@ -1518,7 +1533,10 @@ export class ClientModel {
       await this.transcript.open();
     } else await this.transcript.latest();
   }
-  private projectMessages(items: readonly TranscriptItem[], running: boolean): ChatMessage[] {
+  projectTranscriptItems(items: readonly TranscriptItem[], running: boolean = false, historical: boolean = false): ChatMessage[] {
+    return this.projectMessages(items, running, historical);
+  }
+  private projectMessages(items: readonly TranscriptItem[], running: boolean, historical: boolean = false): ChatMessage[] {
     const turns: TranscriptItem[][] = []; let turn: TranscriptItem[] = [];
     const isRecap = (item: TranscriptItem): boolean => item.kind === 'recap' && item.role === 'system' && !!item.id && !!item.text?.trim();
     items.forEach((item: TranscriptItem) => {
@@ -1544,16 +1562,17 @@ export class ClientModel {
         return;
       }
       const projection = projectToolTurn(group[0].id, group, running && index === turns.length - 1);
-      projection.userMessages.forEach((item: TranscriptItem) => { const display = messageDisplay(item.text || ''); const message = new ChatMessage(item.id, 'user', display.text); message.ownerTarget = this.target(); message.itemId = item.id; message.sourceFingerprint = typeof item['source_fingerprint'] === 'string' ? item['source_fingerprint'] as string : ''; message.source = display.sources; const content = parseMessageContent(display.text); message.text = content.text; message.imagePaths = content.images; message.filePaths = content.files; message.at = this.itemTime(item); messages.push(message); });
-      projection.userImages.forEach((item: TranscriptItem) => { const message = new ChatMessage(item.id, 'user'); message.imageId = item.id; message.ownerTarget = this.target(); message.itemId = item.id; message.sourceFingerprint = typeof item['source_fingerprint'] === 'string' ? item['source_fingerprint'] as string : ''; message.at = this.itemTime(item); messages.push(message); });
+      projection.userMessages.forEach((item: TranscriptItem) => { const display = messageDisplay(item.text || ''); const message = new ChatMessage(item.id, 'user', display.text); message.ownerTarget = this.target(); message.itemId = item.id; message.sourceFingerprint = typeof item['source_fingerprint'] === 'string' ? item['source_fingerprint'] as string : ''; message.source = display.sources; const content = parseMessageContent(display.text); message.text = content.text; message.imagePaths = content.images; message.filePaths = content.files; message.at = this.itemTime(item); message.branchGroup = parseBranchGroup(item['branch_group']); message.beforeCompact = item['before_compact'] === true; message.retiredSegment = item['retired_segment'] === true; message.historical = historical; messages.push(message); });
+      projection.userImages.forEach((item: TranscriptItem) => { const message = new ChatMessage(item.id, 'user'); message.imageId = item.id; message.ownerTarget = this.target(); message.itemId = item.id; message.sourceFingerprint = typeof item['source_fingerprint'] === 'string' ? item['source_fingerprint'] as string : ''; message.at = this.itemTime(item); message.branchGroup = parseBranchGroup(item['branch_group']); message.beforeCompact = item['before_compact'] === true; message.retiredSegment = item['retired_segment'] === true; message.historical = historical; messages.push(message); });
       if (projection.summaryVisible) {
         const summary = new ChatMessage(projection.workKey, 'work');
         summary.at = this.itemTime(group[0]);
         summary.toolCount = projection.toolCount; summary.thoughtCount = projection.thoughtCount; summary.running = projection.running;
+        summary.historical = historical;
         summary.work = projection.inspectionSteps.map((step: WorkInspectionStep) => this.workText(step)).filter((value: string) => !!value).join('\n\n');
         summary.raw = JSON.stringify(group); messages.push(summary);
       }
-      if (projection.visibleAssistantText) { const message = new ChatMessage('visible-' + group[0].id, 'assistant', projection.visibleAssistantText.text || ''); message.ownerTarget = this.target(); message.itemId = projection.visibleAssistantText.id; message.sourceFingerprint = typeof projection.visibleAssistantText['source_fingerprint'] === 'string' ? projection.visibleAssistantText['source_fingerprint'] as string : ''; message.at = this.itemTime(projection.visibleAssistantText); messages.push(message); }
+      if (projection.visibleAssistantText) { const message = new ChatMessage('visible-' + group[0].id, 'assistant', projection.visibleAssistantText.text || ''); message.ownerTarget = this.target(); message.itemId = projection.visibleAssistantText.id; message.sourceFingerprint = typeof projection.visibleAssistantText['source_fingerprint'] === 'string' ? projection.visibleAssistantText['source_fingerprint'] as string : ''; message.at = this.itemTime(projection.visibleAssistantText); message.historical = historical; messages.push(message); }
     });
     return messages;
   }
@@ -1570,7 +1589,7 @@ export class ClientModel {
     return [name, Object.keys(input).length ? JSON.stringify(input, null, 2) : step.use.text || '',
       step.results.map((item: TranscriptItem) => item.text || '').join('\n')].filter((value: string) => !!value).join('\n');
   }
-  private closeTranscript(): void { this.transcriptHistoryReady = false; this.transcript?.close(); this.transcript = undefined; this.transcriptKey = ''; this.revisionItems = []; }
+  private closeTranscript(): void { this.transcriptHistoryReady = false; this.transcript?.close(); this.transcript = undefined; this.transcriptKey = ''; this.revisionItems = []; this.revisionHistory = ''; this.tailBranches = []; }
   showConversation(row: ResourceRow): void { this.chatVisible = true; this.feedbackChanged(); this.loadChat(row).catch((error: Error) => this.failure(error)); }
   hideConversation(releaseTools: boolean = true): void { this.chatVisible = false; this.feedbackChanged(); this.closeTranscript(); this.clearPendingDecisions(); if (releaseTools) this.releaseTerminal(); this.persistDraft().catch(() => this.error = 'failed'); }
   decisionSourceMessage(toolUseId: string): string {
@@ -1788,7 +1807,8 @@ export class ClientModel {
     return true;
   }
   async useMessageContext(message: ChatMessage): Promise<void> {
-    if (!message.text || message.ownerTarget !== this.target() || !this.messages.some((item: ChatMessage) => item.id === message.id && item.text === message.text)) return;
+    if (!message.text || message.ownerTarget !== this.target() ||
+      (!message.historical && !this.messages.some((item: ChatMessage) => item.id === message.id && item.text === message.text))) return;
     const generation = this.generation, scope = this.scope(), target = this.target();
     if (utf8Bytes(message.text) > 100000) { this.error = 'chat_attachment_text_too_large'; return; }
     this.sourceContext = JSON.stringify(Wire.payload(['kind', 'title', 'item_id', 'machine_id', 'session_id', 'manager', 'text'],
@@ -1799,7 +1819,7 @@ export class ClientModel {
   async quoteMessageContext(message: ChatMessage, author: string, selection?: string): Promise<boolean> {
     const target=this.target(),generation=this.generation,scope=this.scope();
     if (this.draftLoading || !message.text || message.ownerTarget!==target ||
-      !this.messages.some((item:ChatMessage) => item.id===message.id && item.text===message.text)) return false;
+      (!message.historical && !this.messages.some((item:ChatMessage) => item.id===message.id && item.text===message.text))) return false;
     const text=selection===undefined ? message.text : selection.trim();
     if (!text || selection!==undefined && !liftedMessageWords(message.text,message.role==='user').includes(text)) return false;
     const previous=this.sourceContext,previousRevision=this.draftRevision,refs=this.draftContexts(previous);

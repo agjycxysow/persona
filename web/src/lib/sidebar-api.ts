@@ -3,10 +3,11 @@ import { storedValue, storeValue } from "./compatibility";
 // grouped, walk the rows. The sidebar's groups subscribe through useFolded (`onFoldAll`), Sidebar.tsx subscribes to
 // `onGrouping` and marks its list `data-sidebar-rows`, and the shortcuts call the rest. Kept out of the sidebar's views
 // so they only gain the few lines that listen.
-import { AGENT_GROUPINGS, agentGrouping, type AgentGrouping } from "./agent-groups";
+import { AGENT_GROUPINGS, agentGrouping, HIGHLIGHTS_GROUPING, type AgentGrouping } from "./agent-groups";
 import { noteFoldAll } from "./fold-all";
 
 export const GROUPING_KEY = "persona.agentGrouping";
+export const PREVIOUS_GROUPING_KEY = "persona.agentPreviousGrouping";
 
 /** Whether the Agents block draws the hub's paged list (`BoundedAgentsBlock`) rather than the complete one (#6662): every
  *  grouping but By repository, whose worktree level needs every session, and By to-do only on a hub that lists sessions by
@@ -89,18 +90,21 @@ export function nextGrouping(current: AgentGrouping, offered: readonly AgentGrou
 
 /** Choose a grouping from another navigation surface, keeping mounted sidebar and phone views in sync. */
 export function setAgentGrouping(grouping: AgentGrouping): void {
+  if (grouping !== "highlights") storeValue(PREVIOUS_GROUPING_KEY, grouping);
   storeValue(GROUPING_KEY, grouping);
   groupingListeners.forEach((listener) => listener(grouping));
 }
 
 /** Switches the sidebar to its next grouping (kept in this browser, as the menu's choice is); returns it. */
 export function cycleGrouping(offered?: readonly AgentGrouping[]): AgentGrouping {
-  const next = nextGrouping(agentGrouping(storedValue(GROUPING_KEY)), offered);
+  const stored = storedValue(GROUPING_KEY);
+  const current: AgentGrouping = stored === "highlights" && offered?.includes("highlights") ? "highlights" : agentGrouping(stored);
+  const next = nextGrouping(current, offered);
   setAgentGrouping(next);
   return next;
 }
 
-export const groupingLabel = (g: AgentGrouping) => AGENT_GROUPINGS.find((x) => x.key === g)?.label ?? "";
+export const groupingLabel = (g: AgentGrouping) => (g === "highlights" ? HIGHLIGHTS_GROUPING.label : AGENT_GROUPINGS.find((x) => x.key === g)?.label ?? "");
 
 // ── walking the rows ─────────────────────────────────────
 

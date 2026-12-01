@@ -144,6 +144,7 @@ enum MapsTool {
             case .granted, .limited, .notNeeded: break
             case .denied: throw ToolFailure(.denied, "Location")
             case .notDetermined: throw ToolFailure(.denied, "Location access has not been requested yet")
+            case .unavailable: throw ToolFailure(.unavailable, "Location is not available on this device")
             }
             center = try await OneShotLocation.fetch(timeout: 15)
             centerSource = "current_location"
@@ -218,6 +219,7 @@ enum MapsTool {
             case .granted, .limited, .notNeeded: break
             case .denied: throw ToolFailure(.denied, "Location")
             case .notDetermined: throw ToolFailure(.denied, "Location access has not been requested yet")
+            case .unavailable: throw ToolFailure(.unavailable, "Location is not available on this device")
             }
             // Maps' own idea of where the phone is, not a Core Location fix: in mainland China only the former is in
             // the map's coordinates.

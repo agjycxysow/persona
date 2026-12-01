@@ -135,9 +135,9 @@ The hub puts the refusals into the reader's language (`rpc-errors.omp_resume_unk
 Only the launcher named `omp` starts omp natively (the node lists it with agent `omp`), and a native start sets nothing omp's
 own config decides unless a client explicitly selects a supported model override:
 
-- **iOS and iPadOS New Agent.** With an omp launcher picked (`Launcher.isOmp` or the native `Launcher.startsOmp`), Permissions &
-  Thinking is not shown (no permission mode, thinking effort or ultracode), no model is sent, and the first message goes with the
-  start, as a Codex's does: the node types it into omp's command and answers with omp's session. A message sent after the start would
+- **iOS and iPadOS New Agent.** With the native omp launcher picked (`Launcher.startsOmp`), Permissions & Thinking is not shown
+  (no permission mode, thinking effort or ultracode), the model picked for it goes with the start (none: omp's own default), and
+  the first message goes with the start, as a Codex's does: the node types it into omp's command and answers with omp's session. A message sent after the start would
   reach an omp whose extension has not connected yet and be refused, so the first message is never sent that way. omp takes no
   attachments: there is no add menu, and a photo or file picked before holds Start Chat back ("omp takes no attachments") until it
   is removed.

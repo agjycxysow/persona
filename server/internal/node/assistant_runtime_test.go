@@ -184,9 +184,20 @@ func TestRuntimeAssistantQueue(t *testing.T) {
 	if out, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": "next"}); err != nil || string(out) != `{"ok":true,"queued":true}` {
 		t.Fatalf("assistant send: %s, %v", out, err)
 	}
+	out, err := nodeCall(t, n, "assistant.send", map[string]any{"session_id": id, "text": "supervision", "once_id": "relay-queued", "resume_only": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sendReply map[string]any
+	if err := json.Unmarshal(out, &sendReply); err != nil {
+		t.Fatal(err)
+	}
+	if queued, _ := sendReply["queued"].(bool); !queued {
+		t.Fatalf("assistant.send dropped queued acceptance: %s", out)
+	}
 	edit := "session.queue.edit"
 	sendNow := "session.queue.send_now"
-	out, err := nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1}})
+	out, err = nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1}})
 	if err != nil || string(out) != `{"queue":["first",""],"images":[null,[{"mime":"image/png","data":"aW1hZ2U="}]]}` {
 		t.Fatalf("assistant queue edit: %s, %v", out, err)
 	}
@@ -312,7 +323,9 @@ func TestAssistantOnARuntimeStartsAndSendsWithTheSnapshot(t *testing.T) {
 	}
 
 	// A message without a launcher (the node forgot the conversation's state: a restart) still reaches its runtime.
-	n.state.put(sid, sessionState{})
+	n.state.mu.Lock()
+	delete(n.state.Sessions, sid)
+	n.state.mu.Unlock()
 	if _, err := nodeCall(t, n, "assistant.send", map[string]any{"session_id": sid, "text": "after a restart"}); err != nil {
 		t.Fatalf("without a launcher: %v", err)
 	}

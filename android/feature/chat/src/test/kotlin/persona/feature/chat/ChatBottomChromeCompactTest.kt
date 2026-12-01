@@ -637,4 +637,92 @@ class ChatBottomChromeCompactTest {
             }
         }
     }
+
+    @Test
+    fun hardwareKeyboardFloatingImeMovesExpandedComposerToolbarAboveInputAcrossStyles() {
+        val idlePersona = JsonCodec.decodeFromString<Session>(
+            """{"machine_id":"computer-a","session_id":"main","title":"Persona","assistant":true,"agent":"claude",
+                "launcher":"agy","permission_mode":"default","status":"idle","state":"idle"}""",
+        )
+        val noQueueSessions = object : SessionsRepository {
+            override val sessions = MutableStateFlow(listOf(idlePersona, running, blocked))
+            override val machines = MutableStateFlow(listOf(Machine("computer-a", "Computer A", online = true)))
+            override suspend fun refresh() = Unit
+        }
+        val tasks = TasksStore(api, connection, scope).also { it.reloadTodos() }
+        var style by mutableStateOf(AppStyle.Brief)
+        var hardKeyboardHidden by mutableStateOf(Configuration.HARDKEYBOARDHIDDEN_NO)
+        val composer = ChatComposerState().apply {
+            focused = true
+            value = TextFieldValue("hello")
+        }
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val configuration = Configuration(LocalConfiguration.current).apply {
+                this.hardKeyboardHidden = hardKeyboardHidden
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+            }
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                PersonaTheme(darkTheme = true, reduceMotion = true, style = style) {
+                    Box(
+                        Modifier.width(400.dp).height(760.dp)
+                            .background(PersonaTheme.palette.background)
+                            .testTag("bottom-chrome-shot"),
+                    ) {
+                        key(style) {
+                            ChatScreen(
+                                main, chats, sender, interactions, noQueueSessions, {},
+                                chrome = ChatChromeBindings(
+                                    actions = actions,
+                                    connection = connection,
+                                    tasks = tasks,
+                                    assistantManagement = management,
+                                    onOpenSession = {},
+                                ),
+                                renderStyle = ChatRenderStyle.Assistant,
+                                embedded = true,
+                                showTopBar = false,
+                                composerState = composer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        settle()
+        rule.waitUntil(10_000) { rule.onAllNodesWithTag("assistant-tray-bar").fetchSemanticsNodes().isNotEmpty() }
+
+        for (s in AppStyle.entries) {
+            style = s
+            hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO
+            settle()
+            rule.onNode(hasSetTextAction()).performClick()
+            settle()
+
+            val root = rule.onNodeWithTag("bottom-chrome-shot").getUnclippedBoundsInRoot()
+            val trayBar = rule.onNodeWithTag("assistant-tray-bar").getUnclippedBoundsInRoot()
+            val field = rule.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+            val add = rule.onNodeWithContentDescription("Add attachments and quick messages").getUnclippedBoundsInRoot()
+            val send = rule.onNodeWithContentDescription("Send").getUnclippedBoundsInRoot()
+
+            assertTrue("$s hardware-kb: tray bar above toolbar (${trayBar.bottom} <= ${add.top})", trayBar.bottom <= add.top + 0.5.dp)
+            assertTrue("$s hardware-kb: toolbar above input field (${add.bottom} <= ${field.top})", add.bottom <= field.top + 0.5.dp)
+            if (s == AppStyle.Glass) {
+                assertTrue("$s hardware-kb: Glass send button in toolbar above field (${send.bottom} <= ${field.top})",
+                    send.bottom <= field.top + 0.5.dp)
+            }
+            val fieldToBottom = root.bottom - field.bottom
+            assertTrue("$s hardware-kb: field bottom gap to nav bar top ($fieldToBottom) <= 16dp", fieldToBottom <= 16.dp)
+            rule.onNodeWithContentDescription("Add attachments and quick messages").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Send").assertIsDisplayed()
+
+            // Disconnecting external keyboard restores the toolbar below the input field.
+            hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_YES
+            settle()
+            val touchField = rule.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+            val touchAdd = rule.onNodeWithContentDescription("Add attachments and quick messages").getUnclippedBoundsInRoot()
+            assertTrue("$s touch-kb: input field sits above bottom toolbar (${touchField.bottom} <= ${touchAdd.top})",
+                touchField.bottom <= touchAdd.top + 0.5.dp)
+        }
+    }
 }

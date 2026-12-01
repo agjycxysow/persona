@@ -7,9 +7,10 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: { children: (id: string) => unknown }) => children("assistant") }));
-vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
+import { setToken } from "../../lib/api";
 import { initI18n, t } from "../../i18n";
+import { toast } from "../../ui/atoms";
 import { BYPASS_WARNING, modeTitle } from "../../lib/session-actions";
 import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
@@ -25,6 +26,8 @@ const PROVIDERS: ModelProvider[] = [
   { id: "launcher.agy", name: "Antigravity", kind: "launcher", agent: "agy" },
   { id: "launcher.omp", name: "omp", kind: "launcher", agent: "omp" },
   { id: "launcher.grok", name: "Grok", kind: "launcher", agent: "paseo", permission_modes: ["default", "bypassPermissions"] },
+  { id: "launcher.claude-narrowed", name: "Claude narrowed", kind: "launcher", agent: "claude", permission_modes: ["default", "plan"] },
+  { id: "launcher.single", name: "Single mode", kind: "launcher", agent: "custom", permission_modes: ["default"] },
   { id: "launcher.messages", name: "Direct API", kind: "api", api: "messages", model: "api-model", has_key: true },
 ];
 
@@ -32,6 +35,7 @@ let agents: ModelPurpose;
 let lark: ModelPurpose;
 let inbox: ModelPurpose;
 let triage: ModelPurpose;
+let extraPurposes: ModelPurpose[] = [];
 let writes: { path: string; body: Record<string, unknown> }[] = [];
 let host: HTMLDivElement;
 let root: Root;
@@ -77,7 +81,8 @@ function makeTriage(): ModelPurpose {
 async function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const path = String(input).split("?")[0];
   if (path === "/api/v1/model-profiles") return json({ error: "not found" }, 404);
-  if (path === "/api/v1/model-config") return json({ purposes: [agents, lark, inbox, triage], providers: PROVIDERS });
+  if (path === "/api/v1/execution/catalog") return json({ runtimes: [], channels: [], machines: [] });
+  if (path === "/api/v1/model-config") return json({ purposes: [agents, lark, inbox, triage, ...extraPurposes], providers: PROVIDERS });
   if (path.endsWith("/models")) {
     const providerId = decodeURIComponent(path.split("/").slice(-2)[0] ?? "");
     const provider = PROVIDERS.find((p) => p.id === providerId);
@@ -85,11 +90,18 @@ async function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     const catalog = [agyModels, claudeModels, codexModels].find((list) => list.agent === provider?.agent);
     return json(catalog ?? { agent: provider?.agent ?? "claude", models: [{ id: "default", name: "Default", default: true }] });
   }
-  const purpose = [agents, lark, inbox, triage].find((p) => path === `/api/v1/model-config/purposes/${p.id}`);
+  const purpose = [agents, lark, inbox, triage, ...extraPurposes].find((p) => path === `/api/v1/model-config/purposes/${p.id}`);
   if (purpose && init?.method === "PATCH") {
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (body.revision !== purpose.revision) return json({ error: "revision conflict" }, 409);
     writes.push({ path, body });
     const next: ModelBinding = { ...purpose.override };
+    if ("provider" in body && String(body.provider ?? "") !== (purpose.override.provider ?? "")) {
+      // Match the real hub's patchModel: a provider change clears model, effort, and permission before applying fields.
+      delete next.model;
+      delete next.effort;
+      delete next.permission_mode;
+    }
     for (const k of ["provider", "model", "effort", "permission_mode"] as const) {
       if (k in body) {
         if (body[k] == null) delete next[k];
@@ -99,7 +111,16 @@ async function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
     if (purpose.id === "lark.agent") lark = makeLark(next, purpose.revision + 1);
     else if (purpose.id === "inbox.agent") inbox = makeInbox(next, purpose.revision + 1);
     else if (purpose.id === "agent.new") agents = makeAgents(next);
-    return json({ purpose: purpose.id === "lark.agent" ? lark : purpose.id === "inbox.agent" ? inbox : agents, providers: PROVIDERS });
+    else {
+      const at = extraPurposes.findIndex((p) => p.id === purpose.id);
+      if (at >= 0) extraPurposes[at] = {
+        ...purpose,
+        override: next,
+        effective: { ...purpose.effective, ...next },
+        revision: purpose.revision + 1,
+      };
+    }
+    return json({ purpose: [agents, lark, inbox, triage, ...extraPurposes].find((p) => p.id === purpose.id), providers: PROVIDERS });
   }
   if (purpose) return json({ purpose, providers: PROVIDERS });
   if (path.startsWith("/api/v1/model-config/purposes/")) return json({ error: "not found" }, 404);
@@ -114,9 +135,9 @@ const modelPicker = () => dialog().querySelector<HTMLButtonElement>("button[aria
 const effortSelect = () => [...dialog().querySelectorAll("select")]
   .find((el) => el.closest("label")?.querySelector("span")?.textContent === t("settings-modelconfiguration.effort"))!;
 
-async function render() {
+async function render(initialOpen: string | null = null) {
   function Harness() {
-    const [open, onOpen] = useState<string | null>(null);
+    const [open, onOpen] = useState<string | null>(initialOpen);
     return <ModelConfiguration open={open} onOpen={onOpen} onProviders={() => {}} />;
   }
   await act(async () => root.render(<Harness />));
@@ -124,7 +145,17 @@ async function render() {
 }
 
 async function openPurpose(id: string) {
-  await act(async () => host.querySelector<HTMLButtonElement>(`[data-model-purpose="${id}"] button`)!.click());
+  await act(async () => {
+    const primary = host.querySelector<HTMLButtonElement>(`[data-primary-purpose="${id}"]`);
+    const advanced = host.querySelector<HTMLButtonElement>(`[data-model-purpose="${id}"] button`);
+    (primary ?? advanced)!.click();
+  });
+  await flush();
+}
+
+async function openSafety(id: string) {
+  await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(`[data-safety-purpose="${id}"] button`)).not.toBeNull());
+  await act(async () => host.querySelector<HTMLButtonElement>(`[data-safety-purpose="${id}"] button`)!.click());
   await flush();
 }
 
@@ -146,12 +177,15 @@ async function pickModel(name: string) {
 beforeEach(async () => {
   await initI18n("en");
   reset();
+  setToken("synthetic-A");
   Object.assign(getState(), { features: [], machines: [], sessions: {}, assistant: undefined });
   agents = makeAgents();
   lark = makeLark();
   inbox = makeInbox();
   triage = makeTriage();
+  extraPurposes = [];
   writes = [];
+  vi.mocked(toast).mockClear();
   vi.stubGlobal("fetch", vi.fn(hub));
   host = document.createElement("div");
   document.body.append(host);
@@ -162,17 +196,22 @@ afterEach(async () => {
   act(() => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  setToken("");
   reset();
   await initI18n("zh-Hans");
 });
 
-describe("ModelConfiguration unified permission mode", () => {
-  it("shows permission mode for launcher purposes, inherits parent mode, warns on bypass, saves and resets", async () => {
+describe("Safety & approvals permission mode", () => {
+  it("shows permission mode outside the model editor, inherits parent mode, warns on bypass, and saves sparse patches", async () => {
     await render();
     await openPurpose("lark.agent");
+    expect(permSelect()).toBeNull();
+    await act(async () => button(t("common.cancel"), dialog()).click());
+    await flush();
+
+    await openSafety("lark.agent");
     const select = permSelect()!;
     expect(select).not.toBeNull();
-    // Default option shows inherited mode from Agents
     expect(select.options[0].textContent).toContain(modeTitle("acceptEdits"));
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
 
@@ -182,21 +221,21 @@ describe("ModelConfiguration unified permission mode", () => {
     await flush();
     expect(writes[0]).toEqual({
       path: "/api/v1/model-config/purposes/lark.agent",
-      body: { revision: 5, provider: null, model: null, effort: null, permission_mode: "bypassPermissions" },
+      body: { revision: 5, permission_mode: "bypassPermissions" },
     });
 
-    // Resetting clears permission_mode back to null
-    await openPurpose("lark.agent");
-    await act(async () => button(t("settings-modelconfiguration.follow_agents"), dialog()).click());
+    await openSafety("lark.agent");
+    await selectValue(permSelect()!, "");
+    await act(async () => button(t("common.save"), dialog()).click());
     await flush();
-    expect(writes[1].body).toEqual({ revision: 6, provider: null, model: null, effort: null, permission_mode: null });
+    expect(writes[1].body).toEqual({ revision: 6, permission_mode: null });
   });
 
-  it("keeps the AI twin on default instead of inheriting Agents bypass, then saves and resets its own choice", async () => {
+  it("keeps the AI twin on default instead of inheriting Agents bypass and saves only its own choice", async () => {
     agents = makeAgents({ provider: "launcher.claude", permission_mode: "bypassPermissions" });
     inbox = makeInbox();
     await render();
-    await openPurpose("inbox.agent");
+    await openSafety("inbox.agent");
     let select = permSelect()!;
     expect(select.options[0].textContent).toContain(modeTitle("default"));
     expect(select.options[0].textContent).not.toContain(modeTitle("bypassPermissions"));
@@ -208,50 +247,203 @@ describe("ModelConfiguration unified permission mode", () => {
     await flush();
     expect(writes[0]).toEqual({
       path: "/api/v1/model-config/purposes/inbox.agent",
-      body: { revision: 4, provider: null, model: null, effort: null, permission_mode: "bypassPermissions" },
+      body: { revision: 4, permission_mode: "bypassPermissions" },
     });
 
-    await openPurpose("inbox.agent");
-    await act(async () => button(t("settings-modelconfiguration.follow_agents"), dialog()).click());
+    await openSafety("inbox.agent");
+    await selectValue(permSelect()!, "");
+    await act(async () => button(t("common.save"), dialog()).click());
     await flush();
-    expect(writes[1].body).toEqual({ revision: 5, provider: null, model: null, effort: null, permission_mode: null });
-    await openPurpose("inbox.agent");
+    expect(writes[1].body).toEqual({ revision: 5, permission_mode: null });
+    await openSafety("inbox.agent");
     select = permSelect()!;
     expect(select.options[0].textContent).toContain(modeTitle("default"));
     expect(select.options[0].textContent).not.toContain(modeTitle("bypassPermissions"));
   });
 
+  it("does not promise parent inheritance after the child chose another provider", async () => {
+    lark = makeLark({ provider: "launcher.codex" });
+    await render();
+    await openSafety("lark.agent");
+    expect(permSelect()!.options[0].textContent).toBe(t("settings-modelconfiguration.follow_default"));
+    expect(permSelect()!.options[0].textContent).not.toContain(modeTitle("acceptEdits"));
+  });
+
+  it("can clear a legacy mode even when the current provider offers no permission modes", async () => {
+    lark = makeLark({ provider: "launcher.omp", permission_mode: "acceptEdits" });
+    await render();
+    await openSafety("lark.agent");
+    expect([...permSelect()!.options].map((option) => option.value)).toEqual(["", "acceptEdits"]);
+    await selectValue(permSelect()!, "");
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(writes[0].body).toEqual({ revision: 5, permission_mode: null });
+  });
+
+  it("reads the latest purpose revision before opening Safety & approvals", async () => {
+    await render();
+    lark = makeLark({ permission_mode: "acceptEdits" }, 6);
+    await openSafety("lark.agent");
+    await selectValue(permSelect()!, "bypassPermissions");
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(writes[0].body).toEqual({ revision: 6, permission_mode: "bypassPermissions" });
+  });
+
+  it("keeps the opening revision so a later external permission change conflicts instead of being overwritten", async () => {
+    await render();
+    await openSafety("lark.agent");
+    lark = makeLark({ permission_mode: "acceptEdits" }, 6);
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("settings-modelconfiguration.refresh")}"]`)!.click());
+    await flush();
+    await selectValue(permSelect()!, "bypassPermissions");
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(writes).toEqual([]);
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe(t("settings-modelconfiguration.conflict"));
+  });
+
+  it("does not show a delayed success toast after the credential changes", async () => {
+    await render();
+    await openSafety("lark.agent");
+    const fetcher = globalThis.fetch;
+    let release: (() => void) | undefined;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "PATCH") return fetcher(input, init);
+      return new Promise<Response>((resolve) => {
+        release = () => { void fetcher(input, init).then(resolve); };
+      });
+    }));
+    await selectValue(permSelect()!, "bypassPermissions");
+    await act(async () => button(t("common.save"), dialog()).click());
+    await act(async () => setToken("synthetic-B"));
+    await flush();
+    expect(release).toBeDefined();
+    await act(async () => release!());
+    await flush();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("resets the Safety editor when the credential changes", async () => {
+    await render();
+    await openSafety("lark.agent");
+    expect(dialog()).not.toBeNull();
+    await act(async () => setToken("synthetic-B"));
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('[data-safety-purpose="lark.agent"]')).not.toBeNull();
+  });
+
+  it("refreshes the parent mode used by the inherit label before opening a child", async () => {
+    await render();
+    agents = makeAgents({ provider: "launcher.claude", permission_mode: "bypassPermissions" });
+    lark = makeLark({}, 5);
+    await openSafety("lark.agent");
+    expect(permSelect()!.options[0].textContent).toContain(modeTitle("bypassPermissions"));
+    expect(permSelect()!.options[0].textContent).not.toContain(modeTitle("acceptEdits"));
+  });
+
   it("treats a legacy AI-twin Plan override as default and does not offer Plan again", async () => {
     inbox = makeInbox({ permission_mode: "plan" });
     await render();
-    await openPurpose("inbox.agent");
+    await openSafety("inbox.agent");
     const select = permSelect()!;
     expect(select.value).toBe("");
     expect([...select.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
-    expect(dialog().textContent).toContain(modeTitle("default"));
+    expect(host.querySelector('[data-safety-purpose="inbox.agent"]')?.textContent).toContain(modeTitle("default"));
   });
 
-  it("filters permission modes by provider capability and hides selector on omp and direct API purposes", async () => {
+  it.each([
+    ["launcher.claude-narrowed", ["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]],
+    ["launcher.single", ["", "default"]],
+  ])("offers the hub's actual choices for %s and allows a first save", async (provider, expected) => {
+    agents = makeAgents({ provider });
     await render();
-    // Direct API purpose never renders permission mode selector
+    await openSafety("agent.new");
+    expect([...permSelect()!.options].map((option) => option.value)).toEqual(expected);
+    expect(button(t("common.save"), dialog()).disabled).toBe(false);
+  });
+
+  it("filters Safety & approvals by the current provider and keeps every model editor free of permission controls", async () => {
+    agents = makeAgents({ provider: "launcher.grok", permission_mode: "default" });
+    await render();
+    expect(host.querySelector('[data-safety-purpose="inbox.triage"]')).toBeNull();
+    await openSafety("agent.new");
+    expect([...permSelect()!.options].map((o) => o.value)).toEqual(["", "default", "bypassPermissions"]);
+    await act(async () => button(t("common.cancel"), dialog()).click());
+    await flush();
+
     await openPurpose("inbox.triage");
     expect(permSelect()).toBeNull();
     await act(async () => button(t("common.cancel"), dialog()).click());
     await flush();
-
-    // Launcher purpose: omp hides permission mode; Grok lists only its supported modes; Codex/AGY show all 5
     await openPurpose("agent.new");
+    expect(permSelect()).toBeNull();
     await selectValue(providerSelect(), "launcher.omp");
     expect(permSelect()).toBeNull();
-
-    await selectValue(providerSelect(), "launcher.grok");
-    expect([...permSelect()!.options].map((o) => o.value)).toEqual(["", "default", "bypassPermissions"]);
-
-    await selectValue(providerSelect(), "launcher.agy");
-    expect([...permSelect()!.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
-
     await selectValue(providerSelect(), "launcher.codex");
-    expect([...permSelect()!.options].map((o) => o.value)).toEqual(["", "default", "acceptEdits", "plan", "auto", "bypassPermissions"]);
+    expect(permSelect()).toBeNull();
+  });
+});
+
+describe("Advanced overrides", () => {
+  it("does not expand when a deep link opens one of the three primary roles", async () => {
+    await render("agent.new");
+    expect(dialog()).not.toBeNull();
+    expect(host.querySelector<HTMLDetailsElement>('[data-testid="model-config-advanced-overrides"]')!.open).toBe(false);
+  });
+
+  it("folds 24 fine-grained uses, counts custom choices, and preserves the full saved binding while closed", async () => {
+    const named = ["kb.dedupe", "todo.title", "capture.sort"];
+    extraPurposes = Array.from({ length: 24 }, (_, index): ModelPurpose => {
+      const id = named[index] ?? `background.use.${index + 1}`;
+      const override: ModelBinding = index === 0
+        ? { provider: "launcher.claude", model: "custom-model", effort: "high", permission_mode: "bypassPermissions" }
+        : index === 1
+          ? { model: "custom-model" }
+          : {};
+      return {
+        id, name: `Background use ${index + 1}`, group: "Background", kind: "launcher", launch: "headless",
+        category_id: id, override, effective: { provider: "launcher.claude", ...override }, revision: index + 10,
+        fields: index === 0 ? ["provider", "model", "effort", "permission_mode"] : ["provider", "model", "effort"],
+        provider_ids: ["launcher.claude", "launcher.codex"],
+      };
+    });
+    await render();
+    const advanced = host.querySelector<HTMLDetailsElement>('[data-testid="model-config-advanced-overrides"]')!;
+    expect(advanced.open).toBe(false);
+    expect(advanced.querySelectorAll("[data-model-purpose]")).toHaveLength(28); // the four catalog rows and 24 added uses
+    expect(advanced.querySelector('[data-model-purpose="kb.dedupe"]')).not.toBeNull();
+    expect(advanced.querySelector('[data-model-purpose="todo.title"]')).not.toBeNull();
+    expect(advanced.querySelector('[data-model-purpose="capture.sort"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="advanced-configured-count"]')?.textContent).toBe(t("settings-modelconfiguration.advanced_configured", { count: 4 }));
+    expect(host.querySelectorAll("[data-primary-purpose]")).toHaveLength(2); // Coding and Background lightweight in this catalog
+
+    await act(async () => advanced.querySelector<HTMLElement>("summary")!.click());
+    await flush();
+    expect(advanced.open).toBe(true);
+    for (const p of extraPurposes) {
+      expect(advanced.querySelector<HTMLButtonElement>(`[data-model-purpose="${p.id}"] button`)?.disabled).toBe(false);
+    }
+
+    await openPurpose("kb.dedupe");
+    expect(dialog().querySelector("[data-permission-mode-select]")).toBeNull();
+    await act(async () => {
+      advanced.open = false;
+      advanced.dispatchEvent(new Event("toggle"));
+    });
+    await flush();
+    expect(advanced.open).toBe(false);
+    await act(async () => button(t("common.save"), dialog()).click());
+    await flush();
+    expect(writes[0]).toEqual({
+      path: "/api/v1/model-config/purposes/kb.dedupe",
+      body: { revision: 10, provider: "launcher.claude", model: "custom-model", effort: "high" },
+    });
+    expect(extraPurposes[0].override).toEqual({
+      provider: "launcher.claude", model: "custom-model", effort: "high", permission_mode: "bypassPermissions",
+    });
   });
 });
 
@@ -289,7 +481,7 @@ describe("Model configuration model and effort", () => {
     lark = makeLark();
     await render();
     await openPurpose("lark.agent");
-    expect(modelPicker()?.textContent).toContain(t("ui-modelpicker.default"));
+    expect(modelPicker()?.textContent).toContain(t("settings-modelconfiguration.follow_inherited_default"));
     expect(effortSelect().value).toBe("");
     expect(effortSelect().options[0].textContent).toContain("Medium");
     await selectValue(effortSelect(), "high");
@@ -311,18 +503,41 @@ describe("Model configuration model and effort", () => {
     expect(writes[0].body).toMatchObject({ model, effort });
   });
 
-  it("saves the Inbox TRAE model, effort, and Full access mode", async () => {
-    inbox = { ...makeInbox(), provider_ids: [...(makeInbox().provider_ids ?? []), "launcher.traex"] };
+  it.each(["save", "provider_change", "reset"])("normalizes a legacy Inbox Plan override on %s", async (action) => {
+    inbox = makeInbox({ permission_mode: "plan" });
+    await render();
+    await openPurpose("inbox.agent");
+    if (action === "provider_change") await selectValue(providerSelect(), "launcher.codex");
+    if (action === "reset") {
+      await act(async () => button(t("settings-modelconfiguration.follow_agents"), dialog()).click());
+    } else {
+      await act(async () => button(t("common.save"), dialog()).click());
+    }
+    await flush();
+    expect(writes[0].body.permission_mode).toBeNull();
+    expect(inbox.override.permission_mode).toBeUndefined();
+  });
+
+  it("saves and resets the Inbox TRAE model without changing its permission policy", async () => {
+    inbox = {
+      ...makeInbox({ permission_mode: "acceptEdits" }),
+      provider_ids: [...(makeInbox().provider_ids ?? []), "launcher.traex"],
+    };
     await render();
     await openPurpose("inbox.agent");
     await selectValue(providerSelect(), "launcher.traex");
     await pickModel("Example Fast");
     await selectValue(effortSelect(), "xhigh");
-    const modes = dialog().querySelector<HTMLSelectElement>("[data-permission-mode-select]")!;
-    expect([...modes.options].map((option) => option.value)).toEqual(["", "default", "acceptEdits", "auto", "bypassPermissions"]);
-    await selectValue(modes, "bypassPermissions");
+    expect(dialog().querySelector("[data-permission-mode-select]")).toBeNull();
     await save();
-    expect(writes[0].body).toMatchObject({ provider: "launcher.traex", model: "example-fast", effort: "xhigh", permission_mode: "bypassPermissions" });
+    expect(writes[0].body).toEqual({ revision: 4, provider: "launcher.traex", model: "example-fast", effort: "xhigh", permission_mode: "acceptEdits" });
+    expect(inbox.override.permission_mode).toBe("acceptEdits");
+
+    await openPurpose("inbox.agent");
+    await act(async () => button(t("settings-modelconfiguration.follow_agents"), dialog()).click());
+    await flush();
+    expect(writes[1].body).toEqual({ revision: 5, provider: null, model: null, effort: null, permission_mode: "acceptEdits" });
+    expect(inbox.override.permission_mode).toBe("acceptEdits");
   });
 
   it("keeps a legacy Inbox TRAE binding visible as unavailable and allows switching away", async () => {

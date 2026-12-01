@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-// The sidebar's usage card can be turned off (lib/sidebar-usage.ts, Settings › General › Appearance): shown by default,
-// gone when off, and the setting's switch keeps nothing when it is back on.
+// When the sidebar's usage card shows (lib/sidebar-usage.ts, Settings › General › Basics & navigation): by default while a quota is
+// below the alert level, never when off, whenever there is a reading when "always"; the alert level moves that line.
+// The defaults store nothing.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
-import { SIDEBAR_USAGE_KEY, sidebarUsageShown } from "../lib/sidebar-usage";
+import { parseUsageAlert, SIDEBAR_USAGE_ALERT_KEY, SIDEBAR_USAGE_KEY, sidebarUsageMode, usageAlertAt } from "../lib/sidebar-usage";
+import { setUsageAlertAt } from "../lib/sidebar-usage-settings";
+import { remainingTone } from "../lib/usage-windows";
 import type { UsageAccount } from "../lib/usage-windows";
 import { SidebarUsage } from "./UsageBars";
 import { SidebarUsageRow } from "./settings/LookSettings";
@@ -53,7 +56,7 @@ afterEach(async () => {
 describe("sidebar usage card setting", () => {
   it("is shown by default", async () => {
     await act(async () => root.render(<SidebarUsage />));
-    expect(sidebarUsageShown()).toBe(true);
+    expect(sidebarUsageMode()).toBe("attention");
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
     expect(host.textContent).toContain("账号 a");
   });
@@ -206,14 +209,74 @@ describe("sidebar usage card setting", () => {
 
   it("is gone once the setting is off, and back when it is turned on", async () => {
     await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
-    const sw = () => host.querySelector<HTMLElement>("[role=switch]")!;
-    expect(sw().getAttribute("aria-checked")).toBe("true");
-    await act(async () => sw().click());
+    const radio = (name: string) => [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === name)!;
+    expect(radio("额度紧张时").getAttribute("aria-checked")).toBe("true");
+    await act(async () => radio("关闭").click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("0");
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
     expect(host.textContent).not.toContain("账号 a");
-    await act(async () => sw().click());
+    await act(async () => radio("额度紧张时").click());
     expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBeNull();
     expect(host.querySelector("[data-usage-bars]")).not.toBeNull();
+  });
+
+  it("shows a comfortable quota only when set to always", async () => {
+    accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 10 }] }];
+    await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+    const always = [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((r) => r.textContent === "总是显示")!;
+    await act(async () => always.click());
+    expect(localStorage.getItem(SIDEBAR_USAGE_KEY)).toBe("always");
+    expect(host.querySelector("[data-usage-bars]")?.textContent).toContain("账号 a");
+    expect(host.querySelector("[data-usage-bars]")?.innerHTML).toContain("bg-green");
+  });
+
+  it("moves the alert level: a quota with 40% left turns orange and shows from a level of 50", async () => {
+    accounts = [{ ...baseAccount, windows: [{ ...baseAccount.windows[0], used_percent: 60 }] }];
+    await act(async () => root.render(<><SidebarUsageRow /><SidebarUsage /></>));
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+    const slider = () => host.querySelector<HTMLInputElement>("input[type=range]")!;
+    expect(slider().value).toBe("20");
+    expect(slider().getAttribute("aria-valuetext")).toBe("剩余低于 20% 时提醒");
+    await act(async () => setUsageAlertAt(50));
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBe("50");
+    expect(slider().value).toBe("50");
+    expect(host.querySelector("[data-usage-bars]")?.innerHTML).toContain("bg-orange");
+    // The slider stores as it moves; its late commit (600 ms after a key) stores nothing, so it cannot undo a newer value
+    // another tab wrote meanwhile.
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    await act(async () => {
+      slider().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true }));
+      slider().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => new Promise((r) => setTimeout(r, 700)));
+    expect(set.mock.calls.filter(([k]) => k === SIDEBAR_USAGE_ALERT_KEY)).toHaveLength(0);
+    set.mockRestore();
+    await act(async () => setUsageAlertAt(3)); // out of range: kept at the lowest level
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBe("10");
+    await act(async () => setUsageAlertAt(20));
+    expect(localStorage.getItem(SIDEBAR_USAGE_ALERT_KEY)).toBeNull();
+    expect(host.querySelector("[data-usage-bars]")).toBeNull();
+  });
+});
+
+describe("the stored settings", () => {
+  it("reads the old switch's off, the new modes, and nothing as the default", () => {
+    expect(sidebarUsageMode()).toBe("attention");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "0");
+    expect(sidebarUsageMode()).toBe("off");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "always");
+    expect(sidebarUsageMode()).toBe("always");
+    localStorage.setItem(SIDEBAR_USAGE_KEY, "1");
+    expect(sidebarUsageMode()).toBe("attention");
+  });
+
+  it("takes an alert level only as a whole number from 10 to 90, and drives the tones", () => {
+    expect([null, "", "abc", "5", "95", "33.5", "10", "90", "45"].map(parseUsageAlert)).toEqual([20, 20, 20, 20, 20, 20, 10, 90, 45]);
+    expect(remainingTone(30, 0)).toBe("green");
+    localStorage.setItem(SIDEBAR_USAGE_ALERT_KEY, "40");
+    expect(usageAlertAt()).toBe(40);
+    expect([remainingTone(30, 0), remainingTone(4, 0), remainingTone(40, 0)]).toEqual(["orange", "red", "green"]);
+    expect(remainingTone(30, 0, 20)).toBe("green");
   });
 });

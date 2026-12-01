@@ -98,12 +98,18 @@ func OwnerWait(kind string) bool {
 	return kind == "needs_user" || kind == "question" || kind == "permission" || kind == "private"
 }
 
-// FoldDirection keeps every owner wait, then up to MaxRows other waits. Each group is oldest first.
+// FoldDirection keeps every owner wait and exhausted park, then up to MaxRows other waits. Each group is oldest first.
 func (w Waits) FoldDirection(d *modapi.BriefDirection) {
 	rows := append([]modapi.BriefWait{}, d.Waits...)
 	slices.SortStableFunc(rows, func(a, b modapi.BriefWait) int {
 		if ao, bo := OwnerWait(a.Kind), OwnerWait(b.Kind); ao != bo {
 			if ao {
+				return -1
+			}
+			return 1
+		}
+		if af, bf := a.Kind == "park_follow_up", b.Kind == "park_follow_up"; af != bf {
+			if af {
 				return -1
 			}
 			return 1
@@ -115,7 +121,7 @@ func (w Waits) FoldDirection(d *modapi.BriefDirection) {
 	})
 	keep := len(rows)
 	for i, row := range rows {
-		if !OwnerWait(row.Kind) {
+		if !OwnerWait(row.Kind) && row.Kind != "park_follow_up" {
 			keep = min(len(rows), i+w.MaxRows)
 			break
 		}

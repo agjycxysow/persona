@@ -12,8 +12,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
@@ -49,22 +51,6 @@ type batchDecisionResponse struct {
 	Results   []batchDecisionResult `json:"results"`
 	Succeeded int                   `json:"succeeded"`
 	Failed    int                   `json:"failed"`
-}
-
-// decisionGroup is one same-cause cluster returned by GET /api/v1/todos/decisions/groups (#16433).
-type decisionGroup struct {
-	Key       string   `json:"key"`
-	CauseKind string   `json:"cause_kind"`
-	Label     string   `json:"label"`
-	URL       string   `json:"url,omitempty"`
-	TodoIDs   []string `json:"todo_ids"`
-	Count     int      `json:"count"`
-}
-
-// decisionGroupsResponse is the answer of GET /api/v1/todos/decisions/groups (#16433).
-type decisionGroupsResponse struct {
-	Groups       []decisionGroup `json:"groups"`
-	TotalPending int             `json:"total_pending"`
 }
 
 // todoDecisionsBatchRoute registers POST /api/v1/todos/decisions/batch (#15698)
@@ -247,7 +233,7 @@ func batchDecisionCandidate(todo Todo, ask *todoAsk) bool {
 		slices.ContainsFunc(ask.Options, func(o DecisionOption) bool { return strings.TrimSpace(o.Label) != "" })
 }
 
-func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) decisionGroupsResponse {
+func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) assistantwire.TodoDecisionGroupsResponse {
 	s.todos.mu.RLock()
 	openTodos := make([]Todo, 0, len(s.todos.todos))
 	titlesByID := make(map[string]string, len(s.todos.todos))
@@ -291,7 +277,7 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 	}
 
 	if len(pending) == 0 {
-		return decisionGroupsResponse{Groups: []decisionGroup{}, TotalPending: 0}
+		return assistantwire.TodoDecisionGroupsResponse{Groups: []assistantwire.TodoDecisionGroup{}, TotalPending: 0}
 	}
 
 	// Deterministic order before counting/grouping.
@@ -351,11 +337,11 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 		}
 	}
 
-	byKey := map[string]*decisionGroup{}
-	addToGroup := func(key, causeKind, label, url, todoID string) {
+	byKey := map[string]*assistantwire.TodoDecisionGroup{}
+	addToGroup := func(key string, causeKind assistantwire.TodoDecisionCauseKind, label, url, todoID string) {
 		g, ok := byKey[key]
 		if !ok {
-			g = &decisionGroup{
+			g = &assistantwire.TodoDecisionGroup{
 				Key:       key,
 				CauseKind: causeKind,
 				Label:     label,
@@ -363,7 +349,7 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 			}
 			byKey[key] = g
 		}
-		g.TodoIDs = append(g.TodoIDs, todoID)
+		g.TodoIds = append(g.TodoIds, wireids.TodoID(todoID))
 	}
 
 	for _, p := range pending {
@@ -386,7 +372,7 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 			if isHTTPURL(bestRef) {
 				url = bestRef
 			}
-			addToGroup("blocker:"+bestRef, "shared_blocker", label, url, p.todo.ID)
+			addToGroup("blocker:"+bestRef, assistantwire.TodoDecisionCauseKindSharedBlocker, label, url, p.todo.ID)
 			continue
 		}
 
@@ -396,7 +382,7 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 			if isHTTPURL(pr) {
 				url = pr
 			}
-			addToGroup("pr:"+pr, "shared_pr", pr, url, p.todo.ID)
+			addToGroup("pr:"+pr, assistantwire.TodoDecisionCauseKindSharedPr, pr, url, p.todo.ID)
 			continue
 		}
 
@@ -406,13 +392,13 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 			if label == "" {
 				label = parent
 			}
-			addToGroup("parent:"+parent, "shared_parent", label, "", p.todo.ID)
+			addToGroup("parent:"+parent, assistantwire.TodoDecisionCauseKindSharedParent, label, "", p.todo.ID)
 			continue
 		}
 
 		// 4. Fallback: same direction_id (or project) + normalized ask reason, else singleton.
 		if fk, reasonLabel := decisionFallbackKey(p); fk != "" && fallbackCounts[fk] >= 2 {
-			addToGroup("cause:"+fk, "shared_cause", reasonLabel, "", p.todo.ID)
+			addToGroup("cause:"+fk, assistantwire.TodoDecisionCauseKindSharedCause, reasonLabel, "", p.todo.ID)
 			continue
 		}
 
@@ -427,22 +413,22 @@ func (s *Service) pendingDecisionGroups(ctx context.Context, isExtension bool) d
 		if !isHTTPURL(url) {
 			url = ""
 		}
-		addToGroup("todo:"+p.todo.ID, "singleton", label, url, p.todo.ID)
+		addToGroup("todo:"+p.todo.ID, assistantwire.TodoDecisionCauseKindSingleton, label, url, p.todo.ID)
 	}
 
-	groups := make([]decisionGroup, 0, len(byKey))
+	groups := make([]assistantwire.TodoDecisionGroup, 0, len(byKey))
 	for _, g := range byKey {
-		slices.Sort(g.TodoIDs)
-		g.Count = len(g.TodoIDs)
+		slices.Sort(g.TodoIds)
+		g.Count = len(g.TodoIds)
 		groups = append(groups, *g)
 	}
-	slices.SortFunc(groups, func(a, b decisionGroup) int {
+	slices.SortFunc(groups, func(a, b assistantwire.TodoDecisionGroup) int {
 		return cmp.Or(
 			cmp.Compare(b.Count, a.Count),
 			strings.Compare(a.Key, b.Key),
 		)
 	})
-	return decisionGroupsResponse{
+	return assistantwire.TodoDecisionGroupsResponse{
 		Groups:       groups,
 		TotalPending: len(pending),
 	}

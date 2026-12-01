@@ -372,6 +372,7 @@ nonisolated enum InboxEventText {
     static var assistantSays: String { String(localized: "Assistant says") }
     static var saySomething: String { String(localized: "Say something") }
     static var tryAgain: String { String(localized: "Try again [Inbox Detail]") }
+    /// What Try Again says to the processing conversation on a hub from before `POST /api/v1/inbox/{id}/retry`.
     static var retryInstruction: String { String(localized: "Please try again.") }
 
     /// The suggestion card's buttons, in order: the main one first.
@@ -415,6 +416,14 @@ extension APIClient {
     func inboxSuggestion(_ id: String, _ body: InboxSuggestionBody) async throws -> InboxItem {
         try await post("/api/v1/inbox/" + id + "/suggestion", body: body, timeout: 60, as: InboxItem.self)
     }
+
+    /// Try Again on handling that failed (docs/assistant/inbox.md "Retry failed handling"): the item's manager retries the
+    /// handling itself and answers the item with its new handling state. A 409 `inbox_retry_stale` (it moved on) or
+    /// `inbox_retry_disabled` (settings or policy keep the AI twin off it) carries the item as it is
+    /// (`InboxSuggestionOutcome.retried`).
+    func retryInbox(_ id: String) async throws -> InboxItem {
+        try await post("/api/v1/inbox/" + id + "/retry", timeout: 60, as: InboxItem.self)
+    }
 }
 
 /// What came of acting on a suggestion, for the card to draw.
@@ -427,13 +436,22 @@ nonisolated enum InboxSuggestionOutcome: Equatable, Sendable {
     case failed(String, InboxItem?)
 
     static let staleCode = "suggestion_stale"
+    /// A Try Again the hub turned down because the item moved on meanwhile.
+    static let retryStaleCode = "inbox_retry_stale"
 
     /// The outcome of a failed request.
     static func of(_ error: Error) -> InboxSuggestionOutcome {
         guard let e = error as? APIError else { return .failed(error.localizedDescription, nil) }
         let item = e.status == 409 ? embeddedItem(e.details) : nil
         if e.status == 409 && e.code == staleCode { return .stale(item) }
-        return .failed(e.message, item)
+        return .failed(e.userMessage != nil ? e.localizedDescription : e.message, item)
+    }
+
+    /// The outcome of a Try Again the hub turned down (`APIClient.retryInbox`): stale with the item as it is when it moved
+    /// on; otherwise failed with the hub's words (and the item, from a 409).
+    static func retried(_ error: Error) -> InboxSuggestionOutcome {
+        if let e = error as? APIError, e.status == 409, e.code == retryStaleCode { return .stale(embeddedItem(e.details)) }
+        return of(error)
     }
 
     /// The `item` of an error's body.

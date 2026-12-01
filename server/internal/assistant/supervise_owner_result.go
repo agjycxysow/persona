@@ -94,8 +94,12 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	delivery := &ownerResultDelivery{task: t, work: s.taskStretch(t)}
-	if heard, _ := s.turnStartHeard(t.ID); heard {
-		return nil // the last stopped row predates a start the hub has already heard
+	if heard, _ := s.turnStartHeard(t.ID); heard && !s.ownerResultCompactTail(ctx, t) {
+		// The last stopped row predates a start the hub has already heard. That
+		// start is a real new stretch unless the worker page's tail is only the
+		// runtime compaction fragment of the already judged result turn; a genuine
+		// resume still blocks the bare accept.
+		return nil
 	}
 	agents := s.taskAgents(ctx, t)
 	if !taskAgentsSettled(t, s.rowsProven(agents)) {
@@ -226,7 +230,7 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 		return false
 	}
 	for _, observed := range d.agents {
-		current, ok := s.nodeSession(observed.Machine, observed.Session)
+		current, ok := s.nodeSessionNoDB(observed.Machine, observed.Session)
 		if !ok || current.Starting || lookOf(current) != observed {
 			return false
 		}

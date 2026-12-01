@@ -265,6 +265,19 @@ class HubChatTransport internal constructor(
     override suspend fun fullItem(session: SessionKey, itemId: String): Item =
         get(api("sessions", session.machineId, session.sessionId, "items", itemId, "full"), ToolViewsHeader)
 
+    override suspend fun branch(session: SessionKey, branchId: String): ConversationBranch {
+        require(session.machineId.isNotBlank() && session.sessionId.isNotBlank() && branchId.isNotBlank())
+        val url = path("assistant", "conversations", session.machineId, session.sessionId, "branches", branchId)
+            .addQueryParameter("fold_work", "1")
+            .addQueryParameter("lazy_images", "1")
+            .build()
+        return send(url.encodedPath + "?" + url.encodedQuery, "GET", null, ToolViewsHeader).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            try { JsonCodec.decodeFromString<ConversationBranch>(response.body!!.string()) }
+            catch (error: Exception) { throw HubFailure(HubError.Protocol, retryable = false, cause = error) }
+        }
+    }
+
     companion object {
         private val ToolViewsHeader = mapOf("X-Persona-Features" to ExtensionHubCapability.TOOL_VIEWS)
         private val MODE_CHANGE_KINDS = setOf("set", "restart_done", "restart_failed", "restart_dropped")

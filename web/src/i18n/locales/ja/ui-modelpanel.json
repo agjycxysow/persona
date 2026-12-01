@@ -47,6 +47,7 @@
   "model_count": "{count} モデル",
   "current_launcher": "現在",
   "default_launcher": "デフォルト",
+  "current_default": "現在のデフォルト",
   "quick_picks": "最近とお気に入り",
   "recommended": "おすすめ",
   "launchers": "ランチャー",

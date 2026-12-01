@@ -112,7 +112,7 @@ internal class ClaudeSettingsModel(
         val current = state.value
         val before = current.settings.firstOrNull { it.key == key }
         val targets = if (current.applyAll) online.map { it.id }.ifEmpty { listOf(current.machineId) } else listOf(current.machineId)
-        mutable.update { s -> s.copy(settings = s.settings.map { if (it.key == key) it.copy(value = value) else it }) }
+        mutable.update { s -> s.copy(settings = s.settings.map { if (it.key == key) it.copy(value = value, ignoredValue = null) else it }) }
         val failed = mutableListOf<ResText>()
         for (id in targets) {
             try {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENTS_FOLD, agentsFoldAction, cycleGrouping, GROUPING_KEY, groupingLabel, nextGrouping, onFoldAll, onGrouping, setAgentsFolded, setAllFolded, stepIndex } from "./sidebar-api";
+import { AGENTS_FOLD, agentsFoldAction, cycleGrouping, GROUPING_KEY, groupingLabel, nextGrouping, onFoldAll, onGrouping, PREVIOUS_GROUPING_KEY, setAgentsFolded, setAllFolded, stepIndex } from "./sidebar-api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -65,6 +65,17 @@ describe("the sidebar's grouping", () => {
   it("starts from by todo when nothing was chosen", () => {
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
     expect(cycleGrouping()).toBe("machine");
+  });
+  it("cycles through highlights when offered without overwriting the previous ordinary grouping", () => {
+    const store = new Map<string, string>([[GROUPING_KEY, "state"], [PREVIOUS_GROUPING_KEY, "state"]]);
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+    const offered = ["highlights", "todo", "machine", "repo", "space", "state"] as const;
+    expect(cycleGrouping(offered)).toBe("highlights");
+    expect(store.get(GROUPING_KEY)).toBe("highlights");
+    expect(store.get(PREVIOUS_GROUPING_KEY)).toBe("state");
+    expect(groupingLabel("highlights")).toBeTruthy();
+    expect(cycleGrouping(offered)).toBe("todo");
+    expect(store.get(PREVIOUS_GROUPING_KEY)).toBe("todo");
   });
 });
 

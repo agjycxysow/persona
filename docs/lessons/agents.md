@@ -1,5 +1,13 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Unavailable history is not a stopped turn (#19096)
+
+A bounded history scan can retain a session as Unknown with no read capability. Do not decorate that placeholder
+with cached work: its old turn timestamp can match, but the current execution state is unavailable. Replaying a
+stored Done report makes the task projection invent an unfinished-stop follow-up, then remove it when readable
+Offline history returns. Preserve current questions and readable stopped work; test both session transitions and
+the resulting task view.
+
 ## Assistant does not mean the owner is present (#18619)
 
 The scheduled runner, inbox worker and an interactive side chat all have `Assistant=true`. A routing exception for
@@ -428,7 +436,8 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
 - Agents herdr doesn't recognize (such as TRAE CLI): herdr reports only built-in recognized Agents, and `agent prompt` returns not found for other panes. node uses owner files (pid → session)
   plus `HERDR_PANE_ID` from the pid's environment (pid → pane) to identify them itself, and reads spinner title characters and screens for state (`docs/integrations/codex.md`, the TRAE CLI section).
 - Claude Code's config directory isn't necessarily `~/.claude`: with a launcher's `CLAUDE_CONFIG_DIR` (multiple profiles), transcripts, `sessions/<pid>.json`, and `settings.json`
-  all live there. Every 30 seconds, node scans running claude process environments (Linux `/proc`, one `ps -E` on macOS), searches all directories together,
+  all live there. Every 30 seconds, node scans running claude process environments (one in-process walk of the user's processes that the Codex scan shares: Linux `/proc`,
+  macOS `kern.proc.uid` + `kern.procargs2`, #19113; only claude and codex processes' environments are read, and never logged), searches all directories together,
   and records discovered directories in the database. Put rarely running profiles in `machines[].claude_config_dirs` in `hub.json` (`server/internal/node/claudedirs.go`).
   The old workaround symlinked `~/.claude/projects` and `sessions` to a profile; existing symlinks are fine (deduped by real path), but no more are needed.
   Symptoms of a missed directory: assistant resume says "Session ID … is already in use", transcript not found in the App, herdr Agents can't be mapped to sessions.
@@ -1013,6 +1022,10 @@ Quota can recover before the reported reset. Skipping every on-demand probe unti
   start then runs on fallback metadata with no list at all. A 200 whose body does not arrive whole says nothing about
   the catalog. `$CODEX_HOME/models_cache.json` is one file for every provider in that home, used only for its writer,
   the same version and 5 minutes (#8814).
+- `model/list` can mark a catalog recommendation as `isDefault` while a fresh conversation uses the launcher's
+  configured model. Read the effective `CODEX_HOME` and command-line overrides before looking up the cached list.
+  Project the configured default only onto a unique catalog match, and use the configured effort only if that entry
+  supports it.
 - Observe Codex against a local fake gateway with a temporary `CODEX_HOME`: the requests it makes (path, query,
   `Authorization`), what `model/list` returns and whether `codex exec` warns about fallback metadata. Never point the
   experiment at a real gateway with the user's key. See `docs/integrations/codex.md` ("Gateway model catalog").
@@ -1505,6 +1518,13 @@ Apply that native activity before internal-metadata filtering and history limits
 before a brain directory or transcript is exported. Read titles, workspaces and update times from the native summary when
 the legacy JSON cache is incomplete. Cover these cases through the runtime inventory protocol.
 
+## Antigravity compaction recovery follows checkpoint identities (#18823)
+
+The first readable transcript seeds the node's checkpoint cursor. Later refreshes look for new checkpoint identities so
+replaying a checkpoint cannot arm recovery again. An accepted `/compact` already arms recovery, and its checkpoint can
+reach the export after a later input uses that recovery. Match it to the explicit command. Check the transcript under
+the typing lock before rendering input so delayed row updates cannot leave the next message on the old snapshot baseline.
+
 ## Antigravity model directories and ACP acknowledgements (#3716)
 
 Native model availability changes independently of Persona releases. Discover the authenticated CLI catalog and use its
@@ -1904,7 +1924,9 @@ running. When the node had no pane row to merge it into (herdr-core terminals we
 terminal never saw it, and the companion's turn overwrote the stored steps from where it had last loaded them. The terminal agy holds an exclusive flock on `presence/<conversation>.lock` and leaves the file after agy exits; never
 probe it by taking even a shared `flock` (`LOCK_SH|LOCK_NB`), because a starting `agy` tries `LOCK_EX|LOCK_NB` once and
 runs its whole session without a lock if that fails (#14561). On Linux, read `/proc/locks` for the file's device and
-inode; where no lock table can be read, fall back to the presence file plus recent transcript writes by another process.
+inode; on macOS, ask `fcntl(F_GETLK)`, which reports another process's flock as a conflicting write lock and takes
+none (#18988: the fallback missed a terminal agy idle for over a minute); elsewhere fall back to the presence file plus
+recent transcript writes by another process.
 Calls that drive the conversation go to the pane, or are refused (`agy_in_terminal`) while held. So every engine that can
 run agy must list it as a pane and learn the pane's conversation: Orca did neither, and every message to an agy open in
 an Orca terminal was refused (#16531).
@@ -1945,3 +1967,18 @@ and credential replacements. Exclude the requesting turn and other waiting start
 request delays itself and concurrent cold wakes form a cycle. Stop must abort a pre-spawn wait; startup must remain
 single flight before a child exists. Native model discovery is another process start and needs the same courtesy
 window. Timeout must still admit the user's message, so upstream liveness locking remains necessary.
+
+## A non-Assistant ACP worker belongs to one resolved working directory (#18977)
+
+A resident `agy acp` retains workspace rule context as it loads sessions. A channel-only pool therefore mixes
+`AGENTS.md` instructions and grows the first prompt when Agents work in different directories. Key non-Assistant
+workers by channel plus resolved cwd, not by session id: same-directory sessions still share, while a process per
+session would multiply resident memory without improving directory isolation. Normalize the cwd sent to ACP as well
+as the cwd in the key so `..` aliases cannot create two logical workspaces.
+
+`PERSONA_AGY_SHARED_IDLE_MS` defaults to five minutes (zero disables idle expiry), and `PERSONA_AGY_SHARED_MAX`
+defaults to four resident non-Assistant workers (clamped to 1–64). At capacity, retire the least recently used idle
+worker; active turns, permissions, exports and native background work pin their worker, so a new start waits instead
+of interrupting work or exceeding the cap. Count pre-spawn reservations and processes still exiting as resident, and
+abort queued starts on runtime shutdown. A failed start must release its reservation. Assistant workers retain their
+separate per-conversation lifecycle and limits.

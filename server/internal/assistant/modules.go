@@ -323,6 +323,8 @@ func moduleStored(v Settings, key string) json.RawMessage {
 	switch key {
 	case "assistant.briefing_waits":
 		return json.RawMessage(v.BriefingWaits)
+	case weeklyReviewSettingKey:
+		return json.RawMessage(v.WeeklyReview)
 	}
 	return nil
 }
@@ -334,6 +336,9 @@ func moduleStore(v *Settings, key string, raw json.RawMessage) error {
 	switch key {
 	case "assistant.briefing_waits":
 		v.BriefingWaits = moduleValue(raw)
+		return nil
+	case weeklyReviewSettingKey:
+		v.WeeklyReview = moduleValue(raw)
 		return nil
 	}
 	return errors.New(key + " has no place in the assistant's settings")

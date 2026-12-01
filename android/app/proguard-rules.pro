@@ -58,3 +58,8 @@
 
 # Keep distinct GlanceAppWidget class names so R8 horizontal class merging never collides GlanceAppWidgetManager.getGlanceIds(javaClass).
 -keepnames class * extends androidx.glance.appwidget.GlanceAppWidget
+
+# Keep Glance ActionCallback implementations and their no-arg constructors for ActionCallbackBroadcastReceiver reflection.
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}

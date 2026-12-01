@@ -43,6 +43,11 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 				strings.Contains(r, " /api/v1/assistant/health/items") || strings.Contains(r, " /api/v1/assistant/health/water/")
 		})
 	}
+	if !s.modules.Loaded("weekly-review") { // the weekly review's routes are its module's (internal/modules/weekly-review)
+		want = slices.DeleteFunc(want, func(r string) bool {
+			return strings.Contains(r, " /api/v1/weekly-review")
+		})
+	}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

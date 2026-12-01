@@ -212,10 +212,12 @@ extension AppModel {
             #else
             let holds = false
             #endif
+            let effectiveClearDraft = clearDraft ?? msg.editClearDraft
             let reply = try await OpRetry.untilDelivered(keepTrying: { socket?.takesWrites == true }) {
                 try await api.sendReply(key, text: msg.text, images: msg.images, launcher: launcher, model: model,
-                                        clientMsgID: msg.id.uuidString, clearDraft: clearDraft, via: msg.via, opID: msg.id,
-                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude")
+                                        clientMsgID: msg.id.uuidString, clearDraft: effectiveClearDraft, via: msg.via, opID: msg.id,
+                                        holdsAgentMessages: holds, waitForEffort: session.agent == "claude",
+                                        editGroupID: msg.editGroupID, reuseImagesFromItemID: msg.reuseImagesFromItemID)
             }
             if reply.kept {
                 // The manager kept it. Its row now carries its status to every device.

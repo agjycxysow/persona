@@ -37,6 +37,8 @@ enum ContactsAccess {
         case .notDetermined:
             throw ToolFailure(.denied, "通讯录尚未授权 / Contacts access has not been requested yet") // i18n-ignore
         case .notNeeded: return
+        case .unavailable:
+            throw ToolFailure(.unavailable, "此设备不支持通讯录 / Contacts is not available on this device") // i18n-ignore
         }
     }
 }
@@ -83,6 +85,7 @@ enum CalendarAccess {
         case .denied: throw ToolFailure(.denied, "日历 / Calendar") // i18n-ignore
         case .notDetermined: throw ToolFailure(.denied, "日历尚未授权 / Calendar access has not been requested yet") // i18n-ignore
         case .notNeeded: return
+        case .unavailable: throw ToolFailure(.unavailable, "此设备不支持日历 / Calendar is not available on this device") // i18n-ignore
         }
     }
 
@@ -92,6 +95,7 @@ enum CalendarAccess {
         case .denied: throw ToolFailure(.denied, "提醒事项 / Reminders") // i18n-ignore
         case .notDetermined: throw ToolFailure(.denied, "提醒事项尚未授权 / Reminders access has not been requested yet") // i18n-ignore
         case .notNeeded: return
+        case .unavailable: throw ToolFailure(.unavailable, "此设备不支持提醒事项 / Reminders is not available on this device") // i18n-ignore
         }
     }
 
@@ -180,20 +184,27 @@ enum HealthAccess {
     /// if `healthd` stalls (notably on iOS 27.2 Simulator). When the flag is absent, recovery runs once off the main
     /// actor via `startLostFlagRecoveryIfNeeded()`.
     static func cachedStatus() -> PhoneAuthStatus {
-        guard HKHealthStore.isHealthDataAvailable() else { return .notNeeded }
+        guard healthDataAvailable() else { return .unavailable }
         if UserDefaults.standard.bool(forKey: askedKey) { return .granted }
         startLostFlagRecoveryIfNeeded()
         return .notDetermined
     }
 
+    /// Test hook replacing `HKHealthStore.isHealthDataAvailable()`. Nil reads HealthKit directly.
+    nonisolated(unsafe) static var isHealthDataAvailable: (@Sendable () -> Bool)? = nil
+
     /// Test hook replacing the off-main-actor HealthKit write-status check used by `recoverLostFlag()`.
     /// When nil, `recoverLostFlag()` queries `HKHealthStore.authorizationStatus(for:)` on a utility queue.
     nonisolated(unsafe) static var askedByHealthKit: (@Sendable () -> Bool)? = nil
 
+    private static func healthDataAvailable() -> Bool {
+        isHealthDataAvailable?() ?? HKHealthStore.isHealthDataAvailable()
+    }
+
     /// Kicks off one background check per process to restore `askedKey` if a reinstall/restore cleared UserDefaults
     /// while HealthKit still remembers Persona's write authorization prompts.
     static func startLostFlagRecoveryIfNeeded() {
-        guard HKHealthStore.isHealthDataAvailable(),
+        guard healthDataAvailable(),
               !UserDefaults.standard.bool(forKey: askedKey)
         else { return }
         let shouldStart = recoveryLock.withLock { started in
@@ -214,7 +225,7 @@ enum HealthAccess {
     /// even a permanently stalled `healthd` XPC cannot pin the main thread or Swift Concurrency's worker pool.
     @discardableResult
     static func recoverLostFlag() async -> Bool {
-        guard HKHealthStore.isHealthDataAvailable(),
+        guard healthDataAvailable(),
               !UserDefaults.standard.bool(forKey: askedKey)
         else { return false }
         let probe = askedByHealthKit
@@ -244,7 +255,7 @@ enum HealthAccess {
     }
 
     static func request() async -> PhoneAuthStatus {
-        guard HKHealthStore.isHealthDataAvailable() else { return .notNeeded }
+        guard healthDataAvailable() else { return .unavailable }
         let read = HealthTool.readTypes
         do {
             // The AI write tool only: intake sync requests its own two write types when explicitly enabled.
@@ -259,7 +270,7 @@ enum HealthAccess {
     }
 
     static func requireAccess() throws {
-        guard HKHealthStore.isHealthDataAvailable() else {
+        guard healthDataAvailable() else {
             throw ToolFailure(.unavailable, "此设备不支持健康数据 / Health data is not available on this device") // i18n-ignore
         }
         guard cachedStatus() != .notDetermined else {
@@ -292,6 +303,7 @@ enum PhotosAccess {
         case .denied: throw ToolFailure(.denied, "照片 / Photos") // i18n-ignore
         case .notDetermined: throw ToolFailure(.denied, "照片尚未授权 / Photos access has not been requested yet") // i18n-ignore
         case .notNeeded: return
+        case .unavailable: throw ToolFailure(.unavailable, "此设备不支持照片 / Photos is not available on this device") // i18n-ignore
         }
     }
 }

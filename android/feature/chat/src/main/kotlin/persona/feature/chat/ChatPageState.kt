@@ -57,6 +57,7 @@ import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.canTypeClaudeCommands
 import persona.core.domain.sort.fromSide
 import persona.core.domain.sort.isFoldedSide
+import persona.core.domain.sort.ownQueued
 import persona.core.domain.sort.sideHome
 import persona.core.domain.sort.shownCloseout
 import persona.feature.chat.media.ChatImageViewer
@@ -84,7 +85,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBindings, renderStyle: ChatRenderStyle,
     composerService: ChatComposerService?, snapshot: persona.core.contracts.api.ChatSnapshot, sessionList: List<Session>,
-    machines: List<Machine>, allRequests: List<Interaction>, allMessages: List<OutboxMessage>): ChatPageRequests {
+    machines: List<Machine>, allRequests: List<Interaction>, allMessages: List<OutboxMessage>,
+    session: Session? = sessionList.firstOrNull { it.key == key }): ChatPageRequests {
     val machine = machines.firstOrNull { it.id == key.machineId }
     // The cards' taps: the answer in flight, the cards answered here, the unconfirmed ones (persona.core.domain.ChatTaps).
     val tapsState = remember { mutableStateOf(ChatTaps()) }
@@ -128,8 +130,11 @@ internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBinding
                 ?: sessionList.firstOrNull { it.key == card.sessionKey }?.displayTitle
         }
     }
-    val messages = remember(allMessages, key, snapshot.items) {
-        chatBubbles(allMessages, key, snapshot.items)
+    val queued = remember(session?.queued, session?.queuedRelayed) {
+        session?.queued?.take(session.ownQueued).orEmpty()
+    }
+    val messages = remember(allMessages, key, snapshot.items, queued) {
+        chatBubbles(allMessages, key, snapshot.items, queued)
     }
     val composerDeliveriesState = (composerService?.deliveries ?: remember {
         kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, ComposerDelivery>())
@@ -962,7 +967,8 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
     session: Session?, readOnly: Boolean, historyReadOnly: Boolean, managerOffline: Boolean, ownPage: Boolean,
     canSend: Boolean, sending: Boolean, messages: List<OutboxMessage>, items: List<Item>, composer: ChatComposerState,
     flags: ChatPageFlags, notice: MutableState<String?>, res: android.content.res.Resources,
-    scope: kotlinx.coroutines.CoroutineScope, sessions: SessionsRepository): ChatPageForkRewind {
+    scope: kotlinx.coroutines.CoroutineScope, sessions: SessionsRepository,
+    history: String? = null, viewingHistory: Boolean = false): ChatPageForkRewind {
     var forking by flags.forking
     var rewindBusy by flags.rewindBusy
     var shownNotice by notice
@@ -970,7 +976,7 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
     val forkService = actionsService ?: chrome.forkActions
     val openFork = chrome.forkOpener(renderStyle)
     val canForkHere = !readOnly || (historyReadOnly && !managerOffline && ownPage && !key.sessionId.contains('@'))
-    val onFork: ((String) -> Unit)? = if (forkService != null && openFork != null && session?.canFork == true && !session.archived && canForkHere) { itemId ->
+    val onFork: ((String) -> Unit)? = if (forkService != null && openFork != null && session?.canFork == true && !session.archived && canForkHere && !viewingHistory) { itemId ->
         val from = session
         if (!forking) {
             forking = true
@@ -987,7 +993,8 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
         }
     } else null
     val rewindBlock = Rewind.block(session, busy = sending || Rewind.outgoing(messages.map { it.state }) || rewindBusy)
-    val rewindMenu = if (actionsService != null && canSend && !readOnly && renderStyle != ChatRenderStyle.Assistant) RewindMenu(
+    val isAssistant = renderStyle == ChatRenderStyle.Assistant || session?.assistant == true
+    val rewindMenu = if (actionsService != null && canSend && !readOnly && !viewingHistory) RewindMenu(
         block = rewindBlock?.let { res.getString(when (it) {
             Rewind.Block.ClaudeOnly -> R.string.chat_rewind_block_claude_only
             Rewind.Block.Unsupported -> R.string.chat_rewind_block_unsupported
@@ -995,11 +1002,18 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
             Rewind.Block.NeedsYou -> R.string.chat_rewind_block_needs_you
             Rewind.Block.Working -> R.string.chat_rewind_block_working
         }) },
-        // "Code and conversation" only where the node says it puts files back too (#6294), or says nothing (a Claude terminal).
+        // "Code and conversation" only where the node says it puts files back too (#6294), or says nothing (a Claude terminal); never on Assistant (#18238).
         code = Rewind.restoresCode(session),
+        assistant = isAssistant,
         run = { target, restore ->
-            val at = Rewind.target(items, target.id)
             val on = session
+            val at = Rewind.target(
+                items = items,
+                messageId = target.id,
+                expectedHistory = history,
+                reason = RewindReason.Rewind,
+                allowImageOnly = on?.capabilities?.editInPlace == true,
+            )
             if (at == null) shownNotice = res.getString(R.string.chat_rewind_no_text)
             else if (on != null && !rewindBusy) {
                 rewindBusy = true
@@ -1007,24 +1021,22 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
                 scope.launch {
                     try {
                         val done = actionsService.rewind(on, at, restore)
-                        // The message goes back into the composer, as Claude's own /rewind puts it back in its box.
-                        if (done.inputCleared) composer.edit(target.editText)
+                        // Legacy terminal Claude puts the message back into the composer; modern edit-in-place / Assistant
+                        // rewinds keep any unsent composer draft untouched and fold rewound turns into history (#18238).
+                        if (done.inputCleared && !on.assistant && on.capabilities?.editInPlace != true) {
+                            composer.edit(target.editText)
+                        }
                         shownNotice = res.getString(when {
                             // Claude's own box on the computer: only Claude's /rewind in its terminal (a session whose node
                             // declares no rewind of its own) has one to say this of; a runtime or Codex goes back itself (#6294).
-                            !done.inputCleared && on.capabilities?.rewind != true -> R.string.chat_rewind_input_kept
+                            !done.inputCleared && !on.assistant && on.capabilities?.rewind != true -> R.string.chat_rewind_input_kept
                             restore == RewindRestore.CodeAndConversation && !done.codeRestored -> R.string.chat_rewind_done_no_code_changes
                             done.codeRestored -> R.string.chat_rewind_done_code_and_conversation
                             else -> R.string.chat_rewind_done_conversation
                         })
                     } catch (e: CancellationException) { throw e }
                     catch (e: RewindFailure) {
-                        shownNotice = when (e.reason) {
-                            RewindFailure.Reason.HubUnsupported -> res.getString(R.string.chat_rewind_hub_unsupported)
-                            RewindFailure.Reason.NeedsFullDevice -> res.getString(R.string.chat_rewind_needs_full_device)
-                            RewindFailure.Reason.Refused -> res.getString(R.string.chat_rewind_failed,
-                                e.hubMessage ?: operationFeedback(e.cause ?: e).text.resolve(res))
-                        }
+                        shownNotice = rewindFailureMessage(e, res)
                     }
                     catch (e: Exception) { shownNotice = res.getString(R.string.chat_rewind_failed, operationFeedback(e).text.resolve(res)) }
                     finally {

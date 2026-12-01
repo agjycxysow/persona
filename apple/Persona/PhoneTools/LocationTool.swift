@@ -49,6 +49,7 @@ enum LocationTool {
         case .denied: throw ToolFailure(.denied, "位置 / Location") // i18n-ignore
         case .notDetermined: throw ToolFailure(.denied, "位置尚未授权 / Location access has not been requested yet") // i18n-ignore
         case .limited, .notNeeded: break
+        case .unavailable: throw ToolFailure(.unavailable, "此设备不支持定位 / Location is not available on this device") // i18n-ignore
         }
 
         let location: CLLocation

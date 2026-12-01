@@ -88,11 +88,11 @@ func (h *ShareHold) Release() {
 	}
 }
 
-// LockManagerMove takes the advisory lock alone, waiting up to wait for the managers holding its share to stop and
-// for the connections of a build from before (no application_name) to leave the database; ErrManagerBusy when they
-// did not. unlock lets it go.
+// LockManagerMove takes the advisory lock alone on a dedicated non-pooled connection, waiting up to wait for
+// the managers holding its share to stop and for the connections of a build from before (no application_name)
+// to leave the database; ErrManagerBusy when they did not. unlock lets it go.
 func (d *DB) LockManagerMove(ctx context.Context, wait time.Duration) (unlock func(), err error) {
-	c, err := d.pool.Acquire(ctx)
+	c, closeConn, err := d.dialDedicatedConn(ctx, "mgr-move")
 	if err != nil {
 		return nil, err
 	}
@@ -100,32 +100,38 @@ func (d *DB) LockManagerMove(ctx context.Context, wait time.Duration) (unlock fu
 	for {
 		var got bool
 		if err := c.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, managerMoveLock).Scan(&got); err != nil {
-			c.Release()
+			closeConn()
 			return nil, err
 		}
 		if got {
 			var older int
 			if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
 				AND pid <> pg_backend_pid() AND backend_type = 'client backend' AND coalesce(application_name, '') = ''`).Scan(&older); err != nil {
-				_, _ = c.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, managerMoveLock)
-				c.Release()
+				uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _ = c.Exec(uCtx, `SELECT pg_advisory_unlock($1)`, managerMoveLock)
+				cancel()
+				closeConn()
 				return nil, err
 			}
 			if older == 0 {
 				return func() {
-					_, _ = c.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, managerMoveLock)
-					c.Release()
+					uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_, _ = c.Exec(uCtx, `SELECT pg_advisory_unlock($1)`, managerMoveLock)
+					closeConn()
 				}, nil
 			}
-			_, _ = c.Exec(ctx, `SELECT pg_advisory_unlock($1)`, managerMoveLock)
+			uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = c.Exec(uCtx, `SELECT pg_advisory_unlock($1)`, managerMoveLock)
+			cancel()
 		}
 		if !time.Now().Before(deadline) {
-			c.Release()
+			closeConn()
 			return nil, fmt.Errorf("%w (waited %s)", ErrManagerBusy, wait)
 		}
 		select {
 		case <-ctx.Done():
-			c.Release()
+			closeConn()
 			return nil, ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}

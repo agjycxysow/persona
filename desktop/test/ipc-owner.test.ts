@@ -6,10 +6,9 @@ test("old hub-window cleanup cannot remove a replacement's IPC ownership", () =>
   const owner = new DesktopIPCOwner();
   const oldCleanup = owner.install();
   const newCleanup = owner.install();
-  oldCleanup();
+  assert.equal(oldCleanup(), false, "the retired window must not remove the replacement's process-wide channels");
   assert.equal(owner.active, true);
-  newCleanup();
+  assert.equal(newCleanup(), true, "the current window still owns its cleanup");
   assert.equal(owner.active, false);
-  newCleanup();
-  assert.equal(owner.active, false);
+  assert.equal(newCleanup(), false, "cleanup is idempotent");
 });

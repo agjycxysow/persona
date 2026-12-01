@@ -242,6 +242,7 @@ struct SettingsView: View {
             }
         }
         else if d.bool(forKey: "openAdvancedSettings") { p.append(SettingsPage.advanced) } // Settings › Advanced (#13395)
+        else if d.bool(forKey: "openLabsSettings") { p.append(SettingsPage.advanced); p.append(SettingsPage.labs) } // Settings › Advanced › Labs (#18885)
         else if d.bool(forKey: "openStorage") { p.append(SettingsPage.storage) }
         else if d.bool(forKey: "openNotificationSettings") { p.append(SettingsPage.notifications) }
         else if let page = d.string(forKey: "openAssistantPage") {
@@ -380,7 +381,7 @@ enum SettingsPage: Hashable {
     /// Settings › Connectors › the chat connector; `manager`: whose (Messages' Settings names the default's, whose
     /// account its chats follow; nil: the current assistant's).
     case feishu(manager: String? = nil)
-    case models, agents, appearance, about, pairing, computers
+    case models, agents, labs, appearance, about, pairing, computers
     /// Settings › Advanced (#13395): the rows Settings home leaves out (`SettingsCatalog.advanced`).
     case advanced
     /// Settings › Templates (#17129): shared JSON/link preview and the opt-in native Agent console.
@@ -496,6 +497,7 @@ private struct SettingsDestinations: ViewModifier {
         case .advanced: SettingsAdvancedPage()
         case .templates: NativeTemplatesView()
         case .agents: SettingsAgentView()
+        case .labs: LabsSettingsView()
         case .appearance: AppearanceSettingsPage()
         case .about: SettingsAboutPage()
         case .devExport: DevExportPage()
@@ -681,6 +683,8 @@ struct PhoneDataView: View {
             }
             // Reminders imported as to-dos (#4009): only while Persona may read Reminders (not while it is on but not asked yet).
             if isOn(.reminders) && status(.reminders).isUsable { RemindersImportSection() }
+            // The phone's calendar events on the to-dos calendar (#18857): read here only, asked for only here.
+            CalendarEventsSection()
             #endif
         }
         .themedPage()
@@ -728,6 +732,9 @@ struct PhoneDataView: View {
             s.isEnabled = true
             enabled[s] = true
             Haptics.tap()
+        } else if st == .unavailable {
+            s.isEnabled = false
+            enabled[s] = false
         } else {
             // Refused: iOS asks only once, so the rest is in its Settings; the switch stays off until it is allowed there.
             model.toast = Toast(String(localized: "Allow Persona to access \(s.title) in Settings"), style: .info)
@@ -815,6 +822,63 @@ private struct RemindersImportSection: View {
         picked = now
         UserDefaults.standard.set(Array(now).sorted(), forKey: RemindersImport.listsKey)
         RemindersImporter.shared.sync(model, force: true)
+    }
+}
+#endif
+
+#if os(iOS)
+/// Settings › Phone Data › Calendar: this iPhone's events on the to-dos calendar (#18857, `PhoneCalendarEvents`). Off by
+/// default. Turning it on asks for calendar access, the one place it is asked for (the calendar itself never asks);
+/// refused, it stays off and Settings opens where it can be allowed. Read on the phone only, never written back.
+private struct CalendarEventsSection: View {
+    @Environment(AppModel.self) private var model
+    @StoredValue(PhoneCalendarEvents.enabledKey) private var shown = false
+    @State private var asking = false
+
+    var body: some View {
+        Section {
+            HStack(spacing: Theme.Space.s) {
+                Toggle(isOn: Binding(get: { shown }, set: { on in Task { await set(on) } })) {
+                    Text("Show Events in the To-dos Calendar") // a switch's title: wraps at large sizes
+                }
+                .disabled(asking)
+                if asking { ProgressView() }
+            }
+            .accessibilityIdentifier("calendar-events-in-todos")
+        } header: {
+            Text("Calendar")
+        } footer: {
+            Text("This iPhone's calendar events appear in the to-dos calendar, read on this iPhone only: nothing goes to the hub, and nothing is written back to Calendar. iOS asks for calendar access when you turn this on. [Phone Events]")
+        }
+    }
+
+    private func set(_ on: Bool) async {
+        guard on else {
+            shown = false
+            return
+        }
+        #if DEBUG
+        // `-calendarSampleEvents YES`: made-up events, no access asked (the UI tests never meet the system's prompt)
+        if PhoneCalendarEvents.sampled {
+            shown = true
+            return
+        }
+        #endif
+        var status = await CalendarAccess.statusesOffMain().events
+        if status == .notDetermined {
+            asking = true
+            status = await CalendarAccess.requestEvents()
+            asking = false
+        }
+        if status == .granted {
+            shown = true
+            Haptics.tap()
+        } else {
+            // refused before, or only allowed to add events: the rest is in iOS Settings, and the switch stays off
+            shown = false
+            model.toast = Toast(String(localized: "Allow Persona to access \(String(localized: "Calendar")) in Settings"), style: .info)
+            if let url = URL(string: UIApplication.openSettingsURLString) { await UIApplication.shared.open(url) }
+        }
     }
 }
 #endif

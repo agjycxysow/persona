@@ -92,6 +92,9 @@ describe("New agent on a launcher that lists its permission modes", () => {
     act(() => button("完全访问").click());
     expect(choices(providerField())).toEqual([["跟随启动器", "false"], ["完全访问", "true"]]);
     expect(providerField()!.parentElement!.textContent).toContain("完全访问：编辑文件和执行命令均不会向你确认");
+    const summary = document.querySelector('[data-testid="new-agent-advanced"] summary')!;
+    expect(summary.textContent).toContain("完全访问");
+    expect(summary.textContent).not.toContain("计划模式");
     act(() => button("启动").click());
     expect(launched[0]).toMatchObject({ launcher: "grok", permissionMode: "bypassPermissions" });
     expect(localStorage.getItem("new.mode.mac")).toBe("plan");

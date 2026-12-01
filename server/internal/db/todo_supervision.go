@@ -293,7 +293,7 @@ func ReviewDoneTodoTx(ctx context.Context, tx pgx.Tx, id, reason string, accepte
 // ReviewTodo checks the repository revision used to verify delivery, then commits the ledger, closure and result
 // notice together. The final guard runs after the tentative writes, so a refusal also rolls back the notice.
 func (d *DB) ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *TodoSupervisionRow, notice *FeedRow, expected TodoReviewGuard, guard func() error) (row *TodoRow, closed bool, err error) {
-	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+	err = d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		row, closed, err = reviewDoneTodo(ctx, tx, id, reason, accepted, at, ledger, expected, d.todoState)
 		if err != nil {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -389,7 +390,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished).
 	s.noteFinishedDue(machine, finishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
 	s.attachViews(machine, list) // Session.view (fleet_views.go)
-	msg := assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list)}
+	msg := s.toldList(machine, list, &f.spaces)
 	// json.Marshal's bytes, encoded into the one buffer and compared with the list told last by length and SHA-256: a
 	// list that is the same (most of them) is not told again, and none of them is kept (#3197: 3.6 MB at 20 computers
 	// of 200 sessions, when each computer's last bytes were).
@@ -422,6 +423,15 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	s.liveChanged(false)
 	s.todoRunsChanged(machine) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
 	return list
+}
+
+// toldList is machine's list as fleet.sessions tells it the hub: its rows, those whose pushes are off, and the order of
+// the Agents list's spaces there, read off the rows' views with the hub's pins left out (spaceorder,
+// docs/protocol/agent-states.md "Space order"), which the hub merges with every other computer's by their keys. The
+// rows' views are attached; orders are the arrays the order is worked out in (the fleet's, under sentMu, or new ones).
+func (s *Service) toldList(machine string, list []proto.Session, orders *spaceorderadapt.Orders) assistantwire.FleetSessions {
+	return assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list),
+		Spaces: orders.FleetSpaces(machine, list, s.pinsNow())}
 }
 
 // decoratedApart is decorated told apart at mark (archiveApplied.apart): the rows the apps see, folded as the whole
@@ -641,6 +651,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			v := shown[list[i].SessionID]
 			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
 			list[i].ModelPick = v.ModelPick                                                         // what its next messages run on (model_pick.go)
+			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
 			// the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the
 			// turn ends, and the queue's actions are claude's (#4342).
@@ -652,6 +663,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				kept := slices.Clone(u) // the owner's messages that could not go in (undelivered.go, #10194)
 				list[i].Undelivered = &kept
 			}
+			s.applyAssistantRewindSwitch(context.Background(), &list[i])
 		} else if u := held[list[i].SessionID]; len(u) > 0 {
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
@@ -704,6 +716,23 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
+}
+
+// reconcileFoldedEffort aligns row.Effort with the active folded suffix effort when the session is already running a
+// model ID carrying that suffix (for example gemini-4-neon-high with model_pick {model: "gemini-4-neon", effort: "high"}),
+// preventing an older node or stale transcript mode from displaying the previous model's effort.
+func reconcileFoldedEffort(row *proto.Session) {
+	if row == nil || row.ModelPick == nil || row.ModelPick.Effort == "" || row.Model == "" {
+		return
+	}
+	base, suffixEffort, ok := splitEffortSuffix(proto.TrimModelWindow(row.Model))
+	if !ok || suffixEffort != row.ModelPick.Effort {
+		return
+	}
+	pickModel := proto.TrimModelWindow(row.ModelPick.Model)
+	if pickModel == base || pickModel == proto.TrimModelWindow(row.Model) {
+		row.Effort = suffixEffort
+	}
 }
 
 // decoratedSession is one of the machine's sessions as the apps get it. Each row is decorated on its own, so the one

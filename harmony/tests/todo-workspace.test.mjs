@@ -1203,3 +1203,29 @@ test('the phone related count uses proportional numerals wherever its translatio
     for(const count of [1,5,12,137])assert.equal(parts[0]+String(count)+parts[1],format.replace('{count}',String(count)));
   }
 });
+
+test('a parent to-do with running subtasks rolls up to working instead of not_started', async () => {
+  const parent = todo('todo_parent', { title: 'Parent umbrella goal' });
+  const child = todo('todo_child', {
+    title: 'Running child work',
+    part_of: 'todo_parent',
+    agents: [{ machine_id: 'm1', session_id: 's1', title: 'Worker' }],
+  });
+  const runningSession = session('s1', 'working', { updated_at: '2026-11-30T12:00:00Z' });
+  const { workspace } = await opened({ todos: [parent, child], sessions: [runningSession] });
+  const parentRow = workspace.items.find(item => item.id === 'todo_parent');
+  assert.ok(parentRow);
+  assert.equal(workspace.state(parentRow), 'working');
+  assert.equal(workspace.hasActiveSubtasks(parentRow), true);
+
+  const serverRolledParent = todo('todo_parent_v2', {
+    title: 'Server rolled parent',
+    child_summary: { total: 1, open: 1, needs_you: 0, working: 1, done: 0 },
+    view: { phase: 'working', section: 'working', reason: 'agent_running', rank: 0, steps: { done: 0, total: 1 } },
+  });
+  const { workspace: ws2 } = await opened({ todos: [serverRolledParent] });
+  const v2Parent = ws2.items.find(item => item.id === 'todo_parent_v2');
+  assert.ok(v2Parent);
+  assert.equal(ws2.state(v2Parent), 'working');
+  assert.equal(ws2.hasActiveSubtasks(v2Parent), true);
+});

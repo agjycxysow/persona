@@ -7,7 +7,7 @@ import { act, useEffect, useReducer } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Outgoing } from "./Composer";
-import type { Machine, Session } from "../../lib/types";
+import type { Item, Machine, Session } from "../../lib/types";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -753,6 +753,42 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     expect(bodies).toHaveLength(1);
     expect(action(t("chat-outboxbubbles.check"))).toBeDefined();
     expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
+  });
+
+  it("shows a lookup failure, then offers a same-ID retry when the hub confirms no operation", async () => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    let sending!: Promise<boolean>;
+    act(() => { sending = captured.onSend!({ text: "A message interrupted during reconnect", images: [] }); });
+    await flush();
+    answer(inDoubt());
+    await act(async () => void (await sending));
+    await returnToTab();
+    const id = bodies[0].client_msg_id;
+
+    const fetcher = vi.fn().mockResolvedValueOnce(json({ error: "lookup unavailable" }, 503))
+      .mockResolvedValueOnce(json({ error: "no such operation", code: "not_found" }, 404))
+      .mockResolvedValueOnce(json({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    expect(toast).toHaveBeenCalledWith(t("lib-outbox.delivery_check_failed"), "error");
+    expect(action(t("chat-outboxbubbles.retry"))).toBeUndefined();
+
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    expect(action(t("chat-outboxbubbles.check"))).toBeUndefined();
+    expect(action(t("chat-outboxbubbles.retry"))).toBeDefined();
+    expect(host.querySelector("[data-outbox] [role=alert]")?.textContent).toContain(t("lib-outbox.delivery_not_recorded"));
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method ?? "GET"])).toEqual([
+      [`/api/v1/ops/${id}`, "GET"], [`/api/v1/ops/${id}`, "GET"],
+    ]);
+
+    await act(async () => action(t("chat-outboxbubbles.retry"))!.click());
+    const [url, init] = fetcher.mock.calls[2];
+    expect(url).toBe("/api/v1/sessions/hub/c1/messages");
+    expect(JSON.parse(init.body)).toMatchObject({ ...bodies[0], client_msg_id: id });
+    expect(new Headers(init.headers).get("X-Persona-Op-Id")).toBe(id);
+    expect(failed()).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   it("a late Check answer settles only its original bubble, never the next chat or its draft", async () => {
@@ -1660,5 +1696,99 @@ describe("a message to an Agent whose computer is away", () => {
     captured.session = { ...agentRow, undelivered: [{ ...held, error: undefined }] };
     await shown();
     expect(host.querySelector('[data-undelivered="k1"] [role="status"] span')?.textContent).toBe(t("chat-undeliveredbubbles.held_waiting", { computer: "Synthetic laptop" }));
+  });
+});
+
+describe("Assistant send UX continuity", () => {
+  const prevItems = transcript.items;
+  afterEach(() => {
+    transcript.items = prevItems;
+    captured.features = [];
+  });
+
+  it("keeps the sending bubble solid and Processing feedback continuous across WS working before HTTP 200 and echo", async () => {
+    let resolvePost!: (r: Response) => void;
+    let clientMsgId = "";
+    captured.features = ["message_send_state"];
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      assistant: true,
+      capabilities: { send: true },
+      status: "idle",
+      state: "idle",
+    } as Session;
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Earlier turn", ts: "2026-11-30T10:00:00Z" },
+      { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Done", ts: "2026-11-30T10:00:01Z" },
+    ];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/messages")) {
+        clientMsgId = String(JSON.parse(String(init?.body ?? "{}")).client_msg_id ?? "");
+        return new Promise<Response>((resolve) => { resolvePost = resolve; });
+      }
+      return Promise.resolve(json({}));
+    }));
+
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    let sendPromise!: Promise<boolean>;
+    act(() => { sendPromise = captured.onSend!({ text: "Check this carefully", images: [] }); });
+    await flush();
+
+    // 1. Online sending bubble stays solid (no opacity-60) and immediate feedback shows "sending".
+    const sendingBubble = host.querySelector('[data-send-state="sending"] [data-hit-target]');
+    expect(sendingBubble).not.toBeNull();
+    expect(sendingBubble?.className).not.toContain("opacity-60");
+    expect(host.querySelector("[data-message-feedback]")?.getAttribute("data-message-feedback")).toBe("sending");
+
+    // 2. Hub receipt moves feedback to "processing".
+    act(() => {
+      receiveMessageSend({
+        type: "message_send_state",
+        machine_id: "hub",
+        session_id: "c1",
+        client_msg_id: clientMsgId,
+        state: "processing",
+        at: "2026-11-30T10:00:02.000000001Z",
+      });
+    });
+    await flush();
+    expect(host.querySelector("[data-message-feedback]")?.getAttribute("data-message-feedback")).toBe("processing");
+
+    // 3. Hub pushes `working` before HTTP 200 and before transcript echo (handoffAuthority clears sendFeedback):
+    //    Assistant chat has no dock bar, so Processing must stay continuously mounted with zero blank gap.
+    const workingRow = {
+      ...captured.session!,
+      status: "working" as const,
+      state: "working" as const,
+      state_since: "2026-11-30T10:00:02Z",
+    };
+    captured.session = workingRow;
+    act(() => { applyCompleteSessions([workingRow]); });
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(host.querySelector('[data-work-group="live"]')).toBeNull();
+    expect(host.querySelector("[data-message-feedback]")?.getAttribute("data-message-feedback")).toBe("processing");
+    expect(host.querySelector('[data-send-state="sending"] [data-hit-target]')?.className).not.toContain("opacity-60");
+
+    // 4. HTTP 200 resolves while transcript echo still hasn't arrived: still solid and Processing stays visible.
+    resolvePost(json({ ok: true }));
+    await act(async () => void (await sendPromise));
+    await flush();
+    expect(host.querySelector("[data-message-feedback]")?.getAttribute("data-message-feedback")).toBe("processing");
+
+    // 5. Transcript echo arrives -> live work group mounts and Processing hands off cleanly in place.
+    transcript.items = [
+      ...(transcript.items as Item[]),
+      { id: "u2#0", seq: 3, role: "user", kind: "text", text: "Check this carefully", client_msg_id: clientMsgId, ts: "2026-11-30T10:00:02Z" } as Item,
+    ];
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(host.querySelector('[data-work-group="live"]')).not.toBeNull();
+    expect(host.querySelector("[data-message-feedback]")).toBeNull();
   });
 });

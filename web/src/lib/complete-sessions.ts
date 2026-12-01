@@ -29,6 +29,8 @@ export class CompleteSessions {
   private rows = new Map<string, Session>();
   private list: Session[] = [];
 
+  constructor(private readonly machineId?: string) {}
+
   /** The revision this copy is complete through; a hint carrying it brings nothing new. */
   holds(revision: unknown): boolean {
     return typeof revision === "string" && revision !== "" && revision === this.checkpoint;
@@ -49,6 +51,7 @@ export class CompleteSessions {
 
   private page(params: Record<string, string>, signal?: AbortSignal) {
     const query = new URLSearchParams({ summary: "0", limit: String(COMPLETE_PAGE_LIMIT), ...params });
+    if (this.machineId) query.set("machine_id", this.machineId);
     return api<Partial<ListPage<Session>>>(`/sessions?${query}`, { signal });
   }
 

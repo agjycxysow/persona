@@ -30,6 +30,8 @@ var errPlanNotOpen = errors.New("this plan was already started or dismissed")
 // planInvalid is a start the user's edits make impossible as they are (a model that is no model id): 400.
 type planInvalid struct{ error }
 
+func (e planInvalid) Unwrap() error { return e.error }
+
 // startPlan opens a todo for each task of the open plan id (edits, when given, replace the tasks' fields the user can
 // change) and starts their agents in the background; remember lets this kind start without asking next time.
 // On the owner's own Start (ownerStart) that also lets the scheduled task whose round planned it start these kinds by
@@ -39,7 +41,11 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 	return s.startPlanWithRelease(ctx, id, edits, remember, nil)
 }
 
-func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, release *TaskPlan) (*TaskPlan, error) {
+type automaticPlanRelease struct {
+	replacement *TaskPlan
+}
+
+func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, automatic *automaticPlanRelease) (_ *TaskPlan, err error) {
 	// An automatic start and a delayed tap must share one admission and its saved result.
 	s.tasks.planStarts.acquire(id)
 	defer s.tasks.planStarts.release(id)
@@ -53,14 +59,30 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	if ownerStarts(ctx) && p.State == planStarted {
 		return p, nil
 	}
-	if p.State != planOpen {
+	from := p.State
+	if from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
 		return nil, errPlanNotOpen
 	}
-	if release != nil {
+	var retryVersion *time.Time
+	admitted := false
+	if automatic != nil && automatic.replacement != nil {
+		release := automatic.replacement
 		if !p.UpdatedAt.Equal(release.UpdatedAt) {
 			return nil, errPlanNotOpen
 		}
 		p.Tasks = release.Tasks
+		if from == planStarted {
+			version := p.UpdatedAt
+			retryVersion = &version
+		}
+		// Take a copy before admission resolves workspaces and fills the task's launch fields.
+		attempt := *p
+		attempt.Tasks = slices.Clone(p.Tasks)
+		defer func() {
+			if err != nil && !admitted {
+				s.recordAutomaticStartFailure(ctx, &attempt, retryVersion, err)
+			}
+		}()
 	}
 	supervisors := make([]string, len(p.Tasks))
 	for i := range p.Tasks {
@@ -69,7 +91,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 	}
 	// A waiting card can gain a matching task or repository link after planning.
-	if err := s.checkPlanRepositoryDuplicates(ctx, p.Tasks); err != nil {
+	if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, p.Tasks, s.modelLedOrchestration(ctx)); err != nil {
 		return nil, planInvalid{err}
 	}
 	for i := range p.Tasks {
@@ -97,6 +119,9 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 		p.Tasks[i].normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 		p.Tasks[i].Machine = strings.TrimSpace(p.Tasks[i].Machine)
+		if err := validatePlacementForceReason(&p.Tasks[i]); err != nil {
+			return nil, planInvalid{err}
+		}
 		if err := s.normalizePlacementConstraints(ctx, &p.Tasks[i]); err != nil {
 			return nil, planInvalid{err}
 		}
@@ -207,8 +232,14 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 	}
 	// Waiting cards may have changed, or gained a conflicting association, since planning.
-	if err := s.checkPlanRepositoryDuplicates(ctx, p.Tasks); err != nil {
+	if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, p.Tasks, s.modelLedOrchestration(ctx)); err != nil {
 		return nil, planInvalid{err}
+	}
+	// Recheck every explicit target before the plan changes state or any to-do/session is created.
+	for i := range p.Tasks {
+		if err := s.enforcePlacementMachineVerdict(ctx, &p.Tasks[i], p.Tasks[i].Machine, true); err != nil {
+			return nil, err
+		}
 	}
 	p.State = planStarted
 	for i := range p.Tasks {
@@ -220,7 +251,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 			p.Tasks[i].grantSchedule = p.Tasks[i].Schedule // added once admission fixed the folder (startTaskAgent)
 		}
 	}
-	ok, err := s.movePlan(ctx, p, planOpen)
+	ok, err := s.movePlanVersion(ctx, p, from, retryVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +267,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}
 		return nil, errPlanNotOpen
 	}
+	admitted = true
 	planOwners := map[string]Todo{}
 	planQueuedKeys := map[string]bool{}
 	pendingPlacementBatchSize := 0
@@ -497,6 +529,49 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		s.drainWorkspaceQueue(ctx, target.machine, target.path)
 	}
 	return p, nil
+}
+
+// recordAutomaticStartFailure settles an attempt before it creates any to-do. Keep the result on the plan so clients
+// can show the normal failed handoff and reconnecting clients see the same outcome.
+func (s *Service) recordAutomaticStartFailure(ctx context.Context, plan *TaskPlan, previous *time.Time, cause error) {
+	if errors.Is(cause, errPlanNotOpen) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	from := plan.State
+	plan.State = planStarted
+	reason := automaticStartFailureText(s.lang(ctx), cause)
+	for i := range plan.Tasks {
+		plan.Tasks[i].Error = reason
+		plan.Tasks[i].automaticStartFailed = true
+	}
+	if moved, err := s.movePlanVersion(ctx, plan, from, previous); err != nil {
+		s.logf("plan %s: record automatic start failure: %v", plan.ID, err)
+	} else if moved {
+		s.publishTaskPlan(ctx, plan)
+	}
+}
+
+func automaticStartFailureText(lang i18n.Lang, err error) string {
+	var invalid planInvalid
+	if errors.As(err, &invalid) {
+		err = invalid.error
+	}
+	var overlap dispatchOverlap
+	var message *i18n.Message
+	switch {
+	case errors.As(err, &overlap):
+		return i18n.T(lang, "assistant-tasks.automatic_start_overlap")
+	case errors.Is(err, context.DeadlineExceeded):
+		return i18n.T(lang, "assistant-tasks.automatic_start_timeout")
+	case errors.As(err, &message) && len(message.Args) == 0:
+		return message.Text(lang)
+	case invalid.error != nil:
+		return i18n.T(lang, "assistant-tasks.automatic_start_invalid")
+	default:
+		return i18n.T(lang, "assistant-tasks.automatic_start_unavailable")
+	}
 }
 
 // applyTodosV2DispatchDefaults stores direction at approval and applies the Labs audience default.
@@ -1453,6 +1528,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	launched := err == nil
 	linkedDone := false
 	if !launched && t.Dispatch != nil {
+		if t.tierChoice == nil || !t.tierChoice.quotaBlocked {
+			t.Dispatch.QuotaNote = ""
+		}
 		// A failed start keeps its dispatch, with the candidate's failed starts in a row, for the next try to read
 		// (candidate_keep.go: three re-pick).
 		write, stop := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)

@@ -10,11 +10,14 @@ let package = Package(
     name: "PersonaLink",
     defaultLocalization: "en",
     platforms: [.macOS(.v15)],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.0"),
+    ],
     targets: [
         // Resources: the String Catalog (en / zh-Hans / ja, `linkText`) and the helper's icons
         // (scripts/assets/make_icon.py link); mac-link.sh copies the resource bundle into the app.
         // NativeCompatibility.swift links apple/Shared/NativeStateMigration.swift for the previous name's state root.
-        .executableTarget(name: "PersonaLink", path: "Sources/PersonaLink", resources: [.process("Resources")],
+        .executableTarget(name: "PersonaLink", dependencies: [.product(name: "Sparkle", package: "Sparkle")], path: "Sources/PersonaLink", resources: [.process("Resources")],
                           swiftSettings: [.define("NATIVE_MIGRATION_STORAGE_ONLY")]),
         .testTarget(name: "PersonaLinkTests", dependencies: ["PersonaLink"], path: "Tests/PersonaLinkTests"),
     ],

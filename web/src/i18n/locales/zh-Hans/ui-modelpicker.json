@@ -1,6 +1,7 @@
 {
   "not_in_list": "未在列表中",
   "default": "默认",
+  "current_default": "当前默认",
   "loading": "正在加载模型列表…",
   "load_failed": "无法加载模型列表",
   "retry": "重试",

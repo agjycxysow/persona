@@ -2,6 +2,7 @@ package persona.core.contracts
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -11,10 +12,12 @@ class DevProbeTest {
     @After fun cleanUp() = DevProbe.resetForTest()
 
     @Test fun pagesRestoreAndMetricsFlowOnlyWhileInstalled() {
+        assertFalse(DevProbe.isActive)
         DevProbe.tab("assistant")
         DevProbe.request("GET", "https://private.example.com/api/v1/sessions?token=off", 200, 1, 1, 1)
         val sink = RecordingSink()
         DevProbe.install(sink)
+        assertTrue(DevProbe.isActive)
         assertEquals(listOf("assistant"), sink.pages)
 
         val chat = DevProbe.enter("chat")
@@ -31,6 +34,7 @@ class DevProbeTest {
         assertEquals(listOf("connected"), sink.sockets)
 
         DevProbe.install(null)
+        assertFalse(DevProbe.isActive)
         DevProbe.request("GET", "/api/v1/sessions", 500, 0, 0, 1)
         DevProbe.frame("sessions", 1)
         DevProbe.socket("dropped")

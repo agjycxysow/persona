@@ -225,6 +225,19 @@ func (s *Service) recheckDigestTarget(ctx context.Context, cfg Settings, g super
 	return s.digestConversation(ctx, cfg, g, s.recheckDigestTo(ctx, cfg, g))
 }
 
+// queuedDigestTarget is the conversation signal g of msg, queued for conversation to, belongs in now. An Outbox-owned
+// relay always waits in the queue that immediate dispatch chose (deliverDigest), so it cannot be a relay queued for
+// an unmarked legacy supervisor before the main-supervision default: while dispatch would still send g to to, it
+// stays there, as it did when it went in directly (#19003). Every other relay keeps recheckDigestTarget's answer:
+// the supervisor-timeout escalation and a legacy side's own drain depend on the recorded supervisor (#19050).
+func (s *Service) queuedDigestTarget(ctx context.Context, cfg Settings, to string, msg relayMsg, g superviseSignal) string {
+	target := s.recheckDigestTarget(ctx, cfg, g)
+	if msg.TodoDeliveryID != "" && target != "" && target != to && s.digestTarget(ctx, cfg, g) == to {
+		return to
+	}
+	return target
+}
+
 // Recheck structured queue entries at the last delivery boundary. Unknown task state keeps the original queue.
 // Legacy text-only entries retain their behavior; their task facts cannot safely be reconstructed from prose.
 func (s *Service) recheckQueuedDigest(ctx context.Context, to string, msg relayMsg) (relayMsg, bool, bool) {
@@ -348,7 +361,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 					}
 				}
 			}
-			target := s.recheckDigestTarget(ctx, here, g)
+			target := s.queuedDigestTarget(ctx, here, to, msg, g)
 			if target == "" {
 				return msg, false, true, false
 			}

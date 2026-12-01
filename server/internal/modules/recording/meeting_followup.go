@@ -3,7 +3,6 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // After the meeting: the follow-up (docs/assistant/meeting-minutes.md "After the meeting: the follow-up"). The
@@ -106,6 +107,7 @@ func (s *Recordings) followupSend(ctx context.Context, e *kb.Engine, id string, 
 		return recordingwire.ConvView{}, false, err
 	}
 	msgID := "followup-" + msg.ID
+	opID := recordingwire.MeetingFollowupOpID(msg.ID)
 	if f := m.Followup; f != nil && f.Pending {
 		// A creation a restart left unsettled: the node's conversation under that id is the one (made by this call,
 		// its message went with it); else a call other than the one making it drops the record and makes it now, and
@@ -113,43 +115,43 @@ func (s *Recordings) followupSend(ctx context.Context, e *kb.Engine, id string, 
 		found, ok := s.followupFound(ctx, id, f)
 		found.OpID = f.OpID // the call that made it
 		switch {
-		case ok && f.OpID == msg.ID:
+		case ok && f.OpID == opID:
 			s.followupSet(e, id, &found)
-			return recordingwire.ConvView{MachineID: found.MachineID, SessionID: found.SessionID}, true, nil
+			return recordingwire.ConvView{MachineID: found.MachineID.String(), SessionID: found.SessionID.String()}, true, nil
 		case ok:
 			m.Followup = &found
 			s.followupSet(e, id, &found)
-		case f.OpID != msg.ID:
+		case f.OpID != opID:
 			m.Followup = nil
 			s.followupSet(e, id, nil)
 		}
 	}
 	if f := m.Followup; f != nil && !f.Pending && f.SessionID != "" {
-		if f.OpID == msg.ID {
+		if f.OpID == opID {
 			// The call that made it, repeated (its answer lost, its receipt left unknown): its words went with the
 			// creation; nothing is sent again.
-			return recordingwire.ConvView{MachineID: f.MachineID, SessionID: f.SessionID}, true, nil
+			return recordingwire.ConvView{MachineID: f.MachineID.String(), SessionID: f.SessionID.String()}, true, nil
 		}
-		p := map[string]any{"session_id": f.SessionID, "text": msg.Text, "client_msg_id": msgID}
+		p := map[string]any{"session_id": f.SessionID.String(), "text": msg.Text, "client_msg_id": msgID}
 		if len(msg.Images) > 0 {
 			p["images"] = msg.Images
 		}
-		s.UserSpoke(ctx, SessionRef{MachineID: f.MachineID, SessionID: f.SessionID})
-		params, err := s.SendParams(ctx, SendParams{MachineID: f.MachineID, SessionID: f.SessionID, Params: p})
+		s.UserSpoke(ctx, SessionRef{MachineID: f.MachineID.String(), SessionID: f.SessionID.String()})
+		params, err := s.SendParams(ctx, SendParams{MachineID: f.MachineID.String(), SessionID: f.SessionID.String(), Params: p})
 		if err != nil {
 			return recordingwire.ConvView{}, false, err
 		}
-		if err := s.sendOnce(ctx, f.MachineID, params); err != nil {
+		if err := s.sendOnce(ctx, f.MachineID.String(), params); err != nil {
 			return recordingwire.ConvView{}, false, err
 		}
-		return recordingwire.ConvView{MachineID: f.MachineID, SessionID: f.SessionID}, false, nil
+		return recordingwire.ConvView{MachineID: f.MachineID.String(), SessionID: f.SessionID.String()}, false, nil
 	}
 	machine := s.settings(ctx).MachineID
 	if machine == "" {
 		return recordingwire.ConvView{}, false, s.missingAssistantMachine(ctx)
 	}
 	want := meetingSessionID(id, partFollowup)
-	pending := &recordingwire.MeetingFollowup{MachineID: machine, SessionID: want, Pending: true, OpID: msg.ID}
+	pending := &recordingwire.MeetingFollowup{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(want), Pending: true, OpID: opID}
 	if !s.followupSet(e, id, pending) {
 		return recordingwire.ConvView{}, false, errors.New("the meeting could not be written")
 	}
@@ -160,7 +162,7 @@ func (s *Recordings) followupSend(ctx context.Context, e *kb.Engine, id string, 
 		return recordingwire.ConvView{}, false, err
 	}
 	s.titleFixed(sess.MachineID, sess.SessionID, rec.StartedAt, titleMeeting, feedMeetingName(rec, s.location(ctx)))
-	made := &recordingwire.MeetingFollowup{MachineID: sess.MachineID, SessionID: sess.SessionID, OpID: msg.ID}
+	made := &recordingwire.MeetingFollowup{MachineID: wireids.MachineID(sess.MachineID), SessionID: wireids.SessionID(sess.SessionID), OpID: opID}
 	s.followupSet(e, id, made)
 	return recordingwire.ConvView{MachineID: sess.MachineID, SessionID: sess.SessionID}, true, nil
 }
@@ -177,12 +179,12 @@ func (s *Recordings) followupSet(e *kb.Engine, id string, f *recordingwire.Meeti
 // followupFound is the follow-up a pending creation f made, when there is one: the conversation under its id on its
 // computer, else one whose origin says it is this recording's follow-up (a node that started it under its own id).
 func (s *Recordings) followupFound(ctx context.Context, id string, f *recordingwire.MeetingFollowup) (recordingwire.MeetingFollowup, bool) {
-	if _, ok := s.session(ctx, f.MachineID, f.SessionID); ok {
+	if _, ok := s.session(ctx, f.MachineID.String(), f.SessionID.String()); ok {
 		return recordingwire.MeetingFollowup{MachineID: f.MachineID, SessionID: f.SessionID}, true
 	}
 	for _, o := range s.originsOf(ctx, OriginMeetingFollowup) {
 		if o.ref == id {
-			return recordingwire.MeetingFollowup{MachineID: o.machine, SessionID: o.session}, true
+			return recordingwire.MeetingFollowup{MachineID: wireids.MachineID(o.machine), SessionID: wireids.SessionID(o.session)}, true
 		}
 	}
 	return recordingwire.MeetingFollowup{}, false

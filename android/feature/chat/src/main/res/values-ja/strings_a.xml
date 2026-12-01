@@ -24,7 +24,6 @@
     <string name="chat_delivery_invalid">メッセージの内容が要件を満たしていません</string>
     <string name="chat_delivery_out_of_scope">このモデルプロバイダーはこのコンピューターで使う設定になっていません。設定 › モデルプロバイダー で使うコンピューターを変更できます。</string>
     <string name="chat_delivery_refused">コンピューターがこのメッセージを受け付けませんでした</string>
-    <string name="chat_delivery_delivered_waiting">配信済み、チャット履歴を待っています</string>
     <string name="chat_delivery_cancel">送信を取消</string>
     <string name="chat_delivery_edit">戻して編集</string>
     <string name="chat_delivery_retry">再試行</string>

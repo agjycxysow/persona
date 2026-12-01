@@ -48,7 +48,8 @@ vi.mock("../../lib/inbox-sources", async (original) => ({
 import { connectModuleHub, resetModulesForTest } from "../../core/module-host";
 import { forgetModuleSwitches } from "../../core/module-switch";
 import { initI18n } from "../../i18n";
-import { KIND_FILTERS, resetInboxForTests } from "../../lib/inbox";
+import { resetInboxForTests } from "../../lib/inbox";
+import { KIND_FILTERS } from "../../lib/inbox-page";
 import { resetMailForTests } from "../../lib/mail";
 import { resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
 import { reset, getState } from "../../lib/store";

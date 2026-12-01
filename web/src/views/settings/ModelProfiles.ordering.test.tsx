@@ -19,8 +19,9 @@ import { ModelProfiles } from "./ModelProfiles";
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 window.matchMedia ??= ((media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} })) as typeof window.matchMedia;
 
-type Call = { method: string; path: string; headers: Headers; answer: (response: Response) => void };
+type Call = { method: string; path: string; headers: Headers; answer: (response: Response) => void; answered?: boolean };
 let host: HTMLDivElement, root: Root, calls: Call[];
+let currentActive = "performance";
 const unauthorized = vi.fn(), onChanged = vi.fn();
 const data = (active: string, revision: number | undefined = 1) => ({
   ...(revision === undefined ? {} : { revision }), active,
@@ -36,16 +37,29 @@ const writes = () => calls.filter((c) => c.method === "POST");
 const lastRead = () => reads().at(-1)!;
 const dialog = () => document.querySelector('[role="dialog"]')!;
 const alert = () => document.querySelector('[role="alert"]');
-async function answerRaw(call: Call, response: Response) { expect(call).toBeTruthy(); await act(async () => call.answer(response)); await flush(); }
-async function answer(call: Call, value: unknown, status = 200) { await answerRaw(call, Response.json(value, { status })); }
+async function answerRaw(call: Call, response: Response) { expect(call).toBeTruthy(); call.answered = true; await act(async () => call.answer(response)); await flush(); }
+async function answer(call: Call, value: unknown, status = 200) {
+ if (value && typeof value === "object" && "profiles" in value && "active" in value && typeof value.active === "string") currentActive = value.active;
+ await answerRaw(call, Response.json(value, { status }));
+}
 async function event() { await act(async () => hub.events.forEach((listener) => listener())); await flush(); }
 async function render(manager = "assistant") { await act(async () => root.render(<ModelProfiles manager={manager} onChanged={onChanged} />)); await flush(); }
 async function select(id: string) { await act(async () => row(id).click()); await flush(); expect(dialog()).toBeTruthy(); }
-async function apply(id = "economy") { await select(id); await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush(); }
+async function answerApplyRead() {
+ const pending = [...calls].reverse().find((call) => call.method === "GET" && !call.answered && call.path.endsWith("/model-profiles"));
+ if (pending) await answer(pending, data(currentActive));
+}
+async function apply(id = "economy") {
+ await select(id);
+ await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush();
+ // Apply first re-reads the latest profile so a stale row cannot choose which permissions to preserve.
+ await answerApplyRead();
+ await flush();
+}
 async function rollback() { await act(async () => button(t("settings-modelprofiles.rollback"), host).click()); await flush(); }
 
 beforeEach(async () => {
-  localStorage.clear(); resetManagerChoice(); setToken("synthetic-A"); calls = []; hub.events.clear(); hub.reload.mockClear(); unauthorized.mockClear(); onChanged.mockClear();
+  localStorage.clear(); resetManagerChoice(); setToken("synthetic-A"); calls = []; currentActive = "performance"; hub.events.clear(); hub.reload.mockClear(); unauthorized.mockClear(); onChanged.mockClear();
   handleUnauthorized(unauthorized); await initI18n();
   // Deliberately ignore AbortSignal: a retired transport can still complete.
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((resolve) => calls.push({
@@ -145,7 +159,7 @@ describe("model profile freshness", () => {
     expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Synthetic switch refusal");
     await answer(lastRead(), data("performance"));
     expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Synthetic switch refusal");
-    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush();
+    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush(); await answerApplyRead(); await flush();
     expect(writes()).toHaveLength(2); await answer(writes()[1], data("economy"));
     expect(dialog()).toBeNull(); expect(active("economy")).toBe(true); expect(alert()).toBeNull();
   });
@@ -157,7 +171,7 @@ describe("model profile freshness", () => {
     expect(button(t("settings-modelprofiles.apply"), dialog()).disabled).toBe(true);
     await answer(writes()[0], data("performance"));
     expect(dialog().textContent).toContain("economy"); expect(button(t("settings-modelprofiles.apply"), dialog()).disabled).toBe(false);
-    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush();
+    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush(); await answerApplyRead(); await flush();
     expect(writes()).toHaveLength(2); await answer(writes()[1], data("economy"));
     expect(active("economy")).toBe(true);
   });
@@ -244,7 +258,7 @@ describe("profile ownership and authentication", () => {
     await answer(first, data("economy")); expect(onChanged).not.toHaveBeenCalled();
     expect(button(t("settings-modelprofiles.apply"), dialog()).disabled).toBe(false);
     await answer(lastRead(), data("economy")); expect(active("economy")).toBe(true);
-    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush();
+    await act(async () => button(t("settings-modelprofiles.apply"), dialog()).click()); await flush(); await answerApplyRead(); await flush();
     expect(writes()).toHaveLength(2); await answer(writes()[1], data("economy")); expect(onChanged).toHaveBeenCalledOnce();
   });
 

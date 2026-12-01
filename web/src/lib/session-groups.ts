@@ -67,6 +67,8 @@ export interface SessionGroup {
   needs: number;
   /** A project's remote as its computer spells it (`host/path`). */
   origin?: string;
+  /** The hub's space id, when the heading identifies one space on one computer. */
+  spaceId?: string;
   /** A project's directories, most used first, or a space's computer. Empty for a group the hub did not place. */
   places: GroupPlace[];
   /** The sessions with no folder or in no space: listed after the others. */
@@ -129,7 +131,7 @@ export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "g
     const pair = listPair(s.machine_id, s.id);
     return {
       key: pair, name: s.id ? s.name || s.id : t("paged-agents.no_space"), count: s.total, needs: s.needs_you ?? 0, rest: !s.id || undefined,
-      members: [pair], filters: { space: [pair] }, places: [{ machine: s.machine_id, path: s.id ? s.path ?? "" : "", count: s.total }],
+      spaceId: s.id || undefined, members: [pair], filters: { space: [pair] }, places: [{ machine: s.machine_id, path: s.id ? s.path ?? "" : "", count: s.total }],
     };
   })).sort(byGroupPlace);
 }

@@ -214,12 +214,7 @@ func (d *DB) ReportConcern(ctx context.Context, r TodoDecisionRow, reason string
 // it), and returns it as listed. ErrDecisionNotFound when id is not the todo's, ErrDecisionSupersede as for
 // InsertTodoDecision.
 func (d *DB) SetTodoDecisionSupersedes(ctx context.Context, todoID, id, supersedesID string, at time.Time) (*TodoDecisionRow, error) {
-	conn, err := d.pool.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Release()
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	err := d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var createdAt time.Time
 		err := tx.QueryRow(ctx, `SELECT created_at FROM todo_decisions WHERE id = $1 AND todo_id = $2 FOR UPDATE`, id, todoID).Scan(&createdAt)
 		if errors.Is(err, pgx.ErrNoRows) {

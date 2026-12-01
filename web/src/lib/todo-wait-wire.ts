@@ -124,3 +124,89 @@ export interface TodoWait {
    */
   step?: string;
 }
+
+/**
+ * A bound repository ID, or the canonical host and path of an unbound repository.
+ */
+export type TodoRepositoryID = string & { readonly __brand: "TodoRepositoryID" };
+/** A TodoRepositoryID from its raw string. */
+export function todoRepositoryID(raw: string): TodoRepositoryID {
+  return raw as TodoRepositoryID;
+}
+
+/**
+ * One persisted blocker edge.
+ */
+export type TodoBlockerID = string & { readonly __brand: "TodoBlockerID" };
+/** A TodoBlockerID from its raw string. */
+export function todoBlockerID(raw: string): TodoBlockerID {
+  return raw as TodoBlockerID;
+}
+
+/**
+ * The identity selected for the primary wait.
+ */
+export type TodoWaitTargetKind = "pull_request" | "todo" | "blocker" | "external_target";
+export const TODO_WAIT_TARGET_KINDS: readonly TodoWaitTargetKind[] = ["pull_request", "todo", "blocker", "external_target"];
+
+/** A TodoWaitTargetKind this app does not know, kept as it came. */
+export interface UnknownTodoWaitTargetKind {
+  unknown: string;
+}
+
+/** A raw TodoWaitTargetKind: one this app knows, or UnknownTodoWaitTargetKind with the raw value. */
+export function parseTodoWaitTargetKind(raw: string): TodoWaitTargetKind | UnknownTodoWaitTargetKind {
+  const known = TODO_WAIT_TARGET_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownTodoWaitTargetKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The manager-selected wait with its exact identity. The canonical repo_key and pr_number distinguish equal pull
+ * request numbers in different repositories.
+ */
+export interface TodoPrimaryWait {
+  /** What kind of wait holds the to-do. */
+  kind: TodoWaitKind;
+  /**
+   * Who or what target the to-do waits on (person or reviewer name, PR label, external target, another Agent, linked
+   * to-do title, or run title); absent when none is named.
+   */
+  waiting_on?: string;
+  /** Plain one-line description of what the to-do waits for; absent when kind and waiting_on say it alone. */
+  reason?: string;
+  /** Observable event, check, or follow-up trigger that wakes the to-do; absent when none is recorded. */
+  wake_condition?: string;
+  /**
+   * Absolute RFC 3339 UTC time when the hub or limit is next scheduled to wake the to-do; absent for purely
+   * event-driven waits with no scheduled wake before their deadline.
+   */
+  wake_at?: string;
+  /** Absolute RFC 3339 UTC deadline or fallback check-in time; absent when there is no deadline. */
+  until?: string;
+  /** Absolute RFC 3339 UTC time when the current wait began; absent when unknown. */
+  since?: string;
+  /** Link to the pull request, review, issue, or external source; absent when none. */
+  url?: string;
+  /** Linked to-do ID that this task waits on when kind is todo_handoff; absent otherwise. */
+  handoff_todo_id?: TodoID;
+  /** Sent request details backing a person_reply or merge_review wait; absent otherwise. */
+  contact?: TodoWaitContact;
+  /**
+   * Structured reasons an open PR is still waiting to merge (when kind is pr_merge); absent when none are reported.
+   */
+  pr_blockers?: TodoWaitPRBlocker[];
+  /**
+   * Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
+   */
+  step?: string;
+  target_kind: TodoWaitTargetKind;
+  repo_id?: TodoRepositoryID;
+  repo_key?: string;
+  pr_number?: number;
+  todo_id?: TodoID;
+  blocker_id?: TodoBlockerID;
+}

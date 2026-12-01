@@ -64,7 +64,7 @@ func (s *Service) CallJSON(ctx context.Context, name string, args json.RawMessag
 		}
 		out := accountsJSON{Accounts: make([]accountJSON, 0, len(accounts))}
 		for _, a := range accounts {
-			out.Accounts = append(out.Accounts, accountJSON{ID: a.ID, Name: a.Name, Provider: a.Provider, Email: a.Email})
+			out.Accounts = append(out.Accounts, accountJSON{ID: a.ID.String(), Name: a.Name, Provider: a.Provider, Email: a.Email})
 		}
 		data = out
 	case ToolSearch:
@@ -86,7 +86,7 @@ func (s *Service) CallJSON(ctx context.Context, name string, args json.RawMessag
 }
 
 func messageData(m MailSummary) messageJSON {
-	out := messageJSON{ID: m.MessageID, MessageID: m.MessageID, AccountID: m.AccountID, Mailbox: m.Mailbox, UID: m.UID, Title: m.Subject,
+	out := messageJSON{ID: m.MessageID.String(), MessageID: m.MessageID.String(), AccountID: m.AccountID.String(), Mailbox: m.Mailbox, UID: m.UID, Title: m.Subject,
 		Sender: m.From.Name, SenderEmail: m.From.Email, To: m.To, Time: m.Date, Body: m.Snippet, Seen: m.Seen, Flagged: m.Flagged,
 		HasAttachments: m.HasAttach}
 	if out.ID == "" {

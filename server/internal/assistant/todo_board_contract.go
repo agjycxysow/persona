@@ -6,12 +6,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -19,16 +19,16 @@ func todoPrimaryWait(wait *assistantwire.TodoWait, blocker assistantwire.TodoBlo
 	if wait == nil {
 		return nil
 	}
-	w := &assistantwire.TodoPrimaryWait{TodoWait: *wait, TargetKind: assistantwire.TodoWaitTargetExternal}
+	w := &assistantwire.TodoPrimaryWait{TodoWait: *wait, TargetKind: assistantwire.TodoWaitTargetKindExternalTarget}
 	if blocker != "" {
-		w.BlockerID, w.TargetKind = blocker, assistantwire.TodoWaitTargetBlocker
+		w.BlockerID, w.TargetKind = blocker, assistantwire.TodoWaitTargetKindBlocker
 	}
 	if w.HandoffTodoID != "" {
-		w.TodoID, w.TargetKind = w.HandoffTodoID, assistantwire.TodoWaitTargetTodo
+		w.TodoID, w.TargetKind = w.HandoffTodoID, assistantwire.TodoWaitTargetKindTodo
 		return w
 	}
 	if repo, number, _, ok := mergetrain.ParsePRURL(w.URL); ok {
-		w.TargetKind, w.RepoKey, w.PRNumber = assistantwire.TodoWaitTargetPullRequest, repo, number
+		w.TargetKind, w.RepoKey, w.PrNumber = assistantwire.TodoWaitTargetKindPullRequest, repo, number
 		w.RepoID = assistantwire.TodoRepositoryID(repo)
 		for _, binding := range repos {
 			if u, err := url.Parse(binding.SourceSnapshot.Identity.CanonicalURL); err == nil &&
@@ -41,45 +41,24 @@ func todoPrimaryWait(wait *assistantwire.TodoWait, blocker assistantwire.TodoBlo
 	return w
 }
 
-type todoBoardRepository struct {
-	RepoID assistantwire.TodoRepositoryID `json:"repo_id"`
-	Label  string                         `json:"label"`
-}
-
-type todoBoardProjectGroup struct {
-	Key          string                 `json:"key"`
-	DirectionID  wireids.ConversationID `json:"direction_id,omitempty"`
-	Project      string                 `json:"project,omitempty"`
-	Label        string                 `json:"label,omitempty"`
-	Repositories []todoBoardRepository  `json:"repositories,omitempty"`
-	TodoIDs      []wireids.TodoID       `json:"todo_ids"`
-	Counts       todoBoardProjectCounts `json:"counts"`
-}
-
-type todoBoardProjectCounts struct {
-	Total    int `json:"total"`
-	Open     int `json:"open"`
-	NeedsYou int `json:"needs_you"`
-}
-
 // Each to-do belongs to one group: its explicit project, its bound repository set, or its direction's remaining
 // work. The repository set keeps all bindings even when several repositories share a name.
-func boardProjectGroups(list []listedTodo, repos map[string][]repository.TaskRepository, titles map[string]string) []todoBoardProjectGroup {
-	groups := make(map[string]*todoBoardProjectGroup)
+func boardProjectGroups(list []listedTodo, repos map[string][]repository.TaskRepository, titles map[string]string) []assistantwire.TodoBoardProjectGroup {
+	groups := make(map[string]*assistantwire.TodoBoardProjectGroup)
 	for _, row := range list {
 		direction := row.EffectiveDirectionID
 		key := "direction:" + url.QueryEscape(direction)
-		group := todoBoardProjectGroup{DirectionID: wireids.ConversationID(direction), Project: row.Project}
+		group := assistantwire.TodoBoardProjectGroup{DirectionID: wireids.ConversationID(direction), Project: row.Project}
 		if row.Project != "" {
 			key += "/project:" + url.QueryEscape(row.Project)
 			group.Label = cmp.Or(titles[row.Project], row.Project)
 		} else if bindings := repos[row.ID]; len(bindings) > 0 {
-			repositories := make([]todoBoardRepository, 0, len(bindings))
+			repositories := make([]assistantwire.TodoBoardRepository, 0, len(bindings))
 			for _, b := range bindings {
 				label := cmp.Or(b.SourceSnapshot.Identity.Path, b.DirectoryAlias, b.RepoID)
-				repositories = append(repositories, todoBoardRepository{RepoID: assistantwire.TodoRepositoryID(b.RepoID), Label: label})
+				repositories = append(repositories, assistantwire.TodoBoardRepository{RepoID: assistantwire.TodoRepositoryID(b.RepoID), Label: label})
 			}
-			slices.SortFunc(repositories, func(a, b todoBoardRepository) int { return cmp.Compare(a.RepoID, b.RepoID) })
+			slices.SortFunc(repositories, func(a, b assistantwire.TodoBoardRepository) int { return cmp.Compare(a.RepoID, b.RepoID) })
 			group.Repositories = repositories
 			key += "/repositories"
 			for _, repo := range repositories {
@@ -94,7 +73,7 @@ func boardProjectGroups(list []listedTodo, repos map[string][]repository.TaskRep
 			current = &group
 			groups[key] = current
 		}
-		current.TodoIDs = append(current.TodoIDs, wireids.TodoID(row.ID))
+		current.TodoIds = append(current.TodoIds, wireids.TodoID(row.ID))
 		current.Counts.Total++
 		section, _ := classifyBoardSection(row)
 		if isBoardOpenSection(section) {
@@ -104,23 +83,16 @@ func boardProjectGroups(list []listedTodo, repos map[string][]repository.TaskRep
 			current.Counts.NeedsYou++
 		}
 	}
-	out := make([]todoBoardProjectGroup, 0, len(groups))
+	out := make([]assistantwire.TodoBoardProjectGroup, 0, len(groups))
 	for _, g := range groups {
 		out = append(out, *g)
 	}
-	slices.SortFunc(out, func(a, b todoBoardProjectGroup) int { return cmp.Compare(a.Key, b.Key) })
+	slices.SortFunc(out, func(a, b assistantwire.TodoBoardProjectGroup) int { return cmp.Compare(a.Key, b.Key) })
 	return out
 }
 
-type todoPendingDecision struct {
-	TodoID  wireids.TodoID          `json:"todo_id"`
-	AskID   assistantwire.TodoAskID `json:"ask_id"`
-	AskedAt time.Time               `json:"asked_at"`
-	Ask     *todoAsk                `json:"ask"`
-}
-
-func (s *Service) pendingBoardDecisions(ctx context.Context, rows []listedTodo) []todoPendingDecision {
-	out := make([]todoPendingDecision, 0)
+func (s *Service) pendingBoardDecisions(ctx context.Context, rows []listedTodo) []assistantwire.TodoPendingDecision {
+	out := make([]assistantwire.TodoPendingDecision, 0)
 	for i := range rows {
 		row := &rows[i]
 		if row.DecisionReview != nil && row.DecisionReview.DismissalID != "" || !batchDecisionCandidate(row.Todo, row.Ask) {
@@ -130,13 +102,30 @@ func (s *Service) pendingBoardDecisions(ctx context.Context, rows []listedTodo) 
 		if err != nil || round == nil {
 			continue
 		}
-		out = append(out, todoPendingDecision{
+		out = append(out, assistantwire.TodoPendingDecision{
 			TodoID: wireids.TodoID(row.ID), AskID: assistantwire.TodoAskID(projection.DecisionAskID(round.AskedAt)),
-			AskedAt: round.AskedAt, Ask: row.Ask,
+			AskedAt: round.AskedAt, Ask: row.Ask.TodoDecisionAsk,
 		})
 	}
-	slices.SortFunc(out, func(a, b todoPendingDecision) int {
+	slices.SortFunc(out, func(a, b assistantwire.TodoPendingDecision) int {
 		return cmp.Or(a.AskedAt.Compare(b.AskedAt), cmp.Compare(a.TodoID, b.TodoID))
 	})
 	return out
+}
+
+func decisionAskTerminal(ref SessionRef) *assistantwire.TodoDecisionTerminal {
+	return &assistantwire.TodoDecisionTerminal{
+		MachineID: wireids.MachineID(ref.MachineID), SessionID: wireids.SessionID(ref.SessionID),
+	}
+}
+
+func decisionAskSuggestion(s proto.RuleSuggestion) *assistantwire.TodoDecisionRuleSuggestion {
+	return &assistantwire.TodoDecisionRuleSuggestion{
+		ID: assistantwire.TodoDecisionRuleSuggestionID(s.ID), Kind: assistantwire.TodoDecisionSuggestionKind(s.Kind), Text: s.Text,
+		Creates: s.Creates, Setting: s.Setting, Count: s.Count,
+		Scope: assistantwire.TodoDecisionRuleScope{
+			MachineID: wireids.MachineID(s.Scope.MachineID), Machine: s.Scope.Machine, Directory: s.Scope.Directory,
+			Action: s.Scope.Action, Conditions: s.Scope.Conditions, Quote: s.Scope.Quote,
+		},
+	}
 }

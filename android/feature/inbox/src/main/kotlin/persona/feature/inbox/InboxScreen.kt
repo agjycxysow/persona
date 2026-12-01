@@ -442,39 +442,24 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
             onRules = { showRules = true },
         )
     }
-    // One picked row: what its long-press offered before the selection took it (Hand to AI, mutes, rules).
-    if (pickedMenu) picked.singleOrNull()?.let { one ->
-        val record = records[one]
-        JActionSheet(title = record?.item?.title.orEmpty(), onDismiss = { pickedMenu = false }, actions = buildList {
-            if (record?.isAssistantRow != true) {
-                add(JAction(res.getString(R.string.inbox_hand_to_ai), PhIcons.Robot) { handingOff = one; endSelection() })
-            }
-            if (record != null) addAll(muteAndRuleActions(res, record, { mute(record, it); endSelection() },
-                { ruleTarget = InboxPolicyTarget.of(record, it); endSelection() }))
-        })
-    }
-    jumpMenu?.let { menu ->
-        JActionSheet(title = stringResource(R.string.inbox_jump_to), onDismiss = { jumpMenu = null }, actions = menu.groups.map { group ->
-            JAction("${group.title} · ${group.count}") {
-                if (!InboxGroups.isOpen(menu.section, group.key, folds)) setFolds(InboxGroups.toggle(menu.section, group.key, folds))
-                jumpTo = "group:${menu.prefix}${menu.section}/${group.key}"
-            }
-        } + listOf(
-            JAction(res.getString(R.string.inbox_fold_all), PhIcons.CaretUp, separatorBefore = true) {
-                setFolds(InboxGroups.setAll(menu.section, menu.groups.map { it.key }, open = false, flipped = folds)) },
-            JAction(res.getString(R.string.inbox_unfold_all), PhIcons.CaretDown) {
-                setFolds(InboxGroups.setAll(menu.section, menu.groups.map { it.key }, open = true, flipped = folds)) },
-        ))
-    }
-    confirmBulk?.let { targets ->
-        JDialog(onDismiss = { confirmBulk = null },
-            title = stringResource(R.string.inbox_bulk_confirm_clean_title),
-            text = bulkConfirmText(res, targets.size, scopeText),
-            confirm = res.getQuantityString(R.plurals.inbox_bulk_confirm_clean, targets.size, targets.size) to {
-                confirmBulk = null
-                markAll(targets, InboxBulkAction.Dismiss, animate = true) // InboxView.swift:703, after the ask
-            })
-    }
+    InboxSelectionSheets(
+        pickedMenu = pickedMenu,
+        pickedId = picked.singleOrNull(),
+        record = picked.singleOrNull()?.let { records[it] },
+        onPickedDismiss = { pickedMenu = false },
+        onHandOff = { handingOff = it; endSelection() },
+        onMute = { record, option -> mute(record, option); endSelection() },
+        onRule = { record, option -> ruleTarget = InboxPolicyTarget.of(record, option); endSelection() },
+        jumpMenu = jumpMenu,
+        folds = folds,
+        onJumpDismiss = { jumpMenu = null },
+        onJump = { jumpTo = it },
+        onFolds = ::setFolds,
+        confirmBulk = confirmBulk,
+        scopeText = scopeText,
+        onBulkDismiss = { confirmBulk = null },
+        onBulkConfirm = { markAll(it, InboxBulkAction.Dismiss, animate = true) },
+    )
     InboxFilterSheets(showFilters = showFilters, filterPage = filterPage, source = source, kind = kind,
         sources = sources, kindOptions = kindFilterOptions,
         onDismissFilters = { showFilters = false },
@@ -742,6 +727,59 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 onDone = { composeDraft = null },
             )
         }
+    }
+}
+
+@Composable
+private fun InboxSelectionSheets(
+    pickedMenu: Boolean,
+    pickedId: String?,
+    record: InboxRecord?,
+    onPickedDismiss: () -> Unit,
+    onHandOff: (String) -> Unit,
+    onMute: (InboxRecord, InboxMuteOption) -> Unit,
+    onRule: (InboxRecord, InboxMuteOption) -> Unit,
+    jumpMenu: InboxJumpMenu?,
+    folds: List<String>,
+    onJumpDismiss: () -> Unit,
+    onJump: (String) -> Unit,
+    onFolds: (List<String>) -> Unit,
+    confirmBulk: List<persona.core.contracts.api.InboxDoneTarget>?,
+    scopeText: String?,
+    onBulkDismiss: () -> Unit,
+    onBulkConfirm: (List<persona.core.contracts.api.InboxDoneTarget>) -> Unit,
+) {
+    val res = LocalResources.current
+    // One picked row: what its long-press offered before the selection took it (Hand to AI, mutes, rules).
+    if (pickedMenu && pickedId != null) {
+        JActionSheet(title = record?.item?.title.orEmpty(), onDismiss = onPickedDismiss, actions = buildList {
+            if (record?.isAssistantRow != true) {
+                add(JAction(res.getString(R.string.inbox_hand_to_ai), PhIcons.Robot) { onHandOff(pickedId) })
+            }
+            if (record != null) addAll(muteAndRuleActions(res, record, { onMute(record, it) }, { onRule(record, it) }))
+        })
+    }
+    jumpMenu?.let { menu ->
+        JActionSheet(title = stringResource(R.string.inbox_jump_to), onDismiss = onJumpDismiss, actions = menu.groups.map { group ->
+            JAction("${group.title} · ${group.count}") {
+                if (!InboxGroups.isOpen(menu.section, group.key, folds)) onFolds(InboxGroups.toggle(menu.section, group.key, folds))
+                onJump("group:${menu.prefix}${menu.section}/${group.key}")
+            }
+        } + listOf(
+            JAction(res.getString(R.string.inbox_fold_all), PhIcons.CaretUp, separatorBefore = true) {
+                onFolds(InboxGroups.setAll(menu.section, menu.groups.map { it.key }, open = false, flipped = folds)) },
+            JAction(res.getString(R.string.inbox_unfold_all), PhIcons.CaretDown) {
+                onFolds(InboxGroups.setAll(menu.section, menu.groups.map { it.key }, open = true, flipped = folds)) },
+        ))
+    }
+    confirmBulk?.let { targets ->
+        JDialog(onDismiss = onBulkDismiss,
+            title = stringResource(R.string.inbox_bulk_confirm_clean_title),
+            text = bulkConfirmText(res, targets.size, scopeText),
+            confirm = res.getQuantityString(R.plurals.inbox_bulk_confirm_clean, targets.size, targets.size) to {
+                onBulkDismiss()
+                onBulkConfirm(targets) // InboxView.swift:703, after the ask
+            })
     }
 }
 

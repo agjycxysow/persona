@@ -851,3 +851,31 @@ test('the task dock includes linked work from this supervising conversation even
   assert.equal(feed.openTodo('other-chat'),undefined);
   assert.equal(feed.openTodo('other-manager'),undefined);
 });
+
+test('starting a plan refused with plan_overlap preserves the localized message and existing to-do id', async () => {
+  const existingTodo = { id: 'todo_existing_1', title: 'Fix parser edge cases', origin: conversationId, manager: managerId, created_at: timestamp };
+  const plan = { id: 'plan_overlap', conversation: conversationId, state: 'open', tasks: [{ title: 'Follow up', machine: 'm1', cwd: '/app' }] };
+  const overlapMsg = 'This work is already covered by “Fix parser edge cases”.';
+  const { feed } = await opened(async (call) => {
+    if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: plan.id, body: { plan } }], { [plan.id]: plan });
+    if (call.path.startsWith('/api/v1/todos')) return { todos: [existingTodo] };
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start') && call.method === 'POST') {
+      throw Object.assign(new Error('plan_overlap'), {
+        status: 409,
+        code: 'plan_overlap',
+        userMessage: overlapMsg,
+        todoId: existingTodo.id,
+        todoTitle: existingTodo.title,
+        todoUrl: 'https://hub.example.com/todos/' + existingTodo.id,
+      });
+    }
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id)) return { plan };
+    if (call.path.startsWith('/api/v1/task-plans')) return { plans: [plan] };
+    return {};
+  });
+  assert.equal(await feed.startPlan(plan.id, false, undefined, JSON.stringify(plan)), false);
+  assert.equal(feed.planActionError(plan.id), 'plan_overlap');
+  assert.equal(feed.planActionMessage(plan.id), overlapMsg);
+  assert.equal(feed.planActionTodoId(plan.id), existingTodo.id);
+  assert.equal(feed.openTodo(feed.planActionTodoId(plan.id))?.id, existingTodo.id);
+});

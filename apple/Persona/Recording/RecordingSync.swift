@@ -847,7 +847,7 @@ final class RecordingSync {
         if let e = error as? APIError {
             automaticRetryPaused = e.code == "kb_disabled" || e.code == "kb_read_only"
                 || (400..<500).contains(e.status) && e.status != 408 && e.status != 429
-            if e.businessMessage != nil {
+            if e.userMessage != nil || e.businessMessage != nil {
                 lastProblem = e.localizedDescription
                 // Use the shared classification, including a request id, without raw internal diagnostics.
             } else if e.status == 404 {

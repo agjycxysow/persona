@@ -148,8 +148,56 @@ type TodoWait struct {
 	Step string `json:"step,omitempty"`
 }
 
+// TodoRepositoryID: A bound repository ID, or the canonical host and path of an unbound repository.
+type TodoRepositoryID string
+
+// String returns the ID as it is on the wire.
+func (v TodoRepositoryID) String() string { return string(v) }
+
+// TodoBlockerID: one persisted blocker edge.
+type TodoBlockerID string
+
+// String returns the ID as it is on the wire.
+func (v TodoBlockerID) String() string { return string(v) }
+
+// TodoWaitTargetKind: the identity selected for the primary wait.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoWaitTargetKind string
+
+const (
+	TodoWaitTargetKindPullRequest    TodoWaitTargetKind = "pull_request"
+	TodoWaitTargetKindTodo           TodoWaitTargetKind = "todo"
+	TodoWaitTargetKindBlocker        TodoWaitTargetKind = "blocker"
+	TodoWaitTargetKindExternalTarget TodoWaitTargetKind = "external_target"
+)
+
+// TodoWaitTargetKinds are the values of TodoWaitTargetKind, in order.
+var TodoWaitTargetKinds = []TodoWaitTargetKind{TodoWaitTargetKindPullRequest, TodoWaitTargetKindTodo, TodoWaitTargetKindBlocker, TodoWaitTargetKindExternalTarget}
+
+// Valid reports whether v is one of TodoWaitTargetKinds.
+func (v TodoWaitTargetKind) Valid() bool {
+	switch v {
+	case TodoWaitTargetKindPullRequest, TodoWaitTargetKindTodo, TodoWaitTargetKindBlocker, TodoWaitTargetKindExternalTarget:
+		return true
+	}
+	return false
+}
+
+// TodoPrimaryWait: the manager-selected wait with its exact identity. The canonical repo_key and pr_number
+// distinguish equal pull request numbers in different repositories.
+type TodoPrimaryWait struct {
+	TodoWait
+	TargetKind TodoWaitTargetKind `json:"target_kind"`
+	RepoID     TodoRepositoryID   `json:"repo_id,omitempty"`
+	RepoKey    string             `json:"repo_key,omitempty"`
+	PrNumber   int                `json:"pr_number,omitempty"`
+	TodoID     wireids.TodoID     `json:"todo_id,omitempty"`
+	BlockerID  TodoBlockerID      `json:"blocker_id,omitempty"`
+}
+
 // todoWaitDefs makes a value of each definition, for tests that read examples by definition name.
 var todoWaitDefs = map[string]func() any{
 	"TodoWaitContact": func() any { return new(TodoWaitContact) },
 	"TodoWait":        func() any { return new(TodoWait) },
+	"TodoPrimaryWait": func() any { return new(TodoPrimaryWait) },
 }

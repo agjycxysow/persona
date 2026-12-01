@@ -671,6 +671,7 @@ enum AlarmsAccess {
         case .granted, .limited, .notNeeded: return
         case .denied: throw ToolFailure(.denied, "Alarms (AlarmKit); nothing was set")
         case .notDetermined: throw ToolFailure(.denied, "Alarms access has not been requested yet; nothing was set")
+        case .unavailable: throw ToolFailure(.unavailable, "Alarms are not available on this device; nothing was set")
         }
     }
 }

@@ -180,6 +180,9 @@ struct InboxPage: View {
 
     private var page: some View {
             list
+                // Toasts at the bottom of the list's column, above its search field (#19082): under the top bar they
+                // covered the section bar and the source chips, the next thing to tap after Done or Undo.
+                .toastsAtBottom()
                 .navigationTitle("Inbox")
                 .navigationBarTitleDisplayMode(.inline)
                 .pageSearchable(text: $query, prompt: String(localized: "Search Titles, Senders, and Content"))

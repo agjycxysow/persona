@@ -47,10 +47,11 @@ internal fun hostNote(session: Session?, retried: String?): HostNote? {
 internal fun ChatHostNote(
     session: Session?, retried: String?, canRetry: Boolean, retryEnabled: Boolean, onRetry: (reason: String) -> Unit,
     modifier: Modifier = Modifier,
+    degradedFromAuto: Boolean = false,
 ) {
     val note = hostNote(session, retried)
     if (note == null) {
-        if (session != null) AutoModeDegradedNote(session, modifier)
+        if (session != null) AutoModeDegradedNote(session, modifier, degradedFromAuto = degradedFromAuto)
         return
     }
     val uriHandler = LocalUriHandler.current

@@ -18,6 +18,8 @@ import (
 
 // ---- recording ----
 
+var individualQuotaReset = lazyre.New(`(?i)\bindividual quota reached\b[^\n]*?\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+m)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)\b`)
+
 var usageLimitModel = lazyre.New(`(?i)\b(opus|sonnet|haiku) limit\b`)
 
 // limitFamilies are the model families whose own usage limit text names ("You've hit your Opus limit").
@@ -93,6 +95,7 @@ func sameReset(a, b *time.Time) bool { return a == b || a != nil && b != nil && 
 type healthResult struct {
 	ok           bool
 	agent, model string
+	scope        string
 	millis       int
 	err          string
 	source       string
@@ -133,7 +136,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 	s.healthLoadLocked(ctx)
 	key := healthKey(machine, launcher)
 	rec := b.recs[key]
-	limited := rec != nil && rec.Kind == errKindUsageLimit && rec.unusable()
+	limited := rec != nil && rec.Kind == errKindUsageLimit && rec.unusable() && rec.QuotaScope == r.scope
 	// The raw error is what the terminal or the CLI printed, colour, prompt marks and shell startup noise included:
 	// clean it once, before anything reads its words (the classification among them).
 	cleanErr := r.err
@@ -195,7 +198,7 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 		// start says otherwise (#1642): a session already running says nothing of a new terminal tab.
 		return keep(false)
 	}
-	rec.CheckedAt, rec.Source, rec.Millis = at, r.source, r.millis
+	rec.CheckedAt, rec.Source, rec.Millis, rec.QuotaScope = at, r.source, r.millis, r.scope
 	if limited && old.CheckedAt.After(at) {
 		rec.CheckedAt = old.CheckedAt // folded into a limit with newer evidence: its evidence is still that new
 	}
@@ -344,10 +347,10 @@ func (s *Service) recordStartSuccess(ctx context.Context, machine, launcher stri
 // failing record nothing is kept (a launcher the checks do not cover gets no entry), and a failed Test is not recorded:
 // the checks and the starts judge failures, and testing a launcher still being set up must not move starts off it.
 func (s *Service) recordTestPassed(ctx context.Context, machine, launcher string, res proto.LauncherCheck, observed LauncherHealth) {
-	if r, ok := s.launcherHealth(ctx, machine, launcher); !ok || r.State == healthOK {
+	if r, ok := s.launcherHealth(ctx, machine, launcher); res.QuotaScope == "" && (!ok || r.State == healthOK) {
 		return
 	}
-	s.recordHealth(ctx, machine, launcher, healthResult{ok: true, agent: res.Agent, model: res.Model, millis: res.Millis, source: healthSourceCheck, observed: &observed})
+	s.recordHealth(ctx, machine, launcher, healthResult{ok: true, agent: res.Agent, model: res.Model, scope: res.QuotaScope, millis: res.Millis, source: healthSourceCheck, observed: &observed})
 }
 
 // launcherSetupChanged: a save of a managed launcher changed what decides whether its requests get through (its key,
@@ -395,6 +398,10 @@ func limitResetOf(r healthResult, at time.Time) *time.Time {
 		reset = *r.resetsAt
 	} else if t, ok := transcript.UsageLimitReset(r.err, at); ok {
 		reset = t
+	} else if m := individualQuotaReset.FindStringSubmatch(r.err); len(m) > 1 {
+		if duration, err := time.ParseDuration(strings.ToLower(m[1])); err == nil {
+			reset = at.Add(duration)
+		}
 	}
 	if reset.IsZero() || reset.Sub(at) > healthLimitMax {
 		return nil
@@ -426,6 +433,15 @@ func (s *Service) launcherLimitTurnSettled(ctx context.Context, machine, sid str
 		sess, ok = s.session(ctx, machine, sid)
 	}
 	if !ok || sess.Launcher == "" {
+		return
+	}
+	s.recordLauncherSessionLimit(ctx, machine, sess)
+}
+
+// recordLauncherSessionLimit consumes the node's existing evidence without running a probe.
+func (s *Service) recordLauncherSessionLimit(ctx context.Context, machine string, sess proto.Session) {
+	if sess.QuotaScope() != "" {
+		s.recordAccountQuota(ctx, machine, []proto.Session{sess}, time.Now())
 		return
 	}
 	lim := limitOfTurn(sess)
@@ -497,7 +513,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 // not broken, and its check, which runs it on the command line, would pass and clear any record of it.
 var startRefusalCodes = []string{"bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
 	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeNodeOutdated,
-	proto.CodeLauncherKindMissing, proto.CodeAgyCompanionOffline}
+	proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeAgyCompanionOffline}
 
 // startRefused: the start failed on the request, not the launcher: the node checked it and said no before running
 // anything (one of startRefusalCodes, or of startRequestErr).

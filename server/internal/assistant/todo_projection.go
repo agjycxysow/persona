@@ -415,11 +415,11 @@ func (s *Service) resolveBlockerTodos(ctx context.Context, targets map[wireids.T
 			}
 			switch {
 			case todo.Cancelled():
-				target.Status = assistantwire.TodoBlockerTargetCancelled
+				target.Status = assistantwire.TodoBlockerTargetStatusCancelled
 			case todo.closedForGood():
-				target.Status = assistantwire.TodoBlockerTargetDone
+				target.Status = assistantwire.TodoBlockerTargetStatusDone
 			default:
-				target.Status = assistantwire.TodoBlockerTargetOpen
+				target.Status = assistantwire.TodoBlockerTargetStatusOpen
 			}
 		}
 		targets[id] = target
@@ -854,7 +854,11 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 	}
 	if a := t.Ask; a != nil {
 		f.Ask = &projection.Ask{Outcome: a.Outcome, Verdict: a.Verdict, Recommend: a.Recommend, AskedAt: a.AskedAt,
-			Risk: a.Risk, Question: a.Question, Deadline: a.Deadline, Default: a.Default, ForBriefing: a.ForBriefing}
+			Risk: a.Risk, Question: a.Question, Default: a.Default, ForBriefing: a.ForBriefing}
+		if !a.Deadline.IsZero() {
+			d := a.Deadline
+			f.Ask.Deadline = &d
+		}
 		for _, o := range a.Options {
 			f.Ask.Options = append(f.Ask.Options, assistantwire.OwnerAskOption{Label: o.Label, LeadsTo: o.LeadsTo})
 		}

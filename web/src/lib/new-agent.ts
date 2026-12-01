@@ -9,6 +9,7 @@ import { currentPlatform, modName, type Platform } from "./shortcuts";
 import { navigate } from "./router";
 import { getState, putLaunch } from "./store";
 import type { DraftImage } from "./drafts";
+import type { OrchestratorConfig } from "./launcher-models";
 import type { ContextRef } from "./links";
 import type { Session } from "./types";
 import type { WorkspaceTarget } from "./workspace-target";
@@ -20,6 +21,8 @@ export interface AgentLaunch {
   machineId: string;
   cwd: string;
   launcher: string;
+  runtime?: string;
+  channel?: string;
   agentType?: string;
   /** Display-only effective target resolved at launch time (never sent to POST /sessions): keeps the sidebar Starting
    *  placeholder icon, StartingAgent header, and newly opened session composer aligned with Follow model settings. */
@@ -32,6 +35,7 @@ export interface AgentLaunch {
   /** Picked in "New agent" for this start only (launcher-models.ts startPicks); none: the launcher's own. */
   model?: string;
   effort?: string;
+  orchestrator?: OrchestratorConfig;
   serviceTier?: string;
   /** Keep the launcher's native effort even when Model settings configures this launcher. */
   launcherDefaultEffort?: boolean;
@@ -79,7 +83,7 @@ export interface AgentLaunch {
 }
 
 /** `open: false` starts it without opening its conversation (Compare runs starts several and opens their page, #8916). */
-export function launchAgent(input: Pick<AgentLaunch, "machineId" | "cwd" | "workspaceId" | "desktopProjectId" | "launcher" | "agentType" | "displayLauncher" | "displayEngine" | "displayModel" | "workSession" | "inlinePrompt" | "model" | "effort" | "serviceTier" | "launcherDefaultEffort" | "permissionMode" | "host" | "ultracode" | "text" | "nameHint" | "attachments" | "todoId" | "pool" | "stickyMachine">, options: { open?: boolean } = {}) {
+export function launchAgent(input: Pick<AgentLaunch, "machineId" | "cwd" | "workspaceId" | "desktopProjectId" | "launcher" | "runtime" | "channel" | "agentType" | "displayLauncher" | "displayEngine" | "displayModel" | "workSession" | "inlinePrompt" | "model" | "effort" | "orchestrator" | "serviceTier" | "launcherDefaultEffort" | "permissionMode" | "host" | "ultracode" | "text" | "nameHint" | "attachments" | "todoId" | "pool" | "stickyMachine">, options: { open?: boolean } = {}) {
   const launch: AgentLaunch = { ...input, id: `local-${uuid()}`, phase: "creating", uploaded: {}, ...launchOpIds() };
   putLaunch(launch);
   if (options.open !== false) navigate({ name: "session", mid: launch.machineId, sid: launch.id });
@@ -94,7 +98,7 @@ function launchOpIds() {
 }
 
 /** The engine mark ID for a starting placeholder in the sidebar; undefined falls back to the generic agent icon. */
-export function launchDisplayEngine(launch: Pick<AgentLaunch, "launcher" | "agentType" | "displayEngine" | "displayLauncher">): string | undefined {
+export function launchDisplayEngine(launch: Pick<AgentLaunch, "launcher" | "runtime" | "channel" | "agentType" | "displayEngine" | "displayLauncher">): string | undefined {
   if (launch.displayEngine) return agentId(launch.displayEngine);
   if (launch.agentType) return agentId(launch.agentType);
   const name = (launch.displayLauncher || launch.launcher).trim().toLowerCase();

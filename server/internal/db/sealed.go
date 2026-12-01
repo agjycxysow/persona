@@ -480,10 +480,10 @@ var ErrKeyRotationBusy = errors.New("another process is rotating the manager's s
 // KeyRotationLock is the key rotation's lock, held on a connection of its own.
 type KeyRotationLock struct{ rel func() }
 
-// LockKeyRotation takes the key rotation's lock, waiting up to wait for another process to let it go
-// (ErrKeyRotationBusy).
+// LockKeyRotation takes the key rotation's lock on a dedicated non-pooled connection,
+// waiting up to wait for another process to let it go (ErrKeyRotationBusy).
 func (d *DB) LockKeyRotation(ctx context.Context, wait time.Duration) (*KeyRotationLock, error) {
-	c, err := d.pool.Acquire(ctx)
+	c, closeConn, err := d.dialDedicatedConn(ctx, "key-rotate")
 	if err != nil {
 		return nil, err
 	}
@@ -491,22 +491,24 @@ func (d *DB) LockKeyRotation(ctx context.Context, wait time.Duration) (*KeyRotat
 	for {
 		var got bool
 		if err := c.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, keyRotationLock).Scan(&got); err != nil {
-			c.Release()
+			closeConn()
 			return nil, err
 		}
 		if got {
 			return &KeyRotationLock{rel: func() {
-				_, _ = c.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, keyRotationLock)
-				c.Release()
+				uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, _ = c.Exec(uCtx, `SELECT pg_advisory_unlock($1)`, keyRotationLock)
+				closeConn()
 			}}, nil
 		}
 		if !time.Now().Before(deadline) {
-			c.Release()
+			closeConn()
 			return nil, fmt.Errorf("%w (waited %s)", ErrKeyRotationBusy, wait)
 		}
 		select {
 		case <-ctx.Done():
-			c.Release()
+			closeConn()
 			return nil, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}

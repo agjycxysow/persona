@@ -2,14 +2,16 @@
 export class DesktopIPCOwner {
   private installed: object | undefined;
 
-  install(): () => void {
+  install(): () => boolean {
     const release = {};
     this.installed = release;
     let owned = true;
     return () => {
-      if (!owned) return;
+      if (!owned) return false;
       owned = false;
-      if (this.installed === release) this.installed = undefined;
+      if (this.installed !== release) return false;
+      this.installed = undefined;
+      return true;
     };
   }
 

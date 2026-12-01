@@ -409,17 +409,13 @@ struct AssistantView: View {
         .environment(\.pushInboxChat, inboxChatPush)
     }
 
-    /// The root as the stack's (or, in the Sidebar layout, the split's page's) first page: what it does there (its routes,
-    /// the requests from the shell or the sidebar, the debug pages).
-    private var routed: some View {
-            // Erased here and in `dressedRoot` (#6735): unoptimized, this getter reserved a stack slot for every
-            // modifier below, each holding the whole page (375 KB of an iPhone's 1 MB main-thread stack).
-            let fullAgent = TasksStore.shared.fullAgent
-            let detailTask = TasksStore.shared.detailTask
-            let detailAgent = TasksStore.shared.detailAgent
-            // Name the observed values once so the compiler does not re-infer the shared store through each modifier.
-            let observedTasks = (fullAgent: fullAgent, hasDetail: taskDetailByValue && (detailTask != nil || detailAgent != nil))
-            AnyView(dressedRoot)
+    private var routedTaskChanges: AnyView {
+        let fullAgent = TasksStore.shared.fullAgent
+        let detailTask = TasksStore.shared.detailTask
+        let detailAgent = TasksStore.shared.detailAgent
+        // Name the observed values once so the compiler does not re-infer the shared store through each modifier.
+        let observedTasks = (fullAgent: fullAgent, hasDetail: taskDetailByValue && (detailTask != nil || detailAgent != nil))
+        return AnyView(AnyView(dressedRoot)
             // A task's card in the conversation, or Full Screen in an agent's sheet (TasksStore.expand): its page pushed
             // here, a drill-down from the conversation in every layout (#9971). In the Sidebar layout too it is pushed, not
             // made a root (a root is what the sidebar picks, #8359): it has Back to the conversation, and the sidebar's
@@ -437,7 +433,13 @@ struct AssistantView: View {
                 guard asked, let route = TasksStore.shared.takeDetail() else { return }
                 navPath.wrappedValue.append(route)
             }
-            .environment(\.taskDetailByValue, taskDetailByValue)
+            .environment(\.taskDetailByValue, taskDetailByValue))
+    }
+
+    /// The root as the stack's (or, in the Sidebar layout, the split's page's) first page: what it does there (its routes,
+    /// the requests from the shell or the sidebar, the debug pages).
+    private var routedRequestChanges: AnyView {
+        return AnyView(AnyView(routedTaskChanges)
             // On appear too (a cold launch onto Inbox asks before this page exists), but each request once: the root
             // appears again after every pop, and replaying the last request pushed the inbox right back.
             .onChange(of: request?.serial, initial: true) { _, serial in
@@ -469,7 +471,11 @@ struct AssistantView: View {
             .onChange(of: DirectionPages.shared.ask?.serial, initial: true) { _, serial in
                 guard let serial, let ask = DirectionPages.shared.take(serial) else { return }
                 openDirectionPage(ask)
-            }
+            })
+    }
+
+    private var routedNavigationChanges: AnyView {
+        return AnyView(AnyView(routedRequestChanges)
             .onChange(of: model.hub?.group) { old, new in
                 if old != new { model.forgetMainClear() }
                 // A pushed inbox and its items belong to the old hub. Initial pairing (nil → a group) and reconnects stay.
@@ -495,8 +501,12 @@ struct AssistantView: View {
             .onChange(of: model.assistantReveal) { leavePlace(); activeDrawer.close() }
             // Another assistant is current: a pushed page (the profile, scheduled tasks, memory…) read the one before and
             // would write to this one, so it closes.
-            .onChange(of: model.assistantSwitches) { forgetPlaces() }
+            .onChange(of: model.assistantSwitches) { forgetPlaces() })
+    }
+
+    private var routedDebugChanges: AnyView {
             #if DEBUG
+            return AnyView(AnyView(routedNavigationChanges)
             // `-openAssistantPage profile|avatars|routines|runs|…` (with `-tab assistant`): the profile and its pages;
             // `-openAssistantSidebar YES` (or a fraction): the sidebar is out; `-showDrawerAutoDrag <rounds>`: scripted drags, measured
             // (`DrawerProbe`, with `-showDrawerProbe YES`).
@@ -583,7 +593,16 @@ struct AssistantView: View {
                 if rounds > 0 { Task { await DrawerAutoDrag(drawer: activeDrawer).run(rounds: rounds) } }
                 #endif
             }
+            )
+            #else
+            return routedNavigationChanges
             #endif
+    }
+
+    /// The root as the stack's (or, in the Sidebar layout, the split's page's) first page: what it does there (its routes,
+    /// the requests from the shell or the sidebar, the debug pages).
+    private var routed: some View {
+        AnyView(routedDebugChanges)
             .task { await model.refreshAssistant() }
             // New Main Chat… from the top bar's menu or the sidebar's (#1762).
             .sheet(isPresented: Binding(get: { model.newMainAsked }, set: { model.newMainAsked = $0 })) { NewMainSheet() }

@@ -31,6 +31,7 @@ import SwiftUI
         case startRequested(Bool)
         case defaultPermission(String)
         case workspace(String)
+        case orchestrationPolicy(String)
         case mainSupervises(Bool)
         case agentTasks(Bool)
         case closeEndedTerminals(Bool)
@@ -40,13 +41,14 @@ import SwiftUI
         case namingMax(Int)
         case namingInterval(Int)
 
-        enum Field: Hashable { case startRequested, defaultPermission, workspace, mainSupervises, agentTasks, closeEndedTerminals, idleHours, archiveDays, naming, namingMax, namingInterval }
+        enum Field: Hashable { case startRequested, defaultPermission, workspace, orchestrationPolicy, mainSupervises, agentTasks, closeEndedTerminals, idleHours, archiveDays, naming, namingMax, namingInterval }
 
         var field: Field {
             switch self {
             case .startRequested: .startRequested
             case .defaultPermission: .defaultPermission
             case .workspace: .workspace
+            case .orchestrationPolicy: .orchestrationPolicy
             case .mainSupervises: .mainSupervises
             case .agentTasks: .agentTasks
             case .closeEndedTerminals: .closeEndedTerminals
@@ -65,6 +67,7 @@ import SwiftUI
             case .startRequested(let on): b.startRequestedTasks = on
             case .defaultPermission(let mode): b.defaultPermissionMode = mode
             case .workspace(let value): b.taskWorkspacePreference = value
+            case .orchestrationPolicy(let value): b.orchestrationPolicy = value
             case .mainSupervises(let on): b.mainSupervisesOwnTasks = on
             case .agentTasks(let on): b.agentTasks = on
             case .closeEndedTerminals(let on): b.closeEndedTerminals = on
@@ -82,6 +85,7 @@ import SwiftUI
             case .startRequested(let on): s.startRequestedTasks = on
             case .defaultPermission(let mode): s.defaultPermissionMode = mode
             case .workspace(let value): s.taskWorkspacePreference = value
+            case .orchestrationPolicy(let value): s.orchestrationPolicy = value
             case .mainSupervises(let on): s.mainSupervisesOwnTasks = on
             case .agentTasks(let on): s.agentTasks = on
             case .closeEndedTerminals(let on): s.closeEndedTerminals = on
@@ -100,6 +104,7 @@ import SwiftUI
         case .startRequested: if let v = source.startRequestedTasks { target.startRequestedTasks = v }
         case .defaultPermission: if let v = source.defaultPermissionMode { target.defaultPermissionMode = v }
         case .workspace: if let v = source.taskWorkspacePreference { target.taskWorkspacePreference = v }
+        case .orchestrationPolicy: if let v = source.orchestrationPolicy { target.orchestrationPolicy = v }
         case .mainSupervises: if let v = source.mainSupervisesOwnTasks { target.mainSupervisesOwnTasks = v }
         case .agentTasks: if let v = source.agentTasks { target.agentTasks = v }
         case .closeEndedTerminals: if let v = source.closeEndedTerminals { target.closeEndedTerminals = v }
@@ -147,7 +152,7 @@ import SwiftUI
     /// in Settings › Agent and the Direction sheet, so that field alone must not open a page with none of its own rows.
     static func offered(_ s: APIClient.AssistantState?) -> Bool {
         guard let s else { return false }
-        return s.startRequestedTasks != nil || s.taskWorkspacePreference != nil || s.mainSupervisesOwnTasks != nil || s.agentTasks != nil
+        return s.startRequestedTasks != nil || s.taskWorkspacePreference != nil || !(s.orchestrationPolicy ?? "").isEmpty || s.mainSupervisesOwnTasks != nil || s.agentTasks != nil
             || s.idleCloseHours != nil || s.archiveClosedDays != nil || s.agentAutoNaming != nil || s.closeEndedTerminals != nil
     }
 
@@ -187,6 +192,12 @@ import SwiftUI
             let answer = try await api.setAssistant(change.body)
             if case .defaultPermission(let mode) = change, answer.defaultPermissionMode != mode {
                 throw APIError(status: 0, message: String(localized: "The hub did not confirm the new-conversation permission."))
+            }
+            if case .orchestrationPolicy(let policy) = change {
+                let ownerMatches = (before.manager ?? "").isEmpty || answer.manager == before.manager
+                if !ownerMatches || answer.orchestrationPolicy != policy {
+                    throw APIError(status: 0, message: String(localized: "The assistant did not confirm the task orchestration policy. Reload before trying again."))
+                }
             }
             if var now = state { Self.copy(change.field, from: answer, to: &now); state = now }
             deps.saved(answer)
@@ -278,6 +289,15 @@ enum AgentFollowUpText {
     /// 1000 is the hub's most, shown as Unlimited.
     static let namePresets = [1, 3, 5, 10, maxNames]
     static let intervalPresets = [6, 12, 24, 48, 168]
+    static let orchestrationPolicies = ["guided", "model_led"]
+
+    static func orchestrationPolicyLabel(_ value: String) -> String {
+        switch value {
+        case "guided": String(localized: "Guided (default)")
+        case "model_led": String(localized: "Model-led")
+        default: value
+        }
+    }
 
     /// "12 hours", "2 days", "1 week": the largest whole unit; 0 is `never`.
     static func hours(_ h: Int, never: String) -> String {
@@ -354,6 +374,7 @@ struct AgentFollowUpView: View {
         SettingsForm {
             if let s = page.state {
                 startingSection(s)
+                orchestrationSection(s)
                 followUpSection(s)
                 tidyingSection(s)
                 terminalsSection(s)
@@ -410,6 +431,31 @@ struct AgentFollowUpView: View {
                 Text("Starting tasks [Agent Follow-Up]")
             } footer: {
                 Text("On by default: what you ask for in a chat starts at once; tasks Persona thinks of itself still wait for Start. Read-only tasks never get a new workspace, and a busy folder gets its own copy.")
+            }
+        }
+    }
+
+    @ViewBuilder private func orchestrationSection(_ s: APIClient.AssistantState) -> some View {
+        if let policy = s.orchestrationPolicy, !policy.isEmpty {
+            Section {
+                Picker(selection: Binding(get: { policy }, set: { value in
+                    guard value != policy, AgentFollowUpText.orchestrationPolicies.contains(value) else { return }
+                    Task { await page.set(.orchestrationPolicy(value)) }
+                })) {
+                    if !AgentFollowUpText.orchestrationPolicies.contains(policy) {
+                        Text(policy).lineLimit(1).tag(policy)
+                    }
+                    ForEach(AgentFollowUpText.orchestrationPolicies, id: \.self) { option in
+                        Text(AgentFollowUpText.orchestrationPolicyLabel(option)).lineLimit(1).tag(option)
+                    }
+                } label: {
+                    Label { Text("Task Orchestration").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.supervised) }
+                }
+                .pickerStyle(.menu)
+                .disabled(page.saving.contains(.orchestrationPolicy))
+                .accessibilityIdentifier("followup-orchestration-policy")
+            } footer: {
+                Text("Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models.")
             }
         }
     }

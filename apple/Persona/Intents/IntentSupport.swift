@@ -122,7 +122,7 @@ nonisolated enum IntentFailure: LocalizedError {
             switch api.status {
             case 401, 403: return String(localized: "The pairing has expired. Open Persona to pair again.")
             case 410: return String(localized: "This was already handled.")
-            default: return api.message
+            default: return api.userMessage ?? api.message
             }
         }
         let whereHub = host.map { String(localized: " (\($0))", comment: "Hub host appended to a connection error") } ?? ""

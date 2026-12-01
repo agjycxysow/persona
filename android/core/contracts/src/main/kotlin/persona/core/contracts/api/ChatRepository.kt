@@ -1,9 +1,11 @@
 package persona.core.contracts.api
 
+import persona.core.contracts.ConversationBranch
 import persona.core.contracts.Item
 import persona.core.contracts.ItemsResponse
 import persona.core.contracts.ModeChange
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TailBranch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -26,6 +28,8 @@ data class ChatSnapshot(
     val recordedTurnDurations: Map<String, Long> = emptyMap(),
     /** The oldest page boundary can survive in the cache before a fresh subscription verifies the latest items. */
     val olderBoundaryKnown: Boolean = verified,
+    /** Detached read-only branches from pure rewinds with no replacement message yet (#18238). */
+    val tailBranches: List<TailBranch> = emptyList(),
 )
 
 interface ChatRepository {
@@ -54,6 +58,10 @@ interface ChatRepository {
 
     suspend fun fullText(session: SessionKey, itemId: String): String =
         throw UnsupportedOperationException("Full text unavailable")
+
+    /** Lazy read-only fetch of a historical branch (`GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}`, #18238). */
+    suspend fun branch(session: SessionKey, branchId: String): ConversationBranch =
+        throw UnsupportedOperationException("History branch unavailable")
 
     /** Called only after foreground, visibility and verified-window gates pass. */
     suspend fun markSeen(session: SessionKey, itemId: String) = Unit

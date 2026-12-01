@@ -802,4 +802,17 @@
     <string name="agents_worktree_branch_pattern">分支名称包含 Git 不允许的字符组合</string>
     <string name="agents_worktree_branch_edges">分支名称的开头或结尾格式无效</string>
     <string name="agents_worktree_branch_parts">分支名称的任意部分均不能以 . 开头或以 .lock 结尾</string>
+    <string name="agents_orch_section">Orchestrator</string>
+    <string name="agents_orch_planner">思考模型 (Planner)</string>
+    <string name="agents_orch_executor">执行模型 (Executor)</string>
+    <string name="agents_orch_planner_short">Planner</string>
+    <string name="agents_orch_executor_short">Executor</string>
+    <string name="agents_orch_role_effort">思考深度</string>
+    <string name="agents_orch_hint">为当前 Orchestrator 混合模型分别选择思考模型与执行模型；若模型包含多个思考深度档位，可单独选择对应深度。</string>
+    <string name="agents_orch_follow_default">跟随默认</string>
+    <string name="agents_orch_follow_resolved">跟随默认（%1$s）</string>
+    <string name="agents_orch_custom_action">输入自定义模型 ID…</string>
+    <string name="agents_orch_custom_placeholder">模型 ID（留空跟随默认）</string>
+    <string name="agents_orch_err_recursive">Planner 与 Executor 不能再选择 Orchestrator 模型。</string>
+    <string name="agents_orch_err_model_id">Orchestrator 角色模型 ID 格式无效。</string>
 </resources>

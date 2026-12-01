@@ -760,15 +760,22 @@ nonisolated enum Theme {
     /// The to-dos' calendar (#2029, docs/assistant/todos.md "Calendar"): its time axis, its columns and how a to-do's
     /// block is drawn on it.
     enum CalendarGrid {
-        /// An hour on the time axis: a to-do's block (`Size.tapTarget` high) takes most of one, so two an hour apart
-        /// never overlap.
+        /// An hour on the time axis at the default text size and zoom: a to-do's line takes half of one. It grows with
+        /// the text (#18857), so a line keeps a whole line of it, and is pinched in or out between `hourLeast` (which
+        /// grows with the text too) and `hourMost`.
         static let hour: CGFloat = 52
+        static let hourLeast: CGFloat = 40
+        static let hourMost: CGFloat = 150
         /// The column of hours at the left of a day: "09:00", "11:00 AM" and the now line's "2:20 PM" fit.
         static let gutter: CGFloat = 60
         /// The same on a phone's week, whose seven columns need the room: the hours alone, and the moment's "14:20".
         static let gutterNarrow: CGFloat = 40
         /// A day of the month grid, at the least: its date and two lines.
         static let monthCell: CGFloat = 92
+        /// A day of the month in its compact and list styles (#18857): its date and a row of dots.
+        static let monthCellCompact: CGFloat = 58
+        /// Months the month view scrolls on to, either side of the one it opens on (#18857).
+        static let monthSpan = 12
         /// The width from which the week shows each to-do's own block with its time and state (iPad, Mac); narrower,
         /// a block is a few characters and the to-dos due at one time share one.
         static let wide: CGFloat = 600
@@ -778,16 +785,41 @@ nonisolated enum Theme {
         static let tint: Double = 0.14
         /// A done to-do, faded.
         static let doneFade: Double = 0.5
-        /// A day of the month grid that belongs to the month before or after.
-        static let outsideFade: Double = 0.45
         /// A to-do being dragged, where it was (#2045): where it would land is drawn in full.
         static let liftedFade: Double = 0.3
         /// How far the axis scrolls each frame while a dragged to-do is held near its top or bottom edge.
         static let autoscrollStep: CGFloat = 4
         /// Lines a day of the month grid shows: its entries, or one fewer and "N more".
         static let monthLines = 3
-        /// Where a new to-do's time snaps to when the empty axis is tapped, in minutes.
-        static let snapMinutes = 30
+        /// Where a new to-do's time snaps to under a finger held on the empty axis, in minutes (#18857), a haptic tick
+        /// at each.
+        static let snapMinutes = 15
+        /// A to-do's row on the axis (#18857): half an hour high, as the system Calendar draws a reminder, so two half an
+        /// hour apart sit one above the other; those whose rows would overlap fold into one. Hit as a finger's row
+        /// (`tapTargetOutset`), not drawn as one.
+        static let rowMinutes: Double = 30
+        /// The All Day row of a day: its entries in this many columns, at most `allDayRows` rows before "N more".
+        static let allDayColumns = 2
+        static let allDayRows = 2
+        /// The moment's line across a week's other days: faint, the full line on today's.
+        static let nowElsewhere: Double = 0.3
+        /// How far a finger moves sideways before the pages follow it (an up-and-down move is the axis's scroll).
+        static let pageSlop = Space.xl
+        /// The strip at the screen's leading edge where a swipe is the system's Back, never a page turn (#18857).
+        static let backEdge = Space.xl
+        /// The levels' zoom (#18857, the system Calendar's): the level below starts this small in its place in the one
+        /// above, which grows this much as it goes (and the other way round going up).
+        static let zoomIn: CGFloat = 0.3
+        static let zoomOut: CGFloat = 2.5
+        /// Today's mark (a red disc, as the moment's line) and the picked day's (a disc in the text's color).
+        static var today: Color { Theme.danger }
+        static let picked = Color.primary
+        /// A to-do's line narrower than this keeps its room for the title: no "Overdue" or state at its end (the red tick
+        /// still says overdue; VoiceOver reads it all).
+        static let trailingRoom: CGFloat = 200
+        /// A day of the year view's small months, and the dot under one with an open to-do.
+        static let yearDay: CGFloat = 16
+        static let yearDot: CGFloat = 3
         /// The calendar's ground under the page's controls: white on the grouped gray in the glass styles, as the list's
         /// rows are; the style's card otherwise.
         static var ground: Color { StyleSpec.current.usesGlass ? Theme.groupedCard : Theme.card }

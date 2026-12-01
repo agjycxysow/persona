@@ -1,8 +1,9 @@
 // The account windows and error details behind a click on the sidebar's usage bars (#10082): these are not needed
 // for the cold first screen, so the overlay, its CSS transitions, and its long strings load on intent.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { formatDate, t as tr } from "../i18n";
+import { api, credentialOwner, subscribeCredentialOwner } from "../lib/api";
 import { sendDraft } from "../lib/drafts";
 import { navigate } from "../lib/router";
 import { here } from "../lib/hubs";
@@ -10,6 +11,8 @@ import { useShownManager } from "../lib/manager-choice";
 import { getState } from "../lib/store";
 import { balanceEmpty, balanceText } from "../lib/usage-balance";
 import { useCloseOnBack } from "../lib/back-close";
+import { useUsageAlertAt } from "../lib/sidebar-usage";
+import { refreshUsageWindows } from "../lib/usage-refresh";
 import { accountPace } from "../lib/usage-pace";
 import { groupByProvider, planNote, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
 import {
@@ -30,7 +33,7 @@ import {
   type UsageViewMode,
 } from "../lib/usage-popover-model";
 import { isWindowPaused, unifiedTimeline, type TimelineLane, type UnifiedTimelineRow } from "../lib/usage-timeline";
-import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, sourceNames, togglePinnedUsageAccount, usageWindowPinId, usePinnedUsageAccounts, windowKey, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
+import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, protectReserve, remainingPercent, remainingTone, resetLabel, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usePinnedUsageAccounts, windowKey, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { Collapse, cx, IconButton, toast } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { reducedMotion } from "../ui/motion";
@@ -422,16 +425,113 @@ function readViewport(): { width: number; height: number } {
   };
 }
 
+type RefreshStatus = "loading" | "success" | "error";
+
+// The accounts with details: their IDs, or with `samples` also what was read of them (new numbers may come with a new
+// plan, or be another seat's under the same ID).
+const detailsKey = (accounts: readonly UsageAccount[], samples = false) =>
+  accounts
+    .filter((a) => a.has_account_details)
+    .map((a) => (samples ? JSON.stringify([a.id, a.sampled_at, a.windows.map((w) => [w.used_percent, w.resets_at])]) : a.id))
+    .sort()
+    .join("\n");
+
+/** The dialog's account details and Refresh now (docs/server/usage-windows.md "Account details", "Refresh now").
+ *  While it is open and an account has details, it asks the details route and names those accounts by the email and
+ *  plan there; they stay in this dialog, for the credential they were read with, and never reach the shared store.
+ *  `detailsUnavailable`: they were asked for and could not be read (the usual names are shown). */
+function useUsageDialogDetails(given: UsageAccount[], open: boolean) {
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  // `ids`: the accounts the rows were read for. Once they change, an ID may now be another seat's (two seats that
+  // share a reset second are numbered), so the usual names show until the new rows come.
+  const [reply, setReply] = useState<{ owner: string; ids: string; rows: UsageAccount[] | null }>();
+  const [refresh, setRefresh] = useState<{ owner: string; status: RefreshStatus }>();
+  const key = detailsKey(given);
+  const samples = detailsKey(given, true);
+  const asking = useRef<AbortController | null>(null);
+  // The samples a refresh just answered with their details: the store's accounts that follow need no second request
+  // (once; closing the dialog forgets it).
+  const fresh = useRef<string | null>(null);
+  // The press in flight, for the credential it was made with: signing in elsewhere does not wait for it.
+  const pending = useRef<{ owner: string; request: Promise<void> } | null>(null);
+  useEffect(() => () => void (pending.current = null), []);
+  useEffect(() => {
+    if (!open) fresh.current = null;
+    if (!open || !key) return;
+    if (fresh.current === `${owner}\n${samples}`) {
+      fresh.current = null;
+      return;
+    }
+    const request = new AbortController();
+    asking.current = request;
+    api<{ accounts?: UsageAccount[] }>("/usage/windows/details", { signal: request.signal, cache: "no-store" })
+      .then((r) => {
+        if (!request.signal.aborted) setReply({ owner, ids: key, rows: r.accounts ?? [] });
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setReply({ owner, ids: key, rows: null });
+      });
+    return () => request.abort();
+  }, [open, key, samples, owner]);
+
+  const refreshNow = () => {
+    if (pending.current?.owner === owner) return;
+    const mine = owner;
+    const request = refreshUsageWindows((r) => {
+      if (pending.current?.request !== request) return;
+      asking.current?.abort(); // an older details answer must not land over these
+      const accounts = r.accounts ?? [];
+      fresh.current = `${mine}\n${detailsKey(accounts, true)}`;
+      setReply({ owner: mine, ids: detailsKey(accounts), rows: r.details ?? null });
+      setRefresh({ owner: mine, status: "success" });
+    });
+    pending.current = { owner: mine, request };
+    setRefresh({ owner: mine, status: "loading" });
+    request
+      .catch((e: unknown) => {
+        if (pending.current?.request !== request) return;
+        // Superseded (the user signed in elsewhere, the strip went away): nothing to report.
+        setRefresh(e instanceof DOMException && e.name === "AbortError" ? undefined : { owner: mine, status: "error" });
+      })
+      .finally(() => {
+        if (pending.current?.request === request) pending.current = null;
+      });
+  };
+
+  const rows = reply?.owner === owner && reply.ids === key ? reply.rows : undefined;
+  // An account with details is drawn whole from the details answer, so its email and plan never sit on numbers of
+  // another read; until the answer for the current reading comes, the last one stands.
+  const accounts = useMemo(() => {
+    if (!rows) return given;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return given.map((a) => (a.has_account_details && byId.get(a.id)) || a);
+  }, [given, rows]);
+  return {
+    accounts,
+    detailsUnavailable: Boolean(key) && rows === null,
+    refreshStatus: refresh?.owner === owner ? refresh.status : undefined,
+    refreshNow,
+  };
+}
+
+function refreshText(status: RefreshStatus | undefined): string {
+  if (status === "loading") return tr("usage.refresh_loading");
+  if (status === "success") return tr("usage.refresh_success");
+  if (status === "error") return tr("usage.refresh_error");
+  return "";
+}
+
 /** Every live account, grouped by provider with Cards/Table view toggle, collapsible unified reset timeline,
  *  and active providers without usage data yet. */
 export function UsagePopover({
   open = true,
-  accounts,
+  accounts: given,
   unconnected = [],
   anchor,
   now: fixed,
   defaultViewMode,
   defaultTimelineOpen,
+  refreshable = usageCanRefresh(),
   onClose,
 }: {
   open?: boolean;
@@ -443,6 +543,8 @@ export function UsagePopover({
   defaultViewMode?: UsageViewMode;
   /** Optional initial timeline fold override (for isolated previews / tests); when omitted, reads browser-local preference (default collapsed). */
   defaultTimelineOpen?: boolean;
+  /** Whether the hub answers Refresh now (its usage answer said `can_refresh`); a prop for isolated previews / tests. */
+  refreshable?: boolean;
   onClose?: () => void;
 }) {
   const [phase, setPhase] = useState<"open" | "closing" | "closed">(open ? "open" : "closed");
@@ -456,11 +558,27 @@ export function UsagePopover({
       setTick(Date.now());
     } else if (phase === "open") setPhase("closing");
   }
+  const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, open);
+  useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
   const narrow = useMedia(NARROW_QUERY);
   const close = useCallback(() => onClose?.(), [onClose]);
   // On a narrow screen Back closes the popover before the drawer under it (lib/back-close.ts).
   useCloseOnBack(open, close, narrow);
+  // A press outside closes it, whichever host opened it (the sidebar's strip, Settings › General). A press on the
+  // trigger is the host's own: the strip's toggles it, Settings' opens it. Escape is the host's too (useEscapeClose),
+  // so it works while this chunk still loads and closes only the topmost overlay.
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      const target = e.target;
+      if (target instanceof Node && anchor?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-usage-popover]")) return;
+      close();
+    };
+    addEventListener("pointerdown", down, true);
+    return () => removeEventListener("pointerdown", down, true);
+  }, [open, anchor, close]);
   // Opened: the keyboard focus moves into the popover. Closed (Escape, Back, its trigger): it goes back to the trigger,
   // unless the close moved it elsewhere on purpose (a click on another control).
   useLayoutEffect(() => {
@@ -677,7 +795,20 @@ export function UsagePopover({
                       {tr("usage.card_sort_subtitle")}
                     </p>
                   )}
+                  <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+                    {refreshText(refreshStatus)}
+                  </p>
+                  {detailsUnavailable && (
+                    <p data-usage-details-unavailable className="text-submeta text-ink-3">
+                      {tr("usage.details_unavailable")}
+                    </p>
+                  )}
                 </div>
+                {refreshable && (
+                  <span data-usage-refresh className="shrink-0">
+                    <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                  </span>
+                )}
                 <div
                   role="group"
                   aria-label={tr("usage.view_label")}

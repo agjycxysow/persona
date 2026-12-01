@@ -6,6 +6,9 @@ export interface UserInputPosition {
   preview?: string;
   answer?: string;
   attachments?: number;
+  marks?: string[];
+  origin?: string;
+  changed_files?: number;
 }
 export interface UserInputIndex { total: number; inputs: UserInputPosition[]; history: string }
 
@@ -24,10 +27,13 @@ export function validUserInputPreviews(value: unknown): value is UserInputPrevie
   let last = 0;
   return index.inputs.every((input) => {
     if (!input || typeof input !== "object" || typeof input.id !== "string" || !input.id || ids.has(input.id) || !Number.isSafeInteger(input.seq) || input.seq < last || input.seq <= 0) return false;
-    const { preview, answer, attachments } = input;
+    const { preview, answer, attachments, marks, origin, changed_files } = input;
     if (preview !== undefined && typeof preview !== "string") return false;
     if (answer !== undefined && typeof answer !== "string") return false;
     if (attachments !== undefined && (!Number.isSafeInteger(attachments) || attachments < 0)) return false;
+    if (marks !== undefined && (!Array.isArray(marks) || !marks.every((m) => typeof m === "string" && m.length > 0))) return false;
+    if (origin !== undefined && typeof origin !== "string") return false;
+    if (changed_files !== undefined && (!Number.isSafeInteger(changed_files) || changed_files < 0)) return false;
     ids.add(input.id); last = input.seq;
     return true;
   });

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JGroupItem
@@ -22,6 +23,13 @@ import persona.core.designsystem.JSheet
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.feature.assistant.R
+
+@Composable
+internal fun orchestrationPolicyLabel(policy: OrchestrationPolicy): String = when (policy) {
+    OrchestrationPolicy.Guided -> stringResource(R.string.assistant_settings_orchestration_policy_guided)
+    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led)
+    is OrchestrationPolicy.Unknown -> policy.wire
+}
 
 @Composable
 internal fun autoSupervisionModeLabel(mode: AutoSupervisionMode): String = when (mode) {
@@ -37,6 +45,48 @@ internal fun standingMemoryLabel(bytes: StandingMemoryBytes): String = when (byt
     StandingMemoryBytes.Kb8 -> stringResource(R.string.assistant_settings_standing_memory_8kb)
     StandingMemoryBytes.Kb16 -> stringResource(R.string.assistant_settings_standing_memory_16kb)
     is StandingMemoryBytes.Unknown -> bytes.bytes.toString()
+}
+
+/**
+ * Task orchestration policy picker (#18766): Guided (default) / Model-led, shown only when the hub reports
+ * `orchestration_policy`. Unknown future values stay visible without coercion.
+ */
+@Composable
+internal fun AssistantOrchestrationPolicyRow(
+    policy: OrchestrationPolicy,
+    enabled: Boolean,
+    onPick: (OrchestrationPolicy) -> Unit,
+) {
+    var choosing by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.assistant_settings_orchestration_policy)
+    JRow(
+        title = title,
+        modifier = Modifier.testTag("assistant-orchestration-policy"),
+        leadingIcon = PersonaIcons.todo,
+        value = orchestrationPolicyLabel(policy),
+        enabled = enabled,
+        onClick = { choosing = true },
+    )
+    if (choosing && enabled) {
+        val options = OrchestrationPolicy.OPTIONS
+        val items = if (policy in options) options else listOf(policy) + options
+        JSheet(onDismiss = { choosing = false }, title = title) {
+            LazyColumn {
+                itemsIndexed(items, key = { _, it -> it.wire }) { index, option ->
+                    val pickable = option in options
+                    JGroupItem(GroupPosition.of(index, items.size)) {
+                        JRow(
+                            title = orchestrationPolicyLabel(option),
+                            leading = { JRadio(policy == option, null, enabled = pickable) },
+                            chevron = false,
+                            enabled = pickable,
+                            onClick = if (pickable) ({ choosing = false; onPick(option) }) else null,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

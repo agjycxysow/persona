@@ -349,6 +349,7 @@ enum HomeAccess {
         case .granted, .limited, .notNeeded: break
         case .denied: throw ToolFailure(.denied, "Home")
         case .notDetermined: throw ToolFailure(.denied, "Home access has not been requested yet")
+        case .unavailable: throw ToolFailure(.unavailable, "Home is not available on this device")
         }
         await manager().ready()
         return manager().manager.homes

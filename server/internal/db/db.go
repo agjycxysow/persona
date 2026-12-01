@@ -177,6 +177,47 @@ func Check(ctx context.Context, url string) error {
 // quiescing its own writers for a snapshot) passes them as the ones to ignore.
 func (d *DB) BackendPIDs() []int32 { return d.pids.list() }
 
+// dialDedicatedConn opens a standalone non-pooled connection using the primary pool's
+// connection config, registering its backend PID with d.pids until closeFn runs.
+// Session-level advisory locks (LockKeyRotation, LockManagerMove) use this instead of
+// borrowing a pooled slot (#18578).
+func (d *DB) dialDedicatedConn(ctx context.Context, purpose string) (*pgx.Conn, func(), error) {
+	cfg := d.pool.primary.p.Config().ConnConfig.Copy()
+	cfg.Tracer = nil
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	delete(cfg.RuntimeParams, "idle_in_transaction_session_timeout")
+	delete(cfg.RuntimeParams, "lock_timeout")
+	if base := cfg.RuntimeParams["application_name"]; base != "" && purpose != "" {
+		cfg.RuntimeParams["application_name"] = base + ":" + purpose
+	} else if base == "" {
+		name := appName(d.sets)
+		if purpose != "" {
+			name += ":" + purpose
+		}
+		cfg.RuntimeParams["application_name"] = name
+	}
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	pid := c.PgConn().PID()
+	if d.pids != nil {
+		d.pids.add(pid)
+	}
+	var once sync.Once
+	closeFn := func() {
+		once.Do(func() {
+			if d.pids != nil {
+				d.pids.remove(pid)
+			}
+			_ = c.Close(context.Background())
+		})
+	}
+	return c, closeFn, nil
+}
+
 // appName is the application_name a part's connections give Postgres, so a part can tell the other's connections
 // (and ones of a build from before, which give none) on a database they share (managerdb.go).
 func appName(sets Sets) string {
@@ -201,13 +242,13 @@ func connect(ctx context.Context, url, app string) (*pgxpool.Pool, error) {
 
 // connectTracked is connect, keeping the server process id of each connection in pids while it is open (nil: none).
 func connectTracked(ctx context.Context, url, app string, pids *pidSet) (*pgxpool.Pool, error) {
-	return connectPool(ctx, url, app, PoolPrimary, 8, pids, nil)
+	return connectPool(ctx, url, app, PoolPrimary, 8, pids, nil, nil)
 }
 
 // connectPool connects one pool of maxConns connections named app with role's suffix (an application_name the
 // database_url sets keeps its own name and gets the suffix too, so a manager's stays prefixed by AppManager where it
 // was). rp, when not nil, is the guarded pool it becomes: its holders are forgotten as connections go back.
-func connectPool(ctx context.Context, url, app string, role PoolRole, maxConns int32, pids *pidSet, rp *rolePool) (*pgxpool.Pool, error) {
+func connectPool(ctx context.Context, url, app string, role PoolRole, maxConns int32, pids *pidSet, rp *rolePool, openCfg *openConfig) (*pgxpool.Pool, error) {
 	if url == "" {
 		return nil, errors.New("hub 的数据库还没装好。运行 personad hub setup，它会帮你建好。")
 	}
@@ -222,6 +263,7 @@ func connectPool(ctx context.Context, url, app string, role PoolRole, maxConns i
 	} else if app != "" {
 		cfg.ConnConfig.RuntimeParams["application_name"] = appWithRole(app, role)
 	}
+	applySessionTimeouts(cfg.ConnConfig.RuntimeParams, role, openCfg)
 	cfg.MaxConns = maxConns
 	if rp != nil && rp.sem != nil {
 		cfg.ConnConfig.Tracer = releaseTracer{rp: rp}
@@ -523,6 +565,9 @@ func migrateSet(ctx context.Context, conn *pgxpool.Conn, fsys fs.FS, part string
 			return err
 		}
 		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '0'; SET LOCAL idle_in_transaction_session_timeout = '0'`); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, string(sql)); err != nil {
 				return err
 			}

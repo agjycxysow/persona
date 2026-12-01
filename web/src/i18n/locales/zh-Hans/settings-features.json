@@ -10,5 +10,7 @@
   "features_activation": "立即生效，并同步应用于当前浏览器的所有标签页。",
   "features_rollback": "随时可以重新开启。关闭期间不会删除任何数据，重新开启后一切原样恢复。",
   "module_voice": "语音对话",
-  "module_voice_hint": "可直接从输入框向 Persona 或 Agent 发起语音对话，并支持实时字幕。"
+  "module_voice_hint": "可直接从输入框向 Persona 或 Agent 发起语音对话，并支持实时字幕。",
+  "module_weekly_review": "每周回顾",
+  "module_weekly_review_hint": "Persona 回看你的一周，一页一页讲给你看。"
 }

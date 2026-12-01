@@ -1,3 +1,4 @@
+import PersonaWire
 import SwiftUI
 
 struct ModelProfileSheetRoute: Hashable, Identifiable {
@@ -9,39 +10,71 @@ struct ModelProfileSheetRoute: Hashable, Identifiable {
 struct ModelProfilesSection: View {
     var profiles: ModelProfilesModel
     var onSelect: (ModelProfile) -> Void
+    var onCreate: (() -> Void)? = nil
+    var onDeactivate: (() -> Void)? = nil
     var onRollback: () -> Void
     var onRetry: () -> Void
 
     var body: some View {
         if let catalog = profiles.catalog {
-            if !catalog.profiles.isEmpty || catalog.rollback != nil {
-                Section {
-                    ForEach(catalog.profiles) { profile in
-                        Button {
-                            profiles.clearErrors()
-                            onSelect(profile)
-                        } label: {
-                            profileRow(profile)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(profiles.busy)
-                        .accessibilityIdentifier("model-profile-row-\(profile.id)")
+            Section {
+                ForEach(catalog.profiles) { profile in
+                    Button {
+                        profiles.clearErrors()
+                        onSelect(profile)
+                    } label: {
+                        profileRow(profile)
                     }
-                    if let undo = catalog.rollback {
-                        rollbackRow(undo, profiles: catalog.profiles)
-                    }
-                    if let error = profiles.actionError {
-                        Label(error, systemImage: Theme.Icon.error)
-                            .font(Theme.Font.label)
-                            .foregroundStyle(Theme.danger)
-                            .accessibilityIdentifier("model-profiles-action-error")
-                    }
-                } header: {
-                    Text("Model Profiles")
-                } footer: {
-                    Text(sectionFooter(catalog))
-                        .font(Theme.Font.caption)
+                    .buttonStyle(.plain)
+                    .disabled(profiles.busy)
+                    .accessibilityIdentifier("model-profile-row-\(profile.id)")
                 }
+                if let undo = catalog.rollback {
+                    rollbackRow(undo, profiles: catalog.profiles)
+                }
+                if profiles.activeProfile != nil, let onDeactivate {
+                    Button {
+                        profiles.clearErrors()
+                        onDeactivate()
+                    } label: {
+                        Label {
+                            if profiles.busyAction == .deactivate {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Turn Off Active Scheme [Model Profiles]").buttonLabelLine()
+                            }
+                        } icon: {
+                            ThemedIcon(Theme.Icon.stopLoop)
+                        }
+                    }
+                    .disabled(profiles.busy)
+                    .accessibilityIdentifier("model-profile-deactivate")
+                }
+                if catalog.profiles.count < ModelProfileRules.maxProfiles, let onCreate {
+                    Button {
+                        profiles.clearErrors()
+                        onCreate()
+                    } label: {
+                        Label {
+                            Text("New Scheme [Model Profiles]").buttonLabelLine()
+                        } icon: {
+                            ThemedIcon(Theme.Icon.add)
+                        }
+                    }
+                    .disabled(profiles.busy)
+                    .accessibilityIdentifier("model-profile-new-button")
+                }
+                if let error = profiles.actionError {
+                    Label(error, systemImage: Theme.Icon.error)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(Theme.danger)
+                        .accessibilityIdentifier("model-profiles-action-error")
+                }
+            } header: {
+                Text("Model Profiles")
+            } footer: {
+                Text(sectionFooter(catalog))
+                    .font(Theme.Font.caption)
             }
         } else if !profiles.unsupported, let error = profiles.error {
             Section {
@@ -144,6 +177,7 @@ struct ModelProfileSheet: View {
     var profiles: ModelProfilesModel
     var purposes: [ModelPurpose]
     var providers: [ModelProvider]
+    var pinnedOverrides: [ModelPurpose] = []
     var onChanged: () async -> Void
     var onClose: () -> Void
 
@@ -172,6 +206,8 @@ struct ModelProfileSheet: View {
                         },
                         onRequestApply: { requestApply(profile) },
                         onCapture: { Task { await captureFromDetail(profile) } },
+                        onDeactivate: { Task { await deactivateFromDetail() } },
+                        onDelete: { Task { await deleteFromDetail(profile) } },
                         onReload: { Task { await reloadCatalog() } }
                     )
                     .pageToolbar {
@@ -188,6 +224,7 @@ struct ModelProfileSheet: View {
                                 profiles: profiles,
                                 purposes: purposes,
                                 providers: providers,
+                                pinnedOverrides: pinnedOverrides,
                                 onCaptureActiveAndApply: { active in
                                     Task { await captureActiveAndApply(active: active, target: current) }
                                 },
@@ -212,6 +249,7 @@ struct ModelProfileSheet: View {
                                 purposes: purposes,
                                 providers: providers,
                                 onSave: { input in Task { await saveEdit(current, input: input) } },
+                                onSaveAndApply: { input in Task { await saveAndApplyEdit(current, input: input) } },
                                 onCapture: { Task { await captureFromEditor(current) } },
                                 onReload: { Task { await reloadForEdit() } }
                             )
@@ -316,6 +354,51 @@ struct ModelProfileSheet: View {
         }
     }
 
+    private func saveAndApplyEdit(_ profile: ModelProfile, input: ModelProfileSaveInput) async {
+        switch await profiles.saveAndApply(id: profile.id, input: input) {
+        case .applied:
+            Haptics.success()
+            let appliedName = profiles.profile(id: profile.id)?.displayName ?? input.name
+            app.toast = Toast(String(localized: "Saved and applied \(appliedName) [Model Profiles]"), style: .success)
+            confirmingApply = false
+            editing = false
+            await onChanged()
+            onClose()
+        case .applyFailedAfterSave:
+            Haptics.error()
+            editRevision = profiles.catalog?.revision ?? editRevision
+            await onChanged()
+        case .saveFailed:
+            Haptics.error()
+        }
+    }
+
+    private func deactivateFromDetail() async {
+        if await profiles.deactivate() {
+            Haptics.success()
+            app.toast = Toast(String(localized: "Active scheme turned off. Live model settings unchanged."), style: .success)
+            confirmingApply = false
+            editing = false
+            await onChanged()
+            onClose()
+        } else {
+            Haptics.error()
+        }
+    }
+
+    private func deleteFromDetail(_ profile: ModelProfile) async {
+        if await profiles.delete(id: profile.id) {
+            Haptics.success()
+            app.toast = Toast(String(localized: "Deleted scheme \(profile.displayName) [Model Profiles]"), style: .success)
+            confirmingApply = false
+            editing = false
+            await onChanged()
+            onClose()
+        } else {
+            Haptics.error()
+        }
+    }
+
     private func reloadCatalog() async {
         profiles.clearErrors()
         _ = await profiles.load()
@@ -375,7 +458,11 @@ struct ModelProfileDetailView: View {
     var onEdit: () -> Void
     var onRequestApply: () -> Void
     var onCapture: () -> Void
+    var onDeactivate: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
     var onReload: () -> Void
+
+    @State private var confirmingDelete = false
 
     var body: some View {
         let describedChanges = profile.changes.map {
@@ -451,11 +538,18 @@ struct ModelProfileDetailView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(sortedTiers, id: \.key) { name, tier in
+                        let resolvedTier = profile.tiersResolved[name]
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(name).font(Theme.Font.bodyStrong)
-                            let runs = ModelProfilesLogic.tierRunsSummary(tier, providers: providers)
+                            let runs = ModelProfilesLogic.tierRunsSummary(tier, providers: providers, resolved: resolvedTier)
                             if !runs.isEmpty {
                                 Text(runs).font(Theme.Font.caption).foregroundStyle(.secondary)
+                            }
+                            if let origin = resolvedTier?.originLabel, !origin.isEmpty {
+                                Text(origin).font(Theme.Font.caption).foregroundStyle(.secondary)
+                            }
+                            if let warning = resolvedTier?.warning, !warning.isEmpty {
+                                Text(warning).font(Theme.Font.caption).foregroundStyle(Theme.danger)
                             }
                             if let desc = ModelProfilesLogic.trim(tier.description) {
                                 Text(desc).font(Theme.Font.label).foregroundStyle(.secondary)
@@ -473,12 +567,23 @@ struct ModelProfileDetailView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(sortedPurposes, id: \.id) { id, binding in
+                        let resolvedPurpose = profile.purposesResolved[id]
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(ModelProfilesLogic.purposeLabel(id, purposes: purposes))
                                 .font(Theme.Font.body)
-                            Text(ModelProfilesLogic.purposeSummary(binding, providers: providers))
+                            Text(ModelProfilesLogic.purposeSummary(binding, providers: providers, resolved: resolvedPurpose))
                                 .font(Theme.Font.caption)
                                 .foregroundStyle(.secondary)
+                            if let origin = resolvedPurpose?.originLabel, !origin.isEmpty {
+                                Text(origin)
+                                    .font(Theme.Font.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let warning = resolvedPurpose?.warning, !warning.isEmpty {
+                                Text(warning)
+                                    .font(Theme.Font.caption)
+                                    .foregroundStyle(Theme.danger)
+                            }
                         }
                         .padding(.vertical, Theme.Space.xxs)
                     }
@@ -513,6 +618,17 @@ struct ModelProfileDetailView: View {
         .detailTitle(profile.displayName)
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) { detailFooter }
+        .alert(String(localized: "Delete \(profile.displayName)? [Model Profiles]"), isPresented: $confirmingDelete) {
+            Button(String(localized: "Delete [Model Profiles]"), role: .destructive) {
+                onDelete?()
+            }
+            .accessibilityIdentifier("model-profile-delete-confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(profile.active
+                 ? String(localized: "This will permanently remove the active scheme \(profile.displayName) and turn off its Agent presets. Your current live model settings will stay unchanged.")
+                 : String(localized: "This will permanently remove the saved scheme \(profile.displayName). Your current live model settings will stay unchanged."))
+        }
     }
 
     private var detailFooter: some View {
@@ -549,6 +665,42 @@ struct ModelProfileDetailView: View {
                 .disabled(profiles.busy)
                 .accessibilityIdentifier("model-profile-apply-button")
             }
+            if (profile.active && onDeactivate != nil) || onDelete != nil {
+                StackingButtonRow(spacing: Theme.Space.s, stackedSpacing: Theme.Space.s) {
+                    if profile.active, let onDeactivate {
+                        Button(action: onDeactivate) {
+                            Group {
+                                if profiles.busyAction == .deactivate {
+                                    ProgressView()
+                                } else {
+                                    Text("Turn Off Scheme [Model Profiles]").buttonLabelLine()
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .themedButton()
+                        .disabled(profiles.busy)
+                        .accessibilityIdentifier("model-profile-detail-deactivate")
+                    }
+                    if onDelete != nil {
+                        Button(role: .destructive) {
+                            confirmingDelete = true
+                        } label: {
+                            Group {
+                                if profiles.busyAction == .delete {
+                                    ProgressView()
+                                } else {
+                                    Text("Delete [Model Profiles]").buttonLabelLine()
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .themedButton()
+                        .disabled(profiles.busy)
+                        .accessibilityIdentifier("model-profile-detail-delete")
+                    }
+                }
+            }
         }
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.s)
@@ -566,6 +718,7 @@ struct ModelProfileApplyConfirmView: View {
     var profiles: ModelProfilesModel
     var purposes: [ModelPurpose]
     var providers: [ModelProvider]
+    var pinnedOverrides: [ModelPurpose] = []
     var onCaptureActiveAndApply: (ModelProfile) -> Void
     var onApplyDirect: () -> Void
     var onCaptureCurrent: () -> Void
@@ -639,6 +792,16 @@ struct ModelProfileApplyConfirmView: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+            }
+
+            if !pinnedOverrides.isEmpty {
+                Section {
+                    Text(String(localized: "Separately pinned (unchanged on switch): \(pinnedOverrides.map(\.name).joined(separator: " · "))"))
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("model-profile-apply-pinned-notice")
                 }
             }
         }
@@ -739,6 +902,13 @@ struct ModelProfileApplyConfirmView: View {
     }
 }
 
+private struct ProfileModelRequest: Equatable {
+    var key: String
+    var providerID: String
+    var machineID: String?
+    var isAPI: Bool
+}
+
 /// Interactive profile editor (name, description, purpose bindings, Agent presets/tiers) with
 /// Update from current configuration and pinned Save bar holding adjacent validation & save errors.
 struct ModelProfileEditorView: View {
@@ -749,6 +919,7 @@ struct ModelProfileEditorView: View {
     var purposes: [ModelPurpose]
     var providers: [ModelProvider]
     var onSave: (ModelProfileSaveInput) -> Void
+    var onSaveAndApply: ((ModelProfileSaveInput) -> Void)? = nil
     var onCapture: () -> Void
     var onReload: () -> Void
 
@@ -756,13 +927,26 @@ struct ModelProfileEditorView: View {
     @State private var initialDraft = ModelProfileDraft()
     @State private var syncedToken = ""
     @State private var tierCounter = 0
+    @State private var modelLists: [String: LauncherModels] = [:]
+    @State private var loadingModelKeys: Set<String> = []
+    @State private var modelListErrors: [String: String] = [:]
 
     private var currentToken: String { "\(profile.id):\(revision):\(syncKey)" }
 
+    private var hasInvalidPurposeModel: Bool {
+        draft.purposeOrder.contains { id in
+            guard let entry = draft.purposes[id], entry.included else { return false }
+            let cleaned = ModelID.cleaned(entry.model)
+            guard !cleaned.isEmpty else { return false }
+            let initial = ModelID.cleaned(initialDraft.purposes[id]?.model ?? "")
+            return cleaned != initial && !ModelID.isValid(cleaned)
+        }
+    }
+
     var body: some View {
-        let problems = ModelProfilesLogic.draftProblems(draft)
+        let problems = ModelProfilesLogic.draftProblems(draft, providers: providers)
         let dirty = ModelProfilesLogic.isDraftDirty(draft, original: initialDraft)
-        let canSave = !profiles.busy && !profiles.conflict && problems.isEmpty && dirty
+        let canSave = !profiles.busy && !profiles.conflict && problems.isEmpty && !hasInvalidPurposeModel && dirty
         let hubSupportsPermissionMode = ModelProfileRules.hubSupportsPermissionMode(purposes: purposes)
         let launcherProviders = providers.filter { $0.kind == "launcher" && $0.id.hasPrefix("launcher.") && $0.hidden != true }
 
@@ -850,6 +1034,7 @@ struct ModelProfileEditorView: View {
             saveBar(problems: problems, canSave: canSave)
         }
         .task(id: currentToken) { syncDraftIfNeeded() }
+        .task(id: neededModelRequests.map(\.key)) { await loadMissingModelLists() }
         .accessibilityIdentifier("model-profile-editor")
     }
 
@@ -903,6 +1088,7 @@ struct ModelProfileEditorView: View {
                         $0.provider = next
                         $0.model = ""
                         $0.effort = ""
+                        $0.orchestrator = nil
                         $0.permissionMode = ""
                     }
                 }
@@ -917,27 +1103,79 @@ struct ModelProfileEditorView: View {
             }
             .lineLimit(1)
 
-            TextField(
-                String(localized: "Model (leave empty for default)"),
-                text: Binding(
+            let request = purposeModelRequest(purposeID, entry: entry)
+            let resolvedPurpose = (entry.provider.isEmpty || entry.provider == profile.purposesResolved[purposeID]?.provider)
+                ? profile.purposesResolved[purposeID] : nil
+            let inheritedModel = entry.provider.isEmpty
+                ? (catalogPurpose?.effective.model ?? resolvedPurpose?.model ?? "")
+                : (providers.first(where: { $0.id == entry.provider })?.model ?? resolvedPurpose?.model ?? "")
+            profileModelField(
+                request: request,
+                model: Binding(
                     get: { draft.purposes[purposeID]?.model ?? "" },
-                    set: { next in updatePurpose(purposeID) { $0.model = next } }
-                )
+                    set: { next in
+                        updatePurpose(purposeID) {
+                            $0.model = next
+                            if OrchestratorModelLogic.isOrchestratorModelID(next) {
+                                $0.effort = ""
+                            } else if !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                $0.orchestrator = nil
+                            }
+                        }
+                    }
+                ),
+                inheritedModel: inheritedModel,
+                defaultLabel: String(localized: "Follow default [Model Profiles]"),
+                accessibilityPrefix: "purpose-model-\(purposeID)"
             )
-            .font(Theme.Font.body.monospaced())
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
 
-            Picker("Thinking Effort", selection: Binding(
-                get: { draft.purposes[purposeID]?.effort ?? "" },
-                set: { next in updatePurpose(purposeID) { $0.effort = next } }
-            )) {
-                Text("Follow default [Model Profiles]").tag("")
-                ForEach(ModelProfileRules.effortLevels, id: \.self) { level in
-                    Text(ModelProfilesLogic.effortLabel(level)).tag(level)
+            let effortModel = entry.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? inheritedModel : entry.model
+            let purposeList = request.flatMap { modelLists[$0.key] }
+            let activeProviderID = entry.provider.isEmpty ? (catalogPurpose?.effective.provider ?? "") : entry.provider
+            let activeProvider = providers.first(where: { $0.id == activeProviderID })
+            let isAgyProvider = activeProviderID == "launcher.agy" || activeProvider?.agent == "agy"
+            let purposeIsOrch = isAgyProvider && OrchestratorModelLogic.isOrchestratorModelID(effortModel)
+            if purposeIsOrch {
+                let orchDefaults = OrchestratorModelLogic.resolveRoleDefaults(
+                    models: purposeList?.models ?? [],
+                    selectedModel: effortModel,
+                    inherited: entry.provider.isEmpty ? (catalogPurpose?.effective.orchestrator ?? resolvedPurpose?.orchestrator) : nil,
+                    localDefault: purposeList?.localDefault?.orchestrator
+                )
+                OrchestratorPickerSection(
+                    value: Binding(
+                        get: { draft.purposes[purposeID]?.orchestrator },
+                        set: { next in updatePurpose(purposeID) { $0.orchestrator = next } }
+                    ),
+                    models: purposeList?.models ?? [],
+                    defaults: orchDefaults,
+                    accessibilityPrefix: "purpose-orchestrator-\(purposeID)"
+                )
+            } else {
+                let purposeEfforts = ModelConfigurationModel.filteredEffortLevels(
+                    for: effortModel,
+                    in: purposeList,
+                    resolved: resolvedPurpose,
+                    currentEffort: entry.effort,
+                    allowOff: catalogPurpose?.kind == "api" || purposeID == "inbox.triage"
+                )
+                let defaultPurposeEffort = ModelConfigurationModel.resolvedDefaultEffort(
+                    for: effortModel,
+                    in: purposeList,
+                    resolved: resolvedPurpose
+                )
+                Picker("Thinking Effort", selection: Binding(
+                    get: { draft.purposes[purposeID]?.effort ?? "" },
+                    set: { next in updatePurpose(purposeID) { $0.effort = next } }
+                )) {
+                    Text(defaultPurposeEffort.flatMap(ModelConfigurationModel.resolvedEffortDisplay).map { String(localized: "Follow default (\($0))") }
+                         ?? String(localized: "Follow default [Model Profiles]")).tag("")
+                    ForEach(purposeEfforts, id: \.self) { level in
+                        Text(ModelConfigurationModel.resolvedEffortDisplay(level) ?? level).tag(level)
+                    }
                 }
+                .lineLimit(1)
             }
-            .lineLimit(1)
 
             if showPermissionMode {
                 Picker("Permission Mode", selection: Binding(
@@ -979,6 +1217,7 @@ struct ModelProfileEditorView: View {
                     tier.wrappedValue.launcher = next
                     tier.wrappedValue.model = ""
                     tier.wrappedValue.effort = ""
+                    tier.wrappedValue.orchestrator = nil
                     tier.wrappedValue.permissionMode = ""
                 }
             )) {
@@ -988,18 +1227,68 @@ struct ModelProfileEditorView: View {
             }
             .lineLimit(1)
 
-            TextField(String(localized: "Model (leave empty for default)"), text: tier.model)
-                .font(Theme.Font.body.monospaced())
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-            Picker("Thinking Effort", selection: tier.effort) {
-                Text("Follow default [Model Profiles]").tag("")
-                ForEach(ModelProfileRules.effortLevels, id: \.self) { level in
-                    Text(ModelProfilesLogic.effortLabel(level)).tag(level)
+            let tierRequest = tierModelRequest(current.launcher)
+            let tierKeyResolved = current.originalName ?? current.name
+            let tierResolved = profile.tiersResolved[tierKeyResolved]?.provider == "launcher.\(current.launcher)"
+                ? profile.tiersResolved[tierKeyResolved] : nil
+            let tierDefaultModel = providers.first(where: { $0.id == "launcher.\(current.launcher)" })?.model ?? tierResolved?.model ?? ""
+            let tierModelBinding = Binding<String>(
+                get: { tier.wrappedValue.model },
+                set: { next in
+                    tier.wrappedValue.model = next
+                    if OrchestratorModelLogic.isOrchestratorModelID(next) {
+                        tier.wrappedValue.effort = ""
+                    } else if !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        tier.wrappedValue.orchestrator = nil
+                    }
                 }
+            )
+            profileModelField(
+                request: tierRequest,
+                model: tierModelBinding,
+                inheritedModel: tierDefaultModel,
+                defaultLabel: String(localized: "Follow default [Model Profiles]"),
+                accessibilityPrefix: "tier-model-\(current.id)"
+            )
+
+            let tierEffortModel = current.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? tierDefaultModel : current.model
+            let tierList = tierRequest.flatMap { modelLists[$0.key] }
+            let tierProvider = providers.first(where: { $0.id == "launcher.\(current.launcher)" })
+            let isAgyTier = current.launcher == "agy" || tierProvider?.agent == "agy"
+            let tierIsOrch = isAgyTier && OrchestratorModelLogic.isOrchestratorModelID(tierEffortModel)
+            if tierIsOrch {
+                let tierOrchDefaults = OrchestratorModelLogic.resolveRoleDefaults(
+                    models: tierList?.models ?? [],
+                    selectedModel: tierEffortModel,
+                    localDefault: tierList?.localDefault?.orchestrator
+                )
+                OrchestratorPickerSection(
+                    value: tier.orchestrator,
+                    models: tierList?.models ?? [],
+                    defaults: tierOrchDefaults,
+                    accessibilityPrefix: "tier-orchestrator-\(current.id)"
+                )
+            } else {
+                let tierEfforts = ModelConfigurationModel.filteredEffortLevels(
+                    for: tierEffortModel,
+                    in: tierList,
+                    resolved: tierResolved,
+                    currentEffort: current.effort
+                )
+                let tierDefaultEffort = ModelConfigurationModel.resolvedDefaultEffort(
+                    for: tierEffortModel,
+                    in: tierList,
+                    resolved: tierResolved
+                )
+                Picker("Thinking Effort", selection: tier.effort) {
+                    Text(tierDefaultEffort.flatMap(ModelConfigurationModel.resolvedEffortDisplay).map { String(localized: "Follow default (\($0))") }
+                         ?? String(localized: "Follow default [Model Profiles]")).tag("")
+                    ForEach(tierEfforts, id: \.self) { level in
+                        Text(ModelConfigurationModel.resolvedEffortDisplay(level) ?? level).tag(level)
+                    }
+                }
+                .lineLimit(1)
             }
-            .lineLimit(1)
 
             Picker("Speed [Model Profiles]", selection: Binding(
                 get: { tier.wrappedValue.speed == "standard" ? "" : tier.wrappedValue.speed },
@@ -1080,22 +1369,58 @@ struct ModelProfileEditorView: View {
                 )
             }
 
-            Button {
-                guard canSave else { return }
-                onSave(ModelProfilesLogic.draftToSaveInput(draft, revision: revision))
-            } label: {
-                Group {
-                    if profiles.busyAction == .save {
-                        ProgressView()
-                    } else {
-                        Text("Save").buttonLabelLine()
+            if profile.active, let onSaveAndApply {
+                Button {
+                    guard canSave else { return }
+                    onSaveAndApply(ModelProfilesLogic.draftToSaveInput(draft, revision: revision))
+                } label: {
+                    Group {
+                        if profiles.busyAction == .saveAndApply {
+                            ProgressView()
+                        } else {
+                            Text("Save & Apply").buttonLabelLine()
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .themedButton(prominent: true)
+                .disabled(!canSave)
+                .accessibilityIdentifier("model-profile-save-and-apply-button")
+
+                Button {
+                    guard canSave else { return }
+                    onSave(ModelProfilesLogic.draftToSaveInput(draft, revision: revision))
+                } label: {
+                    Group {
+                        if profiles.busyAction == .save {
+                            ProgressView()
+                        } else {
+                            Text("Save Template Only [Model Profiles]").buttonLabelLine()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .themedButton()
+                .disabled(!canSave)
+                .accessibilityIdentifier("model-profile-save-button")
+            } else {
+                Button {
+                    guard canSave else { return }
+                    onSave(ModelProfilesLogic.draftToSaveInput(draft, revision: revision))
+                } label: {
+                    Group {
+                        if profiles.busyAction == .save {
+                            ProgressView()
+                        } else {
+                            Text("Save").buttonLabelLine()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .themedButton(prominent: true)
+                .disabled(!canSave)
+                .accessibilityIdentifier("model-profile-save-button")
             }
-            .themedButton(prominent: true)
-            .disabled(!canSave)
-            .accessibilityIdentifier("model-profile-save-button")
         }
         .padding(.horizontal, Theme.Space.page)
         .padding(.vertical, Theme.Space.s)
@@ -1108,5 +1433,276 @@ struct ModelProfileEditorView: View {
         var entry = draft.purposes[id] ?? ModelProfilePurposeDraft()
         mutate(&entry)
         draft.purposes[id] = entry
+    }
+
+    private func purposeModelRequest(_ purposeID: String, entry: ModelProfilePurposeDraft) -> ProfileModelRequest? {
+        let catalogPurpose = purposes.first { $0.id == purposeID }
+        if catalogPurpose?.kind == "plugin" { return nil }
+        let providerID = entry.provider.isEmpty ? (catalogPurpose?.effective.provider ?? "") : entry.provider
+        guard let provider = providers.first(where: { $0.id == providerID }) else { return nil }
+        guard provider.kind == "launcher" || (provider.kind == "api" && provider.id.hasPrefix("launcher.")) else { return nil }
+        let machine = catalogPurpose?.machineID
+        return ProfileModelRequest(
+            key: "\(provider.id)|\(machine ?? "")",
+            providerID: provider.id,
+            machineID: machine,
+            isAPI: provider.kind == "api"
+        )
+    }
+
+    private func tierModelRequest(_ launcher: String) -> ProfileModelRequest? {
+        let trimmed = launcher.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let providerID = "launcher.\(trimmed)"
+        let provider = providers.first { $0.id == providerID }
+        return ProfileModelRequest(
+            key: "\(providerID)|",
+            providerID: providerID,
+            machineID: nil,
+            isAPI: provider?.kind == "api"
+        )
+    }
+
+    private var neededModelRequests: [ProfileModelRequest] {
+        var out: [ProfileModelRequest] = []
+        var seen: Set<String> = []
+        for id in draft.purposeOrder {
+            guard let entry = draft.purposes[id], entry.included,
+                  let req = purposeModelRequest(id, entry: entry), seen.insert(req.key).inserted else { continue }
+            out.append(req)
+        }
+        for tier in draft.tiers {
+            guard let req = tierModelRequest(tier.launcher), seen.insert(req.key).inserted else { continue }
+            out.append(req)
+        }
+        return out
+    }
+
+    private func loadMissingModelLists() async {
+        for req in neededModelRequests where modelLists[req.key] == nil && modelListErrors[req.key] == nil && !loadingModelKeys.contains(req.key) {
+            await loadModelList(req, refresh: false)
+        }
+    }
+
+    private func loadModelList(_ req: ProfileModelRequest, refresh: Bool) async {
+        guard !loadingModelKeys.contains(req.key) else { return }
+        guard let api = profiles.requestAPI else { return }
+        loadingModelKeys.insert(req.key)
+        modelListErrors[req.key] = nil
+        defer { loadingModelKeys.remove(req.key) }
+        do {
+            let list: LauncherModels?
+            if req.isAPI {
+                list = try await api.discoverSavedProviderModels(name: String(req.providerID.dropFirst("launcher.".count)))
+            } else {
+                list = try await api.providerModels(req.providerID, refresh: refresh, machine: req.machineID)
+            }
+            if !Task.isCancelled, let list {
+                modelLists[req.key] = list
+            }
+        } catch {
+            if !Task.isCancelled {
+                modelListErrors[req.key] = error.shown
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func profileModelField(
+        request: ProfileModelRequest?,
+        model: Binding<String>,
+        inheritedModel: String,
+        defaultLabel: String,
+        accessibilityPrefix: String
+    ) -> some View {
+        let list = request.flatMap { modelLists[$0.key] }
+        let loading = request.map { loadingModelKeys.contains($0.key) } ?? false
+        let error = request.flatMap { modelListErrors[$0.key] }
+
+        if let list, let locked = list.locked {
+            LabeledContent("Model [Model Configuration View 7986d5]") {
+                VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
+                    HStack(spacing: Theme.Space.xs) {
+                        Text(model.wrappedValue.isEmpty ? defaultLabel : model.wrappedValue).lineLimit(1)
+                        ThemedIcon(Theme.Icon.locked).foregroundStyle(.secondary)
+                    }
+                    Text(locked).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .accessibilityIdentifier("\(accessibilityPrefix)-locked")
+        } else if let req = request, let list, !list.models.isEmpty {
+            let choice = LauncherModelChoice(
+                list: list,
+                picked: model.wrappedValue,
+                configured: inheritedModel,
+                configuredLabel: defaultLabel
+            )
+            let footer: String = list.agent == "api"
+                ? String(localized: "Leave empty to use this provider's default model.")
+                : String(localized: "Leave empty to use this provider's default model. The list matches what you see when you type /model in the terminal\(list.machine.map { String(localized: " (from \($0))") } ?? "").")
+            NavigationLink {
+                LauncherModelPicker(
+                    choice: choice,
+                    picked: model,
+                    refresh: { await loadModelList(req, refresh: true) },
+                    allowsCustom: true,
+                    defaultFooter: footer
+                )
+            } label: {
+                LabeledContent("Model [Model Configuration View 7986d5]") {
+                    VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
+                        Text(choice.selected?.displayName ?? choice.unlisted.map { SessionModes.gptModelName($0) ?? $0 } ?? defaultLabel).lineLimit(1)
+                        if let detail = choice.unlisted != nil ? String(localized: "Not in list") : choice.detail {
+                            Text(detail).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("\(accessibilityPrefix)-picker")
+        } else if loading {
+            HStack {
+                Text("Model [Model Configuration View 7986d5]")
+                Spacer()
+                Text("Loading model list…").foregroundStyle(.secondary).lineLimit(1)
+                ProgressView().controlSize(.small)
+            }
+        } else {
+            TextField(String(localized: "Model (leave empty for default)"), text: model)
+                .font(Theme.Font.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(accessibilityPrefix)
+            ModelIDValidationHint(text: model.wrappedValue, accessibilityPrefix: accessibilityPrefix) { slug in
+                model.wrappedValue = slug
+            }
+            if let req = request, let error {
+                HStack {
+                    Text("Couldn't load the model list: \(error)").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: Theme.Space.s)
+                    Button("Retry [Components b8784c]") { Task { await loadModelList(req, refresh: true) } }
+                        .buttonStyle(.borderless)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+}
+
+/// Sheet for creating a new saved model scheme from the hub's current configuration.
+struct CreateModelProfileSheet: View {
+    var profiles: ModelProfilesModel
+    var onCreated: () async -> Void
+    var onClose: () -> Void
+
+    @Environment(AppModel.self) private var app
+    @State private var name = ""
+    @State private var profileID = ""
+    @State private var idTouched = false
+    @State private var description = ""
+
+    private var existingIDs: [String] { profiles.catalog?.profiles.map(\.id) ?? [] }
+
+    var body: some View {
+        let validation = ModelProfilesLogic.validateNewProfile(
+            name: name,
+            id: profileID,
+            description: description,
+            existingIDs: existingIDs
+        )
+        NavigationStack {
+            SettingsForm {
+                Section {
+                    Text("Saves your current model configuration into a new scheme that you can refine and switch to anytime.")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
+                    TextField(String(localized: "Scheme name [Model Profiles]"), text: $name)
+                        .disabled(profiles.busy)
+                        .onChange(of: name) { _, newValue in
+                            if !idTouched {
+                                profileID = ModelProfilesLogic.suggestProfileID(from: newValue, existingIDs: existingIDs)
+                            }
+                        }
+                        .accessibilityIdentifier("create-profile-name-field")
+                    if let nameError = validation.nameError, !name.isEmpty {
+                        Text(nameError).font(Theme.Font.caption).foregroundStyle(Theme.danger)
+                    }
+                    TextField(String(localized: "Scheme ID [Model Profiles]"), text: $profileID)
+                        .font(Theme.Font.body.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(profiles.busy)
+                        .onChange(of: profileID) { _, newValue in
+                            let suggested = ModelProfilesLogic.suggestProfileID(from: name, existingIDs: existingIDs)
+                            if newValue != suggested { idTouched = true }
+                        }
+                        .accessibilityIdentifier("create-profile-id-field")
+                    if let idError = validation.idError, (!profileID.isEmpty || !name.isEmpty) {
+                        Text(idError).font(Theme.Font.caption).foregroundStyle(Theme.danger)
+                    }
+                    TextField(String(localized: "Description [Model Profiles]"), text: $description)
+                        .disabled(profiles.busy)
+                        .accessibilityIdentifier("create-profile-description-field")
+                    if let descError = validation.descriptionError {
+                        Text(descError).font(Theme.Font.caption).foregroundStyle(Theme.danger)
+                    }
+                }
+            }
+            .themedPage()
+            .detailTitle(String(localized: "New Scheme [Model Profiles]"))
+            .navigationBarTitleDisplayMode(.inline)
+            .pageToolbar {
+                SheetClose(disabled: profiles.busy) {
+                    profiles.clearErrors()
+                    onClose()
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: Theme.Space.flush) {
+                VStack(spacing: Theme.Space.s) {
+                    if let error = profiles.displayedError {
+                        ProfileFooterErrorBanner(
+                            error: error,
+                            conflict: profiles.conflict,
+                            reloadTitle: String(localized: "Reload [Lark Chat Pins View 7bdd5c]"),
+                            busy: profiles.busy,
+                            errorID: "create-profile-error",
+                            onReload: { Task { _ = await profiles.load() } }
+                        )
+                    }
+                    Button {
+                        Task {
+                            guard validation.ok else { return }
+                            if await profiles.create(id: validation.id, name: validation.name, description: validation.description) {
+                                Haptics.success()
+                                app.toast = Toast(String(localized: "Created scheme \(validation.name) [Model Profiles]"), style: .success)
+                                await onCreated()
+                                onClose()
+                            } else {
+                                Haptics.error()
+                            }
+                        }
+                    } label: {
+                        Group {
+                            if profiles.busyAction == .create {
+                                ProgressView()
+                            } else {
+                                Text("Create Scheme [Model Profiles]").buttonLabelLine()
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .themedButton(prominent: true)
+                    .disabled(profiles.busy || !validation.ok)
+                    .accessibilityIdentifier("create-profile-submit-button")
+                }
+                .padding(.horizontal, Theme.Space.page)
+                .padding(.vertical, Theme.Space.s)
+                .background(Theme.groupedPage)
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
+        .interactiveDismissDisabled(profiles.busy)
     }
 }

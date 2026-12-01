@@ -55,6 +55,8 @@ func (h *Hub) nodeOutdated(w http.ResponseWriter, r *http.Request, err error, ke
 func (h *Hub) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", h.health)
+	mux.HandleFunc("GET /api/v1/ready", h.ready)
+	mux.HandleFunc("GET /api/v1/health/deep", h.healthDeep)
 	h.passwordLoginRoutes(mux)
 	h.browserLoginRoutes(mux)
 	h.extensionLoopbackAuthRoutes(mux)
@@ -114,6 +116,7 @@ func (h *Hub) routes() http.Handler {
 	h.pinRoutes(api)
 	h.notifyRoutes(api)
 	h.pushGradingRoutes(api)
+	h.accountLanguageRoutes(api)
 	h.personaRoutes(api)
 	h.lookRoutes(api)
 	h.lookUploadRoutes(api)
@@ -144,7 +147,7 @@ func (h *Hub) routes() http.Handler {
 	h.managerJoinRoutes(mux)
 	h.managerInstallRoutes(mux) // GET /i/<code>: the install script (managers_install.go)
 	mux.Handle("/api/", appAPI)
-	mux.Handle("/", h.adminRoutes(mux, appAPI, webApp(filepath.Join(h.cfg.dir, "web"))))
+	mux.Handle("/", h.adminRoutes(mux, appAPI, h.webHandler(filepath.Join(h.cfg.dir, "web"))))
 	return h.previewDispatcher(h.outerLayers(h.privateNetworkOnly(h.sharingDispatcher(h.plaintextLoopbackOnly(jsonRouteErrors(mux))))))
 }
 
@@ -591,6 +594,7 @@ func (h *Hub) withMachine(fn func(http.ResponseWriter, *http.Request, *Machine))
 			writeErrCode(w, http.StatusGone, "conversation_deleted", i18n.Err("assistant-conversation_delete.deleted"))
 			return
 		}
+		w = apierr.WithMachine(w, m.name())
 		if sid := r.PathValue("sid"); sid != "" {
 			w = &conversationResponseWriter{ResponseWriter: w, machine: m, id: sid, header: w.Header().Clone()}
 		}
@@ -600,7 +604,9 @@ func (h *Hub) withMachine(fn func(http.ResponseWriter, *http.Request, *Machine))
 
 func callErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, errManagerOffline) { // the manager that carries the machine is not there (devices_link.go)
-		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		body := apierr.CodeBody(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		apierr.AttachMachineUserMessage(w, body, "apierr-apierr.manager_offline_machine", "apierr-apierr.manager_offline")
+		writeErrorBody(w, http.StatusServiceUnavailable, body)
 		return
 	}
 	apierr.Call(w, err)
@@ -608,6 +614,7 @@ func callErr(w http.ResponseWriter, err error) {
 
 // callNode relays a raw JSON result and keeps each caller's timeout and error mapping.
 func (h *Hub) callNode(w http.ResponseWriter, r *http.Request, m *Machine, method string, params any, timeout time.Duration, outdated string, args i18n.Args, handle ...func(error) bool) (json.RawMessage, bool) {
+	w = apierr.WithMachine(w, m.name())
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if strings.HasPrefix(method, "git.") {
@@ -668,10 +675,14 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	}
 	userInputs := q.Get("user_inputs") == "1"
 	metaOnly := q.Get("meta_only") == "1"
+	highlights := q.Get("highlights") == "1"
 	if userInputs {
 		params["user_inputs"] = true // the index carries positions and bounded excerpts
 		if metaOnly {
 			params["meta_only"] = true
+		}
+		if highlights {
+			params["highlights"] = true
 		}
 	}
 	// Only the paging the app gave: one it left out or sent empty (iOS's latest page has before_seq=) is not 0 to a
@@ -719,13 +730,14 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 		return
 	}
 	var res struct {
-		Items          []proto.Item `json:"items"`
-		HasMore        bool         `json:"has_more"`
-		MoreAfter      bool         `json:"more_after,omitempty"`
-		More           bool         `json:"more,omitempty"` // a fold's lines go on after these
-		StrictRead     bool         `json:"strict_read,omitempty"`
-		Partial        bool         `json:"partial,omitempty"`
-		CommittedToSeq *int         `json:"committed_to_seq,omitempty"`
+		Items          []proto.Item          `json:"items"`
+		TailBranches   []proto.BranchSummary `json:"tail_branches,omitempty"`
+		HasMore        bool                  `json:"has_more"`
+		MoreAfter      bool                  `json:"more_after,omitempty"`
+		More           bool                  `json:"more,omitempty"` // a fold's lines go on after these
+		StrictRead     bool                  `json:"strict_read,omitempty"`
+		Partial        bool                  `json:"partial,omitempty"`
+		CommittedToSeq *int                  `json:"committed_to_seq,omitempty"`
 		itemSpan
 	}
 	if err := m.call(ctx, "session.items", params, &res); err != nil {
@@ -975,6 +987,9 @@ func writeSessionLists(w http.ResponseWriter, lists []stampedList) {
 }
 
 type sessionStartRequest struct {
+	// Runtime and Channel are the requested execution dimensions; the manager resolves their legacy launcher.
+	Runtime          string             `json:"runtime,omitempty"`
+	Channel          string             `json:"channel,omitempty"`
 	ModelAliases     proto.ModelAliases `json:"model_aliases,omitempty"`
 	MachineID        string             `json:"machine_id"`
 	Cwd              string             `json:"cwd"`
@@ -990,9 +1005,10 @@ type sessionStartRequest struct {
 	DesktopProjectID string             `json:"desktop_project_id"`
 	// Host: the machine's enabled engine host to open in (herdr, orca, paseo…; #2576); empty: its default host.
 	// Checked by the node (an older node ignores it and starts in its engine).
-	Host           string `json:"host,omitempty"`
-	PermissionMode string `json:"permission_mode,omitempty"`
-	Effort         string `json:"effort,omitempty"`
+	Host           string                    `json:"host,omitempty"`
+	PermissionMode string                    `json:"permission_mode,omitempty"`
+	Effort         string                    `json:"effort,omitempty"`
+	Orchestrator   *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
 	// LauncherDefaultEffort keeps an explicit launcher's effort at its native default.
 	LauncherDefaultEffort bool   `json:"launcher_default_effort,omitempty"`
 	Speed                 string `json:"speed,omitempty"`
@@ -1053,9 +1069,18 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		writeErr(w, http.StatusBadRequest, errors.New("model_aliases require a new Claude Code session"))
 		return
 	}
+	if err := p.Orchestrator.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	p.Orchestrator = p.Orchestrator.Normalized()
+	if p.Orchestrator != nil && p.ResumeSessionID != "" {
+		writeErr(w, http.StatusBadRequest, errors.New("orchestrator settings require a new Antigravity session"))
+		return
+	}
 	orig := p
 	replay := heldStartReplayOf(r.Context())
-	if strings.HasPrefix(p.ClientMsgID, proto.A2ADeliveryPrefix) {
+	if strings.HasPrefix(p.ClientMsgID, proto.A2ADeliveryPrefix) || strings.HasPrefix(p.ClientMsgID, proto.SegmentOnceIDPrefix) {
 		writeErrCode(w, http.StatusBadRequest, "client_msg_id_reserved", i18n.Err("hub-send.reserved_id"))
 		return
 	}
@@ -1126,8 +1151,10 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			AllowedMachines: allowed,
 			MachineDirs:     p.MachineDirs,
 			SpecOverride: proto.ExecutionSpec{
-				Model:  strings.TrimSpace(p.Model),
-				Effort: strings.TrimSpace(p.Effort),
+				Runtime: strings.TrimSpace(p.Runtime),
+				Channel: strings.TrimSpace(p.Channel),
+				Model:   strings.TrimSpace(p.Model),
+				Effort:  strings.TrimSpace(p.Effort),
 			},
 		})
 		poolReservation = reservationID
@@ -1162,8 +1189,15 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 		p.MachineID = resolved.Machine
 		p.Cwd = cmp.Or(strings.TrimSpace(p.Cwd), resolved.ResolvedCwd)
-		requirePoolLauncher = strings.TrimSpace(p.Launcher) == "" && resolved.Launcher != ""
-		p.Launcher = cmp.Or(strings.TrimSpace(p.Launcher), resolved.Launcher)
+		explicitLauncher := strings.TrimSpace(p.Launcher)
+		explicitRuntime := strings.TrimSpace(p.Runtime)
+		explicitChannel := strings.TrimSpace(p.Channel)
+		requirePoolLauncher = explicitLauncher == "" && resolved.Launcher != ""
+		p.Launcher = cmp.Or(explicitLauncher, resolved.Launcher)
+		if explicitLauncher == "" || explicitRuntime != "" || explicitChannel != "" {
+			p.Runtime = cmp.Or(explicitRuntime, resolved.Spec.Runtime)
+			p.Channel = cmp.Or(explicitChannel, resolved.Spec.Channel)
+		}
 		p.Model = cmp.Or(strings.TrimSpace(p.Model), resolved.Spec.Model)
 		p.Effort = cmp.Or(strings.TrimSpace(p.Effort), resolved.Spec.Effort)
 		p.Speed = cmp.Or(strings.TrimSpace(p.Speed), resolved.Speed)
@@ -1865,14 +1899,15 @@ func (h *Hub) phoneClient(tool ...string) *client {
 	if len(tool) > 0 {
 		name = tool[0]
 	}
+	hints := h.phoneDeviceHints()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if primary, offers := h.primaryPhoneLocked(name); offers {
-		if c := h.phoneClientLocked(name, primary); c != nil {
+	if primary, offers := h.primaryPhoneLocked(name, hints); offers {
+		if c := h.phoneClientLocked(name, primary, hints); c != nil {
 			return c
 		}
 	}
-	return h.phoneClientLocked(name, "")
+	return h.phoneClientLocked(name, "", hints)
 }
 
 func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
@@ -2273,11 +2308,14 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 	c.mu.Unlock()
 	after := since
 	for page := 0; ; page++ {
-		params := map[string]any{"session_id": sid, "turns": 2, "lazy_images": lazy} // the last two exchanges, however many rows they are
+		params := map[string]any{"session_id": sid, "lazy_images": lazy}
 		if since > 0 {
 			params["after_seq"] = after
-		} else if fold {
-			params["fold_work"] = true
+		} else {
+			params["turns"] = 2 // the last two exchanges, however many rows they are
+			if fold {
+				params["fold_work"] = true
+			}
 		}
 		var res struct {
 			Items     []proto.Item `json:"items"`

@@ -220,7 +220,7 @@ export class ManagementModel {
 
   private fail(error: Error): void {
     if (error instanceof HttpFailure) {
-      this.error = error.resultPending ? 'pending' : error.resultUnknown ? 'result_unknown' : error.status === 404 ? 'unsupported' :
+      this.error = error.resultPending ? 'pending' : error.userMessage ? error.userMessage : error.resultUnknown ? 'result_unknown' : error.status === 404 ? 'unsupported' :
         error.status === 409 || error.status === 410 ? 'request_updated' : 'failed';
     } else this.error = 'failed';
   }

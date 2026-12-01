@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// Settings › Agents: "Sort Agents by recent activity" and "Show the Filter on the Agents list". The list keeps the stable
-// order of #11801 until the sort is on; on, it orders by activity but holds still while the pointer is over the sidebar.
-// The Filter is drawn on both the complete and the paged list only while its switch is on; a choice the hub's paged read
-// cannot express is answered by the complete list. The ⋯ menu carries both choices directly, writing the same hub setting
-// Settings › Agents shows (#14398).
+// Settings › Agents: "Sort Agents by recent activity". The list keeps the stable order of #11801 until the sort is on;
+// on, it orders by activity but holds still while the pointer is over the sidebar. The compact Filter is always available
+// on the complete and paged lists, even when an older hub sends show_filter: false. A choice the hub's paged read cannot
+// express is answered by the complete list. The ⋯ menu carries activity sort directly (#14398).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,7 +118,7 @@ describe("the complete list's order", () => {
   });
 });
 
-describe("the Filter switch", () => {
+describe("Filter availability", () => {
   const sessions: Session[] = [{ machine_id: "mac", session_id: "a", title: "旧会话", cwd: "/code/a", status: "idle", state: "idle", updated_at: "2026-01-01T01:00:00Z" }];
   const setup = async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
@@ -131,30 +130,33 @@ describe("the Filter switch", () => {
     await flush();
   };
 
-  it("draws no Filter and ignores what it held while the switch is off, and draws it on", async () => {
+  it("keeps the compact trigger responsive and applies filters while the legacy display flag is off", async () => {
     display({ show_filter: false });
     filterAgentList("旧会话");
     await setup();
-    expect(filterButton()).toBeNull();
-    expect(host.querySelector('[data-testid="agent-filter-chips"]')).toBeNull();
-    expect(getAgentListFilters().query).toBe(""); // not left behind as a hidden filter
-    expect(agentsText()).toContain("全部"); // the quick filters are unaffected
+    expect(filterButton()).not.toBeNull();
+    expect(filterButton()!.className).toContain("h-5");
+    expect(filterButton()!.className).toContain("min-w-5");
+    expect(host.querySelector('[data-chip="query"]')?.textContent).toContain("旧会话");
+    expect(getAgentListFilters().query).toBe("旧会话");
+    expect(agentsText()).toContain("旧会话");
+    expect(agentsText()).toContain("全部"); // the quick filters and grouping are unaffected
     display({ show_filter: true });
     await flush();
-    expect(filterButton()).not.toBeNull();
+    expect(getAgentListFilters().query).toBe("旧会话");
   });
 
-  it("is hidden too on a hub that has not got the switch", async () => {
+  it("is available on a hub that pre-dates the display flag", async () => {
     seedAgentsDisplay({ show_botmux: true, configured: true });
     await setup();
-    expect(filterButton()).toBeNull();
+    expect(filterButton()).not.toBeNull();
   });
 });
 
 describe("the paged list's Filter", () => {
   const row = (id: string, machine: string): Session => ({ machine_id: machine, session_id: id, title: id, cwd: "/code/demo", status: "idle", state: "idle", updated_at: id === "beta" ? "2026-01-02T00:00:00Z" : "2026-01-01T00:00:00Z" });
   let urls: string[];
-  const setup = async (newestFirst = false) => {
+  const setup = async (newestFirst = false, extraFeatures: string[] = []) => {
     urls = [];
     vi.stubGlobal("fetch", vi.fn((input: string) => {
       const url = new URL(input, "http://hub.example.com");
@@ -175,7 +177,7 @@ describe("the paged list's Filter", () => {
       connect();
       const socket = FakeSocket.all.at(-1)!;
       socket.open();
-      socket.push({ type: "hello", features: ["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only"] });
+      socket.push({ type: "hello", features: ["sessions_list", "sessions_lookup", "sessions_todo", "sessions_agents_only", ...extraFeatures] });
     });
     await flush();
     act(() => root.render(sidebar()));
@@ -200,10 +202,11 @@ describe("the paged list's Filter", () => {
     expect(host.querySelector('[data-chip="machines:two"]')).toBeNull();
   });
 
-  it("falls back to the complete list for a choice the hub cannot express, and back again when it is cleared", async () => {
+  it("falls back to the complete list with agent_view only for a choice the hub cannot express, and back when cleared", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
-    display({ show_filter: true });
-    await setup();
+    display({ show_filter: false });
+    await setup(false, ["agent_view"]);
+    expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
     await click(filterButton());
     await click(menuRow(t("lib-agent-filter.filter_pinned")));
     expect(host.querySelector("[data-paged-sessions]")).toBeNull();
@@ -212,12 +215,12 @@ describe("the paged list's Filter", () => {
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
   });
 
-  it("has no Filter on the paged list while the switch is off", async () => {
+  it("keeps the Filter and paged list with agent_view while the legacy display flag is off", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     display({ show_filter: false });
-    await setup();
+    await setup(false, ["agent_view"]);
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    expect(filterButton()).toBeNull();
+    expect(filterButton()).not.toBeNull();
   });
 
   const names = () => { const text = agentsText(); return text.indexOf("第一台") < text.indexOf("第二台") ? "first computer first" : "second computer first"; };
@@ -248,7 +251,7 @@ describe("the paged list's Filter", () => {
   });
 });
 
-describe("the ⋯ menu's direct switches (#14398)", () => {
+describe("the ⋯ menu's activity sort (#14398)", () => {
   const sessions: Session[] = [{ machine_id: "mac", session_id: "a", title: "旧会话", cwd: "/code/a", status: "idle", state: "idle", updated_at: "2026-01-01T01:00:00Z" }];
   const hub = (settings: { sort_by_activity?: boolean; show_filter?: boolean }) => vi.fn((url: string, init?: RequestInit) => {
     const path = new URL(url, "http://x").pathname;
@@ -270,25 +273,22 @@ describe("the ⋯ menu's direct switches (#14398)", () => {
   // a toggle row (not one of a radio set) draws its check invisibly when off
   const checked = (label: string) => !!menuRow(label)?.querySelector('svg.invisible') === false;
 
-  it("offers both choices, checked as they are, and writes the hub setting on a click", async () => {
+  it("offers activity sort without the removed Filter lock", async () => {
     const fetched = hub({ sort_by_activity: false, show_filter: false });
     await setup(fetched);
     await openMenu();
     expect(checked(t("sidebar.sort_activity"))).toBe(false);
-    expect(checked(t("sidebar.show_list_filter"))).toBe(false);
+    expect(menuRow("显示筛选")).toBeUndefined();
+    expect(filterButton()).not.toBeNull();
 
     await act(async () => menuRow(t("sidebar.sort_activity"))!.click());
     await flush();
     expect(JSON.parse(String((puts(fetched).at(-1)?.[1] as RequestInit).body))).toEqual({ sort_by_activity: true });
     expect(checked(t("sidebar.sort_activity"))).toBe(true); // the menu stays open
-
-    await act(async () => menuRow(t("sidebar.show_list_filter"))!.click());
-    await flush();
-    expect(JSON.parse(String((puts(fetched).at(-1)?.[1] as RequestInit).body))).toEqual({ show_filter: true });
-    expect(filterButton()).not.toBeNull();
+    expect(puts(fetched).some(([, init]) => "show_filter" in JSON.parse(String((init as RequestInit).body)))).toBe(false);
   });
 
-  it("shows neither on a hub that does not have the fields", async () => {
+  it("shows no activity sort on a hub that does not have the field", async () => {
     const fetched = vi.fn((url: string) => {
       const path = new URL(url, "http://x").pathname;
       if (path === "/api/v1/agents/display-settings") return json({ show_botmux: true, configured: true });
@@ -299,7 +299,7 @@ describe("the ⋯ menu's direct switches (#14398)", () => {
     if (menu) {
       await openMenu();
       expect(menuRow(t("sidebar.sort_activity"))).toBeUndefined();
-      expect(menuRow(t("sidebar.show_list_filter"))).toBeUndefined();
     }
+    expect(filterButton()).not.toBeNull();
   });
 });

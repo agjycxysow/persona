@@ -1,0 +1,133 @@
+{
+  "cases": [
+    {
+      "name": "preparing: shown at once, before any page exists",
+      "expected": {
+        "definition": "WeeklyReview",
+        "value": {
+          "id": "2026-W49",
+          "state": "preparing",
+          "from": "2026-11-28T00:00:00+08:00",
+          "to": "2026-12-04T17:00:00+08:00",
+          "version": 1,
+          "title": "Week 49 review",
+          "updated_at": "2026-12-04T17:00:00+08:00"
+        }
+      }
+    },
+    {
+      "name": "ready, one page of every kind",
+      "expected": {
+        "definition": "WeeklyReview",
+        "value": {
+          "id": "2026-W49",
+          "state": "ready",
+          "from": "2026-11-28T00:00:00+08:00",
+          "to": "2026-12-04T17:00:00+08:00",
+          "version": 2,
+          "title": "Week 49 review",
+          "updated_at": "2026-12-04T17:00:02+08:00",
+          "pages": [
+            {
+              "kind": "summary",
+              "title": "The week in numbers",
+              "lead": "12 to-dos done, 8 new.",
+              "measures": [
+                {"label": "Done", "value": 12, "unit": "todos"},
+                {"label": "New", "value": 8, "unit": "todos"},
+                {"label": "Messages to Persona", "value": 64, "unit": "messages"}
+              ]
+            },
+            {
+              "kind": "done",
+              "title": "What got done",
+              "items": [
+                {"text": "Ship the sign-in redesign", "project": "example-app", "at": "2026-12-02T15:20:00+08:00"},
+                {"text": "Write the release notes", "detail": "Closed by Persona after the PR merged", "at": "2026-12-03T10:05:00+08:00"}
+              ],
+              "more": 10
+            },
+            {
+              "kind": "stuck",
+              "title": "What has not moved",
+              "lead": "3 open to-dos have not changed in three days or more.",
+              "items": [
+                {"text": "Review the billing proposal", "detail": "Unchanged for 6 days", "project": "example-billing"}
+              ]
+            },
+            {
+              "kind": "effort",
+              "title": "Where the work went",
+              "measures": [
+                {"label": "example-app", "value": 7, "unit": "todos"},
+                {"label": "example-billing", "value": 3, "unit": "todos"},
+                {"label": "No project", "value": 2, "unit": "todos"}
+              ]
+            },
+            {
+              "kind": "rhythm",
+              "title": "When you were active",
+              "lead": "Most messages came on weekday mornings.",
+              "days": [
+                {"date": "2026-11-28", "hours": [0,0,0,0,0,0,0,0,0,3,5,2,0,0,1,2,0,0,0,0,0,1,0,0]},
+                {"date": "2026-11-29", "hours": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}
+              ]
+            },
+            {
+              "kind": "sources",
+              "title": "What this review read",
+              "lead": "Nov 28, 00:00 to Dec 4, 17:00.",
+              "items": [
+                {"text": "To-dos", "detail": "20 to-dos"},
+                {"text": "When you wrote to Persona", "detail": "Times only, no text"}
+              ]
+            }
+          ],
+          "sources": [
+            {"source": "todos", "used": true, "count": 20},
+            {"source": "assistant", "used": false, "note": "Switched off in the review's settings"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "failed, with the reason in the owner's language",
+      "expected": {
+        "definition": "WeeklyReview",
+        "value": {
+          "id": "2026-W48",
+          "state": "failed",
+          "from": "2026-11-21T00:00:00+08:00",
+          "to": "2026-11-27T17:00:00+08:00",
+          "version": 1,
+          "title": "Week 48 review",
+          "updated_at": "2026-11-27T17:00:01+08:00",
+          "problem": "The to-dos could not be read. Try again later."
+        }
+      }
+    },
+    {
+      "name": "the list, newest first",
+      "expected": {
+        "definition": "WeeklyReviewList",
+        "value": {
+          "reviews": [
+            {"id": "2026-W49", "state": "ready", "from": "2026-11-28T00:00:00+08:00", "to": "2026-12-04T17:00:00+08:00", "version": 2, "title": "Week 49 review", "updated_at": "2026-12-04T17:00:02+08:00"},
+            {"id": "2026-W48", "state": "failed", "from": "2026-11-21T00:00:00+08:00", "to": "2026-11-27T17:00:00+08:00", "version": 1, "title": "Week 48 review", "updated_at": "2026-11-27T17:00:01+08:00"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "an empty list",
+      "expected": {"definition": "WeeklyReviewList", "value": {"reviews": []}}
+    },
+    {
+      "name": "settings: the defaults",
+      "expected": {
+        "definition": "WeeklyReviewSettings",
+        "value": {"enabled": false, "weekday": 5, "time": "17:00", "sources": {"todos": true, "assistant": true}}
+      }
+    }
+  ]
+}

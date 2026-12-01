@@ -52,6 +52,7 @@ internal class FakeChatTransport : ChatTransport {
     var outcome = ResolveOutcome()
     var goneStatus: String? = null
     var fullItemId: String? = null
+    var branchFetch: (suspend (SessionKey, String) -> ConversationBranch)? = null
     override suspend fun machines() = machineList
     override suspend fun sessions() = listFetch?.invoke() ?: list
     override suspend fun items(session: SessionKey, query: ItemsQuery) = fetch(query)
@@ -73,6 +74,8 @@ internal class FakeChatTransport : ChatTransport {
         fullItemId = itemId
         return Item(itemId)
     }
+    override suspend fun branch(session: SessionKey, branchId: String): ConversationBranch =
+        branchFetch?.invoke(session, branchId) ?: ConversationBranch(branchId = branchId)
 }
 
 /** The outbox's disk, in memory: it outlives the sender, as the app's database outlives a relaunch. */

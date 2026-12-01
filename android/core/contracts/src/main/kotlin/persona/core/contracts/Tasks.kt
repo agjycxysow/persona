@@ -80,10 +80,12 @@ data class FeedItem(
     val id: String,
     val conversation: String = "",
     @WireTime val at: String? = null,
-    @WireEnum("plan", "task", "answered", "receipt", "review", "report", "routed", "today", "brief", "message", "view", "notice", "unknown")
+    @WireEnum("plan", "task", "answered", "receipt", "review", "report", "routed", "today", "brief", "message", "view", "notice", "conclusion", "unknown")
     val kind: String = "unknown",
     val ref: String? = null,
     val body: JsonElement? = null,
+    /** Anchor transcript item id when projected alongside branch history (#18238); absent on older hubs. */
+    @SerialName("after_item_id") val afterItemId: String? = null,
 ) {
     /** A plan card carries the plan in its body: drawn even when the `task_plan` event for it was missed or raced. */
     val plan: TaskPlan? get() = ((body as? JsonObject)?.get("plan"))?.let { runCatching { Json.decodeFromJsonElement<TaskPlan>(it) }.getOrNull() }
@@ -460,13 +462,24 @@ enum class TodoState(val title: CoreText, val rank: Int) {
     NotStarted(CoreText.of(CoreText.Key.TodoNotStarted), 5);
 }
 
+/** True when this open parent to-do's server view rolls up actively working or waiting subtasks. */
+fun Todo.hasActiveStepView(): Boolean {
+    if (isDone) return false
+    val summary = view ?: return false
+    if ((summary.steps?.total ?: 0) <= 0) return false
+    return summary.phase == persona.core.contracts.generated.TodoPhase.Working ||
+        summary.section == persona.core.contracts.generated.TodoListSection.Working ||
+        summary.phase == persona.core.contracts.generated.TodoPhase.Waiting ||
+        summary.section == persona.core.contracts.generated.TodoListSection.Waiting
+}
+
 /**
  * Calculates a todo's state from its current active agents and their session states.
  */
 fun Todo.state(sessionLookup: (SessionKey) -> Session?): TodoState {
     if (isDone) return TodoState.Done
     val cur = currentAgents
-    if (cur.isEmpty()) return TodoState.NotStarted
+    if (cur.isEmpty()) return if (hasActiveStepView()) TodoState.Working else TodoState.NotStarted
     val sessions = cur.map { a -> sessionLookup(a.key) }
     val states = sessions.map { it?.agentState ?: AgentState.Idle }
     val isStarting = sessions.any { it?.starting == true }

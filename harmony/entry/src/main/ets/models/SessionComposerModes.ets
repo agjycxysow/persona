@@ -149,7 +149,8 @@ export class SessionComposerModes {
       return !!this.current(client) && this.sequence===seq;
     } catch (e) {
       if (this.current(client) && this.sequence===seq) {
-        const err=e as Object as Record<string,Object>; this.error=Wire.bool(err,'resultUnknown') ? 'result_unknown' : Wire.number(err,'status')===403 ? 'permission_denied' : 'failed';
+        const err=e as Object as Record<string,Object>, userMessage=Wire.text(err,'userMessage');
+        this.error=userMessage || (Wire.bool(err,'resultUnknown') ? 'result_unknown' : Wire.number(err,'status')===403 ? 'permission_denied' : 'failed');
       }
       return false;
     } finally { if (this.current(client) && seq===this.sequence) this.saving=false; }

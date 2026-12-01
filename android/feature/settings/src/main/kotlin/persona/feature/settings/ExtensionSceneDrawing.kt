@@ -12,10 +12,10 @@ import kotlin.math.sqrt
 
 internal data class SceneLamp(val position: SceneVector, val cool: Boolean)
 
-private val sceneKeyLight = SceneVector(-0.36, -0.48, 0.8)
+private val sceneDaylightDirection = SceneVector(-0.36, -0.48, 0.8)
 
 internal fun sceneFaceColor(face: SceneFace, lamps: List<SceneLamp>, dark: Boolean): Color {
-    val daylight = face.normal.dot(sceneKeyLight).coerceAtLeast(0.0)
+    val daylight = face.normal.dot(sceneDaylightDirection).coerceAtLeast(0.0)
     val ambient = if (dark) 0.54 else 0.76
     val gloss = when (face.material) {
         ExtensionSceneMaterial.METAL -> 0.20

@@ -4,6 +4,9 @@ import { byAttention } from "../lib/format";
 import { NO_PINS, isPinned, pinnedSessions, type AgentPins } from "../lib/pins";
 import { api, credentialOwner } from "../lib/api";
 import { MANAGER_HEADER } from "../lib/manager-choice";
+import { openCloseSpace, spaceCloseScope } from "../lib/close-space-request";
+import { isCloseSpaceWorkspace } from "../lib/close-space";
+import { hasFullDeviceAccess } from "../lib/full-device-access";
 import { openNewAgent } from "../lib/new-agent";
 import { navigate } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
@@ -143,6 +146,7 @@ export interface WorktreeActionsMenuDeps {
 export interface ActiveWorktreeActionsProps extends WorktreeActionsHostProps {
   request: WorktreeActionsRequest;
   registry: WorktreeMutationRegistry;
+  closeSpaces?: boolean;
   deps?: WorktreeActionsMenuDeps;
 }
 
@@ -307,6 +311,7 @@ interface WorktreeActionsBodyProps {
   onOpenWorkspace?: (target: WorkspaceTarget) => void;
   sessions?: readonly Session[];
   readOnly: boolean;
+  closeSpaces: boolean;
   deps?: WorktreeActionsMenuDeps;
   depsRef: { current?: WorktreeActionsMenuDeps };
   catalog: WorkspaceCatalogSnapshot;
@@ -336,6 +341,7 @@ function WorktreeActionsBody({
   onOpenWorkspace,
   sessions,
   readOnly,
+  closeSpaces,
   deps,
   depsRef,
   catalog,
@@ -363,6 +369,7 @@ function WorktreeActionsBody({
   const writable = access === "full" && !readOnly;
   const resolveAction = deps?.resolveAction ?? resolveWorktreeAction;
   const context = resolveAction(target, { catalog, machines, writable, linkedWorktree: linkedWorktree === true });
+  const closeScope = closeSpaces ? spaceCloseScope() : -1;
 
   useLayoutEffect(() => {
     liveCatalogRef.current = catalog;
@@ -534,6 +541,18 @@ function WorktreeActionsBody({
       disabled: state.dispatched ? !context.canReconcile : !context.canDelete,
       onSelect: () => changeView("delete"),
     }] : []),
+    ...(closeSpaces && context.writable && !state.dispatched && isCloseSpaceWorkspace(target.host) ? [{
+      key: "close-space",
+      label: t("close-space.menu"),
+      icon: "x" as const,
+      danger: true,
+      divider: true,
+      onSelect: () => {
+        if (!isCurrent() || !resolveRef.current().writable) return;
+        openCloseSpace({ machineId: target.machineId, manager: target.manager,
+          name: context.workspace?.title || context.workspace?.branch || t("worktree-actions.worktree"), workspace: { id: target.workspaceId, kind: target.host } }, closeScope);
+      },
+    }] : []),
     ...(target.host === "herdr" && linkedWorktree === false ? [{ key: "linked-only", label: t("worktree-actions.linked_only"), note: true, onSelect: () => {} }] : []),
     ...(target.host === "herdr" && linkedWorktree === null ? [{ key: "git-unavailable", label: t("worktree-actions.unavailable"), note: true, onSelect: () => {} }] : []),
     ...(!context.writable ? [{ key: "availability", label: access === "loading" ? t("worktree-actions.checking_access") : context.reason, note: true, onSelect: () => {} }] : []),
@@ -567,6 +586,7 @@ export function ActiveWorktreeActions({
   onOpenWorkspace,
   sessions,
   readOnly = false,
+  closeSpaces = false,
   deps,
 }: ActiveWorktreeActionsProps) {
   const { target, id, anchor } = request;
@@ -938,13 +958,8 @@ export function ActiveWorktreeActions({
           setAccessState({ gen: runGen, value: next });
           return;
         }
-        // This route is full-device-only on existing hubs. No role is guessed from a token's spelling or saved device id.
-        const result = await api<{ tokens: { id: string; role?: string }[]; current: string }>("/auth/tokens", {
-          signal: controller.signal, headers: { [MANAGER_HEADER]: runTarget.manager },
-        });
+        const full = await hasFullDeviceAccess(runTarget.manager, controller.signal);
         if (!isProbeCurrent()) return;
-        const full = Array.isArray(result.tokens) && typeof result.current === "string"
-          && (result.current === "" || result.tokens.some((token) => token.id === result.current && token.role === "full"));
         setAccessState({ gen: runGen, value: full ? "full" : "readOnly" });
       } catch {
         if (isProbeCurrent()) setAccessState({ gen: runGen, value: "readOnly" });
@@ -1019,6 +1034,7 @@ export function ActiveWorktreeActions({
       onOpenWorkspace={onOpenWorkspace}
       sessions={sessions}
       readOnly={readOnly}
+      closeSpaces={closeSpaces}
       deps={deps}
       depsRef={depsRef}
       catalog={catalog}

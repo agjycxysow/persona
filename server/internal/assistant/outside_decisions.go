@@ -193,7 +193,7 @@ func normalizeOutsideDecision(in assistantwire.OutsideDecisionRequest) (reviewDe
 	}
 	options := make([]DecisionOption, 0, len(in.Options))
 	for _, o := range in.Options {
-		options = append(options, DecisionOption{ID: string(o.ID), Label: o.Label, LeadsTo: o.LeadsTo})
+		options = append(options, DecisionOption{ID: assistantwire.TodoDecisionOptionID(o.ID), Label: o.Label, LeadsTo: o.LeadsTo})
 	}
 	d, err := readDecision(in.WhyOwner, in.Title, in.Recommend, in.CostOfWaiting, options)
 	if err != nil {

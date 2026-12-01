@@ -112,6 +112,87 @@ func (s *Service) logicalChanged() {
 	s.logical.mu.Unlock()
 }
 
+// logicalIndexCached returns the in-memory logical conversation projection without touching
+// Postgres. Used by transaction-boundary guards (taskCloseWorkSnapshot, ownerResultDelivery)
+// that must never re-enter the DB pool (#18578).
+func (s *Service) logicalIndexCached() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation) {
+	b := &s.logical
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.rows, b.index
+}
+
+// refreshLogicalIndex warms the in-memory logical conversation projection before entering a
+// DB transaction whose commit-boundary guard reads live device/session state.
+func (s *Service) refreshLogicalIndex() {
+	_, _, _ = s.logicalIndex()
+}
+
+// deviceSummaryNoDB reads a machine's live online summary strictly from memory, consulting the
+// cached logical index instead of querying Postgres when s.devs is a *logicalDevices wrapper.
+func (s *Service) deviceSummaryNoDB(machine string) (devices.Summary, bool) {
+	if s.devs == nil {
+		return devices.Summary{}, false
+	}
+	ld, ok := s.devs.(*logicalDevices)
+	if !ok {
+		return s.devs.Summary(machine)
+	}
+	if m, found := ld.Devices.Summary(machine); found {
+		m.ID = ld.Canonical(machine)
+		if !m.Online {
+			if _, live := ld.liveTarget(machine); live {
+				m.Online = true
+			}
+		}
+		return m, true
+	}
+	rows, _ := s.logicalIndexCached()
+	for _, c := range rows {
+		if c.MachineID == machine {
+			if a, active := c.Active(); active {
+				m, found := ld.Devices.Summary(a.MachineID)
+				m.ID = machine
+				return m, found
+			}
+		}
+	}
+	return devices.Summary{}, false
+}
+
+// nodeSessionNoDB reads a session's live state strictly from memory, consulting the cached
+// logical index instead of querying Postgres when s.devs is a *logicalDevices wrapper.
+func (s *Service) nodeSessionNoDB(machine, session string) (proto.Session, bool) {
+	if s.devs == nil {
+		return proto.Session{}, false
+	}
+	ld, ok := s.devs.(*logicalDevices)
+	if !ok {
+		return s.devs.Session(machine, session)
+	}
+	_, index := s.logicalIndexCached()
+	if index != nil {
+		if c, err := s.physicalLogicalIndex(index, machine, session); err == nil && c != nil {
+			if machine != c.MachineID || session != c.SessionID {
+				return proto.Session{}, false
+			}
+			if a, active := c.Active(); active {
+				row, found := ld.Devices.Session(a.MachineID, a.SessionID)
+				if !found {
+					row = proto.Session{Status: proto.StatusOffline, Assistant: true, LogicalPlaceholder: true}
+				}
+				row.MachineID, row.SessionID = c.MachineID, c.SessionID
+				if c.Epoch > 1 {
+					row.Rev = c.Revision
+				}
+				return row, true
+			}
+			return proto.Session{}, false
+		}
+	}
+	return ld.Devices.Session(machine, session)
+}
+
 // logicalDevices is s.devs when the store keeps logical conversations. Embedding the Devices interface promotes only
 // its methods, so an optional capability (nodeAnnouncer, mcpWaitNotifier, machineRedeployer, ReportState) is asked of
 // physicalDevices(): asked of s.devs it would never be found (#12928).

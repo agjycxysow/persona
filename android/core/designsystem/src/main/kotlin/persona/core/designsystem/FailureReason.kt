@@ -15,6 +15,7 @@ fun failureReasonText(error: Throwable): UiText {
     if (error is persona.core.contracts.api.LauncherRetryUnsupportedException) return operationFeedback(error).text
     if (error is IOException) {
         val failure = HubFailure.from(error)
+        formatHubUserMessage(failure)?.let { return UiText.Plain(it) }
         if (failure.code in setOf("kb_disabled", "kb_unavailable", "kb_read_only", "assistant_offline") ||
             failure.code == "internal" && (failure.status ?: 0) >= 500)
             return operationFeedback(error).text
@@ -47,7 +48,9 @@ fun failureDetail(error: Throwable): String {
     val failure = generateSequence(error) { it.cause }.take(16).filterIsInstance<HubFailure>().firstOrNull()
     if (failure?.status == null) return error.message?.takeIf(String::isNotBlank) ?: error.toString()
     return buildString {
-        if (failure.code != "internal") append(failure.message)
+        val primary = failure.userMessage?.takeIf { it.isNotBlank() }
+            ?: failure.message.takeIf { failure.code != "internal" && it.isNotBlank() }
+        if (primary != null) append(primary)
         if (isNotEmpty()) append("\n")
         append("HTTP ").append(failure.status)
         failure.code?.let { append("\n").append(it) }

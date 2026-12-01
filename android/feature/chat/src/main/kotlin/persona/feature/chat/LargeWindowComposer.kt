@@ -17,14 +17,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
@@ -44,12 +36,12 @@ import persona.core.designsystem.LocalComposerHardware
 import persona.core.designsystem.LocalHubImageLimits
 import persona.core.designsystem.LocalLargeWindowInput
 import persona.core.designsystem.ModelPillWidth
-import persona.core.designsystem.hardwareShortcutTextInput
 import persona.core.designsystem.rememberHaptics
 
 /**
- * The production chat composer with large-window input integrations. Compact windows disable every integration but keep
- * the same neutral composition identity, so resizing cannot cancel an upload or move the composer to another parent.
+ * The production chat composer with hardware-keyboard send/escape actions at every window size and large-window file drop.
+ * Compact windows disable the file drop target but keep the same neutral composition identity, so resizing cannot cancel
+ * an upload or move the composer to another parent.
  */
 @Composable
 fun LargeWindowComposer(
@@ -197,30 +189,7 @@ fun LargeWindowComposer(
         if (state.attachments.any { isDropUri(it.uri, context.packageName) }) ComposerDropCleanup.track(state, context)
     }
 
-    val integrationModifier = if (largeWindow) Modifier.onPreviewKeyEvent { event ->
-        val action = composerKeyAction(ComposerKeyInput(
-            key = when (event.key) {
-                Key.Enter, Key.NumPadEnter -> ComposerKey.Enter
-                Key.Escape -> ComposerKey.Escape
-                else -> ComposerKey.Other
-            },
-            press = if (event.type == KeyEventType.KeyDown) ComposerKeyPress.Down else ComposerKeyPress.Up,
-            repeatCount = event.nativeKeyEvent.repeatCount,
-            ctrlPressed = event.isCtrlPressed,
-            metaPressed = event.isMetaPressed,
-            shiftPressed = event.isShiftPressed,
-            composing = state.value.composition != null,
-            canSend = canSend,
-            hasContent = hasContent,
-            blocked = blockedLabel != null,
-        ))
-        when (action) {
-            ComposerKeyAction.Send -> { sendAction(); true }
-            ComposerKeyAction.Consume -> true
-            ComposerKeyAction.Collapse,
-            ComposerKeyAction.PassThrough -> false
-        }
-    }.hardwareShortcutTextInput { state.value.composition == null }.dragAndDropTarget(
+    val integrationModifier = if (largeWindow) Modifier.dragAndDropTarget(
         shouldStartDragAndDrop = { event ->
             currentCanDrop && composerDropAccepts(event.toAndroidDragEvent().clipDescription)
         },
@@ -235,7 +204,7 @@ fun LargeWindowComposer(
         modifier = integrationModifier,
         enabled = largeWindow,
     ) {
-        CompositionLocalProvider(LocalComposerHardware provides (if (largeWindow) hardware else null)) {
+        CompositionLocalProvider(LocalComposerHardware provides hardware) {
             composer()
         }
     }

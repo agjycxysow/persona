@@ -39,7 +39,7 @@ import (
 // (docs/assistant/prompts.md).
 var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "notify_user", "supervision_finish", "schedule_followup", "schedule_routine", "schedule_state_set", "delete_routine", "list_followups",
 	"cancel_followup", "list_places", "save_place", "machines_list", "machine_redeploy", "agents_list", "agent_read", "agent_send", "agent_modes", "agent_switch", "agents_switch", "agent_interrupt", "agent_start", "agent_supervise", "agent_transfer", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt", "interaction_answer", "ask_escalate", "inbox_suggest", "inbox_draft",
-	"inbox_folders", "inbox_move", "inbox_post", "message_send", "kb_search", "kb_list", "kb_get", "kb_update", "kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume", "persona_settings", "secret_run", "skill_import",
+	"inbox_folders", "inbox_move", "inbox_post", "inbox_replay", "message_send", "kb_search", "kb_list", "kb_get", "kb_update", "kb_history_plan", "kb_history_status", "kb_history_stop", "kb_history_resume", "persona_settings", "secret_run", "skill_import",
 	"model_profiles_list", "model_profile_get", "model_profile_switch", "model_profile_rollback", "model_profile_capture",
 	"model_profile_deactivate", "model_profile_clear", "model_probe", "launcher_import",
 	"repositories_list", "repository_get", "repository_add", "view_show", "view_update", "view_get", pageToolName,
@@ -138,7 +138,11 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 	s.noteBackgroundToolProgress(ctx, call.SessionID, call.Name, args)
 	// A conversation that writes to other people never reads the private parts of a profile, whichever tool would
 	// give them (outward_reader.go).
-	return proto.TextResult(outwardText(outward, res), false)
+	result := proto.TextResult(outwardText(outward, res), false)
+	// #18709: while a verified owner correction sits in this conversation's relay queue, tell the model in a
+	// separate second text block to close out/yield the turn before more irreversible external writes. The first
+	// block's JSON is untouched; with nothing new to announce the result is returned unchanged.
+	return appendOwnerWaitingNotice(result, call.SessionID, s)
 }
 
 // appTool runs a tool that is app's (app.call app.tool).
@@ -290,6 +294,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("inbox_post is not available to a dashboard routine; update the dashboard with page patch instead")
 		}
 		return s.toolInboxPost(ctx, machine, self, args) // inbox_post.go
+	case "inbox_replay":
+		return s.toolInboxReplay(ctx, args)
 	case "message_send":
 		return s.toolMessageSend(ctx, machine, self, args)
 	case "notify_user":
@@ -505,6 +511,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", stoppedRefusal(c)
 			}
 			resume = cleanWhy(a.ResumeWhy)
+			if resume == "" && s.modelLedOrchestration(ctx) {
+				resume = "continued by supervisor"
+			}
 			if a.Task != nil && strings.TrimSpace(a.ResumeTodoID) != "" {
 				return "", errors.New("task and todo_id are alternatives: task adopts the agent as a new task, todo_id resumes it onto its existing to-do")
 			}
@@ -579,7 +588,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if ok, outcome, err := s.confirmOutbound(ctx, machine, self, name, words, summary, approvalInput); err != nil {
+		ownedFollowUp := a.Task == nil && resume == "" && s.ownedAgentFollowUp(ctx, machine, self, am, c)
+		if ok, outcome, err := s.confirmAgentSend(ctx, ownedFollowUp, machine, self, words, summary, approvalInput); err != nil {
 			if resumeTodo != "" {
 				s.rollbackResumeTodo(context.WithoutCancel(ctx), resumeTodo, am.ID, c.SessionID)
 			}
@@ -600,6 +610,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if err := s.externalSessionRefusal(ctx, self, am, c); err != nil {
 			return "", err
+		}
+		if ownedFollowUp && !s.ownedAgentFollowUp(ctx, machine, self, am, c) {
+			return "", errors.New("the Agent's supervision or privacy space changed; nothing was sent")
 		}
 		if source.InboxItem != "" {
 			if err := s.checkExistingTaskInbox(self, source, inboxTodo); err != nil {
@@ -850,7 +863,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return "", err
 		}
-		if err := s.checkPlanRepositoryDuplicates(ctx, []PlanTask{intent}); err != nil {
+		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.modelLedOrchestration(ctx)); err != nil {
 			return "", err
 		}
 		if err := s.checkDispatchReuse(ctx, self, intent, origin.Request); err != nil {
@@ -1141,8 +1154,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if swapped != "" {
 			note = " Note: " + swapped + "." + note
 		}
-		if err := s.checkPlanRepositoryDuplicates(sctx, []PlanTask{intent}); err != nil {
+		if repoDupWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(sctx, []PlanTask{intent}, s.modelLedOrchestration(sctx)); err != nil {
 			return "", err
+		} else if len(repoDupWarnings) > 0 {
+			note = " " + strings.Join(repoDupWarnings, " ") + note
 		}
 		if err := s.checkDispatchReuse(sctx, self, intent, origin.Request); err != nil {
 			return "", err
@@ -1852,6 +1867,9 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	}
 	if !editedAnswerAllowed(q.ix, r) {
 		return ActionResult{}, errInvalidEditedAnswer
+	}
+	if err := validateSenderSelection(q.ix, r); err != nil {
+		return ActionResult{}, err
 	}
 	r = honest(q.ix, r)
 	if err := s.ledgerCardDecisions(ctx, q.ix, r, "resolved"); err != nil {

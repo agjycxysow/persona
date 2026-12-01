@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,9 +48,11 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import kotlin.math.roundToInt
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 
@@ -149,9 +152,9 @@ fun ChatTopBar(
 }
 
 /** The user's message: a neutral glass bubble, wash bubble or bordered box. Right-aligned, at most 86% wide.
- *  [own] uses the user's bubble color; forwarded messages keep the ordinary surface. [leading]: a mark before the bubble,
- *  level with its last line (an unsent message's state, iOS `PendingBubble`), inside the 86%; [faded]: the bubble at
- *  [UnsentBubbleAlpha], a message that waits or did not go. */
+ *  [own] uses the user's bubble color; forwarded messages keep the ordinary surface. [leading]: a mark in the outer
+ *  left gutter outside the 86% bubble width allocation, level with its last line (an unsent message's state, iOS
+ *  `PendingBubble`); [faded]: the bubble at [UnsentBubbleAlpha], a message that waits or did not go. */
 @Composable
 fun UserBubbleFrame(modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null, own: Boolean = true,
     faded: Boolean = false, leading: (@Composable () -> Unit)? = null, bubbleModifier: Modifier = Modifier,
@@ -175,11 +178,45 @@ fun UserBubbleFrame(modifier: Modifier = Modifier, footer: (@Composable () -> Un
             .then(bubbleModifier)
             .padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.m)
     }
+    val density = LocalDensity.current
+    val lastLineAnchorPx = with(density) { (Tokens.Space.l + Tokens.Space.s).roundToPx() }
+    val minGutterPx = with(density) { Tokens.MinTouch.android.roundToPx() }
     Column(modifier.fillMaxWidth().padding(vertical = Tokens.Space.sm), horizontalAlignment = Alignment.End) {
-        if (leading == null && !faded) Column(bubble(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End))) { content() }
-        else Row(Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End), verticalAlignment = Alignment.Bottom) {
-            leading?.invoke()
-            Column(bubble(Modifier.weight(1f, fill = false).stableAlpha(if (faded) UnsentBubbleAlpha else 1f))) { content() }
+        // Measure the bubble first at a fixed max width leaving at least one touch-target gutter, then place any
+        // leading mark in the outer gutter so state transitions never alter bubble width, line wrapping, or row height.
+        Layout(
+            content = {
+                Column(bubble(Modifier.stableAlpha(if (faded) UnsentBubbleAlpha else 1f))) { content() }
+                if (leading != null) {
+                    Box { leading() }
+                }
+            },
+        ) { measurables, constraints ->
+            val maxBubbleWidth = if (constraints.hasBoundedWidth) {
+                minOf(
+                    (constraints.maxWidth * 0.86f).roundToInt(),
+                    (constraints.maxWidth - minGutterPx).coerceAtLeast(0),
+                ).coerceAtLeast(0)
+            } else {
+                constraints.maxWidth
+            }
+            val bubbleConstraints = constraints.copy(minWidth = 0, maxWidth = maxBubbleWidth, minHeight = 0)
+            val bubblePlaceable = measurables[0].measure(bubbleConstraints)
+            val leadingPlaceable = measurables.getOrNull(1)?.measure(
+                Constraints(minWidth = 0, maxWidth = constraints.maxWidth, minHeight = 0, maxHeight = constraints.maxHeight),
+            )
+            val rowWidth = if (constraints.hasBoundedWidth) constraints.maxWidth
+                else bubblePlaceable.width + (leadingPlaceable?.width ?: 0)
+            val bubbleX = (rowWidth - bubblePlaceable.width).coerceAtLeast(0)
+            layout(rowWidth, bubblePlaceable.height) {
+                if (leadingPlaceable != null) {
+                    val anchorY = maxOf(bubblePlaceable.height / 2, bubblePlaceable.height - lastLineAnchorPx)
+                    val leadingX = (bubbleX - leadingPlaceable.width).coerceAtLeast(0)
+                    val leadingY = anchorY - leadingPlaceable.height / 2
+                    leadingPlaceable.placeRelative(leadingX, leadingY)
+                }
+                bubblePlaceable.placeRelative(bubbleX, 0)
+            }
         }
         footer?.let { Spacer(Modifier.height(4.dp.dense)); it() }
     }
@@ -501,11 +538,22 @@ fun ComposerFrame(
     expanded: Boolean = false,
     // The compact Agent composer uses the shell's opaque material and a tighter toolbar.
     useShellSurface: Boolean = false,
+    // External keyboard active while software IME is closed: keep the expanded toolbar above the field so floating
+    // candidate bars (WeType) are not pushed into the 3-button navigation bar's downward-flip zone.
+    placeExpandedToolbarAbove: Boolean = isHardwareKeyboardFloatingIme(focused = expanded),
     field: @Composable BoxScope.() -> Unit,
 ) {
     val palette = PersonaTheme.palette
     val blankTap by rememberUpdatedState(onBlankTap)
-    val keepsKeyboard = Modifier.keepsKeyboardOnTap { blankTap?.invoke() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val softKeyboardOpen = isSoftKeyboardOpen(
+        WindowInsets.ime.getBottom(density),
+        WindowInsets.navigationBars.getBottom(density),
+        density.density,
+    )
+    val keepsKeyboard = Modifier.keepsKeyboardOnTap { blankTap?.invoke() }.observePhysicalKeyboardKeys(softKeyboardOpen)
+    val toolbarAbove = expanded && placeExpandedToolbarAbove
+    val toolbarBelow = expanded && !placeExpandedToolbarAbove
     // Glass moves the trailing content from the field's row to the second row as the composer grows. Movable, it keeps its
     // state across the move: a swap of send and stop under way ([ComposerActionSlot]) goes on in the other row, instead of
     // being cut off or ending there at once (#4210 T3). Brief and Board draw it in one place and invoke it directly.
@@ -524,12 +572,18 @@ fun ComposerFrame(
             } else Modifier.floatingSurface(shape)
             val fieldHeight = if (home || useShellSurface) Tokens.MinTouch.android else Tokens.MinTouch.ios
             val accessoryPadding = if (home || useShellSurface) Tokens.Space.flush else Tokens.Space.xs
-            val outerPadding = if (useShellSurface) {
-                Modifier.padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s)
-            } else {
-                Modifier.padding(start = Tokens.Space.m, end = Tokens.Space.m, top = Tokens.Space.xs, bottom = Tokens.Space.sm)
+            val outerPadding = when {
+                useShellSurface && toolbarAbove ->
+                    Modifier.padding(start = Tokens.Space.m, end = Tokens.Space.m, top = Tokens.Space.s, bottom = Tokens.Space.xs)
+                useShellSurface ->
+                    Modifier.padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s)
+                toolbarAbove ->
+                    Modifier.padding(start = Tokens.Space.m, end = Tokens.Space.m, top = Tokens.Space.xs, bottom = Tokens.Space.xs)
+                else ->
+                    Modifier.padding(start = Tokens.Space.m, end = Tokens.Space.m, top = Tokens.Space.xs, bottom = Tokens.Space.sm)
             }
             val bodyInsets = when {
+                toolbarAbove -> Modifier.padding(start = Tokens.Space.sm, end = Tokens.Space.sm, top = Tokens.Space.xs)
                 !useShellSurface -> Modifier.padding(horizontal = Tokens.Space.sm, vertical = Tokens.Space.xs)
                 expanded -> Modifier.padding(start = Tokens.Space.sm, end = Tokens.Space.sm, bottom = Tokens.Space.xs)
                 else -> Modifier.padding(horizontal = Tokens.Space.xxs)
@@ -540,6 +594,7 @@ fun ComposerFrame(
                 else -> Tokens.Space.s
             }
             val fieldBottom = when {
+                toolbarAbove -> Tokens.Space.flush
                 useShellSurface && expanded -> Tokens.Space.flush
                 useShellSurface -> Tokens.Space.xs
                 expanded -> Tokens.Space.xs
@@ -548,6 +603,7 @@ fun ComposerFrame(
             Column(modifier.fillMaxWidth().then(outerPadding)
                 .then(surface).then(keepsKeyboard).then(bodyInsets)) {
                 accessory?.let { ComposerAccessorySlot(horizontal = Tokens.Space.s, top = accessoryPadding, bottom = accessoryPadding, content = it) }
+                if (toolbarAbove) GlassComposerToolbar(useShellSurface, leading, trailing != null) { movableTrailing(this) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!expanded) leading?.invoke(this)
                     Box(Modifier.weight(1f).heightIn(min = fieldHeight)
@@ -555,11 +611,7 @@ fun ComposerFrame(
                         contentAlignment = Alignment.CenterStart, content = field)
                     if (!expanded && trailing != null) movableTrailing(this)
                 }
-                if (expanded) Row(verticalAlignment = Alignment.CenterVertically) {
-                    leading?.invoke(this)
-                    if (!useShellSurface || trailing == null) Spacer(Modifier.weight(1f))
-                    if (trailing != null) movableTrailing(this)
-                }
+                if (toolbarBelow) GlassComposerToolbar(useShellSurface, leading, trailing != null) { movableTrailing(this) }
             }
         }
         AppStyle.Brief -> Column(
@@ -568,10 +620,15 @@ fun ComposerFrame(
                     start = Tokens.Space.m,
                     end = Tokens.Space.m,
                     top = Tokens.Space.xs,
-                    bottom = if (expanded && leading != null) Tokens.Space.xs else Tokens.Space.sm,
+                    bottom = when {
+                        toolbarAbove -> Tokens.Space.xxs
+                        expanded && leading != null -> Tokens.Space.xs
+                        else -> Tokens.Space.sm
+                    },
                 ),
         ) {
             accessory?.let { ComposerAccessorySlot(horizontal = Tokens.Space.xs, bottom = Tokens.Space.xs, content = it) }
+            if (toolbarAbove && leading != null) ComposerLeadingToolbar(Modifier.padding(bottom = Tokens.Space.xs), leading)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!expanded) leading?.let { it(); Spacer(Modifier.width(Tokens.Space.xs)) }
                 Row(
@@ -579,16 +636,15 @@ fun ComposerFrame(
                         .background(palette.surface).padding(start = Tokens.Space.l, end = Tokens.Space.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.weight(1f).padding(vertical = Tokens.Space.s), contentAlignment = Alignment.CenterStart, content = field)
+                    Box(
+                        Modifier.weight(1f).padding(top = Tokens.Space.s, bottom = if (toolbarAbove) Tokens.Space.xs else Tokens.Space.s),
+                        contentAlignment = Alignment.CenterStart,
+                        content = field,
+                    )
                     trailing?.let { Row { it() } }
                 }
             }
-            if (expanded && leading != null) CompositionLocalProvider(LocalCompactIconHeight provides JChipTokens.height) {
-                Row(Modifier.padding(top = Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
-                    leading(this)
-                    Spacer(Modifier.weight(1f))
-                }
-            }
+            if (toolbarBelow && leading != null) ComposerLeadingToolbar(Modifier.padding(top = Tokens.Space.xs), leading)
         }
         // The board's grey under a rule, the field a white ticket on it: no white plate across the bottom.
         AppStyle.Board -> Column(
@@ -599,25 +655,53 @@ fun ComposerFrame(
                     start = Tokens.Space.s,
                     end = Tokens.Space.s,
                     top = Tokens.Space.xs,
-                    bottom = if (expanded && leading != null) Tokens.Space.xs else Tokens.Space.sm,
+                    bottom = when {
+                        toolbarAbove -> Tokens.Space.xxs
+                        expanded && leading != null -> Tokens.Space.xs
+                        else -> Tokens.Space.sm
+                    },
                 ),
         ) {
             accessory?.let { ComposerAccessorySlot(bottom = Tokens.Space.xs, content = it) }
+            if (toolbarAbove && leading != null) ComposerLeadingToolbar(Modifier.padding(bottom = Tokens.Space.xs), leading)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!expanded) leading?.invoke(this)
                 Box(
                     Modifier.weight(1f).heightIn(min = Tokens.MinTouch.ios).clip(RoundedCornerShape(Tokens.Radius.control)).background(palette.surface)
-                        .border(1.dp, palette.line, RoundedCornerShape(Tokens.Radius.control)).padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s),
+                        .border(1.dp, palette.line, RoundedCornerShape(Tokens.Radius.control))
+                        .padding(start = Tokens.Space.m, top = Tokens.Space.s, end = Tokens.Space.m, bottom = if (toolbarAbove) Tokens.Space.flush else Tokens.Space.s),
                     contentAlignment = Alignment.CenterStart, content = field,
                 )
                 trailing?.let { Spacer(Modifier.width(Tokens.Space.s)); it() }
             }
-            if (expanded && leading != null) CompositionLocalProvider(LocalCompactIconHeight provides JChipTokens.height) {
-                Row(Modifier.padding(top = Tokens.Space.xs), verticalAlignment = Alignment.CenterVertically) {
-                    leading(this)
-                    Spacer(Modifier.weight(1f))
-                }
-            }
+            if (toolbarBelow && leading != null) ComposerLeadingToolbar(Modifier.padding(top = Tokens.Space.xs), leading)
+        }
+    }
+}
+
+@Composable
+private fun GlassComposerToolbar(
+    useShellSurface: Boolean,
+    leading: (@Composable RowScope.() -> Unit)?,
+    hasTrailing: Boolean,
+    trailing: @Composable RowScope.() -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        leading?.invoke(this)
+        if (!useShellSurface || !hasTrailing) Spacer(Modifier.weight(1f))
+        if (hasTrailing) trailing()
+    }
+}
+
+@Composable
+private fun ComposerLeadingToolbar(
+    modifier: Modifier,
+    leading: @Composable RowScope.() -> Unit,
+) {
+    CompositionLocalProvider(LocalCompactIconHeight provides JChipTokens.height) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            leading(this)
+            Spacer(Modifier.weight(1f))
         }
     }
 }

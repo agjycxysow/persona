@@ -360,6 +360,9 @@ func (h *host) Feed() modapi.FeedPort           { return h.ports.Feed }
 func (h *host) Delivery() modapi.DeliveryPort   { return h.ports.Delivery }
 func (h *host) DayRecap() modapi.DayRecapPort   { return h.ports.DayRecap }
 func (h *host) Prompts() modapi.PromptPort      { return h.ports.Prompts }
+func (h *host) WeeklyReview() modapi.WeeklyReviewPort {
+	return h.ports.WeeklyReview
+}
 
 func (h *host) AddSetting(s modapi.Setting) error {
 	switch {

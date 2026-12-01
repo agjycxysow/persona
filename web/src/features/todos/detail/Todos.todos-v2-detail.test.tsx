@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { todoBlockerID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Todo } from "../../../lib/todos";
@@ -404,7 +405,7 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
       thread: { channel: "feishu", chat_id: "oc_1", thread_id: "omt_1", title: "Release coordination" },
       wait: { kind: "person_reply", waiting_on: "Alex Reviewer", wake_condition: "When sign-off arrives" },
       active_blockers: [
-        { id: "blk_1", kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17000", state: "active" },
+        { id: todoBlockerID("blk_1"), kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17000", state: "active" },
       ],
       repo_gate: {
         state: "blocked_ci",

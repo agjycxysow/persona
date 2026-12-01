@@ -1,0 +1,1219 @@
+{
+  "cases": [
+    {
+      "name": "folded_goal",
+      "input": {},
+      "expected": {
+        "list": {
+          "todos": [
+            {
+              "id": "todo_release",
+              "title": "Release",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "working", "section": "working", "reason": "agent_running", "rank": 0},
+              "child_summary": {"total": 2, "open": 1, "needs_you": 0, "working": 1, "done": 1},
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release"
+            },
+            {
+              "id": "todo_build",
+              "title": "Build",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "working", "section": "working", "reason": "agent_running", "rank": 1},
+              "part_of": "todo_release",
+              "parent_title": "Release",
+              "child_summary": {"total": 1, "open": 1, "needs_you": 0, "working": 0, "done": 0},
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release"
+            },
+            {
+              "id": "todo_build_report",
+              "title": "Check report",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "waiting", "section": "waiting", "reason": "parked", "rank": 2},
+              "part_of": "todo_build",
+              "parent_title": "Build",
+              "active_blockers": [
+                {
+                  "id": "blk_release",
+                  "kind": "todo_done",
+                  "target_ref": "todo_release",
+                  "state": "active",
+                  "target_title": "Release",
+                  "target_status": "open"
+                }
+              ],
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release"
+            },
+            {
+              "id": "todo_test",
+              "title": "Test",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "done", "section": "done", "reason": "completed", "rank": 3},
+              "part_of": "todo_release",
+              "parent_title": "Release",
+              "done_at": "2026-10-05T10:00:00Z",
+              "done_by": "user",
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release"
+            }
+          ],
+          "board": {
+            "status_groups": [
+              {"key": "needs_you", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "can_wait", "total_count": 0, "visible_count": 0, "entries": []},
+              {
+                "key": "in_progress",
+                "total_count": 2,
+                "visible_count": 1,
+                "entries": [
+                  {
+                    "todo_id": "todo_release",
+                    "folded_count": 3,
+                    "folded_child_ids": ["todo_build", "todo_build_report", "todo_test"],
+                    "child_summary": {"total": 2, "open": 1, "needs_you": 0, "working": 1, "done": 1}
+                  }
+                ]
+              },
+              {"key": "pending_review", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "waiting", "total_count": 1, "visible_count": 0, "entries": []},
+              {"key": "todo", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "someday", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "done", "total_count": 1, "visible_count": 0, "entries": []},
+              {"key": "cancelled", "total_count": 0, "visible_count": 0, "entries": []}
+            ],
+            "direction_groups": [
+              {
+                "direction_id": "conv_release",
+                "counts": {
+                  "needs_you": 0,
+                  "in_progress": 2,
+                  "pending_review": 0,
+                  "waiting": 1,
+                  "done": 1,
+                  "total": 4
+                },
+                "todo_ids": ["todo_release", "todo_build", "todo_build_report", "todo_test"],
+                "label": "Release"
+              }
+            ],
+            "project_groups": [
+              {
+                "key": "direction:conv_release",
+                "todo_ids": ["todo_release", "todo_build", "todo_build_report", "todo_test"],
+                "counts": {"total": 4, "open": 3, "needs_you": 0},
+                "direction_id": "conv_release",
+                "label": "Release"
+              }
+            ],
+            "pending_decisions": [],
+            "sidebar_tree": [
+              {
+                "todo_id": "todo_release",
+                "section": "in_progress",
+                "item_type": "task",
+                "folded_count": 3,
+                "needs_you_count": 0,
+                "active_count": 2,
+                "direction_id": "conv_release",
+                "child_ids": ["todo_build", "todo_build_report", "todo_test"],
+                "child_summary": {"total": 2, "open": 1, "needs_you": 0, "working": 1, "done": 1}
+              }
+            ],
+            "counts": {
+              "needs_you": 0,
+              "can_wait": 0,
+              "in_progress": 1,
+              "pending_review": 0,
+              "waiting": 0,
+              "todo": 0,
+              "someday": 0,
+              "done": 0,
+              "cancelled": 0,
+              "open_total": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closed_history",
+      "input": {
+        "closed_limit": 1,
+        "page_limit": 1,
+        "final_row": {
+          "id": "todo_closed_2",
+          "title": "Prepare",
+          "created_at": "2026-10-05T07:00:00Z",
+          "updated_at": "2026-10-05T10:00:00Z",
+          "item_type": "task",
+          "view": {"phase": "done", "section": "done", "reason": "completed", "rank": 2},
+          "done_at": "2026-10-05T10:00:00Z",
+          "done_by": "user",
+          "manager": "assistant"
+        }
+      },
+      "expected": {
+        "list": {
+          "todos": [
+            {
+              "id": "todo_closed_0",
+              "title": "Publish",
+              "created_at": "2026-10-05T09:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "done", "section": "done", "reason": "completed", "rank": 0},
+              "done_at": "2026-10-05T10:00:00Z",
+              "done_by": "user",
+              "manager": "assistant"
+            }
+          ],
+          "board": {
+            "status_groups": [
+              {"key": "needs_you", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "can_wait", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "in_progress", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "pending_review", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "waiting", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "todo", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "someday", "total_count": 0, "visible_count": 0, "entries": []},
+              {
+                "key": "done",
+                "total_count": 3,
+                "visible_count": 3,
+                "entries": [
+                  {"todo_id": "todo_closed_0"},
+                  {"todo_id": "todo_closed_1"},
+                  {"todo_id": "todo_closed_2"}
+                ]
+              },
+              {"key": "cancelled", "total_count": 0, "visible_count": 0, "entries": []}
+            ],
+            "direction_groups": [
+              {
+                "direction_id": "",
+                "counts": {
+                  "needs_you": 0,
+                  "in_progress": 0,
+                  "pending_review": 0,
+                  "waiting": 0,
+                  "done": 3,
+                  "total": 3
+                },
+                "todo_ids": ["todo_closed_0", "todo_closed_1", "todo_closed_2"]
+              }
+            ],
+            "project_groups": [
+              {
+                "key": "direction:",
+                "todo_ids": ["todo_closed_0", "todo_closed_1", "todo_closed_2"],
+                "counts": {"total": 3, "open": 0, "needs_you": 0}
+              }
+            ],
+            "pending_decisions": [],
+            "sidebar_tree": [],
+            "counts": {
+              "needs_you": 0,
+              "can_wait": 0,
+              "in_progress": 0,
+              "pending_review": 0,
+              "waiting": 0,
+              "todo": 0,
+              "someday": 0,
+              "done": 3,
+              "cancelled": 0,
+              "open_total": 0
+            }
+          },
+          "closed_cursors": {
+            "assistant": {
+              "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0wNVQwOTowMDowMFoiLCJpZCI6InRvZG9fY2xvc2VkXzAifQ",
+              "has_more": true
+            }
+          }
+        },
+        "page": {
+          "todos": [
+            {
+              "id": "todo_closed_1",
+              "title": "Review",
+              "created_at": "2026-10-05T08:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "done", "section": "done", "reason": "completed", "rank": 1},
+              "done_at": "2026-10-05T10:00:00Z",
+              "done_by": "user",
+              "manager": "assistant"
+            }
+          ],
+          "has_more": true,
+          "next_cursor": "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0wNVQwODowMDowMFoiLCJpZCI6InRvZG9fY2xvc2VkXzEifQ"
+        }
+      }
+    },
+    {
+      "name": "merged_managers",
+      "input": {
+        "managers": {
+          "assistant": {
+            "todos": [
+              {
+                "id": "todo_a_decision",
+                "title": "Approve release",
+                "created_at": "2026-10-05T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "item_type": "task",
+                "view": {
+                  "phase": "needs_you",
+                  "section": "needs_you",
+                  "reason": "owner_decides",
+                  "rank": 0
+                },
+                "ask": {
+                  "outcome": "decide",
+                  "verdict": "Choose a release window",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "recommend": "Proceed",
+                  "question": "Release today?",
+                  "options": [
+                    {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                    {"label": "Hold", "leads_to": "Review tomorrow"}
+                  ],
+                  "resume_terminal": {"machine_id": "test-machine", "session_id": "test-session"},
+                  "terminal_option": "Proceed",
+                  "suggestion": {
+                    "id": "rule_example",
+                    "kind": "standing_authorization",
+                    "text": "Always approve?",
+                    "scope": {"machine_id": "test-machine", "action": "merge"},
+                    "creates": "standing_authorization",
+                    "count": 3
+                  },
+                  "from": {"at": "2026-10-05T10:00:00Z", "title": "Release planning"}
+                },
+                "project": "release",
+                "direction_id": "conv_release",
+                "effective_direction_id": "conv_release",
+                "effective_direction_name": "Release"
+              },
+              {
+                "id": "todo_a_pr",
+                "title": "Wait for checks",
+                "created_at": "2026-10-05T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "item_type": "task",
+                "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 1},
+                "primary_wait": {
+                  "kind": "pr_merge",
+                  "url": "https://github.com/example/mobile/pull/123",
+                  "waiting_on": "example/mobile#123",
+                  "target_kind": "pull_request",
+                  "repo_id": "repo_mobile",
+                  "repo_key": "github.com/example/mobile",
+                  "pr_number": 123
+                },
+                "repo_gate": {
+                  "state": "checks_pending",
+                  "target_count": 1,
+                  "ready_count": 0,
+                  "reference_count": 0,
+                  "blocking_repo": "example/mobile",
+                  "blocking_pr": "https://github.com/example/mobile/pull/123",
+                  "reason": "checks_pending"
+                },
+                "active_blockers": [
+                  {
+                    "id": "blk_todo_a_pr",
+                    "kind": "external_pr",
+                    "target_ref": "https://github.com/example/mobile/pull/123",
+                    "state": "active"
+                  }
+                ]
+              },
+              {
+                "id": "todo_a_report",
+                "title": "Wait for report",
+                "created_at": "2026-10-05T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "item_type": "task",
+                "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 2},
+                "primary_wait": {
+                  "kind": "pr_merge",
+                  "url": "https://github.com/example/mobile/pull/123",
+                  "waiting_on": "example/mobile#123",
+                  "target_kind": "pull_request",
+                  "repo_id": "repo_mobile",
+                  "repo_key": "github.com/example/mobile",
+                  "pr_number": 123
+                },
+                "repo_gate": {
+                  "state": "checks_pending",
+                  "target_count": 1,
+                  "ready_count": 0,
+                  "reference_count": 0,
+                  "blocking_repo": "example/mobile",
+                  "blocking_pr": "https://github.com/example/mobile/pull/123",
+                  "reason": "checks_pending"
+                },
+                "active_blockers": [
+                  {
+                    "id": "blk_todo_a_report",
+                    "kind": "external_pr",
+                    "target_ref": "https://github.com/example/mobile/pull/123",
+                    "state": "active"
+                  }
+                ]
+              }
+            ],
+            "board": {
+              "status_groups": [
+                {
+                  "key": "needs_you",
+                  "total_count": 1,
+                  "visible_count": 1,
+                  "entries": [{"todo_id": "todo_a_decision"}]
+                },
+                {"key": "can_wait", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "in_progress", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "pending_review", "total_count": 0, "visible_count": 0, "entries": []},
+                {
+                  "key": "waiting",
+                  "total_count": 2,
+                  "visible_count": 2,
+                  "entries": [{"todo_id": "todo_a_pr"}, {"todo_id": "todo_a_report"}]
+                },
+                {"key": "todo", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "someday", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "done", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "cancelled", "total_count": 0, "visible_count": 0, "entries": []}
+              ],
+              "direction_groups": [
+                {
+                  "direction_id": "conv_release",
+                  "counts": {
+                    "needs_you": 1,
+                    "in_progress": 0,
+                    "pending_review": 0,
+                    "waiting": 0,
+                    "done": 0,
+                    "total": 1
+                  },
+                  "todo_ids": ["todo_a_decision"],
+                  "label": "Release"
+                },
+                {
+                  "direction_id": "",
+                  "counts": {
+                    "needs_you": 0,
+                    "in_progress": 0,
+                    "pending_review": 0,
+                    "waiting": 2,
+                    "done": 0,
+                    "total": 2
+                  },
+                  "todo_ids": ["todo_a_pr", "todo_a_report"]
+                }
+              ],
+              "project_groups": [
+                {
+                  "key": "direction:/repositories/repo_mobile",
+                  "todo_ids": ["todo_a_pr", "todo_a_report"],
+                  "counts": {"total": 2, "open": 2, "needs_you": 0},
+                  "repositories": [{"repo_id": "repo_mobile", "label": "example/mobile"}]
+                },
+                {
+                  "key": "direction:conv_release/project:release",
+                  "todo_ids": ["todo_a_decision"],
+                  "counts": {"total": 1, "open": 1, "needs_you": 1},
+                  "direction_id": "conv_release",
+                  "project": "release",
+                  "label": "Release"
+                }
+              ],
+              "pending_decisions": [
+                {
+                  "todo_id": "todo_a_decision",
+                  "ask_id": "ask_a",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "ask": {
+                    "outcome": "decide",
+                    "verdict": "Choose a release window",
+                    "asked_at": "2026-10-05T10:00:00Z",
+                    "recommend": "Proceed",
+                    "question": "Release today?",
+                    "options": [
+                      {
+                        "id": "opt_proceed",
+                        "label": "Proceed",
+                        "leads_to": "Start the rollout"
+                      },
+                      {"label": "Hold", "leads_to": "Review tomorrow"}
+                    ],
+                    "resume_terminal": {"machine_id": "test-machine", "session_id": "test-session"},
+                    "terminal_option": "Proceed",
+                    "suggestion": {
+                      "id": "rule_example",
+                      "kind": "standing_authorization",
+                      "text": "Always approve?",
+                      "scope": {"machine_id": "test-machine", "action": "merge"},
+                      "creates": "standing_authorization",
+                      "count": 3
+                    },
+                    "from": {"at": "2026-10-05T10:00:00Z", "title": "Release planning"}
+                  }
+                }
+              ],
+              "sidebar_tree": [
+                {
+                  "todo_id": "todo_a_decision",
+                  "section": "needs_you",
+                  "item_type": "task",
+                  "folded_count": 0,
+                  "needs_you_count": 1,
+                  "active_count": 0,
+                  "direction_id": "conv_release"
+                },
+                {
+                  "todo_id": "todo_a_pr",
+                  "section": "waiting",
+                  "item_type": "task",
+                  "folded_count": 0,
+                  "needs_you_count": 0,
+                  "active_count": 0
+                },
+                {
+                  "todo_id": "todo_a_report",
+                  "section": "waiting",
+                  "item_type": "task",
+                  "folded_count": 0,
+                  "needs_you_count": 0,
+                  "active_count": 0
+                }
+              ],
+              "counts": {
+                "needs_you": 1,
+                "can_wait": 0,
+                "in_progress": 0,
+                "pending_review": 0,
+                "waiting": 2,
+                "todo": 0,
+                "someday": 0,
+                "done": 0,
+                "cancelled": 0,
+                "open_total": 3
+              }
+            },
+            "settings_revision": "settings-a",
+            "todo_contract": {
+              "version": 1,
+              "canonical_states": true,
+              "project_groups": true,
+              "primary_wait": true,
+              "pending_decisions": true,
+              "write_counts": true
+            },
+            "count_revision": "counts-a",
+            "shared_blockers": [
+              {
+                "key": "pull_request:https://github.com/example/mobile/pull/123",
+                "kind": "pull_request",
+                "label": "example/mobile#123",
+                "url": "https://github.com/example/mobile/pull/123",
+                "todo_ids": ["todo_a_pr", "todo_a_report"],
+                "count": 2
+              }
+            ]
+          },
+          "m-0c0c0c": {
+            "todos": [
+              {
+                "id": "todo_b_decision",
+                "title": "Approve release",
+                "created_at": "2026-10-05T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "item_type": "task",
+                "view": {
+                  "phase": "needs_you",
+                  "section": "needs_you",
+                  "reason": "owner_decides",
+                  "rank": 0
+                },
+                "ask": {
+                  "outcome": "decide",
+                  "verdict": "Choose a release window",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "recommend": "Proceed",
+                  "question": "Release today?",
+                  "options": [
+                    {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                    {"label": "Hold", "leads_to": "Review tomorrow"}
+                  ]
+                },
+                "project": "release",
+                "direction_id": "conv_release",
+                "effective_direction_id": "conv_release",
+                "effective_direction_name": "Release"
+              },
+              {
+                "id": "todo_b_pr",
+                "title": "Wait for checks",
+                "created_at": "2026-10-05T10:00:00Z",
+                "updated_at": "2026-10-05T10:00:00Z",
+                "item_type": "task",
+                "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 1},
+                "primary_wait": {
+                  "kind": "pr_merge",
+                  "url": "https://github.com/example/service/pull/123",
+                  "waiting_on": "example/service#123",
+                  "target_kind": "pull_request",
+                  "repo_id": "repo_service",
+                  "repo_key": "github.com/example/service",
+                  "pr_number": 123
+                },
+                "repo_gate": {
+                  "state": "checks_pending",
+                  "target_count": 1,
+                  "ready_count": 0,
+                  "reference_count": 0,
+                  "blocking_repo": "example/service",
+                  "blocking_pr": "https://github.com/example/service/pull/123",
+                  "reason": "checks_pending"
+                },
+                "active_blockers": [
+                  {
+                    "id": "blk_todo_b_pr",
+                    "kind": "external_pr",
+                    "target_ref": "https://github.com/example/service/pull/123",
+                    "state": "active"
+                  }
+                ]
+              }
+            ],
+            "board": {
+              "status_groups": [
+                {
+                  "key": "needs_you",
+                  "total_count": 1,
+                  "visible_count": 1,
+                  "entries": [{"todo_id": "todo_b_decision"}]
+                },
+                {"key": "can_wait", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "in_progress", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "pending_review", "total_count": 0, "visible_count": 0, "entries": []},
+                {
+                  "key": "waiting",
+                  "total_count": 1,
+                  "visible_count": 1,
+                  "entries": [{"todo_id": "todo_b_pr"}]
+                },
+                {"key": "todo", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "someday", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "done", "total_count": 0, "visible_count": 0, "entries": []},
+                {"key": "cancelled", "total_count": 0, "visible_count": 0, "entries": []}
+              ],
+              "direction_groups": [
+                {
+                  "direction_id": "conv_release",
+                  "counts": {
+                    "needs_you": 1,
+                    "in_progress": 0,
+                    "pending_review": 0,
+                    "waiting": 0,
+                    "done": 0,
+                    "total": 1
+                  },
+                  "todo_ids": ["todo_b_decision"],
+                  "label": "Release"
+                },
+                {
+                  "direction_id": "",
+                  "counts": {
+                    "needs_you": 0,
+                    "in_progress": 0,
+                    "pending_review": 0,
+                    "waiting": 1,
+                    "done": 0,
+                    "total": 1
+                  },
+                  "todo_ids": ["todo_b_pr"]
+                }
+              ],
+              "project_groups": [
+                {
+                  "key": "direction:/repositories/repo_service",
+                  "todo_ids": ["todo_b_pr"],
+                  "counts": {"total": 1, "open": 1, "needs_you": 0},
+                  "repositories": [{"repo_id": "repo_service", "label": "example/service"}]
+                },
+                {
+                  "key": "direction:conv_release/project:release",
+                  "todo_ids": ["todo_b_decision"],
+                  "counts": {"total": 1, "open": 1, "needs_you": 1},
+                  "direction_id": "conv_release",
+                  "project": "release",
+                  "label": "Release"
+                }
+              ],
+              "pending_decisions": [
+                {
+                  "todo_id": "todo_b_decision",
+                  "ask_id": "ask_b",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "ask": {
+                    "outcome": "decide",
+                    "verdict": "Choose a release window",
+                    "asked_at": "2026-10-05T10:00:00Z",
+                    "recommend": "Proceed",
+                    "question": "Release today?",
+                    "options": [
+                      {
+                        "id": "opt_proceed",
+                        "label": "Proceed",
+                        "leads_to": "Start the rollout"
+                      },
+                      {"label": "Hold", "leads_to": "Review tomorrow"}
+                    ]
+                  }
+                }
+              ],
+              "sidebar_tree": [
+                {
+                  "todo_id": "todo_b_decision",
+                  "section": "needs_you",
+                  "item_type": "task",
+                  "folded_count": 0,
+                  "needs_you_count": 1,
+                  "active_count": 0,
+                  "direction_id": "conv_release"
+                },
+                {
+                  "todo_id": "todo_b_pr",
+                  "section": "waiting",
+                  "item_type": "task",
+                  "folded_count": 0,
+                  "needs_you_count": 0,
+                  "active_count": 0
+                }
+              ],
+              "counts": {
+                "needs_you": 1,
+                "can_wait": 0,
+                "in_progress": 0,
+                "pending_review": 0,
+                "waiting": 1,
+                "todo": 0,
+                "someday": 0,
+                "done": 0,
+                "cancelled": 0,
+                "open_total": 2
+              }
+            },
+            "settings_revision": "settings-b",
+            "todo_contract": {
+              "version": 1,
+              "canonical_states": true,
+              "project_groups": true,
+              "primary_wait": true,
+              "pending_decisions": true,
+              "write_counts": true
+            },
+            "count_revision": "counts-b"
+          }
+        }
+      },
+      "expected": {
+        "list": {
+          "todos": [
+            {
+              "id": "todo_a_decision",
+              "title": "Approve release",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {
+                "phase": "needs_you",
+                "section": "needs_you",
+                "reason": "owner_decides",
+                "rank": 0
+              },
+              "ask": {
+                "outcome": "decide",
+                "verdict": "Choose a release window",
+                "asked_at": "2026-10-05T10:00:00Z",
+                "recommend": "Proceed",
+                "question": "Release today?",
+                "options": [
+                  {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                  {"label": "Hold", "leads_to": "Review tomorrow"}
+                ],
+                "resume_terminal": {"machine_id": "test-machine", "session_id": "test-session"},
+                "terminal_option": "Proceed",
+                "suggestion": {
+                  "id": "rule_example",
+                  "kind": "standing_authorization",
+                  "text": "Always approve?",
+                  "scope": {"machine_id": "test-machine", "action": "merge"},
+                  "creates": "standing_authorization",
+                  "count": 3
+                },
+                "from": {"at": "2026-10-05T10:00:00Z", "title": "Release planning"}
+              },
+              "project": "release",
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release",
+              "manager": "assistant"
+            },
+            {
+              "id": "todo_a_pr",
+              "title": "Wait for checks",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 1},
+              "primary_wait": {
+                "kind": "pr_merge",
+                "url": "https://github.com/example/mobile/pull/123",
+                "waiting_on": "example/mobile#123",
+                "target_kind": "pull_request",
+                "repo_id": "repo_mobile",
+                "repo_key": "github.com/example/mobile",
+                "pr_number": 123
+              },
+              "repo_gate": {
+                "state": "checks_pending",
+                "target_count": 1,
+                "ready_count": 0,
+                "reference_count": 0,
+                "blocking_repo": "example/mobile",
+                "blocking_pr": "https://github.com/example/mobile/pull/123",
+                "reason": "checks_pending"
+              },
+              "active_blockers": [
+                {
+                  "id": "blk_todo_a_pr",
+                  "kind": "external_pr",
+                  "target_ref": "https://github.com/example/mobile/pull/123",
+                  "state": "active"
+                }
+              ],
+              "manager": "assistant"
+            },
+            {
+              "id": "todo_a_report",
+              "title": "Wait for report",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 2},
+              "primary_wait": {
+                "kind": "pr_merge",
+                "url": "https://github.com/example/mobile/pull/123",
+                "waiting_on": "example/mobile#123",
+                "target_kind": "pull_request",
+                "repo_id": "repo_mobile",
+                "repo_key": "github.com/example/mobile",
+                "pr_number": 123
+              },
+              "repo_gate": {
+                "state": "checks_pending",
+                "target_count": 1,
+                "ready_count": 0,
+                "reference_count": 0,
+                "blocking_repo": "example/mobile",
+                "blocking_pr": "https://github.com/example/mobile/pull/123",
+                "reason": "checks_pending"
+              },
+              "active_blockers": [
+                {
+                  "id": "blk_todo_a_report",
+                  "kind": "external_pr",
+                  "target_ref": "https://github.com/example/mobile/pull/123",
+                  "state": "active"
+                }
+              ],
+              "manager": "assistant"
+            },
+            {
+              "id": "todo_b_decision",
+              "title": "Approve release",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {
+                "phase": "needs_you",
+                "section": "needs_you",
+                "reason": "owner_decides",
+                "rank": 0
+              },
+              "ask": {
+                "outcome": "decide",
+                "verdict": "Choose a release window",
+                "asked_at": "2026-10-05T10:00:00Z",
+                "recommend": "Proceed",
+                "question": "Release today?",
+                "options": [
+                  {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                  {"label": "Hold", "leads_to": "Review tomorrow"}
+                ]
+              },
+              "project": "release",
+              "direction_id": "conv_release",
+              "effective_direction_id": "conv_release",
+              "effective_direction_name": "Release",
+              "manager": "m-0c0c0c"
+            },
+            {
+              "id": "todo_b_pr",
+              "title": "Wait for checks",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 1},
+              "primary_wait": {
+                "kind": "pr_merge",
+                "url": "https://github.com/example/service/pull/123",
+                "waiting_on": "example/service#123",
+                "target_kind": "pull_request",
+                "repo_id": "repo_service",
+                "repo_key": "github.com/example/service",
+                "pr_number": 123
+              },
+              "repo_gate": {
+                "state": "checks_pending",
+                "target_count": 1,
+                "ready_count": 0,
+                "reference_count": 0,
+                "blocking_repo": "example/service",
+                "blocking_pr": "https://github.com/example/service/pull/123",
+                "reason": "checks_pending"
+              },
+              "active_blockers": [
+                {
+                  "id": "blk_todo_b_pr",
+                  "kind": "external_pr",
+                  "target_ref": "https://github.com/example/service/pull/123",
+                  "state": "active"
+                }
+              ],
+              "manager": "m-0c0c0c"
+            }
+          ],
+          "board": {
+            "status_groups": [
+              {
+                "key": "needs_you",
+                "total_count": 2,
+                "visible_count": 2,
+                "entries": [{"todo_id": "todo_a_decision"}, {"todo_id": "todo_b_decision"}]
+              },
+              {"key": "can_wait", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "in_progress", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "pending_review", "total_count": 0, "visible_count": 0, "entries": []},
+              {
+                "key": "waiting",
+                "total_count": 3,
+                "visible_count": 3,
+                "entries": [
+                  {"todo_id": "todo_a_pr"},
+                  {"todo_id": "todo_a_report"},
+                  {"todo_id": "todo_b_pr"}
+                ]
+              },
+              {"key": "todo", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "someday", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "done", "total_count": 0, "visible_count": 0, "entries": []},
+              {"key": "cancelled", "total_count": 0, "visible_count": 0, "entries": []}
+            ],
+            "direction_groups": [
+              {
+                "direction_id": "conv_release",
+                "counts": {
+                  "needs_you": 2,
+                  "in_progress": 0,
+                  "pending_review": 0,
+                  "waiting": 0,
+                  "done": 0,
+                  "total": 2
+                },
+                "todo_ids": ["todo_a_decision", "todo_b_decision"],
+                "label": "Release"
+              },
+              {
+                "direction_id": "",
+                "counts": {
+                  "needs_you": 0,
+                  "in_progress": 0,
+                  "pending_review": 0,
+                  "waiting": 3,
+                  "done": 0,
+                  "total": 3
+                },
+                "todo_ids": ["todo_a_pr", "todo_a_report", "todo_b_pr"]
+              }
+            ],
+            "project_groups": [
+              {
+                "key": "direction:/repositories/repo_mobile",
+                "todo_ids": ["todo_a_pr", "todo_a_report"],
+                "counts": {"total": 2, "open": 2, "needs_you": 0},
+                "repositories": [{"repo_id": "repo_mobile", "label": "example/mobile"}]
+              },
+              {
+                "key": "direction:conv_release/project:release",
+                "todo_ids": ["todo_a_decision", "todo_b_decision"],
+                "counts": {"total": 2, "open": 2, "needs_you": 2},
+                "direction_id": "conv_release",
+                "project": "release",
+                "label": "Release"
+              },
+              {
+                "key": "direction:/repositories/repo_service",
+                "todo_ids": ["todo_b_pr"],
+                "counts": {"total": 1, "open": 1, "needs_you": 0},
+                "repositories": [{"repo_id": "repo_service", "label": "example/service"}]
+              }
+            ],
+            "pending_decisions": [
+              {
+                "todo_id": "todo_a_decision",
+                "ask_id": "ask_a",
+                "asked_at": "2026-10-05T10:00:00Z",
+                "ask": {
+                  "outcome": "decide",
+                  "verdict": "Choose a release window",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "recommend": "Proceed",
+                  "question": "Release today?",
+                  "options": [
+                    {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                    {"label": "Hold", "leads_to": "Review tomorrow"}
+                  ],
+                  "resume_terminal": {"machine_id": "test-machine", "session_id": "test-session"},
+                  "terminal_option": "Proceed",
+                  "suggestion": {
+                    "id": "rule_example",
+                    "kind": "standing_authorization",
+                    "text": "Always approve?",
+                    "scope": {"machine_id": "test-machine", "action": "merge"},
+                    "creates": "standing_authorization",
+                    "count": 3
+                  },
+                  "from": {"at": "2026-10-05T10:00:00Z", "title": "Release planning"}
+                }
+              },
+              {
+                "todo_id": "todo_b_decision",
+                "ask_id": "ask_b",
+                "asked_at": "2026-10-05T10:00:00Z",
+                "ask": {
+                  "outcome": "decide",
+                  "verdict": "Choose a release window",
+                  "asked_at": "2026-10-05T10:00:00Z",
+                  "recommend": "Proceed",
+                  "question": "Release today?",
+                  "options": [
+                    {"id": "opt_proceed", "label": "Proceed", "leads_to": "Start the rollout"},
+                    {"label": "Hold", "leads_to": "Review tomorrow"}
+                  ]
+                }
+              }
+            ],
+            "sidebar_tree": [
+              {
+                "todo_id": "todo_a_decision",
+                "section": "needs_you",
+                "item_type": "task",
+                "folded_count": 0,
+                "needs_you_count": 1,
+                "active_count": 0,
+                "direction_id": "conv_release"
+              },
+              {
+                "todo_id": "todo_a_pr",
+                "section": "waiting",
+                "item_type": "task",
+                "folded_count": 0,
+                "needs_you_count": 0,
+                "active_count": 0
+              },
+              {
+                "todo_id": "todo_a_report",
+                "section": "waiting",
+                "item_type": "task",
+                "folded_count": 0,
+                "needs_you_count": 0,
+                "active_count": 0
+              },
+              {
+                "todo_id": "todo_b_decision",
+                "section": "needs_you",
+                "item_type": "task",
+                "folded_count": 0,
+                "needs_you_count": 1,
+                "active_count": 0,
+                "direction_id": "conv_release"
+              },
+              {
+                "todo_id": "todo_b_pr",
+                "section": "waiting",
+                "item_type": "task",
+                "folded_count": 0,
+                "needs_you_count": 0,
+                "active_count": 0
+              }
+            ],
+            "counts": {
+              "needs_you": 2,
+              "can_wait": 0,
+              "in_progress": 0,
+              "pending_review": 0,
+              "waiting": 3,
+              "todo": 0,
+              "someday": 0,
+              "done": 0,
+              "cancelled": 0,
+              "open_total": 5
+            }
+          },
+          "settings_revision": "settings-a",
+          "todo_contract": {
+            "version": 1,
+            "canonical_states": true,
+            "project_groups": true,
+            "primary_wait": true,
+            "pending_decisions": true,
+            "write_counts": true
+          },
+          "count_revision": null,
+          "count_revisions_by_manager": {"assistant": "counts-a", "m-0c0c0c": "counts-b"},
+          "settings_revisions_by_manager": {"assistant": "settings-a", "m-0c0c0c": "settings-b"},
+          "shared_blockers": [
+            {
+              "key": "pull_request:https://github.com/example/mobile/pull/123",
+              "kind": "pull_request",
+              "label": "example/mobile#123",
+              "url": "https://github.com/example/mobile/pull/123",
+              "todo_ids": ["todo_a_pr", "todo_a_report"],
+              "count": 2
+            }
+          ]
+        },
+        "decision_groups": {
+          "groups": [
+            {
+              "key": "todo:todo_a_decision",
+              "cause_kind": "singleton",
+              "label": "Approve release",
+              "todo_ids": ["todo_a_decision"],
+              "count": 1
+            }
+          ],
+          "total_pending": 1
+        },
+        "write": {
+          "summary": {
+            "todo_id": "todo_a_pr",
+            "section": "waiting",
+            "view": {"phase": "waiting", "section": "waiting", "reason": "pr_open", "rank": 1},
+            "primary_wait": {
+              "kind": "pr_merge",
+              "url": "https://github.com/example/mobile/pull/123",
+              "waiting_on": "example/mobile#123",
+              "target_kind": "pull_request",
+              "repo_id": "repo_mobile",
+              "repo_key": "github.com/example/mobile",
+              "pr_number": 123
+            }
+          },
+          "counts": {
+            "needs_you": 0,
+            "can_wait": 0,
+            "in_progress": 0,
+            "pending_review": 0,
+            "waiting": 1,
+            "todo": -1,
+            "someday": 0,
+            "done": 0,
+            "cancelled": 0,
+            "open_total": 0
+          },
+          "base_count_revision": "counts-before-a",
+          "count_revision": "counts-a"
+        }
+      }
+    },
+    {
+      "name": "future_enums",
+      "input": {
+        "list": {
+          "todos": [
+            {
+              "id": "todo_future",
+              "title": "Follow the release",
+              "created_at": "2026-10-05T10:00:00Z",
+              "updated_at": "2026-10-05T10:00:00Z",
+              "item_type": "task",
+              "view": {"phase": "waiting", "section": "waiting", "reason": "parked", "rank": 0},
+              "repo_gate": {
+                "state": "awaiting_external_check",
+                "target_count": 1,
+                "ready_count": 0,
+                "reference_count": 0
+              },
+              "primary_wait": {"kind": "external_event", "target_kind": "workflow_run"},
+              "active_blockers": [
+                {
+                  "id": "blk_future",
+                  "kind": "workflow_event",
+                  "target_ref": "release",
+                  "state": "active"
+                }
+              ]
+            }
+          ],
+          "board": {
+            "status_groups": [
+              {
+                "key": "waiting_on_workflow",
+                "total_count": 1,
+                "visible_count": 1,
+                "entries": [{"todo_id": "todo_future"}]
+              }
+            ],
+            "direction_groups": [],
+            "project_groups": [],
+            "pending_decisions": [],
+            "sidebar_tree": [],
+            "counts": {
+              "needs_you": 0,
+              "can_wait": 0,
+              "in_progress": 0,
+              "pending_review": 0,
+              "waiting": 0,
+              "todo": 0,
+              "someday": 0,
+              "done": 0,
+              "cancelled": 0,
+              "open_total": 1
+            }
+          }
+        }
+      },
+      "expected": {"section": "other", "repo_gate_tone": "muted"}
+    }
+  ]
+}

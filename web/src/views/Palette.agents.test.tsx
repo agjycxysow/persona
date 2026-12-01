@@ -19,7 +19,7 @@ vi.hoisted(() => {
 const { getState, reset } = await import("../lib/store");
 const { closePalette, getPalette, openPalette, setPaletteQuery } = await import("../lib/palette");
 const { t } = await import("../i18n");
-const { filterAgentList, getAgentListFilters, resetAgentListFilters } = await import("../lib/agent-list-filters");
+const { getAgentListFilters, resetAgentListFilters } = await import("../lib/agent-list-filters");
 const { Palette } = await import("./Palette");
 // the palette imports lib/agent-search.ts with the first query typed, and the Filter's menu with its first click: loaded
 // here first, so those imports are answered from the module cache however busy the test run is
@@ -121,12 +121,13 @@ describe("⌘K as the Agents list's search", () => {
     expect(titles()).toEqual(["write pinned notes doc"]);
   });
 
-  it("offers no Filter Agents list while the list's Filter is off (Settings › Agents), and puts nothing on the list", async () => {
+  it("offers Filter Agents list and applies it even when the legacy display flag is off", async () => {
     seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: false });
     await search("machine:box");
-    expect(document.body.querySelector("[data-testid=palette-filter-list]")).toBeNull();
-    filterAgentList("machine:box");
-    expect(getAgentListFilters().query).toBe("");
+    const row = document.body.querySelector<HTMLButtonElement>("[data-testid=palette-filter-list]")!;
+    expect(row).not.toBeNull();
+    await act(async () => row.click());
+    expect(getAgentListFilters().query).toBe("machine:box");
   });
 
   it("Filter Agents list puts the query on the list, and opens the Agents page where the sidebar is not shown", async () => {

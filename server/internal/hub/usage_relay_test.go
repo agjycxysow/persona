@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // The usage windows and the usage sources page are the manager's (internal/devices, docs/server/usage-windows.md); the hub
@@ -89,4 +92,37 @@ func TestUsageRoutesReachTheManager(t *testing.T) {
 	if req := <-got; req.Path != "/api/v1/admin/usage-sources" || len(req.Header[assistantwire.AdminHeader]) != 1 || req.Header[assistantwire.AdminHeader][0] != "1" {
 		t.Fatalf("page reached the manager as %+v", req)
 	}
+}
+
+// The usage dialog's account details and Refresh now answer only one of the user's own signed-in devices (the details
+// name accounts; a refresh runs collectors on the computers): the hub's token, which any process that read hub.json
+// has, a pairing code and an answer-only device are refused before the manager is asked (an extension's token is no
+// device either: userDeviceWrite, TestMessagingWriteGate). The
+// user's phone passes the gate (and finds the manager away here), and the ordinary windows stay as they were.
+func TestUsageDetailsAndRefreshAreForTheUsersDevices(t *testing.T) {
+	h := newTestHub(t)
+	store := newPairStore()
+	h.store = store
+	h.cfg.Token = "synthetic-master"
+	ctx := t.Context()
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_phone", Name: "Phone", Role: roleFull}, hashToken("synthetic-phone")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateDeviceToken(ctx, db.DeviceToken{ID: "dev_watch", Name: "Watch", Role: roleAnswer}, hashToken("synthetic-watch")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreatePairToken(ctx, hashToken("jp_synthetic-pair"), time.Now().Add(time.Hour), ""); err != nil {
+		t.Fatal(err)
+	}
+	routes := h.routes()
+	for _, r := range [][2]string{{"GET", "/api/v1/usage/windows/details"}, {"POST", "/api/v1/usage/windows/refresh"}} {
+		for _, token := range []string{"synthetic-master", "jp_synthetic-pair", "synthetic-watch"} {
+			w := securityRequest(routes, r[0], r[1], token, "", "127.0.0.1:1", false)
+			if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "assistant_offline") {
+				t.Errorf("%s %s with %.12s…: %d %s", r[0], r[1], token, w.Code, w.Body.String())
+			}
+		}
+		requireCode(t, securityRequest(routes, r[0], r[1], "synthetic-phone", "", "127.0.0.1:1", false), http.StatusServiceUnavailable, "assistant_offline")
+	}
+	requireCode(t, securityRequest(routes, "GET", "/api/v1/usage/windows", "synthetic-master", "", "127.0.0.1:1", false), http.StatusServiceUnavailable, "assistant_offline")
 }

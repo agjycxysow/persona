@@ -10855,6 +10855,126 @@
     {
       "name": "connector_status_starting",
       "value": "正在启动"
+    },
+    {
+      "name": "edit_as_new",
+      "value": "编辑并重发"
+    },
+    {
+      "name": "rewind_to_here",
+      "value": "回退到这里"
+    },
+    {
+      "name": "rewind_assistant_consequence",
+      "value": "只回退对话内容，已发出的任务、消息或设置不会自动撤销。"
+    },
+    {
+      "name": "edit_message_placeholder",
+      "value": "编辑消息"
+    },
+    {
+      "name": "edit_notice_agent_single",
+      "value": "发送后将替换此消息，原版本收起至历史分支（不还原电脑上的代码文件）。"
+    },
+    {
+      "name": "edit_notice_agent_turns",
+      "value": "发送后将替换此消息，其后 {count} 轮收起至历史分支（不还原电脑上的代码文件）。"
+    },
+    {
+      "name": "edit_notice_assistant_single",
+      "value": "发送后将替换此消息，原版本收起至历史分支（已发出的任务、消息或设置不会自动撤销）。"
+    },
+    {
+      "name": "edit_notice_assistant_turns",
+      "value": "发送后将替换此消息，其后 {count} 轮收起至历史分支（已发出的任务、消息或设置不会自动撤销）。"
+    },
+    {
+      "name": "edit_notice_hidden_turns",
+      "value": "含 {count} 条折叠的后台或他处消息。"
+    },
+    {
+      "name": "edit_updating",
+      "value": "正在更新…"
+    },
+    {
+      "name": "edit_retry_send",
+      "value": "重试发送"
+    },
+    {
+      "name": "edit_branch_changed_notice",
+      "value": "编辑期间对话已更新，请确认后再发送。"
+    },
+    {
+      "name": "edit_review_again",
+      "value": "重新确认"
+    },
+    {
+      "name": "branch_viewing_banner",
+      "value": "正在查看历史版本（{current}/{total}）· 只读"
+    },
+    {
+      "name": "branch_return_current",
+      "value": "返回当前版本（{current}/{total}）"
+    },
+    {
+      "name": "branch_return_current_short",
+      "value": "返回当前版本"
+    },
+    {
+      "name": "branch_composer_readonly",
+      "value": "返回当前版本后可继续发送"
+    },
+    {
+      "name": "branch_rewound_tail",
+      "value": "已回退 {count} 段历史 · 查看"
+    },
+    {
+      "name": "branch_version_a11y",
+      "value": "已编辑，当前第 {current} 版，共 {total} 版"
+    },
+    {
+      "name": "branch_prev_version",
+      "value": "上一版本"
+    },
+    {
+      "name": "branch_next_version",
+      "value": "下一版本"
+    },
+    {
+      "name": "branch_partial_notice",
+      "value": "该历史分支较长，仅保留开头与结尾部分内容。"
+    },
+    {
+      "name": "branch_unavailable",
+      "value": "当前服务暂不支持查看历史版本"
+    },
+    {
+      "name": "session_revision_before_compact",
+      "value": "早于对话整理的消息无法回退"
+    },
+    {
+      "name": "session_revision_retired_segment",
+      "value": "切换电脑或模型前的消息无法回退"
+    },
+    {
+      "name": "session_revision_switching",
+      "value": "请等待对话切换完成"
+    },
+    {
+      "name": "session_revision_queued",
+      "value": "请先等排队中的消息发送完成"
+    },
+    {
+      "name": "session_revision_images_unsupported",
+      "value": "当前暂不支持原地编辑含图片的消息"
+    },
+    {
+      "name": "rewind_block_archived",
+      "value": "请先取消归档此对话"
+    },
+    {
+      "name": "rewind_block_guest",
+      "value": "访客对话不支持回退"
     }
   ]
 }

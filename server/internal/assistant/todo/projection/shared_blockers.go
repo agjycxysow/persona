@@ -64,7 +64,7 @@ func SharedBlockers(list []Facts, views []assistantwire.TodoSummary) []assistant
 			Kind:         g.ref.kind,
 			Label:        g.ref.label,
 			URL:          g.ref.url,
-			TodoIDs:      ids,
+			TodoIds:      ids,
 			Count:        len(ids),
 			TargetTodoID: g.ref.targetTodoID,
 			TargetStatus: g.ref.targetStatus,

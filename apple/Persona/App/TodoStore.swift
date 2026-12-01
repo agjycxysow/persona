@@ -83,7 +83,8 @@ final class TodoStore {
     @ObservationIgnored private let cacheWriter: (@MainActor ([TodoItem]) -> Void)?
     @ObservationIgnored private let hubListChanged: @MainActor () -> Void
     @ObservationIgnored private let managers: Managers
-    @ObservationIgnored private let saver = Debouncer(.seconds(1))
+    /// Match the snapshot and Inbox cache cadence. The list still updates as soon as the hub answers.
+    @ObservationIgnored private let saver = Throttle(gap: .seconds(60))
     @ObservationIgnored private let v1: V1
     /// The views' cache entry is rewritten as a run's line moves: at most once per `Timing.saveGap`, and at once when the
     /// scene leaves the front.
@@ -270,7 +271,7 @@ final class TodoStore {
 
     /// `followsScene`: the app's own store, whose `next_change_at` timer stops while the scene is not in front.
     init(cachedTodos: [TodoItem]? = nil,
-         cacheWriter: (@MainActor ([TodoItem]) -> Void)? = { StateCache.save(TodoStore.stateName, $0) },
+         cacheWriter: (@MainActor ([TodoItem]) -> Void)? = { StateCache.saveIfChanged(TodoStore.stateName, $0) },
          hubListChanged: @escaping @MainActor () -> Void = {
         AppModel.shared.summariesChanged() // its questions name their tasks
     }, managers: Managers = .one, read: @escaping Read = { try await $0.todos(etag: $1) }, v1: V1 = .live,
@@ -398,6 +399,7 @@ final class TodoStore {
         isSupported = true
         spacesSupported = false
         persist([])
+        flushCache() // the previous hub's rows must not survive a switch or sign-out
         views = [:]
         counts = nil
         places = nil
@@ -750,6 +752,10 @@ final class TodoStore {
         armRulesClock()
     }
 
+    static func flushSharedCache() { sceneStore?.flushCache() }
+
+    func flushCache() { saver.flush() }
+
     private func persist(_ list: [TodoItem]) {
         guard let cacheWriter else { return }
         saver.run { cacheWriter(list) }
@@ -877,8 +883,12 @@ final class TodoStore {
                                    show: @MainActor (Error) -> Void = { AppModel.shared.show($0) },
                                    toast: @MainActor (Toast) -> Void = { AppModel.shared.toast = $0 }) {
         if error.isTimeout {
-            let message = (error as? APIError)?.businessMessage
-                ?? String(localized: "The request timed out. Try again later.")
+            let message = if let api = error as? APIError, api.userMessage != nil {
+                api.localizedDescription
+            } else {
+                (error as? APIError)?.businessMessage
+                    ?? String(localized: "The request timed out. Try again later.")
+            }
             toast(Toast(message, style: .error))
             Haptics.error()
             return

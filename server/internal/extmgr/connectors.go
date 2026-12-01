@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extmgr/githubport"
 	"github.com/nwverse/persona/server/internal/githubwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/netproxy"
@@ -80,6 +81,17 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	h.requestLarkCLIRecovery(ctx)
 	if by.machine == "" || by.session == "" {
 		ctx = connector.WithoutOwnerCaller(ctx)
+		if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
+			cc.ConversationID = ""
+			ctx = connector.WithCallContext(ctx, cc)
+		}
+	} else if connector.OwnerCallerOf(ctx) {
+		// Backfill from asker.session only when no CallContext was attached at all.
+		// An explicitly attached CallContext with an empty ConversationID (for example,
+		// background supervisor calls from assistant.mcpCallWithOrigin) must stay empty.
+		if _, ok := connector.CallContextOf(ctx); !ok {
+			ctx = connector.WithCallContext(ctx, connector.CallContext{ConversationID: by.session})
+		}
 	}
 	if inSpace(h.askerCwd(by)) { // a space conversation's writes: on the phone each time (hubglue.go inSpace)
 		ctx = connector.ConfirmEach(ctx)
@@ -90,13 +102,51 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	if name == mailwire.ToolMove {
 		ctx = context.WithValue(ctx, mailMoveKey{}, &mailMoveCall{})
 	}
+	class := connectorApprovalDecisionClass(name, args)
+	privacyReview := false
+	if class == proto.DecisionOutward {
+		if content := connectorPrivacyText(args); content != "" {
+			ctx = connector.WithOutboundPrivacy(ctx, func(ctx context.Context) bool {
+				check, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				res, err := buswire.Call(check, assistantCaller(h.callAssistant), assistantwire.OutboundPrivacyMethod,
+					assistantwire.OutboundPrivacyParams{Text: content})
+				privacyReview = err != nil || !res.Clear
+				return privacyReview
+			})
+		}
+	}
 	return h.connectors.Call(ctx, name, args, func(ctx context.Context, summary string, input json.RawMessage) bool {
-		class := connectorApprovalDecisionClass(name, input)
-		r, id := h.approveCardWithClass(ctx, by, name, summary, input, class)
+		if privacyReview {
+			summary = i18n.T(h.userLang(), "assistant-outbound.privacy_review") + "\n\n" + summary
+		}
+		r, id := h.approveCardWithClass(ctx, by, name, summary, input, class, privacyReview)
 		trace.card, trace.answeredBy = id, r.AnsweredBy
+		if privacyReview && r.Remembered {
+			connector.TellAskOutcome(ctx, proto.OutcomeUnanswered)
+			return false
+		}
 		connector.TellAskOutcome(ctx, r.Outcome()) // a card nobody answered is no decline
 		return r.Allow != nil && *r.Allow
 	})
+}
+
+func connectorPrivacyText(args json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return ""
+	}
+	var parts []string
+	for _, key := range []string{"subject", "title", "body", "text", "html", "message", "content", "comment"} {
+		if raw := fields[key]; len(raw) > 0 {
+			var value string
+			if json.Unmarshal(raw, &value) != nil {
+				value = string(raw) // also screen structured connector message payloads
+			}
+			parts = append(parts, value)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // connectorApprovalDecisionClass stamps genuine external connector writes with their owner decision class
@@ -534,6 +584,9 @@ func (s connectorSecrets) Save(ctx context.Context, data []byte) error {
 	if err := st.PutConnectorSecret(ctx, s.id, sealed); err != nil {
 		return err
 	}
+	if s.id == "github" {
+		s.h.clearGitHubExtToken()
+	}
 	if s.id == "wechat" {
 		return s.h.reportWeChatIdentity(ctx, data)
 	}
@@ -547,6 +600,9 @@ func (s connectorSecrets) Delete(ctx context.Context) error {
 	}
 	if err := st.DeleteConnectorSecret(ctx, s.id); err != nil {
 		return err
+	}
+	if s.id == "github" {
+		s.h.clearGitHubExtToken()
 	}
 	if s.id == "wechat" {
 		return s.h.reportWeChatIdentity(ctx, nil)

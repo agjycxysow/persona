@@ -51,7 +51,12 @@ beforeEach(async () => {
   }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
-async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+async function render() {
+  await act(async () => root.render(<AssistantSettings />));
+  await flush();
+  const advanced = host.querySelector<HTMLButtonElement>('[data-settings-group="advanced-automation"] button[aria-expanded="false"]');
+  if (advanced) { await act(async () => advanced.click()); await flush(); }
+}
 async function pick(value: string) {
   const el = select()!;
   await act(async () => {

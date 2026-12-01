@@ -1105,6 +1105,9 @@ func (e *engine) storeDayRecap(ctx context.Context, r *Recording, target *RecapT
 	}
 	e.dayPushWithRecap(cur, target, rc, now) // before RecapVersion: whether the day had a recap
 	cur.RecapVersion, cur.RecapRev, cur.RecapText, cur.RecapFinal = rc.Version, r.Revision, read.text, rc.Final
+	if cur.Complete && rc.GeneratedAt.After(cur.Updated) {
+		cur.Updated = rc.GeneratedAt
+	}
 	if rc.Final && cur.RecapFinalAt == nil {
 		at := rc.GeneratedAt
 		cur.RecapFinalAt = &at

@@ -331,6 +331,7 @@ describe("New agent: presets (#2225)", () => {
     await open();
     await pick("preset:deepest");
     expect(hint()?.textContent).toBe("以下设置在此不适用：Max，将沿用启动器或模型自身的设置。");
+    expect(document.querySelector('[data-testid="new-agent-advanced"] summary')!.textContent).not.toContain("Max");
     act(() => button("启动").click());
     expect(launched[0]).toMatchObject({ launcher: "fast", model: "m-review" });
     expect(launched[0]?.effort).toBeUndefined();

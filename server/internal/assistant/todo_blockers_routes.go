@@ -21,11 +21,9 @@ type addTodoBlockerRequest struct {
 }
 
 type todoBlockerHTTPItem struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	TargetRef string `json:"target_ref"`
-	State     string `json:"state"`
-	Attempts  int    `json:"attempts"`
+	assistantwire.TodoActiveBlocker
+	// The mutation response has always included the initial zero attempt count.
+	Attempts int `json:"attempts"`
 }
 
 type addTodoBlockerResponse struct {
@@ -75,11 +73,13 @@ func (s *Service) todoBlockersRoutes() {
 		s.todosChanged(ctx)
 		apierr.WriteJSON(w, addTodoBlockerResponse{
 			Blocker: todoBlockerHTTPItem{
-				ID:        row.ID,
-				Kind:      string(wireBlockerKind(row.Kind)),
-				TargetRef: row.TargetRef,
-				State:     wireBlockerState(row.State),
-				Attempts:  row.Attempts,
+				TodoActiveBlocker: assistantwire.TodoActiveBlocker{
+					ID:        assistantwire.TodoBlockerID(row.ID),
+					Kind:      wireBlockerKind(row.Kind),
+					TargetRef: row.TargetRef,
+					State:     wireBlockerState(row.State),
+				},
+				Attempts: row.Attempts,
 			},
 		})
 	})
@@ -90,16 +90,16 @@ func (s *Service) todoBlockersRoutes() {
 
 func wireBlockerKind(kind string) assistantwire.TodoActiveBlockerKind {
 	if kind == topology.PRMerged {
-		return assistantwire.TodoActiveBlockerKindExternalPR
+		return assistantwire.TodoActiveBlockerKindExternalPr
 	}
 	return assistantwire.TodoActiveBlockerKind(kind)
 }
 
-func wireBlockerState(state string) string {
+func wireBlockerState(state string) assistantwire.TodoBlockerState {
 	if state == db.TodoBlockerStateSatisfied {
-		return string(assistantwire.TodoBlockerStateResolved)
+		return assistantwire.TodoBlockerStateResolved
 	}
-	return state
+	return assistantwire.TodoBlockerState(state)
 }
 
 func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {

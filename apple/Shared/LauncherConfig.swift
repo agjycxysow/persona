@@ -228,7 +228,7 @@ extension LauncherCheck {
     /// "The request didn't finish" only when nothing answered (a client timeout, no network) or it was cancelled.
     nonisolated static func failed(_ error: any Error) -> LauncherCheck {
         let reason: String?
-        if let api = error as? APIError { reason = api.message.isEmpty ? nil : api.localizedDescription }
+        if let api = error as? APIError { reason = (api.userMessage == nil && api.message.isEmpty) ? nil : api.localizedDescription }
         else { reason = error.shown }
         return LauncherCheck(ok: false, millis: 0, error: reason ?? String(localized: "The request didn't finish"))
     }
@@ -394,6 +394,7 @@ nonisolated struct AgentPreset: Decodable, Hashable, Sendable, Identifiable {
     var model: String? = nil
     var effort: String? = nil
     var description: String? = nil
+    var orchestrator: OrchestratorConfig? = nil
     var id: String { name }
 }
 
@@ -411,6 +412,7 @@ nonisolated struct LauncherDefault: Codable, Hashable, Sendable {
     var model: String?
     var effort: String?
     var runtime: String?
+    var orchestrator: OrchestratorConfig? = nil
 
     /// The launcher's own name (the provider id without `launcher.`).
     var launcher: String? {
@@ -554,6 +556,22 @@ extension APIClient {
     /// Get Model List: the gateway's own list.
     func discoverLauncherModels(_ probe: LauncherProbe) async throws -> LauncherDiscovery {
         try await post("/api/v1/launchers/discover", body: probe, timeout: 45)
+    }
+    /// Discovers models for a saved API provider (`launcher.<name>`) as a picker list.
+    func discoverSavedProviderModels(name: String) async throws -> LauncherModels {
+        let result = try await discoverLauncherModels(LauncherProbe(name: name))
+        let mapped = (result.models ?? []).map { model in
+            AgentModel(
+                id: model.id,
+                name: model.title,
+                efforts: model.efforts,
+                defaultEffort: model.defaultEffort
+            )
+        }
+        if mapped.isEmpty, let error = result.error, !error.isEmpty {
+            throw APIError(status: 0, message: error)
+        }
+        return LauncherModels(agent: "api", models: mapped, locked: nil, machine: nil)
     }
     /// Import from ~/.zshrc: what the machine's claude aliases come to (409 `node_outdated` from a node too old to say).
     func launcherImportPreview(machine: String, alias: String? = nil) async throws -> LauncherImportPreview {

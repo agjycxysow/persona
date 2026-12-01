@@ -60,10 +60,54 @@ import PersonaWire
         #expect(groups.first { $0.spaceID == "desk" }?.headingLabel == "site · ~/Desktop")
         #expect(groups.first { $0.spaceID == "code" }?.headingLabel == "SITE · ~/code")
         #expect(groups.first { $0.spaceID == "remote" }?.headingLabel == "site")
-        #expect(groups.first { $0.id == "mac/-" }?.projectFolder == nil)
+        #expect(groups.first { $0.looseFolder == "/Users/sample/tmp" }?.projectFolder?.cwd == "/Users/sample/tmp")
         #expect(groups.first { $0.id == "mac/workspace" }?.projectFolder?.cwd == workspace.cwd)
         #expect(groups.first { $0.id == "mac/workspace" }?.todoSpace == nil)
         #expect(AgentProjectFolder.parentLabel(#"C:\Users\Sample\code\site"#, home: #"c:\users\sample"#) == #"~\code"#)
+    }
+
+    /// By Project (#19119): an Agent in no space and no workspace joins its folder's space on the same computer, else
+    /// the Agents of its folder are a group of their own; one computer's such Agents are no longer one group named
+    /// after the first.
+    @Test func agentsOutsideAnySpaceGroupByFolder() throws {
+        func row(_ id: String, _ machine: String, space: String?, name: String?, _ cwd: String) -> Session {
+            var row = session(id, state: "idle")
+            row.machineID = machine
+            row.spaceID = space
+            row.spaceName = name
+            row.cwd = cwd
+            return row
+        }
+        let rows = [
+            row("herdr", "mac", space: "w1", name: "course", "/home/u/school/course"),
+            row("outside", "mac", space: nil, name: nil, "/home/u/school/course"),
+            row("notes", "mac", space: nil, name: nil, "/home/u/notes"),
+            row("draft", "mac", space: nil, name: nil, "/home/u/drafts"),
+            row("other-computer", "pc", space: nil, name: nil, "/home/u/school/course"),
+            row("shared-a", "mac", space: "w2", name: "api", "/home/u/api"),
+            row("shared-b", "mac", space: "w3", name: "api-2", "/home/u/api"),
+            row("api-outside", "mac", space: nil, name: nil, "/home/u/api"),
+            row("nowhere", "mac", space: nil, name: nil, "")
+        ]
+        let groups = SpaceGroup.withProjectFolders(SpaceGroup.build(rows, byProject: true), machines: [:])
+        func group(of id: String) throws -> SpaceGroup { try #require(groups.first { $0.sessions.contains { $0.sessionID == id } }) }
+        // The same folder as a space on the same computer: one space, not a second one with its name.
+        #expect(try group(of: "outside").id == "mac/w1")
+        #expect(try group(of: "herdr").sessions.map(\.sessionID).sorted() == ["herdr", "outside"])
+        #expect(groups.filter { $0.name == "course" && $0.machineID == "mac" }.count == 1)
+        // Different folders: a group each, named after its own folder.
+        #expect(try group(of: "notes").name == "notes")
+        #expect(try group(of: "draft").name == "drafts")
+        #expect(try group(of: "notes").projectFolder?.cwd == "/home/u/notes")
+        #expect(try group(of: "notes").spaceID == "-")
+        // Another computer's Agent in a folder of the same path stays on its computer.
+        #expect(try group(of: "other-computer").id == "pc/-//home/u/school/course")
+        // A folder two spaces share is neither's.
+        #expect(try group(of: "api-outside").looseFolder == "/home/u/api")
+        // No folder at all: the computer's own group, as before.
+        #expect(try group(of: "nowhere").id == "mac/-")
+        // Outside By Project nothing changes.
+        #expect(SpaceGroup.build(rows).first { $0.id == "mac/-" }?.sessions.count == 5)
     }
 
     @Test func aFilterDoesNotMoveTheProjectsFolder() {

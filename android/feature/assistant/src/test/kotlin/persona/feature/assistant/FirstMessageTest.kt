@@ -255,6 +255,50 @@ class FirstMessageTest {
         rule.onAllNodesWithTag("assistant-pending-day").assertCountEquals(0)
     }
 
+    @Test fun newChatBlankPageSupportsHardwareCtrlMetaReturnAndReturnKeySends() {
+        val store = AppStyleStore(rule.activity)
+        val hub = Hub()
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(
+                    LocalAppStyleStore provides store,
+                    LocalManagerRoster provides ManagerRoster(listOf(
+                        HubManager("assistant", "Helper", online = true, isDefault = true),
+                    ), "assistant"),
+                ) {
+                    AssistantScreen(navigator, hub, hub, hub::start, composerService = null, mainConversationSender = hub,
+                        chatContent = { Text("chat:${it.sessionId}") })
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("New chat").performClick()
+        rule.waitForIdle()
+
+        // 1. Hardware Cmd/Meta+Return on New chat's blank page sends even in a compact 400dp window.
+        field().performClick()
+        field().performTextReplacement("First from Cmd+Return")
+        rule.waitForIdle()
+        field().performKeyInput {
+            withKeyDown(androidx.compose.ui.input.key.Key.MetaLeft) {
+                pressKey(androidx.compose.ui.input.key.Key.Enter)
+            }
+        }
+        rule.waitUntil(5_000) { hub.sent.size == 1 }
+        assertEquals(SessionKey("mac", "new-1") to "First from Cmd+Return", hub.sent.first())
+
+        // 2. Return to New chat's blank page, enable Return Key Sends, and send with an IME-committed newline.
+        rule.runOnIdle { store.setReturnKeySends(true) }
+        rule.onNodeWithContentDescription("New chat").performClick()
+        rule.waitForIdle()
+        field().performClick()
+        field().performTextReplacement("Second from Return Key Sends")
+        rule.waitForIdle()
+        field().performTextInput("\n")
+        rule.waitUntil(5_000) { hub.sent.size == 2 }
+        assertEquals(SessionKey("mac", "new-2") to "Second from Return Key Sends", hub.sent[1])
+    }
+
     @Test fun firstMessagePendingHidesDuplicateBottomStatusLineInEveryStyle() {
         var style by mutableStateOf(AppStyle.Glass)
         val hub = Hub().apply { gate = CompletableDeferred() }

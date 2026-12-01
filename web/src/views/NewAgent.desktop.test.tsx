@@ -210,6 +210,8 @@ describe("New Agent desktop project presets", () => {
   it("allows a Claude temporary session with the selected permission mode", async () => {
     await openPreset("claude-desktop");
     expect(host.textContent).toContain(t("newagent.temporary_session"));
+    expect(host.querySelector("[data-dialog-footer]")!.textContent).toContain(t("newagent.temporary_session"));
+    expect(host.querySelector<HTMLDetailsElement>('[data-testid="new-agent-advanced"]')!.open).toBe(false);
     expect(host.textContent).toContain(t("newagent.permission_mode"));
     expect(button(t("newagent.start"))!.disabled).toBe(false);
     act(() => button(t("newagent.start"))!.click());

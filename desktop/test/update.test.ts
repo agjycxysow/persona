@@ -247,4 +247,8 @@ test("no run-time switch can point a packaged app at another update feed", async
   // Windows checkouts may carry CRLF line endings.
   assert.match(testOnly, /appId: com\.example\.persona\.update-test\r?\n/);
   assert.match(testOnly, /provider: generic\r?\n {2}url: http:\/\/127\.0\.0\.1:9\/\r?\n/);
+  const entry = await readFile(join(source, "..", "update-test", "main.mjs"), "utf8");
+  // The production updater supports the AppImage lifecycle too. A second check on the same singleton raced its
+  // controller and quit receipts; the test entry observes and quits, but never starts another update flow.
+  assert.doesNotMatch(entry, /checkForUpdates\s*\(/);
 });

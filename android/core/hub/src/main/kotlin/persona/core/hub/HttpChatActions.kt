@@ -22,11 +22,13 @@ class HttpChatActions internal constructor(
     /** Slow lane with custom headers (e.g. `X-Persona-Op-Id` on idempotent session starts); falls back to [slowRequest]. */
     private val slowRequestWithHeaders: (suspend (String, String, RequestBody?, Map<String, String>) -> Response)? = null,
     private val crossMachineHierarchy: () -> Boolean = { false },
+    /** Normal lane with custom headers (e.g. `X-Persona-Op-Id` on idempotent edit sends); falls back to [request]. */
+    private val requestWithHeaders: (suspend (String, String, RequestBody?, Map<String, String>) -> Response)? = null,
 ) : ChatActions {
     internal constructor(
         slowRequest: (suspend (String, String, RequestBody?) -> Response)? = null,
         request: suspend (String, String, RequestBody?) -> Response,
-    ) : this(slowRequest, request, null, { false })
+    ) : this(slowRequest, request, null, { false }, null)
 
     constructor(connection: OkHttpHubConnection) : this(
         slowRequest = { path, method, body -> connection.request(path, method, body, readTimeoutSeconds = REWIND_READ_TIMEOUT_SECONDS) },
@@ -35,11 +37,16 @@ class HttpChatActions internal constructor(
             connection.request(path, method, body, headers = headers, readTimeoutSeconds = REWIND_READ_TIMEOUT_SECONDS)
         },
         crossMachineHierarchy = { SESSIONS_CROSS_MACHINE_HIERARCHY in connection.serverFeatures.value },
+        requestWithHeaders = { path, method, body, headers ->
+            connection.request(path, method, body, headers = headers)
+        },
     )
 
     private val slow get() = slowRequest ?: request
     private suspend fun slowWithHeaders(path: String, method: String, body: RequestBody?, headers: Map<String, String>): Response =
         slowRequestWithHeaders?.invoke(path, method, body, headers) ?: slow(path, method, body)
+    private suspend fun fastWithHeaders(path: String, method: String, body: RequestBody?, headers: Map<String, String>): Response =
+        requestWithHeaders?.invoke(path, method, body, headers) ?: request(path, method, body)
 
     private val lock = Mutex()
     private val uncertain = mutableMapOf<Pair<SessionKey, String>, ChatAction>()
@@ -165,6 +172,9 @@ class HttpChatActions internal constructor(
             put("occurrence", target.occurrence)
             put("prompts_after", target.promptsAfter)
             put("restore", restore.wire)
+            target.targetItemId?.takeIf(String::isNotBlank)?.let { put("target_item_id", it) }
+            target.expectedHistory?.takeIf(String::isNotBlank)?.let { put("expected_history", it) }
+            if (target.reason != RewindReason.Rewind) put("reason", target.reason.wire)
         }
         val response = try {
             slow(api("sessions", session.machineId, session.sessionId, "rewind"), "POST",
@@ -176,13 +186,41 @@ class HttpChatActions internal constructor(
         }
     }
 
+    override suspend fun sendEditedMessage(
+        session: Session,
+        text: String,
+        clientMessageId: String,
+        editGroupId: String?,
+        reuseImagesFromItemId: String?,
+        clearDraft: String?,
+    ) {
+        require(session.machineId.isNotBlank() && session.sessionId.isNotBlank())
+        require(clientMessageId.isNotBlank())
+        val body = buildJsonObject {
+            put("text", text)
+            put("client_msg_id", clientMessageId)
+            editGroupId?.takeIf(String::isNotBlank)?.let { put("edit_group_id", it) }
+            reuseImagesFromItemId?.takeIf(String::isNotBlank)?.let { put("reuse_images_from_item_id", it) }
+            clearDraft?.let { put("clear_draft", it) }
+        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val headers = ProtocolCompatibility.operationHeaders(clientMessageId)
+        val path = api("sessions", session.machineId, session.sessionId, "messages")
+        fastWithHeaders(path, "POST", body, headers).use {
+            if (!it.isSuccessful) throw HubFailure.from(it)
+        }
+    }
+
     /** The hub's answer to a rewind that did not happen (web `rewindFailure`); a network failure stays what it is. */
     private fun rewindFailure(failure: HubFailure): Exception = when {
         (failure.status == 404 || failure.status == 405) && failure.code != "gone" ->
-            RewindFailure(RewindFailure.Reason.HubUnsupported, cause = failure)
-        failure.status == 403 -> RewindFailure(RewindFailure.Reason.NeedsFullDevice, cause = failure)
-        failure.status != null -> RewindFailure(RewindFailure.Reason.Refused,
-            (failure.detail ?: failure.message).takeUnless { it.isBlank() || it.startsWith("HTTP ") }, failure)
+            RewindFailure(RewindFailure.Reason.HubUnsupported, cause = failure, code = failure.code)
+        failure.status == 403 -> RewindFailure(RewindFailure.Reason.NeedsFullDevice, cause = failure, code = failure.code)
+        failure.status != null -> RewindFailure(
+            RewindFailure.Reason.Refused,
+            (failure.detail ?: failure.message).takeUnless { it.isBlank() || it.startsWith("HTTP ") },
+            failure,
+            code = failure.code,
+        )
         else -> failure
     }
 

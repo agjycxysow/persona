@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -73,8 +74,9 @@ func (s *Service) candidateAgentLookup(ctx context.Context, machine string, list
 }
 
 type hiddenCandidateMetadata struct {
-	usable bool
-	agent  string
+	usable   bool
+	agent    string
+	launcher proto.Launcher
 }
 
 // launcherAvailability judges launchers on one machine the way a start does: its ordinary launcher list read once,
@@ -99,8 +101,24 @@ func (s *Service) availabilityOn(machine string) *launcherAvailability {
 // check says whether launcher can start on the machine now, why not, and the agent it runs (configured metadata;
 // "" unknown).
 func (a *launcherAvailability) check(ctx context.Context, launcher string) (available bool, reason, agent string) {
+	status := a.checkQuota(ctx, launcher)
+	return status.available, status.reason, status.agent
+}
+
+type launcherAvailabilityResult struct {
+	available bool
+	reason    string
+	agent     string
+	label     string
+	scope     string
+	reset     time.Time
+}
+
+func (a *launcherAvailability) checkQuota(ctx context.Context, launcher string) launcherAvailabilityResult {
+	result := launcherAvailabilityResult{label: launcher}
 	if err := a.s.launcherScopeErr(ctx, a.machine, launcher); err != nil {
-		return false, err.Error(), ""
+		result.reason = err.Error()
+		return result
 	}
 	if !a.loaded {
 		a.list, a.listKnown = a.s.launchersHere(ctx, a.machine)
@@ -108,32 +126,58 @@ func (a *launcherAvailability) check(ctx context.Context, launcher string) (avai
 		a.hidden = a.s.hiddenLaunchers(ctx)
 		a.loaded = true
 	}
-	agent = a.agentOf(launcher)
+	result.agent = a.agentOf(launcher)
 	// A hidden launcher is startable when its health check passes; a plain one must be in the machine's list.
-	has := !a.listKnown || slices.ContainsFunc(a.list, func(l proto.Launcher) bool { return l.Name == launcher })
+	var target proto.Launcher
+	index := slices.IndexFunc(a.list, func(l proto.Launcher) bool { return l.Name == launcher })
+	has := !a.listKnown || index >= 0
+	if index >= 0 {
+		target = a.list[index]
+	}
 	if !has && slices.Contains(a.hidden, launcher) {
 		row, probed := a.hiddenRows[launcher]
 		if !probed {
 			hiddenList, known, usable := a.s.hiddenLauncherInventory(ctx, a.machine, launcher)
 			row = hiddenCandidateMetadata{usable: usable, agent: a.s.candidateAgentLookup(ctx, a.machine, hiddenList, known)(launcher)}
+			if i := slices.IndexFunc(hiddenList, func(l proto.Launcher) bool { return l.Name == launcher }); i >= 0 {
+				row.launcher = hiddenList[i]
+			}
 			a.hiddenRows[launcher] = row
 		}
 		has = row.usable
 		if has {
-			agent = row.agent
+			result.agent, target = row.agent, row.launcher
 		}
 	}
 	if a.listKnown && !has {
-		return false, "this computer has no launcher " + launcher, agent
+		result.reason = "this computer has no launcher " + launcher
+		return result
 	}
-	if _, bad := a.s.launcherUnusable(ctx, a.machine, launcher); bad {
-		return false, launcher + " is not available yet", agent
+	if target.DisplayName != "" {
+		result.label = target.DisplayName
 	}
-	return true, "", agent
+	result.scope = target.QuotaScope
+	if r, bad := a.s.candidateLauncherHealth(ctx, a.machine, launcher, target.QuotaScope); bad {
+		reason := launcher + " is not available yet"
+		if r.Kind == errKindUsageLimit {
+			reason += " (usage_limit"
+			if note := r.resetNote(); note != "" {
+				reason += "; " + note
+			}
+			reason += ")"
+		}
+		result.reset, _ = r.limitReset()
+		result.reason = reason
+		return result
+	}
+	result.available = true
+	return result
 }
 
 // candidates are the presets names (or their aliases) on machine: a preset with several candidates is available when
-// any is, and offers the first available one in its order; with none available it says why its first is not.
+// any is. Under an explicit ordered policy it offers the first available candidate in declared order; under the default
+// pace policy it matches pickTierCandidate's default priority (agy > Claude family > other non-Codex > Codex fallback).
+// With none available it says why its first is not.
 func (p profileCandidateSource) candidates(ctx context.Context, machine string, names []string) (map[string]startCandidate, error) {
 	prof, _, err := p.s.activeModelProfile(ctx)
 	if err != nil {
@@ -151,17 +195,42 @@ func (p profileCandidateSource) candidates(ctx context.Context, machine string, 
 		if !ok {
 			continue
 		}
-		var c startCandidate
-		for i, cand := range prof.Tiers[own].list() {
+		tier := prof.Tiers[own]
+		list := p.s.reprojectCandidates(ctx, tier.list())
+		if tier.policy() == candidatePolicyOrdered || len(list) <= 1 {
+			var c startCandidate
+			for i, cand := range list {
+				available, reason, agent := avail.check(ctx, cand.Launcher)
+				if i == 0 || available {
+					c = startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+				}
+				if available {
+					break
+				}
+			}
+			out[name] = c
+			continue
+		}
+		var first startCandidate
+		var availableList []startCandidate
+		for i, cand := range list {
 			available, reason, agent := avail.check(ctx, cand.Launcher)
-			if i == 0 || available {
-				c = startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+			row := startCandidate{Name: name, Launcher: cand.Launcher, Agent: agent, Available: available, Reason: reason}
+			if i == 0 {
+				first = row
 			}
 			if available {
-				break
+				availableList = append(availableList, row)
 			}
 		}
-		out[name] = c
+		if len(availableList) == 0 {
+			out[name] = first
+			continue
+		}
+		ordered := selectReplacementCandidates(availableList, func(c startCandidate) (string, string) {
+			return c.Launcher, c.Agent
+		}, isRunbookOpsTier(own, tier.Description))
+		out[name] = ordered[0]
 	}
 	return out, nil
 }

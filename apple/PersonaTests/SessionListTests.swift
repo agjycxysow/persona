@@ -746,7 +746,7 @@ import PersonaWire
 
     @Test func aHintSaysWhichRowsChangedOnlyWhenWellFormed() throws {
         func changes(_ json: String) -> SessionListChanges? {
-            guard case .sessionsList(_, let changes)? = ServerEvent.decode(Data(json.utf8)) else { Issue.record("hint lost: \(json)"); return nil }
+            guard case .sessionsList(_, let changes, _)? = ServerEvent.decode(Data(json.utf8)) else { Issue.record("hint lost: \(json)"); return nil }
             return changes
         }
         let named = changes(#"{"changed":[["demo","s1"],["mac/2","s/2"]],"revision":"r2","since":"r1","type":"sessions_list"}"#)
@@ -863,7 +863,7 @@ import PersonaWire
         #expect(LiveConnection.queryItems(EventCursor()).first?.value?.contains("sessions_list") == false)
         #expect(query.first?.value?.contains("sessions_list_changes") == true, "asks which rows each hint is about (#9479)")
         let ev = ServerEvent.decode(Data(#"{"type":"sessions_list","revision":"opaque"}"#.utf8))
-        guard case .sessionsList(let revision, let changes)? = ev?.stamped("other") else { Issue.record("hint lost"); return }
+        guard case .sessionsList(let revision, let changes, _)? = ev?.stamped("other") else { Issue.record("hint lost"); return }
         #expect(revision == "opaque")
         #expect(changes == nil, "no starting point: could be about any row")
         #expect(SessionListIdentity.runtime(#"["machine/with/slashes","session/with/slashes"]"#, group: "other") ==

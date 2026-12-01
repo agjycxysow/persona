@@ -33,7 +33,7 @@ const claude: PanelProvider = {
   typable: true,
   models: [
     { id: "default", name: "默认：Opus 5.5", efforts: EFFORTS, providerDefault: true },
-    { id: "opus", name: "Opus 5.5", efforts: EFFORTS },
+    { id: "opus", name: "Opus 5.5", efforts: EFFORTS, currentDefault: true },
     { id: "gateway/glm-5.3", name: "glm-5.3", efforts: ["low", "medium", "high"] },
   ],
 };
@@ -112,6 +112,9 @@ describe("the model panel for a new Agent", () => {
     expect(groups()).toEqual(["预设", "Claude", "work_gw", "Codex"]);
     // the model that runs stays lit in its own group
     expect(row("默认：Opus 5.5", "Claude").getAttribute("aria-pressed")).toBe("true");
+    expect(row("默认：Opus 5.5", "Claude").querySelector("[data-current-default-badge]")).toBeNull();
+    expect(rows().find((r) => r.dataset.panelRow === "model:claude\nopus")!.querySelector("[data-current-default-badge]")?.textContent).toBe("当前默认");
+    expect(row("glm-5.3", "Claude").querySelector("[data-current-default-badge]")).toBeNull();
   });
 
   it("the follow row applies on a click and closes the panel; nothing goes into Recent", async () => {

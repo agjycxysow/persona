@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../lib/ids-wire";
 // The To-dos page's third grouping, 常驻 (#4352): offered only with a leader in the hub's direction tree, one section per
 // direction in the tree's order (empty ones skipped, the secretary's titled 书记官), the page's own open rows, the to-dos
 // the tree does not list as open (closed in the last day, inactive) under their status sections after the directions, as
@@ -416,15 +417,15 @@ describe("To-dos grouped by 常驻", () => {
     root = createRoot(host);
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "in_progress", total_count: 3, visible_count: 3, entries: [{ todo_id: "t-infra" }, { todo_id: "t-umbrella" }, { todo_id: "t-own" }] },
-        { key: "done", total_count: 2, visible_count: 2, entries: [{ todo_id: "t-done-prod" }, { todo_id: "t-done-loose" }] },
+        { key: "in_progress", total_count: 3, visible_count: 3, entries: [{ todo_id: todoID("t-infra") }, { todo_id: todoID("t-umbrella") }, { todo_id: todoID("t-own") }] },
+        { key: "done", total_count: 2, visible_count: 2, entries: [{ todo_id: todoID("t-done-prod") }, { todo_id: todoID("t-done-loose") }] },
       ],
       direction_groups: [
-        { direction_id: "lead-a", label: "Product", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: ["t-umbrella", "t-done-prod"] },
-        { direction_id: "", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: ["t-own", "t-done-loose"] },
+        { direction_id: conversationID("lead-a"), label: "Product", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: [todoID("t-umbrella"), todoID("t-done-prod")] },
+        { direction_id: conversationID(""), counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: [todoID("t-own"), todoID("t-done-loose")] },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 2, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 2, open_total: 3 },
     };
     seed({
       todos: items,
@@ -464,16 +465,16 @@ describe("To-dos grouped by 常驻", () => {
 
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "in_progress", total_count: 3, visible_count: 3, entries: [{ todo_id: "t-infra-open" }, { todo_id: "t-prod-open" }, { todo_id: "t-loose-open" }] },
-        { key: "done", total_count: 4, visible_count: 4, entries: [{ todo_id: "t-prod-done-1" }, { todo_id: "t-prod-done-2" }, { todo_id: "t-loose-done" }, { todo_id: olderDone.id }] },
+        { key: "in_progress", total_count: 3, visible_count: 3, entries: [{ todo_id: todoID("t-infra-open") }, { todo_id: todoID("t-prod-open") }, { todo_id: todoID("t-loose-open") }] },
+        { key: "done", total_count: 4, visible_count: 4, entries: [{ todo_id: todoID("t-prod-done-1") }, { todo_id: todoID("t-prod-done-2") }, { todo_id: todoID("t-loose-done") }, { todo_id: todoID(olderDone.id) }] },
       ],
       direction_groups: [
-        { direction_id: "lead-b", label: "Infrastructure", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: ["t-infra-open", olderDone.id] },
-        { direction_id: "lead-a", label: "Product", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 2, total: 3 }, todo_ids: ["t-prod-open", "t-prod-done-1", "t-prod-done-2"] },
-        { direction_id: "", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: ["t-loose-open", "t-loose-done"] },
+        { direction_id: conversationID("lead-b"), label: "Infrastructure", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: [todoID("t-infra-open"), todoID(olderDone.id)] },
+        { direction_id: conversationID("lead-a"), label: "Product", counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 2, total: 3 }, todo_ids: [todoID("t-prod-open"), todoID("t-prod-done-1"), todoID("t-prod-done-2")] },
+        { direction_id: conversationID(""), counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 2 }, todo_ids: [todoID("t-loose-open"), todoID("t-loose-done")] },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 4, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 4, open_total: 3 },
     };
 
     apiMock.mockImplementation(async (path: string) => {

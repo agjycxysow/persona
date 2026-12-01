@@ -2150,3 +2150,128 @@ describe("browser-local Codex account aliases", () => {
     }
   });
 });
+
+describe("the popover's account details and Refresh now (docs/server/usage-windows.md)", () => {
+  const claude = (id: string, used5: number, o: Partial<UsageAccount> = {}) =>
+    account(id, used5, 20, { provider: "claude", name: `Claude ${id}`, has_account_details: true, ...o });
+  const pathOf = (url: unknown) => String(url).slice(String(url).indexOf("/usage/"));
+
+  it("asks for the details only while open, names those accounts by them, and falls back to the usual names", async () => {
+    const shared = [claude("a", 10), claude("b", 30), account("c", 50, 50)];
+    const rows = shared.map((a, i) => (i < 2 ? { ...a, name: `seat-${a.id}@example.com`, plan: "max" } : a));
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ accounts: rows }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover open={false} accounts={shared} now={NOW} />));
+      expect(fetcher).not.toHaveBeenCalled();
+      await act(async () => root.render(<UsagePopover open accounts={shared} now={NOW} />));
+      await vi.waitFor(() => expect(host.textContent).toContain("seat-a@example.com"));
+      expect(fetcher.mock.calls.map(([url]) => pathOf(url))).toEqual(["/usage/windows/details"]);
+      expect(host.textContent).toContain("seat-b@example.com");
+      expect(host.textContent).toContain("账号 c");
+      expect(host.querySelector("[data-usage-details-unavailable]")).toBeNull();
+      // A new poll with the same accounts asks nothing again.
+      await act(async () => root.render(<UsagePopover open accounts={shared.map((a) => ({ ...a }))} now={NOW} />));
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      await act(async () => root.render(<UsagePopover open={false} accounts={shared} now={NOW} />));
+      fetcher.mockImplementationOnce(async () => Response.json({ error: "forbidden" }, { status: 403 }));
+      await act(async () => root.render(<UsagePopover open accounts={shared} now={NOW} />));
+      await vi.waitFor(() => expect(host.querySelector("[data-usage-details-unavailable]")?.textContent).toBe("暂时无法读取账号资料，仍可查看额度"));
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(host.textContent).not.toContain("@example.com");
+      expect(host.textContent).toContain("Claude a");
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("shows the usual names, not the last details, once the accounts' IDs change, and asks again", async () => {
+    const before = [claude("x", 10), claude("y", 30)];
+    const answers: ((r: Response) => void)[] = [];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover open accounts={before} now={NOW} />));
+      await act(async () => answers[0](Response.json({ accounts: before.map((a) => ({ ...a, name: `seat-${a.id}@example.com` })) })));
+      await vi.waitFor(() => expect(host.textContent).toContain("seat-x@example.com"));
+      // y left; the seat that was x is numbered differently now and has y's old ID
+      const after = [claude("y", 12)];
+      await act(async () => root.render(<UsagePopover open accounts={after} now={NOW} />));
+      expect(host.textContent).not.toContain("@example.com");
+      expect(host.textContent).toContain("Claude y");
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[1](Response.json({ accounts: [{ ...after[0], name: "seat-x@example.com" }] })));
+      await vi.waitFor(() => expect(host.textContent).toContain("seat-x@example.com"));
+      // a new sample of the same accounts asks again (it may bring a new plan) and keeps the names meanwhile
+      await act(async () => root.render(<UsagePopover open accounts={[{ ...after[0], sampled_at: iso(-1000) }]} now={NOW} />));
+      expect(answers).toHaveLength(3);
+      expect(host.textContent).toContain("seat-x@example.com");
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("does not ask when no account has details", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ accounts: [] }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover open accounts={[account("a", 10, 10)]} now={NOW} />));
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("refreshes once however often it is pressed, keeps a late details answer out, and keeps the numbers on failure", async () => {
+    const before = claude("a", 10);
+    const calls: { path: string; method: string; resolve: (response: Response) => void }[] = [];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => new Promise((resolve) => {
+      calls.push({ path: pathOf(url), method: init?.method ?? "GET", resolve });
+    }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const status = () => host.querySelector("[data-usage-header] [role=status]")?.textContent;
+    try {
+      await act(async () => root.render(<UsagePopover open accounts={[before]} now={NOW} />));
+      expect(host.querySelector("[data-usage-refresh]")).toBeNull(); // the hub has not said it answers Refresh now
+      await act(async () => root.render(<UsagePopover open accounts={[before]} now={NOW} refreshable />));
+      const refresh = host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!;
+      expect(refresh.getAttribute("aria-label")).toBe("立即刷新");
+      await act(async () => { refresh.click(); refresh.click(); });
+      expect(calls.map((c) => [c.path, c.method])).toEqual([["/usage/windows/details", "GET"], ["/usage/windows/refresh", "POST"]]);
+      expect(status()).toBe("正在刷新…");
+
+      const after = claude("a", 60);
+      const seat = { ...after, name: "seat@example.com", plan: "max" };
+      await act(async () => calls[1].resolve(Response.json({ accounts: [after], details: [seat] })));
+      await vi.waitFor(() => expect(status()).toBe("已刷新"));
+      await act(async () => calls[0].resolve(Response.json({ accounts: [{ ...before, name: "old@example.com" }] })));
+      expect(host.textContent).toContain("seat@example.com");
+      expect(host.textContent).not.toContain("old@example.com");
+
+      await act(async () => refresh.click());
+      expect(calls[2]).toMatchObject({ path: "/usage/windows/refresh", method: "POST" });
+      await act(async () => calls[2].resolve(Response.json({ error: "no computer answered the usage refresh" }, { status: 503 })));
+      await vi.waitFor(() => expect(status()).toBe("刷新失败，仍显示上次的额度"));
+      expect(host.querySelector("[data-usage-refresh-status]")?.className).toContain("text-orange");
+      expect(host.textContent).toContain("seat@example.com");
+
+      // Closing forgets that the refresh brought details: opening again asks for them.
+      await act(async () => root.render(<UsagePopover open={false} accounts={[before]} now={NOW} refreshable />));
+      await act(async () => root.render(<UsagePopover open accounts={[before]} now={NOW} refreshable />));
+      expect(calls.at(-1)).toMatchObject({ path: "/usage/windows/details", method: "GET" });
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      fetcher.mockRestore();
+    }
+  });
+});

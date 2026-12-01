@@ -28,7 +28,8 @@ struct PushPermissionAskNotice: View {
     /// Shown on the checklist after pairing, where it is the moment by itself.
     var onChecklist = false
     var store: PushHealthStore = .shared
-    /// Read once, written only by the ✕ (not `@AppStorage`, which redraws on every UserDefaults write; performance.md P2).
+    /// Read once, written only by the ✕ (SwiftUI's AppStorage wrapper would redraw this view on every UserDefaults
+    /// write; performance.md P2).
     @State private var dismissed = UserDefaults.standard.bool(forKey: PushPermissionAsk.dismissedKey)
 
     var body: some View {

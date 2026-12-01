@@ -105,7 +105,7 @@ func (s *Service) AddAccount(req AddAccountRequest) (*MailAccount, error) {
 	}
 	s.mu.Unlock()
 
-	if err := s.commitAccount(a.ID, a, false, nil); err != nil {
+	if err := s.commitAccount(a.ID.String(), a, false, nil); err != nil {
 		return nil, err
 	}
 	return publicAccount(a), nil
@@ -130,7 +130,7 @@ func (s *Service) upsertAccount(a *MailAccount) (*MailAccount, error) {
 	}
 	s.mu.Unlock()
 
-	if err := s.commitAccount(a.ID, a, true, nil); err != nil {
+	if err := s.commitAccount(a.ID.String(), a, true, nil); err != nil {
 		return nil, err
 	}
 	return publicAccount(a), nil
@@ -159,7 +159,7 @@ func (s *Service) commitAccount(id string, a *MailAccount, retire bool, publish 
 	s.mu.Unlock()
 	candidate := make([]*MailAccount, 0, len(accounts)+1)
 	for _, existing := range accounts {
-		if existing.ID != id {
+		if existing.ID.String() != id {
 			candidate = append(candidate, existing)
 		}
 	}
@@ -220,7 +220,7 @@ func buildAccount(req AddAccountRequest) (*MailAccount, error) {
 		SMTPPort:     req.SMTPPort,
 		SMTPSecurity: strings.ToLower(strings.TrimSpace(req.SMTPSecurity)),
 		Password:     req.Password,
-		Status:       "ok",
+		Status:       MailAccountStatusOK,
 	}
 	if a.Name == "" {
 		a.Name = email

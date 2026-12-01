@@ -133,12 +133,12 @@ class SurfacesRuntimeWidgetDedupTest {
             },
             refreshMainChat = {
                 mainRefreshCount += 1
-                MainChatWidget.refreshData(it)
+                MainChatWidget.refreshDataInternal(it, hasPlaced = { false })
             },
-            refreshPersona = { PersonaWidget.refreshData(it) },
+            refreshPersona = { PersonaWidget.refreshDataInternal(it, hasPlaced = { false }) },
             refreshAskPersona = {
                 askRefreshCount += 1
-                AskPersonaWidget.refreshData(it)
+                AskPersonaWidget.refreshDataInternal(it, hasPlaced = { false })
             },
             refreshTile = {},
         )
@@ -245,16 +245,16 @@ class SurfacesRuntimeWidgetDedupTest {
             val mainLookBefore = MainChatWidget.currentLookRevision()
 
             // Data refreshes must never invalidate appearance revisions.
-            PersonaWidget.refreshData(context)
-            AskPersonaWidget.refreshData(context)
-            MainChatWidget.refreshData(context)
+            PersonaWidget.refreshDataInternal(context, hasPlaced = { false })
+            AskPersonaWidget.refreshDataInternal(context, hasPlaced = { false })
+            MainChatWidget.refreshDataInternal(context, hasPlaced = { false })
             assertEquals(lookBefore, WidgetLook.revision.value)
             assertEquals(mainLookBefore, MainChatWidget.currentLookRevision())
 
             // Appearance refreshes explicitly bump their respective revisions.
-            PersonaWidget.refreshAppearance(context)
+            PersonaWidget.refreshAppearanceInternal(context, hasPlaced = { false })
             assertTrue(WidgetLook.revision.value > lookBefore)
-            MainChatWidget.refreshAppearance(context)
+            MainChatWidget.refreshAppearanceInternal(context, hasPlaced = { false })
             assertTrue(MainChatWidget.currentLookRevision() > mainLookBefore)
         } finally {
             harness.close()

@@ -2,6 +2,7 @@ package persona.core.hub
 
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -244,6 +245,32 @@ class AssistantConfigTest {
 
             server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
             assertNull(api.config().memoryDreaming)
+            server.takeRequest()
+            Unit
+        }
+    }
+
+    @Test fun orchestrationPolicyRoundTripsWithScopedManager(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+            server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"guided"}"""))
+            val initial = api.config()
+            assertEquals(OrchestrationPolicy.Guided, initial.effectiveOrchestrationPolicy)
+            val getReq = server.takeRequest()
+            assertEquals("work", getReq.getHeader(ManagerHeader))
+            assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"model_led"}"""))
+            val saved = api.updateConfig(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.ModelLed))
+            val req = server.takeRequest()
+            assertEquals("PUT", req.method)
+            assertEquals("work", req.getHeader(ManagerHeader))
+            assertEquals("work", req.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("""{"orchestration_policy":"model_led"}""", req.body.readUtf8())
+            assertEquals(OrchestrationPolicy.ModelLed, saved.effectiveOrchestrationPolicy)
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
+            assertNull(api.config().effectiveOrchestrationPolicy)
             server.takeRequest()
             Unit
         }

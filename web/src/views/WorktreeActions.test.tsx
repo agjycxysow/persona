@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import { credentialOwner, setToken } from "../lib/api";
+import { SPACE_CLOSE_FEATURE } from "../lib/close-space-request";
 import { resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
 import type { Machine, Session } from "../lib/types";
 import type { WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
@@ -13,11 +14,12 @@ import { WorktreeActionsButton, WorktreeActionsHost } from "./WorktreeActions";
 
 const mock = vi.hoisted(() => ({
   catalog: {} as WorkspaceCatalogSnapshot,
-  state: { machines: [] as Machine[], sessions: {} as Record<string, Session[]>, sessionSummaries: [] as Session[] },
-  refresh: vi.fn(), openAgent: vi.fn(), child: vi.fn(), navigate: vi.fn(), parent: vi.fn(),
+  state: { features: [] as string[], machines: [] as Machine[], sessions: {} as Record<string, Session[]>, sessionSummaries: [] as Session[] },
+  closeSpace: vi.fn(), refresh: vi.fn(), openAgent: vi.fn(), child: vi.fn(), navigate: vi.fn(), parent: vi.fn(),
 }));
 vi.mock("../lib/workspace-catalog", async (original) => ({ ...await original<typeof import("../lib/workspace-catalog")>(), useWorkspaceCatalog: () => mock.catalog, refreshWorkspaceCatalog: mock.refresh }));
 vi.mock("../lib/store", () => ({ getState: () => mock.state, useStore: (select: (state: typeof mock.state) => unknown) => select(mock.state) }));
+vi.mock("../lib/close-space-request", async (original) => ({ ...await original<typeof import("../lib/close-space-request")>(), openCloseSpace: mock.closeSpace }));
 vi.mock("../lib/new-agent", () => ({ openNewAgent: mock.openAgent }));
 vi.mock("../lib/worktree-creation", () => ({ openChildWorktree: mock.child }));
 vi.mock("../lib/router", () => ({ navigate: mock.navigate }));
@@ -51,7 +53,7 @@ beforeEach(async () => {
   Object.values(mock).forEach((value) => { if (typeof value === "function") value.mockClear(); });
   mock.catalog = { owner: credentialOwner(), manager: "manager", workspaces: [{ id: "discovery", machine_id: "computer", source: "orca", source_id: "work", title: "Readable worktree", cwd: "/repo/work", parent_source_id: "parent", available: true, online: true }, { id: "parent-row", machine_id: "computer", source: "orca", source_id: "parent", title: "Parent", cwd: "/repo", project_id: "other-project" }] };
   target = { owner: mock.catalog.owner, manager: "manager", machineId: "computer", host: "orca", workspaceId: "work", cwd: "/repo/work", label: "Readable worktree" };
-  mock.state = { machines: [{ id: "computer", manager: "manager", name: "Studio computer", engine_hosts: ["orca", "herdr"], online: true }], sessions: {}, sessionSummaries: [] };
+  mock.state = { features: [], machines: [{ id: "computer", manager: "manager", name: "Studio computer", engine_hosts: ["orca", "herdr"], online: true }], sessions: {}, sessionSummaries: [] };
   vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
   vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
@@ -118,8 +120,17 @@ it("passes a real same-host cross-project parent to the leader callback and call
   expect(mock.parent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "parent", machineId: "computer", host: "orca", owner: target.owner, manager: target.manager }));
   await open(); await click(item("New child worktree")); expect(mock.child).toHaveBeenCalledWith(target, { changed: expect.any(Function) });
 });
+it("opens Close Space for the exact worktree on a full device", async () => {
+  mock.state.features = [SPACE_CLOSE_FEATURE];
+  await render(); await open(); await click(item("Close Space…"));
+  expect(mock.closeSpace).toHaveBeenCalledExactlyOnceWith({ machineId: "computer", manager: "manager",
+    name: "Readable worktree", workspace: { id: "work", kind: "orca" } }, expect.any(Number));
+});
 it("fails closed on restricted device roles and preserves copy navigation", async () => {
+  mock.state.features = [SPACE_CLOSE_FEATURE];
+  await render();
   deny = true; await open(); expect((item("New agent") as HTMLButtonElement).disabled).toBe(true);
+  expect(item("Close Space…")).toBeUndefined();
   expect(body()).toContain("Full device access"); expect((item("Copy folder path") as HTMLButtonElement).disabled).toBe(false); expect(requests).toHaveLength(0);
 });
 it("does not show workspace removal for a generic runtime", async () => {

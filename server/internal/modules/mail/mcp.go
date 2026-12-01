@@ -167,7 +167,7 @@ func (s *Service) search(ctx context.Context, args json.RawMessage) (*ListResult
 		req.Limit = 20
 	}
 	return s.ListMessages(ctx, ListOptions{
-		AccountID: req.AccountID, Mailbox: req.Mailbox, Query: req.Query, Limit: req.Limit, BeforeUID: req.BeforeUID,
+		AccountID: MailAccountID(req.AccountID), Mailbox: req.Mailbox, Query: req.Query, Limit: req.Limit, BeforeUID: req.BeforeUID,
 	})
 }
 

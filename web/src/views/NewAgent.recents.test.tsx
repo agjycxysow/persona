@@ -128,14 +128,14 @@ describe("New agent's first message for Codex (#4961)", () => {
     codexOptional = false;
     await open();
     await pick("model:codex\ngpt-5.5");
-    expect(document.body.textContent).toContain("第一条消息");
-    expect(document.body.textContent).not.toContain("第一条消息（可选）");
+    expect(document.body.textContent).toContain("你想让它做什么？");
+    expect(document.body.textContent).not.toContain("你想让它做什么？（可选）");
     expect(button("启动")!.disabled).toBe(true);
 
     codexOptional = true;
     await open("b");
     await pick("model:codex\ngpt-5.5");
-    expect(document.body.textContent).toContain("第一条消息（可选）");
+    expect(document.body.textContent).toContain("你想让它做什么？（可选）");
     expect(button("启动")!.disabled).toBe(false);
     act(() => button("启动")!.click());
     expect(launched).toEqual([expect.objectContaining({ launcher: "codex", agentType: "codex", inlinePrompt: true, text: "" })]);

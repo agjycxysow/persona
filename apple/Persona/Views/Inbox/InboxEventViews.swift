@@ -197,8 +197,9 @@ struct InboxEventBlocks: View {
 
     @ViewBuilder private var instructionButton: some View {
         if failed {
+            // The hub retries the handling itself (`InboxSuggestionModel.retry`), as on the web (#19152).
             InboxSuggestionButton(title: InboxEventText.tryAgain, symbol: Theme.Icon.retry, prominent: false,
-                                  spinning: model.busy == "instruct") { instruct(InboxEventText.retryInstruction) }
+                                  spinning: model.busy == "retry" || model.busy == "instruct") { Task { await model.retry() } }
                 .accessibilityIdentifier("inbox.instruction.retry")
         } else if !saying {
             InboxSuggestionButton(title: InboxEventText.saySomething, symbol: Theme.Icon.instructed, prominent: false, spinning: false) {

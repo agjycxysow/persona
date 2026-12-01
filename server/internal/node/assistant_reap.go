@@ -109,6 +109,9 @@ func (n *Node) takeAssistant(id string) *assistantProc {
 	defer n.mu.Unlock()
 	p := n.procs[id]
 	delete(n.procs, id)
+	if p != nil && p.cx != nil && n.akeys[p.cx.key] == p {
+		delete(n.akeys, p.cx.key) // its key must not keep naming the conversation while it stops (localAssistantRoots)
+	}
 	return p
 }
 
@@ -185,6 +188,19 @@ func (p *assistantProc) stop() {
 	if p.stopped.Swap(true) {
 		return
 	}
+	if p.runner != nil {
+		_ = p.runner.signal(false)
+		go func() {
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-p.exited:
+			case <-timer.C:
+				_ = p.runner.signal(true)
+			}
+		}()
+		return
+	}
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
@@ -212,10 +228,13 @@ func (p *assistantProc) stop() {
 	}
 }
 
-// reapable: idle long enough to end; p.mu is held. Background tasks and monitors are children of the process
+// reapable: idle long enough to end, or no longer running; p.mu is held. Background tasks and monitors are children of the process
 // (killed with it) and wake it when they report, so a process waiting on them stays (2026-10-30: a 23-minute
 // background command was killed at minute 20 and the conversation never heard back).
 func (p *assistantProc) reapable(now time.Time) bool {
+	if !p.attributable() {
+		return true // exited but still in the table (its exit found another owner): nothing there to keep, busy or not
+	}
 	if p.compacting {
 		return now.Sub(p.lastActive) > 10*time.Minute // a compaction that never reported back
 	}
@@ -267,6 +286,10 @@ func (n *Node) compactIdle(p *assistantProc) {
 	p.mu.Unlock()
 	state, _ := n.state.get(p.id)
 	if !same || !idle || state.SegmentRetired {
+		return
+	}
+	if p.cacheWarmTripped() {
+		n.recycleTrippedCacheWarm(p, false)
 		return
 	}
 	n.forgetCacheWarm(p.id)

@@ -205,7 +205,7 @@ struct TaskBoardSheet: View {
                         .listRowBackground(Color.clear)
                 }
                 section(StateName.needsYou.text, rows.filter { $0.state == .needsYou }, agents: agents.filter(\.isWaiting))
-                section(StateName.working.text, rows.filter { $0.state == .working || $0.state == .notStarted }, agents: agents.filter { !$0.isWaiting })
+                section(StateName.working.text, rows.filter { $0.state == .working || $0.state == .waiting || $0.state == .notStarted }, agents: agents.filter { !$0.isWaiting })
                 section(StateName.unread.text, rows.filter { $0.state == .unread })
                 section(StateName.followUp.text, rows.filter { $0.state == .followup })
                 section(String(localized: "Done [Task Sheets f28461]"), rows.filter { $0.state == .done })

@@ -39,6 +39,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import persona.core.contracts.TodoState
+import persona.core.contracts.hasActiveStepView
 import persona.core.designsystem.*
 import persona.core.domain.answer.askingLine
 import persona.core.domain.answer.firstBySession
@@ -56,6 +57,7 @@ import persona.core.domain.tasks.supersededFailedStarts
 import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.isSupervisorHandling
 import persona.core.domain.tasks.ownerPendingCards
+import persona.core.domain.tasks.activeSubtaskStatus
 import persona.core.domain.tasks.todoAgentState
 import persona.core.domain.tasks.triage
 import persona.core.domain.tasks.triageStatus
@@ -150,7 +152,9 @@ fun TodoDetailScreen(
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { } // Opening is silently seen only if the hub accepts it.
     }
-    val state = todo.shownState(sessionLookup, nowMs, pendingCards)
+    val hasActiveSubtasks = !todo.isDone && (todo.hasActiveStepView() || activeSubtaskStatus(todo.id, todos, sessionLookup, nowMs, pendingCards) != null)
+    val rawState = todo.shownState(sessionLookup, nowMs, pendingCards)
+    val state = if (rawState == TodoState.NotStarted && hasActiveSubtasks) TodoState.Working else rawState
     val triageSt = todo.triageStatus(sessionLookup, nowMs, pendingCards)
     val supervisorHandling = todo.isSupervisorHandling(triageSt, pendingCards)
 
@@ -280,6 +284,7 @@ fun TodoDetailScreen(
                         // A done to-do can't be handed over (the hub refuses, #1856): Reopen comes first.
                         if (open) JButton(
                             text = stringResource(R.string.agents_todo_hand_to_agent),
+                            kind = if (hasActiveSubtasks) JButtonKind.Secondary else JButtonKind.Primary,
                             icon = PhIcons.Robot,
                             onClick = { onHandOff(todo) },
                             modifier = Modifier.weight(1f)

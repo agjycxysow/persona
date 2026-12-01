@@ -271,7 +271,7 @@ func TestTodosV2CombinedRollbackSuite(t *testing.T) {
 		Kind:    assistantwire.TodoSharedBlockerKindPullRequest,
 		Label:   "acme/core#99",
 		URL:     "https://github.com/acme/core/pull/99",
-		TodoIDs: wantSharedPRIDs,
+		TodoIds: wantSharedPRIDs,
 		Count:   2,
 	}}
 

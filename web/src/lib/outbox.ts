@@ -10,7 +10,7 @@ import { api, ApiError, credentialOwner, errorText, getToken, sessionPath } from
 import { pickedLauncher, pickedModel, conversationKey } from "./assistant-chat";
 import { showLauncherNote, startConversation } from "./assistant-start";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
-import { uuid } from "./format";
+import { isUUID, uuid } from "./format";
 import { conversationPage } from "./conversation-page";
 import { navigate } from "./router";
 import { getState, onHubEvent, refreshAssistant, setOutbox, subscribe } from "./store";
@@ -64,6 +64,12 @@ export interface OutboxEntry {
   lostImages?: boolean;
   launcher?: string;
   model?: string;
+  /** Links a replacement send after an in-place edit rewind to its historical branch group (#18238). */
+  editGroupId?: string;
+  /** Reuses original images from the edited item when replacing text in place (#18238). */
+  reuseImagesFromItemId?: string;
+  /** Phase-2 send after a committed rewind: Retry only retries POST /messages, never re-runs rewind (#18238). */
+  afterRewind?: boolean;
 }
 
 /** How long a sent message waits for the transcript before its bubble goes (the transcript may word it differently). */
@@ -265,7 +271,8 @@ function failureDetails(err: unknown): FailureDetails {
 
 /** A failed entry's fields for the error its send ended with. */
 function failedWith(err: unknown): FailureDetails & Pick<OutboxEntry, "state" | "clearable" | "newId" | "inDoubt" | "relay"> {
-  const inDoubt = err instanceof ApiError && err.body.delivered === "unknown";
+  // A retry whose ID is already reserved must check that operation before another send can use a fresh ID.
+  const inDoubt = err instanceof ApiError && (err.body.delivered === "unknown" || err.code === "op_id_reused");
   const relay = err instanceof ApiError && typeof err.body.relay_reason === "string" ? err.body.relay_reason : undefined;
   return {
     ...failureDetails(err),
@@ -282,7 +289,7 @@ function failedWith(err: unknown): FailureDetails & Pick<OutboxEntry, "state" | 
 
 /** A message this conversation's own composer sent that did not go (ChatView): from now on a failed bubble here, with
  *  why, "Retry" and "Delete", where it was sent; the box stays empty (#1122). */
-export function keepFailed(mid: string, sid: string, sent: Pick<OutboxEntry, "id" | "text" | "images" | "at" | "launcher" | "model">, err: unknown) {
+export function keepFailed(mid: string, sid: string, sent: Pick<OutboxEntry, "id" | "text" | "images" | "at" | "launcher" | "model" | "editGroupId" | "reuseImagesFromItemId" | "afterRewind">, err: unknown) {
   const key = outboxKey(mid, sid);
   write(key, [...list(key).filter((e) => e.id !== sent.id), { ...sent, ...failedWith(err) }]);
 }
@@ -339,6 +346,7 @@ export function keepOutgoing(key: string, e: Outgoing) {
       id: e.id, text: e.text, at: e.at, launcher: e.launcher, model: e.model, newId: e.newId, inDoubt: e.inDoubt,
       error: e.error, code: e.code, dialog: e.dialog, dialogMachine: e.dialogMachine, dialogSession: e.dialogSession,
       relay: e.relay, state: e.state, acceptedAt: e.acceptedAt, wordsOnly: e.wordsOnly, clearable: e.clearable, images: e.images.length,
+      editGroupId: e.editGroupId, reuseImagesFromItemId: e.reuseImagesFromItemId, afterRewind: e.afterRewind,
     }));
     if (hasImages) keptImages.set(storageKey, cloneImages(e.images));
     else keptImages.delete(storageKey);
@@ -485,7 +493,16 @@ async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: st
       ...flight.request,
       method: "POST",
       opId: e.id,
-      json: { text: e.text, images: e.images.length ? e.images : undefined, client_msg_id: e.id, launcher: e.launcher || undefined, model: e.model || undefined, clear_draft: clearDraft },
+      json: {
+        text: e.text,
+        images: e.images.length ? e.images : undefined,
+        client_msg_id: e.id,
+        launcher: e.launcher || undefined,
+        model: e.model || undefined,
+        clear_draft: clearDraft,
+        edit_group_id: e.editGroupId || undefined,
+        reuse_images_from_item_id: e.reuseImagesFromItemId || undefined,
+      },
     }));
     if (!flight.current()) return true;
     assertDelivered(r); // a bare operation receipt is no delivery (#10194)
@@ -543,7 +560,9 @@ interface ClientOperation {
   result?: { status?: number; body?: string };
 }
 
-export type OutboxCheck = "applied" | "not_applied" | "unknown" | "stale";
+export type OutboxCheck = "applied" | "not_applied" | "unknown" | "unavailable" | "stale";
+// The hub retains client operations for 30 days. Give recent sends room for clock skew.
+const MISSING_OP_RETRY_MS = 24 * 60 * 60 * 1000;
 const checks = new WeakMap<OutboxEntry, Promise<OutboxCheck>>();
 const rechecks = new Map<string, Set<() => void>>();
 
@@ -568,20 +587,18 @@ function messageOperation(op: ClientOperation, mid: string, sid: string, id: str
     (op.target?.path === decoded || op.target?.path === encoded);
 }
 
-/** The original HTTP reason on a definite receipt, without putting the operation's internals in the bubble. */
-function operationFailure(op: ClientOperation): FailureDetails {
+/** The saved HTTP outcome, when the hub recorded one. A recovered operation may have no result. */
+function operationOutcome(op: ClientOperation): ApiError | undefined {
   const saved = op.result;
-  if (saved?.body && typeof saved.status === "number") {
-    try {
-      const bytes = Uint8Array.from(atob(saved.body), (c) => c.charCodeAt(0));
-      const body = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-      const message = typeof body.error === "string" && body.error ? body.error : `HTTP ${saved.status}`;
-      return failureDetails(new ApiError(saved.status, message, body));
-    } catch {
-      // A receipt without readable original JSON still has its authoritative state below.
-    }
+  if (!saved?.body || typeof saved.status !== "number") return;
+  try {
+    const bytes = Uint8Array.from(atob(saved.body), (c) => c.charCodeAt(0));
+    const body = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    const message = typeof body.error === "string" && body.error ? body.error : `HTTP ${saved.status}`;
+    return new ApiError(saved.status, message, body);
+  } catch {
+    // Missing or unreadable results have only the operation's state.
   }
-  return { ...clearFailure, error: t("lib-outbox.delivery_failed") };
 }
 
 function refreshOutboxTranscript(key: string) {
@@ -593,8 +610,8 @@ function refreshOutboxTranscript(key: string) {
   }
 }
 
-/** Read-only reconciliation of an uncertain send. Only a saved success or a reliable echo settles it.
- *  Only a saved definite failure brings Retry back. */
+/** Read-only reconciliation of an uncertain send. A saved success or a reliable echo settles it.
+ *  A definite failure or a missing recent operation brings Retry back. */
 export function checkOutbox(mid: string, sid: string, id: string): Promise<OutboxCheck> {
   return readDelivery(mid, sid, id, true);
 }
@@ -609,26 +626,38 @@ function readDelivery(mid: string, sid: string, id: string, refreshTranscript: b
   const current = () => credentialOwner() === tokenOwner && getToken() === token && list(key).find((x) => x.id === id) === entry;
   const run = (async (): Promise<OutboxCheck> => {
     let op: ClientOperation | undefined;
+    let missing = false;
+    let unavailable = false;
     try {
       op = await api<ClientOperation>(`/ops/${encodeURIComponent(id)}`, { token, tokenOwner, isAuthContextCurrent: current });
-    } catch {
-      // A missing receipt (404 included) leaves delivery uncertain; a transcript copy may still settle it.
+    } catch (err) {
+      // Only the hub's operation lookup can report a missing receipt. A gateway or an older hub may return its own 404.
+      missing = err instanceof ApiError && err.status === 404 && err.isJson && err.code === "not_found" && err.body.error === "no such operation";
+      unavailable = !missing;
     }
     if (!current()) return "stale";
     if (refreshTranscript) refreshOutboxTranscript(key);
     if (!current()) return "stale";
     const receipt = op && messageOperation(op, mid, sid, id) ? op : undefined;
-    if (receipt?.state === "done") {
+    const outcome = receipt && (receipt.state === "failed" || receipt.state === "unknown") ? operationOutcome(receipt) : undefined;
+    if (receipt?.state === "done" || outcome?.body.delivered === "yes") {
       update(key, id, { ...clearFailure, state: "sent", acceptedAt: Date.now(), clearable: undefined, newId: undefined, inDoubt: undefined, checkFailed: undefined });
       return "applied";
     }
-    if (receipt?.state === "failed") {
-      update(key, id, { inDoubt: false, newId: true, checkFailed: undefined, ...operationFailure(receipt) });
+    if (receipt?.state === "failed" || outcome?.body.delivered === "none") {
+      const failure = outcome ? failureDetails(outcome) : { ...clearFailure, error: t("lib-outbox.delivery_failed") };
+      update(key, id, { ...failure, inDoubt: false, newId: true, checkFailed: undefined });
+      return "not_applied";
+    }
+    const age = Date.now() - entry.at;
+    if (missing && isUUID(id) && age >= 0 && age < MISSING_OP_RETRY_MS && !entry.lostImages && !inDoubtReason(entry.code, entry.relay)) {
+      // The hub claims UUID operations before sending. Reuse the ID so that a concurrent original send still wins once.
+      update(key, id, { ...clearFailure, error: t("lib-outbox.delivery_not_recorded"), inDoubt: false, newId: false, checkFailed: undefined });
       return "not_applied";
     }
     // Pending and unknown keep the original id and the read-only fallback. This hint belongs to this page.
     if (!entry.checkFailed) setOutbox(key, list(key).map((e) => e === entry ? { ...e, checkFailed: true } : e));
-    return "unknown";
+    return unavailable ? "unavailable" : "unknown";
   })();
   checks.set(entry, run);
   const forget = () => checks.delete(entry);

@@ -166,7 +166,7 @@ struct ShellWindowHooks: UIViewRepresentable {
         w.backgroundColor = .clear
         // Settings › Appearance › Light & Dark reaches every window of the scene as it changes (`ColorSchemeChoice`); this one starts as the shell's.
         w.overrideUserInterfaceStyle = shell.overrideUserInterfaceStyle
-        let host = ToastWindowHost(rootView: ToastWindowRoot(model: AppModel.shared, notices: notices) { hit.rect = $0 })
+        let host = ToastWindowHost(rootView: ToastWindowRoot(model: AppModel.shared, notices: notices, over: { [weak shell] in shell }) { hit.rect = $0 })
         host.view.backgroundColor = .clear
         host.shell = shell
         w.rootViewController = host
@@ -261,26 +261,50 @@ struct ToastWindowHook: UIViewRepresentable {
 
 /// The toast window's content: the hub's link (when it is not reached) and the app's toast just below the top bars, in
 /// the app's text size and look. Right under the status bar it lay on the switch (Assistant / Agents unreadable while it
-/// showed) and on the drawer's title and search.
+/// showed) and on the drawer's title and search. Where a page in front asks (the Inbox list, `ToastDock`), the toast sits
+/// at the bottom of its column instead, above its search field; the link's pill stays at the top.
 private struct ToastWindowRoot: View {
     @Environment(\.dynamicTypeSize) private var systemTypeSize
     let model: AppModel
     let notices: ShellNotices?
+    /// The window it lies over (`ToastWindow.over`), where a page may ask for the toast at its bottom.
+    let over: () -> UIWindow?
     let onActionFrame: (CGRect) -> Void
+    /// The part of the window the toast may use (its safe area), in the window's coordinates.
+    @State private var area = CGRect.zero
+    @State private var place = ToastPlace()
+
+    private struct Placing: Equatable {
+        var toast: UUID?
+        var dock: ToastDock.Spot?
+    }
 
     var body: some View {
         let size = Theme.interfaceTypeSize(model.textSize.applied(to: systemTypeSize))
+        let toast = model.toast?.id
+        let dock = over().flatMap { ToastDock.shared.spot(over: $0) }?.fitted(in: area)
+        let spot = place.place(toast, dock: dock)
         VStack(spacing: Theme.Space.s) {
             if let phase = notices?.pill {
                 ShellLinkPill(phase: phase)
                     .accessibilityIdentifier("shell-connection")
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
-            ToastOverlay(tapToDismiss: false, onActionFrame: onActionFrame)
+            if spot != nil { Spacer(minLength: Theme.Space.flush) }
+            // One overlay wherever it sits, so its timer and VoiceOver's hold go on as it moves.
+            ToastOverlay(tapToDismiss: false, edge: spot == nil ? .top : .bottom, onActionFrame: onActionFrame)
+                .padding(.leading, spot.map { $0.minX - area.minX } ?? Theme.Space.flush)
+                .padding(.trailing, spot.map { area.maxX - $0.maxX } ?? Theme.Space.flush)
+                .padding(.bottom, spot.map { area.maxY - $0.bottom + Theme.Space.s } ?? Theme.Space.flush)
         }
             .animation(Theme.Motion.standard, value: notices?.pill)
+            .animation(Theme.Motion.standard, value: spot)
             .padding(.top, ShellNavigationClearance.needed(at: size))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Its own window's space: the root fills the toast window, which no page's scroll or slide moves (only a turn,
+            // the keyboard or the call bar's room), and it sets the toast's paddings, never its own frame.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 } // perf-ok: the toast window's own root
+            .onChange(of: Placing(toast: toast, dock: dock)) { _, now in place.update(now.toast, dock: now.dock) }
             .environment(model)
             .dynamicTypeSize(size)
             .buiTheme(.persona())

@@ -3,9 +3,17 @@ import { currentHeaders, noteItemManager, stampedHeaders } from "./manager-choic
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
-import type { TodoWait } from "./todo-wait-wire";
+import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
 import type { TodoSummary } from "./todo-view-wire";
-import { api, ApiError, enc } from "./api";
+import type {
+  RepoGate as TodoRepoGate,
+  TodoActiveBlocker,
+  TodoBoardItemType,
+  TodoChildSummary,
+  TodoWriteDelta,
+} from "./todo-board-wire";
+import { api, ApiError, credentialOwner, enc } from "./api";
+import { acceptTodoWrite } from "./store";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -41,6 +49,23 @@ export interface TodoSpace {
 }
 
 export type TodoResponsibleKind = "session" | "person";
+
+export type {
+  RepoGate as TodoRepoGate,
+  TodoActiveBlocker,
+  TodoBoardItemType,
+  TodoBoardCounts,
+  TodoBoardDirectionCounts,
+  TodoBoardDirectionGroup,
+  TodoBoardEntry,
+  TodoBoardProjection,
+  TodoBoardSectionKey,
+  TodoBoardSidebarNode,
+  TodoBoardStatusGroup,
+  TodoChildSummary,
+  TodoDecisionGroup,
+  TodoDecisionGroupsResponse,
+} from "./todo-board-wire";
 
 /** A responsible party that is not a Persona-started agent (#12712). */
 export interface TodoResponsible {
@@ -92,133 +117,11 @@ export interface TodoCreateOptions {
 /** What the hub last read of a PR on GitHub (pr_status.go). */
 export interface PRFacts { url: string; title?: string; head_oid?: string; state: "open" | "merged" | "closed"; draft: boolean; review: "required" | "approved" | "changes_requested" | "pending"; checks: "failure" | "pending" | "success" | "none"; conflicts: boolean; checked_at: string }
 
-/** Server-computed weakest-link ("barrel rule") Target Repo delivery gate summary under todos_v2 (#15699). */
-export interface TodoRepoGate {
-  state:
-    | "blocked_ci"
-    | "blocked_conflict"
-    | "blocked_changes"
-    | "awaiting_review"
-    | "checks_pending"
-    | "missing_pr"
-    | "ready"
-    | "reference_only"
-    | (string & {});
-  target_count: number;
-  ready_count: number;
-  reference_count: number;
-  blocking_repo?: string;
-  blocking_pr?: string;
-  reason?: string;
-}
-
-/** Active persistent blocker edge projected on a to-do under todos_v2 (#16135, #16138). */
-export interface TodoActiveBlocker {
-  id: string;
-  kind: string;
-  target_ref: string;
-  /** Optional server-resolved human-readable title for internal todo blockers. */
-  target_title?: string;
-  state: string;
-  attempts?: number;
-}
-
-/** Server-computed read-only direct child progress summary on parent goals under todos_v2 (#16432). */
-export interface TodoChildSummary {
-  total: number;
-  open: number;
-  needs_you: number;
-  working: number;
-  done: number;
-}
-
-/** Server-owned board projection section keys returned under todos_v2 (#15774, #15800). */
-export type TodoBoardSectionKey =
-  | "needs_you"
-  | "can_wait"
-  | "in_progress"
-  | "pending_review"
-  | "waiting"
-  | "todo"
-  | "someday"
-  | "done"
-  | "cancelled"
-  | (string & {});
-
-/** One top-level entry in a server-computed status group, with optional folded/surfaced child IDs (#15774). */
-export interface TodoBoardEntry {
-  todo_id: string;
-  folded_child_ids?: string[];
-  surfaced_child_ids?: string[];
-  folded_count?: number;
-  child_summary?: TodoChildSummary;
-}
-
-/** One server-computed status group in `board.status_groups` (#15774). */
-export interface TodoBoardStatusGroup {
-  key: TodoBoardSectionKey;
-  total_count: number;
-  visible_count: number;
-  entries: TodoBoardEntry[];
-}
-
-/** Per-direction counts in `board.direction_groups` (#15774). */
-export interface TodoBoardDirectionCounts {
-  needs_you: number;
-  in_progress: number;
-  pending_review: number;
-  waiting: number;
-  done: number;
-  total: number;
-}
-
-/** One server-computed direction group in `board.direction_groups` (#15774). */
-export interface TodoBoardDirectionGroup {
-  direction_id: string;
-  label?: string;
-  counts: TodoBoardDirectionCounts;
-  todo_ids: string[];
-}
-
-/** One node in the server-computed By-to-do sidebar tree (`board.sidebar_tree`, #15774). */
-export interface TodoBoardSidebarNode {
-  todo_id: string;
-  section: TodoBoardSectionKey;
-  item_type: "personal" | "task" | (string & {});
-  direction_id?: string;
-  child_ids?: string[];
-  surfaced_child_ids?: string[];
-  folded_count: number;
-  needs_you_count: number;
-  active_count: number;
-  child_summary?: TodoChildSummary;
-}
-
-/** Global section and open totals in `board.counts` (#15774). */
-export interface TodoBoardCounts {
-  needs_you: number;
-  can_wait?: number;
-  in_progress: number;
-  pending_review: number;
-  waiting: number;
-  todo?: number;
-  someday: number;
-  done: number;
-  cancelled?: number;
-  open_total: number;
-}
-
-/** Complete server-owned board projection tree returned by GET /api/v1/todos under todos_v2=true (#15774, #15800). */
-export interface TodoBoardProjection {
-  status_groups: TodoBoardStatusGroup[];
-  direction_groups: TodoBoardDirectionGroup[];
-  sidebar_tree: TodoBoardSidebarNode[];
-  counts: TodoBoardCounts;
-}
-
 export interface Todo {
   /** Hub projection on list and detail reads. Older hubs omit it. */
   wait?: TodoWait | null;
+  /** The manager-selected wait with its exact target identity. */
+  primary_wait?: TodoPrimaryWait;
   id: string;
   title: string;
   notes?: string;
@@ -266,7 +169,7 @@ export interface Todo {
   /** Additive audience metadata (#14619): "human" (personal to-do), "autonomous" (agent task), or unset for legacy rows. */
   audience?: string;
   /** Server-derived item classification (#15758): "personal" or "task"; unset on older hubs. */
-  item_type?: "personal" | "task" | (string & {});
+  item_type?: TodoBoardItemType;
   /** "auto" when the hub marked the task done because its work was judged finished, with why (docs/assistant/todos.md "Automatic completion"). */
   done_by?: string;
   done_reason?: string;
@@ -808,7 +711,14 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   // With no pending-card list, use the manager's view; a supplied list, including an empty one after resolution, wins.
   if (linkedID && !lookup?.interaction && ownerAsk) return "needs_you";
   const active = (todo.agents ?? []).filter((a) => !a.released_at);
-  if (active.length === 0) return responsibleOf(todo) ? "follow_up" : "not_started";
+  if (active.length === 0) {
+    if (todo.child_summary && todo.child_summary.working > 0) return "working";
+    if (todo.view?.steps && todo.view.steps.total > 0) {
+      if (todo.view.section === "working" || todo.view.phase === "working") return "working";
+      if (todo.view.section === "waiting" || todo.view.phase === "waiting") return "waiting";
+    }
+    return responsibleOf(todo) ? "follow_up" : "not_started";
+  }
 
   let hasSupervisorWork = false;
   let hasInterrupted = false;
@@ -855,6 +765,18 @@ export function todoStatus(todo: Todo, lookup?: SessionLookup): TodoStatus {
   if (hasWorking) return "working";
   if (hasWaiting) return "waiting";
   return "follow_up";
+}
+
+/** Active status rolled up from open direct `part_of` children when a parent to-do has no direct agents yet. */
+export function activeSubtaskStatus(parentId: string, todos: readonly Todo[], lookup?: SessionLookup): "working" | "waiting" | undefined {
+  let rolled: "working" | "waiting" | undefined;
+  for (const child of todos) {
+    if (child.part_of !== parentId || child.id === parentId || child.done_at || isCancelled(child) || child.id.startsWith("todo_od_")) continue;
+    const st = todoStatus(child, lookup);
+    if (st === "working") return "working";
+    if (st === "waiting") rolled = "waiting";
+  }
+  return rolled;
 }
 
 /** The agent ended its turn, yet something brings it back, so its task waits rather than stopped (#3274; the hub's
@@ -1221,55 +1143,6 @@ export interface TodoDecisionBatchResponse {
   failed: number;
 }
 
-/** Submit explicit per-item options or custom replies for multiple pending decisions in one request (#15698). */
-export async function submitTodoDecisionsBatch(
-  items: readonly TodoDecisionBatchItem[],
-): Promise<TodoDecisionBatchResponse> {
-  const res = await api<TodoDecisionBatchResponse>("/todos/decisions/batch", {
-    method: "POST",
-    headers: currentHeaders(),
-    json: { items },
-  });
-  const results = Array.isArray(res?.results) ? res.results : [];
-  return {
-    results,
-    succeeded: typeof res?.succeeded === "number" ? res.succeeded : results.filter((r) => r.ok).length,
-    failed: typeof res?.failed === "number" ? res.failed : results.filter((r) => !r.ok).length,
-  };
-}
-
-/** One same-cause pending decision cluster returned by GET /api/v1/todos/decisions/groups (#16433). */
-export interface TodoDecisionGroup {
-  key: string;
-  cause_kind: string;
-  label: string;
-  url?: string;
-  todo_ids: string[];
-  count: number;
-}
-
-/** Response returned by GET /api/v1/todos/decisions/groups (#16433). */
-export interface TodoDecisionGroupsResponse {
-  groups: TodoDecisionGroup[];
-  total_pending: number;
-}
-
-/** Fetch server-computed same-cause decision groups; only call when todos_v2 === true (#16433). */
-export async function fetchTodoDecisionGroups(signal?: AbortSignal): Promise<TodoDecisionGroupsResponse> {
-  const res = await api<TodoDecisionGroupsResponse>("/todos/decisions/groups", {
-    headers: currentHeaders(),
-    signal,
-  });
-  const groups = Array.isArray(res?.groups) ? res.groups : [];
-  return {
-    groups,
-    total_pending:
-      typeof res?.total_pending === "number"
-        ? res.total_pending
-        : groups.reduce((acc, g) => acc + (g.count || g.todo_ids?.length || 0), 0),
-  };
-}
-
 /** One queued PR entry in GET /api/v1/todos/mergetrain (#16432, #16433). */
 export interface MergeTrainQueueItem {
   todo_id: string;
@@ -1419,22 +1292,32 @@ export interface TodoPatch {
   item_type?: "personal" | "task";
 }
 
+export function confirmedTodoWrite<T extends TodoWriteDelta & { todo?: Todo }>(reply: T, owner: string, manager?: string): T["todo"] {
+  const applied = reply && owner === credentialOwner() && acceptTodoWrite(reply, manager);
+  const summary = applied && reply.summary;
+  return reply?.todo && summary
+    ? { ...reply.todo, view: summary.view, primary_wait: summary.primary_wait, wait: summary.primary_wait }
+    : reply?.todo;
+}
+
 export async function updateTodo(id: string, patch: TodoPatch, manager?: string): Promise<Todo> {
-  const r = await api<{ todo: Todo }>(`/todos/${enc(id)}`, {
+  const owner = credentialOwner();
+  const r = await api<TodoWriteDelta & { todo: Todo }>(`/todos/${enc(id)}`, {
     method: "PATCH",
     ...(manager && { headers: stampedHeaders(manager) }),
     json: patch,
   });
-  return r.todo;
+  return confirmedTodoWrite(r, owner, manager);
 }
 
 /** Clears `seen_at` and persists server-side `AutoSeenUndone` anti-rebound protection (#14658, #16100). */
-export async function unseeTodo(id: string): Promise<Todo | undefined> {
-  const r = await api<{ todo?: Todo }>(`/todos/${enc(id)}/seen`, {
+export async function unseeTodo(id: string, manager?: string): Promise<Todo | undefined> {
+  const owner = credentialOwner();
+  const r = await api<TodoWriteDelta & { todo?: Todo }>(`/todos/${enc(id)}/seen`, {
     method: "DELETE",
-    headers: currentHeaders(),
+    headers: manager ? stampedHeaders(manager) : currentHeaders(),
   });
-  return r?.todo;
+  return confirmedTodoWrite(r, owner, manager);
 }
 
 /** Adds an external PR blocker edge to an open to-do under todos_v2 (#16198, #16199). */
@@ -1456,7 +1339,10 @@ export async function cancelTodoBlocker(id: string, blockerId: string): Promise<
 }
 
 export async function deleteTodo(id: string, manager?: string): Promise<void> {
-  await api(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  const owner = credentialOwner();
+  const reply = await api<TodoWriteDelta & { ok: boolean }>(`/todos/${enc(id)}`, { method: "DELETE", ...(manager && { headers: stampedHeaders(manager) }) });
+  if (owner !== credentialOwner()) return;
+  if (reply) acceptTodoWrite(reply, manager);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);
 }
 

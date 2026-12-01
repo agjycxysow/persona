@@ -80,6 +80,9 @@ type execDecl struct {
 	assistantAllowed        map[string]map[string]bool
 	assistantRuntimes       map[string]map[string]bool
 	assistantGeneralAllowed map[string]bool
+	// claudeOAuthManaged names managed Claude channels with no stored API key or env credentials (profile-bound OAuth
+	// sign-in), which cannot share a private profile directory across channels on resume.
+	claudeOAuthManaged map[string]bool
 }
 
 // alias is the launcher called name as an alias; false when there is none.
@@ -260,12 +263,37 @@ func channelModels(models []proto.ProviderModel, protocol proto.WireProtocol) []
 			out[i].DefaultEffort = variantDefaultEffort(out[i].Efforts)
 		}
 		if protocol != "" {
-			out[i].Edges = []proto.ChannelEdge{{Protocol: protocol, Tier: proto.EdgeNative, EffortVia: proto.EffortModelSuffix}}
+			out[i].Edges = []proto.ChannelEdge{{Protocol: protocol, Tier: synthesizedEdgeTier(protocol, out[i]), EffortVia: proto.EffortModelSuffix}}
 		} else {
 			out[i].EffortWire = &proto.EffortWire{Via: proto.EffortModelSuffix}
 		}
 	}
 	return out
+}
+
+// protocolNativeFamily is the model family a wire protocol was designed for, or "" for generic/multi-family protocols.
+func protocolNativeFamily(p proto.WireProtocol) string {
+	switch p {
+	case proto.ProtocolAnthropicMessages:
+		return "claude"
+	case proto.ProtocolOpenAIResponses:
+		return "gpt"
+	case proto.ProtocolGeminiNative:
+		return "gemini"
+	}
+	return ""
+}
+
+// synthesizedEdgeTier is the tier of an edge synthesized by channelModels for a flat managed launcher's suffixed model:
+// native when the model belongs to the protocol's own family (or its family is unknown), and bridged_experimental when
+// a model of another family rides over that protocol (for example Gemini over Anthropic Messages).
+func synthesizedEdgeTier(p proto.WireProtocol, m proto.ChannelModel) proto.EdgeTier {
+	if native := protocolNativeFamily(p); native != "" {
+		if fam := proto.ModelFamily(m, m.Canonical); fam != "" && fam != native {
+			return proto.EdgeBridgedExperimental
+		}
+	}
+	return proto.EdgeNative
 }
 
 // effortVariant is a model id read as another model at a thinking level ("m-high": m at high).
@@ -421,6 +449,12 @@ func (d execDecl) judge(in proto.ExecutionSpec, machine string) execVerdict {
 		v.add(proto.ReasonChannelUnknown, "channel", i18n.Args{"channel": s.Channel})
 		return v
 	}
+	// "default" is a UI placeholder unless this channel explicitly offers that ID.
+	if s.Model == "default" {
+		if _, _, listed := findModel(ch, s.Model); !listed {
+			s.Model, v.spec.Model = "", ""
+		}
+	}
 	label := cmp.Or(ch.DisplayName, ch.Name)
 	m, suffixEffort, listed := findModel(ch, s.Model)
 	if listed {
@@ -571,15 +605,20 @@ func (d execDecl) judgeMachine(v *execVerdict, ch proto.ChannelSupply, label, ma
 	if ch.Kind == proto.ChannelManaged && !slices.Contains(mr.Channels, ch.Name) {
 		v.add(proto.ReasonChannelOutOfScope, "channel", i18n.Args{"channel": label, "machine": name})
 	}
+	hasRuntime := slices.Contains(mr.Runtimes, v.spec.Runtime)
+	hasChannel := ch.Kind == proto.ChannelManaged || slices.Contains(mr.Channels, ch.Name)
 	if !mr.Known {
+		if hasRuntime && hasChannel {
+			return
+		}
 		v.add(proto.ReasonReadinessUnknown, "machine", i18n.Args{"machine": name})
 		return
 	}
-	if !slices.Contains(mr.Runtimes, v.spec.Runtime) {
+	if !hasRuntime {
 		v.add(proto.ReasonRuntimeNotReady, "runtime", i18n.Args{"runtime": v.spec.Runtime, "machine": name})
 		return
 	}
-	if ch.Kind != proto.ChannelManaged && !slices.Contains(mr.Channels, ch.Name) {
+	if !hasChannel {
 		v.add(proto.ReasonChannelNotReady, "channel", i18n.Args{"runtime": v.spec.Runtime, "machine": name})
 	}
 }

@@ -1,3 +1,5 @@
 {
-  "pi_too": "pi でも使用可"
+  "pi_too": "pi でも使用可",
+  "follow_launcher": "ランチャーのデフォルトに従う",
+  "follow_agents": "Agents 設定に従う"
 }

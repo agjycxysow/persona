@@ -193,6 +193,8 @@ struct CapsuleFilterItem: View {
                     } else {
                         Circle().fill(tone.dot).scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
                     }
+                } else if let symbol = item.symbol {
+                    ThemedIcon(symbol).font(Theme.Font.label).foregroundStyle(selected ? ink : .secondary)
                 }
                 Text(item.title)
                     .lineLimit(1)

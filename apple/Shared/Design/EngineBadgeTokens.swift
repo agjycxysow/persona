@@ -32,6 +32,6 @@ nonisolated enum EngineBadgeTokens {
     static let compactCornerOffset: CGFloat = 1.5
     /// Cutout halo stroke width factor (fraction of badge side) separating the engine mark from the Agent mark beneath it.
     static let cutoutFactor: CGFloat = 0.24
-    /// Stroke scale for stroked vector glyphs (Paseo ribbon loop, Botmux mux lines).
+    /// Stroke scale for stroked vector glyphs (Paseo ribbon loop, Tern wings, Botmux mux lines).
     static let strokeFactor: CGFloat = 0.14
 }

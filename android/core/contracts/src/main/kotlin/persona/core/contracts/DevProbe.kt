@@ -15,10 +15,13 @@ interface DevProbeSink {
 object DevProbe {
     private data class Screen(val id: Long, val name: String)
     private val lock = Any()
-    private var sink: DevProbeSink? = null
+    @Volatile private var sink: DevProbeSink? = null
     private var tab: String = "launch"
     private val screens = mutableListOf<Screen>()
     private var nextId = 0L
+
+    /** True while a diagnostics sink is installed; hot-path callers skip wrapper allocations when false. */
+    val isActive: Boolean get() = sink != null
 
     fun install(new: DevProbeSink?) {
         val current = synchronized(lock) { sink = new; new to currentPage() }
@@ -46,12 +49,12 @@ object DevProbe {
     }
 
     fun request(method: String, url: String?, status: Int?, bytesIn: Long, bytesOut: Long, millis: Long) {
-        synchronized(lock) { sink }?.request(method, url, status, bytesIn, bytesOut, millis)
+        sink?.request(method, url, status, bytesIn, bytesOut, millis)
     }
 
-    fun frame(type: String, bytes: Long) = synchronized(lock) { sink }?.frame(type, bytes) ?: Unit
-    fun frame(record: DevProbeSink.() -> Unit) = synchronized(lock) { sink }?.record() ?: Unit
-    fun socket(event: String) = synchronized(lock) { sink }?.socket(event) ?: Unit
+    fun frame(type: String, bytes: Long) = sink?.frame(type, bytes) ?: Unit
+    fun frame(record: DevProbeSink.() -> Unit) = sink?.record() ?: Unit
+    fun socket(event: String) = sink?.socket(event) ?: Unit
 
     private fun currentPage(): String = screens.lastOrNull()?.name ?: tab
 

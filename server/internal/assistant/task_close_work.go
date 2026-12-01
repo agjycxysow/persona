@@ -28,11 +28,11 @@ func (s *Service) taskCloseWorkSnapshot(t Todo, now time.Time) *taskCloseWork {
 		if a.ReleasedAt != nil || a.DismissedAt != nil || a.SessionID == "" {
 			continue
 		}
-		m, known := s.devs.Summary(a.MachineID)
+		m, known := s.deviceSummaryNoDB(a.MachineID)
 		if !known || !m.Online {
 			continue
 		}
-		c, ok := s.nodeSession(a.MachineID, a.SessionID)
+		c, ok := s.nodeSessionNoDB(a.MachineID, a.SessionID)
 		if !ok || c.Status == proto.StatusOffline || c.State == proto.StateOffline || c.Archived {
 			continue
 		}
@@ -102,7 +102,24 @@ type taskCloseToolRefusal struct {
 func (e taskCloseToolRefusal) Error() string { return e.message }
 func (e taskCloseToolRefusal) Unwrap() error { return e.cause }
 
-func (s *Service) taskCloseToolError(ctx context.Context, err error) error {
+// taskCloseGuidance is the recovery path available to one caller. Unknown values use the
+// complete path, which never offers the accepted-only user_check route.
+type taskCloseGuidance struct{ variant uint8 }
+
+var (
+	taskCloseGuideComplete = taskCloseGuidance{variant: 1}
+	taskCloseGuideAccepted = taskCloseGuidance{variant: 2}
+	taskCloseGuideLeader   = taskCloseGuidance{variant: 3}
+)
+
+func taskCloseReviewGuidance(verdict string) taskCloseGuidance {
+	if verdict == reviewAccepted {
+		return taskCloseGuideAccepted
+	}
+	return taskCloseGuideComplete
+}
+
+func (s *Service) taskCloseToolError(ctx context.Context, err error, guidance taskCloseGuidance) error {
 	var hold *taskCloseHoldError
 	if !errors.As(err, &hold) || hold.work == nil {
 		return err
@@ -114,7 +131,14 @@ func (s *Service) taskCloseToolError(ctx context.Context, err error) error {
 	if hold.work.quote != "" {
 		message += "\n" + i18n.T(l, "assistant-todos.latest_owner_message", i18n.Args{"message": hold.work.quote})
 	}
-	message += "\n" + i18n.T(l, "assistant-todos.close_active_choices")
+	switch guidance {
+	case taskCloseGuideAccepted:
+		message += "\n" + i18n.T(l, "assistant-todos.close_active_choices_accepted")
+	case taskCloseGuideLeader:
+		message += "\n" + i18n.T(l, "assistant-todos.close_active_choices_leader")
+	default:
+		message += "\n" + i18n.T(l, "assistant-todos.close_active_choices")
+	}
 	return taskCloseToolRefusal{cause: err, message: message}
 }
 

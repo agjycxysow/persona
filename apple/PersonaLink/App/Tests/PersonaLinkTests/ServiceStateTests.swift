@@ -52,4 +52,50 @@ import XCTest
         }
         XCTAssertGreaterThan(MenuView.helper.size.width, 0, "Resources/HeaderIcon.png is in the bundle")
     }
+
+    func testResolvedHelperURLPrefersBundledWhenBundleManaged() {
+        let bundled = URL(fileURLWithPath: "/Applications/Persona Link.app/Contents/Helpers/persona-link")
+        let installed = URL(fileURLWithPath: "/Users/example/.persona/bin/persona-link")
+
+        XCTAssertEqual(
+            LinkModel.resolvedHelperURL(
+                bundledHelperURL: bundled,
+                installedHelperURL: installed,
+                bundleManaged: true,
+                isExecutable: { _ in true }
+            ),
+            bundled
+        )
+        XCTAssertEqual(
+            LinkModel.resolvedHelperURL(
+                bundledHelperURL: bundled,
+                installedHelperURL: installed,
+                bundleManaged: false,
+                isExecutable: { _ in true }
+            ),
+            installed
+        )
+        XCTAssertEqual(
+            LinkModel.resolvedHelperURL(
+                bundledHelperURL: bundled,
+                installedHelperURL: installed,
+                bundleManaged: false,
+                isExecutable: { $0 == bundled.path }
+            ),
+            bundled
+        )
+    }
+
+    func testShowAppliesServiceSnapshotFlags() {
+        let model = LinkModel()
+        model.show(
+            LinkStatus(state: "connected", node: "offline"),
+            running: true,
+            serviceInstalled: true,
+            machine: "macbook",
+            serviceSnapshot: ServiceManager.Snapshot(connector: .enabled, node: .requiresApproval)
+        )
+        XCTAssertTrue(model.serviceRequiresApproval)
+        XCTAssertTrue(model.bundleManagedServices)
+    }
 }

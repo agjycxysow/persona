@@ -143,9 +143,8 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if !ok {
 		return
 	}
-	if id, _ := p["client_msg_id"].(string); strings.HasPrefix(id, assistantwire.FirstMessageIDPrefix) || strings.HasPrefix(id, proto.A2ADeliveryPrefix) {
-		// The manager's own, for a conversation's first message (assistant start.go humanStart): never an app's, so no
-		// later message carries one (and passes for that first message). Refused before anything else is done with it.
+	if id, _ := p["client_msg_id"].(string); strings.HasPrefix(id, assistantwire.FirstMessageIDPrefix) || strings.HasPrefix(id, proto.A2ADeliveryPrefix) || strings.HasPrefix(id, proto.SegmentOnceIDPrefix) {
+		// Reserve first-message and internal relay IDs for server delivery.
 		writeErrCode(w, http.StatusBadRequest, "client_msg_id_reserved", i18n.Err("hub-send.reserved_id"))
 		return
 	}
@@ -231,8 +230,8 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		}
 		return
 	}
-	h.toSubscribers(m.cfg.ID, sid, proto.MessageSendState{Type: "message_send_state", MachineID: m.cfg.ID,
-		SessionID: sid, ClientMsgID: id, State: proto.MessageSendProcessing, At: time.Now().UTC()})
+	h.toSubscribers(m.cfg.ID, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(m.cfg.ID),
+		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: proto.MessageSendProcessing, At: time.Now().UTC()})
 	// Receipt is not durable delivery. Keep the original flight alive even when
 	// the HTTP caller disconnects during manager preparation.
 	row, _ := m.session(sid)
@@ -254,7 +253,7 @@ func (h *Hub) sendMessage(w http.ResponseWriter, r *http.Request, m *Machine) {
 
 // messageSendState only reports the transport outcome; session state belongs to
 // the manager and node, and may already describe another running turn.
-func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) string {
+func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) proto.MessageSendStatus {
 	state := proto.MessageSendFailed
 	var out struct {
 		Delivered string `json:"delivered"`
@@ -267,8 +266,8 @@ func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) str
 	} else if out.Delivered == sendUnknown {
 		state = proto.MessageSendUnknown
 	}
-	h.toSubscribers(mid, sid, proto.MessageSendState{Type: "message_send_state", MachineID: mid,
-		SessionID: sid, ClientMsgID: id, State: state, At: time.Now().UTC()})
+	h.toSubscribers(mid, sid, proto.MessageSendState{Type: proto.MessageSendStateEventType, MachineID: wireids.MachineID(mid),
+		SessionID: wireids.SessionID(sid), ClientMsgID: wireids.ClientMsgID(id), State: state, At: time.Now().UTC()})
 	return state
 }
 
@@ -599,7 +598,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		return status, body, sendLater
 	case outcome == sendUnknown && !hasDelivered(err):
 		l := h.contextLang(ctx)
-		status, body := callErrBytes(l, unknownDelivery(l, "hub-send.lost_during"))
+		status, body := callErrBytesOnMachine(l, m.name(), unknownDelivery(l, "hub-send.lost_during"))
 		return status, body, outcome
 	default:
 		if sid != "" && outcome == "" {
@@ -608,10 +607,10 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 		}
 		if outcome == "" && errors.Is(err, errManagerOffline) {
 			rec := &bufferedResponse{header: http.Header{}, lang: h.contextLang(ctx)}
-			writeSendAssistantErr(rec, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()})
+			writeSendAssistantErr(apierr.WithMachine(rec, m.name()), &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()})
 			return rec.status, rec.body.Bytes(), outcome
 		}
-		status, body := callErrBytes(h.contextLang(ctx), apierr.OnMachine(err, m.name())) // claude_missing on "<name>'s MacBook"
+		status, body := callErrBytesOnMachine(h.contextLang(ctx), m.name(), apierr.OnMachine(err, m.name())) // claude_missing on "<name>'s MacBook"
 		return status, body, outcome
 	}
 }
@@ -744,8 +743,12 @@ func unknownDelivery(l i18n.Lang, why string) error {
 // callErrBytes is callErr's response as bytes, so waiting retries can get the same one.
 // callErrBytes is what callErr answers for err, in language l (coded refusals are explained in it, apierr.Call).
 func callErrBytes(l i18n.Lang, err error) (int, []byte) {
+	return callErrBytesOnMachine(l, "", err)
+}
+
+func callErrBytesOnMachine(l i18n.Lang, machine string, err error) (int, []byte) {
 	rec := &bufferedResponse{header: http.Header{}, lang: l}
-	callErr(rec, err)
+	callErr(apierr.WithMachine(rec, machine), err)
 	return rec.status, rec.body.Bytes()
 }
 
@@ -892,6 +895,7 @@ func writeSendAssistantErr(w http.ResponseWriter, err error) {
 		body := apierr.CodeBody(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 		body["delivered"] = "none"
 		body["retryable"] = true
+		apierr.AttachMachineUserMessage(w, body, "apierr-apierr.manager_offline_machine", "apierr-apierr.manager_offline")
 		writeErrorBody(w, http.StatusServiceUnavailable, body)
 		return
 	}

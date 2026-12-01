@@ -40,6 +40,18 @@ struct PairLink: Equatable {
         parse(url.absoluteString)
     }
 
+    /// Recognizes `persona://check-updates?channel=beta|stable` update triggers without treating them as pairing links.
+    static func parseUpdateCheck(_ url: URL) -> (isUpdateCheck: Bool, channel: String?) {
+        let trimmed = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = URLComponents(string: trimmed),
+              schemes.contains(c.scheme?.lowercased() ?? ""),
+              c.host?.lowercased() == "check-updates" else {
+            return (false, nil)
+        }
+        let rawChannel = c.queryItems?.first(where: { $0.name == "channel" })?.value
+        return (true, AppUpdater.normalizedChannel(rawChannel))
+    }
+
     static func parse(_ raw: String) -> Parsed {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let c = URLComponents(string: s), schemes.contains(c.scheme?.lowercased() ?? "") else { return .notOurs }

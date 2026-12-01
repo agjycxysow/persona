@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { t } from "../../i18n";
 import { liveAccounts, useUsageWindows, type UnconnectedProvider } from "../../lib/usage-windows";
 import { Button } from "../../ui/atoms";
+import { useEscapeClose } from "../../ui/overlay";
 import { lazyDialog } from "../LazyOverlay";
 import { UsageUnconnectedLoader } from "../UsageUnconnectedLoader";
 import { Row } from "./SettingsParts";
@@ -15,6 +16,7 @@ export function UsageSettingsRow() {
   const [open, setOpen] = useState(false);
   const [unconnected, setUnconnected] = useState<readonly UnconnectedProvider[]>([]);
   const trigger = useRef<HTMLButtonElement>(null);
+  useEscapeClose(open, () => setOpen(false)); // a press outside: the popover's own
   const accounts = useUsageWindows();
   const live = liveAccounts(accounts);
   return (

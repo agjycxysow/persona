@@ -116,10 +116,12 @@ it("hydrates purpose, managed launcher, and preset variants and cleans legacy fi
 it("maps inherited effort edits and defaults a newly picked preset to Medium", async () => {
   await render({ purposes: { assistant: {} }, tiers: { review: { launcher: "agy" } } });
   const scope = card("purpose-assistant");
+  expect(modelPicker(scope).textContent).toContain(t("settings-modelprofiles.purpose_follow_default"));
   expect(effort(scope).value).toBe("");
   expect(effort(scope).options[0].textContent).toContain("Medium");
   await choose(effort(scope), "high");
   const preset = card("tier-edit-review");
+  expect(modelPicker(preset).textContent).toContain(t("settings-modelconfiguration.follow_launcher_default"));
   await pickNeon(preset);
   expect(effort(preset).value).toBe("medium");
   await choose(effort(preset), "xhigh");

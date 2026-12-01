@@ -184,12 +184,29 @@ func (s core) divertAnswer(ctx context.Context, kind assistantwire.NoticeKind, c
 // Mirror lays out and sends a turn that ended without being asked for in Feishu.
 func (l *Layer) Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i18n.Lang, turn assistantwire.LarkMirrorTurn) {
 	s := l.chat()
-	foot := to.Label
+	label := strings.TrimSpace(oneLine(to.Label))
+	// The "asked elsewhere" note is part of the turn context and always stays in the footer. The source label is
+	// different: when the answer has no heading we synthesize the card header from it below, so it must not also be
+	// rendered as the trailing grey note (the same string would appear twice on the card). When the answer already
+	// carries an H1 header the label remains the source attribution in the footer, as before.
+	foot := ""
 	if turn.Asked != "" && to.Main {
-		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question}) + "\n" + foot
+		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question})
 	}
 	cards := answerCards(lang, s.linkNamer(ctx), turn.Answer, false, nil, foot)
 	if len(cards) > 0 {
+		labelAsHeader := false
+		if cards[0].card.Header == nil && label != "" {
+			color := botcard.Blue
+			if strings.HasPrefix(strings.TrimSpace(turn.Answer), "API Error:") {
+				color = botcard.Orange
+			}
+			cards[0].card.Header = botcard.NewCard(clip(label, 50), color, "").Header
+			labelAsHeader = true
+		}
+		if label != "" && !labelAsHeader {
+			cards[len(cards)-1].card.Note(label)
+		}
 		cards[len(cards)-1].card.AppendToLinks(s.openButton(ctx, to.MachineID, to.SessionID))
 	}
 	// Two turns that asked and answered alike still need independent keys.
@@ -334,6 +351,12 @@ func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context
 	if !ok {
 		return
 	}
+	// A normal completion joins the window's digest: the first one keeps its own card and the reply
+	// that continues that agent; later ones update that card instead of posting another.
+	if _, color, _ := agentDoneState(v.Head, v.AwaitsReply); color == botcard.Green {
+		l.digestAgentDone(ctx, s, to, v)
+		return
+	}
 	card, fallback := agentDoneCard(s.botLang(ctx), v.Head, v.Text, v.Place, v.Secondary, v.AwaitsReply, s.openButton(ctx, to.MachineID, to.SessionID))
 	mid, err := s.botPost(ctx, "", card, fallback)
 	if err != nil {
@@ -389,10 +412,42 @@ func leadAndRest(md string, n int) (lead, rest string) {
 	return md, ""
 }
 
+// sanitizeAgentDoneBody strips leading single-line heading, blockquote, and GitHub alert markers from
+// single-line LastText snippets so Feishu CardKit does not render a 200-char summary as an oversized heading.
+func sanitizeAgentDoneBody(text string) string {
+	if strings.Contains(text, "\n") {
+		return text
+	}
+	s := strings.TrimSpace(text)
+	for {
+		prev := s
+		// Strip ATX heading markers (# through ###### followed by whitespace).
+		trimmed := strings.TrimLeft(s, "#")
+		if len(trimmed) < len(s) && len(s)-len(trimmed) <= 6 && (trimmed == "" || trimmed[0] == ' ' || trimmed[0] == '\t') {
+			s = strings.TrimSpace(trimmed)
+		}
+		if strings.HasPrefix(s, ">") {
+			s = strings.TrimSpace(strings.TrimPrefix(s, ">"))
+		}
+		upper := strings.ToUpper(s)
+		for _, marker := range []string{"[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]"} {
+			if strings.HasPrefix(upper, marker) {
+				s = strings.TrimSpace(s[len(marker):])
+				break
+			}
+		}
+		if s == prev {
+			break
+		}
+	}
+	return s
+}
+
 // agentDoneCard is a background agent's finished card and its plain-text fallback: the push's head and text, the
 // place it ran, the session's other name (secondary, "" for none), and open (the conversation's
 // button, nil without a web address) as its one button.
 func agentDoneCard(l i18n.Lang, head, text, place, secondary string, awaitsReply bool, open botcard.Button) (*botcard.Card, string) {
+	clean := sanitizeAgentDoneBody(text)
 	title, color, tag := agentDoneState(head, awaitsReply)
 	note := func(clipped bool) string {
 		n := i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": place})
@@ -415,8 +470,8 @@ func agentDoneCard(l i18n.Lang, head, text, place, secondary string, awaitsReply
 		clipped bool
 	)
 	for { // a chart-laden answer can render wide: halve the body until the card fits Feishu's limit
-		body = clip(text, limit)
-		clipped = len([]rune(text)) > limit
+		body = clip(clean, limit)
+		clipped = len([]rune(clean)) > limit
 		lead, rest := leadAndRest(body, agentDoneLead)
 		card = botcard.NewCard(title, color, title).Subtitle(dotJoin(i18n.T(l, "assistant-feishu_cards.agent_done_note", i18n.Args{"place": place}), secondary)).
 			Tag(i18n.T(l, tag), color).Markdown(botcard.CardMarkdown(lead)).

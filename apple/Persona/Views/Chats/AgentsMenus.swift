@@ -44,18 +44,20 @@ struct AgentsListMenu: View {
         /// launch arguments the release check looks for (TestFlight 50 stopped on one).
         @ObservationIgnored private var onMachines: () -> Void = {}
         @ObservationIgnored private var onTerminals: () -> Void = {}
+        @ObservationIgnored private var onArchived: () -> Void = {}
         private(set) var showingHidden = false
         @ObservationIgnored private var toggleHidden: () -> Void = {}
 
         /// `sections`: the fold ids of what the list shows now.
         func update(sections: [String], foldAll: @escaping ([String]) -> Void, unfoldAll: @escaping () -> Void,
-                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {},
+                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {}, onArchived: @escaping () -> Void = {},
                     showingHidden: Bool = false, toggleHidden: @escaping () -> Void = {}) {
             self.sections = sections
             self.foldAll = foldAll
             self.unfoldAll = unfoldAll
             self.onMachines = onMachines
             self.onTerminals = onTerminals
+            self.onArchived = onArchived
             if self.showingHidden != showingHidden { self.showingHidden = showingHidden }
             self.toggleHidden = toggleHidden
         }
@@ -64,6 +66,7 @@ struct AgentsListMenu: View {
         func expand() { unfoldAll() }
         func machinesPage() { onMachines() }
         func terminalsPage() { onTerminals() }
+        func archivedPage() { onArchived() }
         func toggleHiddenSessions() { toggleHidden() }
     }
 
@@ -197,6 +200,11 @@ struct AgentsListMenu: View {
                 Button { actions.terminalsPage() } label: {
                     Label("Terminals", systemImage: Theme.Icon.terminal)
                 }
+                // The Agents archived, or closed with their space, to restore one by one (#19202).
+                Button { actions.archivedPage() } label: {
+                    Label(String(localized: "archivedAgents.title", defaultValue: "Archived Agents"), systemImage: Theme.Icon.archive)
+                }
+                .accessibilityIdentifier("agents.archived")
             }
     }
 
@@ -403,7 +411,8 @@ struct SpaceHeaderMenu: View, Equatable {
     nonisolated let nodeActions: Bool
     var group: SpaceGroup
     var rename: () -> Void
-    var open: () -> Void
+    /// Open Space, for a space its page lists (`SpaceGroup.opensAsSpace`).
+    var open: (() -> Void)?
     var linkTodo: (() -> Void)?
 
     init(group: SpaceGroup, isMuted: (Session) -> Bool, rename: @escaping () -> Void, open: @escaping () -> Void, linkTodo: (() -> Void)? = nil) {
@@ -412,7 +421,7 @@ struct SpaceHeaderMenu: View, Equatable {
         nodeActions = NodeMenu.offersSpaceActions(group)
         self.group = group
         self.rename = rename
-        self.open = open
+        self.open = group.opensAsSpace ? open : nil
         self.linkTodo = linkTodo
     }
 
@@ -422,6 +431,13 @@ struct SpaceHeaderMenu: View, Equatable {
         SpaceMenuItems(group: group, rename: rename, open: open, linkTodo: linkTodo)
         if nodeActions {
             Section { SpaceNodeMenuItems(group: group) }
+        }
+        // The hub's whole-space close (#19202): its sheet says what closes before anything does.
+        Section {
+            Button(role: .destructive) { NodeActions.shared.askCloseSpace(group) } label: {
+                Label(String(localized: "closeSpace.menu", defaultValue: "Close Space…"), systemImage: Theme.Icon.archive).lineLimit(1)
+            }
+            .accessibilityIdentifier("space.close")
         }
     }
 }

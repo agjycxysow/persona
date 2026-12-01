@@ -27,6 +27,12 @@ export interface NavRailTick {
   answerExcerpt?: string;
   /** A compact position whose excerpt can be requested on demand. */
   loadPreview?: boolean;
+  /** Optional additive highlight marks from highlights=1 server index (P0–P4). */
+  marks?: string[];
+  /** Optional non-user visible turn origin ("supervision", "scheduled", "relay", "extension", "system"). */
+  origin?: string;
+  /** Optional distinct changed file count for delivered turns. */
+  changedFiles?: number;
 }
 
 /** Even a single loaded input is a useful position and selection target. */
@@ -234,6 +240,9 @@ export function withInputPreview(tick: NavRailTick, input?: UserInputPosition): 
     ...tick, preview,
     attachmentsOnly: preview ? undefined : tick.attachmentsOnly ?? input.attachments,
     answerExcerpt: tick.answerExcerpt || navRailExcerpt(input.answer ?? "") || undefined,
+    marks: tick.marks ?? input.marks,
+    origin: tick.origin ?? input.origin,
+    changedFiles: tick.changedFiles ?? input.changed_files,
   };
 }
 
@@ -252,7 +261,9 @@ export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items:
     for (const item of source) {
       if (item.role === "user" && item.kind === "text") {
         const key = inputEntry(item.id);
-        byEntry.set(key, [byEntry.get(key), parseUserText(item.text ?? "").text].filter(Boolean).join("\n"));
+        const title = item.source?.title?.trim();
+        const part = item.source && title ? title : parseUserText(item.text ?? "").text;
+        byEntry.set(key, [byEntry.get(key), part].filter(Boolean).join("\n"));
       }
     }
     for (const [id, text] of byEntry) words.set(id, text);
@@ -268,6 +279,9 @@ export function indexedNavTicks(index: UserInputIndex, lines: ChatLine[], items:
     return withInputPreview({
       id: `seg:${input.id}`, seq: input.seq, lineId, retainedLineId, ordinal: i + 1, preview, loadPreview,
       attachmentsOnly: tick?.attachmentsOnly, answerExcerpt: tick?.answerExcerpt,
+      ...(input.marks?.length ? { marks: input.marks } : {}),
+      ...(input.origin ? { origin: input.origin } : {}),
+      ...(input.changed_files ? { changedFiles: input.changed_files } : {}),
     }, hasInputExcerpt(input) ? input : undefined);
   });
 }

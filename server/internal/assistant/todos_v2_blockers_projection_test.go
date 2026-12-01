@@ -219,7 +219,7 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	if len(gotBlocked.ActiveBlockers) != 1 {
 		t.Fatalf("plainBlocked.ActiveBlockers = %+v, want 1 blocker", gotBlocked.ActiveBlockers)
 	}
-	if gotBlocked.ActiveBlockers[0].Kind != assistantwire.TodoActiveBlockerKindExternalPR || gotBlocked.ActiveBlockers[0].TargetRef != prURL {
+	if gotBlocked.ActiveBlockers[0].Kind != assistantwire.TodoActiveBlockerKindExternalPr || gotBlocked.ActiveBlockers[0].TargetRef != prURL {
 		t.Fatalf("unexpected active_blocker: %+v", gotBlocked.ActiveBlockers[0])
 	}
 	if gotBlocked.View == nil || gotBlocked.View.Section != assistantwire.TodoListSectionWaiting || gotBlocked.View.Phase != assistantwire.TodoPhaseWaiting {
@@ -258,7 +258,7 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	for _, g := range resp.Board.StatusGroups {
 		if g.Key == boardSectionWaiting {
 			for _, e := range g.Entries {
-				if e.TodoID == plainBlocked.ID {
+				if string(e.TodoID) == plainBlocked.ID {
 					foundInWaiting = true
 				}
 			}
@@ -404,19 +404,19 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 	if sb.Key != wantKey || sb.Kind != assistantwire.TodoSharedBlockerKindPullRequest || sb.Label != "example/shared#42" || sb.URL != prURL {
 		t.Fatalf("unexpected shared blocker metadata: %+v", sb)
 	}
-	if sb.Count != 4 || len(sb.TodoIDs) != 4 {
-		t.Fatalf("expected union of 4 open todos (excluding closed), got count=%d ids=%v", sb.Count, sb.TodoIDs)
+	if sb.Count != 4 || len(sb.TodoIds) != 4 {
+		t.Fatalf("expected union of 4 open todos (excluding closed), got count=%d ids=%v", sb.Count, sb.TodoIds)
 	}
 	for _, id := range []string{todo1.ID, todo2.ID, todo3.ID, todo4.ID} {
 		found := false
-		for _, gotID := range sb.TodoIDs {
+		for _, gotID := range sb.TodoIds {
 			if gotID.String() == id {
 				found = true
 				break
 			}
 		}
 		if !found {
-			t.Fatalf("missing todo %s in shared blocker TodoIDs %v", id, sb.TodoIDs)
+			t.Fatalf("missing todo %s in shared blocker TodoIds %v", id, sb.TodoIds)
 		}
 	}
 }

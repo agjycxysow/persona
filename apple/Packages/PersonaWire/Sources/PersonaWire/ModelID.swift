@@ -63,6 +63,43 @@ public nonisolated enum ModelID {
     /// What a field holds as an ID: the spaces and line breaks around it dropped (a pasted ID often ends in one).
     public static func cleaned(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Suggests a valid model slug when `raw` looks like a display name or has outer whitespace
+    /// (e.g. "GPT-6.2 Sol" -> "gpt-6.2-sol"), returning nil if already valid or no plausible slug can be formed.
+    public static func suggestedSlug(for raw: String, candidates: [(id: String, name: String)] = []) -> String? {
+        guard !raw.isEmpty, !isValid(raw) else { return nil }
+        let trimmed = cleaned(raw)
+        guard !trimmed.isEmpty else { return nil }
+        for item in candidates {
+            let cid = cleaned(item.id)
+            guard !cid.isEmpty, isValid(cid) else { continue }
+            let cname = cleaned(item.name)
+            if cid.caseInsensitiveCompare(trimmed) == .orderedSame
+                || (!cname.isEmpty && cname.caseInsensitiveCompare(trimmed) == .orderedSame) {
+                return cid
+            }
+        }
+        let key = hyphenateSlugKey(trimmed)
+        if !key.isEmpty {
+            for item in candidates {
+                let cid = cleaned(item.id)
+                guard !cid.isEmpty, isValid(cid) else { continue }
+                let cname = cleaned(item.name)
+                if cid.lowercased() == key || (!cname.isEmpty && hyphenateSlugKey(cname) == key) {
+                    return cid
+                }
+            }
+        }
+        if isValid(trimmed) { return trimmed }
+        return !key.isEmpty && key != trimmed && isValid(key) ? key : nil
+    }
+
+    private static func hyphenateSlugKey(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: "-")
+    }
+
     /// The punctuation allowed after the first character.
     private static let punctuation: Set<UInt8> = Set(Array("._-/:@[]".utf8))
 

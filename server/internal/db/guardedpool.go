@@ -219,15 +219,18 @@ func WithAcquireWait(ctx context.Context, wait time.Duration) context.Context {
 type OpenOption func(*openConfig)
 
 type openConfig struct {
-	maxConns    int32
-	role        PoolRole
-	extra       []rolePoolSpec
-	acquireWait time.Duration
-	reportAfter time.Duration
-	strict      bool
-	guardOff    bool
-	logf        func(string, ...any)
-	pids        *pidSet
+	maxConns           int32
+	role               PoolRole
+	extra              []rolePoolSpec
+	acquireWait        time.Duration
+	reportAfter        time.Duration
+	strict             bool
+	guardOff           bool
+	sessionTimeoutsSet bool
+	sessionTimeoutsOff bool
+	sessionTimeouts    PoolSessionTimeouts
+	logf               func(string, ...any)
+	pids               *pidSet
 }
 
 type rolePoolSpec struct {
@@ -314,7 +317,7 @@ func openPools(ctx context.Context, url, app string, cfg *openConfig) (*guardedP
 		if !g.guard.off {
 			rp.sem = make(chan struct{}, spec.maxConns)
 		}
-		p, err := connectPool(ctx, url, app, spec.role, spec.maxConns, cfg.pids, rp)
+		p, err := connectPool(ctx, url, app, spec.role, spec.maxConns, cfg.pids, rp, cfg)
 		if err != nil {
 			g.Close()
 			return nil, err

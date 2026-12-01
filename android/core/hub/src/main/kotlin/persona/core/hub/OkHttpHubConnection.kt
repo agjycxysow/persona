@@ -9,6 +9,7 @@ import persona.core.contracts.api.*
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -189,6 +190,7 @@ class OkHttpHubConnection(
     /** When the published Online started being held back from a change (clock millis); null while nothing is held. */
     private var heldSince: Long? = null
     private val pingIds = AtomicLong()
+    private val timeoutClients = ConcurrentHashMap<Long, OkHttpClient>()
     private val policy = config.reconnectPolicy
     @Volatile override var lastHello: Hello? = null
         private set
@@ -402,6 +404,7 @@ class OkHttpHubConnection(
         _networkAvailable.value = value.available
         // A tunnel's connection was made on the network before: it is made again on this one.
         closeTunnels(forget = false)
+        http.evictConnections()
         reconnect()
     }
 
@@ -586,9 +589,14 @@ class OkHttpHubConnection(
         val request = Request.Builder().url(url).apply {
             headers.forEach { (name, value) -> header(name, value) }
         }.header("Authorization", "Bearer ${owner.token}").method(method, compatibleRequestBody(path, body)).build()
-        val client = readTimeoutSeconds?.let { http.client.newBuilder().readTimeout(it, java.util.concurrent.TimeUnit.SECONDS).build() } ?: http.client
-        return client.newCall(request) to owner
+        return clientForReadTimeout(readTimeoutSeconds).newCall(request) to owner
     }
+
+    internal fun clientForReadTimeout(readTimeoutSeconds: Long?): OkHttpClient =
+        if (readTimeoutSeconds == null) http.client
+        else timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
+            http.client.newBuilder().readTimeout(seconds, java.util.concurrent.TimeUnit.SECONDS).build()
+        }
 
     private fun checkedResponse(
         response: Response, owner: Owner, sharingFence: HubSharingFence?, allowNotModified: Boolean = false,

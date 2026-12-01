@@ -10,6 +10,12 @@ import (
 // The values the core and this module pass are mailwire's (the contract); the module names them as its own.
 type (
 	Address           = mailwire.Address
+	MailAccountID     = mailwire.MailAccountID
+	MailMessageID     = mailwire.MailMessageID
+	MailAttachmentID  = mailwire.MailAttachmentID
+	OAuthClientID     = mailwire.OAuthClientID
+	MailAccountStatus = mailwire.MailAccountStatus
+	MailboxRole       = mailwire.MailboxRole
 	MailAccount       = mailwire.MailAccount
 	OAuthCreds        = mailwire.OAuthCreds
 	AddAccountRequest = mailwire.AddAccountRequest
@@ -34,6 +40,9 @@ const (
 	ProviderGmail  = mailwire.ProviderGmail
 	ProviderIMAP   = mailwire.ProviderIMAP
 	ProviderFeishu = mailwire.ProviderFeishu
+
+	MailAccountStatusOK    = mailwire.MailAccountStatusOK
+	MailAccountStatusError = mailwire.MailAccountStatusError
 
 	RoleInbox   = mailwire.RoleInbox
 	RoleSent    = mailwire.RoleSent

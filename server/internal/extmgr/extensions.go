@@ -231,6 +231,9 @@ type extensions struct {
 	runtimeLocks map[string]*runtimeApplyLock
 	// messaging coalesces the messaging sources' changes before they reach the apps (extension_messaging.go).
 	messaging messagingChanges
+	// dropLogs folds repeated contribution-mismatch drop lines per (extension, gate, target)
+	// (drop_log_ratelimit.go); it only aggregates log output, the drop gates themselves are unchanged.
+	dropLogs dropLogLimiter
 	// skillsSent remembers which skill digests each machine was sent (machine id → *sync.Map of name → digest), so
 	// the files go once (again after the hub restarts).
 	skillsSent sync.Map
@@ -1358,7 +1361,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		switch method {
 		case kbImportCheckpoint, kbSentMarkers:
 			return ps.kbProviderCall(ctx, p, hp, settingsEpoch, method, params)
-		case "kb.list", "kb.get", "kb.day", "kb.search", "kb.update", "kb.owner", "kb.recent", "kb.put_recording":
+		case "kb.list", "kb.get", "kb.day", "kb.search", "kb.update", "kb.owner", "kb.recent", "kb.put_recording", "kb.put_doc":
 			return ps.extensionKBCall(ctx, id, method, params)
 		case "assistant.conversations", "assistant.messages", "assistant.memory", assistantwire.MethodAssistantEntriesList: // assistant.read, assistant.memory.read (extension_assistant_read.go)
 			return ps.extensionAssistantCall(ctx, id, method, params)
@@ -1648,8 +1651,11 @@ func (h *Manager) addExtensionConnector(ctx context.Context, c *proc.Conn, off b
 		return err
 	}
 	h.restoreConnectorPreferences(c, cs, readErr, ch)
-	if c.ID() == "github" && readErr == nil {
-		h.githubExtensionTaken(ctx, c, cs)
+	if c.ID() == "github" {
+		h.clearGitHubExtToken()
+		if readErr == nil {
+			h.githubExtensionTaken(ctx, c, cs)
+		}
 	}
 	return nil
 }

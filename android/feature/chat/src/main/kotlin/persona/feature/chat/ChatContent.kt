@@ -536,8 +536,23 @@ internal fun ChatLineContent(
                     info = persona.core.domain.lines.ApiErrorInfo.parse(text) ?: line.info))
             }
         }
-        is ChatLine.UserImages -> if (!imagesInUserBubble) UserBubbleFrame(footer = openingSource) {
-            line.images.forEach { ChatPicture(session, it.item, loader, alignEnd = true) }
+        is ChatLine.UserImages -> if (!imagesInUserBubble) {
+            val first = line.images.firstOrNull()?.item
+            val imageTarget = first?.let {
+                MessageTarget(
+                    id = it.id,
+                    text = "",
+                    user = true,
+                    editText = "",
+                    time = it.ts,
+                    starItem = it,
+                    hasImages = true,
+                    imageOnly = true,
+                )
+            }
+            UserBubbleFrame(Modifier.messageMenu(imageTarget), footer = openingSource) {
+                line.images.forEach { ChatPicture(session, it.item, loader, alignEnd = true) }
+            }
         }
         is ChatLine.Work -> Column(Modifier.fillMaxWidth()) {
             // No live preview: ordinary tools, thoughts and intermediate text stay inside the expandable summary. On Glass

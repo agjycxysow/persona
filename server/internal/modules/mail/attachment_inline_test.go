@@ -91,7 +91,7 @@ func checkInlineFiles(t *testing.T, c inlineCase, msg *MailMessage) {
 	}
 	for i, want := range c.attachments {
 		a := msg.Attachments[i]
-		if !strings.HasPrefix(a.ID, strconv.Itoa(i+1)+"-") || a.Mime != want.mime || a.Size != int64(len(want.data)) ||
+		if !strings.HasPrefix(a.ID.String(), strconv.Itoa(i+1)+"-") || a.Mime != want.mime || a.Size != int64(len(want.data)) ||
 			(want.filename != "" && a.Filename != want.filename) {
 			t.Errorf("attachment %d = %+v, want %+v", i+1, a, want)
 		}
@@ -169,14 +169,14 @@ func TestInlineNamedFilesListReadAndDownload(t *testing.T) {
 			path := "/api/v1/mail/messages/acc_test/" + itoa(uid) + "/attachments/"
 			for i, a := range msg.Attachments {
 				response := httptest.NewRecorder()
-				service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID, nil))
+				service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID.String(), nil))
 				if response.Code != http.StatusOK || response.Body.String() != c.attachments[i].data ||
-					response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID+`"` {
-					t.Fatalf("download %s: %d %q %v", a.ID, response.Code, response.Body.String(), response.Header())
+					response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID.String()+`"` {
+					t.Fatalf("download %s: %d %q %v", a.ID.String(), response.Code, response.Body.String(), response.Header())
 				}
-				metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID, MaxSavedAttachment)
+				metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), MaxSavedAttachment)
 				if err != nil || string(data) != c.attachments[i].data || metadata != a {
-					t.Fatalf("save handoff %s: %+v %q %v", a.ID, metadata, data, err)
+					t.Fatalf("save handoff %s: %+v %q %v", a.ID.String(), metadata, data, err)
 				}
 			}
 		})

@@ -31,7 +31,7 @@ func crossAccountService(t *testing.T, goodB bool) *Service {
 		account.Password = "synthetic-wrong"
 	}
 	s.mu.Lock()
-	s.accts[account.ID] = account
+	s.accts[account.ID.String()] = account
 	s.mu.Unlock()
 	return s
 }
@@ -173,7 +173,7 @@ func TestCrossAccountCancellationAfterOneAccountFinishes(t *testing.T) {
 	defer blocked.release()
 	started := make(chan struct{})
 	s.imapDial = func(a *MailAccount) (*imapclient.Client, error) {
-		if a.ID == "acc_test" {
+		if a.ID.String() == "acc_test" {
 			close(started)
 		}
 		return dialAndLogin(a, "", nil)
@@ -238,7 +238,7 @@ func TestCrossAccountCanceledCallers(t *testing.T) {
 func TestCrossAccountErrorPrivacyAndLocalization(t *testing.T) {
 	s := crossAccountService(t, false)
 	s.imapDial = func(a *MailAccount) (*imapclient.Client, error) {
-		if a.ID == "acc_b" {
+		if a.ID.String() == "acc_b" {
 			return nil, fmt.Errorf("synthetic-wrong credential for private@example.com")
 		}
 		return dialAndLogin(a, "", nil)

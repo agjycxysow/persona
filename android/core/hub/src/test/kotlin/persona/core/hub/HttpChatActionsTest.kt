@@ -225,6 +225,92 @@ class HttpChatActionsTest {
             val refused = failure(409, """{"error":"the message is not in /rewind","code":"rewind_mismatch"}""")
             assertEquals(RewindFailure.Reason.Refused, refused?.reason)
             assertEquals("the message is not in /rewind", refused?.hubMessage)
+            assertEquals("rewind_mismatch", refused?.code)
+        }
+    }
+
+    @Test fun inPlaceEditRewindSendAndBranchReadFollowWireContract() = runBlocking {
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val sentHeaders = mutableListOf<Map<String, String>>()
+            val actions = HttpChatActions(
+                slowRequest = { path, method, body ->
+                    http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+                },
+                request = { path, method, body ->
+                    http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+                },
+                requestWithHeaders = { path, method, body, headers ->
+                    sentHeaders += headers
+                    val builder = Request.Builder().url(server.url(path)).method(method, body)
+                    headers.forEach { (k, v) -> builder.header(k, v) }
+                    http.newCall(builder.build()).execute()
+                },
+            )
+            val session = Session(machineId = "m/1", sessionId = "s/2", assistant = true)
+            val target = RewindTarget(
+                prompt = "Plan a 2-day Osaka trip",
+                occurrence = 1,
+                promptsAfter = 1,
+                targetItemId = "u2_v1#0",
+                expectedHistory = "hist_1",
+                reason = RewindReason.Edit,
+            )
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"prompt":"Plan a 2-day Osaka trip","restore":"conversation","code_restored":false,"input_cleared":true,"branch_id":"br_1","branch_group_id":"bg_1","history":"hist_2"}""",
+                ),
+            )
+            val rewind = actions.rewind(session, target, RewindRestore.Conversation)
+            assertEquals("br_1", rewind.branchId)
+            assertEquals("bg_1", rewind.branchGroupId)
+            assertEquals("hist_2", rewind.history)
+            val rewindReq = server.takeRequest()
+            assertEquals("/api/v1/sessions/m%2F1/s%2F2/rewind", rewindReq.path)
+            val rewindBody = JsonCodec.parseToJsonElement(rewindReq.body.readUtf8()).jsonObject
+            assertEquals("u2_v1#0", rewindBody["target_item_id"]?.jsonPrimitive?.content)
+            assertEquals("hist_1", rewindBody["expected_history"]?.jsonPrimitive?.content)
+            assertEquals("edit", rewindBody["reason"]?.jsonPrimitive?.content)
+            assertEquals("conversation", rewindBody["restore"]?.jsonPrimitive?.content)
+
+            val opId = "44444444-4444-4444-8444-444444444444"
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            actions.sendEditedMessage(
+                session = session,
+                text = "Plan a 3-day Kyoto trip",
+                clientMessageId = opId,
+                editGroupId = "bg_1",
+                reuseImagesFromItemId = "u2_v1#0",
+                clearDraft = "Plan a 2-day Osaka trip",
+            )
+            val sendReq = server.takeRequest()
+            assertEquals("POST", sendReq.method)
+            assertEquals("/api/v1/sessions/m%2F1/s%2F2/messages", sendReq.path)
+            assertEquals(opId, sendReq.getHeader(HubChatTransport.OP_ID_HEADER))
+            val sendBody = JsonCodec.parseToJsonElement(sendReq.body.readUtf8()).jsonObject
+            assertEquals("Plan a 3-day Kyoto trip", sendBody["text"]?.jsonPrimitive?.content)
+            assertEquals(opId, sendBody["client_msg_id"]?.jsonPrimitive?.content)
+            assertEquals("bg_1", sendBody["edit_group_id"]?.jsonPrimitive?.content)
+            assertEquals("u2_v1#0", sendBody["reuse_images_from_item_id"]?.jsonPrimitive?.content)
+            assertEquals("Plan a 2-day Osaka trip", sendBody["clear_draft"]?.jsonPrimitive?.content)
+
+            val transport = HubChatTransport(send = { path, method, body, headers ->
+                val builder = Request.Builder().url(server.url(path)).method(method, body)
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                http.newCall(builder.build()).execute()
+            })
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"branch_id":"br_1","group_id":"bg_1","anchor_item_id":"a1#0","replaced_item_id":"u2_v1#0","version_index":1,"kind":"edit","source":"hub","read_only":true,"items":[{"id":"u2_v1#0","seq":3,"role":"user","kind":"text","text":"Plan a 2-day Osaka trip"}],"feed":[]}""",
+                ),
+            )
+            val branch = transport.branch(SessionKey("m/1", "s/2"), "br_1")
+            assertEquals("br_1", branch.branchId)
+            assertEquals("u2_v1#0", branch.items.single().id)
+            val branchReq = server.takeRequest()
+            assertEquals("GET", branchReq.method)
+            assertEquals("/api/v1/assistant/conversations/m%2F1/s%2F2/branches/br_1?fold_work=1&lazy_images=1", branchReq.path)
+            assertTrue(branchReq.getHeader("X-Persona-Features").orEmpty().contains("tool_views"))
         }
     }
 

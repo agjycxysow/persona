@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"time"
 
@@ -88,22 +89,30 @@ func (d *DB) PurgeInboxItems(ctx context.Context, doneBefore time.Time) (int64, 
 // the start read a Sort node over every row.
 const inboxItemsSQL = `SELECT data FROM inbox_items WHERE done_at IS NULL OR done_at >= $1`
 
-// InboxItems hands each open item, and each one done since doneSince, to each, in no particular order; older done
-// items stay stored (as history, DoneInboxItems) until PurgeInboxItems. raw is the row's data in the driver's read
-// buffer, valid only during that call: each copies what it keeps (json.Unmarshal does), so the rows are never all
-// held as bytes at once. An error from each stops the read and is returned.
+// InboxItems reads each open item and each one done since doneSince as owned byte slices,
+// closes the underlying pgx.Rows to return the connection to the pool BEFORE invoking each,
+// and stops on the first error returned by each. Holding zero pool connections during the
+// callback prevents same-pool re-entry deadlocks under MaxConns=1 (#18578).
 func (d *DB) InboxItems(ctx context.Context, doneSince time.Time, each func(raw []byte) error) error {
 	rows, err := d.pool.Query(ctx, inboxItemsSQL, doneSince)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	var items [][]byte
 	for rows.Next() {
-		if err := each(rows.RawValues()[0]); err != nil {
+		items = append(items, bytes.Clone(rows.RawValues()[0]))
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, raw := range items {
+		if err := each(raw); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
 // StoredInboxSources lists the distinct source ids of every retained item, open and completed. The source index lets

@@ -1704,6 +1704,7 @@ export class SessionWorkspace {
   private renderTerminal(): string { return this.terminalGrid.map((row: string[]) => row.join('').replace(/ +$/, '')).join('\n'); }
 
   private message(error: Error): string {
+    if (error instanceof HttpFailure && error.userMessage) return error.userMessage;
     const text = error.message || 'failed';
     return text === 'scope_changed' ? 'request_updated' : text;
   }

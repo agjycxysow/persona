@@ -288,7 +288,10 @@ struct SendReceiptsTests {
     @Test func aReceiptLandsInItsOwnHubsGroup() throws {
         let hub = FakeHub()
         let transport = try #require(hub.client.transport)
-        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "send-receipts-groups-" + UUID().uuidString))
+        // No hubs from this simulator's keychain (a UI test's `-pairURL` leaves one): a default-group link made before the
+        // hooks would be kept by `buildLinks` and open the app's demo socket instead of one of `sockets` (#19184).
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "send-receipts-groups-" + UUID().uuidString),
+                             readHubRegistry: { .registry(HubRegistry()) })
         let sockets = Sockets()
         model.linkHooksForTests = (transport: transport, socket: { sockets.make() })
         model.registry = HubRegistry(hubs: [PairedHub(id: "a", config: .demo, group: ""), PairedHub(id: "b", config: .demo, group: "g2")])

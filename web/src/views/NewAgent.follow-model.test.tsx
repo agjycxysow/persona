@@ -317,22 +317,20 @@ describe("New Agent Follow model settings single source of truth (#12379)", () =
     localStorage.setItem(recentSetupsKey(), JSON.stringify([recent]));
 
     await openNewAgent(true);
-    const dialog = q<HTMLElement>('[role="dialog"]')!;
     const body = q<HTMLElement>("[data-dialog-body]")!;
     const recents = q<HTMLElement>('[data-testid="recent-setups"]')!;
 
     expect(recents).not.toBeNull();
     expect(body.scrollTop).toBe(0);
     expect(body.className).toContain("[overflow-anchor:none]");
-    // Focus stays on the dialog container on open rather than scrolling down to the bottom textarea.
-    expect(document.activeElement).toBe(dialog);
-    expect(document.activeElement).not.toBe(q("textarea"));
+    // The task is focused without scrolling the sheet away from its top.
+    expect(document.activeElement).toBe(q("textarea"));
 
     // Simulate the user scrolling down, closing, and reopening: scroll position resets to 0.
     body.scrollTop = 180;
     await openNewAgent(false);
     await openNewAgent(true);
     expect(q<HTMLElement>("[data-dialog-body]")!.scrollTop).toBe(0);
-    expect(document.activeElement).toBe(q<HTMLElement>('[role="dialog"]'));
+    expect(document.activeElement).toBe(q("textarea"));
   });
 });

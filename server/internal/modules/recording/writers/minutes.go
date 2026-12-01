@@ -1279,6 +1279,9 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 	}
 	quiet := quietMinutes(cur)
 	cur.MinutesVersion = m.Version
+	if m.GeneratedAt.After(cur.Updated) {
+		cur.Updated = m.GeneratedAt
+	}
 	if m.ModelTitle != "" { // the minutes' title is the recording's from now on, unless someone named it (NameSource)
 		cur.AITitle, cur.AITitleFrom = m.ModelTitle, AITitleMinutes
 		cur.Name = e.recordingName(cur)

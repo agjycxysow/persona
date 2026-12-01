@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +15,10 @@ import (
 )
 
 const (
-	recoveryAttemptLimit = 2
-	recoveryCooldown     = time.Hour
+	recoveryAttemptLimit  = 2
+	recoveryCooldown      = time.Hour
+	todoRecoveryLeaseName = "persona.todo_recovery"
+	todoRecoveryLeaseTTL  = 2 * time.Minute
 )
 
 type RecoveryPolicy struct{ resume bool }
@@ -23,7 +27,9 @@ func AutoResume() RecoveryPolicy         { return RecoveryPolicy{resume: true} }
 func ReportToSupervisor() RecoveryPolicy { return RecoveryPolicy{} }
 
 type RecoveryStore interface {
-	WithTodoRecoverySweep(context.Context, func() error) error
+	AcquireManagerBackgroundLease(ctx context.Context, name, holder string, ttl time.Duration) (*db.ManagerBackgroundLease, error)
+	RenewManagerBackgroundLease(ctx context.Context, lease *db.ManagerBackgroundLease, ttl time.Duration) error
+	ReleaseManagerBackgroundLease(ctx context.Context, lease *db.ManagerBackgroundLease) error
 	ListTodoRecoveryStates(context.Context) ([]db.TodoRecoveryState, error)
 	UpdateTodoRecoveryState(context.Context, db.TodoRecoveryState, db.TodoRecoveryState) (bool, error)
 }
@@ -39,22 +45,49 @@ type RecoveryDelivery interface {
 	ReportRecovery(context.Context, db.TodoRecoveryState) error
 }
 
+func recoveryLeaseHolder(boot string) string {
+	var raw [8]byte
+	_, _ = rand.Read(raw[:])
+	if boot == "" {
+		boot = "todo-recovery"
+	}
+	return boot + ":" + hex.EncodeToString(raw[:])
+}
+
 // SweepRecovery handles manager and node interruptions through the same checkpoint ledger. An intent
 // survives a manager crash without spending an attempt. Delivery and settlement both use that intent.
+// Serialization uses a short-TTL durable manager_background_leases row renewed between checkpoints
+// instead of holding a transaction across pool queries and node RPCs (#18578).
 func SweepRecovery(ctx context.Context, store RecoveryStore, delivery RecoveryDelivery, policy RecoveryPolicy, boot string, now time.Time) error {
-	return store.WithTodoRecoverySweep(ctx, func() error {
-		checkpoints, err := store.ListTodoRecoveryStates(ctx)
-		if err != nil {
-			return err
-		}
-		var failed error
-		for _, rec := range checkpoints {
-			if err := recoverCheckpoint(ctx, store, delivery, policy, rec, boot, now); err != nil {
-				failed = errors.Join(failed, fmt.Errorf("to-do %s session %s/%s: %w", rec.TodoID, rec.MachineID, rec.SessionID, err))
+	lease, err := store.AcquireManagerBackgroundLease(ctx, todoRecoveryLeaseName, recoveryLeaseHolder(boot), todoRecoveryLeaseTTL)
+	if err != nil || lease == nil {
+		return err
+	}
+	defer func() {
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = store.ReleaseManagerBackgroundLease(relCtx, lease)
+	}()
+
+	checkpoints, err := store.ListTodoRecoveryStates(ctx)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for i, rec := range checkpoints {
+		if i > 0 {
+			if err := store.RenewManagerBackgroundLease(ctx, lease, todoRecoveryLeaseTTL); err != nil {
+				if errors.Is(err, db.ErrConversationLeaseLost) {
+					return failed
+				}
+				return errors.Join(failed, err)
 			}
 		}
-		return failed
-	})
+		if err := recoverCheckpoint(ctx, store, delivery, policy, rec, boot, now); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("to-do %s session %s/%s: %w", rec.TodoID, rec.MachineID, rec.SessionID, err))
+		}
+	}
+	return failed
 }
 
 func recoverCheckpoint(ctx context.Context, store RecoveryStore, delivery RecoveryDelivery, policy RecoveryPolicy, rec db.TodoRecoveryState, boot string, now time.Time) error {

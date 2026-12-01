@@ -172,7 +172,7 @@ func TestGoogleOAuthSignIn(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	defer s2.Close()
-	got, err := s2.account(a.ID)
+	got, err := s2.account(a.ID.String())
 	if err != nil || got.OAuth == nil || got.OAuth.RefreshToken != "rt-secret" || got.OAuth.ClientID != testClientID {
 		t.Fatalf("reloaded = %+v, %v", got, err)
 	}
@@ -199,8 +199,8 @@ func TestGoogleOAuthSignInAgainKeepsAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ID != second.ID {
-		t.Fatalf("signing in again created a new account: %s vs %s", first.ID, second.ID)
+	if first.ID.String() != second.ID.String() {
+		t.Fatalf("signing in again created a new account: %s vs %s", first.ID.String(), second.ID.String())
 	}
 	if accts, _ := s.ListAccounts(); len(accts) != 1 {
 		t.Fatalf("accounts = %d", len(accts))
@@ -317,7 +317,7 @@ func TestGmailAPISendAndCheck(t *testing.T) {
 		t.Fatalf("check: %v", err)
 	}
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 	err := s.Send(context.Background(), SendRequest{AccountID: a.ID, To: []Address{{Email: "you@example.com"}},
 		Bcc: []Address{{Name: "Hidden", Email: "bcc@example.com"}}, Subject: "hi", Text: "hello"})

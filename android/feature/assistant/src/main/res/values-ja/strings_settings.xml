@@ -205,4 +205,9 @@
     <string name="assistant_settings_memory_dreaming_hint">個人用コンピューターのメインチャットが待機中のときに、継続的な好みや訂正内容を編集可能なメモリノートにまとめます。</string>
     <string name="assistant_settings_memory_dreaming_footer">既定ではオフです。「情報処理」モデルを使って1日最大1回実行し、メインチャットであなたが最近入力した文章のみを対象にします（ヘルスケア、ほかのチャット、ツール出力は対象外です）。作成されたメモリはいつでもここで編集・削除できます。</string>
     <string name="assistant_settings_memory_dreaming_unconfirmed">ハブがメモリ整理の設定を確認できませんでした。再読み込みしてからもう一度お試しください。</string>
+    <string name="assistant_settings_orchestration_policy">タスク編成スタイル</string>
+    <string name="assistant_settings_orchestration_policy_caption">安全・承認ガードレールを維持したまま細かい手順を原則へ簡素化し、完了後に未着手タスクを提示します。高性能モデル向けです。</string>
+    <string name="assistant_settings_orchestration_policy_guided">ガイド付き（既定）</string>
+    <string name="assistant_settings_orchestration_policy_model_led">原則ベース</string>
+    <string name="assistant_settings_orchestration_policy_unconfirmed">タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。</string>
 </resources>

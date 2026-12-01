@@ -11,6 +11,8 @@
     <string name="settings_sidebar_merged">まとめる</string>
     <string name="settings_needs_you_auto_open">メインチャットを開いたときに「要対応」を自動展開</string>
     <string name="settings_needs_you_auto_open_hint">対応待ちがある状態でメインチャットを開いたときに展開します。件数のカプセルは常に残り、手動で開閉できます。</string>
+    <string name="settings_return_key_sends">Returnキーで送信</string>
+    <string name="settings_return_key_sends_hint">Returnで送信、Shift + Returnで改行</string>
     <string name="settings_agent_icons">エージェントアイコン</string>
     <string name="settings_agent_icon_backdrop_bare">背景なし</string>
     <string name="settings_agent_icon_backdrop_circle">円形背景</string>

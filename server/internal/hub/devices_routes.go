@@ -50,10 +50,18 @@ func (h *Hub) metricsRoutesRelayed(api *http.ServeMux) {
 
 // usageRoutesRelayed relays the subscription usage windows' route (devicewire.UsageRoutes) to the manager, which
 // asks the machines it connects and the account-pool gateways (docs/server/usage-windows.md); 503 assistant_offline while
-// it is away.
+// it is away. The dialog's account details and Refresh now answer only one of the user's own signed-in devices
+// (userDeviceWrite): the details name accounts, and a refresh runs collectors on the computers.
 func (h *Hub) usageRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range devicewire.UsageRoutes {
-		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { h.forwardAwaited(w, r, h.byRequest) })
+		private := pattern == devicewire.UsageDetailsRoute || pattern == devicewire.UsageRefreshRoute
+		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if private && !userDeviceWrite(principalOf(r.Context())) {
+				writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-devices_routes.usage_private"))
+				return
+			}
+			h.forwardAwaited(w, r, h.byRequest)
+		})
 	}
 }
 

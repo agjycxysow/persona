@@ -101,7 +101,7 @@ func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
 			Reason: "Waiting for " + target, Until: at.Add(time.Hour),
 		},
 		ActiveBlockers: []assistantwire.TodoActiveBlocker{{
-			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetOpen,
+			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetStatusOpen,
 		}},
 	}
 	if got := Wait(f, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {

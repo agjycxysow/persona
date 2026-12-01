@@ -26,6 +26,7 @@ var errOutboundOwnerAnswer = i18n.Err("assistant-standing_authorizations.full_ac
 
 type outboundSettingsProposal struct {
 	Identity string                `json:"identity,omitempty"`
+	Privacy  string                `json:"privacy,omitempty"`
 	Before   string                `json:"before,omitempty"`
 	Revision int64                 `json:"revision"`
 	Scope    *MessageAuthorization `json:"scope,omitempty"`
@@ -64,6 +65,9 @@ func (s *Service) outboundMessageRoutes() {
 			return
 		}
 		result := map[string]string{"identity": identity}
+		if privacy, err := s.outboundPrivacyMode(r.Context()); err == nil {
+			result["privacy"] = privacy
+		}
 		s.fleet.mu.Lock()
 		var latest proto.Interaction
 		for _, p := range s.fleet.interactions {
@@ -85,6 +89,7 @@ func (s *Service) outboundMessageRoutes() {
 		// Before is captured by the manager; it is never supplied by the client.
 		var in struct {
 			Identity string                `json:"identity"`
+			Privacy  string                `json:"privacy"`
 			Revision int64                 `json:"revision"`
 			Scope    *MessageAuthorization `json:"scope"`
 		}
@@ -92,7 +97,7 @@ func (s *Service) outboundMessageRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		ix, err := s.createOutboundSettingsCard(r.Context(), outboundSettingsProposal{Identity: in.Identity, Revision: in.Revision, Scope: in.Scope})
+		ix, err := s.createOutboundSettingsCard(r.Context(), outboundSettingsProposal{Identity: in.Identity, Privacy: in.Privacy, Revision: in.Revision, Scope: in.Scope})
 		if err != nil {
 			status := http.StatusBadRequest
 			if errors.Is(err, errStandingConflict) {
@@ -122,7 +127,19 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 	defer s.standingMu.Unlock()
 	now, lang := time.Now().UTC(), s.lang(ctx)
 	var summary string
-	if proposal.Scope == nil {
+	var decisionClass proto.DecisionClass
+	if proposal.Privacy != "" {
+		if proposal.Scope != nil || proposal.Identity != "" || !validOutboundPrivacyMode(proposal.Privacy) {
+			return ix, errors.New("invalid outbound privacy setting proposal")
+		}
+		before, err := s.outboundPrivacyMode(ctx)
+		if err != nil || before == proposal.Privacy {
+			return ix, err
+		}
+		proposal.Before = before
+		summary = outboundPrivacyChange(lang, before, proposal.Privacy)
+		decisionClass = proto.SettingDecisionClass(outboundPrivacyKey, "set", false)
+	} else if proposal.Scope == nil {
 		if !validMessageIdentity(proposal.Identity) {
 			return ix, errors.New("identity must be bot or user")
 		}
@@ -132,6 +149,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 		}
 		proposal.Before = before
 		summary = i18n.T(lang, "assistant-outbound.identity_change", i18n.Args{"identity": i18n.T(lang, "assistant-outbound."+proposal.Identity)})
+		decisionClass = proto.SettingDecisionClass(outboundIdentityKey, "set", false)
 	} else {
 		before, err := s.standingAuthorizations(ctx)
 		if err != nil {
@@ -141,6 +159,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 			return ix, err
 		}
 		summary = messageScopeText(lang, *proposal.Scope)
+		decisionClass = proto.DecisionOutward
 	}
 	raw, err := json.Marshal(proposal)
 	if err != nil {
@@ -163,7 +182,7 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 	}
 	ix = s.ownCard(ctx, proto.Interaction{ID: outboundSettingsCardPrefix + rand.Text(),
 		Kind: proto.IxPermission, ToolName: "persona_settings", SessionTitle: "Persona", Summary: summary,
-		ToolInput: raw, CreatedAt: now, ExpiresAt: now.Add(outboundSettingsCardTTL), Resumable: true})
+		ToolInput: raw, DecisionClass: decisionClass, CreatedAt: now, ExpiresAt: now.Add(outboundSettingsCardTTL), Resumable: true})
 	if err := st.InsertInteraction(ctx, ix); err != nil {
 		return proto.Interaction{}, err
 	}
@@ -178,6 +197,9 @@ func (s *Service) createOutboundSettingsCard(ctx context.Context, proposal outbo
 func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r proto.Resolution) error {
 	if !devicewire.IsOwnerAnswer(ctx) {
 		return errOutboundOwnerAnswer
+	}
+	if r.SelectedSender != "" {
+		return errInvalidSenderSelection
 	}
 	if r.Always || r.EditedText != "" || !(r.UserAllowed() || r.UserDenied() || r.Dismiss && r.Allow == nil) {
 		return errInvalidEditedAnswer
@@ -203,7 +225,12 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 		if err := json.Unmarshal(ix.ToolInput, &proposal); err != nil {
 			return err
 		}
-		if proposal.Scope == nil {
+		if proposal.Privacy != "" {
+			if !validOutboundPrivacyMode(proposal.Privacy) || !validOutboundPrivacyMode(proposal.Before) {
+				return errOutboundOwnerAnswer
+			}
+			change = &db.ApprovedSetting{Key: outboundPrivacyKey, Before: proposal.Before, Default: privacyCombined, Value: proposal.Privacy}
+		} else if proposal.Scope == nil {
 			if !validMessageIdentity(proposal.Identity) || !validMessageIdentity(proposal.Before) {
 				return errOutboundOwnerAnswer
 			}

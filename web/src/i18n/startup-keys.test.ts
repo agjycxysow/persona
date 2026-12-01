@@ -23,6 +23,7 @@ import shortcutMessages from "./locales/en/lib-shortcuts.json";
 import nodeActionMessages from "./locales/en/lib-node-actions.json";
 import dictationMessages from "./locales/en/chat-dictation.json";
 import launcherHealthMessages from "./locales/en/lib-launcher-health.json";
+import rewindEditMessages from "./locales/en/chat-rewind-edit.json";
 
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
@@ -62,14 +63,19 @@ describe("startupMatcher", () => {
     const configured = startupMatcher(startup);
     for (const key of [
       "chat-messageactions.translate", "chat-messageactions.translating", "chat-messageactions.show_original",
-      "chat-messageactions.copy", "rewind.editing", "rewind.unsupported",
+      "chat-messageactions.copy", "chat-messageactions.edit_in_place", "rewind.edit_last",
     ]) expect(configured(key), key).toBe(true);
     for (const key of [
       "chat-messageactions.translation_failed", "chat-messageactions.done", "chat-messageactions.save_as_prompt",
       "chat-messageactions.fork", "chat-messageactions.fork_chat",
       "chat-messageactions.select_text", "chat-messageactions.pick",
       "rewind.menu", "rewind.conversation", "rewind.code_and_conversation", "rewind.confirm_code",
+      "rewind.unsupported", "rewind.done_conversation", "rewind.hub_unsupported", "rewind.needs_full_device",
+      "rewind.no_text", "rewind.input_kept",
     ]) expect(configured(key), key).toBe(false);
+    for (const key of Object.keys(rewindEditMessages)) {
+      expect(configured(`chat-rewind-edit.${key}`), key).toBe(false);
+    }
   });
 
   it("keeps main-chat header feedback eager without loading the new-main dialog's words", () => {
@@ -163,6 +169,18 @@ describe("startupMatcher", () => {
       "chat-interactions.reason_deny_submit",
       "chat-interactions.reason_blocks_allow",
       "chat-interactions.clear_deny_note",
+      "chat-interactions.outbound_sender_label",
+      "chat-interactions.outbound_sender_choose",
+      "chat-interactions.outbound_sender_unavailable",
+      "inbox-larkcomposer.attachments_native_only",
+      "chat-interactions.outbound_sender_pick_required",
+      "chat-interactions.outbound_sender_pick_available",
+      "chat-interactions.outbound_sender_none_available",
+      "chat-interactions.outbound_sender_pick_send",
+      "chat-interactions.outbound_sender_pick_available_send",
+      "chat-interactions.outbound_sender_none_available_send",
+      "chat-interactions.outbound_scope_owner_dm",
+      "chat-interactions.outbound_scope_bot_dm",
       "agents-agentsview.cannot_send",
       "assistant-tasks.summary_collapse",
       "assistant-tasks.tray_empty_parked",

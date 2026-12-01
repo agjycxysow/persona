@@ -193,6 +193,8 @@ internal fun mergedChats(stacks: GroupStacks, storage: ChatLocalStorage): ChatRe
             stacks.use(session) { it.repositories.chats.loadImage(it.names.raw(session), itemId) }
         override suspend fun fullText(session: SessionKey, itemId: String) =
             stacks.use(session) { it.repositories.chats.fullText(it.names.raw(session), itemId) }
+        override suspend fun branch(session: SessionKey, branchId: String) =
+            stacks.use(session) { it.repositories.chats.branch(it.names.raw(session), branchId) }
         override suspend fun markSeen(session: SessionKey, itemId: String) =
             stacks.use(session) { it.repositories.chats.markSeen(it.names.raw(session), itemId) }
     }
@@ -370,6 +372,14 @@ internal class MergedShellServices(private val stacks: GroupStacks) {
         }
         override suspend fun fork(session: Session, atItemId: String) = of(session).fork(session, atItemId)
         override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = of(session).rewind(session, target, restore)
+        override suspend fun sendEditedMessage(
+            session: Session,
+            text: String,
+            clientMessageId: String,
+            editGroupId: String?,
+            reuseImagesFromItemId: String?,
+            clearDraft: String?,
+        ) = of(session).sendEditedMessage(session, text, clientMessageId, editGroupId, reuseImagesFromItemId, clearDraft)
     }
 
     /** Every group's dashboard in one; [plain] builds the API of one group's connection (null while it has no route). */

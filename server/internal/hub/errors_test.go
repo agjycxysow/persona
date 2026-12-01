@@ -132,7 +132,7 @@ func TestSessionItemsNotFoundReasonThroughItsManager(t *testing.T) {
 	const words = "transcript for session s1 not found"
 	connectGuardManagerWith(t, srv.URL, assistantwire.AssistantID, token, func(method string, raw json.RawMessage) (any, error) {
 		var c devicewire.NodeCall
-		if method != devicewire.MethodCall || json.Unmarshal(raw, &c) != nil || c.Method != "session.items" {
+		if (method != devicewire.MethodCall && method != devicewire.MethodReadCall) || json.Unmarshal(raw, &c) != nil || c.Method != "session.items" {
 			return map[string]any{}, nil
 		}
 		return nil, &rpc.Error{Code: proto.CodeNotFound, Message: words, Data: json.RawMessage(`{"reason":"no_transcript"}`)}

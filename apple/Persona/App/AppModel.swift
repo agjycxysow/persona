@@ -689,9 +689,23 @@ final class AppModel {
             if let g = hub?.group, let a = assistantConfig {
                 if let m = assistantManagerID { assistantByManager[Self.managerKey(g, m)] = a } else { assistantByGroup[g] = a }
             }
+            let nextHighlights = assistantConfig?.agentsHighlights == true
+            if agentsHighlightsEnabled != nextHighlights {
+                let was = agentsHighlightsEnabled
+                agentsHighlightsEnabled = nextHighlights
+                if was && !nextHighlights && assistantConfig != nil {
+                    UserDefaults.standard.set(false, forKey: AgentHighlightsTab.storedSelectionKey)
+                }
+            }
             saveSnapshot()
         }
     }
+    /// Narrow switch read by `AgentsList` so unrelated `assistantConfig` refreshes do not redraw the Agents list (P5).
+    private(set) var agentsHighlightsEnabled = false
+    /// Bumped when `assistant_settings` arrives for the shown assistant so open settings pages (such as Labs) reload.
+    private(set) var assistantSettingsRevision = 0
+    /// Bumped on hub changes relevant to `GET /api/v1/agents/highlights` while Highlights is enabled.
+    private(set) var highlightsInvalidationRevision = 0
     /// GET /api/v1/assistant failed while no settings are held: the new-conversation page shows Couldn't Load Settings with a retry
     /// instead of a made-up launcher name (#4200). Held settings (or a restored snapshot) keep the page usable. An
     /// answer that names no launcher sets it too (current hubs always name one; purely defensive against old hubs).
@@ -985,7 +999,13 @@ final class AppModel {
         for name in leaving {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { @Sendable [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.flushSnapshot()
+                    guard let self else { return }
+                    self.flushSnapshot()
+                    self.flushChatCaches()
+                    if self.stateFolder == nil { TodoStore.flushSharedCache() }
+                    if name == UIApplication.didEnterBackgroundNotification {
+                        AppDelegate.inBackground("disk-caches", done: {}) { await CacheWrites.drain() }
+                    }
                     #if os(iOS)
                     HomeWidgetWriter.shared.flush() // the widgets keep what the app last showed
                     #endif
@@ -1375,7 +1395,11 @@ final class AppModel {
         healthReports = [:]
         if let k = assistantCurrent, demo.contains(k) { assistantCurrent = nil }
         if let k = openChat, demo.contains(k) { openChat = nil }
-        for key in demo { ChatCache.remove(key, in: stateFolder) }
+        for key in demo {
+            chats[key]?.stopCaching()
+            AgentSync.stopDiskPull(key)
+            ChatCache.queueRemoval(group: key.group, key: key, in: stateFolder)
+        }
     }
 
     /// Sign Out of everything: every group, every hub (Settings › Disconnect with one group, a revoked credential of this device).
@@ -1429,6 +1453,7 @@ final class AppModel {
         pendingSessions = [:] // a burst from the hub left before this
         interactions = [:]
         muteWhileDesktop = false
+        for chat in chats.values { chat.stopCaching() }
         chats = [:]
         subscribers = [:]
         shown = []
@@ -1923,9 +1948,36 @@ final class AppModel {
         }
     }
 
-    /// Assistant Profile › Agent Follow-Up saved one of its settings (#7005): the hub's answer is the assistant's settings
-    /// from now on, so the rest of the app (the background supervisor's rows, the profile's rows) reads what was saved.
-    func assistantSettingsSaved(_ st: APIClient.AssistantState) { assistantConfig = st }
+    /// Assistant Profile › Agent Follow-Up or Labs saved one of its settings (#7005, #18885): the hub's answer is the
+    /// assistant's settings from now on, so the rest of the app reads what was saved.
+    func assistantSettingsSaved(_ st: APIClient.AssistantState) {
+        if assistantConfig != st {
+            assistantConfig = st
+            if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+        }
+    }
+
+    /// Whether an `assistant_settings` broadcast concerns the assistant currently shown.
+    /// The hub stamps `manager` even for the built-in assistant (docs/protocol/protocol.md).
+    nonisolated static func assistantSettingsConcerns(eventManager: String?, shownManager: String?,
+                                                      defaultManager: String?, loadedManager: String?) -> Bool {
+        let event = eventManager?.isEmpty == false ? eventManager : nil
+        guard let event else { return shownManager?.isEmpty != false }
+        if let shown = shownManager, !shown.isEmpty { return event == shown }
+        if let loaded = loadedManager, !loaded.isEmpty { return event == loaded }
+        if let defaultID = defaultManager, !defaultID.isEmpty { return event == defaultID }
+        return true
+    }
+
+    /// Another device updated assistant settings or Labs switches: refresh if it targets the currently shown assistant.
+    private func assistantSettingsChanged(manager: String?) {
+        guard Self.assistantSettingsConcerns(eventManager: manager, shownManager: assistantManagerID,
+                                             defaultManager: managerRoster?.defaultID,
+                                             loadedManager: assistantConfig?.manager) else { return }
+        assistantSettingsRevision &+= 1
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+        Task { await refreshAssistant() }
+    }
 
     /// Whether the main conversation folds its background rounds (docs/apple/ios.md "Background rounds"): on until the
     /// hub says off, an older hub and settings not read yet included.
@@ -2253,6 +2305,7 @@ final class AppModel {
         chatTick += 1
         chatUse[key] = chatTick
         if let c = chats[key] { return c }
+        AgentSync.stopDiskPull(key)
         let c = ChatStore(key: key, cacheFolder: stateFolder)
         c.onArrived = { [weak self] in self?.saveOutbox() }
         if let current = session(key), current.assistant == true {
@@ -2271,6 +2324,8 @@ final class AppModel {
 
     /// Forgets a chat held in memory (its group went away).
     func dropChat(_ key: SessionKey) {
+        chats[key]?.stopCaching()
+        AgentSync.stopDiskPull(key)
         #if DEBUG && os(iOS)
         if let store = chats[key] { ProductionContinuityShadow.shared.close(store) }
         #endif
@@ -2292,6 +2347,8 @@ final class AppModel {
         }
         guard idle.count > Self.keptChats else { return }
         for k in idle.sorted(by: { chatUse[$0, default: 0] < chatUse[$1, default: 0] }).prefix(idle.count - Self.keptChats) {
+            chats[k]?.flushCache()
+            chats[k]?.stopCaching()
             #if DEBUG && os(iOS)
             if let store = chats[k] { ProductionContinuityShadow.shared.close(store) }
             #endif
@@ -2613,6 +2670,7 @@ final class AppModel {
         guard var owners = subscribers[key], owners.remove(owner) != nil else { return }
         guard owners.isEmpty else { subscribers[key] = owners; return }
         subscribers[key] = nil
+        chats[key]?.flushCache()
         #if os(iOS)
         pendingSpeechBacklog.remove(key)
         #endif
@@ -2912,11 +2970,28 @@ final class AppModel {
         guard let api = api(key.group) else { return }
         do {
             let res = try await api.items(key, beforeSeq: nil)
-            settle(key, applyBatch(chat(key), kind: .latest, items: res.items, span: res.span, backlog: true, hasMore: res.hasMore))
+            let store = chat(key)
+            let gap = applyBatch(store, kind: .latest, items: res.items, span: res.span, backlog: true, hasMore: res.hasMore)
+            store.applyBranchOverlay(items: res.items, tailBranches: res.tailBranches)
+            settle(key, gap)
         } catch {
             let store = chat(key)
             store.error = error.shown
             store.historyNotFound = error.isHistoryNotFound
+        }
+    }
+
+    /// Silently refreshes authoritative `branch_group` and `tail_branches` from `GET /items` without resetting or flashing (#18238).
+    func refreshBranchOverlay(_ key: SessionKey) async {
+        guard let api = api(key.group) else { return }
+        let store = chat(key)
+        do {
+            let page = try await api.items(key, beforeSeq: nil)
+            let gap = applyBatch(store, kind: .latest, items: page.items, span: page.span, backlog: true, hasMore: page.hasMore)
+            store.applyBranchOverlay(items: page.items, tailBranches: page.tailBranches)
+            settle(key, gap)
+        } catch {
+            // Best-effort live overlay sync; the next full reload will pick up updated branch metadata.
         }
     }
 
@@ -2954,7 +3029,9 @@ final class AppModel {
             guard shouldApply?() ?? true else { return }
             guard let r = response else { return }
             guard shouldApply?() ?? true else { return }
-            switch applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: r.moreAfter == true) {
+            let gap = applyBatch(store, kind: .after, items: r.items, span: r.span, moreAfter: r.moreAfter == true)
+            store.applyTailBranches(r.tailBranches, authoritative: false)
+            switch gap {
             case .none: completed = true; return
             case .fill: continue
             case .reload: await reload(key, shouldApply: shouldApply); completed = true; return
@@ -2977,7 +3054,9 @@ final class AppModel {
         do {
             let page = try await api.items(key, beforeSeq: nil)
             guard shouldApply?() ?? true else { return }
-            replaceBatch(chat(key), items: page.items, hasMore: page.hasMore, span: page.span)
+            let targetStore = chat(key)
+            replaceBatch(targetStore, items: page.items, hasMore: page.hasMore, span: page.span)
+            targetStore.applyBranchOverlay(items: page.items, tailBranches: page.tailBranches)
             #if os(iOS)
             pendingSpeechBacklog.remove(key)
             #endif
@@ -3385,7 +3464,10 @@ final class AppModel {
             lists[machineID] = list
             olds.append((old, list))
         }
-        if lists != sessionsByMachine { sessionsByMachine = lists }
+        if lists != sessionsByMachine {
+            sessionsByMachine = lists
+            if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+        }
         // WatchSync drops unchanged content; repeated calls still drive its freshness resend and the widget writer.
         summariesChanged()
         var effortSettled = false
@@ -3630,10 +3712,13 @@ final class AppModel {
                     socket(group)?.send(subscribeMessage(key))
                 }
             }
-        case .sessionsList(let revision, let changes):
-            sessionLists.invalidate(group, revision: revision)
+        case .sessionsList(let revision, let changes, let spaceOrder):
+            sessionLists.invalidate(group, revision: revision, spaceOrder: spaceOrder)
             cardSessionsListChanged(group, changes)
-            if isHub { followNeedsYou() }
+            if isHub {
+                followNeedsYou()
+                if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+            }
             for key in subscribers.keys where key.group == group {
                 if passesOver(key, revision: revision, changes: changes) {
                     Task { await refreshOpenChildren(key, hint: revision) }
@@ -3672,7 +3757,10 @@ final class AppModel {
             if isHub { InboxStore.shared.reload() }
         case .todos:
             // Every report of a running Agent pushes this: the store spaces its reads and asks the revision first.
-            if isHub { TodoStore.shared.pushed() }
+            if isHub {
+                TodoStore.shared.pushed()
+                if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+            }
         case .savedPrompts(let manager):
             // another device changed the list: only the shown assistant's is read again (#9436)
             if isHub, SavedPromptStore.concerns(eventManager: manager, shownManager: api?.shownManager) { SavedPromptStore.shared.reload() }
@@ -3680,6 +3768,8 @@ final class AppModel {
             #if os(iOS)
             if isHub { StarredStore.shared.invalidate(manager: manager) }
             #endif
+        case .assistantSettings(let manager):
+            if isHub { assistantSettingsChanged(manager: manager) }
         case .textLookupChanged:
             if isHub { textLookup.refresh() }
         case .personas:
@@ -3700,6 +3790,7 @@ final class AppModel {
             // The direction tree changed (#4352): read it again. Its answer is the default manager's alone, so another
             // manager's page keeps what GET leaders gave it (docs/assistant/managers.md "Clients").
             if isHub, let hubAPI = api, assistantShows(nil) { Task { await refreshDirectionTree(hubAPI) } }
+            if isHub, agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
         case .assistantPages:
             // The kept Dashboards pages changed (#15017): the drawer's and the sidebar's places are read again. Only the
             // default manager of the hub shown has them (`ExtensionSlots.shared` names none).
@@ -3769,7 +3860,7 @@ final class AppModel {
                 existingChat(SessionKey(group: receipt.key.group, machineID: machineID, sessionID: sessionID))?
                     .receiveSendReceipt(id, state: state)
             }
-        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter):
+        case .items(let key, let items, let backlog, let hasMore, let span, let moreAfter, let tailBranches):
             #if os(iOS)
             if backlog {
                 if moreAfter, isSubscribed(key), UIDevice.current.userInterfaceIdiom == .phone { pendingSpeechBacklog.insert(key) }
@@ -3781,10 +3872,16 @@ final class AppModel {
             #endif
             if backlog { connection.caughtUp(Self.catchUpPart(key)) }
             let store = chat(key)
+            let hadTailBranches = !store.tailBranches.isEmpty
             let gap = applyBatch(store, kind: backlog && span.from == nil ? .latest : .pushed, items: items, span: span,
                                  backlog: backlog, hasMore: hasMore, moreAfter: moreAfter)
+            if let tailBranches { store.applyTailBranches(tailBranches, authoritative: true) }
             ChatTrace.shared.note(key, ChatTrace.batch(items, span: span, backlog: backlog, gap: gap, resets: store.resets, covered: store.covered))
             settle(key, gap)
+            if !backlog, tailBranches == nil, hadTailBranches,
+               items.contains(where: { $0.role == "user" && $0.kind == .text && $0.queued != true }) {
+                Task { await refreshBranchOverlay(key) }
+            }
             // The streamed message landed in the transcript: stop drawing its live copy (and the newer one kept back).
             // An agent's is matched against the newest items by the store itself (`ChatStore.agentStreamed`).
             if !store.liveIsAgents, store.landed(items, pending: deltas.pendingText(key)) {
@@ -3898,6 +3995,7 @@ final class AppModel {
         case .todos: "todos"
         case .savedPrompts: "assistant_saved_prompts"
         case .starredMessages: "assistant_starred"
+        case .assistantSettings: "assistant_settings"
         case .textLookupChanged: "text_lookup_changed"
         case .personas: "personas"
         case .look: "look"
@@ -4473,9 +4571,14 @@ final class AppModel {
             // The hub is out of reach: the message waits (clock, Sends when connected) instead of failing after a timeout.
             let socket = socket(key.group)
             // A socket that dropped a moment ago (a hub restart) is coming back: send, it keeps trying through the gap.
-            let outcome: SendOutcome = socket?.takesWrites == true
+            // An in-place edit Phase-2 retry (`editGroupID != nil`) also attempts HTTP delivery directly so it never
+            // requires a socket handshake to retry an already-rewound message.
+            let outcome: SendOutcome = (socket?.takesWrites == true || msg.editGroupID != nil)
                 ? await sendPending(key, msg, clearDraft: clearDraft) : .waiting
             settleSend(key, msg.id, outcome)
+            if outcome == .sent, msg.editGroupID != nil {
+                Task { await refreshBranchOverlay(key) }
+            }
         }
     }
     private struct DirectSendRetryKey: Hashable {
@@ -4766,7 +4869,11 @@ final class AppModel {
             Haptics.success()
             return true
         } catch {
-            show(error)
+            if let api = error as? APIError, api.userMessage != nil, error.isTimeout {
+                toast = Toast(api.localizedDescription, style: .error)
+            } else {
+                show(error)
+            }
             Haptics.error()
             return false
         }
@@ -4789,9 +4896,13 @@ final class AppModel {
             return true
         } catch {
             if !error.isCancellation {
-                let reason = error.isTimeout
-                    ? String(localized: "The hub didn't respond. Try again later.")
-                    : error.localizedDescription
+                let reason = if let api = error as? APIError, api.userMessage != nil {
+                    api.localizedDescription
+                } else if error.isTimeout {
+                    String(localized: "The hub didn't respond. Try again later.")
+                } else {
+                    error.localizedDescription
+                }
                 toast = Toast(String(localized: "Couldn't change Speed: \(reason)"), style: .error)
                 Haptics.error()
             }
@@ -4942,36 +5053,50 @@ final class AppModel {
         }
     }
 
-    /// Rewind to Here (#2915): the node walks Claude Code's /rewind back to before the message with this item id (`Rewind`).
-    /// `text` (the bubble's words) goes back into the composer when Claude's own box was emptied. One at a time per
-    /// session; the chat's list reloads by itself (the node changes the transcript's `history` token).
+    /// Rewind to Here (#2915, #18238): rewinds an Agent session or assistant conversation back to before `itemID`.
+    /// `text` (the bubble's words) goes back into the composer when Claude's terminal box was emptied. One at a time per
+    /// session; triggers a silent branch overlay refresh so `tail_branches` appear live without waiting for manual reload.
     @discardableResult
     func rewind(_ key: SessionKey, items: [Item], at itemID: String, text: String, restore: Rewind.Restore) async -> Bool {
         guard let api = api(key.group), rewinding.insert(key).inserted else { return false }
         defer { rewinding.remove(key) }
         toast = Toast(String(localized: "Rewinding…"))
-        // A session whose node declares rewind (#6294): its own lines, and no Claude input box to have kept the message.
-        let offer = Rewind.offer(session(key))
+        // A session whose node declares rewind (#6294) or an assistant conversation (#18238): its own lines, and no Claude input box.
+        let currentSession = session(key)
+        let offer = Rewind.offer(currentSession)
+        let effectiveRestore: Rewind.Restore = offer.assistant ? .conversation : restore
+        let store = chat(key)
         do {
             var full: String?
             if let cut = Rewind.cutItem(items, id: itemID, anyLine: offer.declared) { full = try await api.fullItem(key, id: cut).text }
-            guard let target = Rewind.target(items, id: itemID, full: full, anyLine: offer.declared) else {
+            guard let target = Rewind.target(items, id: itemID, full: full, anyLine: offer.declared, allowImageOnly: offer.editInPlace) else {
                 toast = Toast(String(localized: "This message has no text, so you can't rewind to it"), style: .error)
                 return false
             }
-            let data = try await api.rewind(key, prompt: target.prompt, occurrence: target.occurrence,
-                                            promptsAfter: target.promptsAfter, restore: restore.rawValue)
+            let data = try await api.rewind(
+                key,
+                prompt: target.prompt,
+                occurrence: target.occurrence,
+                promptsAfter: target.promptsAfter,
+                restore: effectiveRestore.rawValue,
+                targetItemID: itemID,
+                expectedHistory: store.history,
+                reason: "rewind"
+            )
             let result = (try? JSON.decoder.decode(Rewind.Result.self, from: data)) ?? Rewind.Result()
             if result.inputCleared == true {
                 drafts[key] = text
-                toast = Toast(Rewind.done(result, asked: restore), style: .success)
-            } else if offer.declared {
-                toast = Toast(Rewind.done(result, asked: restore), style: .success)
+                toast = Toast(Rewind.done(result, asked: effectiveRestore), style: .success)
+            } else if offer.declared || offer.assistant {
+                toast = Toast(Rewind.done(result, asked: effectiveRestore), style: .success)
             } else {
-                let done = Rewind.done(result, asked: restore)
+                let done = Rewind.done(result, asked: effectiveRestore)
                 toast = Toast(String(localized: "\(done)。\(Rewind.inputKept)"), style: .info)
             }
             Haptics.success()
+            if result.branchID != nil || result.branchGroupID != nil || result.history != nil {
+                Task { await refreshBranchOverlay(key) }
+            }
             return true
         } catch {
             if error.isOffline { notDone(); return false }
@@ -4979,6 +5104,86 @@ final class AppModel {
             Haptics.error()
             return false
         }
+    }
+
+    /// Outcome of Phase 1 of an in-place message edit (`POST /rewind` with `reason: "edit"`, #18238).
+    struct InPlaceEditRewindOutcome: Sendable {
+        var editGroupID: String?
+        var clearDraft: String?
+        var result: Rewind.Result
+    }
+
+    /// Phase 1 of in-place edit (#18238): rewinds conversation-only to before `itemID` and waits for terminal draft
+    /// settle on Claude terminal sessions (never on Assistant / Codex / Antigravity / runtime sessions).
+    func rewindForInPlaceEdit(_ key: SessionKey, items: [Item], at itemID: String) async throws -> InPlaceEditRewindOutcome {
+        guard let api = api(key.group) else {
+            throw APIError(status: 503, message: String(localized: "Can't reach the hub"))
+        }
+        guard rewinding.insert(key).inserted else {
+            throw APIError(status: 409, message: String(localized: "Rewinding…"))
+        }
+        defer { rewinding.remove(key) }
+        let currentSession = session(key)
+        let offer = Rewind.offer(currentSession)
+        let store = chat(key)
+        var full: String?
+        if let cut = Rewind.cutItem(items, id: itemID, anyLine: offer.declared) {
+            full = try await api.fullItem(key, id: cut).text
+        }
+        guard let target = Rewind.target(items, id: itemID, full: full, anyLine: offer.declared, allowImageOnly: offer.editInPlace) else {
+            throw APIError(status: 400, message: String(localized: "This message has no text, so you can't rewind to it"))
+        }
+        let data = try await api.rewind(
+            key,
+            prompt: target.prompt,
+            occurrence: target.occurrence,
+            promptsAfter: target.promptsAfter,
+            restore: Rewind.Restore.conversation.rawValue,
+            targetItemID: itemID,
+            expectedHistory: store.history,
+            reason: "edit"
+        )
+        let result = (try? JSON.decoder.decode(Rewind.Result.self, from: data)) ?? Rewind.Result()
+        var clearDraft: String? = nil
+        if RewindEditEligibility.needsTerminalDraftSettle(currentSession) {
+            try? await clock.sleep(for: .milliseconds(1500))
+            clearDraft = result.prompt ?? target.prompt
+        }
+        return InPlaceEditRewindOutcome(editGroupID: result.branchGroupID, clearDraft: clearDraft, result: result)
+    }
+
+    /// Phase 2 of in-place edit (#18238): sends the replacement message carrying `edit_group_id` and optional
+    /// `reuse_images_from_item_id`. If sending fails, the message remains in `store.pending` as `.failed` so
+    /// Retry send re-attempts ONLY `/messages` without ever repeating `/rewind`.
+    @discardableResult
+    func sendInPlaceEditReplacement(_ key: SessionKey, text: String, editGroupID: String?,
+                                    reuseImagesFromItemID: String?, clearDraft: String?) async -> (messageID: UUID, outcome: SendOutcome) {
+        var msg = PendingMessage(text: text, images: [])
+        msg.editGroupID = editGroupID
+        msg.reuseImagesFromItemID = reuseImagesFromItemID
+        msg.editClearDraft = clearDraft
+        let store = chat(key)
+        store.pending.append(msg)
+        store.beginSendFeedback(msg)
+        saveOutbox()
+        let outcome = await sendPending(key, msg, clearDraft: clearDraft)
+        let settled = settleSend(key, msg.id, outcome) ?? outcome
+        if settled == .sent {
+            Haptics.success()
+            Task { await refreshBranchOverlay(key) }
+        } else {
+            Haptics.error()
+        }
+        return (msg.id, settled)
+    }
+
+    /// Fetches a read-only historical branch payload for `key` (#18238), forwarding the session's manager header when set.
+    func conversationBranch(_ key: SessionKey, branchID: String) async throws -> ConversationBranch {
+        guard let api = api(key.group) else {
+            throw APIError(status: 503, message: String(localized: "Can't reach the hub"))
+        }
+        let routed = api.manager(session(key)?.manager)
+        return try await routed.conversationBranch(key, branchID: branchID)
     }
 
     @discardableResult
@@ -5399,6 +5604,10 @@ final class AppModel {
     /// The snapshot waiting for its turn, written now: the app is going to the background or quitting.
     func flushSnapshot() { snapshotWriter.flush() }
 
+    func flushChatCaches() {
+        for chat in chats.values { chat.flushCache() }
+    }
+
     func saveSnapshot() {
         snapshotWriter.run { [weak self] in
             guard let self, self.isPaired else { return }
@@ -5428,7 +5637,9 @@ final class AppModel {
         machines = machines.filter { !gone.contains($0.group) }
         sessionsByMachine = sessionsByMachine.filter { !gone.contains($0.key.group) }
         interactions = interactions.filter { !gone.contains($0.value.group) }
+        AgentSync.stopDiskPulls(in: gone)
         for key in chats.keys where gone.contains(key.group) { dropChat(key) }
+        for group in gone { ChatCache.queueRemoval(group: group, in: stateFolder) }
         drafts = drafts.filter { !gone.contains($0.key.group) }
         heldAttachments = heldAttachments.filter { !gone.contains($0.key.group) }
         healthReports = healthReports.filter { !gone.contains($0.key) }
@@ -5438,7 +5649,6 @@ final class AppModel {
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
         for g in gone {
             StateCache.remove(Self.snapshotName(g), in: stateFolder)
-            ChatCache.removeGroup(g, in: stateFolder)
             PinsStore.forget(suffix: g)
             AgentsDisplayStore.forget(group: g, in: stateFolder)
             assistantPicks[g] = nil
@@ -5744,8 +5954,14 @@ final class AppModel {
 
     func isPinned(_ g: SpaceGroup) -> Bool { pinsStore(g.group)?.isPinned(space: Self.pinKey(space: g)) == true }
     func isPinned(_ k: SessionKey) -> Bool { pinsStore(k.group)?.isPinned(session: Self.pinKey(session: k)) == true }
-    func togglePin(_ g: SpaceGroup) { pinsStore(g.group)?.togglePin(space: Self.pinKey(space: g)) }
-    func togglePin(_ k: SessionKey) { pinsStore(k.group)?.togglePin(session: Self.pinKey(session: k)) }
+    func togglePin(_ g: SpaceGroup) {
+        pinsStore(g.group)?.togglePin(space: Self.pinKey(space: g))
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
+    func togglePin(_ k: SessionKey) {
+        pinsStore(k.group)?.togglePin(session: Self.pinKey(session: k))
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
     /// Where a pinned agent sits among its group's pinned agents (the newest pin first).
     func pinOrder(_ k: SessionKey) -> Int { pinsStore(k.group)?.pins.sessions.firstIndex(of: Self.pinKey(session: k)) ?? 0 }
     func loadPins() async {
@@ -5791,8 +6007,14 @@ final class AppModel {
         pinsStore(s.group)?.isMuted(session: Self.pinKey(session: s.key), space: s.spaceName.map { "\(s.machineID)/\($0)" }) == true
     }
     private func spaceKey(_ k: SessionKey) -> String? { session(k)?.spaceName.map { "\(k.machineID)/\($0)" } }
-    func toggleMute(_ g: SpaceGroup) { pinsStore(g.group)?.toggleMute(space: Self.pinKey(space: g)) }
-    func toggleMute(_ k: SessionKey) { pinsStore(k.group)?.toggleMute(session: Self.pinKey(session: k), space: spaceKey(k)) }
+    func toggleMute(_ g: SpaceGroup) {
+        pinsStore(g.group)?.toggleMute(space: Self.pinKey(space: g))
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
+    func toggleMute(_ k: SessionKey) {
+        pinsStore(k.group)?.toggleMute(session: Self.pinKey(session: k), space: spaceKey(k))
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
 
 
     // MARK: Attachments
@@ -5878,7 +6100,7 @@ final class AppModel {
                 if fromWorktreeSubmenu { toast = Toast(String(localized: "Renamed"), style: .success) }
             } catch {
                 // This action was requested explicitly, so even a timeout needs an explanation.
-                let reason = (error as? APIError)?.message ?? error.localizedDescription
+                let reason = (error as? APIError).map { $0.userMessage != nil ? $0.localizedDescription : $0.message } ?? error.localizedDescription
                 toast = Toast(String(localized: "\(reason) · \(session.displayTitle)"), style: .error)
             }
         }

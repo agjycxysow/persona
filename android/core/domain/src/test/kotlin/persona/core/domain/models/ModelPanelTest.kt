@@ -174,4 +174,18 @@ class ModelPanelTest {
         val fastSetup = ModelPanel.rowSetup(provider, withSpeeds, PanelState(current = PanelConfig("claude", "opus", "high", speed = "ultrafast")), null)
         assertEquals("ultrafast", fastSetup.effectiveSpeed)
     }
+
+    @Test fun suggestModelIdNormalizesDisplayNamesAndWhitespace() {
+        val candidates = listOf(
+            persona.core.contracts.api.AgentModel("gpt-6.2-sol", "GPT-6.2 Sol"),
+            persona.core.contracts.api.AgentModel("codex-mini-latest", "Codex Mini"),
+        )
+        assertEquals("gpt-6.2-sol", ModelPanel.suggestModelId("GPT-6.2 Sol"))
+        assertEquals("gpt-6.2-sol", ModelPanel.suggestModelId("  gpt-6.2-sol\n"))
+        assertEquals("codex-mini-latest", ModelPanel.suggestModelId("Codex Mini", candidates))
+        assertEquals("gpt-6.2-sol", ModelPanel.suggestModelId("gpt 6.2 sol", candidates))
+        assertNull(ModelPanel.suggestModelId("gpt-6.2-sol"))
+        assertNull(ModelPanel.suggestModelId("a;b"))
+        assertNull(ModelPanel.suggestModelId("   "))
+    }
 }

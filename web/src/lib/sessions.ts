@@ -11,6 +11,8 @@ import { isMuted } from "./session-actions";
 import { sameValue } from "./stable-lines";
 import type { AgentMutes } from "./agent-groups";
 import { defaultManager } from "./manager-choice";
+import { agentsNeedsYouCount, currentCountsHub } from "./counts-view";
+import { useRoster } from "./managers";
 import { agentKey } from "./pins";
 import { foldedState } from "./child-sessions";
 import { foldRows } from "./folded-rows";
@@ -341,7 +343,14 @@ export function hasAgentViews(s: Pick<State, "features" | "sessionSummaries">): 
   return s.features.includes("agent_view") || (s.features.includes(SESSIONS_LIST_FEATURE) && s.sessionSummaries.some(row => !!row.view));
 }
 
+/** The canonical Agents badge, or undefined while this scope must use its frozen local fallback. */
+export function useServerAgentsBadge(manager?: string): number | undefined {
+  const roster = useRoster();
+  return useStore((s) => agentsNeedsYouCount(s.countsViews, currentCountsHub(), s.features, roster, manager));
+}
+
 export function useCounts() {
+  const serverBadge = useServerAgentsBadge();
   const all = useAgentSessions();
   const typed = useStore(hasAgentViews);
   const complete = useFullAgentSessions(typed);
@@ -368,10 +377,11 @@ export function useCounts() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heldAt: heldSidesOf reads the held rows, which it versions
   const counts = useMemo(() => read && coupled ? heldCounts(read, pagedAgents ? agentRows : rows, marks, Date.now(), heldSidesOf) : read, [read, coupled, pagedAgents, agentRows, rows, marks, heldAt]);
   return useMemo(() => {
-    if (typed) return { ...stateCounts(complete.loaded ? complete.sessions : all, allInteractions, grading), interactions, quietCounted: false };
-    if (!bounded || !counts) return { ...stateCounts(all, allInteractions, grading), interactions, quietCounted: false };
-    return { ...boundedCounts(counts, grading), interactions, quietCounted: true };
-  }, [all, allInteractions, grading, interactions, counts, bounded, typed, complete]);
+    const local = typed ? { ...stateCounts(complete.loaded ? complete.sessions : all, allInteractions, grading), interactions, quietCounted: false }
+      : !bounded || !counts ? { ...stateCounts(all, allInteractions, grading), interactions, quietCounted: false }
+        : { ...boundedCounts(counts, grading), interactions, quietCounted: true };
+    return serverBadge === undefined ? local : { ...local, needs: serverBadge, badge: serverBadge, quietCounted: false };
+  }, [all, allInteractions, grading, interactions, counts, bounded, typed, complete, serverBadge]);
 }
 
 // A read that follows a failed one counts as failed until one comes back: each attempt clears the list's error while it
