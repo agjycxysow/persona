@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   audioHarness, makeClient, native, pcm, permission, TestTransport, waitFor
 } from './support/device-runtime.mjs';
+import { testFixture } from './support/test-resources.mjs';
 
 const {DeviceFeatures} = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
+const createDevice = testFixture(DeviceFeatures, device => device.background());
+
 const {VoiceAudioBridge} = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
 
 const context = {};
@@ -12,7 +15,7 @@ const context = {};
 async function bindDevice() {
   const fixture = makeClient();
   const confirmations = [];
-  const device = new DeviceFeatures();
+  const device = createDevice();
   device.bind(fixture.model, context, (title, message, approve, deny) => {
     confirmations.push({title, message, approve, deny});
   });
@@ -347,7 +350,7 @@ test('same-target reconnect resumes only server runs and transcript history; old
 async function bindLegacyVoice(info = {protocol: 1}) {
   const fixture = makeClient(); fixture.model.selected.kind = 'conversation'; fixture.model.mainId = fixture.model.selected.id;
   native.extensionInfo = info;
-  const device = new DeviceFeatures(); device.bind(fixture.model, context, () => {});
+  const device = createDevice(); device.bind(fixture.model, context, () => {});
   await device.sync(); await device.refreshVoice();
   return {device, fixture};
 }
@@ -403,7 +406,7 @@ test('only an authenticated missing legacy info route selects V1 fallback', asyn
     native.reset();const fixture=makeClient();fixture.model.selected.kind='conversation';fixture.model.mainId=fixture.model.selected.id;
     const originalRepo=fixture.model.repo.bind(fixture.model);
     fixture.model.repo=()=>{const repo=originalRepo();const original=repo.call;repo.call=async path=>{if(path.endsWith('/info'))throw new HttpFailure(status,'test');return original(path)};return repo};
-    const device=new DeviceFeatures();device.bind(fixture.model,context,()=>{});await device.sync();await device.refreshVoice();
+    const device=createDevice();device.bind(fixture.model,context,()=>{});await device.sync();await device.refreshVoice();
     assert.equal(device.canStartVoice(),status===404);if(status===404)assert.equal(device.voiceProtocol,1);
     await device.endVoice();
   }

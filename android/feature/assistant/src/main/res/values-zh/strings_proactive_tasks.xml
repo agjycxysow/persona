@@ -66,4 +66,30 @@
     <string name="assistant_proactive_inbox_every_note">每次运行完都在收件箱里放一行，方便你跟进，点开就是那段对话。</string>
     <string name="assistant_proactive_inbox_worthy_mark">收件箱：值得看才放</string>
     <string name="assistant_proactive_inbox_every_mark">收件箱：每次</string>
+    <string name="assistant_proactive_repeat_cron">Cron</string>
+    <string name="assistant_proactive_cron_frequency_daily">每天</string>
+    <string name="assistant_proactive_cron_frequency_weekdays">工作日</string>
+    <string name="assistant_proactive_cron_frequency_weekly">每周</string>
+    <string name="assistant_proactive_cron_frequency_monthly">每月</string>
+    <string name="assistant_proactive_cron_frequency_custom">自定义</string>
+    <string name="assistant_proactive_cron_which_days">重复星期</string>
+    <string name="assistant_proactive_cron_month_day">每月日期</string>
+    <string name="assistant_proactive_cron_month_day_label">%1$d 日</string>
+    <string name="assistant_proactive_cron_monthly_hint">选择 29–31 日时，没有该日期的月份不会运行。</string>
+    <string name="assistant_proactive_cron_summary_daily">每天 %1$s</string>
+    <string name="assistant_proactive_cron_summary_weekdays">每个工作日 %1$s</string>
+    <string name="assistant_proactive_cron_summary_weekly">每周%1$s %2$s</string>
+    <string name="assistant_proactive_cron_summary_monthly">每月 %1$d 日 %2$s</string>
+    <string name="assistant_proactive_cron_rule_text">%1$s · %2$s</string>
+    <string name="assistant_proactive_cron_custom_hint">自定义规则。除非你编辑表达式或在上方选择结构化重复方式，否则此 Cron 表达式会原样保留。</string>
+    <string name="assistant_proactive_cron_label">Cron 表达式</string>
+    <string name="assistant_proactive_cron_syntax_hint">填写 5 段（分 时 日 月 周），或使用 @hourly、@daily、@weekly、@monthly、@yearly。</string>
+    <string name="assistant_proactive_cron_note">按助手设置中的时区计算。同时指定每月日期和星期时，满足任一条件即会运行。</string>
+    <string name="assistant_proactive_cron_example_work_hours">工作时间每 30 分钟</string>
+    <string name="assistant_proactive_cron_example_weekdays">工作日 09:00</string>
+    <string name="assistant_proactive_cron_example_monthly">每月 1 日 10:00</string>
+    <string name="assistant_proactive_cron_error_empty">请填写 Cron 表达式</string>
+    <string name="assistant_proactive_cron_error_fields">请填写 5 段：分、时、日、月、星期。</string>
+    <string name="assistant_proactive_cron_error_alias">请使用 @hourly、@daily、@weekly、@monthly 或 @yearly（不支持 @every）。</string>
+    <string name="assistant_proactive_cron_error_zone">不要写 TZ= 或 CRON_TZ=；定时任务使用助手设置中的时区。</string>
 </resources>

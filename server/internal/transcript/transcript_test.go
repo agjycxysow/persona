@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -611,6 +612,43 @@ func TestFirstUserFromContentBlocks(t *testing.T) {
 	}
 }
 
+// A busy Claude Code turn absorbs a supervision send as a queued_command whose prompt is three blocks.
+// The relay id in the message-source block survives the snapshot and the interjection, and the item stays queued.
+func TestQueuedCommandSupervisionKeepsRelayID(t *testing.T) {
+	const relayID = "relay-ef32e35ccac983c49fc6771c"
+	sent := prompts.RelayMessageText("supervision digest", &proto.MessageSource{Kind: proto.SourceSupervision}, relayID)
+	blocks := []map[string]string{
+		{"type": "text", "text": "<persona-context>snapshot</persona-context>"},
+		{"type": "text", "text": prompts.RenderInterject(prompts.Interject{})},
+		{"type": "text", "text": sent},
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":      "attachment",
+		"uuid":      "absorbed",
+		"timestamp": "2026-12-01T11:58:55.211Z",
+		"attachment": map[string]any{
+			"type":        "queued_command",
+			"commandMode": "prompt",
+			"delivery_id": "8d5488aa-5a8d-49cb-be73-403925f81bab",
+			"prompt":      blocks,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta Meta
+	items := ParseLine(1, raw, &meta)
+	if len(items) != 1 || items[0].Role != "user" || items[0].Kind != proto.KindText || !items[0].Queued {
+		t.Fatalf("items = %+v", items)
+	}
+	if got := prompts.RelayMessageID(items[0].Text); got != relayID {
+		t.Fatalf("relay id = %q, want %q\ntext: %s", got, relayID, items[0].Text)
+	}
+	if items[0].ClientMsgID != "" {
+		t.Fatalf("runtime delivery_id became ClientMsgID %q", items[0].ClientMsgID)
+	}
+}
+
 func TestQueuedInputShowsAsUserText(t *testing.T) {
 	var m Meta
 	items := ParseLine(1, []byte(`{"type":"attachment","uuid":"a","attachment":{"type":"queued_command","prompt":"顺便修一下这个","commandMode":"prompt","origin":{"kind":"human"}}}`), &m)
@@ -828,11 +866,11 @@ func TestBackgroundTaskOutcomeRetention(t *testing.T) {
 	meta.Background = nil
 	meta.BackgroundEnded = nil
 	for i := range backgroundEndedKept + 2 {
-		id := strconv.Itoa(i)
-		meta.Background = append(meta.Background, proto.BackgroundTask{ID: id, Kind: "shell", StartedAt: start})
-		meta.finishBackground(id, "completed", nil, "", end.Add(time.Duration(i)*time.Second))
+		id := proto.BackgroundTaskID(strconv.Itoa(i))
+		meta.Background = append(meta.Background, proto.BackgroundTask{ID: id, Kind: proto.BackgroundTaskKindShell, StartedAt: start})
+		meta.finishBackground(id, proto.BackgroundTaskStatusCompleted, nil, "", end.Add(time.Duration(i)*time.Second))
 	}
-	if len(meta.BackgroundEnded) != backgroundEndedKept || meta.BackgroundEnded[0].ID != "2" || meta.BackgroundEnded[len(meta.BackgroundEnded)-1].ID != strconv.Itoa(backgroundEndedKept+1) {
+	if len(meta.BackgroundEnded) != backgroundEndedKept || meta.BackgroundEnded[0].ID != "2" || meta.BackgroundEnded[len(meta.BackgroundEnded)-1].ID != proto.BackgroundTaskID(strconv.Itoa(backgroundEndedKept+1)) {
 		t.Fatalf("bounded history: %+v", meta.BackgroundEnded)
 	}
 }
@@ -1362,5 +1400,38 @@ func TestQueuedSystemNoticeIsNotAUserMessage(t *testing.T) {
 	parse(queue("popAll", "A"))
 	if len(m.Queue) != 0 {
 		t.Fatalf("queue = %q, want it empty", m.Queue)
+	}
+}
+
+func TestSnapshotStripPreservesQuotedLiteralContextTags(t *testing.T) {
+	legacy := compat.ContextNames()[0]
+	snapshot := "<persona-context>\n- 现在：2026-11-27 12:29\n</persona-context>\n\n"
+	cases := []struct {
+		name  string
+		quote string
+	}{
+		{"unclosed legacy tag in legacy quote", "<" + legacy + ` kind="quote" title="Persona" url="" msg="m1">` + "\n正文含 <" + legacy + "> 标签\n</" + legacy + ">\n\n修"},
+		{"unclosed canonical tag in canonical quote", `<persona-context kind="quote" title="Persona" url="" msg="m1">` + "\n正文含 <persona-context> 标签\n</persona-context>\n\n修"},
+		{"paired tags in quote", `<persona-context kind="quote" title="Persona" url="" msg="m1">` + "\n前 <persona-context>中</persona-context> 后\n</persona-context>\n\n修"},
+		{"mixed prefixes in quote", "<" + legacy + ` kind="quote" title="Persona" url="" msg="m1">` + "\n前 <persona-context> 和 </persona-context> 后\n</" + legacy + ">\n\n修"},
+		{"escaped tags in quote", `<persona-context kind="quote" title="Persona" url="" msg="m1">` + "\n前 &lt;persona-context> 和 &lt;/persona-context> 后\n</persona-context>\n\n修"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := snapshot + tc.quote
+			quoted, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := only(t, ParseLine(1, []byte(`{"type":"user","uuid":"u1","message":{"role":"user","content":`+string(quoted)+`}}`), &Meta{}))
+			if it.Text != tc.quote {
+				t.Fatalf("claude text = %q, want %q", it.Text, tc.quote)
+			}
+			codex := `{"timestamp":"2026-11-27T04:29:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":` + string(quoted) + `}]}}}`
+			cit := only(t, ParseLine(1, []byte(codex), &Meta{Codex: true}))
+			if cit.Text != tc.quote {
+				t.Fatalf("codex text = %q, want %q", cit.Text, tc.quote)
+			}
+		})
 	}
 }

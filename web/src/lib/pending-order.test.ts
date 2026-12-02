@@ -111,16 +111,17 @@ describe("the main Agents list stays independent of pending ordering", () => {
       [
         "needs-1",
         "needs-2",
-        "working-1",
         "unread-1",
         "unread-2",
         "reply-1",
+        "working-1",
         "idle-1",
         "offline-1",
       ]
     `);
     expect(filterCounts(sessions, { spaces: [], sessions: [] })).toMatchInlineSnapshot(`
       {
+        "agent_introduced_unread": 0,
         "bg_waiting": 0,
         "feishu": 0,
         "needs": 2,

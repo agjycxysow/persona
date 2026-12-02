@@ -10,7 +10,7 @@ const source = (file: string) => readFileSync(fileURLToPath(new URL(file, import
 describe("the assistant-pinned request paths", () => {
   it("cover every route the execution and entity clients call", () => {
     const paths = new Set<string>();
-    for (const file of ["../../lib/execution-pools.ts", "../../lib/execution.ts"]) {
+    for (const file of ["../../lib/entity-links.ts", "../../lib/execution.ts", "../../modules/execution-pools/api.ts"]) {
       for (const m of source(file).matchAll(/api<[^>]*>\(\s*[`"](\/[a-z-]+\/[^`"$?]*)/g)) paths.add(m[1]);
     }
     expect(paths.size).toBeGreaterThan(10);

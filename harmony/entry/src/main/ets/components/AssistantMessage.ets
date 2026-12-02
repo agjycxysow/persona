@@ -18,6 +18,9 @@ export struct AssistantMessage {
   @Param streaming: boolean = false;
   @Event onLink: (address: string) => void = () => {};
   @Event onOpenResource: (row: ResourceRow) => void = () => {};
+  @Event onQuoteSelection: (text: string) => void = () => {};
+  @Event onCreateTodoSelection: (text: string) => void = () => {};
+  @Event onReadAloudSelection: (text: string) => void = () => {};
   @Local parts: AssistantMessagePart[] = [];
   @Local item: Record<string, Object> = {};
   private sourceIdentity: string = '';
@@ -47,7 +50,15 @@ export struct AssistantMessage {
       ForEach(this.parts, (part: AssistantMessagePart, index: number) => {
         if (part.cardKey) AssistantViewCard({ model: this.model, feed: this.feed, item: this.item, cardKey: part.cardKey,
           active: this.active && this.model.connected, onLink: (address: string) => this.onLink(address), onOpenResource: (address: string) => this.openResource(address) })
-        else if (part.text) MarkdownText({ text: part.text, chatReply: true, streaming: this.streaming && index === this.parts.length - 1, onLink: (address: string) => this.onLink(address) })
+        else if (part.text) MarkdownText({
+          text: part.text,
+          chatReply: true,
+          streaming: this.streaming && index === this.parts.length - 1,
+          onLink: (address: string) => this.onLink(address),
+          onQuoteSelection: (text: string) => this.onQuoteSelection(text),
+          onCreateTodoSelection: (text: string) => this.onCreateTodoSelection(text),
+          onReadAloudSelection: (text: string) => this.onReadAloudSelection(text)
+        })
       }, (part: AssistantMessagePart) => part.id)
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

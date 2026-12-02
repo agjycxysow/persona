@@ -150,10 +150,10 @@ func PasswordGuide(l i18n.Lang, email string) string {
 }
 
 // newAccountID returns a fresh account identifier, "acc_" + 12 hex chars.
-func newAccountID() string {
+func newAccountID() MailAccountID {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		panic(err) // crypto/rand never fails on supported platforms
 	}
-	return "acc_" + hex.EncodeToString(b[:])
+	return MailAccountID("acc_" + hex.EncodeToString(b[:]))
 }

@@ -1,10 +1,14 @@
 import Foundation
 
-/// Token counts, the same everywhere (#4973): K / M / B with three significant digits and no trailing zeros
-/// (1,250 → 1.25K, 2,960,000 → 2.96M, 178,000,000 → 178M); under 1,000 the number itself. Rounding that reaches
-/// 1,000 of a unit moves up a unit (999,500 → 1M, not 1000K). The web has the same rules (web/src/lib/tokens.ts).
+/// Token counts, the same everywhere and in every language (#4973, #19301): K / M / B / T with three significant
+/// digits and no trailing zeros (1,250 → 1.25K, 2,960,000 → 2.96M, 178,000,000 → 178M, 1,250,000,000,000 → 1.25T);
+/// under 1,000 the number itself. Rounding that reaches 1,000 of a unit moves up a unit (999,500 → 1M, not 1000K).
+/// Never the language's own ten-thousands or hundred-millions: every token display on iPhone, iPad, the watch, the
+/// widgets and the Live Activity goes through `count` (docs/design/DESIGN_SYSTEM.md "Token counts").
+/// spec/fixtures/token-count pins it, and the hub (`i18n.TokenCount`) and the web (web/src/lib/tokens.ts
+/// `formatTokens`) replay the same cases.
 public nonisolated enum TokenFormat {
-    private static let units: [(Double, String)] = [(1e3, "K"), (1e6, "M"), (1e9, "B")]
+    private static let units: [(Double, String)] = [(1e3, "K"), (1e6, "M"), (1e9, "B"), (1e12, "T")]
 
     public static func count(_ n: Int64) -> String {
         let v = Double(n.magnitude)
@@ -25,13 +29,6 @@ public nonisolated enum TokenFormat {
     }
 
     public static func count(_ n: Int) -> String { count(Int64(n)) }
-
-    /// The language's own short numbers, at most three digits: 3.2B and 72.9M in English, counted in ten-thousands and
-    /// hundred-millions in Chinese and Japanese (the token calendar, docs/server/machines.md "Token usage history").
-    /// `count` stays K / M / B everywhere else.
-    public static func short(_ n: Int64, locale: Locale = .autoupdatingCurrent) -> String {
-        n.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).locale(locale))
-    }
 
     /// "31K/min": a rate of tokens per minute.
     public static func perMinute(_ n: Int64) -> String { String(localized: "\(count(n))/min", comment: "Tokens per minute, as in 31K/min") }

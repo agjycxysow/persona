@@ -269,6 +269,8 @@ h1 .say path{fill:none;stroke:var(--cheek);stroke-width:7;stroke-linecap:round}
 .path h3{margin:0 0 8px;font-size:20px}
 .path p{margin:0 0 18px;font-size:15px;line-height:1.7;color:var(--body)}
 .path .btn{margin-top:auto;padding:13px 18px;font-size:15px}
+.path-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:auto}
+.path-actions .btn{margin-top:0}
 .path.first{background:var(--cheek-tint)}
 .cmd{position:relative;width:100%;margin:0 0 14px;padding:12px 44px 12px 14px;background:var(--ink);color:#E9E8F0;border-radius:14px;font:400 12.5px/1.6 var(--mono)}
 /* One line that scrolls sideways (a narrow screen must not break the address); the copy button stays put outside it. */
@@ -299,8 +301,11 @@ html:not(.js) .lockmark .shackle,.lockmark.in .shackle{transform:none}
 .pfacts dd{margin:0;font-size:16px;line-height:1.7;color:var(--body)}
 
 /* ---------- faq ---------- */
+.faq-head{position:sticky;top:40px}
 .faq{display:grid;gap:12px}
-.faq details{background:var(--paper);border:var(--stroke);border-radius:18px;box-shadow:var(--lift)}
+.faq details{background:var(--paper);border:var(--stroke);border-radius:18px;box-shadow:var(--lift);interpolate-size:allow-keywords}
+.faq details::details-content{block-size:0;overflow-y:clip;transition:block-size .3s ease,content-visibility .3s allow-discrete}
+.faq details[open]::details-content{block-size:auto}
 .faq summary{position:relative;list-style:none;cursor:pointer;padding:16px 54px 16px 20px;font-weight:700;font-size:16px;line-height:1.5;border-radius:16px}
 .faq summary::-webkit-details-marker{display:none}
 .faq summary::after{content:"";position:absolute;right:22px;top:50%;width:10px;height:10px;margin-top:-8px;border-right:2.5px solid var(--ink);border-bottom:2.5px solid var(--ink);transform:rotate(45deg);transition:transform .25s ease,margin .25s ease}
@@ -451,6 +456,7 @@ html:not(.js) .sw::after,.ext.in .sw::after{transform:translateX(16px)}
   .two{grid-template-columns:minmax(0,1fr);gap:36px}
   .can,.paths{grid-template-columns:minmax(0,1fr)}
   .pfacts > div{grid-template-columns:minmax(0,1fr);gap:2px}
+  .faq-head{position:static}
 }
 @media (max-width:640px){
   :root{--page:calc(100vw - 32px)}
@@ -482,6 +488,7 @@ html:not(.js) .sw::after,.ext.in .sw::after{transform:translateX(16px)}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none !important;transition:none !important}
+  .faq details::details-content{transition:none}
   html{scroll-behavior:auto}
   .run,.bus .node::after,.node.hubnode::after,.online::after,.timeline li.needs::after,.typing::after{display:none}
   .js h1 .say path{stroke-dashoffset:0}
@@ -694,8 +701,10 @@ html:not(.js) .sw::after,.ext.in .sw::after{transform:translateX(16px)}
         <li><b>连上你的电脑</b><span>hub 那台机器先装了 Claude Code 的话，它自己就是第一台电脑；要加别的电脑，在网页版里点「添加电脑」，照屏幕上的提示做。</span></li>
         <li><b>接上模型</b><span>用你已经在用的 Claude Code，或者贴一个 API Key。</span></li>
       </ol>
-      <a class="btn btn-paper" href="https://github.com/nwverse/persona/blob/main/docs/operations/getting-started.md" target="_blank" rel="noopener">看完整的安装指南</a>
-      <a class="btn btn-paper" href="/releases/">下载其他版本</a>
+      <div class="path-actions">
+        <a class="btn btn-paper" href="https://github.com/nwverse/persona/blob/main/docs/operations/getting-started.md" target="_blank" rel="noopener">看完整的安装指南</a>
+        <a class="btn btn-paper" href="/releases/">下载其他版本</a>
+      </div>
     </div>
   </div>
 </section>
@@ -723,7 +732,7 @@ html:not(.js) .sw::after,.ext.in .sw::after{transform:translateX(16px)}
 <!-- ============ faq ============ -->
 <section class="block" id="faq" aria-labelledby="faq-title">
   <div class="two">
-    <div>
+    <div class="faq-head">
       <h2 id="faq-title">常见问题。</h2>
       <p class="sec-lede">这里没有的，到 GitHub 提个 issue 问我们。</p>
     </div>

@@ -17,13 +17,20 @@ where new sessions started from the phone go. A retired session resumes in its p
 an explicit host selection overrides it. Other offline sessions use the default host. Each single choice above is a special case of a set: herdr is `{herdr}`, and
 "herdr + Herdr App" is `{herdr, herdr-core}` with herdr the default. API and storage: `docs/protocol/protocol.md` "Engines" ("Host sets").
 The web is wired: the machine page's Engine section is a checklist with "Make default", New Agent has "Open in", and a session live in
-two hosts shows "Also open in …" above the composer. iOS and Android still pick one engine, and the single engine picked keeps working;
+two hosts shows "Also open in …" above the composer (iOS too, #17056). New Agent's launchers are the chosen host's (#19313): picking another engine in
+Open in, or a workspace of another engine (the web and Android), reads `GET /api/v1/machines/{mid}/launchers?host=<host>` once per
+computer and host while the form is open, with the current choice shown but waiting meanwhile. A terminal host answers the computer's
+own list (the login shell's launchers and every runtime's), an exclusive engine runtime such as Paseo its own providers and what starts
+elsewhere (`docs/integrations/paseo.md` "A launcher Paseo does not have"). A launcher picked that the new list lacks gives way to that
+host's default, said under the first message (over Start on Android), and comes back on a host that has it; the start's own fit
+(`agents.start_params`) goes by the same host. iOS and Android still pick one engine, and the single engine picked keeps working;
 iOS and Android also offer "No Terminal Engine", the empty set, last in Choose Engine when the hub reports `engine_hosts` (#3302).
 A phone's pick never shrinks a set it can't show (#17052): on a computer with several engines set up on the web, picking one already in the
 set only makes it the default (the hub keeps the others even for an older app's `{"engine"}`, `docs/protocol/protocol.md` "Engines").
-Android names the whole set on the machine page ("herdr + Orca + Paseo"), says in Choose Engine which engines it holds, which is the default
-and that the web edits the set, sends a pick inside it as the set with a new default, and enables Save only once the choice changes
-(the pairing step still confirms the engine shown). iOS follows in #17056.
+Android and iOS (#17056) name the whole set on the machine page ("herdr + Orca + Paseo"), say in Choose Engine which engines it holds, which
+is the default and that the web edits the set, send a pick inside it as the set with a new default (`{"hosts", "default"}`), and enable
+Save only once the choice changes (the pairing step still confirms the engine shown); the footnote says where new sessions open, or
+that the other engines are turned off by a pick outside the set (Android `Engines`, iOS `EngineSelectionModel`).
 
 - **Only enabled hosts are registered.** An engine that is not checked gets no client, no polling and no event subscription; it is only probed once in
   `node.info` (for "Detected"). An engine that is not installed or not running does not slow the others down.
@@ -48,7 +55,7 @@ and that the web edits the set, sends a pick inside it as the set with a new def
   (`node/ownership.go`). The owner is, in order: (1) the pane whose claude process runs it (`~/.claude/sessions/<pid>.json`); (2) the pane whose last
   SessionStart hook named it; (3) the default engine's pane; (4) otherwise herdr, Herdr App, Orca, Tern in that order. Messages, keys and interrupts go to
   the owner only, and its state is the only one used; the row's `also_open_in` lists the other hosts that have it open, so clients can warn of the
-  conflict (the web does; the apps do not yet). Two panes of the same host, or a live pane and an offline row, behave as before.
+  conflict (the web and iOS do, #17056; Android does not yet). Two panes of the same host, or a live pane and an offline row, behave as before.
 - **Performance** (2026-11-06, one Mac with herdr 0.9.5 and Orca 1.4.250, `go test -tags enginehostslive -run EngineHostsLive ./internal/node/ -v`,
   40 rounds each, Orca refreshed once a second meanwhile as its watcher does; three runs, a typical one below, the other two of the same order):
 
@@ -129,7 +136,8 @@ no supported Agent is in front: the node then types the text and Enter itself), 
 names a pane (`HERDR_PANE_ID`, `ORCA_PANE_KEY`…). Everything else is an optional capability, asked for with a Go interface assertion, so a host
 that lacks one is refused as `unsupported` and the apps hide what it cannot do (`host.go` lists them: `Watcher` for pushed changes,
 `Launcher` / `EnvLauncher` to start sessions, `Organizer` to rename and close, `Splitter` and `SlotCloser`, `Worktreer`, `ForegroundNamer`,
-`PlainScreen`, `Scrollbacker`, `QuickScreen`, `TextTyper`, `Streamer` / `Controller` for the live terminal, and more).
+`PlainScreen`, `Scrollbacker`, `QuickScreen`, `TextTyper`, `Streamer` / `Controller` for the live terminal, `Fitter` for the phone's size on a terminal that
+cannot stream (Orca, #19324), and more).
 
 - **Pane reference `PaneRef`**: host kind + host-local ID. Stored and transmitted as `<kind>:<id>`; herdr panes have no prefix (herdr IDs already
   contain colons, such as `w1:p2`). A prefix not in `host.Kinds` (the fixed known kinds, independent of local registrations) is treated as herdr. A
@@ -153,7 +161,7 @@ that lacks one is refused as `unsupported` and the apps hide what it cannot do (
 | --- | --- |
 | Session recognition | Prefer a session ID supplied by the host; otherwise scan claude / codex process environments, find the pane via each host's `PaneEnv()`, then read `sessions/<pid>.json` (Codex uses thread names, TRAE CLI uses an owner file). `personad hook` reads pane variables for every host |
 | State detection | Use host-reported state when available; otherwise infer from the screen (as for TRAE CLI), keep corrections such as `codexTurnOver`, then let the hub map to unified states (`docs/protocol/agent-states.md`) |
-| Pre-send checks | If the host reads colored screens: full draft / gray-text detection and extra Enter (`checkPane`, `ensureSubmitted`); plain text only (`host.PlainScreen`): dialogs, and drafts where the host hands back the input box (Orca) |
+| Pre-send checks | If the host reads colored screens: full draft / gray-text detection and extra Enter (`checkPane`, `ensureSubmitted`); plain text only (`host.PlainScreen`): dialogs, and drafts where the host hands back the input box (Orca, where the box probe tells Claude's grey suggestion from a draft before a message or one of Persona's own slash commands, and Clear and Send clears a one-row draft, #19340) |
 | Capability reporting | Each session carries what its host and runtime can do, and the terminal browser gets each host's `abilities` (#17053); the apps hide what is not offered |
 
 Space ids carry no host kind, so a session's row names its host (`space_kind`), and a space rename goes to the enabled host that lists it
@@ -169,14 +177,17 @@ Space ids carry no host kind, so a session's row names its host (`space_kind`), 
 | Answer dialogs (permissions, options) | Yes | Yes (screen-based) | Yes (screen-based) | Yes (screen-based) | Yes (screen-based) | Yes (cards, also answerable in Paseo app) |
 | Close sessions from phone | Yes | Yes | Yes | Yes | Yes (`block.close` / `session.close_window`) | Backend supports archiving in Paseo; app button currently only for terminal sessions |
 | Create sessions from phone; Resume a stopped one from its terminal page (a message does not, #4754) | Yes | Yes (a new tab in the Herdr App space for the directory, #2532) | Yes (create; resume a stopped Claude Code, Codex, TRAE CLI or pi session in a new terminal, #17044; not omp) | Yes | Yes (`session.create` / `session.new_window` with `focus: false`) | Yes (each Paseo provider is a launcher; a message continues a Paseo session) |
-| Create a worktree from a workspace ([terminal.md](terminal.md), "23. New worktree…") | Yes (herdr 0.9 creates it; older versions fall back to git) | Yes (Persona falls back to git and opens a Herdr App space) | Yes (Orca creates it under the original workspace and owns the checkout directory; on the web and Android, which also rename and delete one after a preview, #17054) | No | No (git fallback) | Yes on the web (Paseo creates it in its own worktrees folder as a Paseo workspace, #6295, and deletes one it made, #6297; `docs/integrations/paseo.md` ("Spaces and workspaces")) |
-| Rename spaces / tabs | Yes | Yes (written into Herdr App's layout) | Yes (`worktree.set` display name; `terminal.rename` for tabs, the assistant's guarded tab rename and the bulk rename included, #17043; on the web also a native chat's space, #17053) | Yes | Yes (`session.set_label` / `session.set_window_label`) | Spaces (Paseo's projects) and workspace titles on the web, #6297; no tabs (backend supports session names; app button currently only for terminal sessions) |
-| Split a pane, close a whole tab ([terminal.md](terminal.md), "21. Node menus") | Yes | No | Yes (`terminal.split`, `terminal.closeTab`; an Orca without them is refused and its `abilities` say so, #17043) | No | Yes | No (no terminal) |
-| Live terminal, phone takeover | Yes | No | No | No | No | No (no terminal) |
-| Colored screen reads, draft detection | Yes | No (plain text, dialogs only) | No colors; drafts seen (Orca 1.4.277 hands back the input box's text, which a plain read puts back in its row), and Claude's grey suggestion reads as text too (#17042) | Yes | Yes (`rex capture --format=vt`) | No (no terminal) |
-| Change permission mode / thinking effort | Yes | Supported, untested | Yes (fake-runtime tests; checked on an isolated Orca 1.4.277 with Claude Code 2.1.331): the mode by shift+tab; effort and speed only while the input box shows no text, so also not while Claude's grey suggestion shows (#17042) | Supported, untested | Supported, untested | Yes (end-to-end tested) |
+| Create a worktree from a workspace ([terminal.md](terminal.md), "23. New worktree…") | Yes (herdr 0.9 creates it; older versions fall back to git) | Yes (Persona falls back to git and opens a Herdr App space) | Yes (Orca creates it under the original workspace and owns the checkout directory; on the web, Android and iOS, which also rename and delete one after a preview, #17054, #17056; a repository Orca holds as a folder project gets a Git worktree Persona makes and Orca takes in, #13363) | No | No (git fallback) | Yes on the web (Paseo creates it in its own worktrees folder as a Paseo workspace, #6295, and deletes one it made, #6297; `docs/integrations/paseo.md` ("Spaces and workspaces")) |
+| Rename spaces / tabs | Yes | Yes (written into Herdr App's layout) | Yes (`worktree.set` display name; `terminal.rename` for tabs, the assistant's guarded tab rename and the bulk rename included, #17043; on the web and iOS also a native chat's space, #17053, #17056) | Yes | Yes (`session.set_label` / `session.set_window_label`) | Spaces (Paseo's projects) and workspace titles on the web, #6297; no tabs (backend supports session names; app button currently only for terminal sessions) |
+| Native workspace pins first in the Agents workspace tree | No | No | Yes (Orca's own Pin, `isPinned` on a local worktree, in Orca's order; read only, #19323; [orca.md](orca.md), "Mapping") | No | No | Yes (Paseo's Pin, newest first, #9300; `docs/integrations/paseo.md` ("Pinned workspaces")) |
+| Split a pane, close a whole tab ([terminal.md](terminal.md), "21. Node menus") | Yes | No | Yes (`terminal.split`, `terminal.closeTab`; an Orca without them is refused and its `abilities` say so, #17043; the web, Android and iOS offer each item where `abilities` say, #17053, #17056) | No | Yes | No (no terminal) |
+| Live terminal, phone takeover | Yes | No | No live terminal; taking control fits the terminal to the phone's size, read by screen, typed into through `/keys` and given back when control ends (Android, and the web on a touch device, #19343; Orca's `terminal.resizeForClient`, #19324, [terminal.md](terminal.md) "32. Orca terminals at the phone's size") | No | No | No (no terminal) |
+| Colored screen reads, draft detection | Yes | No (plain text, dialogs only) | No colors; drafts seen (Orca 1.4.277 hands back the input box's text, which a plain read puts back in its row); before a message or one of Persona's own slash commands, Claude's grey suggestion is told from a draft by typing one character into the box and erasing it, so a draft refuses a message with `input_draft` as on herdr and Clear and Send (`clear_draft`) clears a one-row draft ([orca.md](orca.md), "The box probe (#17042)" and "Clearing a draft (#19340)") | Yes | Yes (`rex capture --format=vt`) | No (no terminal) |
+| Change permission mode / thinking effort | Yes | Supported, untested | Yes (fake-runtime tests; checked on isolated Orca 1.4.277 and 1.4.284 with Claude Code 2.1.331): the mode by shift+tab; effort, speed and the model while the input box is empty or shows only Claude's grey suggestion (the box probe, #17042); a draft refuses them | Supported, untested | Supported, untested | Yes (end-to-end tested) |
 
 Windows: herdr has native Windows support since 0.9.5; except live terminal, capabilities match above. Orca works too. See [windows.md](../operations/windows.md), "herdr."
+
+**Sessions another one started** fold into that session's chat as side sessions (`parent_agent_id`, [protocol.md](../protocol/protocol.md) "Session hierarchy"), with nothing to set up, where the engine says which pane started which: in Herdr App a terminal another terminal started (#11221), in Orca a worker its orchestration dispatched, under the coordinator Orca names for it (#4575, [orca.md](orca.md) "Mapping"). A worker keeps its own state, unread and sends and is reached from the coordinator's Side sessions; while its coordinator is not listed it is a row of its own.
 
 **Fresh TRAE CLI conversations in Herdr and Herdr App** use the terminal's own lifecycle state. A plain start can be matched by its exact conversation title and a same-thread log from its own foreground client. The [TRAE CLI integration](codex.md#trae-cli) describes the process-start and ambiguity checks.
 
@@ -313,7 +324,7 @@ Selecting `herdr-both` attaches both herdr and herdr-core hosts:
 
 Who it serves: Agents users who prefer Orca's chat view to a terminal (#17650). A computer whose engine set includes Orca has a
 switch under its Engine, **Start new Agents as Orca chats**, off by default (web: the machine page's Engine section; Android: the
-computer's Engine page; iOS follows in #17056). The manager keeps it per computer in settings (`machine_orca_chat_starts`), answers
+computer's Engine page; iOS in #19335). The manager keeps it per computer in settings (`machine_orca_chat_starts`), answers
 `GET` / `PUT /api/v1/machines/{mid}/orca-chat-starts`, and sends it on the machine as `orca_chat_starts` (`"on"` / `"off"`) only while Orca is in the set
 (`docs/protocol/protocol.md`, "Engines"); the clients show the switch exactly where it is sent. Taking Orca out of the set keeps the
 switch's value but stops it applying.
@@ -464,8 +475,8 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
 
 ## Tern
 
-[Tern](https://stencil.so) is Stencil's multiplexing terminal. The node drives it through its `tern` command line (`server/internal/terncli`,
-`node/hosttern.go`, #2154): nothing else to install, and `tern` is found on PATH, in `~/.local/bin` or in the app bundle
+[Tern](https://stencil.so) is Stencil's multiplexing terminal. The node drives it through its `tern` command line (`server/internal/modules/engines-extra/terncli`,
+`server/internal/modules/engines-extra/ternhost`, wired through `server/internal/node/engineport`, #2154): nothing else to install, and `tern` is found on PATH, in `~/.local/bin` or in the app bundle
 (`/Applications/Tern.app/Contents/MacOS/tern`), so a node with only the system's PATH (launchd, systemd) finds it too.
 
 - **Spaces, slots, panes**: Tern's sessions are spaces and their tabs slots; every terminal block is a pane, `tern:<block id>` (the number Tern
@@ -487,13 +498,13 @@ required evidence still opens the tab and leaves it open. Git worktrees, branche
   directory, then the launcher is typed with `tern run`. `tern rename` names sessions and tabs. Closing a pane closes its block; a session left with
   no blocks that no window shows (one Persona opened) is ended, since Tern keeps an empty session otherwise.
 - **Not yet**: live terminal and phone takeover (no stream), new worktrees, events from windows other than the first.
-- **Live test**: `go test -tags ternlive -run TernLive ./internal/node/ -v` opens a hidden session of its own, drives it and closes it again;
+- **Live test**: `go test -tags ternlive -run TernLive ./internal/modules/engines-extra/ternhost -v` opens a hidden session of its own, drives it and closes it again;
   the user's own sessions are only counted. Pitfalls: `docs/lessons/tern.md`.
 
 ## Rex
 
-Rex is a multiplexing terminal driven through its `rex` CLI and server control API (`server/internal/rexcli`,
-`server/internal/node/hostrex.go`, #12334). `rex` is located on PATH, in `~/.local/bin/rex`, or on macOS inside
+Rex is a multiplexing terminal driven through its `rex` CLI and server control API (`server/internal/modules/engines-extra/rexcli`,
+`server/internal/modules/engines-extra/rexhost`, wired through `server/internal/node/engineport`, #12334). `rex` is located on PATH, in `~/.local/bin/rex`, or on macOS inside
 `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex` and
 the Rex app bundles. Every command passes `--autostart=false` so probing and snapshotting never launch a Rex server
 unexpectedly.
@@ -531,7 +542,9 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   (`t3 auth session issue --subject mcp-client`, labelled Persona, so it shows in T3 Code's settings), keeps the token in memory only and revokes
   the session when the bridge stops. A session T3 Code no longer takes ends the bridge, which issues a new one.
 - **Reading**: projects, threads and timelines through the server's `/mcp` endpoint (`t3_project_list`, `t3_thread_list`, `t3_thread_read`),
-  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. Messages, reasoning and tool calls are shown;
+  every 2 seconds. A thread is session `t3code-<thread id>`; its project's folder is its space. A thread T3 Code launched for an MCP caller,
+  every `t3 thread start` among them, has the id `mcp:<uuid>`: a character a session id does not take becomes `_`, and the first 8 hex
+  digits of the id's SHA-256 follow (`t3code-mcp_<uuid>-<hash>`), so two thread ids never share a session id. Messages, reasoning and tool calls are shown;
   checkpoints and other bookkeeping items are not. A call T3 Code records as a dynamic tool shows under its own tool's name with its input (an
   AskUserQuestion as the questions it asked), and a question as its text, options and, once answered, its answer, not as raw JSON.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
@@ -544,15 +557,35 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   them, a multi-select as a list, typed text where the question takes it). A question answered in T3 Code takes its card back; a card handed
   back to the computer leaves the question to T3 Code. In a thread above the ceiling, full access among them, the question is shown in the
   chat and answered in T3 Code.
-- **Writing**: a message is `t3 thread send` and a new thread `t3 thread start` (the message on standard input), which run with the machine
+- **Writing**: a message is `t3 thread send` and a new thread `t3 thread start` (the message on standard input; pictures below), which run with the machine
   owner's authority as T3 Code's own clients do. A session the bridge issues has T3 Code's narrowest mode ceiling (approval-required), which
   would refuse sending to threads in T3 Code's default full-access mode. A new thread goes to the T3 project whose folder is the deepest one holding
   the chosen directory, with that project's default model and mode; a directory outside every T3 project is refused.
+- **Starting without a first message**: T3 Code starts a thread only with its first message, while the apps' New Agent starts a
+  Claude Code session with none and sends what was typed as an ordinary message once the session is there. Such a start opens a
+  waiting session of the bridge's own (`t3code-new-<uuid>`, idle and empty, in the project that holds the directory;
+  `node/t3codebridge_waiting.go`). Its first message is the `t3 thread start`, and the thread goes on under the waiting
+  session's id, so the page that opened it, the messages after it and the list keep one session. A message sent while the
+  first one is starting the thread waits for it, then goes to that thread. Closing a waiting session forgets it. The link
+  lives in the bridge's memory: after the node or the bridge restarts, the thread is listed under its own `t3code-<thread id>`.
+- **Pictures**: `t3 thread send` and `t3 thread start` take text only, so a message with pictures goes through T3 Code's MCP tools for
+  outside clients (`node/t3codebridge_pictures.go`): each picture is announced with `t3_attachment_prepare_upload`, its bytes are POSTed to
+  the upload address on the server's own origin, and `t3_thread_send_attachments` sends the message with them to its thread, or
+  `t3_thread_launch` starts a thread with them as `t3 thread start` does (a start, or a waiting session's first message). Those tools refuse a
+  thread above the caller's mode ceiling, so each such message is sent with a session of its own at full access, as the t3 command line signs
+  in for each of its commands: the bridge registers an MCP client named `Persona pictures <id>` with T3 Code's sign-in for MCP clients
+  (`/oauth/mcp/register`), approves it at full access with a one-time pairing code from `t3 auth pairing create` (two minutes, the scopes a
+  full-access session holds), exchanges the approval's code for the token (`/oauth/mcp/token`, PKCE), and revokes the session once the
+  message is sent (`t3 auth session revoke`, found by its name in `t3 auth session list`). Uploads a refused send leaves are discarded. T3
+  Code takes PNG, JPEG, GIF and WebP pictures, at most 10 MB each and 8 in a message; a message with any other is refused whole
+  (`image_input_unsupported`), never sent without them. A start through the node still carries its pictures as saved files named in its
+  prompt, as for every runtime but Antigravity's. T3 Code's MCP timeline leaves a message's attachments out, so the session's history in
+  Persona shows the message's text and T3 Code shows its pictures.
 - **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the session's ceiling allows only for threads at approval-required; a
   thread above it is refused with a line saying to stop it in T3 Code. Closing archives the thread.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot) and questions in threads above approval-required (both show as Needs
-  you and are answered in T3 Code), pictures (refused, never dropped), changing modes, choosing the model, worktrees, rewinding. Not yet
-  tested against a live T3 Code install; the tests run a synthetic MCP server and command line.
+  you and are answered in T3 Code), changing modes, choosing the model, worktrees, rewinding. The tests run a synthetic MCP server and
+  command line; starts and pictures were also checked against a throwaway T3 Code 0.1.11 server.
 
 ## tmux (approvals only)
 
@@ -700,8 +733,9 @@ After reboot, launchd / systemd starts node, but no terminal has started classic
   Only with herdr or herdr + Herdr App, only classic herdr; herdr-core has its own lifecycle and is untouched. Not from polling,
   only those two occasions.
 - **How**: `herdr server` (v0.9.5 headless foreground server), in a separate session (`setsid`) so node restarts do not kill it.
-  Linux systemd-user nodes instead use `systemd-run --user --unit=persona-herdr-server` (stopping the node unit kills its whole cgroup).
+  On Linux with a systemd user manager, when a persistent `persona-herdr.service` user unit is installed and enabled (or already active/activating) for the default server, the node delegates to `systemctl --user start persona-herdr.service` (or waits when it is already active/activating) instead of launching a competing transient unit; otherwise Linux systemd-user nodes use `systemd-run --user --unit=persona-herdr-server` (stopping the node unit kills its whole cgroup). With systemd 243 or later that transient unit gets `-p OOMPolicy=continue`, so a kernel OOM kill of one pane's process does not make systemd stop the server and every pane in it (#18675).
   Wait for connectable socket (at most 20 seconds) before create / continue.
+- **Each Agent in its own scope (Linux, #18675)**: a start that runs from a start file (herdr, herdr-core, Orca; a POSIX pane shell, not fish or PowerShell) first moves the pane's shell into a transient `persona-agent-<session>-<hash>.scope` of the user's systemd manager (`busctl --user call … StartTransientUnit` with the shell's PID, `CollectMode=inactive-or-failed`, and `OOMPolicy=continue` on systemd 253 or later), and waits up to about a second until `/proc/$$/cgroup` shows it. The Agent and everything it runs are then accounted and OOM-killed apart from herdr, the node and the other Agents. Any failure is ignored and the Agent starts where it would have before. The node uses it when it finds a reachable systemd user manager and `busctl`; `PERSONA_AGENT_SCOPE=off` in the node's environment turns it off (`server/internal/node/agentscope.go`).
 - **Clean environment**: herdr server passes its environment to every pane and claude. Node uses `env -i` with only `HOME`, `USER`, `LOGNAME`, `TMPDIR`, language,
   `XDG_*`, `HERDR_SOCKET_PATH`, `HERDR_SESSION`, `HERDR_CONFIG_PATH` (the server reads the config file the node reads for the worktrees directory), `PERSONA_HOME` (panes find the node socket in that directory), then user's login shell (`$SHELL -l -c 'exec herdr server'`; if launchd has no `SHELL`, read account login shell).
   PATH comes from that shell, which starts from the system directories with the tool directories after them: hub.json `machines[].extra_path` and the mise / asdf shims
@@ -837,7 +871,7 @@ Audience: everyone with Orca enabled on a computer (#17037). Orca is a desktop a
 - **The notice**: the Agents list shows "Orca isn't running on <computer>" with what to do ("Open Orca on that computer…") for an
   online computer whose engine set holds Orca, default or not, and whose node says `stopped`; never for an incompatible or missing
   Orca, or a node too old to say (web `HerdrNotices.tsx` with `lib/engines.ts` `orcaStopped`; Android `OrcaNotice` with
-  `Engines.orcaStopped`; iOS in #17056). It has no button: Orca is opened on the computer. It needs no polling of its own. The herdr
+  `Engines.orcaStopped`; iOS `OrcaNoticeRow`, as "The agent app (Orca) on <computer> has stopped", #18295). It has no button: Orca is opened on the computer. It needs no polling of its own. The herdr
   notice keys on the engine set too: herdr enabled beside an Orca default still offers Start.
 - **The pickers**: an installed Orca that is not running reads "Installed, not running" (with its version), an incompatible one
   "Not compatible · <version>" with the note under it, instead of "Not detected".

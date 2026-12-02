@@ -54,23 +54,25 @@ struct ModelProfilesModelTests {
 
     // MARK: - Wire serialization & cross-version compatibility
 
-    @Test func captureInputEmitsMinimalPayloadPreservingTiersAndOmittingBlankDescription() throws {
+    @Test func captureInputEmitsMinimalPayloadWithPinResolvedPreservingTiersAndOmittingBlankDescription() throws {
         let withDesc = ModelProfileSaveInput.capture(revision: 7, name: " Performance ", description: " Fast models ")
         let obj = try decodeJSON(JSON.encoder.encode(withDesc))
-        #expect(Set(obj.keys) == ["revision", "name", "description", "capture"])
+        #expect(Set(obj.keys) == ["revision", "name", "description", "capture", "pin_resolved"])
         #expect(obj["revision"] as? Int == 7)
         #expect(obj["name"] as? String == "Performance")
         #expect(obj["description"] as? String == "Fast models")
         #expect(obj["capture"] as? Bool == true)
+        #expect(obj["pin_resolved"] as? Bool == true)
 
         let noDesc = ModelProfileSaveInput.capture(revision: 2, name: "Economy", description: "   ")
         let objNoDesc = try decodeJSON(JSON.encoder.encode(noDesc))
-        #expect(Set(objNoDesc.keys) == ["revision", "name", "capture"])
+        #expect(Set(objNoDesc.keys) == ["revision", "name", "capture", "pin_resolved"])
         #expect(objNoDesc["description"] == nil)
         #expect(objNoDesc["purposes"] == nil)
         #expect(objNoDesc["launchers"] == nil)
         #expect(objNoDesc["tiers"] == nil)
         #expect(objNoDesc["capture"] as? Bool == true)
+        #expect(objNoDesc["pin_resolved"] as? Bool == true)
     }
 
     @Test func saveInputOmitsDefaultStandardSpeedEmptyPermissionModeAndRuntimeForOlderHubs() throws {
@@ -331,9 +333,10 @@ struct ModelProfilesModelTests {
         #expect(await model.capture(profile) == false)
         #expect(model.conflict && model.actionError != nil && model.syncKey == initialSync)
         #expect(capturedBodies.count == 1)
-        #expect(Set(capturedBodies[0].keys) == ["revision", "name", "description", "capture"])
+        #expect(Set(capturedBodies[0].keys) == ["revision", "name", "description", "capture", "pin_resolved"])
         #expect(capturedBodies[0]["revision"] as? Int == 4)
         #expect(capturedBodies[0]["capture"] as? Bool == true)
+        #expect(capturedBodies[0]["pin_resolved"] as? Bool == true)
 
         // Reload fetches revision 5, clears conflict, then retry capture succeeds.
         await model.load()
@@ -502,5 +505,158 @@ struct ModelProfilesModelTests {
 
         await model.load()
         #expect(!model.conflict && model.error == nil)
+    }
+
+    @Test func resolvedBindingsDecodeForPurposesAndTiersAndEnrichSummaries() throws {
+        let json = #"""
+        {
+          "id": "perf",
+          "name": "Performance",
+          "purposes": {"assistant": {}},
+          "purposes_resolved": {
+            "assistant": {
+              "provider": "launcher.codex",
+              "provider_name": "Codex",
+              "model": "gpt-6.2-sol",
+              "model_name": "GPT-6.2 Sol",
+              "effort": "high",
+              "origin_label": "Codex local config (~/.codex/config.toml)"
+            }
+          },
+          "tiers": {"core": {"launcher": "codex"}},
+          "tiers_resolved": {
+            "core": {
+              "provider": "launcher.codex",
+              "provider_name": "Codex",
+              "model": "gpt-6.2-sol",
+              "model_name": "GPT-6.2 Sol",
+              "effort": "medium"
+            }
+          }
+        }
+        """#
+        let profile = try JSON.decoder.decode(ModelProfile.self, from: Data(json.utf8))
+        #expect(profile.purposesResolved["assistant"]?.model == "gpt-6.2-sol")
+        #expect(profile.tiersResolved["core"]?.effort == "medium")
+
+        let providers = [ModelProvider(id: "launcher.codex", name: "Codex", kind: "launcher")]
+        let purposeSummary = ModelProfilesLogic.purposeSummary(ModelBinding(), providers: providers, resolved: profile.purposesResolved["assistant"])
+        #expect(purposeSummary.contains("Codex"))
+        #expect(purposeSummary.contains("GPT-6.2 Sol (gpt-6.2-sol)"))
+        let tierSummary = ModelProfilesLogic.tierRunsSummary(ModelProfileTier(launcher: "codex"), providers: providers, resolved: profile.tiersResolved["core"])
+        #expect(tierSummary.contains("Codex"))
+        #expect(tierSummary.contains("GPT-6.2 Sol (gpt-6.2-sol)"))
+    }
+
+    @Test func suggestIDAndValidationEnforceRules() {
+        #expect(ModelProfilesLogic.suggestProfileID(from: "Work Fast", existingIDs: []) == "work-fast")
+        #expect(ModelProfilesLogic.suggestProfileID(from: "Work Fast", existingIDs: ["work-fast"]) == "work-fast-2")
+        #expect(ModelProfilesLogic.suggestProfileID(from: "极速方案", existingIDs: ["profile-1"]) == "profile-2")
+        #expect(ModelProfilesLogic.suggestProfileID(from: "rollback", existingIDs: []) == "rollback-2")
+        let reservedID = ModelProfilesLogic.validateNewProfile(name: "Rollback", id: "rollback", description: "", existingIDs: [])
+        #expect(!reservedID.ok && reservedID.idError != nil)
+
+        let valid = ModelProfilesLogic.validateNewProfile(name: "Daily", id: "daily", description: "Everyday", existingIDs: ["economy"])
+        #expect(valid.ok)
+        let dup = ModelProfilesLogic.validateNewProfile(name: "Daily", id: "economy", description: "", existingIDs: ["economy"])
+        #expect(!dup.ok && dup.idError != nil)
+        let badID = ModelProfilesLogic.validateNewProfile(name: "Daily", id: "Invalid ID", description: "", existingIDs: [])
+        #expect(!badID.ok && badID.idError != nil)
+    }
+
+    @Test func createDeactivateDeleteAndSaveAndApplyLifecycle() async throws {
+        let hub = FakeHub()
+        var currentCatalog = Self.catalogJSON
+        hub.on("GET", "/api/v1/model-profiles") { _ in Data(currentCatalog.utf8) }
+        hub.on("PUT", "/api/v1/model-profiles/custom-one") { req in
+            let body = try self.decodeJSON(try #require(req.body))
+            #expect(body["capture"] as? Bool == true)
+            #expect(body["pin_resolved"] as? Bool == true)
+            currentCatalog = #"{"revision":5,"active":"performance","profiles":[{"id":"performance","name":"Performance","active":true,"changes":[],"purposes":{},"tiers":{}},{"id":"custom-one","name":"Custom One","active":false,"changes":[],"purposes":{},"tiers":{}}],"events":[]}"#
+            return Data(currentCatalog.utf8)
+        }
+        hub.on("POST", "/api/v1/model-profiles/deactivate") { _ in
+            currentCatalog = #"{"revision":6,"profiles":[{"id":"performance","name":"Performance","active":false,"changes":[],"purposes":{},"tiers":{}},{"id":"custom-one","name":"Custom One","active":false,"changes":[],"purposes":{},"tiers":{}}],"events":[]}"#
+            return Data(currentCatalog.utf8)
+        }
+        var failDeleteConflict = true
+        hub.on("DELETE", "/api/v1/model-profiles/custom-one") { req in
+            #expect(req.query["revision"] == "6")
+            if failDeleteConflict {
+                throw APIError(status: 409, message: "conflict")
+            }
+            currentCatalog = #"{"revision":7,"profiles":[{"id":"performance","name":"Performance","active":false,"changes":[],"purposes":{},"tiers":{}}],"events":[]}"#
+            return Data(currentCatalog.utf8)
+        }
+        hub.on("PUT", "/api/v1/model-profiles/performance") { _ in
+            Data(#"{"revision":8,"active":"performance","profiles":[{"id":"performance","name":"Performance v2","active":true,"changes":[],"purposes":{},"tiers":{}}],"events":[]}"#.utf8)
+        }
+        var failApply = true
+        hub.on("POST", "/api/v1/model-profiles/performance/apply") { _ in
+            if failApply {
+                throw APIError(status: 500, message: "apply failed")
+            }
+            return Data(#"{"revision":9,"active":"performance","profiles":[{"id":"performance","name":"Performance v2","active":true,"changes":[],"purposes":{},"tiers":{}}],"events":[]}"#.utf8)
+        }
+
+        let model = ModelProfilesModel(deps: .init(api: { hub.client }))
+        await model.load()
+        #expect(await model.create(id: "custom-one", name: "Custom One", description: ""))
+        #expect(model.catalog?.revision == 5)
+        #expect(await model.deactivate())
+        #expect(model.activeProfile == nil)
+        #expect(!(await model.delete(id: "custom-one")))
+        #expect(model.conflict)
+        failDeleteConflict = false
+        #expect(await model.delete(id: "custom-one"))
+        #expect(model.catalog?.revision == 7)
+
+        let saveFailApply = await model.saveAndApply(id: "performance", input: ModelProfileSaveInput(revision: 7, name: "Performance v2"))
+        #expect(saveFailApply == .applyFailedAfterSave)
+        #expect(model.displayedError?.contains("apply failed") == true)
+        #expect(model.catalog?.revision == 8)
+
+        failApply = false
+        let saveApplyOK = await model.saveAndApply(id: "performance", input: ModelProfileSaveInput(revision: 8, name: "Performance v2"))
+        #expect(saveApplyOK == .applied)
+        #expect(model.catalog?.revision == 9)
+    }
+
+    @Test func customNamedAgyLauncherPassesOrchestratorDraftValidationWhileClaudeFails() {
+        let providers = [
+            ModelProvider(id: "launcher.claude", name: "Claude", kind: "launcher", agent: "claude"),
+            ModelProvider(id: "launcher.work-antigravity", name: "Antigravity Work", kind: "launcher", agent: "agy"),
+        ]
+        let validDraft = ModelProfileDraft(
+            name: "Custom Agy Orch",
+            purposeOrder: ["agent.new"],
+            purposes: [
+                "agent.new": ModelProfilePurposeDraft(
+                    included: true,
+                    provider: "launcher.work-antigravity",
+                    model: "gemini-pro-orchestrator-neon",
+                    orchestrator: OrchestratorConfig(planner: "gemini-4-neon-xhigh", executor: "gemini-4-hydrogen-medium")
+                ),
+            ],
+            tiers: [
+                ModelProfileTierDraft(
+                    id: "tier-1",
+                    name: "orch",
+                    launcher: "work-antigravity",
+                    model: "gemini-pro-orchestrator-neon",
+                    description: "Orch tier",
+                    orchestrator: OrchestratorConfig(planner: "gemini-4-neon-xhigh")
+                ),
+            ]
+        )
+        #expect(ModelProfilesLogic.draftProblems(validDraft, providers: providers).isEmpty)
+
+        var badPurposeDraft = validDraft
+        badPurposeDraft.purposes["agent.new"]?.provider = "launcher.claude"
+        #expect(!ModelProfilesLogic.draftProblems(badPurposeDraft, providers: providers).isEmpty)
+
+        var badTierDraft = validDraft
+        badTierDraft.tiers[0].launcher = "claude"
+        #expect(!ModelProfilesLogic.draftProblems(badTierDraft, providers: providers).isEmpty)
     }
 }

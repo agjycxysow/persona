@@ -74,10 +74,10 @@ fn an_older_manager_reads_as_one_that_sends_the_view() {
 #[test]
 fn by_status_groups_by_phase_orders_by_rank_and_counts_counted() {
     let order = [
-        "state/needs",
         "state/error",
-        "state/working",
+        "state/needs",
         "state/done",
+        "state/working",
         "state/idle",
     ];
     for case in cases() {
@@ -168,27 +168,27 @@ fn errors_get_their_own_section_and_frozen_fields_do_not_matter() {
         session(
             "asks",
             "idle",
-            json!({"phase": "done", "reason": {"kind": "asks", "question": "Tuesday?"}, "rank": 31}),
+            json!({"phase": "done", "reason": {"kind": "asks", "question": "Tuesday?"}, "rank": 21}),
         ),
         session(
             "failed",
             "unread",
-            json!({"phase": "error", "reason": {"kind": "restart_interrupted", "resumable": true}, "rank": 10}),
+            json!({"phase": "error", "reason": {"kind": "restart_interrupted", "resumable": true}, "rank": 0}),
         ),
         session(
             "held",
             "needs_you",
-            json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 2, "held": true}, "rank": 1}),
+            json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 2, "held": true}, "rank": 11}),
         ),
         session(
             "dialog",
             "working",
-            json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "counted": true, "rank": 0}),
+            json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "counted": true, "rank": 10}),
         ),
         session(
             "sync",
             "idle",
-            json!({"phase": "working", "reason": {"kind": "background", "waiting": true}, "rank": 22}),
+            json!({"phase": "working", "reason": {"kind": "background", "waiting": true}, "rank": 32}),
         ),
     ];
     let projection = sort(sessions, &json!([]), &json!({}), true);
@@ -211,13 +211,13 @@ fn errors_get_their_own_section_and_frozen_fields_do_not_matter() {
     assert_eq!(
         groups,
         vec![
+            ("state/error".to_owned(), vec!["work/failed".to_owned()]),
             (
                 "state/needs".to_owned(),
                 vec!["work/dialog".to_owned(), "work/held".to_owned()]
             ),
-            ("state/error".to_owned(), vec!["work/failed".to_owned()]),
-            ("state/working".to_owned(), vec!["work/sync".to_owned()]),
             ("state/done".to_owned(), vec!["work/asks".to_owned()]),
+            ("state/working".to_owned(), vec!["work/sync".to_owned()]),
         ]
     );
     assert_eq!(
@@ -233,7 +233,7 @@ fn without_the_setting_the_legacy_sections_ignore_the_view() {
     let sessions = vec![session(
         "failed",
         "unread",
-        json!({"phase": "error", "reason": {"kind": "model"}, "rank": 10}),
+        json!({"phase": "error", "reason": {"kind": "model"}, "rank": 0}),
     )];
     let projection = sort(sessions, &json!([]), &json!({}), false);
     assert_eq!(projection["groups"][0]["id"], "state/unread");
@@ -262,12 +262,12 @@ fn space_groups_count_errors_apart() {
         session(
             "failed",
             "idle",
-            json!({"phase": "error", "reason": {"kind": "model"}, "rank": 10}),
+            json!({"phase": "error", "reason": {"kind": "model"}, "rank": 0}),
         ),
         session(
             "busy",
             "working",
-            json!({"phase": "working", "reason": {"kind": "turn"}, "rank": 20}),
+            json!({"phase": "working", "reason": {"kind": "turn"}, "rank": 30}),
         ),
     ];
     let input: Input = serde_json::from_value(json!({

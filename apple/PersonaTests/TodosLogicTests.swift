@@ -111,16 +111,19 @@ struct TodosLogicTests {
         let manualNeeds = try agent("manual_needs", kind: "herdr", byPersona: false, state: .needsYou)
         let spawned = try agent("spawned", kind: "herdr", byPersona: true)
         let other = try agent("other", kind: nil, byPersona: false)
+        // Opened by hand in Orca (a terminal or its own chat) is the same (#17056); Persona's own Orca Agent is not.
+        let orcaManual = try agent("orca_manual", kind: "orca", byPersona: false, state: .idle)
+        let orcaSpawned = try agent("orca_spawned", kind: "orca", byPersona: true)
         let todo = TodoItem(id: "t1", title: "Todo 1", doneAt: nil, createdAt: Date(), agents: [TodoItem.Agent(machineID: "m", sessionID: "on_todo")])
 
         let groups = TodosLogic.buildTodoAgentGroups(
-            sessions: [onTodo, manualIdle, manualNeeds, spawned, other], todos: [todo], isMuted: { _ in false })
+            sessions: [onTodo, manualIdle, manualNeeds, spawned, other, orcaManual, orcaSpawned], todos: [todo], isMuted: { _ in false })
         #expect(groups.map(\.key) == ["todo:t1", "todo:manual", "todo:none"])
         #expect(groups[1].name == "手动开的")
         #expect(!groups[1].folded)
-        #expect(groups[1].sessions.map(\.sessionID) == ["manual_needs", "manual_idle"])
+        #expect(groups[1].sessions.map(\.sessionID) == ["manual_needs", "manual_idle", "orca_manual"])
         #expect(groups[2].folded)
-        #expect(Set(groups[2].sessions.map(\.sessionID)) == ["spawned", "other"])
+        #expect(Set(groups[2].sessions.map(\.sessionID)) == ["spawned", "other", "orca_spawned"])
 
         // Nothing opened by hand: no empty section.
         let none = TodosLogic.buildTodoAgentGroups(sessions: [onTodo, spawned], todos: [todo], isMuted: { _ in false })

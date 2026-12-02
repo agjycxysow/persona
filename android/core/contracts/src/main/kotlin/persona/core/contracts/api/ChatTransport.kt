@@ -41,6 +41,12 @@ interface ChatTransport {
     suspend fun image(session: SessionKey, itemId: String): ByteArray
     suspend fun fullItem(session: SessionKey, itemId: String): Item
     /**
+     * Lazy read-only fetch of a historical conversation branch
+     * (`GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}?fold_work=1&lazy_images=1`, #18238).
+     */
+    suspend fun branch(session: SessionKey, branchId: String): ConversationBranch =
+        throw UnsupportedOperationException("History branch unavailable")
+    /**
      * Change Answer (POST /api/v1/interactions/{id}/reanswer `{answers}`, with the card's [manager]): the user's answers to a
      * question the assistant answered go to the Agent as a message. Not retried: the hub sends the same answer once.
      */

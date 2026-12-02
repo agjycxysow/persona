@@ -244,7 +244,7 @@ internal class FakeTerminal : TerminalTransport {
     override val connection = MutableStateFlow(ConnectionState.Online)
     override val features = MutableStateFlow(setOf("terminal_stream", "terminal_control", "terminal_scroll", "terminal_click"))
     override val events = MutableSharedFlow<ServerEvent>()
-    data class Subscription(val epoch: String?, val after: Int, val size: TerminalSize?, val takeover: Boolean)
+    data class Subscription(val epoch: String?, val after: Int, val size: TerminalSize?, val takeover: Boolean, val fit: Boolean = false)
     data class Input(val text: String, val scroll: Int, val at: TerminalCellPosition?)
     data class Keys(val keys: List<String>, val text: String)
     val subscriptions = mutableListOf<Subscription>()
@@ -255,6 +255,9 @@ internal class FakeTerminal : TerminalTransport {
     var unsubscribes = 0
     override fun subscribe(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean): Boolean {
         subscriptions += Subscription(epoch, after, size, takeover); subscribedKeys += key; return true
+    }
+    override fun subscribeFit(key: SessionKey, epoch: String?, after: Int, size: TerminalSize, takeover: Boolean): Boolean {
+        subscriptions += Subscription(epoch, after, size, takeover, fit = true); subscribedKeys += key; return true
     }
     override fun unsubscribe(key: SessionKey) { unsubscribes++ }
     override fun input(key: SessionKey, text: String, size: TerminalSize?, scroll: Int, at: TerminalCellPosition?, click: TerminalCellPosition?): Boolean {

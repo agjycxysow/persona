@@ -45,8 +45,15 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     /// The Agent preset the assistant chose, resolved when this task starts.
     var tier: String?
 
+    nonisolated struct Dispatch: Decodable, Hashable, Sendable {
+        var quotaNote: String?
+        enum CodingKeys: String, CodingKey { case quotaNote = "quota_note" }
+    }
+
+    var dispatch: Dispatch?
+
     enum CodingKeys: String, CodingKey {
-        case title, prompt, machine, cwd, launcher, model, permission, ultracode, readonly, why, error, queue, brief, schedule
+        case title, prompt, machine, cwd, launcher, model, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch
         case todoID = "todo_id", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with"
     }
 
@@ -98,6 +105,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         schedule = (try? c.decodeIfPresent(String.self, forKey: .schedule)).flatMap { $0?.isEmpty == false ? $0 : nil }
         scheduleTitle = (try? c.decodeIfPresent(String.self, forKey: .scheduleTitle)) ?? nil
         tier = try c.decodeIfPresent(String.self, forKey: .tier)
+        dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -139,7 +147,7 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
     var updatedAt: Date?
     /// A standing rule the hub suggests on this open plan (#4929, #5802): the owner started this kind three times. Filled
     /// in where the plan is read, never stored with it; a hub from before sends none.
-    var suggestion: RuleSuggestion?
+    var suggestion: TodoDecisionRuleSuggestion?
     /// The space of the conversation that made it ("health", a domain space's slug; nil: the assistant's own). Main's
     /// Needs You lists every open plan but Health's, which stay in Health. A hub from before sends none.
     var space: String?
@@ -175,6 +183,106 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
         guard let task = tasks.first(where: { $0.schedule != nil }), let id = task.schedule,
               tasks.contains(where: { !$0.isReadOnly }) else { return nil }
         return (id, task.scheduleTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+}
+
+nonisolated extension TaskPlan {
+    /// As the synthesized decoder, but a suggestion in a shape this build does not know is read as none: the plan stays.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id),
+                  conversation: try c.decode(String.self, forKey: .conversation),
+                  tasks: try c.decode([PlanTask].self, forKey: .tasks),
+                  state: try c.decode(State.self, forKey: .state),
+                  createdAt: try c.decodeIfPresent(Date.self, forKey: .createdAt),
+                  updatedAt: try c.decodeIfPresent(Date.self, forKey: .updatedAt),
+                  suggestion: (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil,
+                  space: try c.decodeIfPresent(String.self, forKey: .space),
+                  start: try c.decodeIfPresent(PlanStartView.self, forKey: .start))
+    }
+}
+
+/// User-facing refusal from `POST /api/v1/task-plans/{id}/start` when overlapping work is already tracked
+/// (HTTP 409, `code: "plan_overlap"`). Keeps the hub's localized plain-language message and resolves a navigable target
+/// from `todo_id` or `todo_url`.
+nonisolated struct PlanOverlapNotice: Equatable, Sendable {
+    var message: String
+    var todoID: String?
+    var todoTitle: String?
+    var todoURL: URL?
+
+    var hasTarget: Bool { todoID != nil || todoURL != nil }
+
+    init?(error: APIError) {
+        guard error.code == "plan_overlap" else { return nil }
+        let rawMessage = (error.userMessage ?? error.message).trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = rawMessage.isEmpty ? fallback : rawMessage
+
+        let explicitID = error.fields["todo_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = error.fields["todo_title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawURL = error.fields["todo_url"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.todoTitle = title?.isEmpty == false ? title : nil
+
+        let parsed = Self.parseTarget(todoID: explicitID, rawURL: rawURL)
+        self.todoID = parsed.todoID
+        self.todoURL = parsed.url
+    }
+
+    init(message: String, todoID: String? = nil, todoTitle: String? = nil, todoURL: URL? = nil) {
+        let trimmedID = todoID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = todoTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = message
+        self.todoID = trimmedID?.isEmpty == false ? trimmedID : nil
+        self.todoTitle = trimmedTitle?.isEmpty == false ? trimmedTitle : nil
+        self.todoURL = todoURL
+    }
+
+    /// Resolves a native to-do ID first (`todo_id`, then `/todos/<id>`, `/todos?id=…`, `persona://…` or
+    /// `http(s)://…/todos/<id>`), keeping a safe `http(s)` URL fallback for links that do not resolve directly.
+    static func parseTarget(todoID explicitID: String?, rawURL: String) -> (todoID: String?, url: URL?) {
+        let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeHTTPURL: URL? = {
+            guard !trimmedURL.isEmpty, let url = URL(string: trimmedURL),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty else { return nil }
+            return url
+        }()
+        if let id = explicitID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            return (id, safeHTTPURL)
+        }
+        guard !trimmedURL.isEmpty else { return (nil, nil) }
+        if trimmedURL.hasPrefix("/"), !trimmedURL.hasPrefix("//"),
+           let comps = URLComponents(string: trimmedURL), comps.scheme == nil, comps.host == nil,
+           let id = todoID(fromPath: comps.percentEncodedPath, query: comps.queryItems ?? []) {
+            return (id, nil)
+        }
+        guard let url = URL(string: trimmedURL) else { return (nil, nil) }
+        if let (page, _) = HubPageLink.appPage(url), case .todo(let id) = page, !id.isEmpty {
+            return (id, nil)
+        }
+        if let safeHTTPURL, let comps = URLComponents(url: safeHTTPURL, resolvingAgainstBaseURL: false) {
+            if let id = todoID(fromPath: comps.percentEncodedPath, query: comps.queryItems ?? []) {
+                return (id, safeHTTPURL)
+            }
+            return (nil, safeHTTPURL)
+        }
+        return (nil, nil)
+    }
+
+    private static func todoID(fromPath encodedPath: String, query: [URLQueryItem]) -> String? {
+        let parts = encodedPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let decoded = parts.map { $0.removingPercentEncoding }
+        guard !decoded.contains(nil) else { return nil }
+        let segments = decoded.compactMap { $0 }
+        if case .todo(let id)? = HubPageLink.page(path: segments, query: query), !id.isEmpty {
+            return id
+        }
+        if segments.count >= 2, segments[segments.count - 2] == "todos" {
+            let candidate = segments[segments.count - 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty { return candidate }
+        }
+        return nil
     }
 }
 
@@ -230,8 +338,13 @@ nonisolated struct FeedItem: Codable, Hashable, Identifiable, Sendable {
     /// The plan id (`plan`) or the todo id (everything else).
     var ref: String?
     var body: JSONValue?
+    /// Item ID this feed entry is attributed after when projected inside a historical branch (`after_item_id`, #18238).
+    var afterItemID: String? = nil
 
-    enum CodingKeys: String, CodingKey { case id, conversation, at, kind, ref, body }
+    enum CodingKeys: String, CodingKey {
+        case id, conversation, at, kind, ref, body
+        case afterItemID = "after_item_id"
+    }
 
     /// A plan card carries the plan in its body: drawn even when the `task_plan` event for it was missed or raced.
     var plan: TaskPlan? {
@@ -336,6 +449,43 @@ nonisolated struct FeedItem: Codable, Hashable, Identifiable, Sendable {
     /// `routed`: Persona wrote it to the task's agent (agent_send with a task, agent_interrupt's then, a rework; #1542), so
     /// it is drawn folded as Persona's (`AgentSentLine`), never as the user's bubble. What the user sent has no `from`.
     var sentByPersona: Bool { kind == .routed && string("from") == "assistant" }
+
+    /// `routed`: the hub relayed an answer of the user's to the task's agent (a decision option, a recommendation, or a
+    /// reply to a card; #3804, #19825), rather than words the user typed directly to the task. Drawn as a compact
+    /// expandable capsule (`AnsweredLine`), never as a right-aligned user bubble.
+    var relayedAnswer: Bool { kind == .routed && string("from") != "assistant" && string("relay") == "answer" }
+
+    /// Concise single-line label for a relayed answer (`routed` with `relay: "answer"`): uses the server's structured
+    /// `answer` field when present, and falls back in a language-agnostic way for historical records that only carry the
+    /// third-person prompt `text` (whose first non-empty line ends with `:` or full-width U+FF1A followed by the chosen
+    /// option or reply).
+    var relayedAnswerSummary: String? {
+        if let structured = answer?.trimmingCharacters(in: .whitespacesAndNewlines), !structured.isEmpty {
+            return structured
+        }
+        guard let text else { return nil }
+        var first: String?
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let header = first {
+                return header.hasSuffix(":") || header.hasSuffix("\u{FF1A}") ? trimmed : header
+            }
+            first = trimmed
+            if !(trimmed.hasSuffix(":") || trimmed.hasSuffix("\u{FF1A}")) {
+                return trimmed
+            }
+        }
+        return first
+    }
+
+    /// Full relayed prompt text shown when a relayed-answer capsule expands; nil when absent or blank.
+    var relayedAnswerDetail: String? {
+        guard relayedAnswer, let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
 
     /// `today`: the day's card (TodayBody).
     var today: TodayBody? {

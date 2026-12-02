@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// How much of the model's window the agent's latest reply used (#3289, the web's #2430 `lib/context-usage.ts`): the
 /// node reads it off the transcript (`Session.contextTokens` / `contextWindow`), the app works out the share.
@@ -29,19 +30,7 @@ nonisolated struct ContextUsage: Equatable, Sendable {
     /// 「还剩 61%」.
     var label: String { String(localized: "\(left)% left") }
     /// 「172K / 200K」 (for VoiceOver).
-    var detail: String { "\(Self.short(tokens)) / \(Self.short(window))" }
-
-    /// 172000 → "172K", 1000000 → "1M", 1260000 → "1.3M".
-    static func short(_ n: Int) -> String {
-        // A unit ends where its number would round to 1000: 999_600 is "1M", not "1000K". The M figure is rounded to
-        // one decimal before asking whether it is whole, so 1_960_000 is "2M", not "2.0M".
-        if n >= 999_500 {
-            let m = (Double(n) / 100_000).rounded() / 10
-            return (m == m.rounded() ? String(Int(m)) : String(format: "%.1f", m)) + "M"
-        }
-        if n >= 1000 { return "\(Int((Double(n) / 1000).rounded()))K" }
-        return "\(n)"
-    }
+    var detail: String { "\(TokenFormat.count(tokens)) / \(TokenFormat.count(window))" }
 }
 
 /// Session Info's context row, under the tokens: the share left in words and a thin bar; the warning colour from 80% used.

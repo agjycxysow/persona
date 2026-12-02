@@ -285,6 +285,18 @@ internal fun assistantTrayMaxHeight(
 
 private object AssistantTrayCardSlot
 
+private data class AssistantTrayDimensions(
+    val modifier: Modifier,
+    val horizontalPadding: Dp,
+    val expandedTopPadding: Dp,
+    val collapsedTopPadding: Dp,
+    val bottomPadding: Dp,
+    val verticalGap: Dp,
+    val cardPadding: Dp,
+    val minimumListHeight: Dp,
+    val screenHeight: Dp,
+)
+
 /** Real task/session/interaction projections, with one bounded panel above its permanent two-entry bar. [requests] are
  *  the cards this screen may show: the conversation's own, and its tasks' and Agents' (each goes to its task's or Agent's
  *  row; one that belongs to neither is not this conversation's). */
@@ -405,14 +417,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     // token margins around the bar. Measure the entry bar (and optional under-slot) first so an expanded tray card
     // only takes the remaining room and never squeezes the entry bar or pushes the composer below out of view when
     // the IME is up.
-    val horizontalPadding = Tokens.Space.m
-    val expandedTopPadding = Tokens.Space.xs
-    val collapsedTopPadding = Tokens.Space.xxs
-    val bottomPadding = Tokens.Space.xxs
-    val verticalGap = Tokens.Space.xs
-    val cardPadding = Tokens.Space.xs
-    val listBottomPadding = Tokens.Space.xs
-    val minimumListHeight = Tokens.MinTouch.android
+    val dimensions = AssistantTrayDimensions(modifier, Tokens.Space.m,
+        Tokens.Space.xs, Tokens.Space.xxs, Tokens.Space.xxs, Tokens.Space.xs, Tokens.Space.xs, Tokens.MinTouch.android, LocalConfiguration.current.screenHeightDp.dp)
     val expandedDecisions = remember { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(state.expanded) {
         if (state.expanded != AssistantTray.NeedsYou) expandedDecisions.clear()
@@ -420,9 +426,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val hasExpandedDecision = state.expanded == AssistantTray.NeedsYou && expandedDecisions.isNotEmpty()
     val density = LocalDensity.current
     val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val expandedTargetCap = minOf(
-        screenHeight * AssistantTrayTokens.expandedMaximumHeightFraction,
+        dimensions.screenHeight * AssistantTrayTokens.expandedMaximumHeightFraction,
         AssistantTrayTokens.expandedMaximumHeight,
     )
     val effectiveCap by animateDpAsState(
@@ -431,14 +436,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         label = "assistant-tray-cap",
     )
     AssistantTrayLayout(
-        modifier = modifier,
-        horizontalPadding = horizontalPadding,
-        expandedTopPadding = expandedTopPadding,
-        collapsedTopPadding = collapsedTopPadding,
-        bottomPadding = bottomPadding,
-        verticalGap = verticalGap,
-        cardPadding = cardPadding,
-        minimumListHeight = minimumListHeight,
+        dimensions = dimensions,
         maximumCap = effectiveCap,
         maximumListHeight = { trayChromeHeight ->
             val base = maximumHeightForChrome?.invoke(trayChromeHeight) ?: maximumHeight()
@@ -448,9 +446,9 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         state.expanded?.let { tray ->
             JCard(
                 Modifier.layoutId(AssistantTrayCardSlot).fillMaxWidth().testTag("assistant-tray-${tray.tag}"),
-                padding = cardPadding,
+                padding = dimensions.cardPadding,
             ) {
-                LazyColumn(contentPadding = PaddingValues(bottom = listBottomPadding)) {
+                LazyColumn(contentPadding = PaddingValues(bottom = Tokens.Space.xs)) {
                     item {
                         val count = when (tray) {
                             AssistantTray.NeedsYou -> needsCount
@@ -461,16 +459,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         TrayPanelHeader(
                             title = stringResource(tray.label),
                             countText = pluralStringResource(R.plurals.chat_tray_items, count, count),
-                            action = if (tray == AssistantTray.NeedsYou && approvals.isNotEmpty()) ({
-                                JTextButton(stringResource(R.string.chat_tray_approve_all), { onApprove(approvals) },
-                                    enabled = enabled && !busy, modifier = Modifier.testTag("assistant-approve-all"))
-                            }) else if (tray == AssistantTray.Running || tray == AssistantTray.Finished) ({
-                                JTextButton(stringResource(R.string.chat_tasks_dock_all, progress.size + standalone.size),
-                                    { host.sheet.value = TaskSheet.Board }, modifier = Modifier.testTag("assistant-task-board"))
-                            }) else if (tray == AssistantTray.HeldPushes) ({
-                                JTextButton(stringResource(R.string.chat_tasks_retry), { host.tasks.refreshPushIntercepts() },
-                                    enabled = !heldLoading, modifier = Modifier.testTag("assistant-held-retry"))
-                            }) else null,
+                            action = trayPanelAction(tray, host, approvals, progress.size + standalone.size, onApprove,
+                                enabled, busy, heldLoading),
                         )
                     }
                     when (tray) {
@@ -733,36 +723,83 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 }
             }
         }
-        // Content-width entries at the leading edge; overflowing trays or large fonts scroll with soft edge fades.
-        AssistantTrayBar(Modifier.testTag("assistant-tray-bar")) {
-            leading?.invoke()
-            // Finished is there while it has rows, or its tray is open (an emptied tray stays reachable till it closes)
-            for (tray in AssistantTray.entries.filter {
-                (it != AssistantTray.HeldPushes || showHeldEntry) &&
-                    (it != AssistantTray.Finished || entries.finished.isNotEmpty() || state.expanded == AssistantTray.Finished)
-            }) key(tray) {
-                // the open entry shows whole, its count and caret included, however far the row scrolls for it (the web's
-                // scrollIntoView): with three entries a phone's row can end in the middle of the last one
-                val reveal = remember { BringIntoViewRequester() }
-                val open = state.expanded == tray
-                LaunchedEffect(open) { if (open) reveal.bringIntoView() }
-                AssistantTrayEntry(stringResource(tray.label), when (tray) {
-                    AssistantTray.NeedsYou -> needsCount
-                    AssistantTray.Running -> entries.running.size
-                    AssistantTray.Finished -> entries.finished.size
-                    AssistantTray.HeldPushes -> heldGroups.total
-                }, when (tray) {
-                    AssistantTray.NeedsYou -> AssistantTrayTone.Pending
-                    AssistantTray.Running -> AssistantTrayTone.Progress
-                    AssistantTray.Finished -> AssistantTrayTone.Finished
-                    AssistantTray.HeldPushes -> AssistantTrayTone.Pending
-                }, open,
-                    stringResource(if (open) R.string.chat_tray_expanded else R.string.chat_tray_collapsed),
-                    { state.toggle(tray) }, Modifier.testTag("assistant-entry-${tray.tag}").bringIntoViewRequester(reveal),
-                    enabled = true)
-            }
-        }
+        AssistantTrayEntries(
+            state = state,
+            showHeldEntry = showHeldEntry,
+            needsCount = needsCount,
+            runningCount = entries.running.size,
+            finishedCount = entries.finished.size,
+            heldCount = heldGroups.total,
+            leading = leading,
+        )
         under?.invoke()
+    }
+}
+
+@Composable
+private fun trayPanelAction(
+    tray: AssistantTray,
+    host: AssistantTaskHost,
+    approvals: List<Pair<Interaction, Resolution>>,
+    dockCount: Int,
+    onApprove: (List<Pair<Interaction, Resolution>>) -> Unit,
+    enabled: Boolean,
+    busy: Boolean,
+    heldLoading: Boolean,
+): (@Composable RowScope.() -> Unit)? = when {
+    tray == AssistantTray.NeedsYou && approvals.isNotEmpty() -> ({
+        JTextButton(stringResource(R.string.chat_tray_approve_all), { onApprove(approvals) },
+            enabled = enabled && !busy, modifier = Modifier.testTag("assistant-approve-all"))
+    })
+    tray == AssistantTray.Running || tray == AssistantTray.Finished -> ({
+        JTextButton(stringResource(R.string.chat_tasks_dock_all, dockCount),
+            { host.sheet.value = TaskSheet.Board }, modifier = Modifier.testTag("assistant-task-board"))
+    })
+    tray == AssistantTray.HeldPushes -> ({
+        JTextButton(stringResource(R.string.chat_tasks_retry), { host.tasks.refreshPushIntercepts() },
+            enabled = !heldLoading, modifier = Modifier.testTag("assistant-held-retry"))
+    })
+    else -> null
+}
+
+@Composable
+private fun AssistantTrayEntries(
+    state: AssistantTrayState,
+    showHeldEntry: Boolean,
+    needsCount: Int,
+    runningCount: Int,
+    finishedCount: Int,
+    heldCount: Int,
+    leading: (@Composable () -> Unit)?,
+) {
+    // Content-width entries at the leading edge; overflowing trays or large fonts scroll with soft edge fades.
+    AssistantTrayBar(Modifier.testTag("assistant-tray-bar")) {
+        leading?.invoke()
+        // Finished is there while it has rows, or its tray is open (an emptied tray stays reachable till it closes)
+        for (tray in AssistantTray.entries.filter {
+            (it != AssistantTray.HeldPushes || showHeldEntry) &&
+                (it != AssistantTray.Finished || finishedCount > 0 || state.expanded == AssistantTray.Finished)
+        }) key(tray) {
+            // the open entry shows whole, its count and caret included, however far the row scrolls for it (the web's
+            // scrollIntoView): with three entries a phone's row can end in the middle of the last one
+            val reveal = remember { BringIntoViewRequester() }
+            val open = state.expanded == tray
+            LaunchedEffect(open) { if (open) reveal.bringIntoView() }
+            AssistantTrayEntry(stringResource(tray.label), when (tray) {
+                AssistantTray.NeedsYou -> needsCount
+                AssistantTray.Running -> runningCount
+                AssistantTray.Finished -> finishedCount
+                AssistantTray.HeldPushes -> heldCount
+            }, when (tray) {
+                AssistantTray.NeedsYou -> AssistantTrayTone.Pending
+                AssistantTray.Running -> AssistantTrayTone.Progress
+                AssistantTray.Finished -> AssistantTrayTone.Finished
+                AssistantTray.HeldPushes -> AssistantTrayTone.Pending
+            }, open,
+                stringResource(if (open) R.string.chat_tray_expanded else R.string.chat_tray_collapsed),
+                { state.toggle(tray) }, Modifier.testTag("assistant-entry-${tray.tag}").bringIntoViewRequester(reveal),
+                enabled = true)
+        }
     }
 }
 
@@ -774,30 +811,22 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
  */
 @Composable
 private inline fun AssistantTrayLayout(
-    modifier: Modifier,
-    horizontalPadding: Dp,
-    expandedTopPadding: Dp,
-    collapsedTopPadding: Dp,
-    bottomPadding: Dp,
-    verticalGap: Dp,
-    cardPadding: Dp,
-    minimumListHeight: Dp,
+    dimensions: AssistantTrayDimensions,
     maximumCap: Dp = AssistantTrayTokens.maximumHeight,
     noinline maximumListHeight: (Dp) -> Dp,
     content: @Composable () -> Unit,
 ) {
     val latestMax by rememberUpdatedState(maximumListHeight)
     val latestCap by rememberUpdatedState(maximumCap)
-    val policy = remember(
-        horizontalPadding, expandedTopPadding, collapsedTopPadding, bottomPadding, verticalGap, cardPadding, minimumListHeight,
-    ) {
+    val policy = remember(dimensions) {
         assistantTrayMeasurePolicy(
-            horizontalPadding, expandedTopPadding, collapsedTopPadding, bottomPadding, verticalGap, cardPadding, minimumListHeight,
+            dimensions.horizontalPadding, dimensions.expandedTopPadding, dimensions.collapsedTopPadding,
+            dimensions.bottomPadding, dimensions.verticalGap, dimensions.cardPadding, dimensions.minimumListHeight,
             maximumCap = { latestCap },
             maximumListHeight = { latestMax(it) },
         )
     }
-    Layout(content = content, modifier = modifier, measurePolicy = policy)
+    Layout(content = content, modifier = dimensions.modifier, measurePolicy = policy)
 }
 
 private fun assistantTrayMeasurePolicy(

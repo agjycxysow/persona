@@ -104,6 +104,15 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		params["defer_mcp"] = true
 	}
 	if h.agent() == agyAgent {
+		if err := p.Orchestrator.Validate(); err != nil {
+			return nil, nil, refusal("invalid_orchestrator_model", err.Error(), nil)
+		}
+		if orch := p.Orchestrator.Normalized(); orch != nil {
+			if p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
+				return nil, nil, refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
+			}
+			params["orchestrator"] = orch
+		}
 		ch, err := n.agyChannelFor(ctx, p.Launcher)
 		if err != nil {
 			return nil, nil, err
@@ -111,6 +120,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		if ch != nil {
 			params["channel"] = ch
 		}
+	} else if !p.Orchestrator.Empty() {
+		return nil, nil, errRuntimeUnsupported(h.label(), "Orchestrator")
 	}
 	var res struct {
 		Session json.RawMessage     `json:"session"`
@@ -208,11 +219,22 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 	if p.PermissionMode != "" {
 		mode = cmp.Or(s.PermissionMode, p.PermissionMode)
 	}
+	autoDegraded := p.PermissionMode == "auto" && s.PermissionMode == proto.ModeBypass
+	if autoDegraded {
+		s.AutoDegraded = true
+		n.setAutoDegraded(s.SessionID, true)
+	} else if p.PermissionMode != "" {
+		n.setAutoDegraded(s.SessionID, false)
+	}
 	launcher := cmp.Or(p.Launcher, s.Launcher, agyAgent)
 	if n.state.update(s.SessionID, func(st *sessionState) bool {
 		changed := false
 		if mode != "" && st.AppMode != mode {
 			st.AppMode = mode
+			changed = true
+		}
+		if p.PermissionMode != "" && st.AutoDegraded != autoDegraded {
+			st.AutoDegraded = autoDegraded
 			changed = true
 		}
 		if managedAgy && st.Launcher != launcher {
@@ -224,12 +246,13 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	n.state.put(s.SessionID, sessionState{
-		Launcher:    launcher,
-		Cwd:         cmp.Or(s.Cwd, p.Cwd),
-		Model:       cmp.Or(s.Model, p.Model),
-		ModelEffort: cmp.Or(s.Effort, p.Effort),
-		AppMode:     mode,
-		StartedAt:   time.Now().UTC(),
+		Launcher:     launcher,
+		Cwd:          cmp.Or(s.Cwd, p.Cwd),
+		Model:        cmp.Or(s.Model, p.Model),
+		ModelEffort:  cmp.Or(s.Effort, p.Effort),
+		AppMode:      mode,
+		AutoDegraded: autoDegraded,
+		StartedAt:    time.Now().UTC(),
 	})
 }
 
@@ -319,7 +342,7 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	if tell != nil && tell.peer != nil {
 		_ = tell.peer.Notify("runtime.driven", map[string]any{"session_id": s.SessionID})
 	}
-	n.publish(n.sessionList(context.Background(), false))
+	awaitList(n.publishSessionsSoon())
 	return &s, nil
 }
 

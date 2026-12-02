@@ -56,8 +56,8 @@ nonisolated struct AgentListOrder {
     }
 
     /// One order for every grouping (inside a space, a machine, and the sections of By Status): the view's rank
-    /// (`AgentView.rank`, docs/protocol/agent-states.md "Rank"), which the hub computes for every client: needs you, error,
-    /// working, done, idle, a muted one last in its phase. The app sorts by it and never derives its own; a row held in
+    /// (`AgentView.rank`, docs/protocol/agent-states.md "Rank"), which the hub computes for every client: error, needs you,
+    /// done, working, idle, a muted one last in its phase. The app sorts by it and never derives its own; a row held in
     /// the place it was shown in (`heldPlace`) keeps Done's place for it while it is seen.
     func rank(_ s: Session) -> Int {
         let muted = isMuted(s)

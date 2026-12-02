@@ -13,12 +13,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
-	"github.com/nwverse/persona/server/internal/compat"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -93,6 +92,7 @@ type Todo struct {
 	WaitState           *assistantwire.TaskWaitState `json:"wait_state,omitempty"`
 	runtimeAt           time.Time
 	runtimeObservedWait bool
+	runtimeBlock        *taskRuntimeBlock
 	// Stage is how far its work got (plan, develop, review, merge, deploy, verify; "" not known) and PRURL the PR it
 	// named, read off its agents' replies (reports.go, #2768); the apps draw the stage bar from them.
 	Stage    string        `json:"stage,omitempty"`
@@ -114,6 +114,8 @@ type Todo struct {
 	// until judged, and again once it is reopened or one of its agents starts a new turn. Clients that do not know it
 	// show the todo as ever.
 	Check *TodoCheck `json:"check,omitempty"`
+	// ResultReport is an optional read projection for one completed turn waiting to be reported.
+	ResultReport *taskResultReport `json:"result_report,omitempty"`
 	// Thread: the chat thread the todo is bound to (#5279, todo_thread.go); nil while it has none.
 	Thread *TodoThread `json:"thread,omitempty"`
 	// Source: where the todo was asked for when that is another chat (#6146, todo_source.go): the outcome is told
@@ -342,12 +344,17 @@ func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.loaded {
+		b.mu.Unlock()
 		return false, nil
 	}
 	err := s.loadTodosLocked(ctx)
-	return b.loaded, err
+	ok := b.loaded
+	b.mu.Unlock()
+	if ok {
+		s.armRecoveredTodoChanged()
+	}
+	return ok, err
 }
 
 func (s *Service) loadTodosLocked(ctx context.Context) error {
@@ -595,8 +602,18 @@ func (s *Service) quietTask(ctx context.Context, origin string) bool {
 // apps; db.ErrTodoNotFound when it is not there. The DELETE route and the code that must take back a todo it just
 // made (a topic that turned out to be taken, the lark module's thread_open.go) both go through it.
 func (s *Service) removeTodo(ctx context.Context, id string) error {
+	return s.removeTodoChecked(ctx, id, nil)
+}
+
+func (s *Service) removeTodoChecked(ctx context.Context, id string, check func(Todo) error) error {
 	s.todos.writing.Lock()
 	if current, ok := s.todoNow(id); ok {
+		if check != nil {
+			if err := check(current); err != nil {
+				s.todos.writing.Unlock()
+				return err
+			}
+		}
 		err := s.receivedFindingsCloseError(current, nil)
 		if err == nil {
 			err = s.investigationParentDeleteError(current)
@@ -617,6 +634,7 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 		}
 	}
 
+	var goneSnap *Todo
 	s.todos.mu.Lock()
 	if cur, ok := s.todos.todos[id]; ok {
 		if cur.RequireAcceptedAfter {
@@ -633,6 +651,8 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 		for _, sp := range cur.Spaces {
 			delete(s.todos.spacesByKey, sp.MachineID+"/"+sp.Space)
 		}
+		snap := copyTodoLocked(cur)
+		goneSnap = &snap
 		s.todoGone(cur)
 		s.todos.indexTodoLocked(cur, false)
 		delete(s.todos.todos, id)
@@ -640,6 +660,9 @@ func (s *Service) removeTodo(ctx context.Context, id string) error {
 	s.todos.mu.Unlock()
 	s.todos.writing.Unlock()
 
+	if goneSnap != nil {
+		s.todoGonePersist(goneSnap)
+	}
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
 	return nil
@@ -1146,6 +1169,7 @@ func (s *Service) todoRoutes() {
 	s.todoTimelineRoutes()
 	s.todoCausalTraceRoutes()
 	s.todoExternalRunRoute()
+	s.taskResultRoutes()
 	// GET /api/v1/todos: list all todos (newest created_at first), agents sorted (active first, then released); a todo
 	// waiting for the owner carries its ask (todo_ask.go), an open one nobody works on why (tasks_orphan.go); each its
 	// view, and the list its counts (todo_view_routes.go); to an extension's token without the to-dos it is not shown,
@@ -1192,7 +1216,7 @@ func (s *Service) todoRoutes() {
 			}
 		}
 		var sharedBlockers []assistantwire.TodoSharedBlocker
-		var board *todoBoardProjection
+		var board *assistantwire.TodoBoardProjection
 		var metadata assistantwire.TodoReadMetadata
 		var countRevision string
 		if !isExtension {
@@ -1213,7 +1237,7 @@ func (s *Service) todoRoutes() {
 					board.ProjectGroups = boardProjectGroups(list, p.repos, s.todoProjectTitles(ctx, p.facts))
 					board.PendingDecisions = s.pendingBoardDecisions(ctx, list)
 					if writes == s.trevision.writes.Load() {
-						countRevision = s.todoCountRevision(writes, cfg)
+						countRevision = s.todoCountRevision(writes, cfg, board.Counts)
 					}
 				}
 			}
@@ -1232,13 +1256,12 @@ func (s *Service) todoRoutes() {
 		}
 		apierr.WriteJSON(w, todosList{
 			TodoReadMetadata: metadata,
-			CountRevision:    countRevision,
+			TodoBoardRead: assistantwire.TodoBoardRead{
+				CountRevision: countRevision, SharedBlockers: sharedBlockers, Board: board,
+			},
+			TodoClosedWindow: assistantwire.TodoClosedWindow{ClosedNextCursor: closedNext, ClosedHasMore: closedHasMore},
 			Todos:            list,
 			Counts:           counts,
-			SharedBlockers:   sharedBlockers,
-			Board:            board,
-			ClosedNextCursor: closedNext,
-			ClosedHasMore:    closedHasMore,
 			Partial:          partial,
 		})
 	})
@@ -2285,6 +2308,9 @@ func (s *Service) writeTodoAgentLink(ctx context.Context, todoID, mid, sid, titl
 			target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: now, Title: title, Cwd: cwd,
 				Agent: agent, StartError: startError, Source: source, Via: via})
 		}
+		if source == "assistant_start" || source == sourceSpawned || source == sourceReview || source == "dispatched" {
+			s.recordAgentIntroduced(mid, sid)
+		}
 		target.UpdatedAt = now
 		if target.Supervision != nil && target.Supervision.Progress != nil && target.Supervision.Progress.Kind == upReportDone &&
 			(target.Supervision.Progress.machine != mid || target.Supervision.Progress.session != sid) {
@@ -2382,6 +2408,9 @@ func (s *Service) failTodoIf(ctx context.Context, id, reason string, keep func(T
 // began; false when the user got there first (done it, reopened it), it is gone, or it is a concern (never closed on
 // its own, concerns.go).
 func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time.Time, runs ...*db.TodoRun) (bool, error) {
+	if err := s.outboundCompletionError(ctx, id); err != nil {
+		return false, err
+	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return false, err
 	}
@@ -2399,15 +2428,16 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 		}
 	}
 	defer unlock()
+	s.refreshLogicalIndex()
+	if t, ok := s.todoNow(id); ok && t.DoneAt == nil {
+		if err := s.investigationCloseError(ctx, t); err != nil {
+			return false, err
+		}
+	}
 	guard := func() error {
 		if t, ok := s.todoNow(id); ok {
-			if err := s.taskCloseSnapshotError(t, time.Now()); err != nil {
+			if err := s.taskCloseSnapshotError(t, s.taskActivityNow()); err != nil {
 				return err
-			}
-			if t.DoneAt == nil {
-				if err := s.investigationCloseError(ctx, t); err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -2441,7 +2471,7 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 	var activityErr error
 	_, doneKeys, ok := s.setTodoRow(id, row, func(t *Todo) bool {
 		if st == nil {
-			if activityErr = s.taskCloseSnapshotError(*t, time.Now()); activityErr != nil {
+			if activityErr = s.taskCloseSnapshotError(*t, s.taskActivityNow()); activityErr != nil {
 				return false
 			}
 		}
@@ -2613,7 +2643,9 @@ var (
 // context block (<persona-context>, as older ones were, #3182).
 func cleanPromptTitle(prompt string) string {
 	s := strings.TrimSpace(prompt)
-	if contextLeadRe.MatchString(s) {
+	if _, end := compat.FindLeadingContextBlocks(s); end > 0 {
+		s = s[end:]
+	} else if contextLeadRe.MatchString(s) {
 		if loc := contextCloseRe.FindStringIndex(s); loc != nil {
 			s = s[loc[1]:]
 		} else if endTagIdx := strings.Index(s, ">"); endTagIdx != -1 {
@@ -2624,7 +2656,7 @@ func cleanPromptTitle(prompt string) string {
 	}
 	for _, line := range strings.Split(s, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !contextOpenRe.MatchString(trimmed) {
+		if trimmed != "" && !contextLeadRe.MatchString(trimmed) {
 			return trimmed
 		}
 	}

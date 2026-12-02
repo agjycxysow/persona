@@ -209,7 +209,7 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 		}
 	}
 
-	decodeGate := func(row map[string]any) *repoGate {
+	decodeGate := func(row map[string]any) *assistantwire.RepoGate {
 		t.Helper()
 		raw, ok := row["repo_gate"]
 		if !ok {
@@ -219,14 +219,15 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var g repoGate
+		var g assistantwire.RepoGate
 		if err := json.Unmarshal(b, &g); err != nil {
 			t.Fatal(err)
 		}
 		return &g
 	}
 
-	// Phase 1: todos_v2=false (default) -> repo_gate must be completely omitted on all rows.
+	// Phase 1: with todos_v2 off, repo_gate is omitted.
+	setTodosV2Enabled(t, s, false)
 	before := getTodosRaw()
 	for _, id := range []string{blockedID, readyID, refOnlyID, unboundID} {
 		if _, has := before[id]["repo_gate"]; has {
@@ -241,13 +242,13 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 	setTodosV2(true, false)
 	enabled := getTodosRaw()
 
-	wantBlocked := &repoGate{
+	wantBlocked := &assistantwire.RepoGate{
 		State:          repoGateBlockedCI,
 		TargetCount:    2,
 		ReadyCount:     1,
 		ReferenceCount: 1,
 		BlockingRepo:   "org/backend",
-		BlockingPR:     "https://github.com/org/backend/pull/101",
+		BlockingPr:     "https://github.com/org/backend/pull/101",
 		Reason:         "ci_failed",
 	}
 	if got := decodeGate(enabled[blockedID]); !reflect.DeepEqual(got, wantBlocked) {
@@ -257,7 +258,7 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 		t.Fatalf("blocked todo item repo_gate = %+v, want %+v", got, wantBlocked)
 	}
 
-	wantReady := &repoGate{
+	wantReady := &assistantwire.RepoGate{
 		State:          repoGateReady,
 		TargetCount:    2,
 		ReadyCount:     2,
@@ -268,7 +269,7 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 		t.Fatalf("ready todo repo_gate = %+v, want %+v", got, wantReady)
 	}
 
-	wantRefOnly := &repoGate{
+	wantRefOnly := &assistantwire.RepoGate{
 		State:          repoGateReferenceOnly,
 		TargetCount:    0,
 		ReadyCount:     0,
@@ -299,7 +300,7 @@ func TestTodosV2RepoGateHTTPGatingAndRollback(t *testing.T) {
 			continue
 		}
 		wait := full.waits[i]
-		if wait == nil || wait.URL != wantBlocked.BlockingPR ||
+		if wait == nil || wait.URL != wantBlocked.BlockingPr ||
 			!reflect.DeepEqual(wait.PrBlockers, []assistantwire.TodoWaitPRBlocker{assistantwire.TodoWaitPRBlockerChecksFailing}) {
 			t.Fatalf("bound gate did not keep its structured waiting evidence: %+v", wait)
 		}
@@ -418,6 +419,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 			t.Fatalf("task snapshot state = %q, want %q", got, want)
 		}
 	}
+	setTodosV2Enabled(t, s, false)
 	assertSnapshotState("PR 检查失败") // i18n-ignore: legacy task snapshot label
 
 	w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", `{"todos_v2":true,"expected_todos_v2":false}`)
@@ -435,8 +437,8 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 	}
 	var payload struct {
 		Todos []struct {
-			ID       string    `json:"id"`
-			RepoGate *repoGate `json:"repo_gate"`
+			ID       string                  `json:"id"`
+			RepoGate *assistantwire.RepoGate `json:"repo_gate"`
 		} `json:"todos"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
@@ -445,7 +447,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 	if len(payload.Todos) != 1 {
 		t.Fatalf("got %d todos, want 1", len(payload.Todos))
 	}
-	want := &repoGate{
+	want := &assistantwire.RepoGate{
 		State:          repoGateMissingPR,
 		TargetCount:    2,
 		ReadyCount:     0,
@@ -469,7 +471,7 @@ func TestTodosV2RepoGateUnlinkedTargetNeedsExplicitPR(t *testing.T) {
 	if err := json.Unmarshal(get.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.Todo.RepoGate["state"] != repoGateMissingPR || detail.Todo.RepoGate["target_count"] != float64(2) ||
+	if detail.Todo.RepoGate["state"] != string(repoGateMissingPR) || detail.Todo.RepoGate["target_count"] != float64(2) ||
 		detail.Todo.RepoGate["blocking_repo"] != nil || detail.Todo.RepoGate["blocking_pr"] != nil ||
 		detail.Todo.View.Section != assistantwire.TodoListSectionTodo || detail.Todo.Wait != nil {
 		t.Fatalf("bound to-do without delivery should stay in Todo with a pending gate: %+v", detail.Todo)

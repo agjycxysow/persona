@@ -25,6 +25,7 @@
   "waiting_for_hub": "ハブの復帰を待っています",
   "view_only": "このセッションは閲覧のみです",
   "ask_placeholder": "今日は{name}に何をお願いしましょうか〜",
+  "reply_placeholder": "{name}に返信…",
   "resume_placeholder": "メッセージを送るとコンピューターでこのセッションが再開されます…",
   "agent_placeholder": "今日は何をしましょうか〜",
   "queue_placeholder": "補足（キューに入れて送信）",
@@ -108,5 +109,7 @@
   "export": "会話を書き出す…",
   "side_sessions_count": "子セッション（{count}）",
   "side_sessions_needs_you": "子セッションが対応を待っています",
-  "open_agent_page": "Agent のページを開く"
+  "open_agent_page": "Agent のページを開く",
+  "ask_on_side": "子セッションで質問…",
+  "readonly_session_notice": "一時的な読み取り専用表示です。メッセージを送信するにはサインインしてください。"
 }

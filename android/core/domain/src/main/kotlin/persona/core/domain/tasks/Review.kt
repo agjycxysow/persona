@@ -8,6 +8,7 @@ import persona.core.contracts.Todo
 import persona.core.contracts.TodoState
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Session
+import persona.core.contracts.hasActiveStepView
 import persona.core.contracts.state
 
 // A task the main conversation supervises (#3124, docs/assistant/unified-entry.md "Supervision"): where its review stands and how each
@@ -87,7 +88,7 @@ fun Todo.shownState(
         if (isDone) TodoState.Done
         else {
             val cur = currentAgents
-            if (cur.isEmpty()) TodoState.NotStarted
+            if (cur.isEmpty()) if (hasActiveStepView()) TodoState.Working else TodoState.NotStarted
             else {
                 val states = cur.map { todoAgentState(it.key, lookup(it.key), pendingCards) }
                 val isStarting = cur.any { lookup(it.key)?.starting == true }

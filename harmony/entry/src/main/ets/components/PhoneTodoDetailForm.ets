@@ -33,7 +33,8 @@ export struct PhoneTodoDetailForm {
       tr('agent_time_just_now'),tr('kb_minutes_ago'),tr('kb_yesterday'))) : '';
   }
   private activeCount(): string {
-    return tr('todo_detail_agents').replace('{n}',String(this.workspace.selected.agents.filter(a => !a.releasedAt).length));
+    const count = this.workspace.selected.agents.filter(a => !a.releasedAt).length;
+    return count === 1 ? tr('project_agent_count_one') : tr('todo_detail_agents').replace('{n}', String(count));
   }
   private flag(field:string):boolean {
     return field==='due' ? this.editor.plan.hasDue : field==='allDay' ? this.editor.plan.allDay : this.editor.plan.hasReminder;
@@ -187,7 +188,7 @@ export struct PhoneTodoDetailForm {
   }
 
   build() {
-    Column({space:35}) {
+    Column({space:Tokens.spaceL}) {
       this.summary()
       Column() {
         this.toggleRow('due','todo_detail_due')
@@ -209,6 +210,6 @@ export struct PhoneTodoDetailForm {
         .animation(Motion.layout(nativeEnvironment.reduceMotion))
       if (this.workspace.selected.startError || this.workspace.selected.origin && !this.workspace.selected.agents.length)
         PhoneTodoStartSection({workspace:this.workspace})
-    }.width('100%').alignItems(HorizontalAlign.Start).padding({top:23})
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({top:0})
   }
 }

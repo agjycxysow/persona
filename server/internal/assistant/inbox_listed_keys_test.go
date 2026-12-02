@@ -79,6 +79,8 @@ var listedDrops = map[string]string{
 	"agent.interrupted_by_disable": "whether the off transition interrupted unfinished work, for one recovery pass",
 	"agent.deferred_at":            "when a held wake joined the eligibility queue",
 	"agent.wake_slot":              "the processing conversation's reserved slot",
+	"agent.task_match_of":          "#18841: the item's Last the task judge's match answers, so an older match never routes a newer event",
+	"agent.task_match_high":        "#18841: whether that match was an evidenced high-confidence one that may forward",
 	// Deterministic PR/Issue to-do auto-forward bookkeeping (inbox_forward.go: InboxTodoForward).
 	"todo_forward.last": "bookkeeping: the item's Last when deterministic auto-forward last acted",
 	// Each handoff's request bookkeeping (inbox_handling.go: InboxHandoff).
@@ -111,7 +113,7 @@ var listedDropsOpenPRs = map[string]string{
 }
 
 // listed() lists every key of a filled item but listedDrops, adds none, and computes the keys it owns (status, now,
-// version, mutes, conversation, the connector's avatar_url). Two items: one open (in a section) and one done.
+// version, mutes, conversation, the connector's avatar_url, the offers). Two items: one open (in a section) and one done.
 func TestListedKeys(t *testing.T) {
 	open := filledInboxItem(t)
 	open.DoneAt, open.MergedInto = nil, "" // open(): in a section, so listed() writes status
@@ -168,7 +170,7 @@ func TestListedKeys(t *testing.T) {
 			t.Errorf("listedDrops names %s, which InboxItem no longer has: drop the entry", p)
 		}
 	}
-	for _, key := range []string{"status", "now", "version", "mutes", "conversation", "connector.avatar_url"} {
+	for _, key := range []string{"status", "now", "version", "mutes", "conversation", "connector.avatar_url", "can_reply", "can_draft", "suggestion.actions"} {
 		if !slices.Contains(jsonPaths(t, open.listed()), key) {
 			t.Errorf("listed() does not write %s for the open item", key)
 		}

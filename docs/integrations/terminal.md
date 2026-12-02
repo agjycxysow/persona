@@ -632,7 +632,7 @@ with node methods `panes.close` / `panes.split` / `panes.agent` / `panes.git` / 
   Results and refusals are codes (#1888): success carries an `outcome` (`fetched`, `up_to_date`, `pulled`, `nothing_to_push`, `pushed`) that web and iOS say in their own strings, with an English `message` for older clients; each refusal is a coded 409 the hub words in the client's language (`rpc-errors`: `no_directory`, `detached_head`, `no_upstream`, `uncommitted_changes`, `not_fast_forward`, `push_rejected`; `pull_failed` / `push_failed` / `fetch_failed` carry git's words), the node's words as `detail`. **Pull** uses existing `gitPull`: fast-forward only, reject uncommitted changes; **Fetch** `git fetch --no-recurse-submodules`.
   **Push** asks first in every client (#1883, like the Git panel's Push; Pull and Fetch don't change the remote and run at once). It requires branch/upstream and pending commits (otherwise the `nothing_to_push` outcome), explicit `refs/heads/<branch>:<upstream branch>` without `+`, preventing force push even if `remote.<name>.push = +…` is configured. A remote that rejects a branch behind it is `push_rejected` (pull first; git's words in `detail`).
   All timeout after 60 seconds, don't prompt for passwords (`GIT_TERMINAL_PROMPT=0`, askpass `false`), retain only last 2 KB output.
-- **iOS / Mac** (#3098): Agent-row long-press menus add Split, Git, Close Tab; space ⋯ adds Run Agent Here…, Git, same routes (`docs/apple/ios.md`, "Information architecture"). No standalone terminal; shell pane chosen in Run Agent Here… sheet.
+- **iOS / Mac** (#3098): Agent-row long-press menus add Split, Git, Close Tab; space ⋯ adds Run Agent Here…, Git, same routes, each where the host's `abilities` say it works, with the web's table for an older node (#17056; `docs/apple/ios.md`, "Information architecture"). No standalone terminal; shell pane chosen in Run Agent Here… sheet, which lists the free shells of the space's own host (herdr or Orca) and opens its new tab there.
 - **Apple errors** (#3586): an uncoded node refusal reaches the hub as 502 `internal`. `APIClient.nodeAction` marks that call so the existing sheet / toast keeps the node's actionable reason; other `internal` 5xx responses stay generic instead of exposing private exceptions.
 - **Coded since #17057**: the node's refusals and failures here are coded (`tab_gone`, `pane_gone`, `tab_close_failed`, `pane_close_failed`, `pane_split_failed`, `tab_name_invalid`, Run Agent Here's `pane_has_agent`, `pane_not_at_prompt`, `pane_foreground_unknown`, `pane_directory_unknown`, a host's `unsupported`), so the hub answers a 409 worded in the client's language with the engine's own words as `detail` (`docs/integrations/engines.md`, "Refusals in the reader's language"); an older node's still reach it as 502 `internal`.
 - **Measured** (herdr 0.9.5, local temporary tab): `go test -tags herdrlive -run TestLiveMenuActions ./internal/herdr/` (`HERDR_LIVE_WORKSPACE=<workspace id>`) creates/renames tab, splits twice, closes pane/tab, matching fake herdr node tests.
@@ -696,8 +696,9 @@ These suggestions apply only to creation and do not establish ownership for clos
   - **Conflicts Orca does not fail on are stopped by the node**: for a branch checked out in another worktree, or a folder that exists (an empty one too), Orca 1.4 does not fail but quietly makes `<branch>-2` in `<name>-2` (measured on Orca 1.4.250 on 2026-11-05; `branchIntent` does not prevent it).
     So the node reads `git worktree list --porcelain` first (and creates nothing when it cannot), answers "branch … is already checked out at …" for a branch in use, and refuses an existing checkout path (an empty directory git could use, Orca cannot); Orca is not called in either case.
     An answer on another branch all the same (checked out elsewhere meanwhile, or Orca's own folder setting taken) is an error naming what Orca made and where (nothing is deleted), not a success.
-  - **A directory-level workspace is no worktree** (#13363): when the repository's checkout is itself open as an Orca worktree, `worktree.create` answers ok without running `git worktree add` or making a branch: a directory-level workspace in that existing checkout (id `<repo id>::<path>::workspace:<uuid>`, `path` the checkout's, `branch` and `head` empty).
-    The node tells it by the id, or by the source workspace's own checkout coming back as `path` (compared with links resolved), for a named branch and an automatic one alike, and answers `worktree-composer.orca_directory_workspace` in the request's language: what Orca made, where, why, and that a task can start without a worktree of its own (`workspace: "none"`). Nothing falls back to that by itself, and nothing is deleted. Orca's behavior here, and its refusal of a repository selector through a linked path, are left to Orca (the node selects by `id:`).
+  - **A folder project's worktree is made with Git** (#13363): Orca holds each repository as a Git project or as a *folder* project (`repo.show`'s `kind`), and keeps that kind: a later `repo.add` of the same folder as Git answers with the folder project. For a folder project, even one whose folder is a Git checkout, `worktree.create` answers ok without running `git worktree add` or making a branch, whatever the selector (`id:`, `path:`) or `branchIntent`: a directory-level workspace in the existing checkout (id `<repo id>::<path>::workspace:<uuid>`, `path` the checkout's, `branch` and `head` empty), with a terminal open in it (measured on Orca 1.4.277 and 1.4.284 on 2026-11-30, isolated runtimes).
+    So the node asks `repo.show` first and does not ask a folder project for a worktree. It makes the worktree as herdr's Git fallback does, after the checks above (`git worktree add` on the asked branch: an existing one as it is, else a new one from the source workspace's HEAD), then has Orca take the checkout in: `repo.add` makes it a Git project of its own, rooted at the checkout, and `worktree.set` lists it under the source workspace (`parentWorktree`) with a comment saying why (`worktree-composer.orca_folder_project_note`, in the request's language). The answer is that project's worktree, on the asked branch, and the Agent starts there, never in the source checkout. A checkout Orca does not take in is kept, and the error says where (`orca_folder_project_unlisted`).
+    An Orca whose `repo.show` does not tell the kind is asked as before; a directory-level workspace in its answer (told by the id, or by the source workspace's own checkout coming back as `path`, compared with links resolved) gets the same Git worktree for a named branch. For an automatic name, whose branch prefix and generated name are Orca's, it is the error `worktree-composer.orca_directory_workspace` instead. The directory-level workspace such an Orca made stays (nothing in the user's checkout is deleted). Orca can turn a folder project into a Git one (`repo.update {kind: "git"}`, refused while the project has other directory-level workspaces), but that changes the user's project and is the user's call, so the node never does it. Orca's refusal of a repository selector through a linked path is left to Orca (the node selects by `id:`).
 - **Delegate to Paseo** (#6295, `node/runtimeworkspaces.go`): on a Paseo Git workspace (web only), the bridge has Paseo make the worktree as a workspace of
   its own (runtime `workspace.create`, Paseo's `workspace.create.request`), after the node's guards below. The folder is Paseo's: prepare's `path` is
   Paseo's worktrees folder for the repository and the checkout path must be in it (only its last element can be chosen, taken as Paseo names a folder:
@@ -714,12 +715,12 @@ These suggestions apply only to creation and do not establish ownership for clos
   Creation shows spinner and disables dismissal; failure inside dialog ("Couldn't create worktree: …"), missing old-hub/node API says "Persona on this computer is too old; update to create worktrees". Success: toast, reload tree, open new workspace terminal.
 - **iOS / Mac** (#3099): space ⋯ in Agents list has New Worktree…, same two routes/form rules (`WorktreeForm`); success opens New Chat prefilled with new workspace instead of terminal (`docs/apple/ios.md`, "Information architecture").
 - **Tests**: `node/worktree_test.go` (real Git + fake herdr: prepare repo name/branch/config directory/linked worktree/detached HEAD/nonrepo; herdr creation with new/existing branches; rejected paths/branches never touch herdr; Git errors; Git fallback/repeated checkout; `panes.list` includes `worktree`),
-  `node/hostorca_worktree_test.go` (real Git + a fake Orca whose `worktree.create` behaves like Orca 1.4: Orca's default folder; a new branch from the source workspace's branch, under it, not activated, to the terminal Orca opened; an existing branch without a base; a detached HEAD's commit; a branch in use and an existing empty folder refused without asking Orca; Orca's own folder taken as it is; a renamed branch is an error; a directory-level workspace, by its id or by the source's own path through a link, is an error saying so, named or automatic; a workspace Orca does not list),
+  `node/hostorca_worktree_test.go` (real Git + a fake Orca whose `worktree.create` behaves like Orca 1.4: Orca's default folder; a new branch from the source workspace's branch, under it, not activated, to the terminal Orca opened; an existing branch without a base; a detached HEAD's commit; a branch in use and an existing empty folder refused without asking Orca; Orca's own folder taken as it is; a renamed branch is an error; a folder project's worktree made with Git and taken in by Orca under the source workspace, Orca not asked, or after its directory-level workspace told by the id, and kept with an error naming it when Orca does not take it in; an automatic create's directory-level workspace, by its id or by the source's own path through a link, an error saying so; a workspace Orca does not list),
   `herdr/worktrees_test.go` (config parsing, slug, folder name, socket args, CLI fallback), `hub/panes_test.go` (permissions, named fields only), `web/src/lib/worktree.test.ts`, `node-actions.test.ts`, `node-palette.test.ts`, `views/NewWorktree.test.tsx`.
 
 ### Advanced Orca worktree actions
 
-The local Orca adapter also provides a capability-gated composer, GitHub issue/PR source lookup, sparse presets and preview-confirmed workspace removal. The exact HTTP fields, adapter/runtime capability distinction, receipt handling and deletion reconciliation are specified in [the protocol](../protocol/protocol.md#orca-worktree-composer-and-removal). Legacy branch/path creation remains available. Removal keeps branches by default, unregisters folder workspaces without deleting their directories, and requires a fresh instance-bound preview when identity or dirty content changes. A background acknowledgement is not completion; clients reconcile without automatically repeating the destructive request.
+The local Orca adapter also provides a capability-gated composer, GitHub issue/PR source lookup, sparse presets and preview-confirmed workspace removal. The exact HTTP fields, adapter/runtime capability distinction, receipt handling and deletion reconciliation are specified in [the protocol](../protocol/protocol.md#orca-worktree-composer-and-removal). Legacy branch/path creation remains available. Removal keeps branches by default, unregisters folder workspaces without deleting their directories, removes a folder project's worktree the node made with Git by git and has Orca forget its project (#13363), and requires a fresh instance-bound preview when identity or dirty content changes. A background acknowledgement is not completion; clients reconcile without automatically repeating the destructive request.
 
 The sidebar also offers **Close workspace** for herdr. Confirmation ends its terminals and keeps the directory, files
 and branches, including a main checkout or a workspace whose directory has disappeared. A linked Git checkout also
@@ -764,6 +765,10 @@ A new agent can start in a Git worktree of its own, so agents on the same reposi
   an SSH target's), wherever Orca's workspace folder is; `worktree/remove` then has Orca remove it (`worktree.rm`, Orca's archive hooks run,
   the branch kept unless `delete_branch`), after the guards above. An Orca without `worktree.remove-branch-policy.v1` leaves it to git, as
   before. New Agent on the web and Android offers the switch for a picked Orca workspace too, and the start goes into the worktree Orca made.
+  A repository Orca holds as a folder project gets its worktree from Git, taken in by Orca as a project of its own (section 23's
+  folder-project bullet, #13363). Orca's `worktree.rm` refuses a project's own folder ("Refusing to delete protected worktree
+  path", Orca 1.4.277 and 1.4.284), so `worktree/remove` removes such a worktree with git, after the same guards, and then has Orca forget
+  that project (`repo.rm`, which keeps files; `orcaProjectRootAt` in `node/hostorca_agentworktree.go`).
 - All three are full-device routes like section 23's, and extension tokens never reach them. The body is read field by field, plus the two switches (`flags`, booleans only).
 
 ## 24. Full herdr UI: a PTY client, switchable beside Single pane (#2357)
@@ -1237,3 +1242,116 @@ under 1 % of one core more (Orca and the node together). Each read is also one r
   the alternate screen as before; `refresh_ms` for Orca and not herdr; where the screen begins in the output). The fake
   runtime (`orcarttest`) answers tail and cursor reads as Orca 1.4.277 does, its 32 KiB cut included.
 - `orcart`: `TestReadTailAndLog`. Web: `lib/terminal.test.ts` ("history anchor", "poll pace").
+
+## 32. Orca terminals at the phone's size (#19324)
+
+On herdr, taking control of a terminal from the phone gives its programs the phone's grid (section 11). Orca streams
+nothing over its local socket (section 31), so an Orca terminal was only read at the computer's size: a 120-column
+screen arrived shrunk or wrapped. Orca's local socket does have the sizing its own phone app uses, as plain requests
+(checked on isolated Orca 1.4.277 and 1.4.284 runtimes):
+
+| Request | What it does |
+| --- | --- |
+| `terminal.resizeForClient {terminal, mode: "mobile-fit", cols, rows, clientId}` | The terminal takes `cols × rows` (Orca keeps 20–1024 × 8–500) for that client; Orca's window shows it as phone-fitted. The answer has the size given and `previousCols` / `previousRows` (the computer's size for a first fit, the last fit's for a fit over a fit). |
+| `terminal.resizeForClient {terminal, mode: "restore", clientId}` | The size from before the first fit comes back. Refused with `no_active_override` when no fit is on the terminal (it was taken back, never made), `not_override_owner` when another client's is, `no_connected_pty` when the terminal has no process. |
+| `terminal.restoreFit {terminal}` | What the person at the computer does (Orca's restore): any fit goes, the computer's size comes back. A later `restore` answers `no_active_override`. |
+| `terminal.getDisplayMode {terminal}` | `{mode, isPhoneFitted}`: a desktop Orca's `auto` turns `desktop` after its restore (a headless Orca is `desktop` throughout); `isPhoneFitted` is Orca's own phone app (its streaming viewers), never a socket client's fit. |
+| `terminal.getAutoRestoreFit {}` | Orca's own setting for giving a fit back after its phone app leaves (`ms`, or `null`: off). Persona only reads it: it applies to Orca's phone app and paired devices, never to a fit made over the socket (checked on 1.4.284 with it at 5 s: a socket fit stayed). |
+
+### What has control
+
+The same action as on herdr: an app that drives the terminal (`terminal_subscribe` with `control`) and says it can
+drive one by reading its screen (`fit: true`, feature `terminal_fit`). Android says so, and the web on a touch device
+(`(pointer: coarse)`, #19343, "The web" below); a desktop browser does not, and keeps the computer's size (the fit is
+Orca's phone mode), and iOS follows in #17056. Watching without control keeps the computer's size.
+
+### The web (#19343)
+
+The terminal panel (`web/src/views/session/terminal/feed.ts`) types into any terminal it reads by screen (an Orca
+terminal, or a node or herdr too old to stream), as Android and iOS do: what xterm and the key bar make goes through
+`POST …/keys` as text and key names (`web/src/lib/terminal-keys.ts`: the bytes turned back into the names `encodeKey`
+makes bytes of, ESC before a character read as alt, reports no key stands for left out). One request is on its way at
+a time; what is typed meanwhile rides in the next (text first, then keys; a backspace takes back text not sent yet,
+Android's `KeyBatcher`), and the screen is read again as soon as one is through, at the node's quicker pace for a while.
+A request the hub refuses (the node's typing gate: a shell in front of an Orca terminal takes no typed text) drops what
+waits behind it and says so in a toast with the hub's words. A pane address has no session, so it takes no `/keys`
+and is never fitted.
+
+The panel's **Control (type)** / **Watch** switch decides whether keys go in, as for a stream. On a touch device, a hub
+with `terminal_fit` and `terminal_control`, every control subscription says `fit: true` (a node that streams the
+terminal pays no attention); `fitted` gives the switch the phone's grid in its hint (`data-grid`), the screen is read
+at that size, and xterm keeps it while the panel changes size (the panel scrolls over it: one fit per drive). Like
+driving a stream, a fitted terminal reads no history above its screen. `taken`
+(someone at the computer took it back, Orca's phone app, another device) shows the hub's words with **Take control**,
+which asks for the fit again (with `takeover`); nothing fits it again on its own. `busy` (Orca's phone app has it)
+asks first, as for a herdr terminal, in words about a phone app holding it once the terminal is read by screen (the
+words name no engine). A fit nobody answers within ten seconds is given up at the hub and asked again at the backoff's
+turn, as a stream's subscription is.
+The size goes back on **Watch** (a subscription without `control`), on leaving the panel (`terminal_unsubscribe`), on
+`pagehide` (the page closing or going into the back-forward cache; `pageshow` from it, and a new connection's `hello`,
+ask for the fit again) and when the socket closes. A desktop browser reads the screen at the panel's width and types
+at the computer's size.
+
+### Route
+
+```
+App ──terminal_subscribe {control:{cols,rows}, fit:true}──▶ hub ──terminal.watch {control:{cols,rows,fit:true}}──▶ node ──resizeForClient mobile-fit──▶ Orca
+App ◀──terminal_control {state:"fitted", cols, rows}────── hub ◀──{cols, rows, control:true, fitted:true}──────── node
+other apps ◀──terminal {unsupported:true}: read the screen
+```
+
+- No frames come. The driving app reads the screen (`GET …/screen`, at Orca's quick pace while it changes, section
+  31) at its own size, and types through `POST …/keys` as before: the typing gate stays Orca's (`docs/integrations/orca.md`,
+  Mapping, "Type without Enter"), so a plain shell still takes no typed text from the phone.
+- One fit per terminal per drive. A later size from the app (the keyboard, a rotation) is not fitted: a terminal the
+  person at the computer took back is never fitted against them by a resize. Another device taking control is a drive
+  of its own (fitted to it, with no size given back in between, as herdr's handover).
+- An app that does not say `fit` (a desktop browser's panel, which asks for control by default) asking for a terminal
+  fitted to a phone cannot take it: it reads the screen at the phone's size, and the phone keeps it.
+- Orca's own phone app having the terminal (`isPhoneFitted`) is `attach_busy`: the app asks before it takes it over
+  (`takeover`), as for a herdr terminal another client holds.
+- The fit is made under Persona's client id (`persona`), the same on every run, so the node that restarts can give back
+  what an earlier run fitted.
+
+### Release
+
+The node gives the size back (`restore`) on every way the drive ends: the app lets go or leaves the page, goes to the
+background or is killed (`terminal_unsubscribe`, the connection closing, the hub's ping), a watch without control
+replaces it, the hub's connection to the node ends (a hub or node restart), the lease runs out (no `terminal.keepalive`
+for 75 s), the engine set changes, the terminal closes. `restore` answering that nothing of Persona's is on the
+terminal counts as given back.
+
+- **Taken back at the computer** (Orca's restore, its window laying the terminal out again): every 2 s the drive checks
+  the window size of the terminal's tty (the shell's, from `terminal.inspectProcess`), and on a desktop Orca its display
+  mode turning `desktop`. The drive then ends as `taken` (`terminal.end` `taken_back`: "Someone at the computer took
+  this terminal back" in the app; Orca's phone app fitting it ends it as taken by another program) and is not fitted
+  again until someone takes control again.
+- **Never left at the phone's size**: before the fit, the node writes it to `terminal-fits.json` in its directory
+  (there only while a fit is), and drops it once given back. A node killed before it gave one back finds it when it
+  starts again and gives it back first, through Orca even when the machine's engine set no longer holds it; a record
+  Orca cannot be asked about yet (not running) is tried again every minute and dropped after a day. A record that cannot
+  be written means no fit is made.
+- One limit: Orca keeps fits in memory. An Orca restarted while a terminal is fitted has no fit to give back
+  (`no_active_override`), and its terminal daemon may keep the phone's size until Orca's window lays the terminal out
+  again.
+- An Orca without `terminal.resizeForClient` (`method_not_found`) keeps the plain view, and the host stops offering it
+  for that runtime.
+
+### Tests
+
+- Node (`terminal_fit_test.go`, the fake runtime checking every request against Orca's schema): the fit and its record,
+  unwatch, a watch without control, the connection ending, the lease, keepalives holding it, taken back by size and by
+  display mode, the terminal closing, an engine switch, an Orca without the method, an app that does not say `fit`,
+  Orca's phone app (busy, takeover), the handover, a record an earlier run left (also without Orca in the engine set),
+  Orca down during the sweep, no record no fit.
+- Hub (`terminal_fit_test.go`): fitted for the driver and plain for the others, keepalive kept, the driver leaving, the
+  last app leaving, no fit without `fit`, an app that cannot drive it kept off it, taken back, the next device, busy and
+  takeover.
+- `orcart`: `TestFitAndUnfit`, `TestAutoRestoreFitIsRead`, `TestFitOnAnOlderOrca`. `orcaiso`:
+  `TestOrcaIsolatedFitAndGiveBack` (the tty's size follows the fit and comes back; Orca's restore noticed).
+- Android: `TerminalFitTest`, `TerminalFitShotsTest`, `HubTerminalTransportTest`, `RealtimeContractTest`.
+- Web: `web/src/lib/terminal-keys.test.ts` (bytes to key names, every key bar key back to its name, the batching),
+  `web/src/views/session/terminal/feed-screen.test.ts` (typing through `/keys` on a desktop and a touch device, one
+  request at a time, a refusal, Watch, a pane address; the fit asked only on touch with `terminal_fit`, read at the size
+  given, Watch / Control, `pagehide` / `pageshow`, a new connection, taken back, Orca's phone app, an unanswered fit),
+  and the browser check `web/e2e/orca-terminal-typing.mjs` (390 and 1440 wide, light and dark).

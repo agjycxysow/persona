@@ -5,6 +5,7 @@ import { Colors } from '../design/Colors';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
 import { Haptics } from '../platform/Haptics';
+import { SpeedOption } from '../core/ModelSpeed';
 
 @ComponentV2
 export struct SessionComposerModeChip {
@@ -24,7 +25,7 @@ export struct SessionComposerModeChip {
   }
   aboutToAppear():void { this.update(); }
   aboutToDisappear():void { this.close(); this.modes.clear(); }
-  @Monitor('model.selected','model.sessions','model.connected','model.profile','active') changed():void { this.update(); }
+  @Monitor('model.selected','model.sessions','model.conversations','model.connected','model.profile','active') changed():void { this.update(); }
   private close():void { if (this.opened) { this.opened=false; if (!this.custom) this.onMenu(false); } }
   private level(key:string):string { return ['auto','low','medium','high','xhigh','max'].includes(key) ? tr(key) : key; }
   private description():string {
@@ -67,6 +68,23 @@ export struct SessionComposerModeChip {
           MenuItem({content:this.level(e)}).selectIcon(true).selected(this.modes.currentEffort(this.model)===e)
             .enabled(!this.modes.saving).id('chat.mode.effort.'+e).onClick(() => this.change('effort',e))
         },(e:string) => e)
+      }
+      if (this.modes.speedOptions(this.model).length) MenuItemGroup({header:tr('session_speed')}) {
+        ForEach(this.modes.speedOptions(this.model),(opt:SpeedOption) => {
+          MenuItem({
+            content: opt.id === 'priority' ? `${tr(opt.titleKey)} · ${tr(opt.detailKey)}` : tr(opt.titleKey)
+          })
+            .selectIcon(true)
+            .selected(this.modes.currentServiceTier(this.model)===opt.id)
+            .enabled(!this.modes.saving && !this.modes.speedUnavailable(this.model))
+            .id('chat.mode.speed.'+opt.id)
+            .onClick(() => this.change('service_tier',opt.id))
+        },(opt:SpeedOption) => opt.id)
+        MenuItem({
+          content: this.modes.speedUnavailable(this.model)
+            ? tr(this.modes.speedUnavailable(this.model))
+            : tr('session_speed_applies_next_turn')
+        }).enabled(false)
       }
       if (this.modes.modeValues(this.model).length) MenuItem({content:tr('permission_mode'),builder:this.permissions}).id('chat.mode.permissions')
     }

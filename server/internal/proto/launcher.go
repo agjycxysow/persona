@@ -7,9 +7,11 @@ import (
 )
 
 type Launcher struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"base_url"`
-	Model   string `json:"model"`
+	Name string `json:"name"`
+	// QuotaScope is the opaque execution account instance advertised by the node.
+	QuotaScope string `json:"quota_scope,omitempty"`
+	BaseURL    string `json:"base_url"`
+	Model      string `json:"model"`
 	// Source: "zshrc" (a function in the machine's ~/.zshrc), "path" (a wrapper script on its PATH, node/pathlaunchers.go), "persona" (managed in Settings › Models, the manager's assistant/models_launchers.go) "claude_desktop" (claude-desktop, a new session in Claude's desktop app, node/claudedesktop_new.go) or "codex_app" (codex-app, a new chat in the Codex App, node/codexapp_new.go). Empty
 	// from an older node: zshrc.
 	Source string `json:"source,omitempty"`
@@ -61,7 +63,17 @@ type Launcher struct {
 	// BuiltinCompanion: this runtime launcher is backed by the node's own built-in Antigravity companion (wrapping the
 	// local `agy` CLI), not an external runtime. Set only by the node when the verified built-in companion registers.
 	BuiltinCompanion bool `json:"builtin_companion,omitempty"`
+	// InboxPolicy: this verified built-in companion enforces Persona's Inbox origin attestation and isolation policy
+	// on origin:inbox. Set only by the node when all built-in companion and local environment requirements hold.
+	InboxPolicy bool `json:"inbox_policy,omitempty"`
+	// GuestIsolation: this verified runtime enforces Persona's Guest isolation attestation and policy contract
+	// (stripped built-in tools, isolated owner setup, strict MCP allowlist, and deterministic teardown) for guest
+	// conversations such as meeting.room (#20011). Set only by the node when attestation requirements hold.
+	GuestIsolation bool `json:"guest_isolation,omitempty"`
 }
+
+// SourceCodexApp is Launcher.Source for the Codex desktop app launcher ("codex-app").
+const SourceCodexApp = "codex_app"
 
 // StartInstead is what a new session's start asked for and does not run with, as an engine runtime that runs only its
 // own launchers answers session.start (caps.same_kind, Paseo; docs/integrations/paseo.md "A launcher Paseo does not
@@ -97,12 +109,15 @@ type LauncherDetail struct {
 
 // LauncherCheck is one "Test" run: a real one-word request through the launcher.
 type LauncherCheck struct {
-	OK     bool   `json:"ok"`
-	Agent  string `json:"agent,omitempty"`
-	Model  string `json:"model,omitempty"` // which model answered
-	Answer string `json:"answer,omitempty"`
-	Millis int    `json:"millis"`
-	Error  string `json:"error,omitempty"`
+	QuotaScope string `json:"quota_scope,omitempty"`
+	OK         bool   `json:"ok"`
+	// NotLoggedIn reports that a native sign-in channel has no local login credentials (zero-request local probe).
+	NotLoggedIn bool   `json:"not_logged_in,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	Model       string `json:"model,omitempty"` // which model answered
+	Answer      string `json:"answer,omitempty"`
+	Millis      int    `json:"millis"`
+	Error       string `json:"error,omitempty"`
 	// AssistantTurn: the check ran as the assistant runs a turn of conversation (launchers.check assistant_turn, a node
 	// with launcher_check_assistant_turn, Claude Code launchers only); absent, it was the plain check.
 	AssistantTurn bool `json:"assistant_turn,omitempty"`
@@ -157,6 +172,19 @@ type LauncherModel struct {
 	Model string `json:"model"`
 }
 
+// LocalCLIDefault summarizes the local CLI configuration default (for unmanaged launchers) without exposing absolute $HOME paths.
+type LocalCLIDefault struct {
+	Model          string              `json:"model,omitempty"`
+	ModelName      string              `json:"model_name,omitempty"`
+	Effort         string              `json:"effort,omitempty"`
+	OriginFile     string              `json:"origin_file,omitempty"`     // display-safe tilde path e.g. "~/.codex/config.toml"
+	SettingsTarget string              `json:"settings_target,omitempty"` // "codex" | "claude" | "agy" | "omp"
+	Warning        string              `json:"warning,omitempty"`
+	IgnoredModel   string              `json:"ignored_model,omitempty"`
+	SuggestedModel string              `json:"suggested_model,omitempty"`
+	Orchestrator   *OrchestratorConfig `json:"orchestrator,omitempty"`
+}
+
 // LauncherModels is what a launcher's agent offers in its /model menu, for "New agent"'s model picker
 // (node/launcher_models.go). No models: its agent has no list to ask for (a compatible CLI, a runtime's).
 type LauncherModels struct {
@@ -168,6 +196,8 @@ type LauncherModels struct {
 	SupportsStartModel bool `json:"supports_start_model,omitempty"`
 	// SupportsStartServiceTier means this launcher and host accept a native Codex tier on session.start.
 	SupportsStartServiceTier bool `json:"supports_start_service_tier,omitempty"`
+	// LocalDefault describes the active local CLI config default and any ignored/invalid config warning.
+	LocalDefault *LocalCLIDefault `json:"local_default,omitempty"`
 }
 
 // ModelPrice is the catalog's reference price in USD per one million tokens. It is display metadata, not a gateway quote.
@@ -212,6 +242,8 @@ type AgentModel struct {
 	// are in Aliases too. A pick is this row's id and an effort; the hub sends the suffixed id (the effort is not passed
 	// on its own), and a running session that names one of them runs this row at that effort.
 	EffortModels map[string]string `json:"effort_models,omitempty"`
+	// Orchestrator advertises default planner and executor model IDs when this entry is an Antigravity Orchestrator.
+	Orchestrator *OrchestratorSpec `json:"orchestrator,omitempty"`
 }
 
 type LauncherEnv struct {
@@ -246,8 +278,17 @@ type ManagedLauncher struct {
 	// Code tier, and the gateway's own needs. All optional; an older launcher reads as before.
 	//
 	// Models: the gateway's models with their context window and thinking levels (the first is not the default; Model
-	// is). A model whose window is over 200K runs as "<id>[1m]" (CLI and SDK), its compact window capped to it.
+	// is). A model whose window is over 200K runs as "<id>[1m]" (CLI and SDK), its compact window capped to it, unless
+	// DisableOneMillionSuffix turns the name marker off for a relay whose catalog names bare IDs.
 	Models []ProviderModel `json:"models,omitempty"`
+	// DisableOneMillionSuffix opts out of Persona's automatic "[1m]" model-name marker (node sdkModel/tierModel).
+	// False (the zero value, and every record saved before this field) keeps the historical behavior: the session model
+	// gets the marker when its declared window is over 200K, and an explicit tier/small/subagent model when its window is
+	// 1M or more. Set it for a gateway whose model catalog lists bare IDs with the window as a numeric field and does not
+	// route the marked spelling: the stored IDs pass through unchanged, while the context window is still sent
+	// numerically (CLAUDE_CODE_MAX_CONTEXT_TOKENS / CLAUDE_CODE_AUTO_COMPACT_WINDOW from MaxContext, CompactWindow and
+	// Models[].ContextWindow). An ID that already ends in "[1m]" is always kept as written.
+	DisableOneMillionSuffix bool `json:"disable_one_million_suffix,omitempty"`
 	// The model of each Claude Code tier (ANTHROPIC_DEFAULT_*_MODEL); "" is Model.
 	OpusModel   string `json:"opus_model,omitempty"`
 	SonnetModel string `json:"sonnet_model,omitempty"`

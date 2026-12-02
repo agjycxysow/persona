@@ -171,7 +171,7 @@ nonisolated struct TokenCalendarLayout: Equatable, Sendable {
 
 // MARK: - Words
 
-/// The calendar's sentences and numbers, in the language's own short numbers (`TokenFormat.short`).
+/// The calendar's sentences and numbers; token counts in K / M / B in every language (`TokenFormat.count`).
 nonisolated enum TokenCalendarText {
     static func day(_ date: String, locale: Locale = .autoupdatingCurrent) -> String {
         let cal = TokenCalendarLayout.calendar(locale: locale)
@@ -194,10 +194,10 @@ nonisolated enum TokenCalendarText {
         return d.formatted(Date.FormatStyle(locale: locale, calendar: cal, timeZone: .gmt).hour())
     }
 
-    /// "Input 3.51M · Output 24.6M · Cache Write 181M · Cache Read 5.64B", in the language's short numbers.
+    /// "Input 3.51M · Output 24.6M · Cache Write 181M · Cache Read 5.64B".
     static func kinds(_ t: UsageTokens) -> String {
         [UsageKind.input, .output, .cacheWrite, .cacheRead]
-            .map { "\($0.title) \(TokenFormat.short(t.value($0)))" }
+            .map { "\($0.title) \(TokenFormat.count(t.value($0)))" }
             .joined(separator: " · ")
     }
 }
@@ -283,7 +283,7 @@ struct UsageCalendar: View {
     private var accessibilityValue: String {
         let date = picked ?? days.last?.date
         guard let date, let day = days.first(where: { $0.date == date }) else { return "" }
-        return String(localized: "\(TokenCalendarText.day(date)): \(TokenFormat.short(day.tokens.total)) tokens",
+        return String(localized: "\(TokenCalendarText.day(date)): \(TokenFormat.count(day.tokens.total)) tokens",
                       comment: "The token calendar's day read aloud: its date and tokens")
     }
 }
@@ -338,13 +338,13 @@ struct TokenDayLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             if let picked, let day = days.days.first(where: { $0.date == picked }) {
-                Text("\(Text(TokenCalendarText.day(picked)).font(Theme.Font.secondaryStrong)) · \(Text(TokenFormat.short(day.tokens.total)).font(Theme.Font.secondaryStrong)) tokens",
+                Text("\(Text(TokenCalendarText.day(picked)).font(Theme.Font.secondaryStrong)) · \(Text(TokenFormat.count(day.tokens.total)).font(Theme.Font.secondaryStrong)) tokens",
                      comment: "The token calendar's picked day: its date and its tokens, as in Nov 16 · 5.85B tokens")
                 Text(TokenCalendarText.kinds(day.tokens))
                     .font(Theme.Font.label)
                     .foregroundStyle(.secondary)
             } else {
-                Text("Today \(Text(TokenFormat.short(days.last(1).total)).font(Theme.Font.secondaryStrong).foregroundStyle(Color.primary)) tokens · Last 30 days \(Text(TokenFormat.short(days.last(30).total)).font(Theme.Font.secondaryStrong).foregroundStyle(Color.primary))",
+                Text("Today \(Text(TokenFormat.count(days.last(1).total)).font(Theme.Font.secondaryStrong).foregroundStyle(Color.primary)) tokens · Last 30 days \(Text(TokenFormat.count(days.last(30).total)).font(Theme.Font.secondaryStrong).foregroundStyle(Color.primary))",
                      comment: "The token calendar's line: today's tokens and the last 30 days', as in Today 3.2B tokens · Last 30 days 56.7B")
             }
         }
@@ -439,7 +439,7 @@ struct TokenUsagePage: View {
     private func stat(_ title: String, _ n: Int64) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             Text(title).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
-            Text(TokenFormat.short(n)).font(Theme.Font.title.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(TokenFormat.count(n)).font(Theme.Font.title.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -462,7 +462,7 @@ struct TokenUsagePage: View {
                     Text(m.name.isEmpty ? String(localized: "Removed Computer") : m.name)
                         .font(Theme.Font.body).lineLimit(1)
                     MeterBar(fraction: top > 0 ? Double(m.tokens.total) / top : 0, color: Theme.accent)
-                    Text(TokenFormat.short(m.tokens.total))
+                    Text(TokenFormat.count(m.tokens.total))
                         .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                         .gridColumnAlignment(.trailing)
                 }
@@ -490,7 +490,7 @@ struct TokenUsagePage: View {
                     }
                     .layoutPriority(1) // at large text sizes the bar gives way before the name does
                     MeterBar(fraction: top > 0 ? Double(a.tokens.total) / top : 0, color: Theme.accent)
-                    Text(TokenFormat.short(a.tokens.total))
+                    Text(TokenFormat.count(a.tokens.total))
                         .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                         .gridColumnAlignment(.trailing)
                 }
@@ -510,7 +510,7 @@ struct TokenUsagePage: View {
                     Circle().fill(UsageColor.of(k)).scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
                     Text(k.title).font(Theme.Font.body)
                     Spacer(minLength: Theme.Space.s)
-                    Text(TokenFormat.short(total.value(k))).font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(TokenFormat.count(total.value(k))).font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary)
                     Text((Double(total.value(k)) / all).formatted(.percent.precision(.significantDigits(1...3))))
                         .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -605,7 +605,7 @@ struct UsageHourGrid: View {
                     .accessibilityHidden(true)
                 }
             }
-            HeatLegend(low: "0", high: TokenFormat.short(layout.max))
+            HeatLegend(low: "0", high: TokenFormat.count(layout.max))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             Text("Each square is an hour in your time zone, shaded by where it ranks among the week's hours.")
                 .font(Theme.Font.label)
@@ -617,7 +617,7 @@ struct UsageHourGrid: View {
     @ViewBuilder private var pickedLine: some View {
         if let picked, layout.tokens.indices.contains(picked.column), layout.tokens[picked.column].indices.contains(picked.row) {
             let t = layout.tokens[picked.column][picked.row]
-            Text("\(layout.rowNames[picked.row]) \(TokenCalendarText.hour(picked.column)) · \(TokenFormat.short(t.total)) tokens",
+            Text("\(layout.rowNames[picked.row]) \(TokenCalendarText.hour(picked.column)) · \(TokenFormat.count(t.total)) tokens",
                  comment: "The hour grid's picked hour: its day, hour and tokens, as in Mon, Nov 16 2 PM · 520M tokens")
                 .font(Theme.Font.secondary.monospacedDigit())
                 .lineLimit(1)

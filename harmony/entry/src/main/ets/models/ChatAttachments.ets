@@ -585,6 +585,66 @@ export class ChatAttachments {
     } finally { if (this.current(operation)) { this.busy = false; this.picking = false; } }
   }
 
+  /** Attach validated local/shared URIs dropped onto the composer (SuperHub / system drag-and-drop). */
+  async addDroppedUris(uris: readonly string[]): Promise<number> {
+    const operation = this.capture();
+    if (!operation || this.busy || uris.length === 0) return 0;
+    this.busy = true;
+    this.errorKey = '';
+    let stagedPath: string = '';
+    let addedCount = 0;
+    try {
+      for (const uri of uris) {
+        if (!this.current(operation)) return addedCount;
+        const name = this.pickedName(uri);
+        const id = util.generateRandomUUID();
+        const localPath = this.pathFor(id, name);
+        stagedPath = localPath;
+        const copied = this.copyIntoSandbox(uri, localPath, MAX_IMAGE_BYTES);
+        const item = new ChatAttachment();
+        item.id = id;
+        item.name = name;
+        item.localPath = localPath;
+        item.size = copied.size;
+        item.status = 'selected';
+        try {
+          const decoded = await this.inspectImage(localPath);
+          item.kind = 'image';
+          item.mime = decoded.mime;
+          item.width = decoded.width;
+          item.height = decoded.height;
+          item.previewUri = fileUri.getUriFromPath(localPath);
+        } catch (_) {
+          if (copied.size > MAX_FILE_BYTES) throw new Error('chat_attachment_file_too_large');
+          item.kind = 'file';
+          item.mime = attachmentMimeType(name);
+          item.previewUri = '';
+        }
+        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return addedCount; }
+        const storage = await this.openStorage(operation.context);
+        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return addedCount; }
+        const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+          if (item.kind === 'file' && this.fileSlots(draft.attachments) === 0) throw new Error('chat_attachment_limit_reached');
+          item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
+          draft.selectionRevision = item.revision;
+          draft.attachments = draft.attachments.concat([item]);
+        });
+        stagedPath = '';
+        if (!this.current(operation)) return addedCount;
+        this.selectionRevision = saved.selectionRevision;
+        this.attachments = saved.attachments;
+        addedCount++;
+      }
+      return addedCount;
+    } catch (error) {
+      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
+      return addedCount;
+    } finally {
+      if (this.current(operation)) this.busy = false;
+    }
+  }
+
   /** Remove one selected item and only its copy inside this model's own attachment directory. */
   async remove(id: string): Promise<void> {
     const operation = this.capture();

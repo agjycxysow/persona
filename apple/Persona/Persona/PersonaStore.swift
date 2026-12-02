@@ -935,7 +935,9 @@ nonisolated extension APIClient {
         try CloudflareAccessError.check(resp, body: data, access: config.access)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw APIError(status: status, message: APIError.message(in: data) ?? HTTPURLResponse.localizedString(forStatusCode: status))
+            throw APIError(status: status, message: APIError.message(in: data) ?? HTTPURLResponse.localizedString(forStatusCode: status),
+                           fields: APIError.fields(in: data),
+                           requestID: (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Request-Id"))
         }
         return data
     }

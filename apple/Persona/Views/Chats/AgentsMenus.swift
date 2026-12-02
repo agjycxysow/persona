@@ -44,18 +44,20 @@ struct AgentsListMenu: View {
         /// launch arguments the release check looks for (TestFlight 50 stopped on one).
         @ObservationIgnored private var onMachines: () -> Void = {}
         @ObservationIgnored private var onTerminals: () -> Void = {}
+        @ObservationIgnored private var onArchived: () -> Void = {}
         private(set) var showingHidden = false
         @ObservationIgnored private var toggleHidden: () -> Void = {}
 
         /// `sections`: the fold ids of what the list shows now.
         func update(sections: [String], foldAll: @escaping ([String]) -> Void, unfoldAll: @escaping () -> Void,
-                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {},
+                    onMachines: @escaping () -> Void, onTerminals: @escaping () -> Void = {}, onArchived: @escaping () -> Void = {},
                     showingHidden: Bool = false, toggleHidden: @escaping () -> Void = {}) {
             self.sections = sections
             self.foldAll = foldAll
             self.unfoldAll = unfoldAll
             self.onMachines = onMachines
             self.onTerminals = onTerminals
+            self.onArchived = onArchived
             if self.showingHidden != showingHidden { self.showingHidden = showingHidden }
             self.toggleHidden = toggleHidden
         }
@@ -64,6 +66,7 @@ struct AgentsListMenu: View {
         func expand() { unfoldAll() }
         func machinesPage() { onMachines() }
         func terminalsPage() { onTerminals() }
+        func archivedPage() { onArchived() }
         func toggleHiddenSessions() { toggleHidden() }
     }
 
@@ -197,6 +200,11 @@ struct AgentsListMenu: View {
                 Button { actions.terminalsPage() } label: {
                     Label("Terminals", systemImage: Theme.Icon.terminal)
                 }
+                // The Agents archived, or closed with their space, to restore one by one (#19202).
+                Button { actions.archivedPage() } label: {
+                    Label(String(localized: "archivedAgents.title", defaultValue: "Archived Agents"), systemImage: Theme.Icon.archive)
+                }
+                .accessibilityIdentifier("agents.archived")
             }
     }
 
@@ -258,8 +266,9 @@ struct AgentRowMenu: View, Equatable {
     nonisolated var attachable = false
     /// Delete Chat is offered (`Session.canDelete`).
     nonisolated var deletable = false
-    /// The node menu's pane items (split, Git, close the tab): a live herdr pane (`NodeMenu.offersPaneActions`).
-    nonisolated var paneActions = false
+    /// The node menu's pane items (split, Git, close the tab), each where the live pane's host does it
+    /// (`NodeMenu.paneItems`).
+    nonisolated var paneActions = NodeMenu.PaneItems()
     /// Interrupt is offered: the agent works or waits for you, and can be stopped from here.
     nonisolated var interruptible = false
     /// Mark as Seen is offered: there is something new it said.
@@ -361,8 +370,8 @@ struct AgentRowMenu: View, Equatable {
                 UIPasteboard.general.string = "\(s.resumeCommand) \(s.sourceThreadID ?? s.sessionID)"
             } label: { Label("Copy Resume Command", systemImage: Theme.Icon.terminal).lineLimit(1) }
         }
-        if paneActions {
-            Section { AgentNodeMenuItems(now: now) }
+        if paneActions.any {
+            Section { AgentNodeMenuItems(items: paneActions, now: now) }
         }
         if live && closable {
             Button(role: .destructive) { if let s = now() { actions.close(s) } } label: { Label("Close Agent…", systemImage: Theme.Icon.end) }
@@ -381,7 +390,7 @@ extension AgentRowMenu {
     @MainActor init(_ s: Session, model: AppModel, actions: AgentMenuHandlers) {
         self.init(key: s.key, pinned: model.isPinned(s.key), muted: model.isMuted(s), looping: s.loop != nil, live: s.state.isLive,
                   terminal: s.canTerminal, renamable: s.canRename, closable: s.canClose, attachable: s.canAttach, deletable: s.canDelete,
-                  paneActions: NodeMenu.offersPaneActions(s),
+                  paneActions: NodeMenu.paneItems(s),
                   interruptible: (s.state == .working || s.state == .needsYou) && s.canInterrupt, unread: s.needsSeen(muted: model.isMuted(s)),
                   takeoverAvailable: s.isCodex && !s.canSend && s.capabilities?.takeover?.canResume == true,
                   continueAvailable: s.isCodex && !s.canSend && s.capabilities?.takeover != nil,
@@ -399,20 +408,22 @@ typealias AgentRowMenu = AgentActionMenu
 struct SpaceHeaderMenu: View, Equatable {
     nonisolated let id: String
     nonisolated let unread: [SessionKey]
-    /// The node menu's space items (run an agent here, Git): a herdr workspace (`NodeMenu.offersSpaceActions`).
-    nonisolated let nodeActions: Bool
+    /// The node menu's space items (run an agent here, New Worktree, Git), each where the workspace's host does it
+    /// (`NodeMenu.spaceItems`).
+    nonisolated let nodeActions: NodeMenu.SpaceItems
     var group: SpaceGroup
     var rename: () -> Void
-    var open: () -> Void
+    /// Open Space, for a space its page lists (`SpaceGroup.opensAsSpace`).
+    var open: (() -> Void)?
     var linkTodo: (() -> Void)?
 
     init(group: SpaceGroup, isMuted: (Session) -> Bool, rename: @escaping () -> Void, open: @escaping () -> Void, linkTodo: (() -> Void)? = nil) {
         id = group.id + "|" + group.spaceID + "|" + group.name
         unread = group.sessions.filter { $0.needsSeen(muted: isMuted($0)) }.map(\.key)
-        nodeActions = NodeMenu.offersSpaceActions(group)
+        nodeActions = NodeMenu.spaceItems(group)
         self.group = group
         self.rename = rename
-        self.open = open
+        self.open = group.opensAsSpace ? open : nil
         self.linkTodo = linkTodo
     }
 
@@ -420,8 +431,15 @@ struct SpaceHeaderMenu: View, Equatable {
 
     var body: some View {
         SpaceMenuItems(group: group, rename: rename, open: open, linkTodo: linkTodo)
-        if nodeActions {
-            Section { SpaceNodeMenuItems(group: group) }
+        if nodeActions.any {
+            Section { SpaceNodeMenuItems(group: group, items: nodeActions) }
+        }
+        // The hub's whole-space close (#19202): its sheet says what closes before anything does.
+        Section {
+            Button(role: .destructive) { NodeActions.shared.askCloseSpace(group) } label: {
+                Label(String(localized: "closeSpace.menu", defaultValue: "Close Space…"), systemImage: Theme.Icon.archive).lineLimit(1)
+            }
+            .accessibilityIdentifier("space.close")
         }
     }
 }

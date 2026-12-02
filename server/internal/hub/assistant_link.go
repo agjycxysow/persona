@@ -63,6 +63,17 @@ var taskSettleDelay = func(c NotifyConfig) time.Duration { return c.doneDelay() 
 // caller's role goes with them); while it is not connected they are answered 503 assistant_offline.
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
+		switch pattern {
+		case assistantwire.RouteTaskList:
+			api.HandleFunc(pattern, h.mergeTaskList)
+			continue
+		case assistantwire.RouteTaskRevision:
+			api.HandleFunc(pattern, h.mergeTaskRevision)
+			continue
+		case assistantwire.RouteTaskDetail, assistantwire.RouteTaskTimeline, assistantwire.RouteTaskImage:
+			api.HandleFunc(pattern, h.forwardTaskRead)
+			continue
+		}
 		if pattern == "GET /api/v1/sessions/archived" || pattern == "POST /api/v1/sessions/{mid}/{sid}/archive" || pattern == "POST /api/v1/sessions/{mid}/{sid}/unarchive" {
 			api.HandleFunc(pattern, h.forwardAgentArchives)
 			continue
@@ -99,7 +110,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			by = h.byRequest
 		case strings.Contains(pattern, "/machines/{mid}/"):
 			by = h.byMachine
-		case strings.Contains(pattern, "/sessions/{mid}/{sid}/"):
+		case strings.Contains(pattern, "/sessions/{mid}/{sid}/") || strings.Contains(pattern, "/assistant/conversations/{mid}/{sid}/"):
 			by = h.bySession
 		case strings.Contains(pattern, "/assistant/conversations/{id}"):
 			by = h.byConversation
@@ -141,6 +152,7 @@ var storedTerminalTexts = []string{
 	"PATCH /api/v1/todos/{id}",
 	"POST /api/v1/todos/{id}/decisions",
 	"PUT /api/v1/kb/{kind}/{id}",
+	"PUT /api/v1/kb/docs/{id}/content",
 }
 
 // startConversationOnce relays a new conversation's start (its first message) with an operation receipt (#1349): an app
@@ -197,6 +209,9 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	out := assistantwire.Hello{Locale: string(h.userLang()), SecretHandoffGate: true, ArchivedApart: true, ApprovalMirrors: true}
 	if m, ok := h.mutesEvent(); ok { // the hub's mutes, before the manager pushes anything (fleet_link.go)
 		out.Mutes = m.Mutes
+	}
+	if p, ok := h.pinsEvent(); ok { // the hub's pins, for Agents Highlights ranking (fleet_link.go)
+		out.Pins = p.Pins
 	}
 	if h.cfg == nil {
 		return out
@@ -440,7 +455,11 @@ func (l assistantLink) keepSnapshot(c *busConn, s assistantwire.Snapshot) (assis
 		a.profile = s.Profile
 	}
 	c.extensionOwnerProfile.Store(s.Profile)
+	taskContractsChanged := h.updateManagerTasksKernel(c, s.TasksKernel)
 	a.mu.Unlock()
+	if taskContractsChanged {
+		h.tellManagers()
+	}
 	// The hub keeps one profile as its own (assistant_profile.go): the assistant it starts.
 	if s.Profile != nil && !jsonSame(oldProfile, s.Profile) && from == assistantwire.AssistantID {
 		h.keepAssistantProfile(context.Background(), s.Profile)
@@ -567,6 +586,7 @@ func (h *Hub) managerHelloFor(ctx context.Context, id string) assistantwire.Hell
 func (h *Hub) assistantHelloFor(ctx context.Context, id string) assistantwire.Hello {
 	hello := h.managerHelloFor(ctx, id)
 	hello.Mutes = h.mutesFor(id, assistantwire.FleetMutes{Mutes: hello.Mutes}).Mutes // its own machines' only, as fleet.mutes (fleet_link.go)
+	hello.Pins = h.pinsFor(id, assistantwire.FleetPins{Pins: hello.Pins}).Pins       // its own machines' only, as fleet.pins (fleet_link.go)
 	raw, _ := json.Marshal(updatedHello(hello))
 	a := h.assistantOf(id)
 	a.helloMu.Lock()
@@ -673,6 +693,7 @@ func (h *Hub) managerUpdated(id string) {
 // (a change of them alone is no new hello: the manager would read its profile again for nothing).
 func updatedHello(hello assistantwire.Hello) assistantwire.Hello {
 	hello.Mutes = nil
+	hello.Pins = nil
 	return hello
 }
 

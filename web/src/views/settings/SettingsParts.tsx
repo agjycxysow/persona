@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { t } from "../../i18n";
-import { Button, cx, EASE } from "../../ui/atoms";
+import { Button, Collapse, cx, EASE } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 
 export const settingsInputClass =
@@ -18,6 +18,25 @@ export function Group({ title, footer, children, right, anchor }: { title?: Reac
       <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">{children}</div>
       {footer && <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3">{footer}</p>}
     </section>
+  );
+}
+
+/** "Advanced": folded by default. */
+export function Disclosure({ title, open, onToggle, children, badge }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode; badge?: string }) {
+  const panelId = useId();
+  return (
+    <div className="rounded-card bg-inset shadow-hairline">
+      <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={panelId} className="touch-hit flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px] font-medium text-ink-2 hover:text-ink">
+        <Icon name="chevron" size={10} stroke={2.4} className="transition-transform duration-150" style={{ transform: open ? "none" : "rotate(-90deg)" }} />
+        <span className="whitespace-nowrap">{title}</span>
+        {badge && <span className="truncate text-[11px] font-normal text-ink-3">{badge}</span>}
+      </button>
+      <div id={panelId}>
+        <Collapse open={open} lazy>
+          <div className="flex flex-col gap-3 px-3 pt-1 pb-3">{children}</div>
+        </Collapse>
+      </div>
+    </div>
   );
 }
 
@@ -111,8 +130,8 @@ export function Row({ label, hint, children, onClick, mono, icon, wrapHint, wrap
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] text-ink">{label}</div>
-        {hint && <div className={cx("mt-0.5 text-[11.5px] text-ink-3", wrapHint ? "whitespace-normal leading-snug" : "truncate")}>{hint}</div>}
+        <div className="truncate text-meta text-ink">{label}</div>
+        {hint && <div className={cx("mt-0.5 text-submeta text-ink-3", wrapHint ? "whitespace-normal leading-snug" : "truncate")}>{hint}</div>}
       </div>
       {children !== undefined && <div className={cx("flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2", wrapValue ? "max-w-1/2 shrink break-all" : "shrink-0", stackOnNarrow && "max-sm:w-full", mono && "font-mono")}>{children}</div>}
       {onClick && <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />}

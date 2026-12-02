@@ -1,6 +1,6 @@
 import XCTest
 
-/// Where the context was compacted, the chat draws one divider (「以上内容已压缩 · 来源 · 压缩前 N 万 token」, as the web and Android, #1762), not the two notices and
+/// Where the context was compacted, the chat draws one divider (「以上内容已压缩 · 来源 · 压缩前 151K token」, as the web and Android, #1762), not the two notices and
 /// the idle note in a work line of their own (2026-11-04, the user's screenshot); a tap shows the notes.
 ///   PORT=18797 MOCK_COMPACT=1 python3 scripts/mock/mock_hub.py &
 ///   TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:18797 xcodebuild test … -only-testing:PersonaUITests/CompactDividerTests
@@ -71,7 +71,7 @@ final class CompactDividerTests: XCTestCase {
         let d = dividers.firstMatch
         if !d.waitForExistence(timeout: 8) { print("TREE " + app.debugDescription.replacingOccurrences(of: "\n", with: "\nTREE ")); shot("persona-missing") }
         XCTAssertTrue(d.exists, "the divider")
-        XCTAssertTrue(d.label.hasPrefix("以上内容已压缩 · 空闲时 · 压缩前 15.1 万 token"), d.label)
+        XCTAssertTrue(d.label.hasPrefix("以上内容已压缩 · 空闲时 · 压缩前 151K token"), d.label)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "后台通知")).firstMatch.exists, "no work line of notices")
         checkNotes(d, "persona", last: true)
     }

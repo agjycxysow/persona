@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,92 @@ type TodoBlockerRow struct {
 }
 
 const TodoBlockerColumns = `id, todo_id, kind, target_ref, condition_json, state, attempts, created_at, updated_at, resolved_at, edge_epoch, observed_at, legacy_after, wake_pending`
+
+// TodoDispatchGate carries the existing launch policy for legacy After bindings.
+type TodoDispatchGate struct {
+	EnforceAfter bool
+	RequestRoot  string
+}
+
+// A review cancellation can also appear as an older row with done_by = 'review'.
+const availableTodoPrerequisite = `t.start_error = '' AND t.execution_state IS DISTINCT FROM 'start_failed'
+	AND t.done_by <> 'cancelled' AND t.lifecycle IS DISTINCT FROM 'cancelled' AND NOT (
+	t.done_at IS NOT NULL AND t.done_by = 'review' AND EXISTS (
+		SELECT 1 FROM todo_supervision s WHERE s.todo_id = t.id AND s.state = 'cancelled'
+	))`
+
+// TodoPrerequisiteAvailableTx checks the outcome of an upstream row the caller locked.
+func TodoPrerequisiteAvailableTx(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	var available bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos t WHERE t.id = $1 AND `+
+		availableTodoPrerequisite+`)`, id).Scan(&available)
+	return available, err
+}
+
+// TodoDispatchBlockers rechecks the graph before the caller sends a launch to a node.
+// The PostgreSQL locks are released before the caller does any remote work.
+func (d *DB) TodoDispatchBlockers(ctx context.Context, todoID string, gate TodoDispatchGate) ([]TodoBlockerRow, error) {
+	var blockers []TodoBlockerRow
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		var err error
+		blockers, err = lockTodoDispatch(ctx, tx, todoID, gate)
+		return err
+	})
+	return blockers, err
+}
+
+func lockTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate TodoDispatchGate) ([]TodoBlockerRow, error) {
+	// Use the same ID order as topology writes. Check the graph in a fresh statement
+	// after locking so a reopen that committed while waiting is visible.
+	rows, err := tx.Query(ctx, `SELECT id FROM todos
+		WHERE id = $1 OR id = NULLIF($3, '') OR id IN (
+			SELECT target_ref FROM todo_blockers WHERE todo_id = $1 AND kind = 'todo_done'
+			  AND state <> 'cancelled' AND (NOT legacy_after OR $2)
+		) ORDER BY id COLLATE "C" FOR UPDATE`, todoID, gate.EnforceAfter, gate.RequestRoot)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(locked, todoID) {
+		return nil, ErrTodoNotFound
+	}
+	if gate.RequestRoot != "" {
+		ok, err := TodoPrerequisiteAvailableTx(ctx, tx, gate.RequestRoot)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || !slices.Contains(locked, gate.RequestRoot) {
+			return []TodoBlockerRow{{Kind: "todo_done", TargetRef: gate.RequestRoot}}, nil
+		}
+	}
+
+	// A missing target or a target added before we acquired the owner lock cannot
+	// be used as evidence. A legacy After can also settle on a merged delivery PR.
+	rows, err = tx.Query(ctx, `SELECT `+TodoBlockerColumns+` FROM todo_blockers b
+		WHERE b.todo_id = $1 AND b.state <> 'cancelled' AND (NOT b.legacy_after OR $2)
+		  AND (b.state = 'active' OR (b.kind = 'todo_done' AND NOT EXISTS (
+			SELECT 1 FROM todos t WHERE t.id = b.target_ref AND t.id = ANY($3)
+			  AND ($4 = '' OR NOT b.legacy_after OR (t.part_of = $4 AND t.done_at IS NOT NULL AND t.done_by = 'review'))
+			  AND `+
+		availableTodoPrerequisite+`
+		  ))) ORDER BY b.id`, todoID, gate.EnforceAfter, locked, gate.RequestRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanTodoBlockerRows(rows)
+}
+
+func canClaimTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate TodoDispatchGate) (bool, error) {
+	blockers, err := lockTodoDispatch(ctx, tx, todoID, gate)
+	if errors.Is(err, ErrTodoNotFound) {
+		return false, nil
+	}
+	return err == nil && len(blockers) == 0, err
+}
 
 func ScanTodoBlocker(row pgx.Row) (*TodoBlockerRow, error) {
 	var r TodoBlockerRow
@@ -171,4 +259,59 @@ func (d *DB) AckTodoBlockerWake(ctx context.Context, row TodoBlockerRow) error {
 		WHERE todo_id = $1 AND wake_pending AND (resolved_at, id) <= ($2, $3) AND (id <> $3 OR edge_epoch = $4)`,
 		row.TodoID, row.ResolvedAt, row.ID, row.EdgeEpoch)
 	return err
+}
+
+// ReopenSatisfiedTodoDoneDependentsTx starts a new epoch for the selected dependents of a reopened prerequisite.
+// The caller holds the prerequisite and dependent row locks.
+func ReopenSatisfiedTodoDoneDependentsTx(ctx context.Context, tx pgx.Tx, prerequisiteID string, dependents []string, at time.Time) ([]string, error) {
+	if len(dependents) == 0 {
+		return nil, nil
+	}
+	return reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, prerequisiteID, dependents, at)
+}
+
+// A nil selection covers every dependent of a now-unavailable prerequisite. The caller holds
+// the prerequisite row lock, which dispatch and observations take before reading the edge state.
+func reactivateSatisfiedTodoDoneDependentsTx(ctx context.Context, tx pgx.Tx, prerequisiteID string, dependents []string, at time.Time) ([]string, error) {
+	rows, err := tx.Query(ctx, `UPDATE todo_blockers AS b
+		SET state = $4, edge_epoch = b.edge_epoch + 1, updated_at = $2,
+		    observed_at = NULL, resolved_at = NULL, wake_pending = false
+		FROM todos AS t
+		WHERE b.todo_id = t.id AND b.target_ref = $1 AND b.kind = 'todo_done' AND b.state = $3
+		  AND ($5::text[] IS NULL OR b.todo_id = ANY($5))
+		  AND (t.done_at IS NULL OR t.start_error <> '') AND t.done_by <> 'cancelled'
+		  AND COALESCE(t.execution_state, 'idle') IN ('idle', 'queued', 'start_failed')
+		  AND NOT EXISTS (SELECT 1 FROM todo_agents a WHERE a.todo_id = t.id AND a.start_error = '')
+		RETURNING b.todo_id`, prerequisiteID, at, TodoBlockerStateSatisfied, TodoBlockerStateActive, dependents)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// ReopenSatisfiedTodoDoneDependents locks the affected to-dos in order, refuses a completed prerequisite, and reopens
+// only eligible satisfied dependents. Callers reset readiness markers only for the IDs returned by this transaction.
+func (d *DB) ReopenSatisfiedTodoDoneDependents(ctx context.Context, prerequisiteID string, dependents []string, at time.Time) ([]string, error) {
+	if len(dependents) == 0 {
+		return nil, nil
+	}
+	var reopened []string
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		ids := append(slices.Clone(dependents), prerequisiteID)
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		for _, id := range ids {
+			row, err := LockTodoTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if id == prerequisiteID && row.DoneAt != nil {
+				return nil
+			}
+		}
+		var err error
+		reopened, err = ReopenSatisfiedTodoDoneDependentsTx(ctx, tx, prerequisiteID, dependents, at.UTC().Truncate(time.Microsecond))
+		return err
+	})
+	return reopened, err
 }

@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
@@ -20,6 +23,23 @@ const item = (over: Partial<InboxItem>): InboxItem => ({
   id: "examplechat:1", source: "examplechat", kind: "dm", account: "examplechat", account_name: "Example Chat", title: "周会", preview: "周四下午可以吗",
   count: 1, summary: "周四下午开会", tier: "action", version: "v1", ...over,
 });
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** The rows of the item's ⋯ menu (where Same matter and the source's own app are since the quick actions, 2026-12). */
+function moreRows(current: InboxItem): string[] {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<InboxDetail item={current} loaded />));
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((r) => r.textContent ?? "");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+}
 
 describe("收件箱：扩展画的详情（inbox_item）", () => {
   it("draws the extension's page under the detail's own header for its connector's items", () => {
@@ -48,9 +68,8 @@ describe("收件箱：扩展画的详情（inbox_item）", () => {
   });
   it("offers Same matter as on open and done items without eagerly loading the picker", () => {
     for (const current of [item({}), item({ done_at: "2026-01-01T00:00:00Z", done_by: "user" })]) {
-      const html = renderToStaticMarkup(<InboxDetail item={current} loaded />);
-      expect(html).toContain('aria-label="关联为同一件事…"');
-      expect(html).not.toContain("搜索标题和位置");
+      expect(moreRows(current)).toContainEqual(expect.stringContaining("关联为同一件事…"));
+      expect(document.body.textContent).not.toContain("搜索标题和位置");
     }
   });
   it("falls back quietly when refused or there is nothing to draw, with why when the extension fails", () => {
@@ -66,11 +85,9 @@ describe("收件箱：扩展画的详情（inbox_item）", () => {
     expect(html).not.toContain("own body");
   });
   it("hides the external open button for unsafe schemes or credentialed URLs and keeps safe links", () => {
-    const unsafeJs = renderToStaticMarkup(<InboxDetail item={item({ id: "g:1", source: "github", connector: { thread: "t1", open_url: "javascript:alert(1)" } })} loaded />);
-    const unsafeAuth = renderToStaticMarkup(<InboxDetail item={item({ id: "g:2", source: "github", connector: { thread: "t2", open_url: "https://github.example@evil.example/pr/1" } })} loaded />);
-    const safe = renderToStaticMarkup(<InboxDetail item={item({ id: "g:3", source: "github", connector: { thread: "t3", open_url: "https://github.com/org/repo/pull/1" } })} loaded />);
-    expect(unsafeJs).not.toContain("打开");
-    expect(unsafeAuth).not.toContain("打开");
-    expect(safe).toContain("打开");
+    const opens = (rows: string[]) => rows.some((r) => r.includes("打开"));
+    expect(opens(moreRows(item({ id: "g:1", source: "github", connector: { thread: "t1", open_url: "javascript:alert(1)" } })))).toBe(false);
+    expect(opens(moreRows(item({ id: "g:2", source: "github", connector: { thread: "t2", open_url: "https://github.example@evil.example/pr/1" } })))).toBe(false);
+    expect(opens(moreRows(item({ id: "g:3", source: "github", connector: { thread: "t3", open_url: "https://github.com/org/repo/pull/1" } })))).toBe(true);
   });
 });

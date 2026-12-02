@@ -121,10 +121,10 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 	if s.hubTr.passes == nil {
 		s.hubTr.passes = map[string]*finalPassState{}
 	}
-	st := s.hubTr.passes[rec.ID]
+	st := s.hubTr.passes[string(rec.ID)]
 	if st == nil {
 		st = &finalPassState{}
-		s.hubTr.passes[rec.ID] = st
+		s.hubTr.passes[string(rec.ID)] = st
 	}
 	busy := st.running || now.Before(st.nextAt)
 	s.hubTr.mu.Unlock()
@@ -138,7 +138,7 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 	}
 	if t.FinalFrom.IsZero() {
 		if t.State == recordingwire.TranscriptionLive {
-			if _, err := writersOf(e).TranscriptionUpdate(rec.ID, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+			if _, err := writersOf(e).TranscriptionUpdate(string(rec.ID), func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 				if t.State == recordingwire.TranscriptionLive {
 					t.State = recordingwire.TranscriptionFinishing
 				}
@@ -148,7 +148,7 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 				return
 			}
 		}
-		run := s.hubRunOf(rec.ID)
+		run := s.hubRunOf(string(rec.ID))
 		open := run != nil && run.socketOpen()
 		waited := complete && now.Sub(t.CompleteAt) >= s.tm().finalGapWait
 		if !stale && !waited && (open || len(t.Gaps) > 0) {
@@ -172,7 +172,7 @@ func (s *Recordings) finalLook(ctx context.Context, e *kb.Engine, id string, now
 			st.running, st.cancel = false, nil
 			s.hubTr.mu.Unlock()
 		}()
-		if err := s.finalPass(pctx, e, rec.ID, st); err != nil {
+		if err := s.finalPass(pctx, e, string(rec.ID), st); err != nil {
 			s.logf("recording %s: final pass: %v", rec.ID, err)
 		}
 	}()

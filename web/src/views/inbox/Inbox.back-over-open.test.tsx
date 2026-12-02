@@ -74,7 +74,7 @@ const openOriginal = async () => {
   await flush();
 };
 const openMuteMenu = async () => {
-  await act(async () => byLabel(t("inbox-inboxdetail.mute"))!.click());
+  await act(async () => byLabel(t("inbox-inboxdetail.more"))!.click());
   await flush();
   expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0);
 };

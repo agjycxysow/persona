@@ -1,5 +1,7 @@
 package persona.core.domain.models
 
+import persona.core.contracts.api.AgentModel
+
 /**
  * The unified model panel's data (#5055; the web's `lib/model-panel.ts` from #5032, after Cindy's model selector;
  * docs/web/web.md "Model pill and model panel"): the providers a chat can run on and their models, the setup that runs
@@ -408,8 +410,46 @@ object ModelPanel {
      */
     fun typedModelId(query: String): String? = query.trim().takeIf { it.length <= MAX_MODEL_ID && modelId.matches(it) }
 
+    /**
+     * Suggests a valid model ID when [query] appears to be a display name or has outer whitespace, returning `null`
+     * when [query] is blank, already valid without outer whitespace, or cannot form a valid model ID.
+     */
+    fun suggestModelId(query: String, models: List<AgentModel> = emptyList()): String? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+        if (typedModelId(query) != null && trimmed == query) return null
+
+        val hyphenKey = hyphenateSlugKey(trimmed)
+        for (pass in 0..1) {
+            for (model in models) {
+                val id = model.id
+                if (id.isEmpty() || typedModelId(id) == null) continue
+                val name = model.name.trim()
+                val label = model.label.trim()
+                val matched = if (pass == 0) {
+                    id.equals(trimmed, ignoreCase = true) ||
+                        name.equals(trimmed, ignoreCase = true) ||
+                        label.equals(trimmed, ignoreCase = true)
+                } else {
+                    hyphenKey.isNotEmpty() && (
+                        hyphenKey == id.lowercase() ||
+                            hyphenKey == hyphenateSlugKey(name) ||
+                            hyphenKey == hyphenateSlugKey(label)
+                        )
+                }
+                if (matched) return id
+            }
+        }
+        if (typedModelId(trimmed) != null) return trimmed
+        return hyphenKey.takeIf { it.isNotEmpty() && it != trimmed && typedModelId(it) != null }
+    }
+
+    private fun hyphenateSlugKey(raw: String): String =
+        raw.trim().lowercase().split(whitespace).filter { it.isNotEmpty() }.joinToString("-")
+
     /** `proto.MaxModelIDLen`; the rule's characters are all one byte, so characters count as bytes. */
     private const val MAX_MODEL_ID = 256
+    private val whitespace = Regex("""\s+""")
     // a letter or digit first (or `~` and then one: a gateway's "latest" alias), then letters, digits and `. _ - / : @ [ ]`
     private val modelId = Regex("""^(?:[A-Za-z0-9]|~[A-Za-z0-9])[A-Za-z0-9._:/@\[\]-]*$""")
 }

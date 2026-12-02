@@ -11,7 +11,7 @@ import { buildAgentGroups, buildSpaces, isHeldSeen, isQuiet, type AgentMutes, ty
 import { api } from "./api";
 import { activityOf, viewOf } from "./format";
 import { agentKey, type AgentPins } from "./pins";
-import { getSeenVisit, getShownThisVisitForTest, heldOrderFor, noteShownUnseen, releaseAllSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
+import { getSeenVisit, getShownThisVisitForTest, heldOrderFor, keepSeenAcrossNavigation, noteShownUnseen, releaseAllSeen, releaseSeen, resetSeenVisit, resetSeenVisitOnNavigation, setKeepSeenAcrossNavigation } from "./seen-rows";
 import { connect, getSession, markSeen, markSeenLocally, reset, viewSession } from "./store";
 import { byTime } from "./times";
 import type { Machine, Session } from "./types";
@@ -58,7 +58,7 @@ interface SortFixture {
 
 const FIXTURE_DIR = resolve(__dirname, "../../../spec/fixtures/sort");
 // These shared fixtures predate P5. Retained membership, folding and counts stay the
-// same. On Web the old completion sections are Done and Working precedes Done.
+// same. On Web the old completion sections are Done, which comes before Working (#19617).
 function loadFixture(rel: string): SortFixture[] {
   const { cases } = JSON.parse(readFileSync(resolve(FIXTURE_DIR, rel), "utf8")) as { cases: SortFixture[] };
   for (const fixture of cases) {
@@ -67,7 +67,7 @@ function loadFixture(rel: string): SortFixture[] {
       for (const group of groups) {
         if (group.id === "state/unread" || group.id === "state/just_finished") group.id = "state/done";
       }
-      const order = ["state/needs", "state/working", "state/done", "state/idle"];
+      const order = ["state/error", "state/needs", "state/done", "state/working", "state/idle"];
       groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
     }
     // A held, seen row keeps its section. Its rank now comes from its current
@@ -222,8 +222,8 @@ function replayCase(c: SortFixture) {
   return { counts, groups, unread_shown };
 }
 
-describe("shared contract fixtures (spec/fixtures/sort/next/held_set.json)", () => {
-  const cases = loadFixture("next/held_set.json");
+describe("shared contract fixtures (spec/fixtures/sort/held.json held_set_*)", () => {
+  const cases = loadFixture("held.json").filter((c) => c.name.startsWith("held_set_"));
 
   it("loads all six held-set cases", () => {
     expect(cases.length).toBeGreaterThanOrEqual(6);
@@ -248,7 +248,7 @@ describe("shared contract fixtures (spec/fixtures/sort/next/held_set.json)", () 
 });
 
 describe("shared single-held fixtures (spec/fixtures/sort/held.json)", () => {
-  const cases = loadFixture("held.json");
+  const cases = loadFixture("held.json").filter((c) => !c.name.startsWith("held_set_"));
 
   it.each(cases)("$name matches iOS held row behavior", (fixture) => {
     const actual = replayCase(fixture);
@@ -331,6 +331,7 @@ describe("visit state machine and store integration", () => {
   });
 
   afterEach(() => {
+    setKeepSeenAcrossNavigation(false);
     opened.splice(0).forEach((close) => close());
     reset();
     resetSeenVisit();
@@ -463,4 +464,36 @@ describe("visit state machine and store integration", () => {
     expect(getSeenVisit().seen).toEqual({});
     expect(getShownThisVisitForTest().size).toBe(0);
   });
+
+  it("keeps held seen rows across navigation when keep_seen_unread is on, and collapses them when turned off (#19618)", () => {
+    online([session("first", "unread"), session("second", "unread"), session("third", "unread")]);
+    noteShownUnseen({ "m/first": "unread", "m/second": "unread", "m/third": "unread" });
+    expect(keepSeenAcrossNavigation()).toBe(false);
+
+    setKeepSeenAcrossNavigation(true);
+    expect(keepSeenAcrossNavigation()).toBe(true);
+    const closeFirst = open("m", "first");
+    expect(getSeenVisit().seen).toEqual({ "m/first": "unread" });
+
+    // Navigating to another page or session keeps previously read rows when enabled.
+    resetSeenVisitOnNavigation();
+    closeFirst();
+    const closeSecond = open("m", "second");
+    expect(getSeenVisit().seen).toEqual({ "m/first": "unread", "m/second": "unread" });
+    expect(heldOrderFor(getSeenVisit())).toEqual({ heldSeen: { "m/first": "unread", "m/second": "unread" } });
+
+    // Turning the setting back off immediately collapses held rows while preserving remaining unread candidates.
+    closeSecond();
+    setKeepSeenAcrossNavigation(false);
+    expect(getSeenVisit().seen).toEqual({});
+    expect(getSeenVisit().snapshots).toEqual({});
+
+    // Default off: navigation collapses held rows again.
+    noteShownUnseen({ "m/third": "unread" });
+    markSeenLocally("m", "third");
+    expect(getSeenVisit().seen).toEqual({ "m/third": "unread" });
+    resetSeenVisitOnNavigation();
+    expect(getSeenVisit().seen).toEqual({});
+  });
+
 });

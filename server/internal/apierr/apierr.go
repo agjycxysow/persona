@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,6 +21,16 @@ import (
 
 // ErrOffline: the machine a call was for has no connection to the hub.
 var ErrOffline = errors.New("machine is offline")
+
+// ErrReconnecting: the connection to the machine's node just dropped and is reconnecting; nothing was sent.
+// It matches ErrOffline (errors.Is) so callers that only separate unsent offline failures from in-flight drops keep
+// treating it as nothing sent, while API responses distinguish a transient reconnect from an offline computer.
+var ErrReconnecting error = reconnectingError{}
+
+type reconnectingError struct{}
+
+func (reconnectingError) Error() string        { return "machine connection is reconnecting" }
+func (reconnectingError) Is(target error) bool { return target == ErrOffline }
 
 // WriteJSON writes v as the response.
 func WriteJSON(w http.ResponseWriter, v any) {
@@ -84,6 +95,76 @@ type ErrorNoter interface {
 	NoteError(status int, body map[string]any)
 }
 
+// MachineNamer is a ResponseWriter carrying the display name of the computer a request targets.
+type MachineNamer interface {
+	MachineName() string
+}
+
+type machineWriter struct {
+	http.ResponseWriter
+	name string
+}
+
+func (w machineWriter) MachineName() string         { return w.name }
+func (w machineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// WithMachine attaches a target computer's display name to w so apierr.Call, CallStatusBody and
+// AttachMachineUserMessage can include it in machine_name and user_message without breaking ResponseWriter unwrapping.
+func WithMachine(w http.ResponseWriter, name string) http.ResponseWriter {
+	name = strings.TrimSpace(name)
+	if w == nil || name == "" {
+		return w
+	}
+	return machineWriter{ResponseWriter: w, name: name}
+}
+
+func machineOfWriter(w http.ResponseWriter) string {
+	for range 16 {
+		if w == nil {
+			return ""
+		}
+		if m, ok := w.(MachineNamer); ok {
+			if name := strings.TrimSpace(m.MachineName()); name != "" {
+				return name
+			}
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return ""
+		}
+		w = u.Unwrap()
+	}
+	return ""
+}
+
+// AttachMachineUserMessage populates user_message (and machine_name when w names a computer) on body in w's language,
+// using namedKey (with {machine}) when a computer display name is known and genericKey otherwise.
+func AttachMachineUserMessage(w http.ResponseWriter, body map[string]any, namedKey, genericKey string) {
+	if body == nil {
+		return
+	}
+	machine := machineOfWriter(w)
+	if machine == "" {
+		machine, _ = body["machine_name"].(string)
+	}
+	if machine != "" {
+		if cur, _ := body["machine_name"].(string); cur == "" {
+			body["machine_name"] = machine
+		}
+	}
+	if cur, _ := body["user_message"].(string); cur != "" {
+		return
+	}
+	l := i18n.OfWriter(w)
+	if machine != "" && namedKey != "" {
+		body["user_message"] = i18n.T(l, namedKey, i18n.Args{"machine": machine})
+		return
+	}
+	if genericKey != "" {
+		body["user_message"] = i18n.T(l, genericKey)
+	}
+}
+
 // NoteError tells the first writer in w's Unwrap chain that takes note of errors (ErrorNoter) that body goes out with
 // status. For a body the caller built itself and writes as bytes; WriteBody notes its own.
 func NoteError(w http.ResponseWriter, status int, body map[string]any) {
@@ -121,13 +202,15 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"] = false
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
-	case proto.CodeCodexNotLoggedIn: // refused before anything was typed; only a sign-in on that computer clears it
+	case "node_reconnecting":
+		body["retryable"], body["delivered"] = true, "none"
+	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
 	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		body["delivered"] = "none"
 	}
-	if errors.Is(err, ErrOffline) {
+	if errors.Is(err, ErrOffline) || errors.Is(err, rpc.ErrSuspended) {
 		body["retryable"], body["delivered"] = true, "none"
 	}
 	return body
@@ -164,41 +247,65 @@ func NodeCode(err error) string {
 	var ne net.Error
 	var re *rpc.Error
 	switch {
+	case errors.Is(err, ErrReconnecting), errors.Is(err, rpc.ErrSuspended):
+		return "node_reconnecting"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return "timeout"
-	case errors.Is(err, ErrOffline), errors.Is(err, rpc.ErrClosed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.As(err, &ne):
+	case errors.Is(err, ErrOffline), errors.Is(err, rpc.ErrClosed),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, io.ErrClosedPipe), errors.Is(err, io.ErrShortWrite),
+		errors.Is(err, net.ErrClosed), errors.Is(err, syscall.EPIPE),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNABORTED),
+		errors.As(err, &ne):
 		return "node_unreachable"
 	case errors.As(err, &re):
-		// RPC loses the Go error type; recognize only the exact standard deadline message.
-		if re.Message == context.DeadlineExceeded.Error() {
+		// RPC loses the Go error type; recognize canonical transport messages from older hops.
+		switch re.Message {
+		case context.DeadlineExceeded.Error():
 			return "timeout"
+		case ErrReconnecting.Error(), rpc.ErrSuspended.Error():
+			return "node_reconnecting"
+		case ErrOffline.Error(), rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error(), net.ErrClosed.Error():
+			return "node_unreachable"
 		}
 	}
 	return "internal"
 }
 
-// Call writes the error of a call that went to a machine's node (or further): offline is 503, a session or file the
-// node says is not there (not_found) 404, any other refusal the node coded 409 with its details, anything else 502.
+// StatusClientClosedRequest is the de facto status (nginx's 499) for a request whose client gave up before the
+// answer (page navigation, app backgrounding, connection close). It is not an HTTP standard status but is the hub's
+// established client-cancel marker (see internal/hub callErr/readCallErr). The decision that the *HTTP client* left
+// must be made from the request context (r.Context().Err()), not from the error type alone: hub-internal
+// cancellations can surface as context.Canceled while the caller is still connected (#19729 review).
+const StatusClientClosedRequest = 499
+
+// Call writes the error of a call that went to a machine's node (or further): offline or reconnecting is 503, a
+// session or file the node says is not there (not_found) 404, any other refusal the node coded 409 with its details,
+// anything else 502.
 func Call(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
-	if errors.Is(err, ErrOffline) {
+	if errors.Is(err, ErrOffline) || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended) {
 		status = http.StatusServiceUnavailable
 	}
 	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" {
-		switch re.Code {
-		case "conversation_deleted":
-			status = http.StatusGone
-		case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
-			status = http.StatusNotFound
-		case "conversation_protected":
-			status = http.StatusBadRequest
-		case "internal", "node_unreachable", "timeout", "delivery_unknown":
-			status = http.StatusBadGateway
-		case proto.CodeTerminalNotReady: // the node's new tab would not take the start command; nothing ran
+	if errors.As(err, &re) {
+		if re.Code != "" {
+			switch re.Code {
+			case "conversation_deleted":
+				status = http.StatusGone
+			case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
+				status = http.StatusNotFound
+			case "conversation_protected":
+				status = http.StatusBadRequest
+			case "internal", "node_unreachable", "timeout", "delivery_unknown":
+				status = http.StatusBadGateway
+			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
+				status = http.StatusServiceUnavailable
+			default:
+				status = http.StatusConflict
+			}
+		} else if re.Message == ErrReconnecting.Error() || re.Message == rpc.ErrSuspended.Error() {
 			status = http.StatusServiceUnavailable
-		default:
-			status = http.StatusConflict
 		}
 	}
 	CallStatus(w, status, err)
@@ -265,7 +372,77 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 	} else if !hubWords(code) {
 		localizeFailure(body, status, err, i18n.OfWriter(w))
 	}
+	attachCallUserMessage(w, status, code, err, body)
 	return body
+}
+
+var modesMachineUserKeys = map[string]string{
+	proto.CodeModesNotRunning:        "apierr-apierr.modes_not_running_machine",
+	proto.CodeModesOnComputer:        "apierr-apierr.modes_on_computer_machine",
+	proto.CodeModesProcessUnknown:    "apierr-apierr.modes_process_unknown_machine",
+	proto.CodeModesBypassUnavailable: "apierr-apierr.modes_bypass_unavailable_machine",
+	proto.CodeModesNoComposer:        "apierr-apierr.modes_no_composer_machine",
+	proto.CodeModesTUIFailed:         "apierr-apierr.modes_tui_failed_machine",
+}
+
+func attachCallUserMessage(w http.ResponseWriter, status int, code string, err error, body map[string]any) {
+	machine := machineOfWriter(w)
+	if machine == "" {
+		machine, _ = body["machine_name"].(string)
+	}
+	if cur, _ := body["user_message"].(string); cur != "" {
+		if machine != "" {
+			if existing, _ := body["machine_name"].(string); existing == "" {
+				body["machine_name"] = machine
+			}
+		}
+		return
+	}
+	msg := callUserMessage(i18n.OfWriter(w), status, code, err, body, machine)
+	if msg == "" {
+		return
+	}
+	if machine != "" {
+		if existing, _ := body["machine_name"].(string); existing == "" {
+			body["machine_name"] = machine
+		}
+	}
+	body["user_message"] = msg
+}
+
+func callUserMessage(l i18n.Lang, status int, code string, err error, body map[string]any, machine string) string {
+	// Computer-named mode refusals (409) carry a user-facing explanation naming the computer.
+	if machine != "" && body["partial"] != true {
+		if key := modesMachineUserKeys[code]; key != "" {
+			return i18n.T(l, key, i18n.Args{"machine": machine})
+		}
+	}
+	if status < 500 {
+		return ""
+	}
+	base := ""
+	switch {
+	case body["partial"] == true:
+		base = "apierr-apierr.computer_partial_failed"
+	case code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended):
+		base = "apierr-apierr.computer_reconnecting"
+	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
+		base = "apierr-apierr.computer_offline"
+	case code == "node_unreachable":
+		base = "apierr-apierr.computer_unreachable"
+	case code == "timeout":
+		base = "apierr-apierr.computer_timeout"
+	case code == "delivery_unknown" || body["delivered"] == "unknown":
+		base = "apierr-apierr.computer_delivery_unknown"
+	case code == proto.CodeTerminalNotReady:
+		base = "apierr-apierr.computer_terminal_not_ready"
+	default:
+		base = "apierr-apierr.computer_failed"
+	}
+	if machine != "" {
+		return i18n.T(l, base, i18n.Args{"machine": machine})
+	}
+	return i18n.T(l, base+"_here")
 }
 
 // LocalizedBody preserves all machine-readable outcome fields while translating a known failure summary.
@@ -303,6 +480,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			key = "rpc-errors.modes_partial_dialog_open"
 		case proto.CodeNodeOutdated:
 			key = "rpc-errors.modes_partial_node_outdated"
+		case proto.CodeModesBypassUnavailable:
+			key = "rpc-errors.modes_bypass_unavailable"
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
@@ -317,6 +496,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			key = "rpc-errors.dialog_open"
 		case "engine_missing":
 			key, args = engineMissingWords(m)
+		case "node_reconnecting":
+			key = "rpc-errors.reconnecting"
 		case "delivery_unknown":
 			key = "rpc-errors.in_doubt"
 			if reason, _ := m["reason"].(string); reason == "guide_retry_refused" {
@@ -329,14 +510,38 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		}
 	}
-	if key == "" {
+	changed := false
+	if key != "" {
+		translated := i18n.T(l, key, args)
+		if cur, _ := m["error"].(string); cur != translated {
+			m["error"] = translated
+			changed = true
+		}
+	}
+	if curUM, _ := m["user_message"].(string); curUM != "" {
+		machine, _ := m["machine_name"].(string)
+		nextUM := ""
+		if code == "assistant_offline" {
+			if machine != "" {
+				nextUM = i18n.T(l, "apierr-apierr.manager_offline_machine", i18n.Args{"machine": machine})
+			} else {
+				nextUM = i18n.T(l, "apierr-apierr.manager_offline")
+			}
+		} else {
+			statusHint := 502
+			if _, ok := modesMachineUserKeys[code]; ok && m["partial"] != true {
+				statusHint = http.StatusConflict
+			}
+			nextUM = callUserMessage(l, statusHint, code, nil, m, machine)
+		}
+		if nextUM != "" && nextUM != curUM {
+			m["user_message"] = nextUM
+			changed = true
+		}
+	}
+	if !changed {
 		return body
 	}
-	translated := i18n.T(l, key, args)
-	if cur, _ := m["error"].(string); cur == translated {
-		return body
-	}
-	m["error"] = translated
 	out, err := json.Marshal(m)
 	if err != nil {
 		return body
@@ -345,37 +550,41 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 }
 
 var rpcFailureKeys = map[string]string{
-	"rewind_busy":                "rpc-errors.rewind_busy",
-	"rewind_unsupported":         "rpc-errors.rewind_unsupported",
-	"rewind_mismatch":            "rpc-errors.rewind_mismatch",
-	"rewind_nothing":             "rpc-errors.rewind_nothing",
-	"rewind_failed":              "rpc-errors.rewind_failed",
-	proto.CodeNotLoaded:          "rpc-errors.not_loaded", // a read that would start an agent its engine let go (Paseo, #8132)
-	"skill_unavailable":          "rpc-errors.skill_unavailable",
-	"timeout":                    "rpc-errors.timeout",
-	"node_unreachable":           "rpc-errors.unreachable",
-	"internal":                   "rpc-errors.failed",
-	"input_draft":                "rpc-errors.input_draft",
-	proto.CodeTurnOverBackground: "rpc-errors.turn_over_background", // a Stop that found the turn over (#10828)
-	"dialog_open":                "rpc-errors.dialog_open",
+	"rewind_busy":                  "rpc-errors.rewind_busy",
+	"rewind_unsupported":           "rpc-errors.rewind_unsupported",
+	"rewind_mismatch":              "rpc-errors.rewind_mismatch",
+	"rewind_nothing":               "rpc-errors.rewind_nothing",
+	"rewind_failed":                "rpc-errors.rewind_failed",
+	proto.CodeRewindBeforeCompact:  "rpc-errors.rewind_before_compact",
+	proto.CodeRewindRetiredSegment: "rpc-errors.rewind_retired_segment",
+	proto.CodeNotLoaded:            "rpc-errors.not_loaded", // a read that would start an agent its engine let go (Paseo, #8132)
+	"skill_unavailable":            "rpc-errors.skill_unavailable",
+	"timeout":                      "rpc-errors.timeout",
+	"node_reconnecting":            "rpc-errors.reconnecting",
+	"node_unreachable":             "rpc-errors.unreachable",
+	"internal":                     "rpc-errors.failed",
+	"input_draft":                  "rpc-errors.input_draft",
+	proto.CodeTurnOverBackground:   "rpc-errors.turn_over_background", // a Stop that found the turn over (#10828)
+	"dialog_open":                  "rpc-errors.dialog_open",
 	// an owner's message to an Agent with older messages held for it (devices held.go, #10661)
 	"held_ahead":      "rpc-errors.held_ahead",
 	"held_not_kept":   "rpc-errors.held_not_kept",
 	"held_full":       "rpc-errors.held_full",
 	"held_start_full": "rpc-errors.held_start_full",
 	// the first message to a Codex opened with no first message (node/codex_waiting.go, #4961)
-	"codex_not_ready":          "rpc-errors.codex_not_ready",
-	"codex_first_text":         "rpc-errors.codex_first_text",
-	"codex_first_unconfirmed":  "rpc-errors.codex_first_unconfirmed",
-	"codex_waiting":            "rpc-errors.codex_waiting",
-	"codex_compact_busy":       "rpc-errors.codex_compact_busy", // a /compact while its app-server runs a turn (node/codex_remote_compact.go, #10188)
-	"codex_writer_busy":        "rpc-errors.codex_writer_busy",
-	"codex_no_box":             "rpc-errors.codex_no_box",
-	"codex_no_box_here":        "rpc-errors.codex_no_box_here", // the same in a pane the user picked (#5504)
-	"prompt_changed":           "rpc-errors.prompt_changed",
-	"attach_busy":              "rpc-errors.attach_busy",
-	proto.CodeTerminalNotReady: "rpc-errors.terminal_not_ready",
-	proto.CodeCodexNotLoggedIn: "rpc-errors.codex_not_logged_in", // a start that met Codex's sign-in screen (node/codex_start.go)
+	"codex_not_ready":                 "rpc-errors.codex_not_ready",
+	"codex_first_text":                "rpc-errors.codex_first_text",
+	"codex_first_unconfirmed":         "rpc-errors.codex_first_unconfirmed",
+	"codex_waiting":                   "rpc-errors.codex_waiting",
+	"codex_compact_busy":              "rpc-errors.codex_compact_busy", // a /compact while its app-server runs a turn (node/codex_remote_compact.go, #10188)
+	"codex_writer_busy":               "rpc-errors.codex_writer_busy",
+	"codex_no_box":                    "rpc-errors.codex_no_box",
+	"codex_no_box_here":               "rpc-errors.codex_no_box_here", // the same in a pane the user picked (#5504)
+	"prompt_changed":                  "rpc-errors.prompt_changed",
+	"attach_busy":                     "rpc-errors.attach_busy",
+	proto.CodeTerminalNotReady:        "rpc-errors.terminal_not_ready",
+	proto.CodeCodexNotLoggedIn:        "rpc-errors.codex_not_logged_in",        // a start that met Codex's sign-in screen (node/codex_start.go)
+	proto.CodeCodexInvalidConfigModel: "rpc-errors.codex_invalid_config_model", // invalid model in ~/.codex/config.toml (node/codex_models_cache.go)
 	// a start that named the Antigravity companion while it is not connected (node/starthost.go, #13447)
 	proto.CodeAgyCompanionOffline: "rpc-errors.agy_companion_offline",
 	// a start's new tab stopped on its shell (node/shellsettle.go, #2570)
@@ -404,9 +613,10 @@ var rpcFailureKeys = map[string]string{
 	"assistant_supervision_account":      "rpc-errors.assistant_supervision_account",
 	// a start whose engine runs only its own launchers and has none of the launcher's kind (#8140); the engine's own
 	// words, naming the launcher, stay in detail
-	proto.CodeLauncherKindMissing: "rpc-errors.launcher_kind_missing",
-	"assistant_in_doubt":          "rpc-errors.in_doubt",
-	"delivery_unknown":            "rpc-errors.in_doubt",
+	proto.CodeLauncherKindMissing:  "rpc-errors.launcher_kind_missing",
+	proto.CodeLauncherIncompatible: "rpc-errors.launcher_incompatible",
+	"assistant_in_doubt":           "rpc-errors.in_doubt",
+	"delivery_unknown":             "rpc-errors.in_doubt",
 	// queued messages sent now (#6088)
 	"nothing_queued":        "rpc-errors.nothing_queued",
 	"send_now_unsupported":  "rpc-errors.send_now_unsupported",
@@ -444,10 +654,14 @@ var rpcFailureKeys = map[string]string{
 	"push_failed":         "rpc-errors.push_failed",
 	"fetch_failed":        "rpc-errors.fetch_failed",
 	// session.modes (node/modes.go, #1843)
-	proto.CodeModesOnComputer:     "rpc-errors.modes_on_computer",
-	proto.CodeModesNotRunning:     "rpc-errors.modes_not_running",
-	proto.CodeModesUnsupported:    "rpc-errors.modes_unsupported",
-	proto.CodeEffortChangePending: "rpc-errors.effort_change_pending",
+	proto.CodeModesOnComputer:        "rpc-errors.modes_on_computer",
+	proto.CodeModesNotRunning:        "rpc-errors.modes_not_running",
+	proto.CodeModesUnsupported:       "rpc-errors.modes_unsupported",
+	proto.CodeModesProcessUnknown:    "rpc-errors.modes_process_unknown",
+	proto.CodeModesBypassUnavailable: "rpc-errors.modes_bypass_unavailable",
+	proto.CodeModesNoComposer:        "rpc-errors.modes_no_composer",
+	proto.CodeModesTUIFailed:         "rpc-errors.modes_tui_failed",
+	proto.CodeEffortChangePending:    "rpc-errors.effort_change_pending",
 	// session.modes on a Codex on the terminal route (node/codex_terminal_modes.go, #12572); the refusal is Codex's words
 	proto.CodeModesCodexVersion:     "rpc-errors.modes_codex_version",
 	proto.CodeModesCodexNoRollout:   "rpc-errors.modes_codex_no_rollout",
@@ -532,6 +746,10 @@ var reasonKeys = map[string]map[string]string{
 	},
 	"pane_foreground_unknown": {"unreadable": "rpc-errors.pane_foreground_unreadable"},
 	"unsupported":             {"engine_unsupported": "rpc-errors.engine_unsupported"},
+	proto.CodeLauncherIncompatible: {
+		"inbox_launcher_unsupported": "rpc-errors.inbox_launcher_unsupported",
+		"traex_inbox_only":           "rpc-errors.traex_inbox_only",
+	},
 }
 
 // reasonKey is the key reasonKeys words a refusal by, its code and data reason; "" for any other.
@@ -614,6 +832,10 @@ var engineMissingKeys = map[string]string{
 	"start_failed":       "rpc-errors.engine_start_failed",
 	"resume_unavailable": "rpc-errors.engine_resume_unavailable",
 	"not_enabled":        "rpc-errors.engine_not_enabled",
+	// the classic herdr server answered but its pane layout was stale (pane_not_found on the start path) and the
+	// node's one-shot resync+recycle recovery could not restore it (#19711); the words tell the owner to restart
+	// herdr on the computer.
+	"herdr_degraded": "rpc-errors.engine_herdr_degraded",
 }
 
 // engineNoneReason is engine_missing's reason on a computer that turns on no engine at all (node/engine.go
@@ -664,6 +886,17 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 	args := i18n.Args{"reason": original}
 	for k, v := range reasonArgs(body) { // what a refusal's words name: the engine's words, the engine, a program (#17057)
 		args[k] = v
+	}
+	if code == proto.CodeCodexInvalidConfigModel {
+		if model, _ := body["model"].(string); model != "" {
+			args["model"] = model
+			if sug, _ := body["suggestion"].(string); sug != "" {
+				args["suggestion"] = sug
+				key = "apierr-apierr.codex_invalid_config_model_suggest"
+			} else {
+				key = "apierr-apierr.codex_invalid_config_model"
+			}
+		}
 	}
 	if code == "assistant_model_unresolved" {
 		model, _ := body["model"].(string)
@@ -736,6 +969,8 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 			key = "rpc-errors.modes_partial_dialog_open"
 		case proto.CodeNodeOutdated:
 			key = "rpc-errors.modes_partial_node_outdated"
+		case proto.CodeModesBypassUnavailable:
+			key = "rpc-errors.modes_bypass_unavailable"
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
@@ -759,7 +994,9 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 		detail, _ := body["detail"].(string)
 		args["detail"] = detail
 	}
-	if errors.Is(err, ErrOffline) {
+	if code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended) {
+		key = "rpc-errors.reconnecting"
+	} else if errors.Is(err, ErrOffline) {
 		key = "rpc-errors.offline"
 	}
 	var syntax *json.SyntaxError
@@ -789,11 +1026,13 @@ func RPCText(l i18n.Lang, text string) string {
 	}
 	var key string
 	switch text {
+	case ErrReconnecting.Error(), rpc.ErrSuspended.Error():
+		key = "rpc-errors.reconnecting"
 	case ErrOffline.Error():
 		key = "rpc-errors.offline"
 	case context.DeadlineExceeded.Error():
 		key = "rpc-errors.timeout"
-	case rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error():
+	case rpc.ErrClosed.Error(), io.EOF.Error(), io.ErrUnexpectedEOF.Error(), net.ErrClosed.Error():
 		key = "rpc-errors.unreachable"
 	}
 	if key != "" {
@@ -813,9 +1052,10 @@ var codeActions = map[string]string{
 }
 
 // wordedWithoutAction are refusals the hub also words itself, naming the machine, but with nothing for a client to
-// offer: the fix is on that computer (Codex's sign-in, node/codex_start.go).
+// offer: the fix is on that computer (Codex's sign-in, node/codex_start.go; invalid config.toml model, node/codex_models_cache.go).
 var wordedWithoutAction = map[string]bool{
-	proto.CodeCodexNotLoggedIn: true,
+	proto.CodeCodexNotLoggedIn:        true,
+	proto.CodeCodexInvalidConfigModel: true,
 }
 
 // hubWords is whether the hub writes code's words itself (codeActions, wordedWithoutAction) instead of passing on
@@ -910,6 +1150,17 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
 	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline: // refusal needs no request parameters
+		return i18n.T(l, rpcFailureKeys[code])
+	}
+	if code == proto.CodeCodexInvalidConfigModel {
+		model, _ := data["model"].(string)
+		suggestion, _ := data["suggestion"].(string)
+		if model != "" {
+			if suggestion != "" {
+				return i18n.T(l, "apierr-apierr.codex_invalid_config_model_suggest", i18n.Args{"model": model, "suggestion": suggestion})
+			}
+			return i18n.T(l, "apierr-apierr.codex_invalid_config_model", i18n.Args{"model": model})
+		}
 		return i18n.T(l, rpcFailureKeys[code])
 	}
 	// a start's new tab (node/shellsettle.go, #2570), or the Codex in it on its sign-in screen (node/codex_start.go)

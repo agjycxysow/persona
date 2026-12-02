@@ -73,7 +73,7 @@ func TestRoomMeetingNeverInMeta(t *testing.T) {
 	e.PutRecording(recID, roomUploadJSON(t, body(4, `,"room":{"attendance":"participant"}`)), now)
 	r = recordingNow(t, e, recID)
 	putMeetingMinutes(t, e, recID, Minutes{Version: 1, Title: "Design review", When: "w"})
-	trimRecording(t, e, r.ID, now)
+	trimRecording(t, e, string(r.ID), now)
 	noMeta("trim")
 	r = recordingNow(t, e, recID)
 	if !r.RoomMeeting() || r.Attending() || !r.MarkedNotPrivate() {

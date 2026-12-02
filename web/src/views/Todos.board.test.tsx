@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../lib/ids-wire";
 // A read-only, stored-data board of open to-dos by project (#12713): responsible party, latest stored progress,
 // owner decisions and a browser-local stale threshold. The hub is faked; the data made up.
 import { act } from "react";
@@ -456,14 +457,14 @@ describe("the read-only To-dos board (#12713)", () => {
       status_groups: [],
       direction_groups: [
         {
-          direction_id: "dir-platform",
+          direction_id: conversationID("dir-platform"),
           label: "Platform Stream",
-          todo_ids: ["parent", "child"],
+          todo_ids: [todoID("parent"), todoID("child")],
           counts: { needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, done: 0, total: 2 },
         },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 2 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 2 },
     };
     hub = [parent, child];
     seed({
@@ -566,18 +567,18 @@ describe("To-dos v2 board direction, hierarchy, and grouping (#16939)", () => {
         key: "in_progress",
         total_count: 4,
         visible_count: 4,
-        entries: [explicit, serverEffective, boardGroupResolved, ungrouped].map(({ id }) => ({ todo_id: id })),
+        entries: [explicit, serverEffective, boardGroupResolved, ungrouped].map(({ id }) => ({ todo_id: todoID(id) })),
       }],
       direction_groups: [
         {
-          direction_id: "dir-platform",
+          direction_id: conversationID("dir-platform"),
           label: "Platform Stream",
-          todo_ids: ["board-dir"],
+          todo_ids: [todoID("board-dir")],
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
         },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 4, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 4 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 4, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 4 },
     };
 
     await renderV2Board({ todos: [explicit, serverEffective, boardGroupResolved, ungrouped], todoBoard });

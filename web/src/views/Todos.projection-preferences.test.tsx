@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../lib/ids-wire";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Todo, TodoBoardProjection } from "../lib/todos";
+import { todoAskID, type TodoBoardProjection } from "../lib/todo-board-wire";
+import type { Todo } from "../lib/todos";
 
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -29,7 +31,7 @@ await DecisionQueuePanel.preload();
 const at = "2026-11-28T08:00:00Z";
 const ask = {
   outcome: "decide", asked_at: at, verdict: "Choose how to proceed",
-  options: [{ label: "Proceed" }, { label: "Wait" }],
+  options: [{ label: "Proceed", leads_to: "" }, { label: "Wait", leads_to: "" }],
 };
 const todo = (id: string, patch: Partial<Todo> = {}): Todo => ({
   id, title: id, created_at: at, updated_at: at, project: "sample", item_type: "task", ...patch,
@@ -44,8 +46,8 @@ const todos = [
   todo("finished", { done_at: at }),
   todo("abandoned", { done_at: at, cancelled_at: at }),
 ];
-const group = (key: string, ...ids: string[]) => ({
-  key, total_count: ids.length, visible_count: ids.length, entries: ids.map((todo_id) => ({ todo_id })),
+const group = (key: TodoBoardProjection["status_groups"][number]["key"], ...ids: string[]) => ({
+  key, total_count: ids.length, visible_count: ids.length, entries: ids.map((id) => ({ todo_id: todoID(id) })),
 });
 const board: TodoBoardProjection = {
   status_groups: [
@@ -56,11 +58,17 @@ const board: TodoBoardProjection = {
     group("cancelled", "abandoned"),
   ],
   direction_groups: [{
-    direction_id: "product",
+    direction_id: conversationID("product"),
     label: "Product",
     counts: { needs_you: 2, in_progress: 0, pending_review: 0, waiting: 0, done: 1, total: todos.length },
-    todo_ids: todos.map(({ id }) => id),
+    todo_ids: todos.map(({ id }) => todoID(id)),
   }],
+  pending_decisions: ["parent", "todo_od_independent"].map((id) => ({
+    todo_id: todoID(id),
+    ask_id: todoAskID("decision:" + id),
+    asked_at: at,
+    ask: { ...ask, options: ask.options.map(({ label }) => ({ label, leads_to: "" })) },
+  })),
   sidebar_tree: [],
   counts: { needs_you: 2, can_wait: 1, in_progress: 0, pending_review: 0, waiting: 0, todo: 1, someday: 0, done: 1, cancelled: 1, open_total: 5 },
 };
@@ -141,7 +149,7 @@ describe("the Web To-dos projection and saved views", () => {
     expect(ids(section("done"))).toEqual(["finished"]);
     expect(ids(section("cancelled"))).toEqual(["abandoned"]);
 
-    // Filters narrow the list only. Batch Decide counts rows with a decision the user can answer.
+    // List filters leave the server-selected batch rounds and Needs you total intact.
     await click(control("radio", t("todos.kind_filter_todos")));
     expect(ids(section("todo"))).toEqual(["ordinary"]);
     expect(find("todos-header-attention")?.dataset.count).toBe(String(count));

@@ -69,6 +69,7 @@ const (
 	agyWarmCommandsProbeWait  = 50 * time.Millisecond
 	agyWarmMaxScanTokenSize   = 16 * 1024 * 1024
 	agyWarmStderrBufLimit     = 8 * 1024
+	agyACPCodeStdoutClosed    = -32001
 )
 
 var agyWarmBuiltinSlashCommands = []string{"plan", "grill-me", "learn"}
@@ -474,7 +475,7 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		proc = agyProcKey{launcherKey: "shell:" + n.launcherForScript(p.Launcher)}
 	}
 
-	launch.settingsJSON, err = n.agyModelRunSettings(provider)
+	launch.settingsJSON, err = n.agyModelRunSettings(provider, nil, nil)
 	if err != nil {
 		return agyWarmKey{}, agyWarmLaunch{}, p, false, err
 	}
@@ -496,6 +497,9 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 // modelRunAgyWarm attempts to answer an Antigravity model.run request via the warm `agy acp` worker of its process
 // key. handled == false means the caller should transparently fall back to modelRunAgyCold.
 func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool, timedOut error) (ans proto.ModelRunAnswer, handled bool, err error) {
+	if !p.Orchestrator.Empty() {
+		return proto.ModelRunAnswer{}, false, nil
+	}
 	key, launch, p, ok, keyErr := n.agyWarmKeyFor(ctx, p, builtinAgyBacked)
 	if keyErr != nil {
 		return proto.ModelRunAnswer{}, true, keyErr
@@ -505,9 +509,14 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 	}
 	// Guardrail ④ parity: when both Model and Effort are given and conflict (e.g. `gemini-4-hydrogen-low` + `medium`),
 	// fall back to cold CLI so conflict errors match `--model ... conflicts with --effort=...` identically.
+	// Best-effort optional effort (e.g. DisableThinking / "off" -> "low") yields to the model's built-in suffix instead.
 	if p.Model != "" && p.Effort != "" {
 		if me := agyModelEffort(p.Model); me != "" && !strings.EqualFold(me, p.Effort) {
-			return proto.ModelRunAnswer{}, false, nil
+			if p.EffortOptional {
+				p.Effort = ""
+			} else {
+				return proto.ModelRunAnswer{}, false, nil
+			}
 		}
 	}
 
@@ -592,14 +601,17 @@ func (e *agyRPCError) Error() string {
 }
 
 type agyTurnCollector struct {
-	mu           sync.Mutex
-	sessionID    string
-	text         strings.Builder
-	activeModel  string
-	thoughtLevel string
-	violation    error
-	violationCh  chan struct{}
-	violatedOnce sync.Once
+	mu            sync.Mutex
+	sessionID     string
+	text          strings.Builder
+	activeModel   string
+	thoughtLevel  string
+	configPresent bool
+	hasThoughtOpt bool
+	thoughtValues []string
+	violation     error
+	violationCh   chan struct{}
+	violatedOnce  sync.Once
 }
 
 func newAgyTurnCollector() *agyTurnCollector {
@@ -624,13 +636,32 @@ func (c *agyTurnCollector) getText() string {
 	return c.text.String()
 }
 
-func (c *agyTurnCollector) updateModel(model, effort string) {
+func (c *agyTurnCollector) beginModelSwitch(targetModel string) {
 	c.mu.Lock()
-	if model != "" {
-		c.activeModel = model
+	c.activeModel = targetModel
+	c.thoughtLevel = ""
+	c.configPresent = false
+	c.hasThoughtOpt = false
+	c.thoughtValues = nil
+	c.mu.Unlock()
+}
+
+func (c *agyTurnCollector) updateConfig(fallbackModel string, info agyConfigOptionsInfo) {
+	c.mu.Lock()
+	if info.model != "" {
+		c.activeModel = info.model
+	} else if fallbackModel != "" {
+		c.activeModel = fallbackModel
 	}
-	if effort != "" {
-		c.thoughtLevel = effort
+	if info.present {
+		c.configPresent = true
+		c.hasThoughtOpt = info.hasThoughtOpt
+		c.thoughtValues = slices.Clone(info.thoughtValues)
+		if info.hasThoughtOpt {
+			c.thoughtLevel = info.effort
+		} else {
+			c.thoughtLevel = ""
+		}
 	}
 	c.mu.Unlock()
 }
@@ -639,6 +670,12 @@ func (c *agyTurnCollector) getModel() (model, effort string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.activeModel, c.thoughtLevel
+}
+
+func (c *agyTurnCollector) getConfig() (model, effort string, configPresent, hasThoughtOpt bool, thoughtValues []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeModel, c.thoughtLevel, c.configPresent, c.hasThoughtOpt, slices.Clone(c.thoughtValues)
 }
 
 func (c *agyTurnCollector) failSecurity(err error) {
@@ -951,7 +988,7 @@ func (w *agyWarmWorker) readStdoutLoop() {
 		for id, ch := range w.pending {
 			delete(w.pending, id)
 			select {
-			case ch <- agyRPCResponse{Err: &agyRPCError{Code: -32001, Message: "agy acp stdout closed"}}:
+			case ch <- agyRPCResponse{Err: &agyRPCError{Code: agyACPCodeStdoutClosed, Message: "agy acp stdout closed"}}:
 			default:
 			}
 		}
@@ -1125,13 +1162,13 @@ func (w *agyWarmWorker) handleSessionUpdate(raw json.RawMessage) {
 		}
 
 	case "config_option_update":
-		model, effort := extractAgyConfigOptions(env.Update.ConfigOptions)
-		if model != "" || effort != "" {
+		info := extractAgyConfigOptions(env.Update.ConfigOptions)
+		if info.present {
 			w.mu.Lock()
 			turn := w.turn
 			w.mu.Unlock()
 			if turn != nil {
-				turn.updateModel(model, effort)
+				turn.updateConfig("", info)
 			}
 		}
 
@@ -1194,7 +1231,14 @@ func (w *agyWarmWorker) destroy() {
 			<-w.waitDone
 		}
 
-		// 4. Close read ends and wait for writer + reader goroutines so zero goroutines or fds leak.
+		// 4. Briefly let readStderrLoop drain buffered output from the exited process before closing read ends so
+		// startup diagnostics are not lost to an EBADF race, then wait for all goroutines so zero fds leak.
+		drainTimer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-w.stderrDone:
+		case <-drainTimer.C:
+		}
+		drainTimer.Stop()
 		if w.stdout != nil {
 			_ = w.stdout.Close()
 		}
@@ -1344,6 +1388,9 @@ func (n *Node) startAgyWarmWorker(
 		if isAgyACPPermanentUnsupported(initRPCErr, stderr) {
 			return nil, agyWarmStartUnsupported, nil
 		}
+		if (initRPCErr == nil || initRPCErr.Code == agyACPCodeStdoutClosed) && isAgyBinaryNotFound(w.waitErr, stderr, w.isoHome) {
+			return nil, agyWarmStartError, agyIsolatedHomeNotFoundError(p.Launcher, w.waitErr, stderr)
+		}
 		// Transient I/O, crash, or non-capability RPC failures fall back without permanently disabling warm reuse.
 		return nil, agyWarmStartFallbackNoCache, nil
 	}
@@ -1439,6 +1486,9 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 	if runtime.GOOS == "windows" {
 		envExports.WriteString(" USERPROFILE=" + scriptPath(isoHome))
 	}
+	if a := agyFileSignInAssignment(filepath.Join(isoHome, ".gemini", "antigravity-cli")); a != "" {
+		envExports.WriteString(" " + a)
+	}
 	script := "cd " + scriptPath(wsDir) +
 		" && unset ANTIGRAVITY_CLI_CONFIG_DIR && " +
 		envExports.String() + " && " +
@@ -1468,27 +1518,97 @@ func agyWarmProcessEnv(base []string, isoHome string) []string {
 	if runtime.GOOS == "windows" {
 		out = append(out, "USERPROFILE="+isoHome)
 	}
-	return out
+	return withAgyFileSignIn(out, filepath.Join(isoHome, ".gemini", "antigravity-cli"))
+}
+
+type agyACPConfigChoice struct {
+	Value   string               `json:"value"`
+	ID      string               `json:"id"`
+	Options []agyACPConfigChoice `json:"options"`
 }
 
 type agyACPConfigOption struct {
-	ID           string `json:"id"`
-	Category     string `json:"category"`
-	CurrentValue string `json:"currentValue"`
+	ID           string               `json:"id"`
+	Category     string               `json:"category"`
+	CurrentValue string               `json:"currentValue"`
+	Options      []agyACPConfigChoice `json:"options"`
 }
 
-func extractAgyConfigOptions(opts []agyACPConfigOption) (model, effort string) {
-	for _, opt := range opts {
-		if opt.CurrentValue == "" {
-			continue
+type agyConfigOptionsInfo struct {
+	model         string
+	effort        string
+	present       bool
+	hasThoughtOpt bool
+	thoughtValues []string
+}
+
+func collectAgyConfigChoiceValues(choices []agyACPConfigChoice, out []string) []string {
+	for _, ch := range choices {
+		if v := strings.TrimSpace(cmp.Or(ch.Value, ch.ID)); v != "" {
+			out = append(out, v)
 		}
-		if opt.Category == "model" || opt.ID == "model" {
-			model = opt.CurrentValue
-		} else if opt.ID == "thought_level" {
-			effort = opt.CurrentValue
+		if len(ch.Options) > 0 {
+			out = collectAgyConfigChoiceValues(ch.Options, out)
 		}
 	}
-	return model, effort
+	return out
+}
+
+func extractAgyConfigOptions(opts []agyACPConfigOption) agyConfigOptionsInfo {
+	if len(opts) == 0 {
+		return agyConfigOptionsInfo{}
+	}
+	info := agyConfigOptionsInfo{present: true}
+	for _, opt := range opts {
+		if opt.Category == "model" || opt.ID == "model" {
+			if opt.CurrentValue != "" {
+				info.model = opt.CurrentValue
+			}
+		} else if opt.ID == "thought_level" || opt.Category == "thought_level" {
+			info.hasThoughtOpt = true
+			if opt.CurrentValue != "" {
+				info.effort = opt.CurrentValue
+			}
+			info.thoughtValues = collectAgyConfigChoiceValues(opt.Options, info.thoughtValues)
+		}
+	}
+	return info
+}
+
+func agyContainsEffortFold(values []string, want string) bool {
+	for _, v := range values {
+		if strings.EqualFold(strings.TrimSpace(v), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgyACPThoughtLevelUnsupported(rpcErr *agyRPCError) bool {
+	if rpcErr == nil {
+		return false
+	}
+	combined := rpcErr.Error()
+	if len(rpcErr.Data) > 0 {
+		combined += " " + string(rpcErr.Data)
+	}
+	if isAgyLoggedOut(combined) {
+		return false
+	}
+	low := strings.ToLower(combined)
+	if strings.Contains(low, "quota") || strings.Contains(low, "rate limit") || strings.Contains(low, "resource_exhausted") || strings.Contains(low, "429") {
+		return false
+	}
+	if rpcErr.Code == -32601 || rpcErr.Code == -32602 {
+		return true
+	}
+	return strings.Contains(low, "thought_level") ||
+		strings.Contains(low, "effort") ||
+		strings.Contains(low, "config option") ||
+		strings.Contains(low, "config_option") ||
+		strings.Contains(low, "invalid option") ||
+		strings.Contains(low, "not supported") ||
+		strings.Contains(low, "unsupported")
 }
 
 type agyACPUsage struct {
@@ -1579,18 +1699,15 @@ func (w *agyWarmWorker) runTurn(
 	sid := strings.TrimSpace(newRes.SessionID)
 	turn.setSessionID(sid)
 
-	activeModel := ""
-	activeEffort := ""
+	newModel := ""
 	if newRes.Models != nil && newRes.Models.CurrentModelID != "" {
-		activeModel = newRes.Models.CurrentModelID
+		newModel = newRes.Models.CurrentModelID
 	}
-	if cm, ce := extractAgyConfigOptions(newRes.ConfigOptions); cm != "" || ce != "" {
-		if activeModel == "" {
-			activeModel = cm
-		}
-		activeEffort = ce
+	newInfo := extractAgyConfigOptions(newRes.ConfigOptions)
+	if newModel != "" {
+		newInfo.model = newModel
 	}
-	turn.updateModel(activeModel, activeEffort)
+	turn.updateConfig(newModel, newInfo)
 
 	// 2. Guardrail ② Stage 2 check: if prompt contains '/', inspect any commands learned during session/new
 	// (including newly pushed available_commands_update) BEFORE sending session/prompt.
@@ -1621,6 +1738,7 @@ func (w *agyWarmWorker) runTurn(
 
 	// 3. Apply explicit Model / Effort for this session.
 	if p.Model != "" {
+		turn.beginModelSwitch(p.Model)
 		resRaw, rpcErr, callErr := w.call(ctx, "session/set_model", map[string]any{
 			"sessionId": sid,
 			"modelId":   p.Model,
@@ -1641,17 +1759,22 @@ func (w *agyWarmWorker) runTurn(
 			ConfigOptions []agyACPConfigOption `json:"configOptions"`
 		}
 		if len(resRaw) > 0 && json.Unmarshal(resRaw, &setRes) == nil {
-			cm, ce := extractAgyConfigOptions(setRes.ConfigOptions)
-			turn.updateModel(cmp.Or(cm, p.Model), ce)
-		} else {
-			turn.updateModel(p.Model, "")
+			if info := extractAgyConfigOptions(setRes.ConfigOptions); info.present {
+				turn.updateConfig(p.Model, info)
+			}
 		}
 	}
 
 	if p.Effort != "" {
-		_, curEffort := turn.getModel()
+		curModel, curEffort, configPresent, hasThoughtOpt, thoughtValues := turn.getConfig()
 		suffixedMatch := p.Model != "" && strings.EqualFold(agyModelEffort(p.Model), p.Effort)
-		if !suffixedMatch || (curEffort != "" && !strings.EqualFold(curEffort, p.Effort)) {
+		alreadyAtEffort := curEffort != "" && strings.EqualFold(curEffort, p.Effort)
+		optionalSkip := false
+		if p.EffortOptional {
+			optionalSkip = proto.IsOrchestratorModelID(curModel) ||
+				(configPresent && (!hasThoughtOpt || (len(thoughtValues) > 0 && !agyContainsEffortFold(thoughtValues, p.Effort))))
+		}
+		if !optionalSkip && !alreadyAtEffort && (!suffixedMatch || (curEffort != "" && !strings.EqualFold(curEffort, p.Effort))) {
 			resRaw, rpcErr, callErr := w.call(ctx, "session/set_config_option", map[string]any{
 				"sessionId": sid,
 				"configId":  "thought_level",
@@ -1667,14 +1790,18 @@ func (w *agyWarmWorker) runTurn(
 				return proto.ModelRunAnswer{}, false, false, false, w.transportError(p.Launcher, callErr)
 			}
 			if rpcErr != nil {
-				return proto.ModelRunAnswer{}, false, false, false, agyACPRPCError(p.Launcher, rpcErr)
-			}
-			var setRes struct {
-				ConfigOptions []agyACPConfigOption `json:"configOptions"`
-			}
-			if len(resRaw) > 0 && json.Unmarshal(resRaw, &setRes) == nil {
-				cm, ce := extractAgyConfigOptions(setRes.ConfigOptions)
-				turn.updateModel(cm, ce)
+				if !(p.EffortOptional && isAgyACPThoughtLevelUnsupported(rpcErr)) {
+					return proto.ModelRunAnswer{}, false, false, false, agyACPRPCError(p.Launcher, rpcErr)
+				}
+			} else {
+				var setRes struct {
+					ConfigOptions []agyACPConfigOption `json:"configOptions"`
+				}
+				if len(resRaw) > 0 && json.Unmarshal(resRaw, &setRes) == nil {
+					if info := extractAgyConfigOptions(setRes.ConfigOptions); info.present {
+						turn.updateConfig("", info)
+					}
+				}
 			}
 		}
 	}

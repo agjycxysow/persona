@@ -20,6 +20,7 @@ import { scrollBehavior } from "../../ui/stream/motion";
 import { t } from "../../i18n";
 import { Button, cx, EASE, Loading, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { MermaidPre } from "../../ui/Markdown";
 import { Switch } from "../settings/SettingsParts";
 import { ChartFrame, LABEL_H, plotHeight } from "./ChartFrame";
 import { ExtensionChart, GraphCanvas, SceneCanvas } from "./view-sections-lazy";
@@ -565,7 +566,7 @@ function Segmented({ item, value, busy, pending, onChoose }: { item: UIItem; val
   const choices = item.choices ?? [];
   return (
     <div className="flex items-center gap-2 px-4 py-2.5">
-      <SegmentedTrack role="radiogroup" label={item.label || item.name || ""} className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5" thumbClassName="rounded-[7px]">
+      <SegmentedTrack role="radiogroup" label={item.label || item.name || ""} className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5" thumbClassName="rounded-[6px]">
         {choices.map((c) => {
           const on = c.value === value;
           return (
@@ -578,7 +579,7 @@ function Segmented({ item, value, busy, pending, onChoose }: { item: UIItem; val
               disabled={busy && !on}
               onClick={() => !on && onChoose(c.value)}
               className={cx(
-                "relative z-[1] flex h-7 shrink-0 items-center whitespace-nowrap rounded-[7px] px-2.5 text-[12px] transition-colors duration-150 disabled:opacity-60",
+                "relative z-[1] flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition-colors duration-150 disabled:opacity-60",
                 on ? "font-medium text-ink" : "text-ink-3 hover:text-ink-2",
               )}
             >
@@ -782,6 +783,7 @@ function sliderText(c: NonNullable<UIItem["control"]>, h: V6Handlers): string {
 // markdown: only the safe part — headings, paragraphs, lists, emphasis, code, quotes and https links. No HTML, no
 // pictures; anything else shows as its text.
 // UI version 4 adds GFM's tables and task lists (a pull request's description has them).
+// Fenced ```mermaid blocks draw offline via the shared lazy MermaidPre helper and fall back to code on syntax errors.
 const MD_ALLOWED = ["p", "h1", "h2", "h3", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a", "br", "hr", "table", "thead", "tbody", "tr", "th", "td", "input"];
 
 export function ViewMarkdown({ text, compact }: { text: string; compact?: boolean }) {
@@ -798,6 +800,7 @@ export function ViewMarkdown({ text, compact }: { text: string; compact?: boolea
           h1: ({ children }) => <h3>{children}</h3>,
           h2: ({ children }) => <h4>{children}</h4>,
           h3: ({ children }) => <h5>{children}</h5>,
+          pre: MermaidPre,
           a: ({ href, children }) =>
             href ? (
               <a

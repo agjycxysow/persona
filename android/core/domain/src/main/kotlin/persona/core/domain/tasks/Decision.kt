@@ -1,7 +1,7 @@
 package persona.core.domain.tasks
 
 import java.time.Instant
-import persona.core.contracts.AskOption
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.parseTime
 
@@ -13,7 +13,7 @@ import persona.core.contracts.parseTime
  * The options of a decision that can be answered on its row: a decision with at least two of them, each with a label.
  * None for any other ask, and for one from a hub that predates them: those keep their one button.
  */
-val TodoAsk.decisionOptions: List<AskOption>
+val TodoAsk.decisionOptions: List<TodoDecisionOption>
     get() {
         if (outcome != "decide") return emptyList()
         val labelled = options.orEmpty().filter { it.label.isNotBlank() }

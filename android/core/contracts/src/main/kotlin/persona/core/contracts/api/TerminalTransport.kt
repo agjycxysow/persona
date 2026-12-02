@@ -20,6 +20,14 @@ interface TerminalTransport {
     val features: StateFlow<Set<String>>
     val events: Flow<ServerEvent>
     fun subscribe(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean = false): Boolean
+
+    /**
+     * [subscribe] from a page that can also drive a terminal no host streams (Orca's) by reading its screen at [size]
+     * (feature `terminal_fit`): the hub then fits the terminal to the phone and answers `terminal_control` "fitted"
+     * (docs/integrations/terminal.md "32. Orca terminals at the phone's size"). A transport that cannot say so subscribes plainly.
+     */
+    fun subscribeFit(key: SessionKey, epoch: String?, after: Int, size: TerminalSize, takeover: Boolean = false): Boolean =
+        subscribe(key, epoch, after, size, takeover)
     fun unsubscribe(key: SessionKey)
     fun input(key: SessionKey, text: String = "", size: TerminalSize? = null,
               scroll: Int = 0, at: TerminalCellPosition? = null, click: TerminalCellPosition? = null): Boolean

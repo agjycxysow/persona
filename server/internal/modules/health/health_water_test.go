@@ -302,5 +302,51 @@ func TestHealthWaterGoalToastAndSnoozeWindow(t *testing.T) {
 	}
 }
 
+func TestHealthWaterStaleAndExpiredSnooze(t *testing.T) {
+	c := waterTestDefaults()
+	c.Interval = 60
+	now := waterTestTime("2026-11-16T10:20:00Z")
+	rows := []assistantwire.HealthIntakeRow{{At: waterTestTime("2026-11-16T10:15:00Z"), Kind: "water", Amount: 250}}
+	plan := scheduleWater(c, waterReminderState{
+		Last:   waterTestTime("2026-11-16T09:55:00Z"),
+		Snooze: waterTestTime("2026-11-16T10:10:00Z"),
+	}, rows, now, time.UTC)
+	if want := waterTestTime("2026-11-16T11:15:00Z"); !plan.Next.Equal(want) {
+		t.Errorf("scheduleWater with drink newer than snooze = %v, want %v", plan.Next, want)
+	}
+
+	st := &intakeTestStore{}
+	s := newServiceOn(t, newFakeHub(), st)
+	past := time.Now().Add(-10 * time.Minute).UTC()
+	if err := st.PutSetting(context.Background(), waterReminderKey, waterReminderState{Snooze: past}); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if w := waterActionHTTP(s, "synthetic-expired-snooze", "snooze", "", "full"); w.Code != 200 {
+		t.Fatalf("snooze action: %d %s", w.Code, w.Body)
+	}
+	gotState, err := s.waterReminderState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotState.Snooze.Before(before.Add(30 * time.Minute)) {
+		t.Errorf("expired snooze was not advanced: got %v, want >= %v", gotState.Snooze, before.Add(30*time.Minute))
+	}
+
+	impSvc, _, _ := importHarness(t, false)
+	recent := waterTestTime("2026-11-16T10:00:00Z")
+	if err := impSvc.store().PutSetting(context.Background(), waterReminderKey, waterReminderState{Last: recent}); err != nil {
+		t.Fatal(err)
+	}
+	doWaterImport(t, impSvc, 200)
+	imported, err := impSvc.waterReminderState(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !imported.Last.Equal(recent) || !imported.Snooze.IsZero() {
+		t.Errorf("import overwrote newer reminder timing with stale snooze: %+v", imported)
+	}
+}
+
 // Avoid satisfying the Store interface by accident if its test-only embedded store changes.
 var _ healthIntakeStore = (*intakeTestStore)(nil)

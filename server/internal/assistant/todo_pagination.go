@@ -53,9 +53,7 @@ type todoPage struct {
 	Todos          []listedTodo                      `json:"todos"`
 	Counts         assistantwire.TodoCounts          `json:"counts"`
 	SharedBlockers []assistantwire.TodoSharedBlocker `json:"shared_blockers,omitempty"`
-	NextCursor     string                            `json:"next_cursor,omitempty"`
-	HasMore        bool                              `json:"has_more"`
-	Oversized      bool                              `json:"oversized,omitempty"`
+	assistantwire.TodoPageMetadata
 }
 
 // todoListPageQuery reads a list request's page. paged is false when it names neither parameter: the complete answer.
@@ -219,11 +217,9 @@ func boundedTodoList(list []listedTodo, closedLimit int) (rows []listedTodo, nex
 func writeTodoPage(w http.ResponseWriter, list []listedTodo, p todoProjection, sharedBlockers []assistantwire.TodoSharedBlocker, limit int, after *todoPageCursor) {
 	page, next, hasMore, oversized := todoPageOf(list, limit, after)
 	apierr.WriteJSON(w, todoPage{
-		Todos:          page,
-		Counts:         p.counts(),
-		SharedBlockers: sharedBlockers,
-		NextCursor:     next,
-		HasMore:        hasMore,
-		Oversized:      oversized,
+		Todos:            page,
+		Counts:           p.counts(),
+		SharedBlockers:   sharedBlockers,
+		TodoPageMetadata: assistantwire.TodoPageMetadata{NextCursor: next, HasMore: hasMore, Oversized: oversized},
 	})
 }

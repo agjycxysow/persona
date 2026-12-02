@@ -25,8 +25,9 @@ export function boundedTranscriptCache(snapshot: TranscriptSnapshot): string {
     const item = snapshot.items[index];
     const size = utf8Bytes(JSON.stringify(item)) + 1;
     if (bytes + size > TRANSCRIPT_CACHE_BYTES) break;
-    items.unshift(item); bytes += size;
+    items.push(item); bytes += size;
   }
+  items.reverse();
   const trimmed = items.length !== snapshot.items.length;
   const cached: TranscriptSnapshot = {
     items: items,

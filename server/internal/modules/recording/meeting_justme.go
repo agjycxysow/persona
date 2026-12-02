@@ -208,7 +208,7 @@ func (s *Recordings) justMeRoute(w http.ResponseWriter, r *http.Request) {
 	if rec.Calendar != nil {
 		cal = oneLine(rec.Calendar.Title)
 	}
-	text := prompts.RenderMeetingJustMe(prompts.MeetingJustMe{Title: feedMeetingName(rec, loc), Calendar: cal, RecordingID: rec.ID,
+	text := prompts.RenderMeetingJustMe(prompts.MeetingJustMe{Title: feedMeetingName(rec, loc), Calendar: cal, RecordingID: string(rec.ID),
 		At: timeInMeeting(rec, time.Now()), Text: msg.Text})
 	msgID := justMeMsgPrefix + msg.ID
 	machine, session, err := s.justMeSend(ctx, text, msg.Images, msgID)

@@ -11,6 +11,10 @@ import persona.core.hub.HubFailure
 internal fun filesLoadError(resources: Resources, error: Throwable): String {
     val failure = (error as? HubFailure) ?: generateSequence(error) { it.cause }.take(8).filterIsInstance<HubFailure>().firstOrNull()
         ?: return resources.getString(R.string.files_error_connection)
+    failure.userMessage?.takeIf { it.isNotBlank() }?.let { um ->
+        val status = failure.status
+        return if (status != null && status in 500..599) "$um (HTTP $status)" else um
+    }
     return when (failure.kind) {
         HubError.PairingExpired, HubError.HubMismatch -> resources.getString(R.string.files_error_pairing)
         HubError.AddressNotFound, HubError.ConnectionRefused, HubError.Unreachable, HubError.Timeout,

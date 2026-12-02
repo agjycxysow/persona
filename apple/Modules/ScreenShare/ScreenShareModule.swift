@@ -98,8 +98,9 @@ extension AppModel {
         set { ScreenShareState.shared.open = newValue }
     }
 
-    /// Macs whose live screen can be shown: the plugin cua or ego is on for them and Screen Sharing answers
-    /// (docs/extensions/computer-use.md; ego's first-run setup is done over it, #1507).
+    /// Computers whose live screen can be shown: Macs the plugin cua or ego is on for whose Screen Sharing answers
+    /// (docs/extensions/computer-use.md; ego's first-run setup is done over it, #1507), and Linux computers whose own VNC
+    /// answers (#18142).
     var screenMachines: [Machine] { machines.filter(Self.showsScreen) }
     func canShowScreen(_ ref: MachineRef) -> Bool { machine(ref).map(Self.showsScreen) ?? false }
     /// The Mac's displays as its node last read them, from whichever extension shows its screen (#80).
@@ -141,6 +142,16 @@ extension AppModel {
     }
     nonisolated static func showsScreen(_ m: Machine) -> Bool {
         (m.computer.map { $0.enabled && $0.screenSharing } ?? false) || (m.browser.map { $0.enabled && $0.screenSharing } ?? false)
+            || showsDesktop(m)
+    }
+    /// A Linux computer's own desktop can be shown (#18142): it is online and its loopback VNC answered. Needs no plugin;
+    /// the hub reports `desktop` only while the screen-share module is on.
+    nonisolated static func showsDesktop(_ m: Machine) -> Bool { m.online && (m.desktop?.vnc ?? false) }
+    /// The port the live screen's relay opens for ref (…/ports/{port}/connect): a Linux desktop's VNC port as its node
+    /// reported it (configurable there), else macOS's Screen Sharing's 5900.
+    func screenPort(_ ref: MachineRef) -> Int {
+        guard let m = machine(ref), Self.showsDesktop(m), let d = m.desktop else { return MachineDesktop.defaultPort }
+        return d.vncPort
     }
     /// Brings up ref's VNC on the whole screen; `unlock`: and types its kept password on the lock screen (One-Tap Unlock,
     /// #1507 a-2); `from`: the chat it came from (I'm Done hands back to its agent).

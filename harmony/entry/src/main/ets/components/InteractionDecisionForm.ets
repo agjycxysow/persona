@@ -41,6 +41,8 @@ export struct InteractionDecisionForm {
   @Event onDockResize:(phase:string,delta:number)=>void = (_phase:string,_delta:number)=>{};
   @Local private dockTitleHeight: number = 0;
   @Local private planNaturalHeight: number = 0;
+  @Local private skipReasonOpen: boolean = false;
+  @Monitor('request.id') resetSkipReason(): void { this.skipReasonOpen = false; }
   @Computed get dockPlanPreview(): string {
     return this.taskPlanSource().split('\n',31).slice(0,30).join('\n');
   }
@@ -791,7 +793,7 @@ export struct InteractionDecisionForm {
           .accessibilityText(tr(this.cardFolded ? 'agent_expand' : 'agent_collapse'))
           .accessibilityDescription(tr(this.cardFolded ? 'control_collapsed' : 'control_expanded')).onClick(() => this.toggleCard()).id('interaction.task.fold')
       }.width('100%')
-      if (this.docked && !this.cardFolded && (this.taskAgent || (!this.supervisorHeld && interactionScreenCanCancel(this.request)))) {
+      if (this.docked && !this.cardFolded && (this.taskAgent || (!this.supervisorHeld && (interactionScreenCanCancel(this.request) || !!interactionSkipReason(this.request))))) {
         Row({space:Tokens.spaceM}) {
           if (this.taskAgent) Button(tr('decision_view_in_chat'),{type:ButtonType.Normal})
             .height(this.headerControlSide()).padding({left:0,right:6}).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13))
@@ -802,6 +804,18 @@ export struct InteractionDecisionForm {
             .height(this.headerControlSide()).padding({left:3,right:3}).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.link)
             .responseRegion({x:0,y:-5,width:'100%',height:Math.max(44,this.headerControlSide())})
             .backgroundColor(Color.Transparent).enabled(this.canRespond()).onClick(() => this.submit('cancel')).id('interaction.task.skip')
+          else if (!this.supervisorHeld && interactionSkipReason(this.request)) Button({type:ButtonType.Circle}) {
+            SymbolGlyph($r('sys.symbol.info_circle'))
+              .fontSize(Tokens.interfaceFontVp(13,this.headerEnvironment.fontScale))
+              .fontColor([$r('app.color.persona_dock_warning')])
+          }
+            .width(this.headerControlSide()).height(this.headerControlSide()).padding(0)
+            .responseRegion({x:-6,y:-6,width:44,height:44})
+            .backgroundColor(Color.Transparent)
+            .accessibilityText(tr(interactionSkipReason(this.request)))
+            .bindTips(tr(interactionSkipReason(this.request)))
+            .onClick(() => { Haptics.tap(); this.skipReasonOpen = !this.skipReasonOpen; })
+            .id('interaction.task.skip_hint')
         }.width('100%').alignItems(VerticalAlign.Center)
       }
     }.width('100%').onAreaChange((_before:Area,area:Area) => {
@@ -822,14 +836,14 @@ export struct InteractionDecisionForm {
     return 17*1.2+(primary ? 30+growth*4 : 14+growth*2);
   }
   private dockActionInk(): ResourceColor {
-    return this.model.style==='system' ? Colors.ink : Colors.onAction;
+    return Colors.onAction;
   }
   @Builder dockSecondary(label:string,id:string,edits:boolean) {
     Button(tr(label),{type:ButtonType.Capsule}).layoutWeight(1)
       .constraintSize({minHeight:Math.max(Tokens.controlBar,this.dockActionSize(false))})
       .padding({left:Tokens.spaceM,right:Tokens.spaceM,top:Tokens.spaceXs,bottom:Tokens.spaceXs})
       .fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary)).fontWeight(FontWeight.Medium)
-      .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis})
+      .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis,textAlign:TextAlign.Center})
       .fontColor(this.secondaryButtonInk())
       .backgroundColor(this.secondaryButtonFill())
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:this.secondaryButtonBorder(),radius:Tokens.radiusCapsule})
@@ -877,6 +891,7 @@ export struct InteractionDecisionForm {
     Row() {
       Blank().layoutWeight(1)
       Button(tr('send'),{type:ButtonType.Capsule}).constraintSize({minWidth:56,minHeight:28}).height(28).padding({left:12,right:12})
+        .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
         .fontSize(14).fontColor(Color.White).backgroundColor(Colors.action)
         .enabled(this.canRespond() && !!(this.textValues['feedback'] || '').trim())
         .onClick(()=>this.submit('deny')).id('interaction.task.return')
@@ -939,7 +954,7 @@ export struct InteractionDecisionForm {
             .fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
             .fontWeight(FontWeight.Medium).constraintSize({minHeight:Tokens.controlBar})
             .padding({left:Tokens.spaceM,right:Tokens.spaceM,top:Tokens.spaceXs,bottom:Tokens.spaceXs})
-            .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis})
+            .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis,textAlign:TextAlign.Center})
             .backgroundColor(this.secondaryButtonFill()).fontColor(this.secondaryButtonInk())
             .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:this.secondaryButtonBorder(),radius:Tokens.radiusCapsule})
             .scale({x:this.pressedButton==='plan_edits' ? MotionTokens.pressScale : 1,y:this.pressedButton==='plan_edits' ? MotionTokens.pressScale : 1})
@@ -954,7 +969,7 @@ export struct InteractionDecisionForm {
             .fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
             .fontWeight(FontWeight.Medium).constraintSize({minHeight:Tokens.controlBar})
             .padding({left:Tokens.spaceM,right:Tokens.spaceM,top:Tokens.spaceXs,bottom:Tokens.spaceXs})
-            .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis})
+            .labelStyle({maxLines:2,minFontSize:12,maxFontSize:Tokens.typeSecondary,overflow:TextOverflow.Ellipsis,textAlign:TextAlign.Center})
             .backgroundColor(this.secondaryButtonFill()).fontColor(this.secondaryButtonInk())
             .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:this.secondaryButtonBorder(),radius:Tokens.radiusCapsule})
             .scale({x:this.pressedButton==='plan_return' ? MotionTokens.pressScale : 1,y:this.pressedButton==='plan_return' ? MotionTokens.pressScale : 1})
@@ -1218,7 +1233,7 @@ export struct InteractionDecisionForm {
             .attributeModifier(ButtonStyles.chrome).enabled(this.canRespond()).accessibilityText(tr('more'))
             .margin({ end: LengthMetrics.vp(Tokens.gap) }).bindMenu([{ value: tr('interaction_question_cancel'), action: () => this.submit('cancel') }]).flexShrink(0).id('interaction.more')
           Button(tr('answer'), { type: ButtonType.Capsule }).fontSize(16).fontWeight(FontWeight.Medium)
-            .height(38).padding({ left: 16, right: 16 }).backgroundColor(Colors.action).fontColor(Colors.onAction)
+            .height(Tokens.controlBar).padding({ left: 16, right: 16 }).backgroundColor(Colors.action).fontColor(Colors.onAction)
             .accessibilityText(tr('answer')).enabled(this.canSubmit())
             .onClick(() => this.submit('answer')).id('interaction.submit')
         }.width('100%')
@@ -1228,7 +1243,7 @@ export struct InteractionDecisionForm {
           if (interactionScreenCanCancel(this.request)) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('cancel')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('cancel', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('cancel')).bindTips(tr('cancel'))
             .enabled(this.canRespond()).onClick(() => this.submit('cancel')).id('interaction.cancel')
           Button(tr('answer'), { type: ButtonType.Capsule }).fontSize(16).fontWeight(FontWeight.Medium)
-            .height(38).padding({ left: 16, right: 16 }).backgroundColor(Colors.action).fontColor(Colors.onAction)
+            .height(Tokens.controlBar).padding({ left: 16, right: 16 }).backgroundColor(Colors.action).fontColor(Colors.onAction)
             .accessibilityText(tr('answer')).enabled(this.canSubmit())
             .onClick(() => this.submit('answer')).id('interaction.submit')
         }
@@ -1320,7 +1335,7 @@ export struct InteractionDecisionForm {
   @Builder dockBacklight() {
     if (Colors.styleID === 'clay') {
       Rect().width('100%').height('100%').radius(22).fill(Colors.surface)
-        .shadow({ radius: 6, color: nativeEnvironment.dark ? '#CC3A3445' : '#CCFFFFFF', offsetX: -4, offsetY: -4 })
+        .shadow({ radius: 6, color: Colors.decisionTopRim, offsetX: -4, offsetY: -4 })
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
     }
   }
@@ -1343,7 +1358,7 @@ export struct InteractionDecisionForm {
         this.taskHeader()
         if (!this.cardFolded && this.dockSource) Text(this.dockSource).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13))
           .lineHeight(this.dockPlanCaptionLine()).fontColor(Colors.secondary).maxLines(2).width('100%').id('interaction.task.origin')
-        if (!this.cardFolded && interactionSkipReason(this.request)) Text(tr(interactionSkipReason(this.request)))
+        if (!this.cardFolded && this.skipReasonOpen && interactionSkipReason(this.request)) Text(tr(interactionSkipReason(this.request)))
           .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).lineHeight(this.dockPlanCaptionLine())
           .fontColor($r('app.color.persona_dock_warning')).width('100%').id('interaction.task.skip_reason')
       }.width('100%').alignItems(HorizontalAlign.Start).onAreaChange((_before:Area,area:Area):void => {
@@ -1410,7 +1425,7 @@ export struct InteractionDecisionForm {
         Column({space: Tokens.gap}) {
           if (this.docked && this.dockSource) Text(this.dockSource).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13))
             .fontColor(Colors.secondary).maxLines(2).width('100%').id('interaction.task.origin')
-          if (this.docked && interactionSkipReason(this.request)) Text(tr(interactionSkipReason(this.request)))
+          if (this.docked && this.skipReasonOpen && interactionSkipReason(this.request)) Text(tr(interactionSkipReason(this.request)))
             .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).width('100%').id('interaction.task.skip_reason')
           if (!this.docked && !this.taskQueue) Row({space: 6}) {
             Circle().width(7).height(7).fill(this.headerSemanticColor())

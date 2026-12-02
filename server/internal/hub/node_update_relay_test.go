@@ -35,7 +35,7 @@ func TestNodeUpdateRelayThroughExistingManagerCall(t *testing.T) {
 	info := proto.NodeInfo{MachineUID: "uid-a", Executable: "/opt/persona/bin/personad", OS: "darwin", Arch: "arm64", NodeUpdate: true, Capabilities: []string{nodeproto.NodeUpdate}}
 	var methods []string
 	a := connectGuardManager(t, h, srv.URL, assistantwire.AssistantID, func(method string, raw json.RawMessage) (any, error) {
-		if method != devicewire.MethodCall {
+		if method != devicewire.MethodCall && method != devicewire.MethodReadCall {
 			return map[string]any{}, nil
 		}
 		var call devicewire.NodeCall

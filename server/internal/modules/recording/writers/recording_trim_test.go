@@ -212,7 +212,7 @@ func TestRecordingTrimFinishedWithinWindow(t *testing.T) {
 
 	// The crash: the trim wrote meta.json and nothing more.
 	r := recordingNow(t, e, recID)
-	markTrimmed(t, e, r.ID, now)
+	markTrimmed(t, e, string(r.ID), now)
 	if names := recordingFileNames(t, e, recID); !slices.Contains(names, "transcript.md") {
 		t.Fatalf("set up: %v", names)
 	}

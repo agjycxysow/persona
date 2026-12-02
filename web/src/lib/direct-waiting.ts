@@ -1,6 +1,7 @@
 import { decisionDismissed, reviewState } from "./supervision";
-import { decisionLaterKey, type NeedsYouItem } from "./assistant-entries";
-import { heldDelivery, openAsk, taskReviewDecisionAsk } from "./todos";
+import { decisionLaterKey, openSupervisorNeedsUser, type NeedsYouItem } from "./assistant-entries";
+import { decisionKey } from "./decision-pager";
+import { heldDelivery, isClosedForHistory, openAsk } from "./todos";
 import { hubNeedsYou } from "./todo-triage";
 import type { Interaction } from "./types";
 
@@ -38,7 +39,8 @@ function ownerDecision(item: Extract<NeedsYouItem, { kind: "task" }>, deferred: 
   if (todo.done_at || item.status === "failed") return false;
   // Delivery acceptance is its own explicit owner gate, not the dismissed review round that preceded it.
   if (heldDelivery(todo)?.unblock === "user") return true;
-  if (item.status === "not_started" || decisionDismissed(todo) || deferred[decisionLaterKey(todo)]) return false;
+  const supervisorNeedsUser = openSupervisorNeedsUser(todo);
+  if ((item.status === "not_started" && !supervisorNeedsUser) || decisionDismissed(todo) || deferred[decisionLaterKey(todo)]) return false;
   const review = reviewState(todo);
   const ask = openAsk(todo);
   if (review === "user_check") {
@@ -58,11 +60,15 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
     if (item.kind === "message") { out.push(item); continue; }
     // a to-do the hub sent a view of is the owner's exactly when the hub counts it in needs_you (assistant-entries
     // already left out a step its parent carries): the tray, the To-dos badge and the hub say one number
+    // A closed task is never an open request, even if its cached hub view or cards still say Needs you. A failed start
+    // remains actionable until it is cancelled.
+    if (item.kind === "task" && isClosedForHistory(item.todo)) continue;
     const hub = item.kind === "task" ? hubNeedsYou(item.todo, () => false) : undefined;
     if (item.kind === "task" && hub !== undefined) {
       // assistantEntries already selects the explicit review asks that belong in this tray.
       const quietOwnerAsk = item.todo.quiet && item.todo.view?.section === "needs_you" &&
-        (reviewState(item.todo) === "user_check" || taskReviewDecisionAsk(item.todo) && !deferred[decisionLaterKey(item.todo)]);
+        (reviewState(item.todo) === "user_check" ||
+          (openSupervisorNeedsUser(item.todo) && !deferred[decisionLaterKey(item.todo)]));
       if (hub || quietOwnerAsk) {
         out.push({ ...item, asks: item.asks.filter((ix) => hubTaskInteraction(item.todo, ix)) });
         continue;
@@ -74,17 +80,25 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
       if (asks.length) out.push({ ...item, asks });
       continue;
     }
-    if (item.kind === "task" && (item.status === "failed" || (item.status === "not_started" && heldDelivery(item.todo)?.unblock !== "user"))) continue;
-    const asks = item.asks.filter(directUserInteraction);
+    if (item.kind === "task" && (item.status === "failed" || (item.status === "not_started" && !openSupervisorNeedsUser(item.todo) && heldDelivery(item.todo)?.unblock !== "user"))) continue;
+    const asks = item.kind === "agent" && item.session.assistant === true
+      ? item.asks.filter((ix) => !ix.delegating)
+      : item.asks.filter(directUserInteraction);
     if (asks.length) out.push({ ...item, asks });
     else if (item.kind === "task" && ownerDecision(item, deferred)) out.push({ ...item, asks: [] });
   }
   return out;
 }
 
-/** The same row-count rule in the main chat and its sidebar rows. Other Agent and To-dos counts do not use this. */
-export function directWaitingCount(items: NeedsYouItem[], ownAsks: Interaction[]): number {
-  return ownAsks.filter(directUserInteraction).length + items.length;
+/** A request surfaced in chat can already have a home in a waiting row. Keep one entry for it in Needs you. */
+export function projectDirectWaiting(items: readonly NeedsYouItem[], ownAsks: readonly Interaction[]) {
+  const listed = new Set(items.flatMap((item) => "asks" in item ? item.asks.map(decisionKey) : []));
+  const ownRows = ownAsks.filter((ix) => directUserInteraction(ix) && !listed.has(decisionKey(ix)));
+  return { ownAsks: ownRows, count: items.length + ownRows.length };
+}
+
+export function directWaitingCount(items: readonly NeedsYouItem[], ownAsks: readonly Interaction[]): number {
+  return projectDirectWaiting(items, ownAsks).count;
 }
 
 let requested = "";

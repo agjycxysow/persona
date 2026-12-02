@@ -37,7 +37,7 @@ export struct AttachmentStrip {
       if (this.attachments.length) Scroll() {
         Row({space:6}) {
           ForEach(this.attachments, (item: ChatAttachment) => this.item(item),
-            (item: ChatAttachment) => JSON.stringify([item.id,item.status,item.name,item.previewUri]))
+            (item: ChatAttachment) => item.id + ':' + item.status + ':' + item.name + ':' + item.previewUri)
         }
       }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).id('chat.attachments')
 

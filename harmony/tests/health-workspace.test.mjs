@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -21,6 +22,7 @@ registerHooks({
 });
 
 const { HEALTH_SUGGESTIONS, HealthWorkspace, HealthMemoryFile } = await import('../entry/src/main/ets/models/HealthWorkspace.ets');
+const createHealthWorkspace = testFixture(HealthWorkspace, workspace => workspace.hide());
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { healthGoalWidth } = await import('../entry/src/main/ets/core/HealthGoalLabel.ts');
 
@@ -202,7 +204,7 @@ function fixture(options = {}) {
 }
 
 async function opened(options = {}) {
-  const env = fixture(options), workspace = new HealthWorkspace();
+  const env = fixture(options), workspace = createHealthWorkspace();
   await workspace.open(env.root);
   return { ...env, workspace };
 }
@@ -543,7 +545,7 @@ test('pending and unknown conversation writes are durable and cannot be sent twi
 test('an absent or offline roster default reports Health unavailable without querying another space', async () => {
   const env = fixture();
   env.shared.defaultManager = '';
-  const workspace = new HealthWorkspace();
+  const workspace = createHealthWorkspace();
   await workspace.open(env.root);
   assert.equal(workspace.error, 'health_default_manager_unavailable');
   assert.equal(env.shared.calls.some((call) => call.path === '/api/v1/assistant?space=health'), false);
@@ -551,7 +553,7 @@ test('an absent or offline roster default reports Health unavailable without que
   const offline = fixture({ managers: ['health-owner'] });
   offline.shared.managers = [{ id: 'health-owner', online: false }];
   offline.shared.defaultManager = 'health-owner';
-  const blocked = new HealthWorkspace();
+  const blocked = createHealthWorkspace();
   await blocked.open(offline.root);
   assert.equal(blocked.error, 'health_default_manager_unavailable');
   assert.equal(offline.shared.calls.some((call) => call.path === '/api/v1/assistant?space=health'), false);
@@ -632,7 +634,7 @@ function intakeFixture() {
       const v=value();return JSON.stringify({today:{water:v.water.today,protein:v.protein.today},zone:v.zone,...(b?{entry:entries.get(id)}:{})});
     }};
   }
-  return {...env,value,entries,writes,listeners,current,workspace:new HealthWorkspace()};
+  return {...env,value,entries,writes,listeners,current,workspace:createHealthWorkspace()};
 }
 
 test('Hub goal, calendar, fractional units and the three genuine Health intake operations round-trip with undo', async () => {
@@ -719,7 +721,7 @@ test('a failed readback keeps an acknowledged undo explicitly separate from a sa
 });
 
 test('Health upload and suggestion controls subscribe to machine readiness on their first native render',()=>{
-  const workspace=new HealthWorkspace(),observed=[];
+  const workspace=createHealthWorkspace(),observed=[];
   Object.defineProperty(workspace,'reportUploadAllowed',{get(){observed.push('reportUploadAllowed');return false;},configurable:true});
   assert.equal(workspace.canUploadReports(),false);assert.deepEqual(observed,['reportUploadAllowed']);
   observed.length=0;assert.equal(workspace.canStartConversation(),false);assert.deepEqual(observed,['reportUploadAllowed']);

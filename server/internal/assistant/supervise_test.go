@@ -159,6 +159,52 @@ func TestWatchSignals(t *testing.T) {
 	}
 }
 
+func TestWatchSignalsSettledAgents(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	todo := Todo{ID: "t", Supervision: &Supervision{Supervisor: "main"}}
+	old := now.Add(-silentAfter(todo.Supervision.ExpectMinutes) - time.Minute)
+	recent := now.Add(-time.Minute)
+	agents := []proto.Session{
+		{MachineID: "box", SessionID: "done", State: proto.StateIdle, Status: proto.StatusDone,
+			StateSince: old, UpdatedAt: old, Work: &proto.WorkState{Phase: proto.WorkDone, TurnAt: old}},
+		{MachineID: "box", SessionID: "idle", State: proto.StateIdle, Status: proto.StatusIdle,
+			StateSince: old, UpdatedAt: old},
+		{MachineID: "box", SessionID: "newer", State: proto.StateWorking, Status: proto.StatusWorking,
+			StateSince: recent, UpdatedAt: recent},
+	}
+	for _, c := range agents {
+		todo.Agents = append(todo.Agents, TodoAgent{MachineID: c.MachineID, SessionID: c.SessionID, LinkedAt: c.StateSince})
+	}
+
+	if got := watchSignals(todo, agents, now); len(got) != 0 {
+		t.Errorf("while the newer agent works, want no signals, got %+v", got)
+	}
+	for _, tc := range []struct {
+		name string
+		work proto.WorkState
+	}{
+		{"blocked", proto.WorkState{Phase: proto.WorkBlocked, TurnAt: old}},
+		{"missed wake", proto.WorkState{Phase: proto.WorkDone, TurnAt: old, WakeAt: &old}},
+		{"work interaction", proto.WorkState{Phase: proto.WorkDone, TurnAt: old, InteractionID: "question"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions := slices.Clone(agents)
+			sessions[0].Work = &tc.work
+			if got := watchSignals(todo, sessions, now); len(got) != 1 || got[0].Kind != sigStalled || got[0].Session != sessions[0].SessionID {
+				t.Fatalf("want one stalled signal for %s, got %+v", sessions[0].SessionID, got)
+			}
+		})
+	}
+
+	agents[2].State, agents[2].Status, agents[2].UpdatedAt = proto.StateUnread, proto.StatusDone, old
+	if got := watchSignals(todo, agents, now); len(got) != 0 {
+		t.Errorf("before the all-stopped interval, want no signals, got %+v", got)
+	}
+	if got := watchSignals(todo, agents, recent.Add(superviseAllStoppedAfter)); len(got) != 1 || got[0].Kind != sigAllStopped {
+		t.Errorf("after the all-stopped interval, want one group signal, got %+v", got)
+	}
+}
+
 func TestWatchSignalsIgnoresAliveBackgroundWork(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-2 * time.Hour)
@@ -652,12 +698,41 @@ func TestGoldenSupervise(t *testing.T) {
 		{ID: "todo_1", Title: "修登录崩溃", State: "已交付·待看", Health: "已交付·待看", DoneWhen: 2},
 		{ID: "todo_3", Title: "跑 UI 测试", State: "在做", Health: "卡住 35 分钟"},
 		{ID: "todo_4", Title: "迁移数据库", State: "在做", Health: "正常", DoneWhen: 1,
-			Reported: &prompts.SnapshotReport{Kind: "progress", Step: 3, Steps: 5, Text: "在跑迁移脚本", Minutes: 4}},
+			Reported: &prompts.SnapshotReport{Kind: "progress", Step: 3, Steps: 5, Text: "在跑迁移脚本", At: now.Add(-4 * time.Minute)}},
 		{ID: "todo_5", Title: "整理文档", State: "停着", Health: "正常", Reported: &prompts.SnapshotReport{Kind: "question", Text: "放 docs 还是 wiki？"}},
 		{ID: "todo_6", Title: "升级依赖", State: "被打断了", Health: "没人在做", Orphan: orphanError, Machine: "box", Session: "c3d4e5f6", Last: "API Error: 400 prompt is too long"},
 		{ID: "todo_7", Title: "清理旧分支", State: "停着", Orphan: orphanClosed},
 		{ID: "todo_8", Title: "跑回归", State: "停着", Orphan: orphanOffline},
 	}}))
+}
+
+func TestSnapshotReportTimeIsStable(t *testing.T) {
+	loc := time.FixedZone("test", 9*60*60)
+	at := time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	row := func(now, reportedAt time.Time) string {
+		t.Helper()
+		task := prompts.SnapshotTask{ID: "todo_1", Title: "Publish notes", State: "done"}
+		reported(&task, &TaskProgress{Kind: "done", Text: "Notes published", At: reportedAt}, proto.Session{}, now.Location())
+		snapshot := prompts.RenderSnapshot(prompts.Snapshot{Now: now, Zone: "test", Tasks: []prompts.SnapshotTask{task}})
+		for line := range strings.SplitSeq(snapshot, "\n") {
+			if strings.Contains(line, "todo_1") {
+				return line
+			}
+		}
+		t.Fatal("snapshot has no task row")
+		return ""
+	}
+	first := row(at.Add(50*time.Second).In(loc), at)
+	next := row(at.Add(70*time.Second).In(loc), at)
+	if first != next {
+		t.Errorf("the same report changed across a minute:\n%s\n%s", first, next)
+	}
+	if !strings.Contains(first, "2026-11-05 19:00:00") {
+		t.Errorf("task row lacks the report's time in the owner's zone: %s", first)
+	}
+	if later := row(at.Add(2*time.Minute).In(loc), at.Add(time.Minute)); first == later {
+		t.Errorf("the next report must change the row even with identical words: %s", later)
+	}
 }
 
 func TestStalledTimeExcludesParkedIntervals(t *testing.T) {

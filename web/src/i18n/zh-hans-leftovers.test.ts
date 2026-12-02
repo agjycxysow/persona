@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { t } from "./index";
 
 describe("zh-Hans words that were English", () => {
-  it("names an Agent's kind in Chinese wherever it is a filter or a field", () => {
-    for (const key of ["lib-agent-filter.filter_harness", "work-session.harness", "work-session-browser.harness"]) expect(t(key), key).toBe("Agent 类型");
+  it("uses plain Agent-tool wording in the filter and consistent kind names in session fields", () => {
+    expect(t("lib-agent-filter.filter_harness")).toBe("Agent 工具");
+    for (const key of ["work-session.harness", "work-session-browser.harness"]) expect(t(key), key).toBe("Agent 类型");
     expect(t("work-session-browser.unknown_harness")).toBe("未知 Agent 类型");
     expect(t("work-session.harness_changed")).not.toMatch(/harness/i);
   });

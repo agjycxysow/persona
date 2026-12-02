@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,10 +21,15 @@ import (
 // Translate only settings that can be preserved on the server that will own the
 // thread. For example, a profile or a provider wrapper can change its identity.
 func codexStartParams(argv []string, cwd string, e modelExecution) (params map[string]any, endpoint string) {
+	argv = withoutCodexDefaultModel(argv)
+	if e.Model == "default" {
+		e.Model = ""
+	}
 	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" {
 		return nil, ""
 	}
 	params = map[string]any{"cwd": cwd}
+	var addDirs []string
 	for i := 1; i < len(argv); i++ {
 		flag, value, inline := strings.Cut(argv[i], "=")
 		switch flag {
@@ -31,7 +37,7 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 			continue
 		case "--dangerously-bypass-approvals-and-sandbox", "--yolo":
 			params["sandbox"], params["approvalPolicy"] = "danger-full-access", "never"
-		case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--remote", "-c":
+		case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--remote", "--add-dir", "-c":
 			if !inline {
 				i++
 				if i == len(argv) {
@@ -48,6 +54,11 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 				params["approvalPolicy"] = value
 			case "--remote":
 				endpoint = value
+			case "--add-dir":
+				if !filepath.IsAbs(value) {
+					return nil, ""
+				}
+				addDirs = append(addDirs, value)
 			case "-c":
 				if e.TaskInstructions == "" || value != codexTaskConfig(e.TaskInstructions) {
 					return nil, ""
@@ -58,6 +69,14 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 			return nil, ""
 		}
 	}
+	if len(addDirs) != 0 {
+		if endpoint != "" || !filepath.IsAbs(cwd) {
+			return nil, ""
+		}
+		// This replaces the runtime workspace roots. Include cwd and let Codex
+		// apply its configured sandbox settings, including its own write roots.
+		params["runtimeWorkspaceRoots"] = append([]string{cwd}, addDirs...)
+	}
 	if e.Model != "" {
 		params["model"] = e.Model
 	}
@@ -65,6 +84,42 @@ func codexStartParams(argv []string, cwd string, e modelExecution) (params map[s
 		params["serviceTier"] = e.ServiceTier
 	}
 	return params, endpoint
+}
+
+func codexStartPreservesWriteAccess(params map[string]any, sandbox json.RawMessage) bool {
+	roots, _ := params["runtimeWorkspaceRoots"].([]string)
+	if len(roots) == 0 {
+		return true
+	}
+	var policy struct {
+		Type          string   `json:"type"`
+		WritableRoots []string `json:"writableRoots"`
+	}
+	if err := json.Unmarshal(sandbox, &policy); err != nil {
+		return false
+	}
+	mode, _ := params["sandbox"].(string)
+	switch policy.Type {
+	case "dangerFullAccess":
+		return mode == "" || mode == "danger-full-access"
+	case "workspaceWrite":
+		if mode != "" && mode != "workspace-write" {
+			return false
+		}
+		for _, dir := range roots[1:] {
+			if sameDir(dir, roots[0]) { // workspace-write always includes cwd
+				continue
+			}
+			if !slices.ContainsFunc(policy.WritableRoots, func(root string) bool {
+				return filepath.IsAbs(root) && sameDir(root, dir)
+			}) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
@@ -87,6 +142,27 @@ func (n *Node) readyStartRemote(home, endpoint string) *codexRemote {
 	return nil
 }
 
+func codexDaemonNeedsStart(ctx context.Context, socket string) bool {
+	path, err := codexSocketPath(socket)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) // the recognized Codex alias has lost its target
+	}
+	if _, err := os.Lstat(path); err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if err := privateSocket(path); err != nil {
+		return false
+	}
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", path)
+	if err != nil {
+		// Only try Codex's serialized start on a refused connection. It handles a stale socket
+		// itself or waits for an already-starting daemon; never remove the socket or restart it here.
+		return codexSocketRefused(err)
+	}
+	conn.Close()
+	return false
+}
+
 func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe, cwd string, pane []string) *codexRemote {
 	home = canonicalCodexHome(home, n.home)
 	socket := filepath.Join(home, "app-server-control", "app-server-control.sock")
@@ -101,15 +177,29 @@ func (n *Node) startEffortRemote(ctx context.Context, home, endpoint, exe, cwd s
 	if !local || n.sessionScope != nil || cfg.Discovery != nil && !*cfg.Discovery {
 		return nil
 	}
-	if _, err := os.Stat(socket); os.IsNotExist(err) {
+	if codexDaemonNeedsStart(ctx, socket) {
 		cmd := exec.CommandContext(ctx, exe, "app-server", "daemon", "start")
+		var daemonExtraEnv []string
 		if runtime.GOOS != "windows" {
-			// Load the same proxy, credentials and PATH as the pane on a cold daemon start.
+			// Load the same proxy, credentials and PATH as the pane on a cold daemon start, while keeping the
+			// 1Password CLI guard intact after interactive rc files run.
 			shell := codexStartShellProgram()
-			cmd = exec.CommandContext(ctx, shell, shellFlag(shell), `builtin cd -- "$1" && exec "$2" app-server daemon start`, "persona-codex-daemon", cwd, exe)
+			script := `builtin cd -- "$1" || exit; shift; ` + codexShellRestoreEnv + opGuardShellRestorePathSnippet + `exec "$1" app-server daemon start`
+			var restore []string
+			if opGuardActive(n.dir) {
+				restore = append(restore, opGuardEnvList(n.dir)...)
+				restore = append(restore, opGuardBinCarrierEnv+"="+opGuardBinDir(n.dir))
+			}
+			carriers, extraEnv := codexShellEnvCarriers(restore)
+			daemonExtraEnv = extraEnv
+			args := append([]string{shellFlag(shell), script, "persona-codex-daemon", cwd}, carriers...)
+			args = append(args, exe)
+			cmd = exec.CommandContext(ctx, shell, args...)
 		}
 		cmd.Dir = cwd
-		cmd.Env = append(append(cmd.Environ(), pane...), codexStartMarker, "CODEX_HOME="+home)
+		env := append(append(cmd.Environ(), pane...), codexStartMarker, "CODEX_HOME="+home)
+		env = withOpGuardEnv(env, n.dir)
+		cmd.Env = append(env, daemonExtraEnv...)
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
 			return nil
@@ -210,7 +300,8 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 		Thread      remoteThreadData
 		ServiceTier json.RawMessage `json:"serviceTier"`
 		Model       string
-		Effort      string `json:"reasoningEffort"`
+		Effort      string          `json:"reasoningEffort"`
+		Sandbox     json.RawMessage `json:"sandbox"`
 	}
 	params["config"] = map[string]any{"model_reasoning_effort": e.Effort}
 	err := c.wire.call(ctx, "thread/start", params, &reply)
@@ -236,6 +327,11 @@ func (n *Node) prepareCodexEffort(ctx context.Context, launch host.Launcher, arg
 	}
 	if reply.Thread.Ephemeral {
 		return nil, errors.New("Codex app-server created an ephemeral thread that cannot be resumed")
+	}
+	// Servers can ignore an unsupported extra-roots field. Confirm the actual
+	// sandbox before the pane resumes so the native fallback can keep the flags.
+	if !codexStartPreservesWriteAccess(params, reply.Sandbox) {
+		return nil, nil
 	}
 	tier := codexServiceTier(reply.ServiceTier)
 	if e.ServiceTier != "" && e.ServiceTier != tier {

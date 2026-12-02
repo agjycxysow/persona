@@ -22,9 +22,11 @@ class PaseoWorkspacePinsTest {
 
     @Test fun optionalPinDecodesAndInvalidDatesAreNotPins() {
         assertNull(JsonCodec.decodeFromString<AgentWorkspace>("""{"source":"paseo"}""").pinnedAt)
-        assertNull(JsonCodec.decodeFromString<AgentWorkspace>("""{"pinned_at":null}""").nativePinTime)
-        assertEquals(java.time.Instant.parse(later), JsonCodec.decodeFromString<AgentWorkspace>("""{"pinned_at":"$later"}""").nativePinTime)
-        assertNull(workspace("invalid", "not a date").nativePinTime)
+        assertNull(JsonCodec.decodeFromString<AgentWorkspace>("""{"pinned_at":null}""").nativePin)
+        val pinned = JsonCodec.decodeFromString<AgentWorkspace>("""{"pinned_at":"$later"}""").nativePin
+        assertNotNull(pinned)
+        assertTrue(pinned!! < JsonCodec.decodeFromString<AgentWorkspace>("""{"pinned_at":"$earlier"}""").nativePin!!)
+        assertNull(workspace("invalid", "not a date").nativePin)
     }
 
     @Test fun pinsPrecedeMainAndOrderByActualInstantWithStableTies() {
@@ -49,7 +51,7 @@ class PaseoWorkspacePinsTest {
         val rows = listOf(session("chosen", pinned), session("other", sibling), foreign)
         val repos = agentRepos(rows, listOf(pinned, sibling))
         val trees = repos.flatMap { it.worktrees }
-        assertEquals(listOf("chosen"), trees.single { it.pinnedAt != null }.members.map { it.session.sessionId })
+        assertEquals(listOf("chosen"), trees.single { it.pin != null }.members.map { it.session.sessionId })
         assertEquals(listOf("other"), trees.single { it.workspace?.sourceId == "sibling" }.members.map { it.session.sessionId })
         assertEquals(listOf("foreign"), trees.single { it.workspace == null }.members.map { it.session.sessionId })
         assertEquals(trees.size, trees.map { it.id }.distinct().size)

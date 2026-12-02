@@ -84,6 +84,8 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 		"I can't sleep since the new dose, please book the clinic"
 	health := identity.HealthDir("/home/owner")
 	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		// The legacy view carries live run questions into the list text used below.
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		// Universal-main supervision requires the fixture's supervisor to be the actual main conversation (#5732).
 		setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })
@@ -404,6 +406,35 @@ func TestTodoWritesOfAnExtensionToAHiddenTodo(t *testing.T) {
 		if w := e.doAs(roleExtension, "PATCH", "/api/v1/todos/"+own.Todo.ID, `{}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Letters") {
 			t.Errorf("an extension's PATCH of its own to-do: %d %s", w.Code, w.Body)
 		}
+		// Item 2 of #12216: after the owner releases a run off a hidden to-do, an extension still cannot take that run
+		// (directly or through a space carrying it), while a run released from a shown to-do can still be taken.
+		e.must("DELETE", "/api/v1/todos/"+handed.ID+"/agents/server/s1", "")
+		if w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/agents/server/s1", ""); w.Code != http.StatusNotFound {
+			t.Errorf("an extension takes a run released from a hidden to-do: %d %s", w.Code, w.Body)
+		}
+		listedWithErrands := slices.Clone(scopeListed())
+		for i := range listedWithErrands {
+			if listedWithErrands[i].SessionID == "s1" {
+				listedWithErrands[i].SpaceName = "Errands"
+			}
+		}
+		e.sessions("server", append(listedWithErrands, scopeSession("s2", "Letters", "/home/owner/letters"))...)
+		if w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/spaces/server/Errands", ""); w.Code != http.StatusNotFound {
+			t.Errorf("an extension takes a space containing a run released from a hidden to-do: %d %s", w.Code, w.Body)
+		}
+		if slices.ContainsFunc(todoNow(e.s, own.Todo.ID).Agents, func(a TodoAgent) bool { return a.SessionID == "s1" }) {
+			t.Errorf("the extension's own to-do took released hidden run s1")
+		}
+		plain := e.create("Sort mail").ID
+		e.sessions("server", append(scopeListed(),
+			scopeSession("s2", "Letters", "/home/owner/letters"),
+			scopeSession("s3", "Postcards", "/home/owner/postcards"),
+		)...)
+		e.must("PUT", "/api/v1/todos/"+plain+"/agents/server/s3", "")
+		e.must("DELETE", "/api/v1/todos/"+plain+"/agents/server/s3", "")
+		if w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/agents/server/s3", ""); w.Code != http.StatusOK {
+			t.Errorf("an extension takes a run released from a shown to-do: %d %s", w.Code, w.Body)
+		}
 	})
 }
 
@@ -434,7 +465,7 @@ func TestTodoEventsLeaveOutHiddenTodos(t *testing.T) {
 			}
 			return got
 		}
-		if got := told("created", 1); len(got) == 1 && changedOf(t, got[0]).ID != plain {
+		if got := told("created", 1); len(got) == 1 && changedOf(t, got[0]).ID.String() != plain {
 			t.Errorf("created: %s", got[0].raw)
 		}
 		e.must("PATCH", "/api/v1/todos/"+hidden, `{"title":"Renamed in the space"}`)
@@ -473,7 +504,7 @@ func TestTodoEventsLeaveOutHiddenTodos(t *testing.T) {
 		e.must("DELETE", "/api/v1/todos/"+hidden, "")
 		e.must("DELETE", "/api/v1/todos/"+plain, "")
 		if got := told("deleted", 1); len(got) == 1 {
-			if c := changedOf(t, got[0]); c.ID != plain || c.What != "deleted" || c.Title != "Renew it" {
+			if c := changedOf(t, got[0]); c.ID.String() != plain || c.What != "deleted" || c.Title != "Renew it" {
 				t.Errorf("deleted: %s", got[0].raw)
 			}
 		}

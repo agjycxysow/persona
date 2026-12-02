@@ -17,6 +17,22 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/apple.sh"
+# The regular iPad diagnostic's evidence collection in the readiness step's exit trap, as apple.sh writes it.
+DIAGNOSTIC_COLLECTION = (
+    '        if [ "$lane" = ios-ipad-diagnostic ]; then\n'
+    '          # Bounded by GNU timeout where there is one (coreutils on Linux, gtimeout on macOS), else unbounded under\n'
+    '          # the deadline of this step. A failed collection is printed with its exit code; it never changes the verdict.\n'
+    '          limit=()\n'
+    '          if command -v timeout >/dev/null; then\n'
+    '            limit=(timeout --kill-after=5s 180s)\n'
+    '          elif command -v gtimeout >/dev/null; then\n'
+    '            limit=(gtimeout --kill-after=5s 180s)\n'
+    '          fi\n'
+    '          ${limit[@]+"${limit[@]}"} python3 "$ci_root/scripts/ci/apple_diagnostics.py" \\\n'
+    '            "$output" "$diagnostics" --scope regular \\\n'
+    '            || printf "%s\\n" "apple-ci: regular iPad diagnostics failed (exit $?); the readiness verdict stands" >&2\n'
+    '        fi\n'
+)
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import apple_runtime
 import apple_result
@@ -177,10 +193,41 @@ class AppleCIPreparationTests(unittest.TestCase):
             script.index("Unsigned iOS and embedded watch/extensions build"),
         )
 
+    def test_vision_smoke_builds_before_boot_and_uses_the_selected_device_type(self):
+        script = SCRIPT.read_text()
+        steps = ('resolve PersonaVision', 'Build PersonaVision and embedded extensions',
+                 '"$vision_device" "$vision_runtime"',
+                 'Wait for Vision Pro boot', 'Install PersonaVision',
+                 'Launch PersonaVision in demo mode', 'Capture Vision Pro framebuffer')
+        self.assertEqual([script.index(step) for step in steps], sorted(script.index(step) for step in steps))
+        self.assertIn('-openWelcome YES -demo.on YES', script)
+        self.assertIn('read -r vision_runtime vision_device <<< "$vision_selection"', script)
+
+    def test_vision_install_retries_once_and_preserves_failure(self):
+        script = SCRIPT.read_text()
+        install = script[script.index("  if ! ci_run 'Install PersonaVision'"):script.index("  bundle_id=")]
+        stub = """set -eu
+SIM=device app=Persona.app attempts=0
+ci_run() {
+  attempts=$((attempts + 1))
+  [[ "$2 $3 $4 $5 $6 $7" == "300 xcrun simctl install device Persona.app" ]] || exit 99
+  echo "$attempts"
+  [[ "$attempts" -gt "$failures" ]] || return 124
+}
+"""
+        for failures, attempts, code in ((0, 1, 0), (1, 2, 0), (2, 2, 124)):
+            with self.subTest(failures=failures):
+                result = subprocess.run(["bash", "-c", stub + f"failures={failures}\n" + install],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), attempts)
+        self.assertIn("'Launch PersonaVision in demo mode' 300 xcrun simctl launch", script)
+        self.assertIn("'Capture Vision Pro framebuffer' 120 xcrun simctl io", script)
+
     def test_explicit_unsigned_build_lane_preserves_the_real_build_and_skips_devices(self):
         script = SCRIPT.read_text()
         workflow = (ROOT / '.github/workflows/apple-test.yml').read_text()
-        self.assertIn('options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic]', workflow)
+        self.assertIn('options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]', workflow)
         self.assertIn("inputs.lane == 'packages' && 'Native package tests (Xcode 26.0)'", workflow)
         self.assertIn("inputs.lane == 'ios-focused' && 'Focused iOS and About tests (Xcode 26.0)'", workflow)
         self.assertIn("inputs.lane == 'ios-regressions' && 'iOS stack and Live Activity regressions (Xcode 26.0)'", workflow)
@@ -230,7 +277,7 @@ class AppleCIPreparationTests(unittest.TestCase):
         ordinary = yaml.safe_load(subprocess.run(
             ['git', 'show', 'af32ff9d9459e4faafbba63cd93b3901bd487534:.github/workflows/apple-test.yml'], cwd=ROOT,
             check=True, capture_output=True, text=True).stdout)
-        self.assertEqual(data['jobs']['apple']['if'], "inputs.lane != 'ios18' && inputs.lane != 'ios-core-only'")
+        self.assertEqual(data['jobs']['apple']['if'], "inputs.lane != 'ios18' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'")
         for lane in ('ios', 'ios-focused', 'ios-regressions'):
             current = dict(data['jobs']['apple'])
             current.pop('steps')
@@ -251,7 +298,10 @@ class AppleCIPreparationTests(unittest.TestCase):
             self.assertIn(step, steps)
         script = SCRIPT.read_text()
         self.assertIn('if [ "$LANE" = ios-ipad-diagnostic ]; then\n      # A deliberate app-host diagnostic stops', script)
-        self.assertIn('if [ "$lane" = ios-ipad-diagnostic ]; then\n          timeout --kill-after=5s 180s python3 "$ci_root/scripts/ci/apple_diagnostics.py"', script)
+        # The iPad diagnostic collects its evidence bounded by GNU timeout (or gtimeout) where there is one; a failed
+        # collection is printed with its exit code and never changes the readiness verdict (`exit "$code"` follows).
+        self.assertIn(DIAGNOSTIC_COLLECTION + '        exit "$code"\n', script)
+        self.assertNotIn('--scope regular || true', script)
         self.assertIn('"$OUTPUT" "$DIAGNOSTICS" "$LANE" "${IOS_COMMON[@]}"', script)
         self.assertIn("ci_run 'Verify hosted regular iPad test readiness' 900", script)
         self.assertIn("ci_run 'iOS regular-width About visual test on real iPad' 600", script)
@@ -304,6 +354,15 @@ class AppleCIPreparationTests(unittest.TestCase):
                     ('"iOS $IOS_VERSION $suite"', '"iOS 18.6 $suite"')):
                 self.assertIn(floor, current)
                 current = current.replace(floor, before)
+            current = current.replace('|vision', '')
+            current, exclusive_vision_branches = re.subn(
+                r'^if \[ "\$LANE" = vision \]; then\n.*?^elif \[ "\$LANE" = ios18 \]; then$',
+                'if [ "$LANE" = ios18 ]; then', current, flags=re.M | re.S)
+            self.assertEqual(exclusive_vision_branches, 3)
+            start = current.index('\nif [ "$LANE" = vision ]; then\n')
+            end = current.index('\nresult() {', start)
+            self.assertTrue(current[start:end].endswith('  exit 0\nfi\n'))
+            current = current[:start] + current[end + 1:]
             current = current.replace('      --output "$watch_log" --stop "$watch_log/stop" --seconds "$seconds" \\\n      --derived-data "$output/ios-tests" &',
                                      '      --output "$watch_log" --stop "$watch_log/stop" --seconds "$seconds" &')
             current = current.replace(link_app, '''  # The independent Link package contains only Persona Screen, built as mac-link.sh builds it; PersonaScreenCore's tests
@@ -478,7 +537,7 @@ class AppleCIPreparationTests(unittest.TestCase):
       watcher=$!''')
             current = current.replace('      "$CI_ROOT" "$CI_BUNDLE_ID" "$OUTPUT" "$DIAGNOSTICS" "$LANE" "${IOS_COMMON[@]}" \\',
                                       '      "$CI_ROOT" "$CI_BUNDLE_ID" "$OUTPUT" "${IOS_COMMON[@]}" \\')
-            current = current.replace('        if [ "$lane" = ios-ipad-diagnostic ]; then\n          timeout --kill-after=5s 180s python3 "$ci_root/scripts/ci/apple_diagnostics.py" \\\n            "$output" "$diagnostics" --scope regular || true\n        fi\n', '')
+            current = current.replace(DIAGNOSTIC_COLLECTION, '')
             current = current.replace('    local scope=all\n    if [ "$LANE" = ios-ipad-diagnostic ]; then\n      scope=regular\n    fi\n', '')
             current = current.replace('      "$OUTPUT" "$DIAGNOSTICS" --scope "$scope"', '      "$OUTPUT" "$DIAGNOSTICS"')
             current = current.replace('  else\n    # pipefail keeps the bounded command\'s failure status. The existing failure\n    # collector retains this allowlisted console log with its xcresult.\n    ci_run "$@" 2>&1 | tee "$OUTPUT/$name.log"\n  fi\n}', '  else\n    ci_run "$@"\n  fi\n}')
@@ -1134,6 +1193,40 @@ class AppleRuntimeTests(unittest.TestCase):
         self.assertEqual(apple_runtime.select([ios, watch], "watchOS"), watch["identifier"])
         self.assertIsNone(apple_runtime.select([ios], "watchOS"))
 
+    def test_vision_uses_xros_identifier_and_only_the_requested_runtime(self):
+        old = self.runtime("26.0.1", name="visionOS 26.0.1", platform="xrOS")
+        new = self.runtime("27.2", name="visionOS 27.2", platform="xrOS")
+        other = self.runtime("26.0.2", name="visionOS 26.0.2", platform="visionOS")
+        beta = self.runtime("26.0.2", name="visionOS 26.0.2 Beta", platform="xrOS")
+        self.assertEqual(apple_runtime.select([old, new, other, beta], "visionOS"), old["identifier"])
+        self.assertEqual(apple_runtime.select([old, new], "visionOS", "27.2"), new["identifier"])
+        self.assertIsNone(apple_runtime.select([new, other, beta], "visionOS"))
+
+    def test_vision_download_pins_the_build_version(self):
+        calls = []
+
+        def run(command, timeout):
+            calls.append((command, timeout))
+            return subprocess.CompletedProcess(command, 0)
+
+        self.assertEqual(apple_runtime.download("visionOS", runner=run, clock=lambda: 0), 0)
+        self.assertEqual(calls, [(["xcodebuild", "-downloadPlatform", "visionOS", "-architectureVariant",
+                                   "arm64", "-buildVersion", "26.0"], 1200)])
+
+    def test_vision_device_is_selected_from_the_requested_runtimes_supported_types(self):
+        original = "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro"
+        high_resolution = "com.apple.CoreSimulator.SimDeviceType.Apple-Vision-Pro-4K"
+        old = self.runtime("26.0", platform="xrOS")
+        new = self.runtime("27.2", platform="xrOS")
+        old["supportedDeviceTypes"] = [{"identifier": original}]
+        new["supportedDeviceTypes"] = [{"identifier": high_resolution}]
+        self.assertEqual(apple_runtime.select([old, new], "visionOS", include_device=True),
+                         (old["identifier"], original))
+        self.assertEqual(apple_runtime.select([old, new], "visionOS", "27.2", include_device=True),
+                         (new["identifier"], high_resolution))
+        self.assertIsNone(apple_runtime.select([new], "visionOS", include_device=True))
+        self.assertIsNone(apple_runtime.select([{**old, "supportedDeviceTypes": []}], "visionOS", include_device=True))
+
     def test_runtime_download_retries_within_the_existing_budget(self):
         calls = []
         sleeps = []
@@ -1684,6 +1777,8 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                     runs_apple = self._eval_gha_if(apple_job.get("if"), lane=lane, event_name=event_name)
                     runs_core = self._eval_gha_if(core_job.get("if"), lane=lane, event_name=event_name)
                     runs_ios18 = self._eval_gha_if(ios18_job.get("if"), lane=lane, event_name=event_name)
+                    vision_job = jobs["vision"]
+                    self.assertEqual(self._eval_gha_if(vision_job["if"], lane=lane, event_name=event_name), lane == "vision")
                     if lane == "ios":
                         self.assertEqual((runs_apple, runs_core, runs_ios18), (True, True, False))
                     elif lane == "ios-core-only":
@@ -1693,6 +1788,10 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                             (runs_apple, runs_core, runs_ios18),
                             (False, False, event_name == "workflow_dispatch"),
                         )
+                    elif lane == "vision":
+                        self.assertEqual((runs_apple, runs_core, runs_ios18), (False, False, False))
+                        self.assertEqual(vision_job["env"]["DEVELOPER_DIR"], "/Applications/Xcode_26.0.1.app/Contents/Developer")
+                        self.assertTrue(any(step.get("run") == "scripts/ci/apple.sh vision" for step in vision_job["steps"]))
                     else:
                         self.assertEqual((runs_apple, runs_core, runs_ios18), (True, False, False))
 

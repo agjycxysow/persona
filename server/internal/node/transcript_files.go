@@ -221,11 +221,17 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 			return p
 		}
 		if src.path != "" {
-			if _, err := pass.stat(src.path); err == nil {
-				return src.path
+			if resolved, err := resolveCodexRolloutPath(src.path, pass); err == nil {
+				if resolved != src.path {
+					n.cacheCodexSourcePath(id, src.path, resolved)
+				}
+				return resolved
 			}
 		}
 		if p := rolloutPathIn(src.home, src.thread, pass); p != "" {
+			if p != src.path {
+				n.cacheCodexSourcePath(id, src.path, p)
+			}
 			return p
 		}
 		return n.codexAppHistoryPath(src, pass) // the App's chat with no rollout: its history as written (codex_apphistory.go)
@@ -417,14 +423,19 @@ func (n *Node) transcriptFile(id string) (*transcript.File, error) {
 		f = transcript.NewFile(p)
 	}
 	n.mu.Lock()
+	created := false
 	if existing := n.files[id]; existing != nil {
 		f = existing
 	} else {
 		n.files[id] = f
+		created = true
 	}
 	n.used(id)
 	n.evictFiles()
 	n.mu.Unlock()
+	if created {
+		n.applyPersistedRewind(id, f)
+	}
 	return f, nil
 }
 

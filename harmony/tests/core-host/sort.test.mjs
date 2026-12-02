@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { HostCore, helperPath, startCore } from './host.mjs';
+import { startCore } from './host.mjs';
 
 const fixtureDir = fileURLToPath(new URL('../../../spec/fixtures/sort/', import.meta.url));
 const documents = readdirSync(fixtureDir).filter((f) => f.endsWith('.json')).sort().map((f) => ({
@@ -55,7 +55,7 @@ async function stopStateHost(host) {
 }
 
 test('sort projection replays every agents_list fixture through the host', async () => {
-  const host = new HostCore(helperPath);
+  const host = startCore();
   try {
     const replayed = new Set();
     for (const doc of projectionDocs) {
@@ -73,7 +73,7 @@ test('sort projection replays every agents_list fixture through the host', async
 });
 
 test('sort host rejects invalid JSON input', async () => {
-  const host = new HostCore(helperPath);
+  const host = startCore();
   try {
     await assert.rejects(() => host.sort({ invalid: true }), /sort/);
   } finally {

@@ -1,0 +1,389 @@
+{
+  "personal_todo_complete/en": {
+    "Name": "personal_todo_complete",
+    "Description": "Mark a personal checklist item done when the person asks. Any linked AI task keeps its own status.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_complete/ja": {
+    "Name": "personal_todo_complete",
+    "Description": "本人から依頼されたら、個人のチェックリスト項目を完了にします。関連するAIタスクはそのままです。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_complete/zh-Hans": {
+    "Name": "personal_todo_complete",
+    "Description": "按用户要求完成一条个人待办。关联的 AI 任务仍有自己的完成状态。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_create/en": {
+    "Name": "personal_todo_create",
+    "Description": "Save a requested item in the personal checklist. If the person gives a due date, use either a date or a timestamp.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        }
+      }
+    }
+  },
+  "personal_todo_create/ja": {
+    "Name": "personal_todo_create",
+    "Description": "依頼された項目を個人のチェックリストに追加します。期限は日付または日時で指定できます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        }
+      }
+    }
+  },
+  "personal_todo_create/zh-Hans": {
+    "Name": "personal_todo_create",
+    "Description": "把用户要求记录的事项加入个人清单。截止日期可指定为全天日期或具体时间。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        }
+      }
+    }
+  },
+  "personal_todo_delegate/en": {
+    "Name": "personal_todo_delegate",
+    "Description": "When asked to hand off a personal checklist item to AI, return the linked task ID and create the task if needed. Use the normal planning and approval flow to start work.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_delegate/ja": {
+    "Name": "personal_todo_delegate",
+    "Description": "依頼された個人のチェックリスト項目をAIタスクに関連付け、タスクIDを返します。既存のタスクは再利用し、実行は通常の計画と承認の手順で進めます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_delegate/zh-Hans": {
+    "Name": "personal_todo_delegate",
+    "Description": "用户要求把个人待办交给 AI 时，返回关联的任务 ID，需要时创建任务。执行工作仍走原有计划和审批流程。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        }
+      }
+    }
+  },
+  "personal_todo_list/en": {
+    "Name": "personal_todo_list",
+    "Description": "List the personal checklist, newest first, including completed items.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "personal_todo_list/ja": {
+    "Name": "personal_todo_list",
+    "Description": "個人のチェックリストを新しい順に表示します。完了済みの項目も含みます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "personal_todo_list/zh-Hans": {
+    "Name": "personal_todo_list",
+    "Description": "按创建时间从新到旧列出个人清单，包含已完成的待办。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "personal_todo_update/en": {
+    "Name": "personal_todo_update",
+    "Description": "Change the supplied fields of a personal checklist item. Use an empty string to clear a due date or reminder.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        },
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        },
+        "done": {
+          "type": "boolean",
+          "description": "True to complete, false to reopen."
+        }
+      }
+    }
+  },
+  "personal_todo_update/ja": {
+    "Name": "personal_todo_update",
+    "Description": "個人のチェックリスト項目の指定した項目だけを変更します。期限やリマインダーを消すには空文字列を指定します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        },
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        },
+        "done": {
+          "type": "boolean",
+          "description": "True to complete, false to reopen."
+        }
+      }
+    }
+  },
+  "personal_todo_update/zh-Hans": {
+    "Name": "personal_todo_update",
+    "Description": "只修改用户指定的个人待办字段。用空字符串清除截止日期或提醒。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The personal to-do ID."
+        },
+        "title": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "description": "An all-day date in YYYY-MM-DD."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "A due time in RFC3339."
+        },
+        "remind_at": {
+          "type": "string",
+          "description": "A reminder time in RFC3339."
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high"
+          ]
+        },
+        "done": {
+          "type": "boolean",
+          "description": "True to complete, false to reopen."
+        }
+      }
+    }
+  }
+}

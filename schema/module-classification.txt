@@ -8,7 +8,7 @@
 #   go      every Go package directory (a directory with a tracked .go file, testdata left out) under server/ and sdk/go/
 #   apple   every directory apple/<name>, apple/Persona/<name> and apple/Packages/<name>
 #   gradle  every project android/settings.gradle.kts includes
-#   web     every directory under web/src, one and two levels deep
+#   web     every directory under web/src
 #
 # Lines:
 #   module <id>                    declares a module id (#13430 section 2, plus the modules already built)
@@ -33,6 +33,7 @@ module health
 module knowledge-ui
 module office
 module screen-share
+module execution-pools
 module phone-extra
 module computer-use
 module engines-extra
@@ -43,12 +44,15 @@ module glasses
 module code-viewer
 module alarms
 module briefing
+module weekly-review
+module personal-todos
+module task-workspace
 
 # Module roots: each directory below them is the module of that name.
 go server/internal/modules/*/... *
 go server/internal/modules/all core
 go server/internal/modules/all/node core
-web web/src/modules/* *
+web web/src/modules/*/... *
 gradle :module:* *
 
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
@@ -79,9 +83,16 @@ go server/internal/archguard core
 go server/internal/archguard/domainrules core
 go server/internal/archguard/wirecount core
 go server/internal/assistant core
+go server/internal/assistant/agenthighlights core
+go server/internal/assistant/agenthighlights/agenthighlightsadapt core
+go server/internal/assistant/agenthighlights/agenthighlightstest core
+go server/internal/assistant/agentlistview core
+go server/internal/assistant/agentlistview/agentlistviewadapt core
 go server/internal/assistant/agentview core
 go server/internal/assistant/archiverecovery core
 go server/internal/assistant/chatsearch core
+go server/internal/assistant/conversationtopics core
+go server/internal/assistant/conversationtopics/conversationtopicsadapt core
 go server/internal/assistant/externalbinding core
 go server/internal/assistant/externalbinding/externalbindingadapt core
 go server/internal/assistant/externalsourcestore core
@@ -89,14 +100,24 @@ go server/internal/assistant/fleetcount core
 go server/internal/assistant/fleetcount/fleetcountadapt core
 go server/internal/assistant/fleetcount/fleetcounttest core
 go server/internal/assistant/fleetview core
+go server/internal/assistant/inboxoffer core
+go server/internal/assistant/inboxoffer/inboxofferadapt core
+go server/internal/assistant/inboxoffer/inboxoffertest core
 go server/internal/assistant/kblark core
 go server/internal/assistant/kernel core
 go server/internal/assistant/kernel/seam core
 go server/internal/assistant/repository core
 go server/internal/assistant/repositorystore core
 go server/internal/assistant/saved core
+go server/internal/assistant/spaceorder core
+go server/internal/assistant/spaceorder/spaceorderadapt core
 go server/internal/assistant/supervisionrole core
 go server/internal/assistant/supervisionrole/supervisionroleadapt core
+go server/internal/assistant/task core
+go server/internal/assistant/task/events core
+go server/internal/assistant/task/events/eventsadapt core
+go server/internal/assistant/task/projection core
+go server/internal/assistant/task/routes core
 go server/internal/assistant/todo/conflict core
 go server/internal/assistant/todo/mergetrain core
 go server/internal/assistant/todo/projection core
@@ -124,6 +145,8 @@ go server/internal/cliwire core
 go server/internal/claudeplugin core
 go server/internal/clitext core
 go server/internal/closeout core
+go server/internal/collabwire core
+go server/internal/collab core
 go server/internal/compat core
 go server/internal/compatprobe core
 go server/internal/configuration core
@@ -151,6 +174,7 @@ go server/internal/domainkit/outcome core
 go server/internal/domainkit/slot core
 go server/internal/errreport core
 go server/internal/exportfile core
+go server/internal/execpoolhost core
 go server/internal/extension core
 go server/internal/extension/conformance core
 go server/internal/extension/denohost core
@@ -214,6 +238,7 @@ go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/clipshare core
 go server/internal/node/diskmap core
+go server/internal/node/engineport core
 go server/internal/node/imessageport core
 go server/internal/node/iphoneport core
 go server/internal/node/larkgateport core
@@ -261,6 +286,7 @@ go server/internal/runtimepkg core
 go server/internal/runtimepkg/gen core
 go server/internal/scriptcli core
 go server/internal/secretkey core
+go server/internal/selfprofile core
 go server/internal/sessionhistory core
 go server/internal/sessionlist core
 go server/internal/sessionorigin core
@@ -291,6 +317,7 @@ go server/internal/tunnel core
 go server/internal/tzguard core
 go server/internal/update core
 go server/internal/update/updatetest core
+go server/internal/upgrade core
 go server/internal/usagesource core
 go server/internal/webasset core
 go server/internal/webasset/precompress core
@@ -309,8 +336,6 @@ go server/internal/lark lark
 go server/internal/screen core
 go server/internal/protectedapps computer-use
 go server/internal/orcart/... engines-extra
-go server/internal/terncli engines-extra
-go server/internal/rexcli engines-extra
 
 # --- Apple ------------------------------------------------------------------------------------------------------
 apple apple/AboutVersionAccessibilityHost core
@@ -321,6 +346,7 @@ apple apple/Modules core
 apple apple/Modules/Health health
 apple apple/Modules/ScreenShare screen-share
 apple apple/Modules/Voice voice
+apple apple/Modules/WeeklyReview weekly-review
 apple apple/PersonaCallIntents voice
 apple apple/PersonaLink screen-share
 # The independent pairing/menu-bar UI belongs to the core, not the optional screen-sharing feature.
@@ -404,10 +430,19 @@ web web/src/core core
 web web/src/features core
 web web/src/features/external-sources core
 web web/src/features/todos core
+web web/src/features/todos/detail core
+web web/src/features/todos/dialogs core
+web web/src/features/todos/list core
+web web/src/features/todos/model core
+web web/src/features/todos/testdata core
 web web/src/i18n core
 web web/src/i18n/locales core
+web web/src/i18n/locales/en core
+web web/src/i18n/locales/ja core
+web web/src/i18n/locales/zh-Hans core
 web web/src/lib core
 web web/src/lib/configuration core
+web web/src/lib/configuration/fixtures core
 web web/src/lib/html-runtime core
 web web/src/lib/testdata core
 web web/src/modules core
@@ -427,16 +462,24 @@ web web/src/views core
 web web/src/views/agents core
 web web/src/views/assistant core
 web web/src/views/chat core
+web web/src/views/chat/sync core
 web web/src/views/execution core
 web web/src/views/extensions core
+web web/src/views/extensions/testdata core
 web web/src/views/inbox core
 web web/src/views/knowledge knowledge-ui
+web web/src/views/knowledge/fixtures knowledge-ui
 web web/src/views/link core
 web web/src/views/machines core
 web web/src/views/messages core
+web web/src/views/overview core
 web web/src/views/palette core
 web web/src/views/session core
+web web/src/views/session/files core
+web web/src/views/session/terminal core
 web web/src/views/settings core
+web web/src/views/settings/configuration core
+web web/src/views/settings/integrations core
 web web/src/views/spaces core
 web web/src/views/subscriptions core
 web web/src/views/terminal core

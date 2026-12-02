@@ -46,12 +46,13 @@ func resolvePool(t *testing.T, mux http.Handler, body string) proto.ExecutionPoo
 // A candidate that names its launcher never starts under another one: a launcher that is gone blocks the candidate
 // and the pool's next one is tried.
 func TestExecutionPoolNamedLauncherIsNeverReplaced(t *testing.T) {
+	needsPoolsModule(t)
 	_, mux := poolRoutingFleet(t)
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/gone", `{"launcher":"deleted-launcher"}`); code != 200 {
 		t.Fatalf("save pool: %d %s", code, raw)
 	}
 	res := resolvePool(t, mux, `{"pool":"gone"}`)
-	if res.Verdict.Level != proto.CombinationBlocked || res.Reason != poolReasonNoReadyMachine {
+	if res.Verdict.Level != proto.CombinationBlocked || res.Reason != "no_ready_machine" {
 		t.Fatalf("a pool whose only launcher is gone resolved to %s on %q (%s): %+v", res.Launcher, res.Machine, res.Reason, res.Verdict)
 	}
 
@@ -68,6 +69,7 @@ func TestExecutionPoolNamedLauncherIsNeverReplaced(t *testing.T) {
 
 // A project route that names where its project runs holds while nothing is there.
 func TestExecutionPoolProjectRouteToAnEmptyZone(t *testing.T) {
+	needsPoolsModule(t)
 	_, mux := poolRoutingFleet(t)
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/coding", `{"spec":{"runtime":"codex","channel":"gw","model":"m1"}}`); code != 200 {
 		t.Fatalf("save pool: %d %s", code, raw)
@@ -77,7 +79,7 @@ func TestExecutionPoolProjectRouteToAnEmptyZone(t *testing.T) {
 		"project_routes": [{"id":"secret","name":"Secret","zone":"lab"}, {"id":"site","name":"Site","zone":"office"}]}`); code != 200 {
 		t.Fatalf("save topology: %d %s", code, raw)
 	}
-	if res := resolvePool(t, mux, `{"pool":"coding","project":"secret"}`); res.Machine != "" || res.Reason != poolReasonNoReadyMachine {
+	if res := resolvePool(t, mux, `{"pool":"coding","project":"secret"}`); res.Machine != "" || res.Reason != "no_ready_machine" {
 		t.Fatalf("a project routed to an empty zone resolved to %q (%s)", res.Machine, res.Reason)
 	}
 	if res := resolvePool(t, mux, `{"pool":"coding","project":"site"}`); res.Machine != "m2" {
@@ -90,6 +92,7 @@ func TestExecutionPoolProjectRouteToAnEmptyZone(t *testing.T) {
 
 // A plan task in a pool runs on one of the pool's computers, in the mode the pool gave it.
 func TestApplyTaskPoolStaysInsideThePool(t *testing.T) {
+	needsPoolsModule(t)
 	s, mux := poolRoutingFleet(t)
 	ctx := context.Background()
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/pools/only-m1", `{
@@ -137,6 +140,7 @@ func TestApplyTaskPoolStaysInsideThePool(t *testing.T) {
 
 // A candidate cannot name a launcher and a runtime that launcher does not run.
 func TestExecutionPoolRejectsALauncherOfAnotherRuntime(t *testing.T) {
+	needsPoolsModule(t)
 	_, mux := poolRoutingFleet(t)
 	for body, want := range map[string]int{
 		`{"launcher":"gw-codex","spec":{"runtime":"codex","channel":"gw","model":"m1"}}`:  200,

@@ -23,6 +23,7 @@ import persona.core.contracts.generated.ExtensionSceneCamera
 import persona.core.contracts.generated.ExtensionSceneLabel
 import persona.core.contracts.generated.ExtensionScenePin
 import persona.core.contracts.generated.ExtensionSceneShape
+import persona.core.contracts.generated.ExtensionUIGroup
 
 /**
  * An extension's declarative UI (docs/extensions/extensions.md "Declarative UI"): the extension never runs code in the app; it answers with a
@@ -88,6 +89,10 @@ data class ExtensionUiPlace(
      * they ever do.
      */
     val manager: String? = null,
+    /** A `nav_page`s sidebar group, its title in the requests language (#9071). */
+    val group: ExtensionUIGroup? = null,
+    /** A `nav_page`'s named icon color (#10822), drawn only while Colored sidebar icons is enabled. */
+    @SerialName("icon_color") val iconColor: String? = null,
 )
 
 /**

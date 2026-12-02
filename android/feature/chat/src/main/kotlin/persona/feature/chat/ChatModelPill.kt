@@ -278,11 +278,13 @@ internal fun panelWords(res: Resources, names: Map<String, String> = emptyMap())
 
 /**
  * The pill's content and spoken words for a setup ([pending]: the next message's, while a switch waits); [names] as in
- * [panelWords].
+ * [panelWords]. [runtime]: name the launcher the setup runs on (a Persona chat, where one model runs on several
+ * runtimes) in the pill and in its spoken words.
  */
 internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean, res: Resources,
-    names: Map<String, String> = emptyMap()): Pair<ModelPillContent, String> {
+    names: Map<String, String> = emptyMap(), runtime: Boolean = false): Pair<ModelPillContent, String> {
     val shown = pending ?: view.setup
+    val runtimeName = shown.provider.takeIf { runtime && it.isNotBlank() }
     val model = shown.model
     val mark = engineMark(shown.engine, names[shown.engine])
     val handoff = pending != null && pending.engine != view.setup.engine
@@ -291,22 +293,26 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
     val content = ModelPillContent(provider, model, mark, shown.effort?.let { pillEffort(it, res) },
         ultracode = ultracode && pending == null, pending = pending != null, pendingEngine = handoff,
         loading = res.getString(R.string.chat_modelpill_loading).takeIf { view.loading && pending == null },
-        failed = view.failed && pending == null, speed = activeSpeed)
+        failed = view.failed && pending == null, speed = activeSpeed, runtime = runtimeName)
     val effort = shown.effort?.let { SessionModes.effortLabel(it, res) ?: it }
+    val spokenModel = if (runtimeName != null && model != null) "$runtimeName · $model" else model
     val loading = content.loading
     val baseSpoken = when {
         loading != null -> loading
         content.failed -> res.getString(R.string.chat_modelpill_failed)
         pending != null -> if (effort != null) res.getString(R.string.chat_modelpill_spoken_pending_effort, provider, model.orEmpty(), effort)
             else res.getString(R.string.chat_modelpill_spoken_pending, provider, model.orEmpty())
-        effort != null -> res.getString(R.string.chat_modelpill_spoken_effort, model ?: shown.provider, effort)
-        else -> res.getString(R.string.chat_modelpill_spoken, model ?: shown.provider)
+        effort != null -> res.getString(R.string.chat_modelpill_spoken_effort, spokenModel ?: shown.provider, effort)
+        else -> res.getString(R.string.chat_modelpill_spoken, spokenModel ?: shown.provider)
     }
     val spoken = if (activeSpeed != null && loading == null && !content.failed) {
         "$baseSpoken · ${speedLabel(SpeedOption(activeSpeed), res)}"
     } else baseSpoken
     return content to spoken
 }
+
+/** How long a requested runtime switch is drawn on a Persona chat's pill at most while the hub carries it out. */
+internal const val SWITCH_DRAWN_MILLIS = 120_000L
 
 /** Immediate local feedback until a fresh authority observes the switch, independent of transcript size. */
 internal data class DrawnSwitch(val switch: PendingSwitch?, val observation: Long)
@@ -574,6 +580,8 @@ fun PersonaModelPill(
     var switchError by remember(session?.key) { mutableStateOf<String?>(null) }
     var switching by remember(session?.key) { mutableStateOf(false) }
     var switchUncertain by remember(session?.key) { mutableStateOf(false) }
+    // A runtime switch this page asked for, drawn on the pill at once until the conversation runs on it (or a while passed).
+    var requestedSwitch by remember(session?.key) { mutableStateOf<ModelPick?>(null) }
     LaunchedEffect(open) { onOverlay(open); if (!open) forceClassicPanel = false }
     LaunchedEffect(openRequested) {
         if (openRequested) { open = true; onOpenHandled() }
@@ -645,7 +653,16 @@ fun PersonaModelPill(
         if (open) info?.launchers.orEmpty().forEach { readModels(it.name, again = true) }
     }
     val view = PersonaModelPanel.pill(chat, setup, info, lists.list(machineId, setup.provider))
-    val (content, spoken) = pillContent(view, null, false, res)
+    val waitingSwitch = requestedSwitch?.takeUnless { PersonaModelPanel.switchSettled(session, it.launcher) }
+    LaunchedEffect(requestedSwitch, session?.launcher) {
+        val target = requestedSwitch ?: return@LaunchedEffect
+        if (PersonaModelPanel.switchSettled(session, target.launcher)) { requestedSwitch = null; return@LaunchedEffect }
+        // A switch the hub expired or refused never lands: stop drawing it, the row says what runs.
+        kotlinx.coroutines.delay(SWITCH_DRAWN_MILLIS)
+        requestedSwitch = null
+    }
+    val pendingSetup = waitingSwitch?.let { PersonaModelPanel.pendingPill(chat, it, info, lists.list(machineId, it.launcher)) }
+    val (content, spoken) = pillContent(view, pendingSetup, false, res, runtime = true)
     JModelPill(content, spoken, if (management != null) ({ open = true }) else null, modifier.testTag("model-pill"), width = width, open = open,
         enabled = enabled)
     fun keep(pick: ModelPick?, after: () -> Unit = {}) {
@@ -713,6 +730,7 @@ fun PersonaModelPill(
                 }.also { switchRequest = it }
                 submitted = true
                 api.submitConversationSwitch(s.key, request)
+                requestedSwitch = pick
                 switchConfig?.let { prefs = prefs.pushRecent(it) }
                 switchPick = null
                 switchConfig = null

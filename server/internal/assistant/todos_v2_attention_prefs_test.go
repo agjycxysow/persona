@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestTodosV2AttentionPrefsSettingsReadWriteAndValidation(t *testing.T) {
@@ -38,8 +39,8 @@ func TestTodosV2AttentionPrefsSettingsReadWriteAndValidation(t *testing.T) {
 
 	// Defaults when never written.
 	def := getView(s)
-	if def.TodosV2 {
-		t.Fatalf("default todos_v2 = true, want false")
+	if !def.TodosV2 {
+		t.Fatal("default todos_v2 is off, want on")
 	}
 	if def.TodosV2AutoSeen != todosV2AutoSeenAllAutonomous {
 		t.Fatalf("default todos_v2_auto_seen = %q, want %q", def.TodosV2AutoSeen, todosV2AutoSeenAllAutonomous)
@@ -117,7 +118,7 @@ func TestTodosV2AttentionPrefsSettingsReadWriteAndValidation(t *testing.T) {
 	}
 
 	// Persist non-default values together with todos_v2=true and verify reload from store.
-	putRaw(`{"todos_v2":true,"expected_todos_v2":false,"todos_v2_auto_seen":"subtasks","todos_v2_pending_review_sla_hours":0,"todos_v2_can_wait_sla_hours":72,"todos_v2_fold_children":false}`, http.StatusOK)
+	putRaw(`{"todos_v2":true,"expected_todos_v2":true,"todos_v2_auto_seen":"subtasks","todos_v2_pending_review_sla_hours":0,"todos_v2_can_wait_sla_hours":72,"todos_v2_fold_children":false}`, http.StatusOK)
 	// Stale expected_todos_v2 still returns 409 conflict cleanly.
 	putRaw(`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict)
 
@@ -326,7 +327,7 @@ func TestTodosV2AttentionPrefsPendingReviewSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sectionOf := func() string {
+	sectionOf := func() assistantwire.TodoListSection {
 		t.Helper()
 		list, p, err := s.todosViewed(ctx, true)
 		if err != nil {
@@ -428,13 +429,13 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 	askedAt := now.Add(-30 * time.Hour)
 	rows := []listedTodo{{
 		Todo: td,
-		Ask: &todoAsk{
+		Ask: &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{
 			Outcome:     outcomeDecide,
 			Verdict:     "Needs your decision",
 			AskedAt:     askedAt,
 			Question:    "Optional style choice?",
 			ForBriefing: true,
-		},
+		}},
 	}}
 
 	setSLA := func(v2 bool, hours int) {
@@ -449,7 +450,7 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sectionOf := func() string {
+	sectionOf := func() assistantwire.TodoListSection {
 		t.Helper()
 		return s.todoProjectionOf(ctx, rows, now).byID()[td.ID].Section
 	}
@@ -484,6 +485,7 @@ func TestTodosV2AttentionPrefsCanWaitSLA(t *testing.T) {
 
 func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 	s, _, _ := briefService(t, "Board projection fold_children preference and rollback")
+	setTodosV2Enabled(t, s, false)
 
 	if out, bad := tool(t, s, "todo_create", map[string]any{"title": "Goal Fold Pref"}); bad {
 		t.Fatal(out)
@@ -535,7 +537,7 @@ func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 		t.Fatalf("GET /api/v1/todos flat: code=%d body=%s", flatResp.Code, flatResp.Body.String())
 	}
 	var flatPayload struct {
-		Board *todoBoardProjection `json:"board"`
+		Board *assistantwire.TodoBoardProjection `json:"board"`
 	}
 	if err := json.Unmarshal(flatResp.Body.Bytes(), &flatPayload); err != nil {
 		t.Fatal(err)
@@ -548,7 +550,7 @@ func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 			t.Fatalf("fold_children=false group %q: visible=%d != total=%d", g.Key, g.VisibleCount, g.TotalCount)
 		}
 		for _, e := range g.Entries {
-			if len(e.FoldedChildIDs) != 0 || e.FoldedCount != 0 || len(e.SurfacedChildIDs) != 0 {
+			if len(e.FoldedChildIds) != 0 || e.FoldedCount != 0 || len(e.SurfacedChildIds) != 0 {
 				t.Fatalf("fold_children=false entry %+v unexpectedly has folded/surfaced children", e)
 			}
 		}
@@ -557,7 +559,7 @@ func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 		t.Fatalf("fold_children=false sidebar_tree len = %d, want 3 flat open nodes: %+v", len(flatPayload.Board.SidebarTree), flatPayload.Board.SidebarTree)
 	}
 	for _, n := range flatPayload.Board.SidebarTree {
-		if n.FoldedCount != 0 || len(n.ChildIDs) != 0 || len(n.SurfacedChildIDs) != 0 {
+		if n.FoldedCount != 0 || len(n.ChildIds) != 0 || len(n.SurfacedChildIds) != 0 {
 			t.Fatalf("fold_children=false sidebar node %+v unexpectedly has folded/surfaced children", n)
 		}
 	}
@@ -572,7 +574,7 @@ func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 		t.Fatalf("GET /api/v1/todos folded: code=%d body=%s", foldedResp.Code, foldedResp.Body.String())
 	}
 	var foldedPayload struct {
-		Board *todoBoardProjection `json:"board"`
+		Board *assistantwire.TodoBoardProjection `json:"board"`
 	}
 	if err := json.Unmarshal(foldedResp.Body.Bytes(), &foldedPayload); err != nil {
 		t.Fatal(err)
@@ -589,7 +591,7 @@ func TestTodosV2AttentionPrefsFoldChildrenAndRollback(t *testing.T) {
 	}
 	var foundGoalFold bool
 	for _, e := range foldedPayload.Board.StatusGroups[0].Entries {
-		if e.TodoID == goal.ID && e.FoldedCount == 1 && reflect.DeepEqual(e.FoldedChildIDs, []string{childQuiet.ID}) {
+		if e.TodoID == wireids.TodoID(goal.ID) && e.FoldedCount == 1 && reflect.DeepEqual(e.FoldedChildIds, []wireids.TodoID{wireids.TodoID(childQuiet.ID)}) {
 			foundGoalFold = true
 		}
 	}

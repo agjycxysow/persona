@@ -70,6 +70,8 @@ DOMAINS = [
     "link_switch_mock",  # SSH to Persona Link scenarios (/api/v1/machines/{mid}/link-switch), MOCK_LINK_SWITCH
     "starred_mock",  # Starred messages (/api/v1/assistant/starred…), MOCK_STARRED
     "page_counts_mock",  # A paged session read with its counts, MOCK_PAGE_COUNTS
+    "space_order_mock",  # the Agents list's space order from the hub (#19276), MOCK_SPACE_ORDER
+    "orca_workers_mock",  # Orca workers folded into their coordinator's chat as side sessions (#4575), MOCK_ORCA_WORKERS
     "task_skip_mock",  # One scheduled occurrence, MOCK_SKIP_OCCURRENCE
     "outside_directions_mock",  # conversationless reporting directions (#8236), MOCK_OUTSIDE_DIRECTIONS
     "direction_sessions_mock",  # Move To… and one direction's page (#11516), MOCK_DIRECTION_SESSIONS
@@ -84,6 +86,7 @@ DOMAINS = [
     "usage_map_mock",  # the disk usage map: scan, trash, cleanup and an offload provider (#14576), MOCK_USAGE_MAP
     "machine_load_mock",  # moderate CPU with work queued on some cores: MOCK_LOAD_QUEUE (#12519)
     "orca_stopped_mock",  # Orca installed and not running, or incompatible, in the engine rows (#17037), MOCK_ORCA_STOPPED
+    "todo_calendar_mock",  # a month of synthetic to-dos around today for calendar screenshots, MOCK_TODO_CALENDAR
     "todo_wait_reasons_mock",  # to-dos waiting for different reasons with the hub's typed `wait` (#16168), MOCK_TODO_WAIT_REASONS
     "dashboards_mock",  # Dashboards: the -pages places and pages, the `dashboards` switch (#15017), MOCK_DASHBOARDS
     "kb_chat_inbox_mock",  # a chat's Inbox items on its knowledge page and its items' kb_chat (#15356), MOCK_KB_CHAT_INBOX
@@ -97,6 +100,9 @@ DOMAINS = [
     "feishu_group_access_mock",  # Lark bot group access policy and fixtures (#16848, #18546), MOCK_BOT_GROUP
     "sent_shapes_mock",  # sent photo hit-area fixtures (#18234, #18546), MOCK_SENT_SHAPES
     "viewer_shapes_mock",  # large image viewer zoom fixtures (#18225, #18546), MOCK_VIEWER_SHAPES
+    "guard_switches_mock",  # the 2026-12-01 freeze batch: MOCK_SIDE_CHAT, MOCK_LOOSE, MOCK_INBOX_RETRY, MOCK_HOST_LAUNCHERS_SECONDS, MOCK_SPACE_DIRTY (#19405)
+    "everyday_screens_mock",  # the #19554 everyday-screen states: MOCK_TODO_FOLLOW rows and MOCK_INBOX_OFFERS=old (#19554)
+    "mesh_pair_mock",  # mesh center health and member-to-center forwarding for #19592: MOCK_MESH_CENTER, MOCK_MESH_FORWARD
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

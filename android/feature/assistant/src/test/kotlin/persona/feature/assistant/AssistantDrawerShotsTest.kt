@@ -151,14 +151,15 @@ class AssistantDrawerShotsTest {
         rule.onNodeWithText("主对话").performClick()
         assertTrue(mainTapped)
         assertEquals(null, opened)
-        rule.onNodeWithText("启动器").performScrollTo().performClick()
-        assertEquals(AssistantInfo.Launcher, info)
-        rule.onNodeWithText("会话信息").performClick()
-        assertEquals(AssistantInfo.Session, info)
+        // Engineering links (Launcher / Session info) no longer appear in everyday sidebar Places.
+        rule.onAllNodesWithText("启动器").assertCountEquals(0)
+        rule.onAllNodesWithText("会话信息").assertCountEquals(0)
         rule.onNodeWithContentDescription("设置").performClick()
         assertTrue(settingsTapped)
         rule.onNodeWithText("收件箱").performScrollTo().performClick()
         assertTrue(inboxTapped)
+        // Secondary pages (including Settings and ungrouped extensions) wait under collapsible More.
+        rule.onNodeWithTag("sidebar-more-toggle").assertExists()
         // The leader is the 常驻 group; every other chat waits under one row, which opens the list in place (#4331).
         rule.onNodeWithText("常驻").assertExists()
         rule.onNodeWithText("周报草稿").assertExists()
@@ -215,6 +216,7 @@ class AssistantDrawerShotsTest {
                 }
             }
         }
+        rule.onNodeWithTag("sidebar-more-toggle").performClick()
         rule.onAllNodesWithText("2").assertCountEquals(3)
         // Inbox has the same badge but no navigation chevron. The final 22 dp are its chevron slot on each page.
         val withoutChevron = rule.onNodeWithText("收件箱").captureToImage().asAndroidBitmap()

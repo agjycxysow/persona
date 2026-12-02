@@ -61,7 +61,7 @@ function rangeOf(object) {
   }
   const start = r.offset ?? 0;
   const length = r.length ?? object.size - start;
-  return { start, end: start + length - 1 };
+  return { start, end: Math.min(start + length, object.size) - 1 };
 }
 
 async function serveDownload(request, env, name, version) {
@@ -96,6 +96,11 @@ async function serveDownload(request, env, name, version) {
   }
   const range = ranged ? rangeOf(object) : null;
   if (range) {
+    if (range.start < 0 || range.end < range.start) {
+      await object.body.cancel?.();
+      headers.set("content-range", `bytes */${object.size}`);
+      return new Response(null, { status: 416, headers });
+    }
     headers.set("content-range", `bytes ${range.start}-${range.end}/${object.size}`);
     headers.set("content-length", String(range.end - range.start + 1));
     return new Response(object.body, { status: 206, headers });

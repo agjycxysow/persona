@@ -93,7 +93,7 @@ class MockHubManagersTests(unittest.TestCase):
                     self.assertEqual(source.get("setup"), state if state in ("missing", "disabled", "no_accounts") else None)
         self.call("GET", "/mock/personal-agents?reset=1")
 
-    def test_integrations_conflicts_and_channel_prefs_are_manager_scoped(self):
+    def test_labs_conflicts_and_channel_prefs_are_manager_scoped(self):
         manager, other = "m-3fa21c", "assistant"
         profile = "/api/v1/assistant"
         channel = "/api/v1/channels/wechat"
@@ -101,16 +101,19 @@ class MockHubManagersTests(unittest.TestCase):
         def put(path, **fields):
             return self.call("PUT", path, json.dumps(fields).encode(), manager=manager)
 
-        self.assertIs(self.call("GET", profile, manager=manager)[1]["integrations_v2"], True)
-        self.assertEqual(put(profile, integrations_v2=False, expected_integrations_v2=False)[0], 409)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            writers = [pool.submit(put, profile, integrations_v2=False, expected_integrations_v2=True) for _ in range(2)]
-        replies = dict(writer.result() for writer in writers)
-        self.assertIs(replies[200]["integrations_v2"], False)
-        self.assertEqual(replies[409]["code"], "configuration_conflict")
-        self.assertIs(self.call("GET", profile, manager=other)[1]["integrations_v2"], True)
-        self.assertIs(put(profile, timezone="UTC")[1]["integrations_v2"], False)
-        self.assertEqual(put(profile, integrations_v2=True, expected_integrations_v2=False)[0], 200)
+        for flag in ("integrations_v2", "work_guide", "todos_v2"):
+            with self.subTest(flag=flag):
+                expected = "expected_" + flag
+                self.assertIs(self.call("GET", profile, manager=manager)[1][flag], True)
+                self.assertEqual(put(profile, **{flag: False, expected: False})[0], 409)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    writers = [pool.submit(put, profile, **{flag: False, expected: True}) for _ in range(2)]
+                replies = dict(writer.result() for writer in writers)
+                self.assertIs(replies[200][flag], False)
+                self.assertEqual(replies[409]["code"], "configuration_conflict")
+                self.assertIs(self.call("GET", profile, manager=other)[1][flag], True)
+                self.assertIs(put(profile, timezone="UTC")[1][flag], False)
+                self.assertEqual(put(profile, **{flag: True, expected: False})[0], 200)
 
         status, detail = put(channel, thread_mode="per_group_and_topic", thread_idle_hours=24)
         self.assertEqual(status, 200)

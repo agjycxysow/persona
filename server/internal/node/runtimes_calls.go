@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -76,6 +79,9 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		if gone := n.runtimes.goneOf(id); gone != nil && !n.hasOwnSession(id) {
 			return nil, n.runtimeGoneErr(id, gone)
 		}
+		if rt, starting := n.companionStarting(id); starting {
+			return nil, errRuntimeAway(rt)
+		}
 		return nil, nil
 	}
 	if n.hasOwnSession(id) {
@@ -97,8 +103,27 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 			gone = err
 		}
 	}
+	if gone == nil {
+		// The runtimes asked are others; the session's own companion has not connected yet. Nothing is remembered as
+		// unclaimed, so it is asked once it has.
+		if rt, starting := n.companionStarting(id); starting {
+			return nil, errRuntimeAway(rt)
+		}
+	}
 	n.runtimes.unclaim(id, gone)
 	return nil, n.runtimeGoneErr(id, gone)
+}
+
+// companionStarting: id is a built-in companion's session ("agy-…") whose companion is not connected to this node
+// and that this machine has nothing else of. Right after the node starts, the companion takes a moment to dial the
+// runtime socket; until it has, a call about its session is refused as away (retryable) rather than answered from
+// the node's own files as a session that does not exist, or as history that is gone (#19728).
+func (n *Node) companionStarting(id string) (string, bool) {
+	rt, ok := n.pendingAutoCompanionRuntime(id)
+	if !ok || n.runtimes.connected(rt) || n.hasOwnSession(id) {
+		return "", false
+	}
+	return rt, true
 }
 
 // runtimeGoneErr marks an owning-prefix runtime's not_found error with confirmed_missing=true when this node also sees
@@ -229,26 +254,30 @@ func errRuntimeUnsupported(label, what string) error {
 
 // runtimeCallParams are the parameters of a hub call about a runtime's session that the node looks at.
 type runtimeCallParams struct {
-	MessageSource  *proto.MessageSource `json:"message_source"`
-	A2AWakeOnSend  bool                 `json:"a2a_wake_on_send"`
-	Force          bool                 `json:"force"`
-	SessionID      string               `json:"session_id"`
-	Text           string               `json:"text"`
-	Images         []proto.Image        `json:"images"`
-	SinceSeq       int                  `json:"since_seq"`
-	History        string               `json:"history"`
-	FoldWork       bool                 `json:"fold_work"`
-	BeforeSeq      int                  `json:"before_seq"`
-	LazyImages     bool                 `json:"lazy_images"`
-	UserInputs     bool                 `json:"user_inputs"`
-	MetaOnly       bool                 `json:"meta_only"`
-	AfterSeq       *int                 `json:"after_seq"`
-	ThroughSeq     int                  `json:"through_seq"`
-	Title          *string              `json:"title"`
-	ItemID         string               `json:"item_id"`
-	PermissionMode string               `json:"permission_mode"`
-	Effort         string               `json:"effort"`
-	Model          string               `json:"model"`
+	MessageSource     *proto.MessageSource      `json:"message_source"`
+	A2AWakeOnSend     bool                      `json:"a2a_wake_on_send"`
+	Force             bool                      `json:"force"`
+	SessionID         string                    `json:"session_id"`
+	Text              string                    `json:"text"`
+	Images            []proto.Image             `json:"images"`
+	SinceSeq          int                       `json:"since_seq"`
+	History           string                    `json:"history"`
+	FoldWork          bool                      `json:"fold_work"`
+	BeforeSeq         int                       `json:"before_seq"`
+	LazyImages        bool                      `json:"lazy_images"`
+	UserInputs        bool                      `json:"user_inputs"`
+	MetaOnly          bool                      `json:"meta_only"`
+	Highlights        bool                      `json:"highlights"`
+	PendingToolUseIDs []string                  `json:"pending_tool_use_ids,omitempty"`
+	StarredItemIDs    []string                  `json:"starred_item_ids,omitempty"`
+	AfterSeq          *int                      `json:"after_seq"`
+	ThroughSeq        int                       `json:"through_seq"`
+	Title             *string                   `json:"title"`
+	ItemID            string                    `json:"item_id"`
+	PermissionMode    string                    `json:"permission_mode"`
+	Effort            string                    `json:"effort"`
+	Model             string                    `json:"model"`
+	Orchestrator      *proto.OrchestratorConfig `json:"orchestrator"`
 }
 
 // runtimeHandle serves a hub call for a session a runtime lists; handled is false for methods that are not about one
@@ -298,6 +327,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		return res, err, true
 	case "session.items":
 		if p.UserInputs {
+			if p.Highlights {
+				index, err := n.runtimeUserInputsWithHighlights(ctx, p.SessionID, p.BeforeSeq, p.MetaOnly, p.PendingToolUseIDs, p.StarredItemIDs, readItems)
+				return index, err, true
+			}
 			index, err := n.runtimeUserInputs(ctx, p.SessionID, p.BeforeSeq, p.MetaOnly, readItems)
 			return index, err, true
 		}
@@ -328,6 +361,13 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		_, err := call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		return okResult(err), err, true
 	case "session.send", proto.MethodSessionSendUnseen:
+		if n.assistantOrigin(p.SessionID) == originInbox {
+			return nil, refusal(
+				proto.CodeLauncherIncompatible,
+				i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+				map[string]any{"retryable": false, "reason": "inbox_direct_runtime_send_forbidden"},
+			), true
+		}
 		n.runtimeItemsFlights.invalidate(p.SessionID)
 		if !caps.Send {
 			return nil, errRuntimeUnsupported(label, "从手机发消息"), true
@@ -467,6 +507,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		_, err := call("session.close", closeParams)
 		finishAgy(err, true)
 		if err == nil {
+			n.runtimes.clearAttestedWorker(h, p.SessionID)
 			if gp := n.existingGates(); gp != nil {
 				gp.releaseSession(p.SessionID)
 			}
@@ -545,18 +586,77 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if !caps.Modes || p.Model != "" && !caps.Model || strings.Contains(p.SessionID, subagentSep) {
 			return nil, errRuntimeUnsupported(label, "这个操作"), true
 		}
+		if !p.Orchestrator.Empty() && h.agent() != agyAgent {
+			return nil, errRuntimeUnsupported(label, "Orchestrator"), true
+		}
+		if err := p.Orchestrator.Validate(); err != nil {
+			return nil, refusal("invalid_orchestrator_model", err.Error(), nil), true
+		}
+		if !p.Orchestrator.Empty() && p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
+			return nil, refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil), true
+		}
 		if err := validModes(p.PermissionMode, p.Effort); err != nil {
 			return nil, err, true
 		}
-		_, err := call("session.modes", map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model})
-		if err == nil && h.agent() == agyAgent && p.PermissionMode != "" && n.state != nil {
-			n.state.update(p.SessionID, func(st *sessionState) bool {
-				if st.AppMode == p.PermissionMode {
-					return false
+		isInbox := n.assistantOrigin(p.SessionID) == originInbox
+		if isInbox && (p.PermissionMode == "auto" || p.PermissionMode == proto.ModePlan) {
+			return nil, fmt.Errorf("Antigravity Inbox does not support %s mode", p.PermissionMode), true
+		}
+		modeParams := map[string]any{"session_id": p.SessionID, "permission_mode": p.PermissionMode, "effort": p.Effort, "model": p.Model}
+		if orch := p.Orchestrator.Normalized(); orch != nil {
+			modeParams["orchestrator"] = orch
+		}
+		if isInbox {
+			if !n.runtimeSupportsInbox(h) {
+				return nil, refusal(
+					proto.CodeLauncherIncompatible,
+					i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+					map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+				), true
+			}
+			st, _ := n.state.get(p.SessionID)
+			modeToken := randHex(16)
+			n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, n.runtimeAssistantCwd(p.SessionID, "", st), p.SessionID)
+			defer n.runtimes.endOriginStart(modeToken)
+			modeParams["assistant"] = true
+			modeParams["origin"] = originInbox
+			modeParams["origin_token"] = modeToken
+			modeParams["inbox_policy"] = n.inboxRuntimePolicy()
+		}
+		out, err := call("session.modes", modeParams)
+		var res struct {
+			PermissionMode string `json:"permission_mode"`
+		}
+		if err == nil && len(out) > 0 {
+			_ = json.Unmarshal(out, &res)
+		}
+		if err != nil && !isInbox && h.agent() == agyAgent && p.PermissionMode == "auto" && isAgyAutoModeUnavailableErr(err) {
+			fallbackParams := maps.Clone(modeParams)
+			fallbackParams["permission_mode"] = proto.ModeBypass
+			out, err = call("session.modes", fallbackParams)
+			if err == nil {
+				res.PermissionMode = proto.ModeBypass
+			}
+		}
+		if err == nil && h.agent() == agyAgent && p.PermissionMode != "" {
+			effectiveMode := p.PermissionMode
+			if res.PermissionMode != "" && slices.Contains(permissionModes, res.PermissionMode) {
+				if !isInbox || (res.PermissionMode != "auto" && res.PermissionMode != proto.ModePlan && (p.PermissionMode == proto.ModeBypass || res.PermissionMode != proto.ModeBypass)) {
+					effectiveMode = res.PermissionMode
 				}
-				st.AppMode = p.PermissionMode
-				return true
-			})
+			}
+			degraded := !isInbox && p.PermissionMode == "auto" && effectiveMode == proto.ModeBypass
+			n.setAutoDegraded(p.SessionID, degraded)
+			if n.state != nil {
+				n.state.update(p.SessionID, func(st *sessionState) bool {
+					if st.AppMode == effectiveMode && st.AutoDegraded == degraded {
+						return false
+					}
+					st.AppMode = effectiveMode
+					st.AutoDegraded = degraded
+					return true
+				})
+			}
 		}
 		return okResult(err), err, true
 	case "session.queue.edit":

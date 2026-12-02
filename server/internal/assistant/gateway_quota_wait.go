@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -26,7 +27,7 @@ func (p GatewayQuotaPool) valid() bool {
 	return len(p.Source) <= 128 && p.Source != "" && strings.TrimSpace(p.Source) == p.Source &&
 		strings.IndexFunc(p.Source, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.')
-		}) < 0 && (p.Provider == "claude" || p.Provider == "codex")
+		}) < 0 && (p.Provider == "claude" || p.Provider == "codex" || p.Provider == "antigravity" || p.Provider == "auto")
 }
 
 type taskGatewayWait struct {
@@ -44,7 +45,7 @@ func (e *gatewayQuotaWaitError) Error() string { return e.queue.Reason }
 
 type gatewayQueueStore interface {
 	UnstartedQueuedTodo(context.Context, string, string, time.Time) (bool, error)
-	ClaimUnstartedTaskQueue(context.Context, string, int, string, time.Time, json.RawMessage, json.RawMessage, json.RawMessage, time.Time) (bool, error)
+	ClaimUnstartedTaskQueue(context.Context, string, int, string, time.Time, json.RawMessage, json.RawMessage, json.RawMessage, time.Time, *db.TodoDispatchGate) (bool, error)
 }
 
 type gatewayQueueStateError struct{ cause error }
@@ -85,7 +86,22 @@ func (s *Service) deferGatewayStart(ctx context.Context, task *PlanTask, m Devic
 		return nil
 	}
 	now := time.Now().UTC()
-	wait := &taskGatewayWait{Pool: pool, Launcher: launcher, Since: now, Deadline: now.Add(gatewayQuotaMaxWait)}
+	candidate := *task
+	fitted := maps.Clone(params)
+	agent, err := s.fitTaskLauncher(ctx, &candidate, m, own, fitted)
+	if err != nil || fitted["launcher"] != launcher {
+		return nil
+	}
+	resolvedPool := pool
+	if resolvedPool.Provider == "auto" {
+		if agent.snapshot == "" {
+			return nil
+		}
+		resolvedPool.Provider = agent.snapshot
+	} else if agent.snapshot != resolvedPool.Provider {
+		return nil
+	}
+	wait := &taskGatewayWait{Pool: resolvedPool, Launcher: launcher, Since: now, Deadline: now.Add(gatewayQuotaMaxWait)}
 	recovery := s.gatewayWaitRecovery(ctx, wait, now)
 	if recovery.IsZero() {
 		return nil
@@ -93,21 +109,15 @@ func (s *Service) deferGatewayStart(ctx context.Context, task *PlanTask, m Devic
 	if ready, err := s.gatewayTaskReadyAt(ctx, *task, wait.Since); err != nil || !ready {
 		return nil
 	}
-	candidate := *task
-	fitted := maps.Clone(params)
-	agent, err := s.fitTaskLauncher(ctx, &candidate, m, own, fitted)
-	if err != nil || fitted["launcher"] != launcher || agent.snapshot != pool.Provider {
-		return nil
-	}
 	return &gatewayQuotaWaitError{queue: s.gatewayWaiting(ctx, wait, now, now, recovery, 1)}
 }
 
 func (s *Service) gatewayWaitRecovery(ctx context.Context, wait *taskGatewayWait, now time.Time) time.Time {
 	pool, ok := s.gatewayPool(ctx, wait.Launcher)
-	if !ok || pool != wait.Pool || s.devs == nil || !now.Before(wait.Deadline) {
+	if !ok || pool.Source != wait.Pool.Source || (pool.Provider != wait.Pool.Provider && pool.Provider != "auto") || s.devs == nil || !now.Before(wait.Deadline) {
 		return time.Time{}
 	}
-	recovery := s.devs.GatewayRetryAt(pool.Source, pool.Provider, now)
+	recovery := s.devs.GatewayRetryAt(pool.Source, wait.Pool.Provider, now)
 	if !recovery.After(now) || recovery.After(wait.Deadline) {
 		return time.Time{}
 	}

@@ -846,13 +846,13 @@ func (e *engine) finalStoredLocked(id string) (drop bool, err error) {
 // noMinutesComing: recording r gets no minutes from the transcript it has: not a meeting, no text, never complete, or
 // its minutes failed with none written to make again.
 func (s *store) noMinutesComing(r *Recording) bool {
-	return !r.Complete || r.MinutesState == "" || r.MinutesState == MinutesFailed && !s.hasMinutes(r.ID)
+	return !r.Complete || r.MinutesState == "" || r.MinutesState == MinutesFailed && !s.hasMinutes(string(r.ID))
 }
 
 // putRecordingMeta writes r's meta.json (putEntity), keeping r's meeting.json as read.
 func (s *store) putRecordingMeta(r *Recording) error {
 	conv := r.Conv
-	err := s.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	err := s.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 	r.Conv = conv
 	return err
 }
@@ -870,7 +870,7 @@ func (s *store) audioDue(r *Recording) bool {
 	case s.noMinutesComing(r) || r.MinutesState == MinutesFailed:
 		return true
 	case r.MinutesState == MinutesReady:
-		m, err := s.ReadMinutes(r.ID)
+		m, err := s.ReadMinutes(string(r.ID))
 		return err == nil && !m.GeneratedAt.Before(t.FinalAt)
 	}
 	return false
@@ -883,21 +883,21 @@ func (s *store) audioDue(r *Recording) bool {
 func (e *engine) sweepTranscriptions() {
 	st := e.Store
 	for _, r := range st.Recordings() {
-		_, statErr := os.Stat(st.audioPath(r.ID))
+		_, statErr := os.Stat(st.audioPath(string(r.ID)))
 		hasAudio := statErr == nil
 		if t := hubTranscription(r); r.Trimmed() || !hasAudio && (t == nil || t.Done() && !t.AudioGoneAt.IsZero()) {
 			continue // nothing of it is the sweep's (looked at again under recMu otherwise)
 		}
 		st.recMu.Lock()
-		drop, why, changed := e.sweepOneLocked(r.ID, hasAudio)
-		cur, ok := st.Recording(r.ID)
+		drop, why, changed := e.sweepOneLocked(string(r.ID), hasAudio)
+		cur, ok := st.Recording(string(r.ID))
 		st.recMu.Unlock()
 		if changed && ok {
-			st.notify(KindRecording, r.ID, "messages")
-			e.index(KindRecording, r.ID, cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
+			st.notify(KindRecording, string(r.ID), "messages")
+			e.index(KindRecording, string(r.ID), cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
 		}
 		if drop {
-			if err := e.dropAudio(r.ID, why); err != nil {
+			if err := e.dropAudio(string(r.ID), why); err != nil {
 				e.logf("recording %s: audio: %v", r.ID, err)
 			}
 		}

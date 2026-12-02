@@ -7,7 +7,7 @@
   "move_mailbox_missing": "找不到本次移动涉及的邮箱。",
   "move_message_missing": "在来源邮箱找不到这封邮件。请刷新邮箱并重新选择邮件。",
   "move_validity_changed": "邮件服务器已重新分配此邮箱中的邮件编号。请刷新邮箱并重新选择这封邮件。",
-  "move_gmail_archive": "暂不支持 Gmail 的归档操作。你可以选择其他目标邮箱。",
+  "move_gmail_archive": "Gmail 归档仅适用于 INBOX 中的邮件。从其他文件夹或标签移动时，请显式指定 to_mailbox 或 to: \"inbox\"。",
   "move_unsupported": "此邮件服务器不支持安全地移动单封邮件。",
   "move_failed": "无法移动这封邮件。请检查两个邮箱后重试。",
   "move_timeout": "移动开始前，邮件服务器响应超时。请重试。",

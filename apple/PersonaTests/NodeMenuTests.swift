@@ -22,23 +22,87 @@ import PersonaWire
         SpaceGroup(id: "m/\(space)", machineID: "m", spaceID: space, name: "app", index: 0, sessions: sessions)
     }
 
-    @Test func paneItemsOnlyForALiveHerdrPane() {
-        #expect(NodeMenu.offersPaneActions(session("a")))
-        #expect(!NodeMenu.offersPaneActions(session("a", pane: nil)), "no pane: nothing to split")
-        #expect(!NodeMenu.offersPaneActions(session("a", pane: "orca:x")), "Orca does not split or close")
-        #expect(!NodeMenu.offersPaneActions(session("a", pane: "botmux:x")))
-        #expect(!NodeMenu.offersPaneActions(session("a", pane: "tern:5", kind: "tern")), "Tern is not asked to split, run git or close")
-        #expect(!NodeMenu.offersPaneActions(session("a", state: "offline")))
-        #expect(!NodeMenu.offersPaneActions(session("a", extra: #","source_kind":"runtime""#)), "a runtime's session has no terminal")
+    /// What an older node (no `abilities`) did, by host: the menus fall back to it.
+    private func fallback(_ s: Session) -> HostAbilities { .fallback(HostAbilities.host(of: s)) }
+
+    /// A live pane the app may drive gets the items its host does (#17056): herdr all three, Orca Git (an older node),
+    /// Tern and botmux none.
+    @Test func paneItemsFollowWhatThePanesHostDoes() {
+        let all = NodeMenu.PaneItems(split: true, git: true, closeTab: true)
+        #expect(NodeMenu.paneItems(session("a"), abilities: fallback(session("a"))) == all)
+        let noPane = session("a", pane: nil)
+        #expect(!NodeMenu.paneItems(noPane, abilities: .all).any, "no pane: nothing to split")
+        let orca = session("a", pane: "orca:x", kind: "orca")
+        #expect(NodeMenu.paneItems(orca, abilities: fallback(orca)) == NodeMenu.PaneItems(git: true), "an older node's Orca: Git only")
+        let botmux = session("a", pane: "botmux:x", kind: nil)
+        #expect(!NodeMenu.paneItems(botmux, abilities: fallback(botmux)).any)
+        let tern = session("a", pane: "tern:5", kind: "tern")
+        #expect(!NodeMenu.paneItems(tern, abilities: fallback(tern)).any, "Tern renames, but is not asked to split, run git or close")
+        #expect(!NodeMenu.paneItems(session("a", state: "offline"), abilities: .all).any)
+        #expect(!NodeMenu.paneItems(session("a", extra: #","source_kind":"runtime""#), abilities: .all).any, "a runtime's session has no terminal")
     }
 
-    @Test func spaceItemsOnlyForAHerdrWorkspace() {
-        #expect(NodeMenu.offersSpaceActions(group([session("a")])))
-        #expect(!NodeMenu.offersSpaceActions(group([session("a", workspace: nil, space: "-")], space: "-")))
-        #expect(!NodeMenu.offersSpaceActions(group([session("a", pane: "orca:x")])))
-        #expect(!NodeMenu.offersSpaceActions(group([session("a", pane: "tern:5", kind: "tern")])))
-        #expect(NodeMenu.kind(group([session("a", pane: "tern:5", kind: "tern")])) == "tern")
+    /// A node that says what Orca does wins over the table: an Orca that splits and closes tabs gets those too, one that
+    /// reports no Git loses it.
+    @Test func aNodesReportWinsOverTheTable() throws {
+        let orca = session("a", pane: "orca:x", kind: "orca")
+        let reported = HostAbilities(rename: true, closePane: true, split: true, closeTab: true, git: true)
+        #expect(NodeMenu.paneItems(orca, abilities: reported) == NodeMenu.PaneItems(split: true, git: true, closeTab: true))
+        #expect(!NodeMenu.paneItems(orca, abilities: HostAbilities(rename: true)).any)
+        var noTab = orca
+        noTab.tabID = nil
+        noTab.slotID = nil
+        #expect(!NodeMenu.paneItems(noTab, abilities: reported).closeTab, "no tab to close")
+    }
+
+    @Test func spaceItemsFollowWhatTheWorkspacesHostDoes() {
+        let herdr = group([session("a")])
+        #expect(NodeMenu.spaceItems(herdr, abilities: .all) == NodeMenu.SpaceItems(runHere: true, newWorktree: true, git: true))
+        #expect(!NodeMenu.spaceItems(group([session("a", workspace: nil, space: "-")], space: "-"), abilities: .all).any)
+        let orca = group([session("a", pane: "orca:x", kind: "orca")])
+        #expect(NodeMenu.spaceItems(orca, abilities: .fallback("orca")) == NodeMenu.SpaceItems(newWorktree: true, git: true),
+                "an Orca worktree: Git and New Worktree, Run Agent Here once its node says")
+        let orcaChat = group([session("a", pane: nil, kind: "orca", extra: #","source_kind":"runtime","source_instance_id":"orca""#)])
+        #expect(NodeMenu.spaceItems(orcaChat, abilities: .fallback("orca")).git, "an Orca chat's worktree too")
+        let tern = group([session("a", pane: "tern:5", kind: "tern")])
+        #expect(!NodeMenu.spaceItems(tern, abilities: .fallback("tern")).any)
+        #expect(NodeMenu.kind(tern) == "tern")
         #expect(NodeMenu.workspaceID(group([session("a", workspace: nil)])) == "w1", "falls back to the space id")
+    }
+
+    /// The panes list's `abilities` decode per host, an older node's list without them falls back to the table, and a
+    /// read leaves them for the menus.
+    @Test func hostAbilitiesDecodeFallBackAndAreRemembered() throws {
+        let json = """
+        {"hosts":[{"kind":"orca","abilities":{"rename":true,"close_pane":true,"split":true,"close_tab":true,"git":true,"run_here":false},
+                   "tabs":[],"panes":[]},
+                  {"kind":"tern","tabs":[],"panes":[]},
+                  {"kind":"","tabs":[],"panes":[]}]}
+        """
+        let panes = try JSON.decoder.decode(TerminalPanes.self, from: Data(json.utf8))
+        #expect(panes.hosts[0].abilities == HostAbilities(rename: true, closePane: true, split: true, closeTab: true, git: true))
+        #expect(panes.hosts[1].reported == nil && panes.hosts[1].abilities == HostAbilities(rename: true))
+        #expect(panes.hosts[2].abilities == .all, "a node that does not say runs herdr")
+        #expect(HostAbilities.fallback("herdr-core") == HostAbilities(), "nothing for a host the table does not know")
+
+        let memory = HostAbilityMemory()
+        let mac = MachineRef(group: "g", id: "nodemenu-mac")
+        #expect(memory.abilities(on: mac, host: "orca") == .fallback("orca"), "nothing read yet")
+        memory.remember(panes, on: mac)
+        #expect(memory.abilities(on: mac, host: "orca").split)
+        #expect(memory.abilities(on: mac, host: "") == .all)
+        memory.remember(try JSON.decoder.decode(TerminalPanes.self, from: Data(#"{"hosts":[{"kind":"herdr"}]}"#.utf8)), on: mac)
+        #expect(memory.abilities(on: mac, host: "orca") == .fallback("orca"), "a host no longer listed falls back")
+        #expect(memory.abilities(on: MachineRef(id: "nodemenu-mac"), host: "orca") == .fallback("orca"), "another group's computer")
+    }
+
+    /// The host whose abilities a session goes by: the hub's word, its pane's host, an Orca chat's worktree, else herdr.
+    @Test func aSessionsHostForItsAbilities() {
+        #expect(HostAbilities.host(of: session("a")) == "herdr")
+        #expect(HostAbilities.host(of: session("a", pane: "orca:x", kind: "orca")) == "orca")
+        #expect(HostAbilities.host(of: session("a", pane: nil, kind: "orca")) == "orca", "an Orca chat has no pane")
+        #expect(HostAbilities.host(of: session("a", pane: nil, kind: "directory")) == "herdr")
+        #expect(HostAbilities.host(of: session("a", extra: #","host":"herdr-core""#)) == "herdr-core")
     }
 
     @Test func gitNamesThePaneOrTheWorkspaceAndNothingElse() {
@@ -102,6 +166,29 @@ import PersonaWire
         #expect(NodeMenu.shellTitle(shells[0], in: panes) == "dev · app")
         #expect(NodeMenu.herdrHost(panes)?.newTab == true)
         #expect(NodeMenu.herdrHost(panes)?.worktree == true)
+    }
+
+    /// Run Agent Here on an Orca space lists Orca's own free shells and opens its new tab there, as web and Android
+    /// do (#17056); a space that names no host keeps herdr's.
+    @Test func shellsComeFromTheSpacesOwnHost() throws {
+        let json = """
+        {"hosts":[{"kind":"herdr","new_tab":true,
+          "tabs":[{"id":"w1:t1","workspace_id":"w1","label":"dev"}],
+          "panes":[{"pane":"w1:p2","terminal":"pane:w1:p2","tab_id":"w1:t1","workspace_id":"w1"}]},
+         {"kind":"orca","new_tab":false,
+          "tabs":[{"id":"ot1","workspace_id":"w1","label":"main"}],
+          "panes":[{"pane":"orca:1","tab_id":"ot1","workspace_id":"w1","cwd":"/src/app"},
+                   {"pane":"orca:2","tab_id":"ot1","workspace_id":"w1","agent":"claude","session_id":"s1"},
+                   {"pane":"orca:3","tab_id":"ot1","workspace_id":"w2"}]}]}
+        """
+        let panes = try JSON.decoder.decode(TerminalPanes.self, from: Data(json.utf8))
+        let orca = NodeMenu.shells(in: panes, workspaceID: "w1", kind: "orca")
+        #expect(orca.map(\.pane) == ["orca:1"])
+        #expect(NodeMenu.shellTitle(orca[0], in: panes, kind: "orca") == "main · app")
+        #expect(NodeMenu.layoutHost(panes, kind: "orca")?.newTab == false)
+        #expect(NodeMenu.shells(in: panes, workspaceID: "w1", kind: "herdr").map(\.pane) == ["w1:p2"])
+        #expect(NodeMenu.shells(in: panes, workspaceID: "w1", kind: "").map(\.pane) == ["w1:p2"])
+        #expect(NodeMenu.shells(in: panes, workspaceID: "w1", kind: "tern").isEmpty, "a host the layout lacks has none")
     }
 
     @Test func anOldNodesLayoutDecodes() throws {

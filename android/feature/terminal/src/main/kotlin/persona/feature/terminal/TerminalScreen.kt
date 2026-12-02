@@ -115,12 +115,15 @@ internal fun TerminalPage(
     // bars and edges on each of those frames, on top of a slow link (2026-11-01). Its page is opaque in every style.
     CompositionLocalProvider(LocalGlassLevel provides GlassLevel.Solid) {
     val control: @Composable () -> Unit = {
-        val watching = active || state.control == TerminalControl.Starting
-        // Taking over needs the stream: a screen read once a second (an old hub or node) can only be watched.
+        // Fitted to the phone (Orca's terminals, read by screen): controlling as when driving its stream.
+        val controlling = active || state.fitted
+        val watching = controlling || state.control == TerminalControl.Starting
+        // Taking over needs the stream, or a terminal the computer fits to the phone: a screen read once a second (an
+        // old hub or node) can only be watched.
         JChip(stringResource(when {
-            active -> R.string.terminal_control_active; watching -> R.string.terminal_control_starting; else -> R.string.terminal_control_watching
-        }), selected = active,
-            onClick = if (watching) ({ model.watch() }) else if (state.online && state.streaming) ({ model.takeOver() }) else null)
+            controlling -> R.string.terminal_control_active; watching -> R.string.terminal_control_starting; else -> R.string.terminal_control_watching
+        }), selected = controlling,
+            onClick = if (watching) ({ model.watch() }) else if (state.online && (state.streaming || state.fittable)) ({ model.takeOver() }) else null)
     }
     val tools: @Composable () -> Unit = {
         JIconButton(PhIcons.Copy, stringResource(R.string.terminal_select_text), { selecting = model.screenText() }, enabled = state.loaded)
@@ -302,6 +305,7 @@ private fun TerminalCoverBar(subtitle: String?, grab: TerminalGrab, control: @Co
 @Composable
 private fun terminalSubtitle(state: TerminalUiState): String? = when {
     state.driving && state.cols > 0 -> stringResource(R.string.terminal_subtitle_phone, state.cols, state.rows)
+    state.fitted && state.fit != null -> stringResource(R.string.terminal_subtitle_phone, state.fit.cols, state.fit.rows)
     state.online && state.control == TerminalControl.Starting -> stringResource(R.string.terminal_subtitle_starting)
     !state.loaded || !state.online -> null
     state.streaming && state.cols > 0 -> stringResource(R.string.terminal_subtitle_computer, state.cols, state.rows)

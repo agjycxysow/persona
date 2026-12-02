@@ -32,6 +32,15 @@ struct EngineSelectionView: View {
                     }
                 }
                 #endif
+                // A set of several engines set up on the web (#17052): which, the default, and where the set is edited.
+                if let notice = EngineSelectionModel.setNotice(machine) {
+                    Section {
+                        NoticeBanner(text: notice, tone: .neutral, lineLimit: nil)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                            .accessibilityIdentifier("engine.setNotice")
+                    }
+                }
                 Section {
                     ForEach(EngineSelectionModel.options(machine)) { found in
                         let engine = MachineEngine(rawValue: found.id)
@@ -44,7 +53,7 @@ struct EngineSelectionView: View {
                                     }
                                     // Nothing to detect for no engine: it is there whenever the hub takes host sets.
                                     if engine != .noEngine {
-                                        Text(detection(engine, machine)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(EngineSelectionModel.detection(engine, on: machine)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                     if let note = found.note, !note.isEmpty {
                                         Text(note).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -68,13 +77,7 @@ struct EngineSelectionView: View {
                 } header: {
                     Text("Engine")
                 } footer: {
-                    if selection.selected == .herdrBoth {
-                        Text(machine.online ? String(localized: "Shows sessions from both herdr and Herdr App. Sessions you start from your phone still open in herdr. You can change this anytime in Settings › Machines.") : String(localized: "The machine is offline; your choice takes effect once it connects. Sessions from both engines are shown."))
-                    } else if selection.selected == .noEngine {
-                        Text(machine.online ? String(localized: "Shows the desktop apps' sessions. Starting or continuing a session from your phone is off. You can change this anytime in Settings › Machines.") : String(localized: "The machine is offline; your choice takes effect once it connects. The desktop apps' sessions are shown, and starting or continuing a session from your phone is off."))
-                    } else {
-                        Text(machine.online ? String(localized: "Only sessions in the selected engine are shown. You can change this anytime in Settings › Machines.") : String(localized: "The machine is offline; your choice takes effect once it connects. Only sessions in the selected engine are shown."))
-                    }
+                    Text(EngineSelectionModel.footer(machine, selected: selection.selected))
                 }
                 if let error = selection.error {
                     Section {
@@ -91,7 +94,9 @@ struct EngineSelectionView: View {
                             if selection.saving { ProgressView() }
                         }
                     }
-                    .disabled(selection.saving || !EngineSelectionModel.canSelect(selection.selected, on: machine))
+                    // Off until the choice changes (#17052): opening the page and saving never rewrites what was set
+                    // elsewhere. Pairing confirms the engine shown.
+                    .disabled(selection.saving || !EngineSelectionModel.canSave(selection.selected, on: machine, pairing: pairing))
                     .accessibilityIdentifier("engine.save")
                 }
                 #endif
@@ -140,13 +145,6 @@ struct EngineSelectionView: View {
         .onChange(of: machine) { _, updated in
             if let updated { selection?.synchronize(updated, pairing: pairing) }
         }
-    }
-
-    private func detection(_ engine: MachineEngine, _ machine: Machine) -> String {
-        guard machine.online else { return String(localized: "Offline, not detected yet") }
-        guard let found = machine.engines.first(where: { $0.id == engine.rawValue }) else { return String(localized: "Not detected yet") }
-        let status = found.available ? String(localized: "Available [Engine Selection View 10dd90]") : String(localized: "Not found")
-        return found.available && !(found.version ?? "").isEmpty ? "\(status) · \(found.version!)" : status
     }
 
     private func save(_ selection: EngineSelectionModel) {

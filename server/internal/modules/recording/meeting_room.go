@@ -231,7 +231,7 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 		Kind     string `json:"kind"`
 		StartIDs bool   `json:"start_ids"`
 	}
-	dir := path.Join(meetingRoomDir, r.ID)
+	dir := path.Join(meetingRoomDir, string(r.ID))
 	if err := s.call(ctx, machine, DeviceAssistantGuestPrepare, map[string]any{"dir": dir, "claude_md": md, "kind": guestKindMeeting}, &prep); err != nil {
 		if unknownMethod(err) {
 			return "", recordingwire.RoomNodeTooOld, nil
@@ -244,10 +244,10 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 	if prep.Kind != guestKindMeeting || !prep.StartIDs || prep.Cwd == "" {
 		return "", recordingwire.RoomNodeTooOld, nil // an older node: it would start an ordinary guest, with the owner's setup
 	}
-	if err := s.guestSetRoom(ctx, machine, sid, r.ID); err != nil {
+	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID)); err != nil {
 		return "", "", err // its tool calls could not be told from an ordinary guest's
 	}
-	s.originSet(ctx, machine, sid, OriginMeeting, r.ID, "")
+	s.originSet(ctx, machine, sid, OriginMeeting, string(r.ID), "")
 	s.titleFixed(machine, sid, r.StartedAt, titleMeeting, feedMeetingName(r, s.location(ctx)))
 	text := prompts.RenderMeetingRoomHeader(roomHeader(r, lang, s.location(ctx)))
 	params := map[string]any{"cwd": prep.Cwd, "text": text, "new_session_id": sid, "is_main": false,
@@ -263,7 +263,8 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 	finish := s.beginAssistantStart(machine)
 	defer finish()
 	var res struct {
-		SessionID string `json:"session_id"`
+		SessionID    string `json:"session_id"`
+		GuestRuntime bool   `json:"guest_runtime"`
 	}
 	params["config_dir"] = meetingProfile
 	err := s.call(ctx, machine, DeviceAssistantSend, params, &res)
@@ -281,7 +282,21 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 		return "", "", err
 	}
 	if res.SessionID != "" && res.SessionID != sid {
-		return "", recordingwire.RoomNodeTooOld, nil // it did not start under the id: a node that cannot make a room once
+		if !res.GuestRuntime {
+			return "", recordingwire.RoomNodeTooOld, nil // it did not start under the id: a node that cannot make a room once
+		}
+		// A verified guest-isolated runtime uses its own runtime-prefixed session ID; mirror room ownership onto it so
+		// follow-up turns, feeds, and teardown address the live runtime session directly (#20011).
+		if err := s.guestSetRoom(ctx, machine, res.SessionID, string(r.ID)); err != nil {
+			return "", "", err
+		}
+		s.originSet(ctx, machine, res.SessionID, OriginMeeting, string(r.ID), "")
+		// Drop the placeholder origin so meetingRoomsSweep tracks only the adopted runtime session and never
+		// misclassifies sid as an orphan to delete. Keep the sid guest mapping until roomDelete so node-side
+		// GuestRoomID MCP lookups keep resolving for the room's lifetime.
+		s.originDrop(ctx, sid)
+		s.titleFixed(machine, res.SessionID, r.StartedAt, titleMeeting, feedMeetingName(r, s.location(ctx)))
+		return res.SessionID, "", nil
 	}
 	return sid, "", nil
 }
@@ -538,7 +553,7 @@ func (s *Recordings) meetingRoomsSweep(ctx context.Context, e *kb.Engine) {
 	for _, r := range writersOf(e).RoomMeetings() {
 		rm := r.Conv.Room
 		if r.Trimmed() && rm.SessionID != "" && rm.State != recordingwire.RoomDeleted {
-			rooms = append(rooms, room{r.ID, rm.MachineID, rm.SessionID})
+			rooms = append(rooms, room{string(r.ID), rm.MachineID, rm.SessionID})
 			seen[rm.SessionID] = true
 		}
 	}
@@ -586,6 +601,12 @@ func (s *Recordings) roomDelete(ctx context.Context, e *kb.Engine, recording, ma
 		s.logf("meeting %s: forget its room: %v", short(recording), err)
 	}
 	s.originDrop(ctx, session)
+	if placeholder := meetingSessionID(recording, partRoom); placeholder != "" && placeholder != session {
+		if err := s.guestDrop(ctx, placeholder); err != nil {
+			s.logf("meeting %s: forget room placeholder: %v", short(recording), err)
+		}
+		s.originDrop(ctx, placeholder)
+	}
 	s.sessionsChanged(machine)
 	return true
 }

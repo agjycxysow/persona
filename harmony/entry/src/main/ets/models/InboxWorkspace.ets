@@ -4,6 +4,18 @@ import { HubRepository, segment } from './HubRepository';
 import { MutationRecord } from './MutationStore';
 import { ResourceRow, Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
+import type { ThreadChat, ThreadMessage } from '../core/ConnectorThread';
+import {
+  buildConnectorThreadPath,
+  buildConnectorThreadReplyBody,
+  buildConnectorThreadReplyPath,
+  CONNECTOR_THREAD_DEFAULT_LIMIT,
+  formatGitHubQuoteReply,
+  isGitHubThreadKind,
+  mergeOlderThreadMessages,
+  mergeRefreshedThreadMessages,
+  parseThreadPage
+} from '../core/ConnectorThread';
 
 const MAX_MESSAGE_PAGE: number = 50;
 const MAX_UPLOAD_BYTES: number = 32 * 1024 * 1024;
@@ -365,9 +377,21 @@ export class InboxWorkspace {
   @Trace attachmentBusy: boolean = false;
   @Trace handoffDraft: string = '';
   @Trace handoffBusy: boolean = false;
+  @Trace retryBusy: boolean = false;
+  @Trace retryError: string = '';
+  @Trace retryNotice: string = '';
   @Trace referenceMode: boolean = false;
   @Trace referenceThreadId: string = '';
   @Trace referenceThreadTitle: string = '';
+  @Trace connectorThreadChat: ThreadChat | undefined = undefined;
+  @Trace connectorThreadMessages: ThreadMessage[] = [];
+  @Trace connectorThreadBefore: string = '';
+  @Trace connectorThreadLoaded: boolean = false;
+  @Trace connectorThreadLoading: boolean = false;
+  @Trace connectorThreadLoadingOlder: boolean = false;
+  @Trace connectorThreadSending: boolean = false;
+  @Trace connectorThreadError: string = '';
+  @Trace connectorThreadUnavailable: boolean = false;
 
   private client: ClientModel | undefined;
   private boundRepo: HubRepository | undefined;
@@ -397,6 +421,9 @@ export class InboxWorkspace {
   private currentThreadRootMessage: string = '';
   private currentThreadCanReply: boolean = false;
   private referenceThreadLoaded: boolean = false;
+  private connectorThreadSeq: number = 0;
+  private connectorThreadSendSeq: number = 0;
+  private connectorThreadActiveKey: string = '';
 
   setSearch(value:string):void {
     const previous = !!this.search.trim(), next = !!value.trim();
@@ -617,7 +644,13 @@ export class InboxWorkspace {
   capability(name: string): boolean { return this.sourceCapabilities.includes(name); }
   hasConversation(): boolean { return !!this.currentConversation && !!this.currentSource && (!this.isThreadReference() || this.referenceThreadLoaded); }
   canWrite(): boolean {
-    return !this.handoffBusy && !this.attachmentBusy && !['sending', 'saving', 'pending', 'unknown'].includes(this.writeState);
+    return !this.handoffBusy && !this.attachmentBusy && !this.retryBusy && !['sending', 'saving', 'pending', 'unknown'].includes(this.writeState);
+  }
+  canRetryHandling(): boolean {
+    if (this.referenceMode || !this.selectedKey || !this.selected.id || done(this.selected)) return false;
+    if (Object.keys(Wire.object(this.detail, 'suggestion')).length > 0) return false;
+    const handling = Wire.object(this.detail, 'handling');
+    return Wire.text(this.detail, 'now') === 'failed' || Wire.text(handling, 'state') === 'failed';
   }
   canSendGeneric(): boolean {
     const threadTargetReady = !this.isThreadReference() || this.referenceThreadLoaded && !!this.currentThreadRootMessage &&
@@ -730,6 +763,8 @@ export class InboxWorkspace {
   onDisconnected(): void {
     this.interruptWrite();
     this.revision++; this.boundRepo = undefined; this.error = 'offline'; this.loading = false; this.detailLoading = false; this.feedLoading = false; this.draftLoading = true; this.attachmentBusy = false; this.handoffBusy = false;
+    this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
+    this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
     if (this.readTimer !== -1) clearTimeout(this.readTimer); this.readTimer = -1;
     this.visibleReadTarget = ''; this.visibleReadOwner = undefined; this.visibleReadIds = []; this.visibleReadPositions = {}; this.visibleReadBadges = {};
   }
@@ -746,6 +781,8 @@ export class InboxWorkspace {
     if (this.readTimer !== -1) clearTimeout(this.readTimer); this.readTimer = -1;
     this.visibleReadTarget = ''; this.visibleReadOwner = undefined; this.visibleReadIds = []; this.visibleReadPositions = {}; this.visibleReadBadges = {};
     this.loading = false; this.detailLoading = false; this.feedLoading = false; this.attachmentBusy = false; this.handoffBusy = false;
+    this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
+    this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false; this.connectorThreadSending = false;
     this.error = '';
     if (!this.selectedKey && this.pendingRow) {
       const next = this.pendingRow; this.pendingRow = undefined;
@@ -806,9 +843,14 @@ export class InboxWorkspace {
     this.sourceStatus = {}; this.sourceMe = {}; this.quickReactions = []; this.mailTranslation = {}; this.translationError = '';
     this.translatedMailUid = 0; this.translationBusy = false; this.showOriginal = true; this.writeState = ''; this.writeOutbound = false; this.attachment = undefined; this.attachmentBusy = false;
     this.threadReplyTo = ''; this.threadReply = false; this.handoffDraft = ''; this.handoffBusy = false;
+    this.retryBusy = false; this.retryError = ''; this.retryNotice = '';
     this.referenceMode = false; this.referenceThreadId = ''; this.referenceThreadTitle = '';
     this.currentThreadRootMessage = ''; this.currentThreadCanReply = false; this.referenceThreadLoaded = false;
     this.kbChat = {};
+    this.connectorThreadSeq++; this.connectorThreadSendSeq++; this.connectorThreadActiveKey = '';
+    this.connectorThreadChat = undefined; this.connectorThreadMessages = []; this.connectorThreadBefore = '';
+    this.connectorThreadLoaded = false; this.connectorThreadLoading = false; this.connectorThreadLoadingOlder = false;
+    this.connectorThreadSending = false; this.connectorThreadError = ''; this.connectorThreadUnavailable = false;
   }
 
   private capture(row: ResourceRow | undefined = this.selected): OwnerSnapshot {
@@ -825,6 +867,11 @@ export class InboxWorkspace {
     if (!this.active || !client || client !== owner.client) return false;
     if (client.profile.id !== owner.groupId || client.connectionGeneration() !== owner.generation || client.scope() !== owner.scope) return false;
     try { return client.repo() === owner.repo && this.boundRepo === owner.repo; } catch (_) { return false; }
+  }
+
+  private ownsConnector(owner: OwnerSnapshot, expectedConnector: string, expectedThread: string): boolean {
+    return this.owns(owner) && owner.client.owns(owner.generation, owner.scope) &&
+      this.connectorSourceId() === expectedConnector && this.connectorThreadId() === expectedThread;
   }
 
   private owns(owner: OwnerSnapshot, rowRequired: boolean = true): boolean {
@@ -1546,6 +1593,24 @@ export class InboxWorkspace {
     }
   }
 
+  async processInboxRow(row: ResourceRow): Promise<boolean> {
+    if (!this.canWrite() || this.referenceMode || row.kind !== 'inbox' || !row.id || !this.client?.connected) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(row); }
+    catch (error) { this.error = error instanceof Error ? error.message : 'offline'; return false; }
+    const nextDone = !done(row), path = this.targetActionPath(row, 'done');
+    this.writeOutbound = false; this.writeState = 'saving'; this.error = '';
+    try {
+      const result = await owner.repo.call(path, 'POST', Wire.payload(['done'], [nextDone]), '', () => this.owns(owner, false), false, this.acknowledgeEntry(row));
+      if (!this.owns(owner, false)) return false;
+      const data = this.receiptEntry(result), updated = this.detailRow(data, row);
+      if (this.selected.key() === row.key()) { this.selected = updated; this.selectedKey = updated.key(); this.detail = data; }
+      this.items = updateResourceList(this.items, updated);
+      this.doneItems = done(updated) ? updateResourceList(this.doneItems, updated) : this.doneItems.filter((item: ResourceRow) => item.key() !== updated.key());
+      this.writeState = ''; return true;
+    } catch (error) { if (this.owns(owner, false)) { this.writeState = this.writeFailureState(error as Error); this.error = this.errorCode(error as Error); } return false; }
+  }
+
   async processInbox(): Promise<boolean> {
     if (!this.canWrite()) return false;
     if (this.referenceMode) return false;
@@ -1606,6 +1671,70 @@ export class InboxWorkspace {
       return target;
     } catch (error) { if (this.owns(owner)) { this.writeState = this.writeFailureState(error as Error); this.error = this.errorCode(error as Error); } return undefined; }
     finally { if (this.owns(owner)) this.handoffBusy = false; }
+  }
+
+  async retryInboxItem(): Promise<boolean> {
+    if (!this.canRetryHandling() || !this.canWrite() || this.retryBusy) return false;
+    const row = this.selected;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(row); } catch (error) {
+      this.retryError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const path = this.targetActionPath(row, 'retry');
+    this.retryBusy = true;
+    this.retryError = '';
+    this.retryNotice = '';
+    try {
+      const result = await owner.repo.call(path, 'POST', {}, '', () => this.owns(owner));
+      if (!this.owns(owner)) return false;
+      const data = this.receiptEntry(result);
+      const updated = this.detailRow(data, row);
+      this.selected = updated;
+      this.selectedKey = updated.key();
+      this.detail = data;
+      this.items = updateResourceList(this.items, updated);
+      return true;
+    } catch (error) {
+      if (!this.owns(owner)) return false;
+      if (error instanceof HttpFailure && (error.status === 404 || error.status === 405)) {
+        try {
+          const suggestPath = this.targetActionPath(row, 'suggestion');
+          const clientId = util.generateRandomUUID();
+          const fallback = await owner.repo.call(
+            suggestPath,
+            'POST',
+            Wire.payload(['action', 'text', 'client_id'], ['instruct', 'Please try again.', clientId]),
+            clientId,
+            () => this.owns(owner)
+          );
+          if (!this.owns(owner)) return false;
+          const data = this.receiptEntry(fallback);
+          const updated = this.detailRow(data, row);
+          this.selected = updated;
+          this.selectedKey = updated.key();
+          this.detail = data;
+          this.items = updateResourceList(this.items, updated);
+          return true;
+        } catch (fallbackError) {
+          if (this.owns(owner)) this.retryError = this.errorCode(fallbackError as Error);
+          return false;
+        }
+      }
+      if (error instanceof HttpFailure && error.status === 409) {
+        if (error.code === 'inbox_retry_stale' || !error.code || error.code === 'request_failed') {
+          this.retryNotice = error.userMessage || 'inbox_retry_stale';
+        } else {
+          this.retryError = error.userMessage || this.errorCode(error as Error);
+        }
+        this.refreshDetail().catch(() => {});
+        return false;
+      }
+      this.retryError = this.errorCode(error as Error);
+      return false;
+    } finally {
+      if (this.owns(owner)) this.retryBusy = false;
+    }
   }
 
   async openMailCompose(): Promise<void> {
@@ -1818,6 +1947,133 @@ export class InboxWorkspace {
       if (error.status === 401 || error.status === 403) return 'permission_denied';
     }
     return error.message || 'failed';
+  }
+
+  connectorThreadId(): string {
+    const connector = Wire.object(this.detail, 'connector');
+    return Wire.text(connector, 'thread');
+  }
+
+  connectorSourceId(): string {
+    return Wire.text(this.detail, 'source', Wire.text(this.selected.data(), 'source'));
+  }
+
+  hasConnectorThread(): boolean {
+    return !!this.connectorThreadId() && !!this.connectorSourceId();
+  }
+
+  async loadConnectorThread(): Promise<void> {
+    const expectedConnector = this.connectorSourceId();
+    const expectedThread = this.connectorThreadId();
+    if (!expectedConnector || !expectedThread) return;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (error) {
+      this.connectorThreadError = error instanceof Error ? error.message : 'offline';
+      this.connectorThreadLoaded = true;
+      return;
+    }
+    const activeKey = `${owner.managerId}:${expectedConnector}:${expectedThread}`;
+    if (this.connectorThreadLoading && this.connectorThreadActiveKey === activeKey) return;
+    const seq = ++this.connectorThreadSeq;
+    this.connectorThreadActiveKey = activeKey;
+    this.connectorThreadLoading = true;
+    this.connectorThreadLoadingOlder = false;
+    this.connectorThreadError = '';
+    try {
+      const path = buildConnectorThreadPath(expectedConnector, expectedThread, '', CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const raw = await owner.repo.call(path);
+      if (seq !== this.connectorThreadSeq || !this.ownsConnector(owner, expectedConnector, expectedThread)) return;
+      const page = parseThreadPage(raw);
+      this.connectorThreadChat = page.chat;
+      this.connectorThreadMessages = page.messages;
+      this.connectorThreadBefore = page.before;
+      this.connectorThreadUnavailable = false;
+    } catch (error) {
+      if (seq !== this.connectorThreadSeq || !this.ownsConnector(owner, expectedConnector, expectedThread)) return;
+      const httpError = error as HttpFailure;
+      const noConv = httpError instanceof HttpFailure && (httpError.status === 404 || (httpError.status === 409 && httpError.code !== 'unavailable'));
+      this.connectorThreadError = noConv ? '' : this.errorCode(error as Error);
+      this.connectorThreadUnavailable = this.connectorThreadMessages.length === 0;
+    } finally {
+      if (seq === this.connectorThreadSeq) {
+        this.connectorThreadLoading = false;
+        this.connectorThreadActiveKey = '';
+        if (this.ownsConnector(owner, expectedConnector, expectedThread)) {
+          this.connectorThreadLoaded = true;
+        }
+      }
+    }
+  }
+
+  async loadOlderConnectorThread(): Promise<boolean> {
+    const expectedConnector = this.connectorSourceId();
+    const expectedThread = this.connectorThreadId();
+    const before = this.connectorThreadBefore;
+    if (!expectedConnector || !expectedThread || !before || this.connectorThreadLoading || this.connectorThreadLoadingOlder) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (_) { return false; }
+    const seq = this.connectorThreadSeq;
+    this.connectorThreadLoadingOlder = true;
+    try {
+      const path = buildConnectorThreadPath(expectedConnector, expectedThread, before, CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const raw = await owner.repo.call(path);
+      if (seq !== this.connectorThreadSeq || !this.ownsConnector(owner, expectedConnector, expectedThread)) return false;
+      const page = parseThreadPage(raw);
+      this.connectorThreadMessages = mergeOlderThreadMessages(this.connectorThreadMessages, page.messages);
+      this.connectorThreadBefore = page.before;
+      this.connectorThreadError = '';
+      return true;
+    } catch (error) {
+      if (seq === this.connectorThreadSeq && this.ownsConnector(owner, expectedConnector, expectedThread)) {
+        this.connectorThreadError = this.errorCode(error as Error);
+      }
+      return false;
+    } finally {
+      if (seq === this.connectorThreadSeq) this.connectorThreadLoadingOlder = false;
+    }
+  }
+
+  async replyConnectorThread(text: string, quote?: ThreadMessage): Promise<boolean> {
+    const expectedConnector = this.connectorSourceId();
+    const expectedThread = this.connectorThreadId();
+    const action = this.connectorThreadChat?.reply || '';
+    const trimmed = text.trim();
+    if (!expectedConnector || !expectedThread || !action || !trimmed || this.connectorThreadSending) return false;
+    let owner: OwnerSnapshot;
+    try { owner = this.capture(); } catch (error) {
+      this.connectorThreadError = error instanceof Error ? error.message : 'offline';
+      return false;
+    }
+    const sendSeq = ++this.connectorThreadSendSeq;
+    const loadSeq = this.connectorThreadSeq;
+    const isGitHub = this.connectorThreadChat ? isGitHubThreadKind(this.connectorThreadChat.kind) : false;
+    const outboundText = isGitHub ? formatGitHubQuoteReply(quote, trimmed) : trimmed;
+    const replyToId = isGitHub ? '' : (quote?.id || '');
+    this.connectorThreadSending = true;
+    this.connectorThreadError = '';
+    try {
+      const replyPath = buildConnectorThreadReplyPath(expectedConnector, owner.managerId);
+      const body = buildConnectorThreadReplyBody(expectedThread, action, outboundText, replyToId);
+      await owner.repo.call(replyPath, 'POST', body);
+      if (sendSeq !== this.connectorThreadSendSeq || !this.ownsConnector(owner, expectedConnector, expectedThread)) return false;
+    } catch (error) {
+      if (sendSeq === this.connectorThreadSendSeq && this.ownsConnector(owner, expectedConnector, expectedThread)) {
+        this.connectorThreadError = this.errorCode(error as Error);
+      }
+      return false;
+    } finally {
+      if (sendSeq === this.connectorThreadSendSeq) this.connectorThreadSending = false;
+    }
+    try {
+      const refreshPath = buildConnectorThreadPath(expectedConnector, expectedThread, '', CONNECTOR_THREAD_DEFAULT_LIMIT, owner.managerId);
+      const refreshedRaw = await owner.repo.call(refreshPath);
+      if (sendSeq !== this.connectorThreadSendSeq || loadSeq !== this.connectorThreadSeq || !this.ownsConnector(owner, expectedConnector, expectedThread)) return false;
+      const refreshed = parseThreadPage(refreshedRaw);
+      this.connectorThreadMessages = mergeRefreshedThreadMessages(this.connectorThreadMessages, refreshed.messages);
+      this.connectorThreadChat = refreshed.chat;
+      this.connectorThreadBefore = refreshed.before || this.connectorThreadBefore;
+    } catch (_) { /* Keep reply success even if follow-up refresh fails. */ }
+    return true;
   }
 }
 

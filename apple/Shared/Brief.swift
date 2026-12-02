@@ -31,7 +31,7 @@ nonisolated struct BriefBody: Decodable, Hashable, Sendable {
         /// A to-do's own decision (`TodoAsk.row`), never a briefing's row: it is held for the next briefing and nothing
         /// was pushed for it (#5803), and the standing rule the hub suggests on it (#5802).
         var forBriefing = false
-        var suggestion: RuleSuggestion?
+        var suggestion: TodoDecisionRuleSuggestion?
 
         enum CodingKeys: String, CodingKey {
             case id, title, detail, from, nudged, verdict, outcome, recommend
@@ -40,7 +40,8 @@ nonisolated struct BriefBody: Decodable, Hashable, Sendable {
 
         init(id: String, title: String, detail: String? = nil, from: String? = nil, waitedS: Int = 0, nudged: Bool = false,
              askedAt: String? = nil, verdict: String? = nil, outcome: String? = nil, recommend: String? = nil,
-             machineID: String? = nil, sessionID: String? = nil, forBriefing: Bool = false, suggestion: RuleSuggestion? = nil) {
+             machineID: String? = nil, sessionID: String? = nil, forBriefing: Bool = false,
+             suggestion: TodoDecisionRuleSuggestion? = nil) {
             self.id = id
             self.title = title
             self.detail = detail

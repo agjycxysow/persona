@@ -59,11 +59,11 @@ func (e *engine) HubRecordings() ([]string, error) {
 		if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
 			return c
 		}
-		return strings.Compare(a.ID, b.ID)
+		return strings.Compare(string(a.ID), string(b.ID))
 	})
 	out := make([]string, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, r.ID)
+		out = append(out, string(r.ID))
 	}
 	return out, nil
 }

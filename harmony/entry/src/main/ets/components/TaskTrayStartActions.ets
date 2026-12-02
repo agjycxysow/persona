@@ -37,6 +37,7 @@ export struct TaskTrayStartActions {
   @Builder action(key:string,label:string) {
     Button(label,{type:ButtonType.Capsule}).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13))
       .constraintSize({minHeight:30}).padding({left:10,right:10}).backgroundColor(key==='remove' ? Colors.control : Colors.link)
+      .responseRegion({ x: 0, y: -7, width: '100%', height: Tokens.controlBar })
       .fontColor(key==='remove' ? Colors.ink : Color.White).enabled(this.recovery.canAct(key==='remove'?'remove':'retry'))
       .onClick(()=>{if (key==='remove') this.remove();else this.recovery.act('retry',key==='retry-launcher'?this.recovery.alternative:'');})
       .id('action-tray.'+key)

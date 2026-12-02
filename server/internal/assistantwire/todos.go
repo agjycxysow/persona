@@ -25,6 +25,7 @@ var todoRoutes = []string{
 	"POST /api/v1/todos/{id}/merge",                        // atomically merge source todo into target todo under todos_v2 (todo_topology_ops.go, #16433)
 	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
 	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
+	"POST /api/v1/todos/{id}/send-result",                  // release the task's reporting wait
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }
@@ -47,6 +48,10 @@ type TodoLink struct {
 	// Task: the todo is a task an assistant conversation opened (its agents' cards name it: proto.Interaction.TaskTitle).
 	Task      bool `json:"task,omitempty"`
 	Cancelled bool `json:"cancelled,omitempty"` // completed ownership ended by cancellation, not completion
+	// Supervised: the session belongs to an assistant/leader-dispatched supervised task (agent_start / task_plan)
+	// eligible for opt-in quiet-unread digestion, with LinkedAt recording when it was bound to that task.
+	Supervised bool      `json:"supervised,omitempty"`
+	LinkedAt   time.Time `json:"linked_at,omitempty"`
 }
 
 // TodoHandoff is assistant.todo_handoff's params: an agent is handed work for a todo (POST /api/v1/sessions or

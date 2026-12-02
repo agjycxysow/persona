@@ -219,12 +219,12 @@ test('quotes, attachments and the dock reserve their measured space before growi
 test('opening and collapsing the page editor restores its edited draft and selection without sending', () => {
   const Page = new Function('ConversationFrame', 'return ' + stripTypeScriptTypes('class Page {' +
     ['draftEditorCurrent', 'rememberSelection', 'parkSelection', 'restoreSelection', 'expandDraftEditor',
-      'focusDraftPage', 'finishPageInput', 'draftPageGone'].map(method).join('\n') + '}'))(class {
+      'clearFocusTimer', 'requestFocusSafely', 'focusDraftPage', 'finishPageInput', 'draftPageGone'].map(method).join('\n') + '}'))(class {
     constructor(action) { this.onFrame = action; }
   });
   const focused = [], selected = [];
   const v = Object.assign(new Page(), {
-    fieldFocused: true, composerOwnerKey: () => 'hub/review42', sendCurrent: () => true, composerAvailable: () => true,
+    focusTimer: -1, fieldFocused: true, composerOwnerKey: () => 'hub/review42', sendCurrent: () => true, composerAvailable: () => true,
     model: { draft: 'Review PR 42' }, sendDraft: () => assert.fail('editing must never submit'),
     inlineField: { stopEditing() {}, setTextSelection: (...range) => selected.push(range) },
     pageField: { stopEditing() {}, setTextSelection: (...range) => selected.push(range) },

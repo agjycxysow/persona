@@ -400,6 +400,7 @@ type todoStage struct {
 	RuntimeAt       time.Time                    `json:"runtime_at,omitzero"` // most recent report or observed start
 	MergeTrain      map[string]mergeTrainTiming  `json:"merge_train,omitempty"`
 	ObservedWait    bool                         `json:"observed_wait,omitempty"` // wait supplied by a provider
+	BlockedReport   *taskRuntimeBlock            `json:"blocked_report,omitempty"`
 }
 
 // otherPRFacts are st's facts for its earlier PRs, newest first: what Todo.OtherPRs carries.
@@ -619,7 +620,10 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 		}
 	}
 	var completionMode assistantwire.CompletionMode
+	var excluded map[string]bool
+	var roleErr error
 	if pr != "" {
+		excluded, roleErr = s.stagePRExclusions(ctx, id)
 		brief, _ := s.committedBriefOfTodo(id)
 		completionMode = brief.CompletionModeNow
 	}
@@ -684,7 +688,11 @@ func (s *Service) writeTaskStage(ctx context.Context, id, stage, pr, kind string
 	if cur.bindPR(pr) {
 		changed = true
 		if cur.hasTaskRuntime() {
-			cur.refreshRuntimeDelivery(time.Now(), completionMode)
+			if roleErr != nil {
+				s.logf("task %s: deferred runtime delivery refresh while PR roles are unavailable: %v", id, roleErr)
+			} else {
+				cur.refreshRuntimeDelivery(time.Now(), completionMode, excluded)
+			}
 		}
 	}
 	if changed {
@@ -834,6 +842,12 @@ func (s *Service) sendReports() {
 			}
 			continue
 		}
+		if f.OnlyConclusions && !reportConclusion(it.state) {
+			if it.state == reportNeeds && it.ix != nil {
+				asks = append(asks, it) // the decision itself still reaches the owner
+			}
+			continue
+		}
 		if !f.ReportSteps {
 			if it.state == reportNeeds && it.ix != nil {
 				asks = append(asks, it) // the decision is the push: its own answerable card
@@ -841,11 +855,6 @@ func (s *Service) sendReports() {
 			if !it.stuck() {
 				continue // an execution step: a turn ended, was cut off once, or the judge closed it (#3218)
 			}
-		} else if f.OnlyConclusions && !reportConclusion(it.state) {
-			if it.state == reportNeeds && it.ix != nil {
-				asks = append(asks, it) // the decision itself still reaches the owner
-			}
-			continue
 		}
 		keep = append(keep, it)
 	}

@@ -19,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import persona.core.domain.diff.LineDiff
 import androidx.compose.ui.unit.dp
@@ -194,14 +196,42 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
     val photos = remember(models) { models.flatMap { it.images }.distinct() }
     val files = remember(models) { models.flatMap { it.files }.distinct().take(6) }
     val attached = remember(models) { models.flatMap { it.attached }.distinctBy { it.path } }
-    val target = remember(models, items, texts, pending) {
-        MessageTarget(items.firstOrNull()?.id.orEmpty(), models.joinToString("\n\n") { it.plain }.trim(), true,
+    val primaryId = items.firstOrNull()?.id.orEmpty()
+    val inPlaceEdit = LocalInPlaceEdit.current
+    val activeEdit = inPlaceEdit?.active?.takeIf { primaryId.isNotEmpty() && it.itemId == primaryId && pending == null }
+    if (activeEdit != null) {
+        when (val phase = activeEdit.phase) {
+            is InPlaceEditPhase.Editing -> InPlaceEditBubble(
+                session = activeEdit,
+                onDraftChange = inPlaceEdit::updateDraft,
+                onCancel = inPlaceEdit::cancel,
+                onSubmit = inPlaceEdit::submit,
+            )
+            InPlaceEditPhase.Updating -> InPlaceEditUpdatingBubble(activeEdit.draftText)
+            is InPlaceEditPhase.SendFailed -> InPlaceEditSendFailedBubble(
+                text = activeEdit.draftText,
+                error = phase.error,
+                onRetrySend = inPlaceEdit::retrySend,
+                onDismiss = inPlaceEdit::dismissSendFailure,
+            )
+        }
+        return
+    }
+    val hasAnyImages = images != null || photos.isNotEmpty()
+    val isImageOnly = hasAnyImages && parts.isEmpty()
+    val target = remember(models, items, texts, pending, hasAnyImages, isImageOnly) {
+        MessageTarget(primaryId, models.joinToString("\n\n") { it.plain }.trim(), true,
             models.joinToString("\n\n") { it.editText() }.trim(), pending, items.lastOrNull()?.ts,
             raw = texts.joinToString("\n\n"),
             from = items.firstNotNullOfOrNull { it.from?.takeIf(String::isNotBlank) },
             cut = items.singleOrNull()?.takeIf { it.fullSize != null && updates[it.id] == null }?.id,
-            starItem = items.singleOrNull())
+            starItem = items.singleOrNull(),
+            hasImages = hasAnyImages,
+            imageOnly = isImageOnly)
     }
+    val branchHistory = LocalBranchHistory.current
+    val branchView = LocalBranchView.current
+    val switcher = if (pending == null && primaryId.isNotEmpty()) branchView?.switchers?.get(primaryId) else null
     val timestamp = items.lastOrNull()?.ts
     val locale = currentLocale
     val time = remember(timestamp, locale) { timestamp?.let { userBubbleTime(it, locale) } }
@@ -252,56 +282,135 @@ internal fun MergedUserBubble(items: List<Item>, updates: Map<String, ChatTextUp
         forwards.isNotEmpty()
     val fromCard = models.any { it.fromCard }
     PickableMessageColumn(target.takeIf { menu }, Modifier.fillMaxWidth()) {
-        MessageContextGroup(contexts, "${items.firstOrNull()?.id.orEmpty()}/contexts", uri::openUri)
-        AttachedFileCards(attached)
-        if (fromCard) Text(stringResource(R.string.chat_from_card), Modifier.align(Alignment.End).padding(bottom = Tokens.Space.xs),
-            style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
-        if (bubble) UserBubbleFrame(
-            Modifier.messageMenu(target.takeIf { menu }),
-            footer = footer,
-            own = own,
-            faded = faded,
-            leading = leading,
-            bubbleModifier = Modifier.onUserBubbleTap(canToggleActions, target.id) { menuState?.toggleUserBubbleActions(target.id) }.then(bubbleModifier),
-        ) {
-            forwards.forEachIndexed { index, forward ->
-                ForwardBubbleGroup(forward, "${items.firstOrNull()?.id.orEmpty()}/forward/$index")
-                if (index < forwards.lastIndex || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming)
-                    Spacer(Modifier.height(Tokens.Space.s))
-            }
-            images?.invoke()
-            if (photos.isNotEmpty()) {
-                AttachedPhotoRow(photos)
-                if (parts.isNotEmpty()) Spacer(Modifier.height(Tokens.Space.s))
-            }
-            val foldText = remember(parts, streaming) {
-                if (streaming || parts.isEmpty() || parts.any { it !is MessagePart.Text }) ""
-                else parts.filterIsInstance<MessagePart.Text>().joinToString("\n\n") { it.text }
-            }
-            val foldKey = items.firstOrNull()?.id?.takeIf { it.isNotBlank() && foldText.isNotEmpty() }
-            SelectableWords(target.takeIf { menu }) {
-                BubbleFold(foldText, foldKey, own = own) { shownText ->
-                    val displayParts = remember(parts, foldText, shownText) {
-                        if (shownText === foldText) parts else listOf(MessagePart.Text(shownText))
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                        MessageParts(displayParts, true, items.firstOrNull()?.id.orEmpty(), onLastLine)
-                        if (streaming) StreamingCursor()
+        if (bubble) {
+            MessageContextGroup(contexts, "${items.firstOrNull()?.id.orEmpty()}/contexts", uri::openUri)
+            AttachedFileCards(attached)
+            if (fromCard) Text(stringResource(R.string.chat_from_card), Modifier.align(Alignment.End).padding(bottom = Tokens.Space.xs),
+                style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1)
+            UserBubbleFrame(
+                Modifier.messageMenu(target.takeIf { menu }),
+                footer = footer,
+                own = own,
+                faded = faded,
+                leading = leading,
+                bubbleModifier = Modifier.onUserBubbleTap(canToggleActions, target.id) { menuState?.toggleUserBubbleActions(target.id) }.then(bubbleModifier),
+            ) {
+                forwards.forEachIndexed { index, forward ->
+                    ForwardBubbleGroup(forward, "${items.firstOrNull()?.id.orEmpty()}/forward/$index")
+                    if (index < forwards.lastIndex || parts.isNotEmpty() || photos.isNotEmpty() || images != null || streaming)
+                        Spacer(Modifier.height(Tokens.Space.s))
+                }
+                images?.invoke()
+                if (photos.isNotEmpty()) {
+                    AttachedPhotoRow(photos)
+                    if (parts.isNotEmpty()) Spacer(Modifier.height(Tokens.Space.s))
+                }
+                val foldText = remember(parts, streaming) {
+                    if (streaming || parts.isEmpty() || parts.any { it !is MessagePart.Text }) ""
+                    else parts.filterIsInstance<MessagePart.Text>().joinToString("\n\n") { it.text }
+                }
+                val foldKey = items.firstOrNull()?.id?.takeIf { it.isNotBlank() && foldText.isNotEmpty() }
+                SelectableWords(target.takeIf { menu }) {
+                    BubbleFold(foldText, foldKey, own = own) { shownText ->
+                        val displayParts = remember(parts, foldText, shownText) {
+                            if (shownText === foldText) parts else listOf(MessagePart.Text(shownText))
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                            MessageParts(displayParts, true, items.firstOrNull()?.id.orEmpty(), onLastLine)
+                            if (streaming) StreamingCursor()
+                        }
                     }
                 }
             }
-        } else if (openingSource != null) Box(Modifier.align(Alignment.End)) { footer?.invoke() }
-        if (bubble && showActionBar && menuState != null) {
+        } else {
+            BlockOnlyGutterFrame(
+                Modifier.messageMenu(target.takeIf { menu }),
+                faded = faded,
+                leading = leading,
+                contentModifier = bubbleModifier,
+            ) {
+                MessageContextGroup(contexts, "${items.firstOrNull()?.id.orEmpty()}/contexts", uri::openUri)
+                AttachedFileCards(attached)
+            }
+            if (openingSource != null) Box(Modifier.align(Alignment.End)) { footer?.invoke() }
+        }
+        if (bubble && (showActionBar && menuState != null || switcher != null)) {
             Row(
                 Modifier.align(Alignment.End),
                 horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (sourceLine == null && !hasStarMark) {
-                    time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1, softWrap = false) }
+                if (switcher != null && branchHistory != null) {
+                    BranchVersionPill(
+                        switcher = switcher,
+                        loading = branchHistory.loadingBranchId != null,
+                        onPrev = { branchHistory.step(switcher.groupId, switcher.currentIndex, -1) },
+                        onNext = { branchHistory.step(switcher.groupId, switcher.currentIndex, +1) },
+                    )
                 }
-                UserBubbleActionBar(target, menuState)
+                if (showActionBar && menuState != null) {
+                    if (sourceLine == null && !hasStarMark) {
+                        time?.let { Text(it, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1, softWrap = false) }
+                    }
+                    UserBubbleActionBar(target, menuState)
+                }
             }
+        }
+    }
+}
+
+/**
+ * Keeps context-only and file-only user messages (which draw no bubble) aligned to the trailing edge with the
+ * optional outer [leading] send-state mark centered vertically in the left gutter.
+ */
+@Composable
+private fun BlockOnlyGutterFrame(
+    modifier: Modifier = Modifier,
+    faded: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+    contentModifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val minGutterPx = with(LocalDensity.current) { Tokens.MinTouch.android.roundToPx() }
+    Layout(
+        modifier = modifier.fillMaxWidth().padding(vertical = Tokens.Space.sm),
+        content = {
+            Column(
+                Modifier.stableAlpha(if (faded) UnsentBubbleAlpha else 1f).then(contentModifier),
+                horizontalAlignment = Alignment.End,
+                content = content,
+            )
+            if (leading != null) {
+                Box { leading() }
+            }
+        },
+    ) { measurables, constraints ->
+        val blocksMaxWidth = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth - minGutterPx).coerceAtLeast(0)
+        } else {
+            constraints.maxWidth
+        }
+        val blocksPlaceable = measurables[0].measure(
+            constraints.copy(minWidth = 0, maxWidth = blocksMaxWidth, minHeight = 0),
+        )
+        val leadingPlaceable = measurables.getOrNull(1)?.measure(
+            androidx.compose.ui.unit.Constraints(
+                minWidth = 0,
+                maxWidth = constraints.maxWidth,
+                minHeight = 0,
+                maxHeight = constraints.maxHeight,
+            ),
+        )
+        val rowWidth = if (constraints.hasBoundedWidth) constraints.maxWidth
+            else blocksPlaceable.width + (leadingPlaceable?.width ?: 0)
+        val blocksX = (rowWidth - blocksPlaceable.width).coerceAtLeast(0)
+        layout(rowWidth, blocksPlaceable.height) {
+            if (leadingPlaceable != null) {
+                val leadingX = (blocksX - leadingPlaceable.width).coerceAtLeast(0)
+                val leadingY = blocksPlaceable.height / 2 - leadingPlaceable.height / 2
+                leadingPlaceable.placeRelative(leadingX, leadingY)
+            }
+            blocksPlaceable.placeRelative(blocksX, 0)
         }
     }
 }

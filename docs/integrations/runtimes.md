@@ -392,7 +392,9 @@ and calls `rt.workspacesChanged(list)` with the whole list whenever it changes (
   `space_id` / `space_name` are the space its sessions are grouped in; `repo_root` is the repository's main checkout;
   `owned` says the runtime made the checkout and removes it with the workspace. Optional `pinned_at` is the host's native
   workspace pin time (RFC3339), separate from Persona's session/project pins; absent, cleared or invalid means unpinned.
-  A changed timestamp or an unpin is part of the next full push. At most 2000 rows; invalid ones are dropped.
+  A changed timestamp or an unpin is part of the next full push. The node numbers the catalog's native pins into
+  `pin_order` (`docs/protocol/protocol.md`, "Workspace catalog lineage (#1399)"), a runtime's newest first. At most 2000
+  rows; invalid ones are dropped.
 - **Only an engine's count**: the node uses the list while the runtime is one of the computer's enabled engines (Paseo) on
   its own socket; a runtime that is connected but not enabled makes, lists and deletes no workspaces. Its rows are then `workspaces.list` rows whose `source` is the runtime id (`project_id` its `space_id`, `is_main`
   true for a checkout, `workspace_kind` `git` or `folder`), and its session rows keep their `workspace_id`. Any other
@@ -483,24 +485,23 @@ These checks are `testing/conformance.mjs`: the end-to-end tests for DSH (`integ
 A runtime can be the backend of the "Persona" tab's assistant, the AI twin, Lark `/agent`, and scheduled tasks (all of which go through node's `assistant.send`), alongside Claude Code and Codex:
 `createRuntime(…, {assistant: true})` (the driver must have `start` and `send`) declares `caps.assistant` in hello; its launcher in `launchers.list` then carries
 `assistant: true`, the App's assistant launchers include it (`Launcher.runsAssistant`), and the hub accepts it as `assistant.launcher`. The assistant layer stays in node
-(`server/internal/node/assistant_runtime.go`, which names no runtime in code): chat state, the live snapshot at the start of each message, permission mode, shared memory,
+(`server/internal/node/assistant_runtime.go`, which names no runtime in code): chat state, the live snapshot sent with each message, permission mode, shared memory,
 Lark tokens and gates. node drives it with calls the protocol already has:
 
 | node sends | With (all optional fields; runtimes that don't declare `caps.assistant` never receive them) |
 | --- | --- |
 | `session.start {cwd, assistant: true, supervision_instructions?}` | `cwd` is the assistant directory (`~/.persona/assistant`, containing bounded `AGENTS.md` / `CLAUDE.md` entry files, generated native rules and `.agents/skills/`); no `prompt`. The runtime reports this `cwd` for the chat's whole life (`runtime.sessions`, its cards), not where a tool's `cd` left the shell: the hub places assistant and health chats by that directory exactly (#2368). `supervision_instructions` is sent only when nonempty and the runtime also declared `caps.supervision_policy` (#11173) |
-| `session.send {session_id, text, images, client_msg_id, assistant: true, context, mode, memory_dir, supervision_instructions?}` | `context`: a `<persona-context>` block given to the model (the live snapshot; the first message of a new chat also has memory and Lark notes), not shown in the chat, and left out of a message that is only a slash command (`/compact`, one line, no picture) so the runtime can run it: the snapshot goes with the next message, and after `/compact` in full. For an Antigravity native workflow command (`/boost`, `/teamwork`, `/swarm`, `/goal`, `/plan`, `/grill-me`, `/learn`, `/schedule`, `/browser`), `text` is already trimmed to start at byte 0, and the runtime puts its text block before images and the context resource last, so agy sees the command before Persona's context body. Other messages keep the context resource first; `mode`: Persona's permission mode (`default` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`); `memory_dir`: the memory directory; `client_msg_id`: the id the message came with (the App's, a channel's), absent when it came without one: put it on the message's item, or leave the item without one, never another (`docs/protocol/protocol.md` "Matching pending messages"); `supervision_instructions`: sent only when the runtime declared `caps.supervision_policy` (always present, including explicit `""` to clear a prior role on demotion) |
+| `session.send {session_id, text, images, client_msg_id, assistant: true, context, mode, memory_dir, supervision_instructions?}` | `context`: a `<persona-context>` block given to the model (the live snapshot; the first message of a new chat also has memory and Lark notes), not shown in the chat, and left out of a message that is only a slash command (`/compact`, one line, no picture) so the runtime can run it: the snapshot goes with the next message, and after `/compact` in full. For an Antigravity native workflow command (`/boost`, `/teamwork`, `/swarm`, `/goal`, `/plan`, `/grill-me`, `/learn`, `/schedule`, `/browser`), `text` is already trimmed to start at byte 0, and the runtime puts its text block before images and the context resource last, so agy sees the command before Persona's context body. Ordinary text also precedes the resource. Other slash-leading messages keep the resource first. `mode`: Persona's permission mode (`default` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`); `memory_dir`: the memory directory; `client_msg_id`: the id the message came with (the App's, a channel's), absent when it came without one: put it on the message's item, or leave the item without one, never another (`docs/protocol/protocol.md` "Matching pending messages"); `supervision_instructions`: sent only when the runtime declared `caps.supervision_policy` (always present, including explicit `""` to clear a prior role on demotion) |
 | `session.interrupt` | Stop on the phone; closing the assistant chat = stopping the running turn, the chat stays in the runtime |
 
 A **local** runtime can opt into `caps.assistant_environment`. Node then supplies `env` as an object mapping environment variable names to values on `session.start`, `session.send`, `session.modes`, and an assistant `session.fork`. This is the existing generic Assistant environment: the generated `assistant-bin` / `assistant-bins` command directory first on `PATH`, `PERSONA_ASSISTANT_BIN`, `PERSONA_SPACE`, non-proxied gate variables, and—for Auth-backed or relayed (`socket_env`) command gates—a session-scoped local gate proxy address in `base_env` reused idempotently per `(session, command)` across turns, mode changes, forks, interrupt-only assistant closes, and same-instance reconnects until an explicit runtime close, instance replacement, or disconnect past the reconnect grace window. It never contains Auth-held credentials, raw `socket_env` paths, a direct upstream replacing their proxy address, or raw secret references; the node's gate proxy injects credentials and enforces gate and space rules. Missing credentials stay absent rather than substituting the raw configuration. For eligible static proxy-authenticated Lark send/reply commands routed through `assistant_command_gate` or the node's MCP command-gate tool (`assistantGateTool`), node also declares `editable_text`, applies edited Allow answers by rewriting the JSON body inside `gateProxy` (bound once to the unmodified original request), preserves detached `pending: true` dismissals so the runtime cancels or finishes the turn cleanly without executing or retrying, and returns explicit owner deny notes (without `reason: "gate_rule"` on `assistant_command_gate`, and in the tool error result on `assistantGateTool`).
 
 Apply a snapshot only when spawning that conversation's **dedicated Assistant worker**. Keep it with the conversation for an idle/crash replacement and use the newest supplied snapshot for the next worker; changing an already-running process's environment is neither required nor possible. Never put it on the companion, model probes, or the shared ordinary-Agent worker, and never log its values. Runtimes without the capability and daemon / remote runtimes receive no `env` field. Their wire contract and gate-only credential boundary stay unchanged.
 
-Antigravity sends `context` as an ACP embedded text resource before the separate user text block, except for its
-native workflow commands: there the text block comes first and the resource comes after any images and the
-refused-image notice. Plain text blocks
-are subject to native slash-command expansion, so auxiliary context must not use that channel, even in its own block.
-An explicit standalone command still uses a plain text block without context.
+Antigravity sends ordinary user text before the ACP embedded context resource. Native workflow commands also start
+with their text and put the resource after any images and the refused-image notice. Other slash-leading messages
+with context put the resource first to preserve their interpretation. The resource keeps snapshot text out of slash
+expansion. An explicit standalone command uses a single text block.
 Antigravity natively loads the generated flat `.agents/rules/` files with `trigger: always_on` on every turn. Other
 runtimes have no verified native rule-directory contract: when the complete instructions exceed the bounded entry,
 node includes the exact remainder in `context` on every non-command message, so later turns and post-compaction turns
@@ -557,10 +558,12 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 | pi (`pi-<pid>`, `pi-web`, `pi-files`) | `integrations/pi`: pi extension (one connection per pi process) + pi-web companion process | `docs/integrations/pi.md` |
 | omp (`omp-<pid>`) | `integrations/omp`: the pi host under omp's identity (agent and name `omp`); no companion and no auto-update | `docs/integrations/omp.md` |
 | opencode (`opencode` / `opencode-<pid>`) | `integrations/opencode`: embedded `persona-opencode-runtime` ACP companion (`companion.mjs`, auto-supervised by `personad` via `server/internal/node/opencodebridge.go` when `opencode` is installed and no external companion or `opencode serve` plugin is connected; `start`, `models`, `modes`, `assistant: true` with loopback HTTP MCP proxy, lazy/idle ACP cleanup, reads 1.x & 2.x `opencode.db`) and opencode server plugin (`index.js`, one connection per `opencode serve` process, merges with herdr TUI panes) | `docs/integrations/opencode.md` |
-| Grok CLI (`grok-chat`) | `integrations/grok/companion.mjs`: optional standalone ACP companion with assistant tools, permission hooks, native renaming and restart recovery; also lists conversations started in a terminal (read-only while the terminal holds them) | `integrations/grok/README.md` |
+| Grok CLI (`grok-chat`) | `integrations/grok/companion.mjs`: optional standalone ACP companion with assistant tools, permission hooks, native renaming and restart recovery; also lists conversations started in a terminal (read-only while the terminal holds them). Outside the assistant's directories it lists only those and the conversations it started or continued, so a session another client opened through ACP (an Orca chat, a Paseo agent or one of Paseo's helper calls) is left to that client (#20079) | `integrations/grok/README.md` |
 | Hermes Agent (`hermes`) | `integrations/hermes/companion.mjs` provides an opt-in workspace launcher via the official `hermes acp` transport | `integrations/hermes/README.md` |
 | Antigravity CLI (`antigravity`) | `integrations/antigravity/companion.mjs`: companion process; reads CLI transcripts and runs terminal-less Agent and assistant sessions through `agy acp` | "Antigravity CLI" below |
+| Antigravity Desktop (`antigravity-desktop`) | `integrations/antigravity/desktop.mjs`: embedded `persona-antigravity-runtime` desktop companion, auto-supervised on macOS by `personad` via `server/internal/node/agydesktopbridge.go` while Antigravity Desktop is running and no external desktop companion is connected | "Antigravity Desktop (macOS)" below |
 | Managed Agents (`managed-agents`, configurable) | `integrations/managed-agents/companion.mjs`: standalone companion for Volcengine Ark Managed Agents and compatible endpoints (cloud or self-hosted, the user's own key); reads sessions over the REST API, sends, interrupts, starts, and answers tool confirmations and question / plan tools on the phone; `--listen` makes it a daemon | `docs/integrations/managed-agents.md` |
+| Cursor CLI (`cursor-cli`) | `integrations/cursor-cli/companion.mjs`: opt-in companion for reading existing Cursor CLI conversations in Agents | [Cursor CLI history](#cursor-cli-history) |
 | echo (example) | `integrations/runtime-sdk/examples/echo-runtime.mjs` (with `--listen <port>` it's a daemon) | "Minimal example" in this doc, `docs/integrations/daemons.md` |
 
 ### Separate task follow-up instructions
@@ -590,16 +593,53 @@ system instructions are supported but not enabled for the current account; runti
 that code only after an authoritative account rejection, never infer it from a generic failure.
 Its translated explanation asks the owner to enable the account feature with the engine provider.
 
-### Antigravity Desktop (macOS, experimental)
+### Cursor CLI history
 
-With Antigravity Desktop open and the Persona node running, start the desktop companion from the checkout:
+With Node.js 22 or later and the Persona node running, start the companion from the checkout on the computer where Cursor CLI runs, under the same OS user:
+
+```sh
+node integrations/cursor-cli/companion.mjs
+```
+
+The companion reads the CLI's local chat metadata and matching JSONL transcripts under
+`~/.cursor`. Agents can show recent conversations and committed user and assistant text,
+including new records while a conversation is open. A transcript needs matching CLI chat
+metadata to appear, so editor-only chats are skipped. The companion lists up to 80 recent
+conversations by default and skips transcripts over 16 MiB. Session status is unknown. The companion
+advertises read-only history, and terminal interaction remains available through the existing
+Herdr launcher. Start the companion only where you want to make the local CLI history available
+through the connected Persona node.
+
+Set `PERSONA_CURSOR_HOME` to use a different Cursor data directory or
+`PERSONA_RUNTIME_SOCKET` to use a different local Persona runtime socket.
+
+### Antigravity Desktop (macOS)
+
+On macOS, when `personad node` runs (`--attach` or `--stdio`), Node.js 22.5+ (`node:sqlite`) is available,
+Antigravity Desktop is running (a live current-user `0600` hub descriptor under
+`~/.gemini/antigravity/daemon/hub_<port>.json`, or `$ANTIGRAVITY_APP_DATA_DIR/daemon/`), and no external
+`antigravity-desktop` runtime is connected on `runtime.sock`, the node automatically unpacks the embedded
+`persona-antigravity-runtime` package into `runtime-packages/persona-antigravity-runtime-builtin/<hash>/`
+and supervises `integrations/antigravity/desktop.mjs` (`--desktop-dir`, `--parent-stdin`, `--instance`;
+`server/internal/node/agydesktopbridge.go`). When Antigravity Desktop exits (two consecutive missing probes),
+the node stops the built-in companion cleanly; when Antigravity Desktop restarts on a new process or port,
+the node restarts the companion; and unexpected companion exits back off exponentially (capped at 1 minute
+after connecting, or 1 hour when exiting without connecting). On Linux, Windows, and macOS hosts without
+Antigravity Desktop running, the node does not start the desktop companion.
+
+To run the desktop companion manually from a checkout (for development or custom options), start it directly:
 
 ```sh
 node integrations/antigravity/desktop.mjs
 ```
 
-It discovers the local desktop hub through the current user's private descriptor under
-`~/.gemini/antigravity/daemon/`, advertises an opt-in `antigravity-desktop` launcher, lists active
+The built-in supervisor yields cleanly whenever an external `antigravity-desktop` companion is already
+connected or connects later (draining pending calls before handing over, with no duplicate processes or
+sessions), and resumes automatically if the manual companion disconnects while Antigravity Desktop is still
+running.
+
+The companion discovers the local desktop hub through the current user's private descriptor under
+`~/.gemini/antigravity/daemon/`, advertises an `antigravity-desktop` launcher, lists active
 conversations, watches exported transcript items, starts new conversations through
 `ConversationService/CreateConversation` (with model and effort selection via `launchers.models`
 and `session.start`), forwards text replies and settled interrupts, and supports native `rename`,
@@ -607,8 +647,9 @@ and `session.start`), forwards text replies and settled interrupts, and supports
 Desktop-UI-created conversations without an initialized configuration still require an initial turn
 in the desktop app so replies can reuse their model and tool configuration, and approvals stay in
 Antigravity Desktop. The desktop and CLI companions can run together. Override the desktop data
-directory with `--desktop-dir`, the Persona runtime socket with `--socket`, or the runtime identity
-and default model with `--runtime`, `--launcher`, `--display-name`, and `--model`. The desktop RPC
+directory with `--desktop-dir` (or `ANTIGRAVITY_APP_DATA_DIR`), the Persona runtime socket with
+`--socket`, or the runtime identity and default model with `--runtime`, `--launcher`, `--display-name`,
+`--instance`, and `--model` (pass `--parent-stdin` when supervised over stdin). The desktop RPC
 is private and version dependent.
 
 ### Antigravity CLI
@@ -628,15 +669,15 @@ roster to that response. A running worker in `working` or `mentions` wake mode s
 respectively. Stopped and killed workers show as Stopped. The overview shows the worker count and an expandable
 roster. The coordinator and board messages are outside that count.
 
-Assistant context remains an ACP embedded text resource (#12435). Antigravity exports that resource as a
-`Content of persona-context:///snapshot.txt:` line and context XML inside `USER_INPUT.content`: before the user's text
-for ordinary prompts, after it for a native workflow command. Both the companion and pane history readers remove the
-complete leading or trailing Persona resource envelope before projecting user text (#12813). A complete trailing
+Assistant context is an ACP embedded text resource (#12435). Antigravity exports it as a
+`Content of persona-context:///snapshot.txt:` line and context XML inside `USER_INPUT.content`. In compaction, agy
+can truncate recent requests to their prefixes in `# User Requests`. Sending ordinary text first lets that prefix
+carry the user's words even when agy cuts off a large snapshot (#18824). The companion and pane history readers
+remove the complete leading or trailing Persona resource envelope before projecting user text (#12813). A complete trailing
 envelope may contain literal `<persona-context>` tags and attributed recovery / skill-instruction blocks; malformed or
 whitespace URIs, bare labels, other URI schemes and ordinary quoted text retain their existing behavior. If ordinary
-prose follows a resource, only the envelope is removed and the prose stays. History format
-versions invalidate cached items from before this cleanup; native export contents are unchanged, while the ACP block
-order differs only for the workflow commands above.
+prose follows a resource, only the envelope is removed and the prose stays. History format versions invalidate
+cached items from before this cleanup.
 
 The session's `last_text` preview contains assistant response text after the latest explicit user input. A new user
 input clears the previous reply preview, including input with no visible text. Thinking and tool records leave it empty

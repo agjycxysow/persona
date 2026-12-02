@@ -104,18 +104,57 @@ func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (Cha
 			return convs[i].last < at || convs[i].last == at && convs[i].id > id
 		})
 	}
-	page := convs[start:min(len(convs), start+limit)]
-	out := ChatsPage{Chats: []Chat{}, More: start+limit < len(convs)}
+	out := ChatsPage{Chats: []Chat{}}
+	if start >= len(convs) {
+		return out, nil
+	}
+	names := r.names(ctx)
+	var page []*conversation
+	var chats []Chat
+	if keep == KeepContacts {
+		for pos := start; pos < len(convs); {
+			end := min(len(convs), pos+max(limit*2, 50))
+			batch := convs[pos:end]
+			pos = end
+			people, err := r.members(ctx, batch)
+			if err != nil {
+				return ChatsPage{}, err
+			}
+			wrote, err := r.wrote(ctx, batch)
+			if err != nil {
+				return ChatsPage{}, err
+			}
+			for _, cv := range batch {
+				c := r.chat(cv, people[cv.id], names)
+				if !wrote[cv.id] && !anyNamed(c.Members) {
+					continue
+				}
+				if len(page) == limit {
+					out.More = true
+					pos = len(convs)
+					break
+				}
+				page = append(page, cv)
+				chats = append(chats, c)
+			}
+		}
+	} else {
+		page = convs[start:min(len(convs), start+limit)]
+		out.More = start+limit < len(convs)
+		people, err := r.members(ctx, page)
+		if err != nil {
+			return ChatsPage{}, err
+		}
+		for _, cv := range page {
+			chats = append(chats, r.chat(cv, people[cv.id], names))
+		}
+	}
 	if len(page) == 0 {
 		return out, nil
 	}
 	if out.More {
 		last := page[len(page)-1]
 		out.Before = fmt.Sprintf("%d.%s", last.last, last.id)
-	}
-	people, err := r.members(ctx, page)
-	if err != nil {
-		return ChatsPage{}, err
 	}
 	previews, err := r.previews(ctx, page)
 	if err != nil {
@@ -125,7 +164,6 @@ func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (Cha
 	if err != nil {
 		return ChatsPage{}, err
 	}
-	names := r.names(ctx)
 	handles, err := r.handles(ctx, previewHandles(previews))
 	if err != nil {
 		return ChatsPage{}, err
@@ -140,24 +178,14 @@ func (r *Reader) Chats(ctx context.Context, limit int, before, keep string) (Cha
 	if err != nil {
 		return ChatsPage{}, err
 	}
-	wrote := map[string]bool{}
-	if keep == KeepContacts {
-		if wrote, err = r.wrote(ctx, page); err != nil {
-			return ChatsPage{}, err
-		}
-	}
-	for i, cv := range page {
-		c := r.chat(cv, people[cv.id], names)
-		if keep == KeepContacts && !wrote[cv.id] && !anyNamed(c.Members) {
-			continue
-		}
+	for i := range chats {
 		if p, ok := previews[i]; ok {
-			c.FromMe = p.FromMe == 1
-			c.Preview = preview(p, names, handles, files[p.RowID], c.Group)
+			chats[i].FromMe = p.FromMe == 1
+			chats[i].Preview = preview(p, names, handles, files[p.RowID], chats[i].Group)
 		}
-		c.Unread = unread[i]
-		out.Chats = append(out.Chats, c)
+		chats[i].Unread = unread[i]
 	}
+	out.Chats = chats
 	return out, nil
 }
 

@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-// "New agent" opened on a place (a project's + in By project, a space's or a board card's New agent, #13523): the
-// computer and the folder are filled in, so with a fine pointer the caret is in the first message, ready for it; on a
-// touch screen the sheet keeps the keyboard down, and an opening on no place leaves the focus where the sheet puts it.
+// Every New agent opening puts the caret in the task prompt, with or without a preset and on fine or coarse pointers.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,17 +65,40 @@ describe("New agent opened on a place (#13523)", () => {
     expect(document.activeElement).toBe(firstMessage());
   });
 
-  it("leaves the keyboard down on a touch screen", async () => {
+  it("focuses the task on a touch screen too", async () => {
     state.fine = false;
     await open({ machineId: "server", cwd: "/srv/site" });
     expect(folderField().value).toBe("/srv/site");
-    expect(document.activeElement).not.toBe(firstMessage());
+    expect(document.activeElement).toBe(firstMessage());
   });
 
-  it("leaves the caret alone when it opens on no place", async () => {
+  it("focuses the task when it opens on no place", async () => {
     await open(null);
-    expect(document.activeElement).not.toBe(firstMessage());
+    expect(document.activeElement).toBe(firstMessage());
     await open({ prompt: "Summarize the notes" });
-    expect(document.activeElement).not.toBe(firstMessage());
+    expect(document.activeElement).toBe(firstMessage());
+  });
+
+  it("resets Advanced options when reopened during the close animation", async () => {
+    await open(null);
+    const details = host.querySelector<HTMLDetailsElement>('[data-testid="new-agent-advanced"]')!;
+    act(() => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
+    const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
+    Object.defineProperty(Element.prototype, "animate", {
+      configurable: true,
+      value: () => ({ finished: new Promise(() => {}), cancel: () => {} }),
+    });
+    try {
+      act(() => root.render(<NewAgent open={false} onClose={() => {}} />));
+      expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(details.isConnected).toBe(true);
+      await open(null);
+      expect(host.querySelector<HTMLDetailsElement>('[data-testid="new-agent-advanced"]')!.open).toBe(false);
+      expect(document.activeElement).toBe(firstMessage());
+    } finally {
+      if (animate) Object.defineProperty(Element.prototype, "animate", animate);
+      else Reflect.deleteProperty(Element.prototype, "animate");
+    }
   });
 });

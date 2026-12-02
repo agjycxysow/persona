@@ -181,7 +181,10 @@ class SessionModesTest {
             assertEquals("默认权限", options.first().title(res))
             assertTrue(SessionModes.autoModeDegraded(s))
             assertEquals(R.string.chat_modes_auto_degraded_bypass, SessionModes.autoDegradedNote(s))
-            assertTrue(SessionModes.autoDegradedBannerShown(s))
+            // Native or explicitly chosen bypassPermissions must not trigger the chat banner on its own.
+            assertFalse(SessionModes.autoDegradedBannerShown(s))
+            assertTrue(SessionModes.autoDegradedBannerShown(s.copy(autoDegraded = true)))
+            assertTrue(SessionModes.autoDegradedBannerShown(s, degradedFromAuto = true))
         }
 
         // Switching away from bypass clears the chat banner while keeping the unavailable menu note.
@@ -189,6 +192,8 @@ class SessionModesTest {
         assertTrue(SessionModes.autoModeDegraded(onDefault))
         assertEquals(R.string.chat_modes_auto_unavailable, SessionModes.autoDegradedNote(onDefault))
         assertFalse(SessionModes.autoDegradedBannerShown(onDefault))
+        assertFalse(SessionModes.autoDegradedBannerShown(onDefault.copy(autoDegraded = true)))
+        assertFalse(SessionModes.autoDegradedBannerShown(onDefault, degradedFromAuto = true))
 
         // Older hub (permission_modes absent) or machine supporting auto: no degradation notice, Auto remains listed.
         val unrestricted = degradedAgent.copy(capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = true))
@@ -196,6 +201,7 @@ class SessionModesTest {
         assertFalse(SessionModes.autoModeDegraded(unrestricted))
         assertNull(SessionModes.autoDegradedNote(unrestricted))
         assertFalse(SessionModes.autoDegradedBannerShown(unrestricted))
+        assertFalse(SessionModes.autoDegradedBannerShown(unrestricted, degradedFromAuto = true))
 
         // Listed-mode providers (Paseo/Codex) do not trigger Auto degradation notices.
         val paseo = Session(

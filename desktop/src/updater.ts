@@ -50,6 +50,18 @@ export function installAutoUpdate(deps: {
     console.warn("Desktop update failed:", error.message);
     controller.dispatch({ type: "failed" });
   });
+  if (process.platform !== "darwin") {
+    // electron-updater waits for Electron's final `quit` event. AppImage can remain at `will-quit` under its
+    // extract-and-run runtime, so its installer never runs. Install synchronously before quitting; BaseUpdater's
+    // quitAndInstallCalled guard keeps its own later quit handler from installing a second time.
+    app.once("before-quit", () => {
+      if (controller.state.phase !== "ready") return;
+      // BaseUpdater exposes this synchronous operation on the Linux/Windows runtime subclass, but not on the
+      // electron-updater package's broad AppUpdater declaration.
+      const installer = autoUpdater as typeof autoUpdater & { install?: (silent: boolean, runAfter: boolean) => boolean };
+      if (typeof installer.install === "function") installer.install(true, false);
+    });
+  }
   controller.start();
   return controller;
 }

@@ -2,7 +2,7 @@
 // categories are in the left sidebar and /settings is "General"; phone width, /settings is the list (as on iOS), a category is
 // /settings?tab=… pushed over it, and Back goes back to the list. An item's page (an extension, a channel, a connector) is
 // pushed over its category's page the same way at any width, so Back steps out of it one level (#2800).
-import { registeredModules } from "../../core/module-host";
+import { enabledModelsPageAnchors, registeredModules } from "../../core/module-host";
 import { enabledSettingsTabs } from "../../core/module-settings";
 import { t } from "../../i18n";
 import { settingsTab } from "../../lib/channels";
@@ -56,6 +56,10 @@ const LEGACY_APPEARANCE_ANCHORS = new Set([
   "agent-engine-badge",
   "sidebar-icons",
   "phone-nav",
+  "turn-loading",
+  "turn-loading-icon",
+  "turn-loading-surface",
+  "conversation-topics-bar",
 ]);
 
 // `hint`: one short line under the category on the phone's list (#3636), so what it holds is clear without opening it.
@@ -233,7 +237,10 @@ function sectionOfHash(hash: string, tab: Tab): SettingsSection | null {
   if (tab === "persona" && hash === "#repositories") return "repositories";
   if (tab === "knowledge" && hash === "#knowledge-items") return "knowledge-items";
   const section = hash.startsWith("#settings-") ? hash.slice("#settings-".length) : "";
-  if (tab === "models" && (section === "providers" || section === "model-config" || section === "runtimes" || section === "execution-channels" || section === "execution-pools" || section === "execution-zones")) return section;
+  if (tab === "models") {
+    if (section === "providers" || section === "model-config" || section === "runtimes" || section === "execution-channels") return section;
+    if (section && enabledModelsPageAnchors().has(`settings-${section}`)) return section as SettingsSection;
+  }
   if (tab === "agents" && (AGENT_KINDS as readonly string[]).includes(section)) return section as AgentTab;
   if (tab === "general" && section === "translation") return section;
   return null;

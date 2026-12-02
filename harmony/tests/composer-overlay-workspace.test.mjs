@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks,stripTypeScriptTypes} from 'node:module';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   load(url,context,next) {
@@ -14,6 +15,7 @@ registerHooks({
 });
 
 const {ComposerOverlayWorkspace}=await import('../entry/src/main/ets/models/ComposerOverlayWorkspace.ets');
+const createWorkspace = testFixture(ComposerOverlayWorkspace, workspace => workspace.close());
 
 function fixture({connected=false,kind='conversation'}={}) {
   const state={connected,kind,generation:1,scope:'hub/owner',target:'conversation/main',repo:{},retired:false};
@@ -26,7 +28,7 @@ function fixture({connected=false,kind='conversation'}={}) {
     owns:(generation,scope)=>!state.retired&&generation===state.generation&&scope===state.scope,
     repo:()=>{if(!state.connected||!state.repo)throw new Error('offline');return state.repo;}
   };
-  return {state,model,workspace:new ComposerOverlayWorkspace()};
+  return {state,model,workspace:createWorkspace()};
 }
 
 test('offline chat admits local chooser while a non-chat remote selection is rejected',()=>{

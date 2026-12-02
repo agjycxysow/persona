@@ -157,7 +157,6 @@
   "sidebar_pages_footer": "拖动或使用箭头调整顺序；通过页面菜单可将其移至其他分组。关闭的页面将收起至侧边栏底部的「更多」中，仍可一键打开并保留角标提醒。侧边栏最多显示 {cap} 个扩展页面，超出部分会先归入「更多」，需要常驻时可在此开启。",
   "sidebar_pages_reset": "恢复默认",
   "sidebar_pages_drag": "拖动排序",
-  "sidebar_pages_locked": "始终显示在侧边栏",
   "sidebar_pages_in_list": "显示在侧边栏",
   "sidebar_pages_in_more": "位于「更多」中",
   "sidebar_pages_up": "上移「{name}」",
@@ -212,7 +211,11 @@
   "botmux_owner_source": "可以在运行 BotMux 的电脑上的 ~/.botmux/bots.json（ownerUnionId 或 allowedUsers）里找到，也可以在飞书开放平台查到。",
   "sort_by_activity": "Agents 按最近更新排序",
   "sort_by_activity_hint": "关闭时保持固定顺序；开启后按最近活动排序，仅在鼠标移出侧边栏时重新排列。",
-  "show_agents_filter": "Agents 列表显示筛选",
-  "show_agents_filter_hint": "在 Agents 列表顶部显示「筛选」按钮与条件标签。关闭后隐藏并清除当前筛选条件。",
-  "botmux_owner_details": "以机器人所有者身份发消息"
+  "botmux_owner_details": "以机器人所有者身份发消息",
+  "keep_seen_unread": "点击「完成未看」后保留原位",
+  "keep_seen_unread_hint": "从「完成未看」或「刚做完待看」点开或标为已看的 Agent，会以「已看」状态留在原位置，切换会话或页面后也不会立刻消失，直到你刷新页面、点击「清理已看」或重新选择筛选条件。此设置会在连接此 hub 的设备间同步。",
+  "keep_seen_unread_saving": "正在保存完成未看保留设置…",
+  "hide_agent_introduced_unread": "减少 Agent 引入会话的未读提示",
+  "hide_agent_introduced_unread_hint": "默认跳过由 Agent（Codex、Antigravity、Claude 或 Persona）自行引入会话的完成推送，并在「完成未看」中将其隐藏；需要你确认的审批、提问与报错仍会正常提醒。此设置会在你的设备间同步。",
+  "hide_agent_introduced_unread_saving": "正在保存未读降噪设置…"
 }

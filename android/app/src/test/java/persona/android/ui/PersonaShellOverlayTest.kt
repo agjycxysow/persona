@@ -497,6 +497,8 @@ class PersonaShellOverlayTest {
             rule.runOnIdle { styleStore.setLarkHomeMessages(true) }
             frames()
             sidebar()
+            rule.onNodeWithTag("sidebar-more-toggle").performClick()
+            frames()
             clickText("Messages")
             awaitText("Listed Lark chat")
             clickText("Listed Lark chat")
@@ -556,6 +558,8 @@ class PersonaShellOverlayTest {
         shell(styleStore = styleStore, larkMessagesFlow = messages) {
             awaitText("The trip outline is ready.")
             sidebar()
+            rule.onNodeWithTag("sidebar-more-toggle").performClick()
+            frames()
             awaitText("Messages")
             clickText("Messages")
             awaitText("Loading Lark chats")
@@ -612,6 +616,9 @@ class PersonaShellOverlayTest {
             sidebarLayout = SidebarLayout.Merged, withComputers = true) { scenario ->
             awaitText("The trip outline is ready.")
             sidebar()
+            rule.onNodeWithTag("merged-sidebar-list").performScrollToNode(hasTestTag("sidebar-more-toggle"))
+            rule.onNodeWithTag("sidebar-more-toggle").performClick()
+            frames()
             rule.onNodeWithTag("merged-sidebar-list").performScrollToNode(hasText("Computers"))
             val healthTop = rule.onNodeWithText("Health").fetchSemanticsNode().boundsInRoot.top
             val messagesTop = rule.onNodeWithText("Messages").fetchSemanticsNode().boundsInRoot.top
@@ -696,11 +703,12 @@ class PersonaShellOverlayTest {
     }
 
     @Config(qualifiers = "en-w1000dp-h800dp-mdpi")
-    @Test fun separateIsDefaultAndAppearanceSwitchKeepsTheOpenChatAndSettings() {
-        shell(sidebarLayout = SidebarLayout.Separate) { scenario ->
+    @Test fun regularWindowDefaultsToMergedAndExplicitSeparatePersistsWithOpenChat() {
+        shell(sidebarLayout = null) { scenario ->
             awaitText("The trip outline is ready.")
-            rule.onNodeWithTag("home-switcher").assertExists()
-            rule.onNodeWithTag("merged-sidebar-list").assertDoesNotExist()
+            // Unset preference on a regular window auto-selects Merged without manual setup.
+            rule.onNodeWithTag("home-switcher").assertDoesNotExist()
+            rule.onNodeWithTag("merged-sidebar-list").assertExists()
             val draft = "Draft before the sidebar change"
             rule.onNode(hasSetTextAction()).performTextInput(draft)
             frames()
@@ -713,22 +721,36 @@ class PersonaShellOverlayTest {
             frames()
             rule.mainClock.autoAdvance = true
             try {
-                rule.onNodeWithText("Separate").performScrollTo().assertIsDisplayed().assertIsSelected()
+                rule.onNodeWithText("Merged").performScrollTo().assertIsDisplayed().assertIsSelected()
+                rule.onNodeWithText("Separate").assertIsNotSelected()
             } finally {
                 rule.mainClock.autoAdvance = false
             }
-            clickText("Merged")
-            rule.onNodeWithText("Merged").assertIsSelected()
-            rule.onNodeWithText("Separate").assertIsNotSelected()
+            // Picking Separate explicitly overrides the wide-window Merged default and preserves the draft.
             clickText("Separate")
             rule.onNodeWithText("Separate").assertIsSelected()
-            clickText("Merged")
+            rule.onNodeWithText("Merged").assertIsNotSelected()
             back(scenario)
             back(scenario)
             awaitText("The trip outline is ready.")
-            rule.onNodeWithTag("home-switcher").assertDoesNotExist()
-            rule.onNodeWithTag("merged-sidebar-list").assertExists()
+            rule.onNodeWithTag("home-switcher").assertExists()
+            rule.onNodeWithTag("merged-sidebar-list").assertDoesNotExist()
             rule.onNode(hasSetTextAction() and hasText(draft)).assertExists()
+            // Separate wide sidebar stays free of engineering Places (Session info / Launcher).
+            rule.onAllNodesWithText("Session info").assertCountEquals(0)
+            rule.onAllNodesWithText("Launcher").assertCountEquals(0)
+        }
+        // Reopening with persisted user preference honors Separate even on a wide window.
+        val app = ApplicationProvider.getApplicationContext<OverlayTestApplication>()
+        assertEquals(SidebarLayout.Separate, AppStyleStore(app).sidebarChoice.value)
+    }
+
+    @Config(qualifiers = "en-w411dp-h951dp-mdpi")
+    @Test fun compactWindowDefaultsToSeparateWhenUnset() {
+        shell(sidebarLayout = null) {
+            awaitText("The trip outline is ready.")
+            rule.onNodeWithTag("home-switcher").assertExists()
+            rule.onNodeWithTag("merged-sidebar-list").assertDoesNotExist()
         }
     }
 
@@ -779,7 +801,7 @@ class PersonaShellOverlayTest {
         styleStore: AppStyleStore? = null,
         larkMessagesRepository: LarkMessagesRepository? = null,
         larkMessagesFlow: MutableStateFlow<LarkMessagesRepository?>? = null,
-        sidebarLayout: SidebarLayout? = null,
+        sidebarLayout: SidebarLayout? = SidebarLayout.Separate,
         openNavigation: MutableState<((Router) -> ResolvedRoute?)?>? = null,
         files: SessionFiles? = null, assistantReply: String? = null,
         onConversationReady: ((() -> Unit) -> Unit)? = null,
@@ -787,8 +809,8 @@ class PersonaShellOverlayTest {
         check: (ActivityScenario<ComponentActivity>) -> Unit) {
         AssistantManagerChoice.choose("hub", null, "assistant")
         val app = ApplicationProvider.getApplicationContext<OverlayTestApplication>()
-        val appearance = styleStore ?: sidebarLayout?.let { AppStyleStore(app) }
-        if (sidebarLayout != null && sidebarLayout != SidebarLayout.Separate) appearance?.setSidebar(sidebarLayout)
+        val appearance = styleStore ?: AppStyleStore(app)
+        if (sidebarLayout != null) appearance.setSidebar(sidebarLayout) else appearance.clearSidebarChoice()
         Shadows.shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app, ComponentActivity::class.java))
         val main = Session("computer", "assistant", title = "Main conversation", assistant = true)
         val recent = main.copy(sessionId = "recent", title = "Weekend plans")

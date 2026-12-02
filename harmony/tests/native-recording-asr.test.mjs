@@ -31,7 +31,9 @@ async function fixture(mode,size=19200){
     state.listener.onResult('different-session',{isFinal:true,result:'foreign'});state.listener.onError('different-session',1,'');state.listener.onResult(state.session,{isFinal:true,result:'你好。'});state.listener.onResult(state.session,{isFinal:true,result:'你好。'});state.listener.onComplete(state.session,'');},
    cancel(){state.cancelled++;state.listener.onError(state.session,1,'cancel');},shutdown(){state.shutdown++;}
   };}};
- sdk=state;const platform=new NativeRecording();await platform.initialize({filesDir:'/private'});return{platform,state};
+ sdk=state;const platform=new NativeRecording();
+ test.after(() => platform.cancelTranscription());
+ await platform.initialize({filesDir:'/private'});return{platform,state};
 }
 async function waitFor(predicate){for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,1));}assert.fail('SDK boundary not reached');}
 

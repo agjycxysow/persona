@@ -23,6 +23,8 @@ const calls = vi.hoisted(() => ({
   list: [] as { path: string; method?: string; json?: unknown; headers?: unknown }[],
   items: [] as unknown[],
   suggestion: undefined as (() => Promise<unknown>) | undefined,
+  handoff: undefined as (() => Promise<unknown>) | undefined,
+  detail: undefined as unknown,
   retry: undefined as (() => Promise<unknown>) | undefined,
 }));
 vi.mock("../../lib/api", async (orig) => ({
@@ -30,12 +32,14 @@ vi.mock("../../lib/api", async (orig) => ({
   api: (path: string, init?: { method?: string; json?: unknown; headers?: unknown }) => {
     calls.list.push({ path, method: init?.method, json: init?.json, headers: init?.headers });
     if (path.startsWith("/inbox?")) return Promise.resolve({ items: calls.items });
+    if (/^\/inbox\/[^/]+$/.test(path)) return Promise.resolve(calls.detail);
     if (path === "/mail/accounts") return Promise.resolve({ accounts: [] });
     if (path.startsWith("/mail/messages/")) {
       const uid = Number(path.split("/").pop()?.split("?")[0]);
       return Promise.resolve({ message: { uid, text: `mail body ${uid}`, seen: false } });
     }
     if (path.endsWith("/suggestion")) return calls.suggestion ? calls.suggestion() : Promise.reject(new Error("offline"));
+    if (path.endsWith("/handoff")) return calls.handoff ? calls.handoff() : Promise.reject(new Error("offline"));
     if (path.endsWith("/retry")) return calls.retry ? calls.retry() : Promise.reject(new Error("offline"));
     return Promise.resolve({});
   },
@@ -50,7 +54,7 @@ vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: () => undefined
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined, translatesChat: () => false, translatesMail: () => false, languageName: () => "" }));
 
 import type { InboxItem } from "../../lib/inbox";
-import { resetInboxForTests, shortTime, useInbox } from "../../lib/inbox";
+import { getInbox, itemKey, replaceItem, resetInboxForTests, shortTime, useInbox } from "../../lib/inbox";
 import { inboxReturnTo } from "../../lib/inbox-nav";
 import { sourceLine } from "../../lib/inbox-page";
 import { rowMeta } from "../../lib/inbox-now";
@@ -62,6 +66,8 @@ import { getState } from "../../lib/store";
 import type { AgentState, Session } from "../../lib/types";
 import { stateName } from "../../lib/state-labels";
 import { toast } from "../../ui/atoms";
+import { closePanel, getPanel } from "../../lib/panel";
+import { SidePanel } from "../SidePanel";
 import { InboxDetail } from "./InboxDetail";
 import { chainIconMeaning, EventBody, EventMark, SuggestionCard } from "./InboxEvent";
 import { InboxList } from "./InboxList";
@@ -125,15 +131,32 @@ beforeEach(() => {
   calls.list = [];
   calls.items = [];
   calls.suggestion = undefined;
+  calls.handoff = undefined;
+  calls.detail = undefined;
   calls.retry = undefined;
   vi.mocked(toast).mockClear();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
 });
+// the app's side panel beside the page (App.tsx), for the tests that open a chat item's conversation in it
+let panel: { host: HTMLDivElement; root: Root } | undefined;
+const mountSidePanel = () => {
+  const panelHost = document.createElement("div");
+  document.body.append(panelHost);
+  panel = { host: panelHost, root: createRoot(panelHost) };
+  act(() => panel!.root.render(<SidePanel />));
+  return panelHost;
+};
 afterEach(() => {
+  act(() => closePanel());
   act(() => root.unmount());
   host.remove();
+  if (panel) {
+    act(() => panel!.root.unmount());
+    panel.host.remove();
+    panel = undefined;
+  }
 });
 
 describe("a handoff suggestion in the open Inbox", () => {
@@ -216,6 +239,89 @@ describe("a handoff suggestion in the open Inbox", () => {
     await press("驳回");
     expect(toast).toHaveBeenCalledWith("已驳回，交回 AI", "ok");
     expect(toast).not.toHaveBeenCalledWith("已转交", "ok");
+  });
+});
+
+describe("a reply suggestion whose conversation received new messages", () => {
+  const item = { ...reply, now: "confirm_reply", suggestion: { ...reply.suggestion!, text: "I can send the estimate on Thursday." } };
+  const updated = { ...item, preview: "We moved the review to Friday.",
+    chain: [...(item.chain ?? []), { id: "new", kind: "received", text: "We moved the review to Friday.", link: { type: "source", position: "104" } }] };
+  const context = "Can you send the estimate on Friday?";
+  const outdated = { ...updated, suggestion: { ...updated.suggestion, target_stale: true } };
+  const warning = "会话有新消息，原回复建议已过期，请先查看或重新起草。";
+  const onSource = vi.fn();
+  const requestCount = () => calls.list.filter((c) => c.path.endsWith("/suggestion")).length;
+  const send = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "发送");
+
+  function LoadedEvent() {
+    const current = useInbox((state) => state.items[0]);
+    return current ? <EventBody item={current} onSource={onSource} /> : null;
+  }
+
+  beforeEach(async () => {
+    onSource.mockClear();
+    calls.items = [item];
+    await act(async () => root.render(<LoadedEvent />));
+  });
+
+  it.each([false, true])("replaces Send after a same-version conflict (editor: %s) and sends a fresh draft", async (editor) => {
+    const edit = "I can send the updated estimate on Thursday.";
+    if (editor) {
+      await press("修改");
+      const area = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      await act(async () => {
+        setValue.call(area, edit);
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    calls.suggestion = async () => {
+      throw new ApiError(409, warning, { code: "reply_target_changed", delivered: "none", retryable: false, item: editor ? outdated : updated });
+    };
+    expect(send()?.disabled).toBe(false);
+    await press("发送");
+    expect(host.querySelector('[data-suggestion] [role="status"]')?.textContent).toBe(warning);
+    expect(Object.keys(getInbox().uncertainReplies)).toHaveLength(0);
+    expect(!send() || send()!.disabled).toBe(true);
+    expect(requestCount()).toBe(1);
+    if (editor) {
+      const area = host.querySelector<HTMLTextAreaElement>("[data-suggestion-editor]")!;
+      expect(area.value).toBe(edit);
+      expect(area.readOnly).toBe(true);
+    } else {
+      expect(host.querySelector("[data-suggestion-text]")?.textContent).toBe(item.suggestion.text);
+    }
+
+    await press("查看新消息");
+    expect(onSource).toHaveBeenCalledWith({ position: "104" });
+    calls.detail = { ...outdated, context };
+    calls.handoff = async () => ({ item: outdated, session: { machine_id: "m1", session_id: "assistant" } });
+    await press("重新起草");
+    const redraft = calls.list.find((c) => c.path.endsWith("/handoff"));
+    expect(redraft?.json).toMatchObject({ text: expect.stringContaining(context), reuse_pending: true });
+    expect(host.textContent).toContain(warning);
+    expect(requestCount()).toBe(1);
+
+    const fresh = { ...updated, suggestion: { ...item.suggestion, version: item.suggestion.version + 1, text: "Friday works for me." } };
+    await act(async () => replaceItem(fresh));
+    calls.suggestion = async () => ({ ...fresh, suggestion: undefined });
+    expect(send()?.disabled).toBe(false);
+    await press("发送");
+    expect(calls.list.filter((c) => c.path.endsWith("/suggestion")).at(-1)?.json).toMatchObject({ version: fresh.suggestion.version, action: "confirm" });
+    expect(requestCount()).toBe(2);
+  });
+
+  it("shows a projected outdated draft before confirmation and can dismiss it", async () => {
+    await act(async () => replaceItem(outdated));
+    expect(host.textContent).toContain(warning);
+    expect(host.querySelector('[data-event-now="confirm_reply"]')?.textContent).toContain("回复草稿已过期");
+    expect(host.querySelector("[data-suggestion-text]")?.textContent).toBe(item.suggestion.text);
+    expect(!send() || send()!.disabled).toBe(true);
+    expect(requestCount()).toBe(0);
+    calls.suggestion = async () => ({ ...outdated, suggestion: undefined });
+    await press("忽略草稿");
+    expect(calls.list.filter((c) => c.path.endsWith("/suggestion")).at(-1)?.json).toMatchObject({ version: item.suggestion.version, action: "reject" });
+    expect(host.querySelector("[data-suggestion]")).toBeNull();
   });
 });
 
@@ -472,11 +578,11 @@ describe("收件箱事件：详情", () => {
     expect(buttons()).toContain("处理对话");
     expect(buttons()).not.toContain("补充说明");
   });
-  it("uses rowMeta without a time and moves Original into the small line; an older item keeps sourceLine and its time", () => {
+  it("uses rowMeta without a time and moves the source control into the small line (查看对话 for a chat); an older item keeps sourceLine and its time", () => {
     const embedded = { ...showcase.items[0], lark: reply.lark };
     act(() => root.render(<InboxDetail item={embedded} loaded />));
     expect(host.querySelector("[data-detail-meta] span")?.textContent).toBe("订单群 · 张三：好的，我看一下新的");
-    expect(host.querySelector("[data-detail-meta] button")?.textContent).toBe("看原文");
+    expect(host.querySelector("[data-detail-meta] button")?.textContent).toBe("查看对话");
     expect(host.querySelector("[data-detail-meta] button")?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
     expect(host.querySelector("[data-event-now]")?.textContent).toContain("等张三确认新报价");
@@ -706,24 +812,37 @@ describe("收件箱事件：详情", () => {
     await press("看处理");
     expect(host.querySelector("[data-event-body]")).not.toBeNull();
   });
-  it("a Feishu item starts collapsed; Original mounts its chat and a chain entry focuses its message (#3262)", async () => {
+  it("a Feishu item starts with its chat closed; 查看对话 opens it in the side panel and a chain entry focuses its message (#3262)", async () => {
     const item: InboxItem = { ...reply, lark: { ...reply.lark!, start_position: "102" } };
     const around = () => calls.list.map((c) => c.path).filter((p) => p.includes("around="));
     const reports = () => calls.list.filter((c) => c.method === "POST" && /\/lark\/conversations\/[^/]+\/read(?:\?|$)/.test(c.path));
+    const chatShown = () => {
+      const p = getPanel();
+      return p?.kind === "inbox-chat" && p.key === itemKey(item);
+    };
+    const settle = async () => {
+      await flush();
+      await act(async () => { await vi.dynamicImportSettled(); }); // the panel's body is a lazy chunk
+      await flush();
+    };
+    const panelHost = mountSidePanel();
     act(() => root.render(<InboxDetail item={item} loaded />));
-    await flush();
+    await settle();
     expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
-    expect(buttons()).toContain("看原文");
-    expect(around()).toEqual([]); // the collapsed chat has not read its conversation
+    expect(buttons()).toContain("查看对话");
+    expect(getPanel()).toBeNull();
+    expect(around()).toEqual([]); // the closed chat has not read its conversation
     expect(reports()).toEqual([]);
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')!.click());
-    await flush();
-    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
+    await settle();
+    expect(chatShown()).toBe(true);
+    expect(panelHost.querySelector("[data-side-panel]")).not.toBeNull();
+    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull(); // beside the event, not under it
     expect(around().at(-1)).toContain("around=102"); // the chat, at the first new message
     const received = host.querySelector('[data-chain-entry="received"]')!;
     await act(async () => received.querySelector("button")!.click());
-    await flush();
-    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull(); // the page stays expanded
+    await settle();
+    expect(chatShown()).toBe(true); // the panel stays open
     expect(around().at(-1)).toContain("around=100");
   });
   it.skipIf(!installedMailbox)("a mail item starts collapsed; Original reads and marks its body, then a chain entry opens that UID (#5471)", async () => {
@@ -841,7 +960,7 @@ describe("收件箱事件：列表", () => {
     expect(row(conclusion.id).closest("[data-section]")?.getAttribute("data-section")).toBe("fyi");
     // In progress never folds: no toggle on its title, its rows always shown
     const working = host.querySelector('[data-section="working"]')!;
-    expect(working.querySelector("[aria-expanded]")).toBeNull();
+    expect(working.querySelector("[aria-expanded]:not([data-row-action])")).toBeNull(); // a row's to-do menu is not a fold
     expect(working.querySelector(`[data-item="${waiting.id}"]`)).not.toBeNull();
     expect(host.querySelector('[data-section="action"] [aria-expanded]')).not.toBeNull();
   });

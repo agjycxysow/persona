@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -82,6 +83,17 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 		return nil, timedOut
 	}
 	agent := n.launcherAgent(ctx, p.Launcher)
+	if err := p.Orchestrator.Validate(); err != nil {
+		return nil, err
+	}
+	if !p.Orchestrator.Empty() {
+		if agent != agyAgent {
+			return nil, fmt.Errorf("model.run: orchestrator settings require an Antigravity launcher")
+		}
+		if p.Model != "" && !proto.IsOrchestratorModelID(p.Model) {
+			return nil, fmt.Errorf("model.run: orchestrator settings require an Orchestrator model")
+		}
+	}
 	_, managed := n.managedLauncher(p.Launcher)
 	rt := n.runtimeOf(p.Launcher)
 	builtinAgyBacked := false
@@ -322,27 +334,39 @@ func (n *Node) modelRunCodex(ctx context.Context, p proto.ModelRunParams, dir st
 	}
 	cmd := loginShell(ctx, "cd "+scriptPath(dir)+" && "+codexShellWith(n.launcherForScript(p.Launcher)+b.String(), "")+" < "+scriptPath(in))
 	cmd.Env = append(cmd.Environ(), modelSourceEnvironment(modelhttp.Source{Role: "background"}, n.bin)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	killGroupOnCancel(cmd)
-	raw, runErr := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(raw))
+	raw, runErr := cmd.Output()
 	if ctx.Err() != nil {
 		return proto.ModelRunAnswer{}, timedOut
 	}
-	res := parseCodexExecOutput(text)
+	res := parseCodexExecOutput(string(raw))
 	if res.completed && !res.failed && runErr == nil {
 		return proto.ModelRunAnswer{Text: res.text, Model: p.Model, Usage: res.usage}, nil
 	}
-	errText := cmp.Or(res.errMsg, text)
-	if isCodexLoggedOut(errText) || isCodexLoggedOut(text) {
+	// Stdout carries model content as well as events. Only stderr can supply a plain-text diagnostic.
+	errText := res.errMsg
+	if errText == "" && res.errCode == "" {
+		errText = codexStderrText(stderr.String())
+	}
+	if isCodexLoggedOut(errText) {
 		return proto.ModelRunAnswer{}, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	// Fail closed if the installed codex CLI rejects any required isolation flag or feature toggle.
-	if isIsolationFlagError(errText) || isIsolationFlagError(text) {
+	if isIsolationFlagError(errText) {
 		return proto.ModelRunAnswer{}, fmt.Errorf("model.run: %s CLI does not support required isolation flags; update codex: %s", p.Launcher, checkOutput(errText))
 	}
 	msg := checkOutput(errText)
+	code := codexLimitCode(res.errCode, cmp.Or(res.errMsg, msg))
 	if msg == "" && runErr != nil {
 		msg = clipText(redactCheck(runErr.Error()), 400)
+	}
+	if msg == "" {
+		msg = "incomplete codex output"
+	}
+	if code != "" {
+		return proto.ModelRunAnswer{}, &rpc.Error{Code: code, Message: "model.run: " + msg}
 	}
 	return proto.ModelRunAnswer{}, errors.New("model.run: " + msg)
 }
@@ -352,6 +376,7 @@ type codexExecOut struct {
 	usage     aiwire.Usage
 	completed bool
 	failed    bool
+	errCode   string
 	errMsg    string
 }
 
@@ -359,15 +384,15 @@ type codexExecOut struct {
 // item-level warnings (e.g. malformed user agent files or WebSocket-to-HTTPS fallback notices).
 func parseCodexExecOutput(out string) codexExecOut {
 	var res codexExecOut
-	var lastTopErr string
+	var lastTopErr, lastTopCode string
 	for line := range strings.SplitSeq(textfmt.StripTerminalEscapes(out), "\n") {
-		line = strings.TrimSpace(line)
 		i := strings.IndexByte(line, '{')
 		if i < 0 {
 			continue
 		}
 		var ev struct {
 			Type    string `json:"type"`
+			Code    string `json:"code"`
 			Message string `json:"message"`
 			Item    *struct {
 				Type string `json:"type"`
@@ -380,10 +405,13 @@ func parseCodexExecOutput(out string) codexExecOut {
 				OutputTokens          int `json:"output_tokens"`
 			} `json:"usage"`
 			Error *struct {
-				Message string `json:"message"`
+				Code           string          `json:"code"`
+				Type           string          `json:"type"`
+				Message        string          `json:"message"`
+				CodexErrorInfo json.RawMessage `json:"codex_error_info"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(line[i:]), &ev) != nil || ev.Type == "" {
+		if json.Unmarshal([]byte(line[i:]), &ev) != nil {
 			continue
 		}
 		switch ev.Type {
@@ -404,19 +432,129 @@ func parseCodexExecOutput(out string) codexExecOut {
 			}
 		case "turn.failed":
 			res.failed = true
-			if ev.Error != nil && strings.TrimSpace(ev.Error.Message) != "" {
-				res.errMsg = strings.TrimSpace(ev.Error.Message)
+			if ev.Error != nil {
+				if msg := strings.TrimSpace(ev.Error.Message); msg != "" {
+					res.errMsg = msg
+				}
+				if code := codexErrorInfoCode(ev.Error.Code, ev.Error.Type, ev.Error.CodexErrorInfo); code != "" {
+					res.errCode = code
+				}
+			}
+			if res.errMsg == "" && strings.TrimSpace(ev.Message) != "" {
+				res.errMsg = strings.TrimSpace(ev.Message)
 			}
 		case "error":
 			if msg := strings.TrimSpace(ev.Message); msg != "" {
 				lastTopErr = msg
+			}
+			if code := strings.TrimSpace(ev.Code); code != "" {
+				lastTopCode = code
 			}
 		}
 	}
 	if res.errMsg == "" && (!res.completed || res.failed) {
 		res.errMsg = lastTopErr
 	}
+	if res.errCode == "" && (!res.completed || res.failed) {
+		res.errCode = lastTopCode
+	}
 	return res
+}
+
+func codexStderrText(out string) string {
+	var lines []string
+	for line := range strings.SplitSeq(textfmt.StripTerminalEscapes(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !json.Valid([]byte(line)) {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func codexErrorInfoCode(code, typ string, raw json.RawMessage) string {
+	if s := strings.TrimSpace(cmp.Or(code, typ)); s != "" {
+		return s
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) == nil {
+		for k := range obj {
+			if strings.TrimSpace(k) != "" {
+				return strings.TrimSpace(k)
+			}
+		}
+	}
+	return ""
+}
+
+// codexLimitCode classifies structured Codex failure codes/messages without scanning streamed item.* content.
+func codexLimitCode(errCode, errMsg string) string {
+	codeLow := strings.ToLower(strings.TrimSpace(errCode))
+	if codeLow != "" {
+		if codexQuotaString(codeLow, false) {
+			return proto.CodeModelRunQuota
+		}
+		if codexRateLimitString(codeLow, false) {
+			return proto.CodeModelRunRateLimit
+		}
+	}
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		return ""
+	}
+	if assistantwire.UsageLimitText(msg) {
+		return proto.CodeModelRunQuota
+	}
+	low := strings.ToLower(msg)
+	client4xx := codeLow == "" && assistantClientError.MatchString(low) && !assistantRateLimit.MatchString(low)
+	if codexQuotaString(low, client4xx) {
+		return proto.CodeModelRunQuota
+	}
+	if !client4xx && codexRateLimitString(low, true) {
+		return proto.CodeModelRunRateLimit
+	}
+	return ""
+}
+
+func codexQuotaString(low string, client4xx bool) bool {
+	for _, needle := range []string{
+		"usage_limit",
+		"usage limit",
+		"insufficient_quota",
+		"account_quota_exhausted",
+		"quota_exhausted",
+		"exceeded your current quota",
+		"credit_balance_exhausted",
+		"spend_limit_exceeded",
+		"budget_exhausted",
+		"billing_hard_limit",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if client4xx {
+		return false
+	}
+	return strings.Contains(low, "quota") && !strings.Contains(low, "disk quota")
+}
+
+func codexRateLimitString(low string, checkStatus429 bool) bool {
+	if checkStatus429 && assistantRateLimit.MatchString(low) {
+		return true
+	}
+	return strings.Contains(low, "rate_limit") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(low, "slow_down")
 }
 
 func isCodexLoggedOut(text string) bool {
@@ -491,7 +629,7 @@ func agyModelRunAgentMarkdown(system string) string {
 // (agyLauncherProvider): "gemini" sets modelProvider, "" leaves agy on its own Google sign-in. The provider is never
 // read from the user's settings.json, so one launcher's channel cannot leak into another's run; only customModelsConfig
 // is kept from it. Permissions, hooks, statusLine, title, and trustedWorkspaces are never inherited.
-func (n *Node) agyModelRunSettings(provider string) ([]byte, error) {
+func (n *Node) agyModelRunSettings(provider string, orch *proto.OrchestratorConfig, catalog []proto.AgentModel) ([]byte, error) {
 	cfg := map[string]any{
 		// agentMode "": forces default non-auto mode so auto/accept-edits cannot auto-approve any action.
 		"agentMode": "",
@@ -524,6 +662,9 @@ func (n *Node) agyModelRunSettings(provider string) ([]byte, error) {
 	}
 	if provider != "" {
 		cfg["modelProvider"] = provider
+	}
+	if om := agyOrchestratorSettingsMap(orch, catalog); len(om) > 0 {
+		cfg["orchestrator"] = om
 	}
 	if existing, err := readSettingsFile(n.agyConfigPath()); err == nil {
 		if cm, ok := existing["customModelsConfig"]; ok && cm != nil {
@@ -638,7 +779,15 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	}
 	// A managed launcher with a Gemini key runs `personad launch`, whose own provider --settings this file replaces.
 	_, _, provider, _ := n.agyManagedChannel(ctx, p.Launcher)
-	settingsJSON, err := n.agyModelRunSettings(provider)
+	var agyCatalog []proto.AgentModel
+	if !p.Orchestrator.Empty() {
+		if c, err := n.launcherModels(ctx, p.Launcher, agyAgent, false); err == nil {
+			agyCatalog = c.Models
+		} else if c, ok := n.agyRuntimeModels(); ok {
+			agyCatalog = c.Models
+		}
+	}
+	settingsJSON, err := n.agyModelRunSettings(provider, p.Orchestrator, agyCatalog)
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
 	}
@@ -673,46 +822,67 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		launcherCmd = scriptPath(bin)
 	}
 
-	var b strings.Builder
-	// --agent persona-model-run: binds the run to our workspace zero-tool custom agent (tools: [], mcpServers: [],
-	// commandExecutionPolicy: off, skills: [], plugins: []) and delivers p.System as its system prompt.
-	b.WriteString(" --agent " + shellQuote(agyModelRunAgentName))
-	// --input-format stream-json: reads a single NDJSON user turn from stdin rather than passing the prompt on argv.
-	b.WriteString(" --input-format stream-json")
-	// --output-format stream-json: emits structured NDJSON init/step_update/result events for answer, model, and usage.
-	b.WriteString(" --output-format stream-json")
-	// --disable-slash-commands: stops prompts starting with `/` from triggering CLI slash commands or skill expansion.
-	b.WriteString(" --disable-slash-commands")
-	// --settings <file>: applies session-only strict/deny settings without modifying the user's settings.json.
-	b.WriteString(" --settings " + scriptPath(settingsPath))
-	if p.Model != "" {
-		// --model: selects the explicit Antigravity model ID for this turn.
-		b.WriteString(" --model " + shellQuote(p.Model))
-	}
-	if p.Effort != "" {
-		// --effort: passes the requested reasoning effort (low|medium|high|xhigh|max).
-		b.WriteString(" --effort " + p.Effort)
+	runCold := func(includeEffort bool) (proto.ModelRunAnswer, bool, error) {
+		var b strings.Builder
+		// --agent persona-model-run: binds the run to our workspace zero-tool custom agent (tools: [], mcpServers: [],
+		// commandExecutionPolicy: off, skills: [], plugins: []) and delivers p.System as its system prompt.
+		b.WriteString(" --agent " + shellQuote(agyModelRunAgentName))
+		// --input-format stream-json: reads a single NDJSON user turn from stdin rather than passing the prompt on argv.
+		b.WriteString(" --input-format stream-json")
+		// --output-format stream-json: emits structured NDJSON init/step_update/result events for answer, model, and usage.
+		b.WriteString(" --output-format stream-json")
+		// --disable-slash-commands: stops prompts starting with `/` from triggering CLI slash commands or skill expansion.
+		b.WriteString(" --disable-slash-commands")
+		// --settings <file>: applies session-only strict/deny settings without modifying the user's settings.json.
+		b.WriteString(" --settings " + scriptPath(settingsPath))
+		if p.Model != "" {
+			// --model: selects the explicit Antigravity model ID for this turn.
+			b.WriteString(" --model " + shellQuote(p.Model))
+		}
+		if includeEffort && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) {
+			// --effort: passes the requested reasoning effort (low|medium|high|xhigh|max).
+			b.WriteString(" --effort " + p.Effort)
+		}
+
+		// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
+		// while agy itself reads zero global hooks/MCP from ~/.gemini/config and persists nothing into the real ~/.gemini/antigravity-cli.
+		script := "cd " + scriptPath(dir) + " && "
+		if a := agyFileSignInAssignment(filepath.Join(isoHome, ".gemini", "antigravity-cli")); a != "" {
+			script += "export " + a + " && "
+		}
+		script += "HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
+		runCtx, cancelRun := context.WithCancelCause(ctx)
+		defer cancelRun(nil)
+
+		cmd := loginShell(runCtx, script)
+		killGroupOnCancel(cmd)
+		return runAgyModelCommandInDetailed(runCtx, cancelRun, cmd, p, isoHome, timedOut)
 	}
 
-	// Override HOME only on the agy invocation (after loginShell sources ~/.zshrc) so shell aliases/PATH still resolve
-	// while agy itself reads zero global hooks/MCP from ~/.gemini/config and persists nothing into the real ~/.gemini/antigravity-cli.
-	script := "cd " + scriptPath(dir) + " && HOME=" + scriptPath(isoHome) + " " + launcherCmd + b.String() + " < " + scriptPath(inPath)
-	runCtx, cancelRun := context.WithCancelCause(ctx)
-	defer cancelRun(nil)
-
-	cmd := loginShell(runCtx, script)
-	killGroupOnCancel(cmd)
-	return runAgyModelCommand(runCtx, cancelRun, cmd, p, timedOut)
+	ans, effortUnsupported, err := runCold(true)
+	if err != nil && effortUnsupported && p.EffortOptional && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) && ctx.Err() == nil {
+		ans, _, err = runCold(false)
+	}
+	return ans, err
 }
 
 var errAgyInteractiveAuth = errors.New("agy requested interactive authentication")
 
 func runAgyModelCommand(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, p proto.ModelRunParams, timedOut error) (proto.ModelRunAnswer, error) {
+	return runAgyModelCommandIn(ctx, cancel, cmd, p, "", timedOut)
+}
+
+func runAgyModelCommandIn(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, p proto.ModelRunParams, isoHome string, timedOut error) (proto.ModelRunAnswer, error) {
+	ans, _, err := runAgyModelCommandInDetailed(ctx, cancel, cmd, p, isoHome, timedOut)
+	return ans, err
+}
+
+func runAgyModelCommandInDetailed(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, p proto.ModelRunParams, isoHome string, timedOut error) (proto.ModelRunAnswer, bool, error) {
 	raw, runErr := runWithEarlyAuthDetect(ctx, cancel, cmd, isAgyInteractiveAuthPrompt)
 	// Preserve the first cancellation cause even if the parent deadline expires during process cleanup.
 	cause := context.Cause(ctx)
 	if cause != nil && cause != errAgyInteractiveAuth {
-		return proto.ModelRunAnswer{}, timedOut
+		return proto.ModelRunAnswer{}, false, timedOut
 	}
 	text := strings.TrimSpace(string(raw))
 	res := parseAgyStreamOutput(text)
@@ -721,24 +891,44 @@ func runAgyModelCommand(ctx context.Context, cancel context.CancelCauseFunc, cmd
 			Text:  strings.TrimSuffix(res.response, "\n"),
 			Model: cmp.Or(res.model, p.Model),
 			Usage: res.usage,
-		}, nil
+		}, false, nil
 	}
 	if cause == errAgyInteractiveAuth {
-		return proto.ModelRunAnswer{}, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
+		return proto.ModelRunAnswer{}, false, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	errText := cmp.Or(res.errMsg, text)
 	if isAgyLoggedOut(errText) || isAgyLoggedOut(text) {
-		return proto.ModelRunAnswer{}, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
+		return proto.ModelRunAnswer{}, false, &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + p.Launcher + " is not logged in here"}
 	}
 	// Fail closed if the installed agy CLI rejects any required isolation flag or the zero-tool custom agent.
 	if isIsolationFlagError(errText) || isIsolationFlagError(text) || isAgyMissingAgentError(errText) {
-		return proto.ModelRunAnswer{}, fmt.Errorf("model.run: %s CLI does not support required isolation flags; update agy: %s", p.Launcher, checkOutput(errText))
+		return proto.ModelRunAnswer{}, false, fmt.Errorf("model.run: %s CLI does not support required isolation flags; update agy: %s", p.Launcher, checkOutput(errText))
 	}
+	if !res.hasResult && runErr != nil && isAgyBinaryNotFound(runErr, text, isoHome) {
+		return proto.ModelRunAnswer{}, false, agyIsolatedHomeNotFoundError(p.Launcher, runErr, text)
+	}
+	effortUnsupported := isAgyColdEffortUnsupported(errText) || isAgyColdEffortUnsupported(text)
 	msg := checkOutput(errText)
 	if msg == "" && runErr != nil {
 		msg = clipText(redactCheck(runErr.Error()), 400)
 	}
-	return proto.ModelRunAnswer{}, errors.New("model.run: " + msg)
+	return proto.ModelRunAnswer{}, effortUnsupported, errors.New("model.run: " + msg)
+}
+
+// isAgyColdEffortUnsupported reports whether agy CLI rejected --effort for the active model (e.g. non-thinking model
+// or model without that effort tier), while explicitly excluding model/effort conflicts and unknown-flag errors.
+func isAgyColdEffortUnsupported(text string) bool {
+	low := strings.ToLower(text)
+	if !strings.Contains(low, "effort") {
+		return false
+	}
+	if strings.Contains(low, "conflicts with") || isIsolationFlagError(low) {
+		return false
+	}
+	return strings.Contains(low, "not supported") ||
+		strings.Contains(low, "unsupported") ||
+		strings.Contains(low, "does not support") ||
+		strings.Contains(low, "invalid effort")
 }
 
 // runWithEarlyAuthDetect captures combined stdout+stderr and cancels the process immediately if matchLine detects an
@@ -901,4 +1091,54 @@ func isAgyLoggedOut(text string) bool {
 func isAgyMissingAgentError(text string) bool {
 	low := strings.ToLower(text)
 	return strings.Contains(low, "unknown agent") || strings.Contains(low, "agent not found")
+}
+
+func exitCodeOf(err error) (int, bool) {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), true
+	}
+	return 0, false
+}
+
+// isAgyBinaryNotFound reports whether an agy model.run invocation failed because the launcher or its wrapped binary
+// could not be found (commonly a shell wrapper referencing $HOME while model.run overrides HOME to isoHome).
+func isAgyBinaryNotFound(runErr error, output, isoHome string) bool {
+	if code, ok := exitCodeOf(runErr); ok && code == 127 {
+		return true
+	}
+	if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
+		return true
+	}
+	clean := textfmt.StripTerminalEscapes(output)
+	low := strings.ToLower(clean)
+	if low == "" {
+		return false
+	}
+	if !strings.Contains(low, "not found") && !strings.Contains(low, "no such file or directory") {
+		return false
+	}
+	if isoHome != "" && strings.Contains(clean, isoHome) {
+		return true
+	}
+	return strings.Contains(low, "command not found") || strings.Contains(low, "exec:")
+}
+
+// agyIsolatedHomeNotFoundError formats an actionable error when an agy launcher or wrapper cannot locate its binary
+// under model.run's isolated HOME. The combined message stays under the 400-rune LauncherErrorSummary clip limit.
+func agyIsolatedHomeNotFoundError(launcher string, runErr error, output string) error {
+	detail := checkOutput(output)
+	if detail == "" && runErr != nil {
+		detail = clipText(redactCheck(runErr.Error()), 140)
+	} else if detail != "" {
+		detail = clipText(detail, 140)
+	}
+	hint := fmt.Sprintf(
+		"model.run: %s executable not found under isolated HOME (model.run overrides HOME to a temporary directory; if %s is a shell wrapper, use an absolute path or a path relative to $0 instead of $HOME)",
+		launcher, launcher,
+	)
+	if detail != "" {
+		return fmt.Errorf("%s: %s", hint, detail)
+	}
+	return errors.New(hint)
 }

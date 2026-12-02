@@ -119,12 +119,17 @@ func record(dur time.Duration, path string) error {
 	if cerr := out.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("write %s: %v", path, cerr)
 	}
+	if err != nil && n == 0 {
+		_ = os.Remove(path)
+	}
 	var cut *cutShort
 	switch {
-	case errors.As(err, &cut):
+	case errors.As(err, &cut) && n > 0:
 		fmt.Printf("recorded %d messages, %d KB\n", n, size/1024)
 		return fmt.Errorf("the hub closed the connection after %s of %s (%v): %s has only that part, record again to a new file for a full run",
 			time.Since(start).Round(time.Second), dur, cut.err, path)
+	case errors.As(err, &cut):
+		return fmt.Errorf("the hub closed the connection after %s of %s (%v)", time.Since(start).Round(time.Second), dur, cut.err)
 	case err != nil:
 		return err
 	}
@@ -138,7 +143,8 @@ type cutShort struct{ err error }
 func (c *cutShort) Error() string { return c.err.Error() }
 
 // capture connects to the hub's WebSocket at url like an app and writes one line per message to out until ctx is
-// done (nil) or the hub goes away (*cutShort). Its errors never quote the request, which holds the token.
+// done (nil), the hub goes away (*cutShort), or a message cannot be recorded.
+// Its errors never quote the request, which holds the token, or a malformed message.
 func capture(ctx context.Context, url, token string, out io.Writer) (n, size int, err error) {
 	conn, resp, err := websocket.Dial(ctx, url,
 		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
@@ -160,10 +166,14 @@ func capture(ctx context.Context, url, token string, out io.Writer) (n, size int
 			}
 			break
 		}
-		line, _ := json.Marshal(struct {
+		line, err := json.Marshal(struct {
 			T   int64           `json:"t"`
 			Msg json.RawMessage `json:"msg"`
 		}{time.Now().UnixMilli(), data})
+		if err != nil {
+			readErr = fmt.Errorf("push message %d is not valid JSON; recording stopped", n+1)
+			break
+		}
 		w.Write(line)
 		w.WriteByte('\n')
 		n, size = n+1, size+len(data)

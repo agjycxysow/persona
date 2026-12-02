@@ -1,0 +1,339 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/kernel"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
+)
+
+const personalModuleID = "personal-todos"
+const personalItems = modapi.PersonalTodosPath + "/items"
+const personalImport = modapi.PersonalTodosPath + "/import/reminders"
+
+func personalTodoEnv(t *testing.T, st Store) *todoEnv {
+	t.Helper()
+	f := newFakeHub().withMachine()
+	s := withSettings(t, f, New(Options{
+		Hub: f, Store: func() Store { return st }, Logf: testLogf(t),
+		ModulesOff: ReadModuleSwitch(t.Context(), st, t.Logf),
+	}))
+	return &todoEnv{t: t, s: s, f: f}
+}
+
+func setPersonalModule(t *testing.T, st Store, experiment bool, sw ModuleSwitch) {
+	t.Helper()
+	if err := st.PutSetting(t.Context(), settingsKey, map[string]bool{"tasks_kernel": experiment}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSetting(t.Context(), modulesKey, sw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func personalModuleCompiled() bool {
+	return slices.ContainsFunc(kernel.Builtin(), func(m modapi.Module) bool { return m.Info().ID == personalModuleID })
+}
+
+func TestPersonalTodosModuleSwitch(t *testing.T) {
+	st := &memStore{}
+	assert := func(e *todoEnv, enabled bool) {
+		t.Helper()
+		if got := slices.Contains(e.s.moduleFeatures(), "module."+personalModuleID); got != enabled {
+			t.Fatalf("published module flag = %v, want %v", got, enabled)
+		}
+		jobs := e.s.modules.BackgroundJobs()
+		if got := slices.ContainsFunc(jobs, func(job modapi.BackgroundJob) bool {
+			return job.Name == modapi.TodoRemindersJob
+		}); got != enabled {
+			t.Fatalf("registered module reminder job = %v, want %v", got, enabled)
+		}
+		patterns := e.s.Routes()
+		for _, pattern := range assistantwire.Routes {
+			method, path, _ := strings.Cut(pattern, " ")
+			if !strings.HasPrefix(path, modapi.PersonalTodosPath+"/") {
+				continue
+			}
+			if slices.Contains(patterns, pattern) != enabled {
+				t.Errorf("%s registration: want enabled = %v", pattern, enabled)
+			}
+			if !enabled {
+				path = strings.ReplaceAll(path, "{id}", "todo_example")
+				if w := e.do(method, path, "{}"); w.Code != http.StatusNotFound {
+					t.Errorf("disabled %s: %d %s", pattern, w.Code, w.Body)
+				}
+			}
+		}
+	}
+	assert(personalTodoEnv(t, st), false)
+	enable := ModuleSwitch{Enabled: []string{personalModuleID}}
+	setPersonalModule(t, st, false, enable)
+	old := personalTodoEnv(t, st)
+	assert(old, false)
+	setPersonalModule(t, st, true, ModuleSwitch{})
+	assert(personalTodoEnv(t, st), false)
+	setPersonalModule(t, st, true, enable)
+	assert(old, false) // saving settings does not change the running manager
+	assert(personalTodoEnv(t, st), personalModuleCompiled())
+	setPersonalModule(t, st, true, ModuleSwitch{Disabled: []string{personalModuleID}})
+	assert(personalTodoEnv(t, st), false)
+}
+
+func personalRequest[T any](t *testing.T, e *todoEnv, method, path, body string, status int) T {
+	t.Helper()
+	w := e.do(method, path, body)
+	if w.Code != status {
+		t.Fatalf("%s %s: %d %s, want %d", method, path, w.Code, w.Body, status)
+	}
+	var out T
+	if status != http.StatusNoContent {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out
+}
+
+type personalItemResponse struct {
+	Item modapi.PersonalTodo `json:"item"`
+}
+
+type personalListResponse struct {
+	Items []modapi.PersonalTodo `json:"items"`
+}
+
+func TestPersonalTodosSharePostgresWithLegacyClients(t *testing.T) {
+	if !personalModuleCompiled() {
+		t.Skip("personal-todos is excluded from this build")
+	}
+	d := todoTestDB(t)
+	st := repositorystore.New(d)
+	off := personalTodoEnv(t, st)
+	legacy := off.create("A legacy note")
+	first := `{"items":[{"external_id":"milk","title":"Buy milk","notes":"Two bottles","due_date":"2026-12-01"}]}`
+	if got := importBatch(t, off, first); got != (ImportResult{Created: 1}) {
+		t.Fatalf("legacy import while off = %+v", got)
+	}
+	milk := todoTitled(off, "Buy milk")
+	if milk == nil {
+		t.Fatal("legacy import did not create its item")
+	}
+	milkURL := personalItems + "/" + milk.ID
+
+	setPersonalModule(t, st, true, ModuleSwitch{Enabled: []string{personalModuleID}})
+	on := personalTodoEnv(t, st)
+	fromModule := personalRequest[personalItemResponse](t, on, "POST", personalItems, `{"title":"  Call the dentist  ","due_date":"2026-12-02"}`, 201).Item
+	moduleURL := personalItems + "/" + string(fromModule.ID)
+	if got := on.get(string(fromModule.ID)); got.Title != "Call the dentist" || got.DueDate != "2026-12-02" {
+		t.Fatalf("legacy endpoint did not see the module-created item: %+v", got)
+	}
+	list := personalRequest[personalListResponse](t, on, "GET", personalItems, "", 200).Items
+	for _, id := range []string{legacy.ID, milk.ID, string(fromModule.ID)} {
+		if !slices.ContainsFunc(list, func(item modapi.PersonalTodo) bool { return string(item.ID) == id }) {
+			t.Fatalf("missing item %s in the shared list: %+v", id, list)
+		}
+	}
+	marked := personalRequest[personalItemResponse](t, on, "PUT", moduleURL+"/someday", "", 200).Item
+	if marked.SomedayUntil.IsZero() {
+		t.Fatal("Someday did not set a mark")
+	}
+	if got := personalRequest[personalItemResponse](t, on, "DELETE", moduleURL+"/someday", "", 200).Item; !got.SomedayUntil.IsZero() {
+		t.Fatal("Someday mark was not cleared")
+	}
+	if got := personalRequest[personalItemResponse](t, on, "PUT", moduleURL+"/restored", "", 200).Item; got.RestoredAt.IsZero() {
+		t.Fatal("restore did not set a mark")
+	}
+	personalRequest[personalItemResponse](t, on, "PATCH", moduleURL, `{"done":true}`, 200)
+	if got := on.get(string(fromModule.ID)); got.DoneAt == nil {
+		t.Fatal("legacy endpoint did not see the completion")
+	}
+	if got := personalRequest[personalItemResponse](t, on, "PATCH", moduleURL, `{"done":false}`, 200).Item; !got.DoneAt.IsZero() || got.DueDate != "2026-12-02" {
+		t.Fatalf("reopening should keep an omitted due date: %+v", got)
+	}
+	if got := personalRequest[personalItemResponse](t, on, "PATCH", moduleURL, `{"done":true,"due_date":null}`, 200).Item; got.DoneAt.IsZero() || got.DueDate != "" {
+		t.Fatalf("completing should clear an explicit null due date: %+v", got)
+	}
+
+	personalRequest[personalItemResponse](t, on, "PATCH", milkURL, `{"title":"Buy oat milk","notes":"Local note"}`, 200)
+	second := strings.Replace(first, "2026-12-01", "2026-12-03", 1)
+	if got := personalRequest[modapi.ReminderImportResult](t, on, "POST", personalImport, second, 200); got != (modapi.ReminderImportResult{Updated: 1}) {
+		t.Fatalf("module re-import = %+v", got)
+	}
+	if got := on.get(milk.ID); got.Title != "Buy oat milk" || got.Notes != "Local note" || got.DueDate != "2026-12-03" {
+		t.Fatalf("module import overwrote fields that did not change at the source: %+v", got)
+	}
+	if got := importBatch(t, on, second); got != (ImportResult{Unchanged: 1}) {
+		t.Fatalf("legacy API did not see the module's fingerprint: %+v", got)
+	}
+
+	third := `{"items":[{"external_id":"flowers","title":"Order flowers"}]}`
+	if got := personalRequest[modapi.ReminderImportResult](t, on, "POST", personalImport, third, 200); got != (modapi.ReminderImportResult{Created: 1}) {
+		t.Fatalf("new module import = %+v", got)
+	}
+	flowers := todoTitled(on, "Order flowers")
+	if flowers == nil {
+		t.Fatal("legacy endpoint did not see the module import")
+	}
+	on.must("DELETE", "/api/v1/todos/"+flowers.ID, "")
+	if got := personalRequest[modapi.ReminderImportResult](t, on, "POST", personalImport, third, 200); got != (modapi.ReminderImportResult{Skipped: 1}) {
+		t.Fatalf("module import did not honor legacy deletion: %+v", got)
+	}
+
+	personalRequest[struct{}](t, on, "DELETE", milkURL, "", 204)
+	setPersonalModule(t, st, true, ModuleSwitch{})
+	restarted := personalTodoEnv(t, st)
+	if got := importBatch(t, restarted, second); got != (ImportResult{Skipped: 1}) {
+		t.Fatalf("legacy import after disabling did not honor the module deletion: %+v", got)
+	}
+	if w := restarted.do("GET", "/api/v1/todos/"+milk.ID, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("deleted item was revived: %d %s", w.Code, w.Body)
+	}
+	if got := restarted.get(string(fromModule.ID)); got.DoneAt == nil {
+		t.Fatal("disabling the module lost the item or its completion")
+	}
+}
+
+func TestPersonalTodosKeepMixedHistoryOnTheSameID(t *testing.T) {
+	if !personalModuleCompiled() {
+		t.Skip("personal-todos is excluded from this build")
+	}
+	d := todoTestDB(t)
+	st := repositorystore.New(d)
+	now := time.Now().UTC()
+	due := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	for _, row := range []db.TodoRow{
+		{ID: "todo_task", Title: "Task only", ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now},
+		{ID: "todo_mixed", Title: "Shared task", PlanID: "older-plan", ItemType: db.ItemTypePersonal, DueDate: &due, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := d.CreateTodo(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPersonalModule(t, st, true, ModuleSwitch{Enabled: []string{personalModuleID}})
+	e := personalTodoEnv(t, st)
+	path := personalItems + "/todo_mixed"
+	for _, req := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", personalItems + "/todo_task", "", 404},
+		{"POST", personalItems + "/todo_task/delegate", "", 404},
+		{"POST", personalItems + "/todo_missing/delegate", "", 404},
+		{"PATCH", path, `{"title":"Replace shared title"}`, 409},
+		{"PATCH", path, `{"done":true}`, 409},
+		{"DELETE", path, "", 409},
+	} {
+		if w := e.do(req.method, req.path, req.body); w.Code != req.status {
+			t.Errorf("%s %s: %d %s, want %d", req.method, req.path, w.Code, w.Body, req.status)
+		}
+	}
+	projection := personalRequest[struct {
+		Entries []struct {
+			ID           string `json:"id"`
+			ScheduleOnly bool   `json:"schedule_only"`
+		} `json:"entries"`
+	}](t, e, "GET", modapi.PersonalTodosPath+"/calendar?from=2026-12-01&to=2026-12-07", "", 200)
+	if len(projection.Entries) != 1 || projection.Entries[0].ID != "todo_mixed" || !projection.Entries[0].ScheduleOnly {
+		t.Fatalf("calendar did not project the legacy schedule by its original ID: %+v", projection)
+	}
+	personalRequest[personalItemResponse](t, e, "PATCH", path, `{"due_date":"2026-12-04"}`, 200)
+	if got := e.get("todo_mixed"); got.Title != "Shared task" || got.DoneAt != nil || got.DueDate != "2026-12-04" {
+		t.Fatalf("shared task after scheduling: %+v", got)
+	}
+	for range 2 {
+		if got := personalRequest[personalDelegationResponse](t, e, "POST", path+"/delegate", "", 200); got.TaskID != "todo_mixed" {
+			t.Fatalf("historical mixed item returned a different task ID: %+v", got)
+		}
+	}
+	if rows, err := d.ListTodos(t.Context()); err != nil || len(rows) != 2 {
+		t.Fatalf("mixed item delegation wrote a row: %v, %v", rows, err)
+	}
+	e.must("PATCH", "/api/v1/todos/todo_mixed", `{"title":"Edit the existing task","done":true}`)
+	if got := personalRequest[personalItemResponse](t, e, "GET", path, "", 200).Item; got.Title != "Edit the existing task" ||
+		got.DoneAt.IsZero() || !got.ScheduleOnly {
+		t.Fatalf("legacy writes did not reach the mixed item: %+v", got)
+	}
+	if got := personalRequest[personalListResponse](t, e, "GET", personalItems, "", 200).Items; got == nil || len(got) != 0 {
+		t.Fatalf("the pure checklist should be an empty array: %+v", got)
+	}
+
+	captured := personalRequest[personalItemResponse](t, e, "POST", personalItems, `{"title":"Captured for myself"}`, 201).Item
+	e.must("PATCH", "/api/v1/todos/"+string(captured.ID), `{"item_type":"task"}`)
+	got := personalRequest[personalItemResponse](t, e, "GET", personalItems+"/"+string(captured.ID), "", 200).Item
+	if !got.ScheduleOnly || got.ID != captured.ID {
+		t.Fatalf("legacy promotion lost the personal association: %+v", got)
+	}
+}
+
+func TestPersonalTodosReminderLoopOnAndOff(t *testing.T) {
+	if !personalModuleCompiled() {
+		t.Skip("personal-todos is excluded from this build")
+	}
+	d := todoTestDB(t)
+	st := repositorystore.New(d)
+	setPersonalModule(t, st, true, ModuleSwitch{Enabled: []string{personalModuleID}})
+	on := personalTodoEnv(t, st)
+	past := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	schedule := func(title string) string {
+		raw, err := json.Marshal(map[string]any{"title": title, "remind_at": past})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	item := personalRequest[personalItemResponse](t, on, "POST", personalItems, schedule("New checklist reminder"), 201).Item
+	awaitReminder := func(e *todoEnv, id string) {
+		t.Helper()
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); e.s.Run(ctx) }()
+		defer func() { stop(); <-done }()
+		pushes := e.f.pushedBy(time.Now().Add(5 * time.Second))
+		wantKey := "todo-remind:" + id + "@" + past.Format(time.RFC3339)
+		if len(pushes) != 1 || pushes[0].RelatedKey != wantKey || pushes[0].Level != "P0" {
+			t.Fatalf("reminder pushes = %+v, want %s at P0", pushes, wantKey)
+		}
+	}
+	awaitReminder(on, string(item.ID))
+	setPersonalModule(t, st, true, ModuleSwitch{})
+	off := personalTodoEnv(t, st)
+	var created struct{ Todo Todo }
+	if err := json.Unmarshal(off.must("POST", "/api/v1/todos", schedule("Legacy reminder while off")).Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	awaitReminder(off, created.Todo.ID)
+	if got := off.get(string(item.ID)); got.RemindedAt == nil {
+		t.Fatal("module reminder claim was lost on restart")
+	}
+	if got := off.get(created.Todo.ID); got.RemindedAt == nil {
+		t.Fatal("legacy reminder was delivered without a claim")
+	}
+}
+
+func TestPersonalTodosRejectNonOwnerRequests(t *testing.T) {
+	if !personalModuleCompiled() {
+		t.Skip("personal-todos is excluded from this build")
+	}
+	st := &memStore{}
+	setPersonalModule(t, st, true, ModuleSwitch{Enabled: []string{personalModuleID}})
+	e := personalTodoEnv(t, st)
+	for _, role := range []string{roleExtension, "answer"} {
+		for _, req := range []struct{ method, path string }{
+			{"GET", personalItems}, {"POST", personalItems + "/todo_example/delegate"},
+		} {
+			w := e.doAs(role, req.method, req.path, "")
+			if w.Code != http.StatusForbidden {
+				t.Errorf("role %s can call %s %s: %d %s", role, req.method, req.path, w.Code, w.Body)
+			}
+		}
+	}
+}

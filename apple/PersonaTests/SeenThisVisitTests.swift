@@ -224,7 +224,7 @@ import PersonaWire
         #expect(projection.unread == [open.key], "Mark All as Seen takes only what is still unread")
     }
 
-    // MARK: The shared cases (spec/fixtures/sort/next)
+    // MARK: The shared cases (spec/fixtures/sort/held.json)
 
     /// Each case's input as iOS's projection takes it (the shadow tests' converter, plus `held_seen`).
     private func nativeInput(_ fixture: ProjectionFixture) throws -> AgentListProjection.Input {
@@ -254,8 +254,8 @@ import PersonaWire
     }
 
     @Test func swiftReplaysTheVisitCases() throws {
-        let fixtures = try ProjectionFixture.cases(in: "sort/next", operation: "agents_list")
-        #expect(fixtures.count >= 5)
+        let fixtures = try ProjectionFixture.cases(in: "sort", operation: "agents_list").filter { $0.name.hasPrefix("held_set_") }
+        #expect(fixtures.count >= 6)
         for fixture in fixtures {
             let input = try nativeInput(fixture)
             let settings = fixture.input["settings"]

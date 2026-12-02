@@ -411,7 +411,7 @@ struct SavedPlaceEditor: View {
         findError = nil
         switch await LocationAccess.request() {
         case .granted, .limited, .notNeeded: break
-        case .denied, .notDetermined:
+        case .denied, .notDetermined, .unavailable:
             findError = String(localized: "Allow Persona to use your location in Settings › Privacy & Security › Location Services, or search for the address.")
             return
         }

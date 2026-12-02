@@ -90,11 +90,38 @@ internal class ProactiveText(private val res: Resources, val locale: Locale) {
         else -> string(R.string.assistant_proactive_interval_hours_minutes, minutes / 60, minutes % 60)
     }
 
-    /** A task's rule in words: "Every weekday 9:00 AM", "Every 30 min", or for a one-off when it runs ("Tomorrow 09:00"). */
+    /** A structured Cron rule in everyday words, using short day names and a 24-hour clock. */
+    fun cronScheduleSummary(rule: CronSchedule): String = when (rule) {
+        is CronSchedule.Daily -> string(R.string.assistant_proactive_cron_summary_daily, rule.time)
+        is CronSchedule.Weekdays -> string(R.string.assistant_proactive_cron_summary_weekdays, rule.time)
+        is CronSchedule.Monthly -> string(R.string.assistant_proactive_cron_summary_monthly, rule.day, rule.time)
+        is CronSchedule.Weekly -> {
+            val days = rule.weekdays.joinToString(string(R.string.assistant_proactive_day_separator)) {
+                DayOfWeek.of(it).getDisplayName(if (narrowDayLists) TextStyle.NARROW else TextStyle.SHORT, locale)
+            }
+            string(R.string.assistant_proactive_cron_summary_weekly, days, rule.time)
+        }
+    }
+
+    /** A Cron task's rule: structured everyday words when canonical, else the raw expression (with hub words when present). */
+    fun cronRule(cron: String?, hubText: String? = null): String {
+        val expr = cron.orEmpty().trim()
+        parseCronSchedule(expr)?.let { return cronScheduleSummary(it) }
+        val described = hubText?.trim().orEmpty()
+        return when {
+            expr.isNotEmpty() && described.isNotEmpty() -> string(R.string.assistant_proactive_cron_rule_text, expr, described)
+            expr.isNotEmpty() -> expr
+            described.isNotEmpty() -> described
+            else -> string(R.string.assistant_proactive_repeat_cron)
+        }
+    }
+
+    /** A task's rule in words: "Every weekday 9:00 AM", "Every 30 min", structured Cron words, or for a one-off when it runs ("Tomorrow 09:00"). */
     fun rule(task: ScheduledTask, now: Instant, zone: ZoneId): String = when (task.repeat) {
         TaskRepeat.Daily -> sentence(task.time.orEmpty().ifBlank { "09:00" }, task.weekdays)
         TaskRepeat.Interval -> every(task.everyMinutes.takeIf { it > 0 } ?: DefaultInterval)
         TaskRepeat.Once -> parseTime(task.at)?.let { moment(it, now, zone) } ?: string(R.string.assistant_proactive_repeat_once)
+        TaskRepeat.Cron -> cronRule(task.cron, task.cronText)
     }
 
     /** "09:00" → "9:00 AM", "21:30" → "9:30 PM", "00:15" → "12:15 AM" (Chinese splits the day into more parts). */

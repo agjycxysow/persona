@@ -8,10 +8,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { neverConnected } from "../../lib/add-computer";
+import { openCloseSpace, SPACE_CLOSE_FEATURE, spaceCloseScope, type SpaceCloseTarget } from "../../lib/close-space-request";
+import { groupCloseSpaceTarget } from "../../lib/close-space";
 import { shortPath } from "../../lib/format";
+import { useFullDeviceAccess } from "../../lib/full-device-access";
 import { filterQuery, PAGE_SIZE, SessionList, type ListChangeHint, type ListFilters } from "../../lib/session-list";
 import { openNewAgent } from "../../lib/new-agent";
-import { onHubEvent, useStore } from "../../lib/store";
+import { getState, onHubEvent, useStore } from "../../lib/store";
 import { SectionList } from "../../lib/section-list";
 import { selectSidebarMachines } from "../../lib/sidebar-machines";
 import { computerSections, groupMachines, holdsPlace, JUST_FINISHED_KEY, type ComputerSection, type GroupDimension, type SessionGroup, type SessionPlace } from "../../lib/session-groups";
@@ -19,11 +22,12 @@ import { onShownHint } from "../../lib/shown-hints";
 import { useFolded } from "../../lib/use-folded";
 import { nestUnderParents, type StableRowOrder } from "../../lib/side-sessions";
 import { useHeldOrder } from "../../lib/sidebar-engaged";
-import { Button, Collapse, cx, sidebarFoldMotion } from "../../ui/atoms";
+import { Button, Collapse, cx, Menu, sidebarFoldMotion } from "../../ui/atoms";
+import type { MenuAt } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
-import { STATE_LABEL, stateName } from "../../lib/state-labels";
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import { SectionAdd } from "../SectionAdd";
+import { HeadingMenuButton } from "../SidebarTree";
 import { GroupCount, NeedsCount, Section, ShowMoreRow, SidebarGroup } from "../SidebarSection";
 import ClearSeenButton from "./ClearSeenButton";
 
@@ -31,6 +35,7 @@ import ClearSeenButton from "./ClearSeenButton";
 export interface HeldSeenGroups<T> {
   rows: readonly T[];
   sectionOf: (row: T) => string | undefined;
+  groupOf?: (row: T, dimension: GroupDimension) => SessionGroup | undefined;
   onClear: (rows: readonly T[]) => void;
   onRows?: (rows: readonly T[]) => void;
 }
@@ -152,13 +157,15 @@ function scheduleSectionLoad(priority: number, run: () => Promise<void>, signal:
   });
 }
 
-type SectionProps<T> = Pick<GroupedSessionsProps<T>, "dimension" | "kind" | "scope" | "source" | "renderRow" | "groupName" | "groupLead" | "groupTip" | "machineName" | "open" | "foldScope" | "heldSeen" | "placeOf" | "justFinished" | "chipless">;
+type SectionProps<T> = Pick<GroupedSessionsProps<T>, "dimension" | "kind" | "scope" | "source" | "renderRow" | "groupName" | "groupLead" | "groupTip" | "machineName" | "open" | "foldScope" | "heldSeen" | "placeOf" | "justFinished" | "chipless"> & { closeSpaces: boolean };
 type SidebarMachine = ReturnType<typeof selectSidebarMachines>[number];
 
 export function GroupedSessions<T>({ groups, byComputer = false, machineOrder, ...p }: GroupedSessionsProps<T>) {
+  const hasSpaceClose = useStore((s) => s.features?.includes(SPACE_CLOSE_FEATURE) === true);
+  const closeSpaces = useFullDeviceAccess(hasSpaceClose && p.kind === "runtime" && p.dimension === "group");
   return (
     <div data-session-groups={p.dimension}>
-      {byComputer ? <Computers groups={groups} machineOrder={machineOrder} {...p} /> : <GroupList groups={groups} {...p} />}
+      {byComputer ? <Computers groups={groups} machineOrder={machineOrder} closeSpaces={closeSpaces} {...p} /> : <GroupList groups={groups} closeSpaces={closeSpaces} {...p} />}
     </div>
   );
 }
@@ -174,32 +181,10 @@ function startIn(group: SessionGroup, kind: string, dimension: GroupDimension, m
 }
 
 /** A run of sections, a bounded number of them at first (a computer's spaces, or the whole list). */
-function GroupList<T>({ groups, onExcluded, dimension, kind, scope, source, renderRow, groupName, groupLead, groupTip, machineName, open, foldScope, heldSeen, placeOf, justFinished = false, chipless = false, nested = false }: SectionProps<T> & { groups: readonly SessionGroup[]; onExcluded?: (key: string, n: number) => void; nested?: boolean }) {
+function GroupList<T>({ groups, onExcluded, dimension, kind, scope, source, renderRow, groupName, groupLead, groupTip, machineName, open, foldScope, heldSeen, placeOf, closeSpaces, nested = false }: SectionProps<T> & { groups: readonly SessionGroup[]; onExcluded?: (key: string, n: number) => void; nested?: boolean }) {
   const machines = useStore(selectSidebarMachines);
   const [all, setAll] = useState(false);
-  const adjusted = useMemo(() => {
-    if (dimension !== "state" || !heldSeen?.rows.length || (!chipless && scope.state !== "unread")) return groups;
-    const unreadHeld = heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === "unread").length;
-    const finishedHeld = justFinished && chipless ? heldSeen.rows.filter((r) => heldSeen.sectionOf(r) === JUST_FINISHED_KEY).length : 0;
-    const heldTotal = unreadHeld + finishedHeld;
-    if (!heldTotal) return groups;
-    const next = groups.flatMap((g) => {
-      if (g.key !== "idle") return [g];
-      const count = Math.max(0, g.count - heldTotal);
-      return count > 0 ? [{ ...g, count }] : [];
-    });
-    if (unreadHeld > 0 && !next.some((g) => g.key === "unread")) {
-      const at = next.findIndex((g) => g.key !== "needs_you" && g.key !== "working");
-      const item: SessionGroup = { key: "unread", name: STATE_LABEL.unread, count: 0, needs: 0, places: [], filters: { state: "unread" } };
-      if (at < 0) next.push(item); else next.splice(at, 0, item);
-    }
-    if (finishedHeld > 0 && !next.some((g) => g.key === JUST_FINISHED_KEY)) {
-      const at = next.findIndex((g) => g.key === "idle" || g.key === "offline" || g.key === "unknown");
-      const item: SessionGroup = { key: JUST_FINISHED_KEY, name: stateName("just_finished"), count: 0, needs: 0, places: [], filters: { state: "idle", just_finished: "1" } };
-      if (at < 0) next.push(item); else next.splice(at, 0, item);
-    }
-    return next;
-  }, [groups, dimension, heldSeen, chipless, scope.state, justFinished]);
+  const adjusted = groups;
   const shown = all ? adjusted : adjusted.slice(0, SESSION_LIST_METRICS.groupOptions);
   const opens = (group: SessionGroup, i: number) => dimension === "todo" ? !group.rest && (i < SESSION_LIST_METRICS.groupsOpen || group.needs > 0) : i < SESSION_LIST_METRICS.groupsOpen || (dimension === "state" && group.key === JUST_FINISHED_KEY);
   const hideIdleIds = useMemo(() => (dimension === "state" && heldSeen?.rows.length ? new Set(heldSeen.rows.map(source.identity)) : undefined), [dimension, heldSeen, source.identity]);
@@ -215,6 +200,8 @@ function GroupList<T>({ groups, onExcluded, dimension, kind, scope, source, rend
         renderRow={renderRow} name={groupName(group)} lead={groupLead?.(group)} tip={groupTip?.(group)} machineName={machineName} several={several}
         holds={Boolean((open && holdsPlace(group, dimension, open)) || (dimension === "todo" && !group.rest && group.needs > 0))} foldScope={foldScope} onExcluded={onExcluded}
         heldRows={sectionHeld} hideIds={hideIds} onClearSeen={heldSeen?.onClear} onRows={heldSeen?.onRows}
+        closeSpaces={closeSpaces && !group.rest && Boolean(group.spaceId || group.filters.group && group.filters.machine_id)
+          && machines.some((machine) => machine.online && machine.id === (group.places[0]?.machine || group.filters.machine_id))}
         start={startIn(group, kind, dimension, machines)} />;
     })}
     {adjusted.length > shown.length && (
@@ -276,14 +263,17 @@ function ComputerGroup<T>({ section, first, machine, ...p }: SectionProps<T> & {
  *  always on a touch screen. The heading's numbers step aside for it then, rather than being covered. */
 const REVEALED = "opacity-0 transition-opacity duration-150 group-hover/sec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 const STEP_ASIDE = "transition-transform duration-150 group-hover/sec:-translate-x-6 group-has-[[data-space-add]_:focus-visible]/sec:-translate-x-6 [@media(hover:none)]:mr-6";
+const MENU_ROOM = "transition-transform duration-150 group-hover/sec:-translate-x-6 group-has-[[data-row-menu]:focus-visible]/sec:-translate-x-6 [@media(hover:none)]:mr-9";
+const BOTH_ROOM = "transition-transform duration-150 group-hover/sec:-translate-x-12 group-has-[[data-space-add]_:focus-visible]/sec:-translate-x-12 group-has-[[data-row-menu]:focus-visible]/sec:-translate-x-12 [@media(hover:none)]:mr-15";
 
-function GroupSection<T>({ group, first, startsOpen, dimension, kind, scope, source, renderRow, name, lead, tip, machineName, several, holds, foldScope, onExcluded, start, heldRows, hideIds, onClearSeen, onRows }: {
+function GroupSection<T>({ group, first, startsOpen, dimension, kind, scope, source, renderRow, name, lead, tip, machineName, several, holds, foldScope, onExcluded, start, closeSpaces, heldRows, hideIds, onClearSeen, onRows }: {
   group: SessionGroup; first: boolean; startsOpen: boolean; dimension: GroupDimension; kind: string; scope: ListFilters; source: GroupedSource<T>;
   renderRow: (row: T, within: GroupDimension, group: SessionGroup) => ReactNode; name: string; lead?: ReactNode; tip?: string; machineName: (id: string) => string; several: boolean; holds: boolean; foldScope?: string;
   /** Hears how many of its rows it leaves out while open (a computer's heading counts without them too). */
   onExcluded?: (key: string, n: number) => void;
   /** Its heading's + (#13523): a new Agent where its sessions are. */
   start?: () => void;
+  closeSpaces: boolean;
   heldRows: readonly T[]; hideIds?: ReadonlySet<string>; onClearSeen?: (rows: readonly T[]) => void; onRows?: (rows: readonly T[]) => void;
 }) {
   // The first few start open, the rest folded: an open section keeps a list of its own up to date. "Expand all"
@@ -291,6 +281,16 @@ function GroupSection<T>({ group, first, startsOpen, dimension, kind, scope, sou
   // folds and opens them as the complete list's groups (`foldScope`, #6662): someone asked. What is folded is kept.
   const [folded, toggle] = useFolded(`sessions-by:${kind}:${dimension}:${group.key}`, !startsOpen, { holds, all: Boolean(foldScope), scope: foldScope });
   const [excluded, setExcluded] = useState(0);
+  const [menu, setMenu] = useState<{ at: MenuAt; target: SpaceCloseTarget; scope: number }>();
+  const groupMachine = group.places[0]?.machine || group.filters.machine_id;
+  const groupId = group.spaceId || group.filters.group;
+  const showMenu = closeSpaces;
+  const actionName = group.qualifier ? `${name} · ${group.qualifier}` : name;
+  const openMenu = (at: MenuAt) => {
+    if (!showMenu || !groupMachine || !groupId) return;
+    const target = groupCloseSpaceTarget(getState().machines, groupMachine, groupId, actionName);
+    if (target) setMenu({ at, target, scope: spaceCloseScope() });
+  };
   const left = folded ? 0 : excluded;
   const shownCount = Math.max(0, group.count - left);
   const key = group.key;
@@ -308,25 +308,31 @@ function GroupSection<T>({ group, first, startsOpen, dimension, kind, scope, sou
   return (
     <div data-session-group={group.key} data-group-open={!folded}>
       <Section first={first} folded={folded} onToggle={toggle}
+        onMenu={showMenu ? (at) => openMenu(at) : undefined}
         title={lead || tip ? <span className="flex min-w-0 items-center gap-1.5">{lead}<span className="min-w-0 truncate" title={tip}>{title}</span></span> : title}
         right={<>
           {/* the numbers step aside for the + where it shows: under the pointer, on keyboard focus, always on a touch screen */}
-          <span className={cx("flex shrink-0 items-center gap-1", start && STEP_ASIDE)}>
+          <span className={cx("flex shrink-0 items-center gap-1", showMenu ? (start ? BOTH_ROOM : MENU_ROOM) : start && STEP_ASIDE)}>
             {dimension === "state" && onClearSeen && heldRows.length > 0 && (
               <ClearSeenButton count={heldRows.length} onClear={() => onClearSeen(heldRows)} />
             )}
             <NeedsCount n={group.needs} />
             <GroupCount n={shownCount} label={t("paged-agents.count", { count: shownCount })} />
           </span>
-          {start && <span data-space-add className="absolute top-0 right-2 bottom-1 z-10 flex items-center">
-            <SectionAdd label={t("agents-groupedsessions.new_agent_in", { name: group.qualifier ? `${name} · ${group.qualifier}` : name })} onClick={start} className={REVEALED} />
+          {start && <span data-space-add className={cx("absolute top-0 bottom-1 z-10 flex items-center", showMenu ? "right-8 [@media(hover:none)]:right-11" : "right-2")}>
+            <SectionAdd label={t("agents-groupedsessions.new_agent_in", { name: actionName })} onClick={start} className={REVEALED} />
           </span>}
+          {showMenu && <HeadingMenuButton label={t("sidebar.space_actions_named", { name: actionName })}
+            onOpen={(anchor) => openMenu({ anchor })} />}
         </>}>
         {!folded && <>
           {dimension === "project" && <GroupPlaces group={group} machineName={machineName} />}
           <GroupRows group={group} dimension={dimension} scope={scope} source={source} renderRow={renderRow} onExcluded={setExcluded} heldRows={heldRows} hideIds={hideIds} onRows={onRows} priority={group.needs > 0 || holds ? 1 : 0} />
         </>}
       </Section>
+      {showMenu && menu && <Menu anchor={menu.at.anchor ?? null} point={menu.at.point} header={actionName} headerAsWritten onClose={() => setMenu(undefined)}
+        items={[{ key: "close-space", label: t("close-space.menu"), icon: "x", danger: true,
+          onSelect: () => openCloseSpace(menu.target, menu.scope) }]} />}
     </div>
   );
 }

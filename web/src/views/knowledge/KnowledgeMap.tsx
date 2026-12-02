@@ -321,7 +321,7 @@ function usePinchZoom(host: RefObject<HTMLDivElement | null>, zoom: number, setZ
 // ── page ────────────────────────────────────────────────
 const VIEWS: View[] = ["topics", "projects", "tree"];
 /** A segment of the header's tab bars (the views, By hierarchy | By tag). */
-const TAB = "h-7 whitespace-nowrap rounded-[7px] text-[12.5px]";
+const TAB = "h-7 whitespace-nowrap rounded-[6px] text-[12.5px]";
 const VIEW_LABEL: Record<View, string> = { topics: "knowledge-knowledgemap.view_topics", projects: "knowledge-knowledgemap.view_projects", tree: "knowledge-knowledgemap.view_tree" };
 const SUBTITLE: Record<View, string> = { topics: "knowledge-knowledgemap.subtitle_topics", projects: "knowledge-knowledgemap.subtitle_projects", tree: "knowledge-knowledgemap.subtitle_tree" };
 
@@ -498,7 +498,7 @@ export function KnowledgeMap({ onToggleSidebar }: { onToggleSidebar: () => void 
               {L && <MapCanvas key={view === "tree" ? `tree:${mode}` : view} L={L} shift={shift} title={load.root.title} sel={selected?.id ?? ""} zoom={zoom} onFit={setZoom} onSelect={choose} onToggle={toggle} drag={dragEnabled} onMenu={onMenu} />}
             </div>
             {view === "tree" && arrange("absolute top-3 left-3 z-10 inline-flex bg-surface md:hidden")}
-            <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-control bg-surface p-1 text-[12px] shadow-overlay">
+            <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-[12px] bg-surface p-1 text-[12px] shadow-overlay">
               <IconButton icon="minus" label={t("knowledge-knowledgemap.zoom_out")} size={26} iconSize={12} onClick={() => zoomAt(zoom / STEP)} />
               <span className="min-w-10 text-center tabular-nums text-ink-3" aria-live="polite" aria-label={t("knowledge-knowledgemap.zoom_level", { percent: Math.round(zoom * 100) })}>{Math.round(zoom * 100)}%</span>
               <IconButton icon="plus" label={t("knowledge-knowledgemap.zoom_in")} size={26} iconSize={12} onClick={() => zoomAt(zoom * STEP)} />

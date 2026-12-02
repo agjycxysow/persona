@@ -56,6 +56,9 @@ data class LauncherRoute(val machineId: String, val name: String) : NavKey
 /** Settings › AI › Assistant (iOS `SettingsPage.assistant`): the assistant's settings, which the Persona tab also opens in place. */
 @Serializable @SerialName("persona.core.navigation.AssistantSettingsRoute") data object AssistantSettingsRoute : NavKey
 
+/** Settings › Saved Prompts (web `?tab=prompts`): the current assistant's reusable `/` prompts. */
+@Serializable @SerialName("persona.core.navigation.SavedPromptsRoute") data object SavedPromptsRoute : NavKey
+
 /** One provider of Settings › AI › Model providers (iOS `ModelLauncherDetailView`), by its launcher name. */
 @Serializable @SerialName("persona.core.navigation.ModelProviderRoute") data class ModelProviderRoute(val name: String) : NavKey
 

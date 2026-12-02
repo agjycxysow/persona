@@ -13,7 +13,8 @@ const api = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
-import { FeedLineView, NeedsYouBody } from "./Tasks";
+import { FeedLineView } from "./Tasks";
+import { NeedsYouBody } from "./TaskRows";
 import { AcceptRow, meta } from "./Brief";
 import { getState, reset } from "../../lib/store";
 import { loadPages } from "../../lib/lazy-page";
@@ -21,6 +22,7 @@ import { setAgentOpenMode } from "../../lib/agent-open";
 import { handoffFrom } from "../../lib/handoff";
 import { closePanel, getPanel } from "../../lib/panel";
 import { t } from "../../i18n";
+import { conversationID } from "../../lib/ids-wire";
 
 // the week's setup block is its own chunk (BriefSetup.tsx): in before any test draws it
 await loadPages();
@@ -403,7 +405,7 @@ describe("a brief item", () => {
 describe("a row's meta line", () => {
   const ASK: TodoAsk = {
     outcome: "decide", verdict: "🤔 要你拍板：旧接口留不留", recommend: "先合入", asked_at: ASKED,
-    from: { conversation: "c1", title: "发版群", main: true, at: ASKED, message: "今天能发吗", by_assistant: false, started_by: "me" },
+    from: { conversation: conversationID("c1"), title: "发版群", main: true, at: ASKED, message: "今天能发吗", by_assistant: false, started_by: "me" },
   };
 
   it("never carries a to-do's ask.from into its accept row", () => {

@@ -52,6 +52,11 @@ import PersonaWire
         nativeSettings.model = settings.text("model_filter") ?? ""
         nativeSettings.pinnedOnly = settings["pinned_only"]?.bool ?? false
         if let held = settings.text("held") { nativeSettings.held = SessionKey(path: held) }
+        for (path, place) in settings["held_seen"]?.object ?? [:] {
+            if let key = SessionKey(path: path) {
+                nativeSettings.heldSeen[key] = place.string == "just_finished" ? .justFinished : .unread
+            }
+        }
         nativeSettings.kept = Set((settings["kept"]?.array?.compactMap(\.string) ?? []).compactMap(SessionKey.init(path:)))
         // These shared fixtures predate multi-pane rows. They describe the underlying session order, not a tab-card UI.
         let sessions = try (input["native_sessions"]?.array ?? input["sessions"]?.array ?? []).map(session)
@@ -136,6 +141,28 @@ import PersonaWire
             #expect(native.groups.first { $0.rows.contains(path) }?.id == (held ? "state/done" : "state/idle"))
             #expect(native.unread.isEmpty)
         }
+    }
+
+    @Test func multipleHeldSeenRowsCompareThroughShadowWithNoHeldSetScope() async throws {
+        let fixture = try #require(ProjectionFixture.cases(in: "sort", operation: "agents_list")
+            .first { $0.name == "held_set_machine_section_shows_read_rows" })
+        let snapshot = try nativeSnapshot(fixture)
+        var input = snapshot.input
+        let extra = try session(.object([
+            "machine_id": .string("machine-a"), "session_id": .string("read-two"),
+            "title": .string("Read second"), "cwd": .string("/home/user/project"),
+            "status": .string("idle"), "state": .string("idle"),
+            "space_id": .string("space-a"), "space_name": .string("Example project"),
+            "updated_at": .string("2026-01-01T00:00:15Z"),
+        ]))
+        input.sessions.append(extra)
+        input.settings.heldSeen[extra.key] = .unread
+        let recorder = Recorder()
+        let shadow = AgentSortShadow(report: { mismatch in Task { await recorder.report(mismatch) } })
+        shadow.submit(input, presentation: snapshot.presentation, now: snapshot.now)
+        try await recorder.waitForSummary()
+        let reports = await recorder.reports
+        #expect(reports.map(\.rule) == ["summary-compared-1-mismatches-0"], "unexpected shadow reports: \(reports)")
     }
 
     @Test func adapterKeepsSwiftOutputIdentical() throws {

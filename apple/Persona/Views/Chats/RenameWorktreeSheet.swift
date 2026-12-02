@@ -54,10 +54,15 @@ nonisolated enum SessionRenameForm {
         session.usesUnifiedHerdrRename(preferTab: preferHerdrTabName)
     }
 
-    /// Only a Claude in a host that renames its tabs (herdr, Tern, Rex: docs/integrations/engines.md) edits both a tab and
-    /// the conversation. Other runtimes expose one name.
+    /// Only a Claude in a pane whose host renames its tabs (`HostAbilities.rename`: herdr, Orca, Tern, Rex; #17056) edits
+    /// both a tab and the conversation. Other runtimes expose one name.
+    static func showsTab(_ session: Session, abilities: HostAbilities) -> Bool {
+        session.paneID != nil && abilities.rename && (session.agent ?? "claude") == "claude"
+    }
+
+    /// `showsTab` with what the pane's host last reported (`HostAbilityMemory`).
     static func showsTab(_ session: Session) -> Bool {
-        session.paneID != nil && ["herdr", "tern", "rex"].contains(session.hostKind ?? "herdr") && (session.agent ?? "claude") == "claude"
+        showsTab(session, abilities: HostAbilityMemory.shared.abilities(for: session))
     }
 
     /// Single-field label used when `use_herdr_tab_name` merges the Rename dialog.
@@ -65,17 +70,19 @@ nonisolated enum SessionRenameForm {
         String(localized: "Name")
     }
 
-    /// Hint text used when `use_herdr_tab_name` merges the Rename dialog (mirrors web `rename_hint_unified`).
-    static var unifiedNote: String {
-        String(localized: "Updates the herdr tab and, where supported, the CLI session name.")
+    /// Hint text used when `use_herdr_tab_name` merges the Rename dialog (mirrors web `rename_hint_unified`): the tab is
+    /// renamed in the session's engine (#17056).
+    static func unifiedNote(_ session: Session) -> String {
+        String(localized: "Updates the \(session.engineName) tab and, where supported, the CLI session name.")
     }
 
-    /// The tab field and the line under it name the host that renames the tab.
+    /// The tab field and the line under it name the engine that renames the tab: Tern and Rex their own words, any other
+    /// its name ("Orca", "herdr", #17056).
     static func tabField(_ session: Session) -> String {
         switch session.hostKind {
         case "tern": String(localized: "Tab name (Tern tab)")
         case "rex": String(localized: "Tab name (Rex tab)")
-        default: String(localized: "Tab name (herdr tab)")
+        default: String(localized: "Tab name (\(session.engineName) tab)", comment: "The tab field of an Agent's rename: its terminal engine's name")
         }
     }
 
@@ -86,7 +93,7 @@ nonisolated enum SessionRenameForm {
         case "rex":
             String(localized: "The tab name syncs to Rex. The session name uses Claude's /rename, so claude --resume on the Mac shows it too.")
         default:
-            String(localized: "The tab name syncs to herdr. The session name uses Claude's /rename, so claude --resume on the Mac shows it too.")
+            String(localized: "The tab name syncs to \(session.engineName). The session name uses Claude's /rename, so claude --resume on the Mac shows it too.")
         }
     }
 
@@ -109,13 +116,17 @@ nonisolated enum SessionRenameForm {
 }
 
 nonisolated enum SpaceRenameForm {
-    /// The line under a space's name says what else it renames: a herdr workspace, or a Tern/Rex session (their spaces
-    /// are sessions).
-    static func note(_ group: SpaceGroup?) -> String {
-        switch group.flatMap(NodeMenu.kind) {
-        case "tern": String(localized: "Also renames this session in Tern.")
-        case "rex": String(localized: "Also renames this session in Rex.")
-        default: String(localized: "Also renames this workspace in herdr.")
+    /// The line under a space's name says what else it renames: its engine's workspace (herdr's, an Orca worktree,
+    /// #17056), or a Tern/Rex session (their spaces are sessions); nothing for a Paseo project, as on the web.
+    static func note(_ group: SpaceGroup?) -> String? {
+        let kind = group.flatMap(NodeMenu.host)
+        switch kind ?? "" {
+        case "tern": return String(localized: "Also renames this session in Tern.")
+        case "rex": return String(localized: "Also renames this session in Rex.")
+        case MachineEngine.paseo.rawValue: return nil
+        default:
+            let engine = Session.engineName(host: nil, spaceKind: kind)
+            return String(localized: "Also renames this workspace in \(engine).")
         }
     }
 }

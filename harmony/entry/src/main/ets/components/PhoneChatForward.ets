@@ -222,7 +222,7 @@ export struct PhoneChatForwardTray {
   build(){
     if(this.groups.length){
       Column({space:4}){
-        ForEach(this.groups,(group:Record<string,Object>[],index:number)=>{this.card(group,index)},(group:Record<string,Object>[],i:number)=>JSON.stringify([i,group.map((ref:Record<string,Object>)=>[Wire.text(ref,'url'),Wire.text(ref,'msg'),Wire.text(ref,'local_transfer')])]))
+        ForEach(this.groups,(group:Record<string,Object>[],index:number)=>{this.card(group,index)},(group:Record<string,Object>[],i:number)=> String(i) + ':' + group.map((ref:Record<string,Object>)=>Wire.text(ref,'url') + '|' + Wire.text(ref,'msg') + '|' + Wire.text(ref,'local_transfer')).join(','))
       }.width('100%').id('forward.draft')
     }
   }
@@ -254,7 +254,7 @@ export struct PhoneForwardSentCard {
   build(){
     if(this.groups.length){
       Column({space:4}){
-        ForEach(this.groups,(group:Record<string,Object>[],i:number)=>{this.card(group,i)},(group:Record<string,Object>[],i:number)=>JSON.stringify([i,group.map((ref:Record<string,Object>)=>[Wire.text(ref,'url'),Wire.text(ref,'msg'),Wire.text(ref,'local_transfer')])]))
+        ForEach(this.groups,(group:Record<string,Object>[],i:number)=>{this.card(group,i)},(group:Record<string,Object>[],i:number)=> String(i) + ':' + group.map((ref:Record<string,Object>)=>Wire.text(ref,'url') + '|' + Wire.text(ref,'msg') + '|' + Wire.text(ref,'local_transfer')).join(','))
       }.width('100%')
     }
   }

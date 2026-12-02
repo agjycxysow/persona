@@ -234,7 +234,7 @@ func paseoAppPaths(goos, home string) []string {
 	return []string{filepath.Join("/Applications", bin), filepath.Join(home, "Applications", bin)}
 }
 
-// commonNodePaths are where Node.js installers put node, newest nvm version first.
+// commonNodePaths are where Node.js installers put node, newest nvm/fnm version first.
 func commonNodePaths() []string {
 	home := userHome()
 	var out []string
@@ -245,7 +245,8 @@ func commonNodePaths() []string {
 		filepath.Join(home, ".local", "bin", "node"))
 	nvm, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"))
 	sort.Sort(sort.Reverse(sort.StringSlice(nvm)))
-	return append(out, nvm...)
+	out = append(out, nvm...)
+	return append(out, fnmNodePaths(home)...)
 }
 
 // jsVersion is the Node.js version a runtime reports.
@@ -480,8 +481,14 @@ func writePackage(dir string, pkg *runtimepkg.Package) (string, error) {
 	return writePackageWithReservation(dir, pkg, false)
 }
 
+// packageStoreMu serializes concurrent in-process unpack/reservation writes (e.g. built-in CLI and Desktop
+// Antigravity companions starting at once from the same built-in store) so they do not contend on .install.lock.
+var packageStoreMu sync.Mutex
+
 // writePackageWithReservation is writePackage plus a node-owned lease for a companion that registers itself after exec.
 func writePackageWithReservation(dir string, pkg *runtimepkg.Package, reserve bool) (string, error) {
+	packageStoreMu.Lock()
+	defer packageStoreMu.Unlock()
 	unlock, err := lockPackageStore(dir)
 	if err != nil {
 		return "", err
@@ -676,7 +683,7 @@ var paseoBridgeCommand = func(ctx context.Context, rh *RuntimeHost) (*exec.Cmd, 
 	}
 	rh.logger.Printf("paseo bridge: Node.js %s, %s: %s", js.Version, js.From, js.Path)
 	cmd := exec.Command(js.Path, paseoBridgeArgs(dir, rh.dialPath(), rh.mcpConfig(), home)...)
-	cmd.Env = js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath()))
+	cmd.Env = withOpGuardEnv(js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath())), filepath.Dir(rh.path))
 	cmd.Dir = dir
 	return cmd, nil
 }

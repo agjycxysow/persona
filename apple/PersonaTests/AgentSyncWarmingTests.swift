@@ -16,10 +16,16 @@ struct AgentSyncWarmingTests {
         private var queries: [[String: String]] = []
         private var holding = false
         private var page: [String: JSONValue] = [:]
+        private var beforeReply: (@Sendable () async -> Void)?
 
         var reads: [[String: String]] { lock.withLock { queries } }
         func hold(_ on: Bool) { lock.withLock { holding = on } }
-        func answer(_ object: [String: JSONValue]) { lock.withLock { page = object } }
+        func answer(_ object: [String: JSONValue], beforeReply: (@Sendable () async -> Void)? = nil) {
+            lock.withLock {
+                page = object
+                self.beforeReply = beforeReply
+            }
+        }
 
         var transport: APIClient.Transport {
             { [self] req in try await serve(req) }
@@ -27,11 +33,12 @@ struct AgentSyncWarmingTests {
 
         private func serve(_ req: LocalRequest) async throws -> Data {
             guard req.method == "GET", req.path.hasSuffix("/items") else { throw APIError(status: 404, message: "not here") }
-            let (held, object) = lock.withLock { () -> (Bool, [String: JSONValue]) in
+            let (held, object, beforeReply) = lock.withLock {
                 queries.append(req.query)
-                return (holding, page)
+                return (holding, page, self.beforeReply)
             }
             if held { try await Task.sleep(for: .seconds(60)) }
+            if let beforeReply { await beforeReply() }
             return try JSONEncoder().encode(JSONValue.object(object))
         }
     }
@@ -143,6 +150,54 @@ struct AgentSyncWarmingTests {
         AgentSync.shared.listInSight(sight, true)
         try await until("read again at once", within: 3) { hub.reads.count == 2 }
         try await until("the page cached") { ChatCache.load(key, in: model.stateFolder)?.covered == 1 }
+    }
+
+    @Test(arguments: [false, true])
+    func openingAChatReadsItsQueuedPrefetchAndPreservesItOnTheNextSave(incremental: Bool) async throws {
+        let hub = Hub()
+        let model = try connected(hub)
+        let sight = UUID()
+        defer { finish(model, sight: sight) }
+        let first = Self.line(1, "user", "First")
+        let second = Self.line(2, "assistant", "Second")
+        var page: [String: JSONValue] = ["history": .string("h1"), "to_seq": .number(2), "has_more": .bool(false)]
+        if incremental {
+            let items = try JSON.decoder.decode([Item].self, from: JSONEncoder().encode(JSONValue.array([first])))
+            ChatCache.save(key, items: items, hasMore: false, history: "h1", covered: 1, in: folder)
+            page["from_seq"] = .number(1)
+            page["items"] = .array([second])
+        } else {
+            page["items"] = .array([first, second])
+        }
+        let file = folder.appending(path: ChatCache.folder).appending(path: "\(key.machineID)_\(key.sessionID).json")
+        let oldBytes = try? Data(contentsOf: file)
+        let response = AsyncStream<Void>.makeStream()
+        hub.answer(page) { for await _ in response.stream { break } }
+        defer { response.continuation.finish() }
+        try list(model, state: "idle", rev: 100)
+        AgentSync.shared.listInSight(sight, true)
+        try await until("prefetch reached the hub") { hub.reads.count == 1 }
+        #expect(hub.reads.first?["after_seq"] == (incremental ? "1" : nil))
+
+        // The request has read disk. Keep its result from reaching disk until after opening the chat.
+        let writerGate = DispatchSemaphore(value: 0)
+        CacheWrites.enqueue { _ = writerGate.wait(timeout: .now() + 15) }
+        defer { writerGate.signal() }
+        response.continuation.finish()
+        try await until("the warmed snapshot is visible before its disk write") { ChatCache.load(key, in: folder)?.covered == 2 }
+        #expect((try? Data(contentsOf: file)) == oldBytes)
+        let store = model.chat(key) // cancels the warming task, whose result has already been submitted
+        #expect(store.items.map(\.seq) == [1, 2])
+        #expect(store.covered == 2 && store.history == "h1")
+
+        let third = Self.line(3, "user", "Third")
+        let items = try JSON.decoder.decode([Item].self, from: JSONEncoder().encode(JSONValue.array([third])))
+        #expect(store.apply(items, span: ItemSpan(history: "h1", from: 2, to: 3)) == .none)
+        store.flushCache()
+        writerGate.signal()
+        await CacheWrites.drain()
+        #expect(ChatCache.load(key, in: folder)?.items.map(\.seq) == [1, 2, 3])
+        #expect(ChatCache.load(key, in: folder)?.covered == 3)
     }
 
     @Test func aReadThatChangesNothingShownLeavesTheCacheFile() async throws {

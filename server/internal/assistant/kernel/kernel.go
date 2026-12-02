@@ -72,6 +72,7 @@ func served(info modapi.Info) error {
 // Kernel is the loaded modules and what they added.
 type Kernel struct {
 	loaded     []modapi.Info
+	optIn      []string          // ids of valid built-in modules handed to NewWithOptions with "default": "off"
 	skipped    map[string]string // id → why it is not loaded
 	settings   map[string]modapi.Setting
 	facts      *modapi.ScheduleFacts
@@ -138,10 +139,16 @@ func NewWithOptions(mods []modapi.Module, o LoadOptions) *Kernel {
 			why = fmt.Sprintf("written for module API %d, this host serves %d", info.API, modapi.API)
 		case info.Origin != modapi.OriginBuiltin:
 			why = fmt.Sprintf("origin %q: only built-in modules load here", info.Origin)
-		case off != nil && off(info.ID):
-			why = "switched off"
+		case !info.Default.Valid():
+			why = fmt.Sprintf("default %q: must be %q or %q", info.Default, modapi.DefaultOn, modapi.DefaultOff)
 		}
 		seen[info.ID] = true
+		if why == "" && info.DefaultOff() {
+			k.optIn = append(k.optIn, info.ID)
+		}
+		if why == "" && off != nil && off(info.ID) {
+			why = "switched off"
+		}
 		if why == "" {
 			if err := served(info); err != nil {
 				why = err.Error()
@@ -260,6 +267,15 @@ func (k *Kernel) Modules() []modapi.Info {
 	return slices.Clone(k.loaded)
 }
 
+// OptIn are the ids of the valid built-in modules handed to NewWithOptions whose manifest declares "default": "off",
+// in input order.
+func (k *Kernel) OptIn() []string {
+	if k == nil {
+		return nil
+	}
+	return slices.Clone(k.optIn)
+}
+
 // Skipped is why module id, compiled in, is not loaded ("" when it is loaded or not compiled in).
 func (k *Kernel) Skipped(id string) string {
 	if k == nil {
@@ -360,6 +376,9 @@ func (h *host) Feed() modapi.FeedPort           { return h.ports.Feed }
 func (h *host) Delivery() modapi.DeliveryPort   { return h.ports.Delivery }
 func (h *host) DayRecap() modapi.DayRecapPort   { return h.ports.DayRecap }
 func (h *host) Prompts() modapi.PromptPort      { return h.ports.Prompts }
+func (h *host) WeeklyReview() modapi.WeeklyReviewPort {
+	return h.ports.WeeklyReview
+}
 
 func (h *host) AddSetting(s modapi.Setting) error {
 	switch {

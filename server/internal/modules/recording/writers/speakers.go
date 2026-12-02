@@ -365,7 +365,7 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 	st.meetMu.Lock()
 	defer st.meetMu.Unlock()
 
-	mPtr, err := st.readMeeting(r.ID)
+	mPtr, err := st.readMeeting(string(r.ID))
 	if err != nil || mPtr == nil || !hubMode(mPtr) || mPtr.Speakers == nil || mPtr.Speakers.State != SpeakerStateReady {
 		return nil, false, err
 	}
@@ -374,18 +374,18 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 
 	st.recFilesMu.Lock()
 	defer st.recFilesMu.Unlock()
-	if st.tombstoned(r.ID) || !st.photosHereLocked(r.ID) || st.trimmedLocked(r.ID) {
+	if st.tombstoned(string(r.ID)) || !st.photosHereLocked(string(r.ID)) || st.trimmedLocked(string(r.ID)) {
 		return nil, false, nil
 	}
-	turnsFile, err := st.readSpeakerTurnsLocked(r.ID)
+	turnsFile, err := st.readSpeakerTurnsLocked(string(r.ID))
 	if err != nil || turnsFile == nil {
 		return nil, false, err
 	}
-	hub, err := st.readHubLocked(r.ID)
+	hub, err := st.readHubLocked(string(r.ID))
 	if err != nil {
 		hub = HubTranscript{Segments: []RecordingSegment{}}
 	}
-	device, err := st.diskSegmentsLocked(r.ID)
+	device, err := st.diskSegmentsLocked(string(r.ID))
 	if err != nil {
 		return nil, false, err
 	}
@@ -421,7 +421,7 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 			if err != nil {
 				return nil, false, err
 			}
-			if err := st.writeRecordingFile(st.path(KindRecording, r.ID, speakerTurnsFile), append(turnsRaw, '\n')); err != nil {
+			if err := st.writeRecordingFile(st.path(KindRecording, string(r.ID), speakerTurnsFile), append(turnsRaw, '\n')); err != nil {
 				return nil, false, err
 			}
 			turnsChanged = true
@@ -441,7 +441,7 @@ func (e *engine) recomputeSpeakersLocked(r *Recording, trimTo float64) ([]string
 		if err != nil {
 			return nil, false, err
 		}
-		if err := st.writeRecordingFile(st.path(KindRecording, r.ID, meetingFile), append(meetingRaw, '\n')); err != nil {
+		if err := st.writeRecordingFile(st.path(KindRecording, string(r.ID), meetingFile), append(meetingRaw, '\n')); err != nil {
 			return nil, false, err
 		}
 		r.Conv = &m
@@ -470,7 +470,7 @@ func (e *engine) rerenderMinutesLocked(r *Recording, meeting *Meeting, turns *Sp
 		return false, nil
 	}
 	st := e.Store
-	raw, err := os.ReadFile(st.path(KindRecording, r.ID, "minutes.json"))
+	raw, err := os.ReadFile(st.path(KindRecording, string(r.ID), "minutes.json"))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -494,11 +494,11 @@ func (e *engine) rerenderMinutesLocked(r *Recording, meeting *Meeting, turns *Sp
 	}
 	wantMD := strings.TrimSpace(m.Markdown) + "\n"
 	if bytes.Equal(beforeJSON, afterJSON) {
-		if curMD, err := os.ReadFile(st.path(KindRecording, r.ID, "minutes.md")); err == nil && string(curMD) == wantMD {
+		if curMD, err := os.ReadFile(st.path(KindRecording, string(r.ID), "minutes.md")); err == nil && string(curMD) == wantMD {
 			return false, nil
 		}
 	}
-	return st.putMinutesLocked(r.ID, &m)
+	return st.putMinutesLocked(string(r.ID), &m)
 }
 
 // expireSpeakersWaiting marks recording id's speakers state failed with reason timeout once the wait limit has passed,

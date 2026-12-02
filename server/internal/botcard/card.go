@@ -165,14 +165,11 @@ func (c *Card) AppendToLinks(b Button) *Card {
 	return c.Buttons(b)
 }
 
-// linkRowMost is how many links a row shows as buttons; past that it shows one less and a "more" menu with the rest.
-const linkRowMost = 3
-
 // linkItem is one link of a row of links: what it says, where it goes, and where it goes on the desktop (pc).
 type linkItem struct{ label, url, pc string }
 
-// Link adds a link to the card's row of links, the last element when it is one, else a new one at the end: at most
-// linkRowMost buttons, the rest in the row's "more" menu, each address once. A link a card cannot open is left out.
+// Link adds a link to the card's row of links, the last element when it is one, else a new one at the end: every link
+// renders as a real open_url button in a flowing column_set, each address once. A link a card cannot open is left out.
 func (c *Card) Link(label, u string) *Card { return c.addLink(linkItem{label, u, u}) }
 
 // PageLink is Link for a page of Persona's web app, opened in Feishu's sidebar on the desktop (PageBtn).
@@ -226,33 +223,22 @@ func smallPrint(el any) bool {
 	return false
 }
 
-// linkRow lays links out as a row: all as buttons up to linkRowMost, else one less and a "more" menu.
+// linkRow lays links out as a flowing row of open_url buttons (column_set flex_mode="flow" wraps across lines on
+// narrow screens). Links are never placed inside an overflow menu because Feishu Card JSON 2.0 ignores option-level
+// multi_url when an overflow carries callback behaviors; LinkBtn open_url opens reliably on desktop and mobile.
 func linkRow(items []linkItem) map[string]any {
-	shown := items
-	var rest []linkItem
-	if len(items) > linkRowMost {
-		shown, rest = items[:linkRowMost-1], items[linkRowMost-1:]
-	}
-	var bs []Button
-	for _, it := range shown {
+	bs := make([]Button, 0, len(items))
+	for _, it := range items {
 		b := LinkBtn(it.label, it.url)
 		if it.pc != "" {
 			b["behaviors"].([]any)[0].(map[string]any)["pc_url"] = it.pc
 		}
 		bs = append(bs, b)
 	}
-	if len(rest) > 0 {
-		var menu []MenuItem
-		for _, it := range rest {
-			menu = append(menu, MenuItem{Label: it.label, URL: it.url, PC: it.pc})
-		}
-		bs = append(bs, Overflow(map[string]any{"a": "nop"}, menu...))
-	}
 	return buttonRow(bs)
 }
 
-// linkRowItems are the links of a row of links (link buttons, then a "more" menu of links); ok is false for any
-// other element.
+// linkRowItems are the links of a row of links (all open_url link buttons); ok is false for any other element.
 func linkRowItems(el any) (items []linkItem, ok bool) {
 	row, isMap := el.(map[string]any)
 	if !isMap || row["tag"] != "column_set" || row["flex_mode"] != "flow" {
@@ -281,15 +267,11 @@ func linkRowItems(el any) (items []linkItem, ok bool) {
 			default:
 				return nil, false
 			}
-			if it, isLink := linkButton(b); isLink {
-				items = append(items, it)
-				continue
-			}
-			menu, isMenu := linkMenu(b)
-			if !isMenu {
+			it, isLink := linkButton(b)
+			if !isLink {
 				return nil, false
 			}
-			items = append(items, menu...)
+			items = append(items, it)
 		}
 	}
 	return items, true
@@ -325,29 +307,6 @@ func plainContent(v any) string {
 		return s
 	}
 	return ""
-}
-
-// linkMenu is the links of b when it is a "more" menu of links only.
-func linkMenu(b Button) ([]linkItem, bool) {
-	if b["tag"] != "overflow" {
-		return nil, false
-	}
-	opts, _ := b["options"].([]any)
-	var items []linkItem
-	for _, raw := range opts {
-		o, isMap := raw.(map[string]any)
-		if !isMap {
-			return nil, false
-		}
-		mu, _ := o["multi_url"].(map[string]any)
-		u, _ := mu["url"].(string)
-		if u == "" {
-			return nil, false
-		}
-		pc, _ := mu["pc_url"].(string)
-		items = append(items, linkItem{plainContent(o["text"]), u, pc})
-	}
-	return items, len(items) > 0
 }
 
 // Form adds a form: its fields (Input, Select, MarkdownBlock) and the submit buttons under them.
@@ -410,14 +369,18 @@ var (
 	inlineRe = lazyre.New("`[^`\n]+`")
 	// A list item's line: its indentation, its marker ("- ", "* ", "+ ", "1. ", "1) ") and what follows it.
 	listItemRe = lazyre.New(`^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+\S`)
+	// A GitHub Flavored Alert blockquote marker (Feishu CardKit renders [!NOTE] verbatim unless rewritten).
+	// CommonMark blockquotes allow at most 3 leading spaces; 4+ spaces or leading tabs start an indented code block.
+	alertLineRe = lazyre.New(`(?i)^( {0,3}>[ \t]*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*))?$`)
 )
 
 // CardMarkdown turns GitHub Markdown (a model's answer) into what a card shows as written: outside code, "<" is
 // escaped, since cards read <at>, <font>, <link>… as their own tags (and drop what they do not know); an autolink
-// (<https://…>, <mailto:…>) becomes a card link first; and a list is nested the way cards nest it (listIndent). The
-// assistant's persona-card charts are written as numbers first (PersonaCards).
+// (<https://…>, <mailto:…>) becomes a card link first; GitHub blockquote alerts become bold labels; and a list is
+// nested the way cards nest it (listIndent). The assistant's persona-card charts are written as numbers first
+// (PersonaCards).
 func CardMarkdown(s string) string {
-	s = listIndent(PersonaCards(s))
+	s = listIndent(rewriteAlerts(PersonaCards(s)))
 	var b strings.Builder
 	last := 0
 	for _, loc := range fenceRe.FindAllStringIndex(s, -1) {
@@ -480,6 +443,54 @@ func listIndent(s string) string {
 			levels = append(levels, w)
 		}
 		lines[i] = strings.Repeat("    ", len(levels)-1) + rest
+	}
+	return strings.Join(lines, "\n")
+}
+
+func alertTitle(kind string) string {
+	switch strings.ToUpper(kind) {
+	case "NOTE":
+		return "Note"
+	case "TIP":
+		return "Tip"
+	case "IMPORTANT":
+		return "Important"
+	case "WARNING":
+		return "Warning"
+	case "CAUTION":
+		return "Caution"
+	default:
+		return kind
+	}
+}
+
+// rewriteAlerts converts GitHub Flavored Alert blockquote markers outside fenced code blocks into bold labels
+// that Feishu CardKit Markdown renders cleanly instead of showing raw `[!WARNING]` tokens.
+func rewriteAlerts(s string) string {
+	lines := strings.Split(s, "\n")
+	fence := ""
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if f := fenceMarker(t); f != "" {
+			fence = f
+			continue
+		}
+		m := alertLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		label := m[1] + "**" + alertTitle(m[2]) + ":**"
+		if rest := strings.TrimSpace(m[3]); rest != "" {
+			lines[i] = label + " " + rest
+		} else {
+			lines[i] = label
+		}
 	}
 	return strings.Join(lines, "\n")
 }

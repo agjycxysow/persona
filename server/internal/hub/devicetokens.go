@@ -185,6 +185,10 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 		p, ok, _, _, _ := h.authorizeExtension(ctx, tok, nil)
 		return p, ok, nil
 	}
+	if strings.HasPrefix(tok, viewLinkPrefix) { // short-lived read-only view link (view_links.go)
+		p, ok := h.lookupViewLink(tok)
+		return p, ok, nil
+	}
 	if h.store == nil {
 		return principal{}, false, nil
 	}
@@ -485,7 +489,8 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 			ok, err = h.store.RedeemPairToken(r.Context(), p.PairHash, dt, hashToken(tok))
 			if err == nil && !ok {
 				failures := 0
-				if h.sourceOf(r) == sourcePublic {
+				// A member that forwarded the request already counts the 401 against the source (peer_http.go memberForward).
+				if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourcePublic {
 					failures = h.devtok.failures.fail(authSourceKey(r), time.Now(), h.cfg.Security)
 				}
 				h.securityError(w, r, http.StatusUnauthorized, "", failures)
@@ -713,6 +718,7 @@ func (h *Hub) revoked(id string) {
 			delete(h.wokeAt, deviceID)
 		}
 	}
+	delete(h.clientOS, id)
 	delete(h.rings.devices, id) // its kept notify events (notifyring.go)
 	var gone []*client
 	for c := range h.clients {

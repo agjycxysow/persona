@@ -3,7 +3,8 @@
 // re-render with it, and still follows the plan and the todo it shows through its own selectors.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { FeedItem, TaskPlan } from "../../lib/feed";
 import type { Todo } from "../../lib/todos";
 
@@ -44,6 +45,7 @@ vi.mock("../../ui/AssistantCard", async (orig) => ({
 import { useFeed } from "../../lib/feed";
 import { refreshTodos } from "../../lib/store";
 import { FeedLineView } from "./Tasks";
+beforeAll(() => loadPages(), 60_000);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -152,6 +154,30 @@ describe("FeedLineView in the main chat", () => {
     expect(host.querySelector('input[type="checkbox"]')).toBeNull();
     expect(host.querySelector('button[data-handoff-card="todo:t-repeat"]')).not.toBeNull();
     expect(document.body.textContent).not.toContain("Use agent_send");
+  });
+
+  it("shows the automatic dispatch refusal until the same plan links to a running Agent", async () => {
+    const settled = { ...plan("Check the build", "started"), id: "p-retried" };
+    const reason = "An existing task already covers this work.";
+    const refused = { ...settled, tasks: [{ ...settled.tasks[0]!, error: reason }] };
+    const failedItem = item({ id: "f-retried", ref: settled.id, kind: "plan", body: { plan: refused } });
+    emit("assistant_feed", { item: failedItem });
+    act(() => root.render(<Chat items={[failedItem]} />));
+
+    const failed = host.querySelector("[data-handoff-card]");
+    expect(failed?.tagName).toBe("DIV");
+    expect(failed?.querySelector("[data-handoff-failure]")?.textContent).toContain(reason);
+    expect(failed?.querySelector("[data-handoff-wake]")).toBeNull();
+    expect(host.querySelector("[data-plan-actions]")).toBeNull();
+
+    todos.list = [{ ...todo("Check the build"), id: "t-retried", agents: [{ machine_id: "box", session_id: "retry-worker", linked_at: now }] }];
+    await act(() => refreshTodos());
+    emit("task_plan", { plan: { ...settled, tasks: [{ ...settled.tasks[0]!, todo_id: "t-retried" }] } });
+
+    expect(host.querySelectorAll("[data-handoff-card]")).toHaveLength(1);
+    expect(host.querySelector('button[data-handoff-card="box/retry-worker"] [data-handoff-wake="started"]')).not.toBeNull();
+    expect(host.querySelector("[data-handoff-failure]")).toBeNull();
+    expect(host.querySelector("[data-plan-actions]")).toBeNull();
   });
 
   it("draws an open plan from the item's own body when the store has none (#8193)", () => {

@@ -135,4 +135,16 @@ class SummaryRowsTest {
         assertEquals("priority", kept.serviceTier)
         assertEquals(tiers, kept.serviceTiers)
     }
+
+    @Test fun summaryRowKeepsAndClearsAutoDegraded() {
+        val old = full.copy(permissionMode = "bypassPermissions", autoDegraded = true)
+        val stillDegraded = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, autoDegraded = true)
+            .keepingDetails(old)
+        assertEquals("bypassPermissions", stillDegraded.permissionMode)
+        assertEquals(true, stillDegraded.autoDegraded)
+
+        val cleared = Session(machineId = "mac", sessionId = "c1", assistant = true, waiting = false, autoDegraded = false)
+            .keepingDetails(old)
+        assertEquals(false, cleared.autoDegraded)
+    }
 }

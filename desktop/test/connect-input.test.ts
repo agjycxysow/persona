@@ -12,6 +12,13 @@ test("persona://pair link extracts Hub URL, #token fragment for 1-step login, an
   assert.equal(parsed.hub.url.href, "https://192.0.2.10:18662/");
   assert.equal(parsed.initialURL, "https://192.0.2.10:18662/#token=jp_one_step");
   assert.deepEqual(parsed.pin, { origin: "https://192.0.2.10:18662", fp: SAMPLE_FP });
+
+  const subpath = parseConnectInput(`persona://pair?url=http%3A%2F%2F192.0.2.10%3A18660%2Fpersona&tls=18662&fp=${SAMPLE_FP}&token=jp_subpath`);
+  assert.equal(subpath.kind, "hub");
+  assert.equal(subpath.hub.url.href, "https://192.0.2.10:18662/persona/");
+  assert.equal(subpath.hub.prefix, "/persona/");
+  assert.equal(subpath.initialURL, "https://192.0.2.10:18662/persona/#token=jp_subpath");
+  assert.deepEqual(subpath.pin, { origin: "https://192.0.2.10:18662", fp: SAMPLE_FP });
 });
 
 test("persona://pair behind HTTPS reverse proxy uses system trust without pinning", () => {

@@ -367,8 +367,8 @@ func TestTodosV2ProjectionUnifyTasksSnapshot(t *testing.T) {
 	}
 
 	// Can-wait decision: within 24h SLA -> not owner_decides; past 24h SLA -> owner_decides.
-	canWaitFresh := &todoAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-6 * time.Hour), ForBriefing: true}
-	canWaitAged := &todoAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-30 * time.Hour), ForBriefing: true}
+	canWaitFresh := &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-6 * time.Hour), ForBriefing: true}}
+	canWaitAged := &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: "Choose option", AskedAt: now.Add(-30 * time.Hour), ForBriefing: true}}
 	plainTodo := Todo{ID: "todo_cw", Title: "Can wait task", CreatedAt: now.Add(-40 * time.Hour), UpdatedAt: now.Add(-6 * time.Hour)}
 	if rule, _ := snapshotDoneRuleWithConfig(plainTodo, nil, canWaitFresh, nil, nil, now, time.UTC, cfgV2); rule == ruleOwnerDecides {
 		t.Fatalf("todos_v2=true can_wait within 24h SLA must not escalate to %q", ruleOwnerDecides)
@@ -451,7 +451,7 @@ func TestTodosV2ChildSummaryExcludesSomedayAndDeferredAttention(t *testing.T) {
 		{Phase: assistantwire.TodoPhaseDone, Section: assistantwire.TodoListSectionJustFinished},
 	}
 	populateTodoChildSummaries(items, views)
-	want := todoChildSummary{Total: 5, Open: 3, NeedsYou: 1, Done: 1}
+	want := assistantwire.TodoChildSummary{Total: 5, Open: 3, NeedsYou: 1, Done: 1}
 	if got := items[0].ChildSummary; got == nil || *got != want {
 		t.Fatalf("child_summary = %+v, want %+v", got, want)
 	}
@@ -549,14 +549,14 @@ func TestTodosV2ProjectionUnifyParentChildSummary(t *testing.T) {
 	if gotParent.ChildSummary == nil {
 		t.Fatalf("expected non-nil child_summary on parent goal under todos_v2=true")
 	}
-	wantParent := todoChildSummary{Total: 5, Open: 3, NeedsYou: 1, Working: 1, Done: 2}
+	wantParent := assistantwire.TodoChildSummary{Total: 5, Open: 3, NeedsYou: 1, Working: 1, Done: 2}
 	if *gotParent.ChildSummary != wantParent {
 		t.Fatalf("parent child_summary: want %+v, got %+v", wantParent, *gotParent.ChildSummary)
 	}
 
 	// childOpen has 1 direct grandchild -> gets its own child_summary (and grandchild is NOT double-counted on parent).
 	gotChildOpen := byID[childOpen.ID]
-	if gotChildOpen.ChildSummary == nil || *gotChildOpen.ChildSummary != (todoChildSummary{Total: 1, Open: 1}) {
+	if gotChildOpen.ChildSummary == nil || *gotChildOpen.ChildSummary != (assistantwire.TodoChildSummary{Total: 1, Open: 1}) {
 		t.Fatalf("childOpen child_summary: want {Total:1 Open:1}, got %+v", gotChildOpen.ChildSummary)
 	}
 
@@ -602,7 +602,7 @@ func TestTodosV2ProjectionUnifyParentChildSummary(t *testing.T) {
 			if item.DoneAt != nil {
 				t.Fatalf("parent with all children done must NOT be auto-closed")
 			}
-			if item.ChildSummary == nil || *item.ChildSummary != (todoChildSummary{Total: 1, Open: 0, Done: 1}) {
+			if item.ChildSummary == nil || *item.ChildSummary != (assistantwire.TodoChildSummary{Total: 1, Open: 0, Done: 1}) {
 				t.Fatalf("allDoneParent child_summary: want {Total:1 Done:1}, got %+v", item.ChildSummary)
 			}
 		}

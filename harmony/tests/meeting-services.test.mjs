@@ -56,7 +56,11 @@ async function isolated(t,fields) {
     const payload=req.url.includes('plugins') || req.url.includes('extensions') ? {plugins:[{id:'test',name:'Isolated service',contributes:{transcription:['speech']}}]} : state;
     res.setHeader('content-type','application/json');res.end(JSON.stringify(payload));
   });
-  await new Promise(r=>service.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>service.close(r)));
+  t.after(() => new Promise(resolve => {
+    service.close(resolve);
+    service.closeAllConnections();
+  }));
+  await new Promise(r=>service.listen(0,'127.0.0.1',r));
   const url='http://127.0.0.1:'+service.address().port;
   const repo={call:async(path,method='GET',body={},op,admit)=>{if(admit&&!admit())throw new Error('scope');return (await fetch(url+path,{method,body:method==='GET'?undefined:JSON.stringify(body)})).json();}};
   const cfg={scope:'local/A'},owner={connected:true,profile:{manager:'synthetic'},features:[],repo:()=>repo,connectionGeneration:()=>1,scope:()=>cfg.scope,

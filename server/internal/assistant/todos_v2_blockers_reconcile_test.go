@@ -192,14 +192,56 @@ func setBlockersTodosV2Flag(t *testing.T, s *Service, want, expected bool) {
 	}
 }
 
+func TestTodoBlockerReadinessRejectsUnavailablePrerequisites(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newQuietServiceOn(t, newMemBlockerStore())
+	candidate, err := s.createTodo(ctx, "Publish results", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	for _, tc := range []struct {
+		name      string
+		upstream  *Todo
+		satisfied bool
+	}{
+		{name: "missing"},
+		{name: "cancelled", upstream: &Todo{DoneAt: &at, DoneBy: db.DoneByCancelled}},
+		{name: "legacy review cancellation", upstream: &Todo{DoneAt: &at, DoneBy: db.DoneByReview,
+			Supervision: &Supervision{State: reviewCancelled}}},
+		{name: "failed start", upstream: &Todo{DoneAt: &at, StartError: "Launcher failed"}},
+		{name: "ordinary completion", upstream: &Todo{DoneAt: &at}, satisfied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const sourceID = "prerequisite"
+			if tc.upstream != nil {
+				upstream := *tc.upstream
+				upstream.ID = sourceID
+				s.todos.mu.Lock()
+				s.todos.todos[sourceID] = &upstream
+				s.todos.mu.Unlock()
+			}
+			for _, legacy := range []bool{false, true} {
+				edge := db.TodoBlockerRow{ID: "edge", TodoID: candidate.ID, Kind: topology.TodoDone,
+					TargetRef: sourceID, State: db.TodoBlockerStateSatisfied, LegacyAfter: legacy}
+				observed, _, err := s.blockerObservation(ctx, edge, nil)
+				if err != nil || (!observed.IsZero()) != tc.satisfied {
+					t.Fatalf("observation with legacy_after=%v: at=%v, err=%v", legacy, observed, err)
+				}
+				got, err := s.evaluateTodoReadiness(ctx, candidate, PlanTask{}, []db.TodoBlockerRow{edge}, true)
+				if err != nil || got.ready() != tc.satisfied {
+					t.Fatalf("readiness with legacy_after=%v: %+v, err=%v", legacy, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
-
-	if s.settings(ctx).todosV2On() {
-		t.Fatal("expected todos_v2 default to be false")
-	}
 
 	task, err := s.createTodo(ctx, "Wait on external PR", "", "conv1", "")
 	if err != nil {
@@ -241,7 +283,6 @@ func TestTodosV2BlockersBypassWhenFlagOff(t *testing.T) {
 func TestTodosV2BlockersExternalPRAutoWakeAndSharedAggregation(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	prereq, err := s.createTodo(ctx, "Upstream fix", "", "conv1", "")

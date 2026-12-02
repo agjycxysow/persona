@@ -12,6 +12,7 @@ import androidx.compose.ui.res.stringResource
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.SpaceOrderRef
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.domain.engines.Engines
@@ -37,9 +38,12 @@ internal fun MachineSpacesScreen(
     onOpenSpace: (AgentSpace) -> Unit,
     onOpenAgent: (AgentSession) -> Unit,
     sessions: List<Session> = emptyList(),
+    spaceOrder: List<SpaceOrderRef>? = null,
     onOpenSide: ((AgentSession, SessionKey) -> Unit)? = null,
 ) {
-    val shown = remember(rows, machineId, preferences.pins, preferences.mutes) { machineProjects(rows, machineId, preferences.pins, preferences.mutes) }
+    val shown = remember(rows, machineId, preferences.pins, preferences.mutes, spaceOrder) {
+        machineProjects(rows, machineId, preferences.pins, preferences.mutes, spaceOrder)
+    }
     val visibleSessions = remember(sessions, preferences) { sessions.map { it.listSession(preferences).session } }
     val visibleSessionsByKey = remember(visibleSessions) { visibleSessions.associateBy { it.key } }
     val resources = agentResources()

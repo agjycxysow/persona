@@ -32,6 +32,9 @@ type Profile struct {
 	// Attention is the attention mode the user set (attention.go, #13503), which the hub's push filter reads; nil (an
 	// older manager, or never set) is normal. The hub reads its end itself (Attention.Effective).
 	Attention *Attention `json:"attention,omitempty"`
+	// SupervisedTasksQuietUnread opts supervised task Agent sessions (agent_start / task_plan) out of Unread and
+	// agent_done notifications unless escalated (needs_you) or personally replied to by the owner. Default false.
+	SupervisedTasksQuietUnread bool `json:"supervised_tasks_quiet_unread,omitempty"`
 }
 
 // LabsEventType is the client event discriminator for Labs receipts.
@@ -136,7 +139,7 @@ const (
 	DeviceAssistantWarm = "assistant.warm"
 	// DeviceAssistantMemory: {op, cwd, name?, content?} → the memory files (op list) or {}.
 	DeviceAssistantMemory = "assistant.memory"
-	// DeviceAssistantCompact: {session_id, only_running?} → {}; only_running refuses not_running instead of starting a
+	// DeviceAssistantCompact: {session_id, only_running?, lang?} → {}; only_running refuses not_running instead of starting a
 	// process that is not running (an older node ignores it and starts one).
 	DeviceAssistantCompact = "assistant.compact"
 	// DeviceAssistantHandoff: {session_id} → {summary, recent}: what a main conversation leaves for the next one.
@@ -164,14 +167,17 @@ type StartParams struct {
 	Text                string        `json:"text"`
 	Images              []proto.Image `json:"images,omitempty"`
 	Launcher            string        `json:"launcher,omitempty"`
+	Runtime             string        `json:"runtime,omitempty"` // explicit execution identity; Launcher is a legacy boundary hint
+	Channel             string        `json:"channel,omitempty"`
 	Model               string        `json:"model,omitempty"`      // the first message's model, picked as a message's is (#5033)
 	ConfigDir           string        `json:"config_dir,omitempty"` // Claude profile on the target machine; "" private, "legacy" old resolution, "default" unset
 	PermissionMode      string        `json:"permission_mode,omitempty"`
 	Effort              string        `json:"effort,omitempty"`
 	// ServiceTier: the native speed for a new Codex conversation, acknowledged before its first turn. Independent of Effort.
-	ServiceTier string `json:"service_tier,omitempty"`
-	Purpose     string `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
-	MachineID   string `json:"machine_id,omitempty"` // "" is the assistant's machine
+	ServiceTier  string                    `json:"service_tier,omitempty"`
+	Orchestrator *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
+	Purpose      string                    `json:"purpose,omitempty"`    // the model configuration's purpose; "" is the main chat's
+	MachineID    string                    `json:"machine_id,omitempty"` // "" is the assistant's machine
 	// Space: "health" starts it in the health space (its own directory, instructions and memory, docs/assistant/health.md);
 	// "" is the assistant's own.
 	Space string `json:"space,omitempty"`

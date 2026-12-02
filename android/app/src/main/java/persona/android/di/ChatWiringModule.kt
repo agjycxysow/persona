@@ -76,7 +76,8 @@ object ChatWiringModule {
                 allMachines.filter { persona.core.contracts.GroupKeys.namespaceOf(it.id) == selectedNamespace }
             }
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
-                active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello, chatContent = { key, options ->
+                active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
+                connection = active.connection, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,

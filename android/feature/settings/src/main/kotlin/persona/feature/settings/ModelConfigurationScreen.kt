@@ -19,6 +19,8 @@ import persona.core.contracts.api.ProviderSetup
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
 import persona.core.navigation.LocalDetailKey
 import persona.core.navigation.ModelPurposeRoute
 import kotlinx.coroutines.launch
@@ -60,6 +62,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     }
     val default = LocalManagerRoster.current?.defaultManagerId
     val scopedModels = remember(models, owner, default) { models.namingOwner(owner, default) }
+    val scopedProviders = remember(providers, owner, default) { providers?.namingOwner(owner, default) }
     val model = remember(scopedModels) { ModelCatalogModel(scopedModels) }
     val profilesModel = remember(scopedModels) { ModelProfilesModel(scopedModels) }
     val state by model.state.collectAsState()
@@ -70,10 +73,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     var query by remember { mutableStateOf("") }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var selectedProfileId by rememberSaveable(owner) { mutableStateOf<String?>(null) }
-    var editingProfile by rememberSaveable(owner) { mutableStateOf(false) }
-    var confirmingApply by rememberSaveable(owner) { mutableStateOf(false) }
-    var editRevision by rememberSaveable(owner) { mutableLongStateOf(0L) }
-    var editSyncKey by rememberSaveable(owner) { mutableIntStateOf(0) }
+    var creatingProfile by rememberSaveable(owner) { mutableStateOf(false) }
     // "New model provider" opens over this page (`debug.newProvider` opens it for captures).
     var adding by remember { mutableStateOf<String?>(if (providers != null) NewProviderPreview.take() else null) }
     var executionSubpage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
@@ -110,178 +110,23 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         return
     }
     val profilesView = profilesState.view
-    val selectedProfile = selectedProfileId?.let { id -> profilesView?.profiles?.firstOrNull { it.id == id } }
     val activeProfile = profilesView?.active?.takeIf(String::isNotBlank)?.let { activeId ->
         profilesView.profiles.firstOrNull { it.id == activeId }
     }
-    if (selectedProfile != null) {
-        if (editingProfile) {
-            ModelProfileEditorPage(
-                profile = selectedProfile,
-                revision = editRevision,
-                syncKey = editSyncKey,
-                catalog = state.catalog,
-                busyAction = profilesState.busyAction,
-                error = profilesState.actionError ?: profilesState.error,
-                conflict = profilesState.conflict,
-                onSave = { input ->
-                    val _ = scope.launch {
-                        if (profilesModel.save(selectedProfile.id, input)) {
-                            editRevision = profilesModel.state.value.view?.revision ?: editRevision
-                            editSyncKey++
-                            editingProfile = false
-                            feedback?.notice(res.getString(R.string.settings_model_profiles_saved))
-                            model.load()
-                        }
-                    }
-                },
-                onCapture = {
-                    val _ = scope.launch {
-                        if (profilesModel.capture(selectedProfile, revision = editRevision)) {
-                            editRevision = profilesModel.state.value.view?.revision ?: editRevision
-                            editSyncKey++
-                            feedback?.notice(res.getString(R.string.settings_model_profiles_captured))
-                            model.load()
-                        }
-                    }
-                },
-                onReload = {
-                    val _ = scope.launch {
-                        profilesModel.clearErrors()
-                        val fresh = profilesModel.load()
-                        if (fresh != null) {
-                            editRevision = fresh.revision
-                            editSyncKey++
-                        }
-                    }
-                },
-                onBack = {
-                    if (!profilesState.busy) {
-                        editingProfile = false
-                        profilesModel.clearErrors()
-                    }
-                },
-            )
-        } else if (confirmingApply) {
-            ModelProfileApplyConfirmPage(
-                profile = selectedProfile,
-                activeProfile = activeProfile,
-                catalog = state.catalog,
-                busyAction = profilesState.busyAction,
-                error = profilesState.actionError ?: profilesState.error,
-                conflict = profilesState.conflict,
-                onCaptureActiveAndApply = {
-                    val activeTarget = activeProfile
-                    if (activeTarget != null) {
-                        val _ = scope.launch {
-                            when (profilesModel.captureActiveAndApply(activeTarget, selectedProfile)) {
-                                CaptureAndApplyResult.Applied -> {
-                                    confirmingApply = false
-                                    selectedProfileId = null
-                                    editingProfile = false
-                                    feedback?.notice(
-                                        res.getString(
-                                            R.string.settings_model_profiles_captured_and_applied,
-                                            activeTarget.displayName,
-                                            selectedProfile.displayName,
-                                        ),
-                                    )
-                                    model.load()
-                                }
-                                CaptureAndApplyResult.ApplyFailedAfterCapture -> model.load()
-                                CaptureAndApplyResult.CaptureFailed -> Unit
-                            }
-                        }
-                    }
-                },
-                onApplyDirect = {
-                    val _ = scope.launch {
-                        if (profilesModel.apply(selectedProfile.id)) {
-                            confirmingApply = false
-                            selectedProfileId = null
-                            editingProfile = false
-                            feedback?.notice(res.getString(R.string.settings_model_profiles_applied, selectedProfile.displayName))
-                            model.load()
-                        }
-                    }
-                },
-                onCaptureCurrent = {
-                    val _ = scope.launch {
-                        if (profilesModel.capture(selectedProfile)) {
-                            confirmingApply = false
-                            feedback?.notice(res.getString(R.string.settings_model_profiles_captured))
-                            model.load()
-                        }
-                    }
-                },
-                onReload = {
-                    val _ = scope.launch {
-                        profilesModel.clearErrors()
-                        val _ = profilesModel.load()
-                    }
-                },
-                onCancel = {
-                    if (!profilesState.busy) {
-                        confirmingApply = false
-                        profilesModel.clearErrors()
-                    }
-                },
-            )
-        } else {
-            ModelProfileDetailPage(
-                profile = selectedProfile,
-                catalog = state.catalog,
-                busyAction = profilesState.busyAction,
-                error = profilesState.actionError ?: profilesState.error,
-                conflict = profilesState.conflict,
-                onBack = {
-                    if (!profilesState.busy) {
-                        selectedProfileId = null
-                        editingProfile = false
-                        confirmingApply = false
-                        profilesModel.clearErrors()
-                    }
-                },
-                onEdit = {
-                    profilesModel.clearErrors()
-                    confirmingApply = false
-                    editRevision = profilesState.view?.revision ?: 0L
-                    editSyncKey++
-                    editingProfile = true
-                },
-                onApply = {
-                    val drift = profileApplyDrift(selectedProfile, activeProfile)
-                    if (drift.hasDrift) {
-                        profilesModel.clearErrors()
-                        confirmingApply = true
-                    } else {
-                        val _ = scope.launch {
-                            if (profilesModel.apply(selectedProfile.id)) {
-                                selectedProfileId = null
-                                editingProfile = false
-                                confirmingApply = false
-                                feedback?.notice(res.getString(R.string.settings_model_profiles_applied, selectedProfile.displayName))
-                                model.load()
-                            }
-                        }
-                    }
-                },
-                onCapture = {
-                    val _ = scope.launch {
-                        if (profilesModel.capture(selectedProfile)) {
-                            feedback?.notice(res.getString(R.string.settings_model_profiles_captured))
-                            model.load()
-                        }
-                    }
-                },
-                onReload = {
-                    val _ = scope.launch {
-                        profilesModel.clearErrors()
-                        val _ = profilesModel.load()
-                    }
-                },
-            )
-        }
+    if (creatingProfile || (selectedProfileId != null && profilesView?.profiles?.any { it.id == selectedProfileId } == true)) {
+        ModelProfileFlowHost(
+            profilesModel = profilesModel,
+            catalogModel = model,
+            profilesState = profilesState,
+            catalog = state.catalog,
+            scopedModels = scopedModels,
+            scopedProviders = scopedProviders,
+            owner = owner,
+            creatingProfile = creatingProfile,
+            onCloseCreate = { creatingProfile = false },
+            selectedProfileId = selectedProfileId,
+            onClearSelected = { selectedProfileId = null },
+        )
         return
     }
     val catalog = state.catalog
@@ -302,6 +147,21 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         item("search") {
             JSearchField(query, { query = it }, stringResource(R.string.settings_src_model_search), Modifier.padding(top = Tokens.Space.s))
         }
+        if (catalog != null && query.isBlank()) {
+            effectiveOverviewSection(
+                res = res,
+                catalog = catalog,
+                activeProfile = activeProfile,
+                resettingPurposeId = state.resettingPurposeId,
+                onResetOverride = { purpose ->
+                    scope.launch {
+                        if (model.resetOverride(purpose)) {
+                            feedback?.notice(res.getString(R.string.settings_src_model_pinned_reset_done, purpose.displayName))
+                        }
+                    }
+                },
+            )
+        }
         modelProfilesSection(
             res = res,
             state = profilesState,
@@ -309,8 +169,6 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             onSelect = { profile ->
                 profilesModel.clearErrors()
                 selectedProfileId = profile.id
-                editingProfile = false
-                confirmingApply = false
             },
             onRollback = {
                 scope.launch {
@@ -321,6 +179,18 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
                 }
             },
             onRetry = { scope.launch { profilesModel.load() } },
+            onCreate = {
+                profilesModel.clearErrors()
+                creatingProfile = true
+            },
+            onDeactivate = {
+                scope.launch {
+                    if (profilesModel.deactivate()) {
+                        feedback?.notice(res.getString(R.string.settings_model_profiles_deactivated))
+                        model.load()
+                    }
+                }
+            },
         )
         when {
             state.unsupported -> item("unsupported") {
@@ -379,24 +249,26 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
 /** One AI use: what is in effect, and its own provider, model and effort (blank: inherit). */
 @Composable
 fun ModelPurposePage(models: ModelConfiguration?, purposeId: String, onBack: () -> Unit, providers: ProviderSetup? = null, manager: String? = null,
-    machines: List<Machine> = emptyList()) {
+    machines: List<Machine> = emptyList(), onOpenOrigin: ((String) -> Unit)? = null) {
     val owner = manager?.takeIf(String::isNotBlank) ?: LocalManagerRoster.current?.defaultManagerId
         ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER
     val default = LocalManagerRoster.current?.defaultManagerId
     key(models, purposeId, owner) {
-        ModelPurposeDetails(models, purposeId, onBack, remember(providers, owner, default) { providers?.namingOwner(owner, default) }, owner, machines)
+        ModelPurposeDetails(models, purposeId, onBack, remember(providers, owner, default) { providers?.namingOwner(owner, default) }, owner, machines, onOpenOrigin)
     }
 }
 
 @Composable
 private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, onBack: () -> Unit, providers: ProviderSetup?, owner: String,
-    machines: List<Machine>) {
+    machines: List<Machine>, onOpenOrigin: ((String) -> Unit)?) {
     if (models == null) {
         JListPage(title = stringResource(R.string.settings_src_model_title), onBack = onBack) { item { JNotice(stringResource(R.string.settings_src_model_demo)) } }
         return
     }
     val default = LocalManagerRoster.current?.defaultManagerId
-    val model = remember(models, purposeId, owner, default) { ModelPurposeModel(models.namingOwner(owner, default), purposeId) }
+    val model = remember(models, purposeId, owner, default, providers) {
+        ModelPurposeModel(models.namingOwner(owner, default), purposeId, providers)
+    }
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
     val feedback = LocalAppFeedback.current
@@ -422,7 +294,7 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
     JListPage(title = purpose?.displayName ?: stringResource(R.string.settings_src_model_title), onBack = onBack, largeTitle = false, bottomBar = if (purpose == null) null else ({
         Row(Modifier.fillMaxWidth().padding(horizontal = pagePadding, vertical = Tokens.Space.s)) {
             JButton(stringResource(R.string.settings_src_save), { save(false) }, Modifier.fillMaxWidth(), loading = state.busy,
-                enabled = !state.busy && !state.conflict && !(state.candidateChanged && state.candidateProblem != null))
+                enabled = !state.busy && !state.conflict && !state.invalidModelDraft && !state.orchestratorProblem && !(state.candidateChanged && state.candidateProblem != null))
         }
     })) {
         item("manager") { ModelConfigurationOwner(owner) }
@@ -432,12 +304,13 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
             item("about") { SettingsCaption(about, Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.s).testTag("model-purpose-about")) }
         }
         if (purpose != null) {
-            effective(res, purpose, state)
+            effective(res, purpose, state, onOpenOrigin)
             extensionCandidates(state, requestedOpen, onRequested = { requestedOpen = !requestedOpen },
                 onEdit = { model.edit(state.draft.copy(candidates = it)) })
             form(res, purpose, state, onProvider = { choosingProvider = true }, onEffort = { choosingEffort = true },
                 onPermissionMode = { choosingPermissionMode = true }, onEdit = model::edit, onRestore = { save(true) },
-                onPickModel = { pickingModel = true }, onRetryModels = { scope.launch { model.loadModels(refresh = true) } })
+                onPickModel = { pickingModel = true }, onRetryModels = { scope.launch { model.loadModels(refresh = true) } },
+                onOpenOrigin = onOpenOrigin)
         }
         state.error?.let { error ->
             item("error") {
@@ -452,10 +325,12 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
     val modelList = state.modelList
     if (pickingModel && modelList != null && modelList.locked == null) {
         val provider = state.provider?.displayName.orEmpty()
+        val isApi = state.provider?.kind == "api"
         val machine = modelList.machine.ifBlank { null }
         val inherit = state.draft.provider.isEmpty()
         JModelSheet(
             note = when {
+                isApi -> stringResource(R.string.settings_src_model_sheet_note_api, provider)
                 machine == null && inherit -> stringResource(R.string.settings_src_model_sheet_note_inherit, provider)
                 machine == null -> stringResource(R.string.settings_src_model_sheet_note_default, provider)
                 inherit -> stringResource(R.string.settings_src_model_sheet_note_inherit_from, provider, machine)
@@ -463,8 +338,10 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
             },
             models = modelList.models, selected = state.draft.model, defaultDetail = state.defaultModelDetail,
             loading = state.models.loading, error = state.models.error?.text(),
-            onPick = { model.edit(state.draft.copy(model = it)) }, onRefresh = { scope.launch { model.loadModels(refresh = true) } },
+            onPick = { model.edit(state.draftPickingModel(it)) }, onRefresh = { scope.launch { model.loadModels(refresh = true) } },
             onDismiss = { pickingModel = false }, custom = true,
+            acceptsCustomId = { ModelPanel.typedModelId(it) != null },
+            suggestCustomId = { ModelPanel.suggestModelId(it, modelList.models) },
         )
     }
     if (choosingProvider && purpose != null) JActionSheet(providerOptions(res, purpose, state.detail?.providers.orEmpty(), state.draft.provider).map { option ->
@@ -472,20 +349,32 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
     } + listOfNotNull(providers?.let {
         JAction(stringResource(R.string.settings_src_provider_new_more), icon = PhIcons.Plus, separatorBefore = true, onClick = { adding = true })
     }), { choosingProvider = false }, title = stringResource(R.string.settings_src_model_provider))
-    if (choosingEffort && purpose != null) {
-        val efforts = ModelProfileRules.EFFORT_LEVELS
+    if (choosingEffort && purpose != null && showsEffort(purpose, state.provider, isOrchestrator = state.isOrchestratorActive)) {
+        val effectiveModelId = state.draft.model.trim().ifEmpty {
+            if (state.draft.provider.isEmpty() || state.draft.provider == purpose.effectiveResolved?.provider) {
+                purpose.effectiveResolved?.model ?: purpose.effective.model.orEmpty()
+            } else {
+                ""
+            }
+        }
+        val sameResolvedTarget =
+            (state.draft.provider.isEmpty() || state.draft.provider == purpose.effectiveResolved?.provider) &&
+                (state.draft.model.isEmpty() || state.draft.model == purpose.effectiveResolved?.model)
+        val efforts = filteredEffortLevels(
+            modelId = effectiveModelId,
+            models = state.modelList?.models.orEmpty(),
+            resolvedEfforts = purpose.effectiveResolved?.modelEfforts?.takeIf { sameResolvedTarget },
+            currentEffort = state.draft.effort,
+        )
+        val defaultEffort = purposeDefaultEffort(purpose, state.draft.provider, state.draft.model, state.modelList)
         val current = state.draft.effort
         val actions = listOf(
-            JAction(stringResource(R.string.settings_src_model_follow_default), checked = current.isEmpty(),
+            JAction(followDefaultEffortLabel(res, defaultEffort), checked = current.isEmpty(),
                 onClick = { model.edit(state.draft.copy(effort = "")) })
         ) + efforts.map { level ->
             JAction(effortDisplayLabel(res, level), checked = current == level,
                 onClick = { model.edit(state.draft.copy(effort = level)) })
-        } + listOfNotNull(
-            current.takeIf { it.isNotEmpty() && it !in efforts }?.let { custom ->
-                JAction(custom, checked = true, onClick = {})
-            }
-        )
+        }
         JActionSheet(actions, { choosingEffort = false }, title = stringResource(R.string.settings_src_model_effort))
     }
     if (choosingPermissionMode && purpose != null) {
@@ -506,25 +395,109 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.effective(res: Resources, purpose: ModelPurpose, state: ModelPurposeState) {
+private fun androidx.compose.foundation.lazy.LazyListScope.effective(
+    res: Resources,
+    purpose: ModelPurpose,
+    state: ModelPurposeState,
+    onOpenOrigin: ((String) -> Unit)? = null,
+) {
     val providers = state.detail?.providers.orEmpty()
+    val resolved = purpose.effectiveResolved
+    val resolvedProviderId = resolved?.provider?.takeIf(String::isNotBlank)
+        ?: purpose.effective.provider?.takeIf(String::isNotBlank)
+    val providerValue = resolved?.providerName?.takeIf(String::isNotBlank)
+        ?: resolvedProviderId?.let { id ->
+            providers.firstOrNull { it.id == id }?.displayName ?: id
+        }
+        ?: res.getString(R.string.settings_src_state_not_configured)
+    val modelValue = resolvedModelDisplay(resolved)
+        ?: purpose.effective.model?.takeIf { it.isNotBlank() }
+        ?: res.getString(R.string.settings_src_model_provider_default)
+    val rawModelId = resolved?.model?.takeIf(String::isNotBlank)
+        ?: purpose.effective.model?.takeIf(String::isNotBlank)
+    val effectiveIsOrch = isOrchestratorModelForProvider(rawModelId, resolvedProviderId, providers)
+    val effectiveOrch = if (effectiveIsOrch) {
+        OrchestratorModelLogic.normalize(resolved?.orchestrator ?: purpose.effective.orchestrator)
+    } else null
+    val effortRaw = if (effectiveIsOrch) {
+        null
+    } else {
+        resolved?.effort?.takeIf(String::isNotBlank)
+            ?: purpose.effective.effort?.takeIf { it.isNotBlank() }
+    }
+    val catalogModels = state.modelList?.models.orEmpty()
+    val originLabel = resolved?.originLabel?.takeIf(String::isNotBlank)
+    val jumpAction = resolved?.jumpTarget?.let { target ->
+        onOpenOrigin?.takeIf { parseOriginJumpTarget(target) != null }?.let { cb -> { cb(target) } }
+    }
+    data class EffectiveRow(
+        val key: String,
+        val labelRes: Int,
+        val value: String,
+        val subtitle: String? = null,
+        val tag: String? = null,
+        val onClick: (() -> Unit)? = null,
+    )
     val rows = listOfNotNull(
-        R.string.settings_src_model_effective_provider to (purpose.effective.provider?.let { id -> providers.firstOrNull { it.id == id }?.displayName ?: id }
-            ?: res.getString(R.string.settings_src_state_not_configured)),
-        R.string.settings_src_model_effective_model to (purpose.effective.model?.takeIf { it.isNotBlank() } ?: res.getString(R.string.settings_src_model_provider_default)),
-        purpose.effective.effort?.takeIf { it.isNotBlank() }?.let { R.string.settings_src_model_effort to effortDisplayLabel(res, it) },
-        purpose.effective.permissionMode?.takeIf { it.isNotBlank() }?.let { R.string.settings_model_profiles_permission_mode to permissionModeDisplayLabel(res, it) },
-        purpose.status?.takeIf { it.isNotBlank() }?.let { R.string.settings_src_status_header to it },
+        EffectiveRow("provider", R.string.settings_src_model_effective_provider, providerValue),
+        EffectiveRow("model", R.string.settings_src_model_effective_model, modelValue),
+        effectiveOrch?.planner?.let { planner ->
+            EffectiveRow("orch-planner", R.string.settings_src_orch_planner, OrchestratorModelLogic.roleDisplayName(planner, catalogModels))
+        },
+        effectiveOrch?.executor?.let { executor ->
+            EffectiveRow("orch-executor", R.string.settings_src_orch_executor, OrchestratorModelLogic.roleDisplayName(executor, catalogModels))
+        },
+        effortRaw?.let { EffectiveRow("effort", R.string.settings_src_model_effort, effortDisplayLabel(res, it)) },
+        purpose.effective.permissionMode?.takeIf { it.isNotBlank() }?.let {
+            EffectiveRow("permission", R.string.settings_model_profiles_permission_mode, permissionModeDisplayLabel(res, it))
+        },
+        originLabel?.let {
+            EffectiveRow(
+                key = "origin",
+                labelRes = R.string.settings_src_model_origin,
+                value = it,
+                subtitle = resolved.originFile?.takeIf { file -> file.isNotBlank() && file !in it },
+                tag = "model-purpose-origin",
+                onClick = jumpAction,
+            )
+        },
+        purpose.status?.takeIf { it.isNotBlank() }?.let { EffectiveRow("status", R.string.settings_src_status_header, it) },
     )
     item("effective-title") { JSectionHeader(stringResource(R.string.settings_src_model_effective)) }
-    itemsIndexed(rows, key = { _, it -> "effective-${it.first}" }) { index, (label, value) ->
-        JGroupItem(GroupPosition.of(index, rows.size)) { JRow(stringResource(label), value = value) }
+    itemsIndexed(rows, key = { _, it -> "effective-${it.key}" }) { index, row ->
+        JGroupItem(GroupPosition.of(index, rows.size)) {
+            JRow(
+                title = stringResource(row.labelRes),
+                value = row.value,
+                subtitle = row.subtitle,
+                modifier = row.tag?.let { Modifier.testTag(it) } ?: Modifier,
+                chevron = row.onClick != null,
+                onClick = row.onClick,
+            )
+        }
+    }
+    resolved?.warning?.takeIf(String::isNotBlank)?.let { warning ->
+        val warningTarget = resolved.warningTarget ?: resolved.jumpTarget
+        val warningAction = warningTarget?.let { target ->
+            onOpenOrigin?.takeIf { parseOriginJumpTarget(target) != null }?.let { cb -> { cb(target) } }
+        }
+        item("effective-warning") {
+            JNotice(
+                text = warning,
+                modifier = Modifier.padding(top = Tokens.Space.s).testTag("model-purpose-warning"),
+                status = Status.NeedsYou,
+                actionLabel = if (warningAction != null) stringResource(R.string.settings_src_model_open_origin) else null,
+                onAction = warningAction,
+            )
+        }
     }
     agentsOverrideMode(res, purpose)?.let { mode ->
         item("agents-override-mode") { SettingsCaption(mode, Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.s)) }
     }
-    purpose.inheritedFrom?.takeIf { it.isNotBlank() }?.let { from ->
-        item("effective-note") { SettingsCaption(stringResource(R.string.settings_src_model_inherited_from, from), Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.s)) }
+    if (originLabel == null) {
+        purpose.inheritedFrom?.takeIf { it.isNotBlank() }?.let { from ->
+            item("effective-note") { SettingsCaption(stringResource(R.string.settings_src_model_inherited_from, from), Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.s)) }
+        }
     }
 }
 
@@ -532,7 +505,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
     res: Resources, purpose: ModelPurpose, state: ModelPurposeState, onProvider: () -> Unit,
     onEffort: () -> Unit, onPermissionMode: () -> Unit,
     onEdit: (persona.core.contracts.api.ModelConfigurationDraft) -> Unit, onRestore: () -> Unit,
-    onPickModel: () -> Unit, onRetryModels: () -> Unit,
+    onPickModel: () -> Unit, onRetryModels: () -> Unit, onOpenOrigin: ((String) -> Unit)? = null,
 ) {
     val draft = state.draft
     val editable = !state.busy
@@ -564,6 +537,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
                 placeholder = (if (purpose.kind == "plugin") stringResource(R.string.settings_src_model_follow_extension) else null) ?: state.provider?.model ?: purpose.effective.model
                     ?: stringResource(R.string.settings_src_model_follow_default),
                 singleLine = true, enabled = editable)
+            if (state.invalidModelDraft) {
+                ModelIdValidationNotice(
+                    suggestion = ModelPanel.suggestModelId(draft.model, state.modelList?.models.orEmpty()),
+                    modifier = Modifier.padding(top = Tokens.Space.xs),
+                    enabled = editable,
+                    onUseSuggestion = { onEdit(state.draftPickingModel(it)) },
+                )
+            }
             state.models.error?.takeIf { state.models.provider == state.listProvider && state.listProvider.isNotEmpty() }?.let { error ->
                 Row(Modifier.fillMaxWidth().padding(top = Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
                     JInlineStatus(stringResource(R.string.settings_src_model_list_failed, error.text()), Modifier.weight(1f), tone = InlineTone.Failed)
@@ -572,9 +553,42 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
             }
         }
     }
-    if (showsEffort(purpose, state.provider)) item("effort") {
+    if (state.picksModel) {
+        val localDefault = state.modelList?.localDefault
+        val localWarning = localDefault?.warning?.takeIf { it.isNotBlank() && it != purpose.effectiveResolved?.warning }
+        if (localWarning != null) {
+            item("local-default-warning") {
+                val target = localDefault.settingsTarget
+                val action = target?.let { t ->
+                    onOpenOrigin?.takeIf { parseOriginJumpTarget(t) != null }?.let { cb -> { cb(t) } }
+                }
+                JNotice(
+                    text = localWarning,
+                    modifier = Modifier.padding(top = Tokens.Space.s).testTag("model-purpose-local-warning"),
+                    status = Status.NeedsYou,
+                    actionLabel = if (action != null) stringResource(R.string.settings_src_model_open_origin) else null,
+                    onAction = action,
+                )
+            }
+        }
+    }
+    if (state.isOrchestratorActive) item("orchestrator") {
+        val defaults = state.resolvedOrchestratorDefaults
+        OrchestratorPickerSection(
+            config = draft.orchestrator,
+            models = state.modelList?.models.orEmpty(),
+            modifier = Modifier.padding(top = Tokens.Space.m),
+            defaultPlanner = defaults?.planner,
+            defaultExecutor = defaults?.executor,
+            enabled = editable,
+            testTagPrefix = "model-config-orchestrator",
+            onChange = { next -> onEdit(draft.copy(orchestrator = next)) },
+        )
+    }
+    if (showsEffort(purpose, state.provider, isOrchestrator = state.isOrchestratorActive)) item("effort") {
+        val defaultEffort = purposeDefaultEffort(purpose, draft.provider, draft.model, state.modelList)
         val effortLabel = draft.effort.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) }
-            ?: stringResource(R.string.settings_src_model_follow_default)
+            ?: followDefaultEffortLabel(res, defaultEffort)
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
             JRow(stringResource(R.string.settings_src_model_effort), value = effortLabel, enabled = editable, onClick = onEffort)
         }

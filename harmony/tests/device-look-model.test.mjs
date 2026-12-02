@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
+import { waitForRequest } from './support/test-resources.mjs';
 
 const files = new Map();
 const directories = new Set(['/']);
@@ -62,11 +63,14 @@ globalThis.deviceLookBoundary = {
   },
   async requestBytes(path) {
     calls.push(['bytes', path]);
-    if (imageGate) return imageGate.promise;
+    if (imageGate) { imageGate.started.resolve(); return imageGate.response; }
     return { data: png().buffer, contentType: 'image/png' };
   },
   reset() { files.clear(); directories.clear(); directories.add('/'); saved.clear(); calls.length = 0; imageGate = undefined; this.putError = false; this.putGate = undefined; this.getGate = undefined; this.decodeCalls = 0; },
-  gateImages(gate) { imageGate = gate; }
+  gateImages(gate) {
+    imageGate = { started: Promise.withResolvers(), response: gate.promise };
+    return imageGate.started.promise;
+  }
 };
 
 registerHooks({
@@ -228,12 +232,12 @@ test('forget purges unselected Hub copies, retains the selected image and device
 test('forget invalidates an image response already in flight before it can recreate a cache copy', async () => {
   deviceLookBoundary.reset();
   const gate = deferred();
-  deviceLookBoundary.gateImages(gate);
+  const started = deviceLookBoundary.gateImages(gate);
   const client = makeClient();
   const model = new DeviceLook();
   await model.initialize({ filesDir: '/private/app' });
   const pending = model.bind(client);
-  while (!calls.some((call) => call[0] === 'bytes')) await new Promise((resolve) => setImmediate(resolve));
+  await waitForRequest(started, pending);
   await model.forgetHub('profile-1', 'hub-1');
   gate.resolve({ data: png().buffer, contentType: 'image/png' });
   await pending;
@@ -279,8 +283,8 @@ test('identical package IDs and revisions from different Hubs remain independent
 });
 
 test('a late image response from a replaced repository cannot install a private copy',async()=>{
- deviceLookBoundary.reset();const gate=deferred();deviceLookBoundary.gateImages(gate);const client=makeClient(),model=new DeviceLook();await model.initialize({filesDir:'/private/app'});const pending=model.bind(client);
- while(!calls.some(call=>call[0]==='bytes'))await new Promise(resolve=>setImmediate(resolve));client.generation++;client.repository={transport:{}};gate.resolve({data:png().buffer,contentType:'image/png'});await pending;
+ deviceLookBoundary.reset();const gate=deferred();const started = deviceLookBoundary.gateImages(gate);const client=makeClient(),model=new DeviceLook();await model.initialize({filesDir:'/private/app'});const pending=model.bind(client);
+ await waitForRequest(started, pending);client.generation++;client.repository={transport:{}};gate.resolve({data:png().buffer,contentType:'image/png'});await pending;
  assert.equal(model.avatars.length,1);assert.equal([...files.keys()].some(path=>path.endsWith('.png')),false);assert.equal(model.avatarId,'persona');
 });
 

@@ -183,11 +183,13 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     expect(host.querySelector('[data-testid="scoped-filter-strip"]')).toBeNull();
     expect(host.querySelectorAll('[data-testid="agent-chatlist-row"]')).toHaveLength(2);
 
-    // Search as Code: off the list until turned on in the menu, then its plan bar, which closes it again
+    // Search as Code lives under Search in, not the root controls; its existing plan bar still opens and closes.
     await act(async () => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     await openFilterMenu();
+    expect(menuRow(t("lib-agent-filter.search_as_code"))).toBeUndefined();
+    await chooseRow(t("lib-agent-filter.search_in"));
     await chooseRow(t("lib-agent-filter.search_as_code"));
     expect(host.querySelector('[data-testid="search-as-code-plan"]')).not.toBeNull();
     await act(async () => {
@@ -271,9 +273,9 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     expect(classes(t("lib-agent-filter.filter"))).toEqual(expect.arrayContaining(["[@media(pointer:coarse)]:h-11", "[@media(pointer:coarse)]:min-w-11"]));
     expect(classes(t("sidebar.list_menu"))).toContain("[@media(pointer:coarse)]:size-11");
     expect(classes(t("sidebar.new_agent"))).toContain("[@media(pointer:coarse)]:size-11");
-    // the look on a pointer is the one it had
+    // Pointer-sized controls keep a 28 px box and a transparent 32 px hit area.
     expect(classes(t("lib-agent-filter.filter"))).toEqual(expect.arrayContaining(["h-5", "min-w-5"]));
-    expect(classes(t("sidebar.list_menu"))).toContain("size-5");
+    expect(classes(t("sidebar.list_menu"))).toEqual(expect.arrayContaining(["size-7", "before:absolute", "before:-inset-0.5", "before:content-['']"]));
   });
 });
 

@@ -55,7 +55,8 @@ data class AgentWorktree(
     val detached: Boolean = false,
     /** Exact source workspace, when known; its pin is independent of Persona's session/project pins. */
     val workspace: AgentWorkspace? = null,
-    val pinnedAt: Instant? = null,
+    /** Its native pin (its [workspace]'s, or Orca's for the worktree at its path, #19323), independent of Persona's pins. */
+    val pin: NativePin? = null,
     val hasChildren: Boolean = false,
 )
 
@@ -66,17 +67,39 @@ data class AgentRepo(
     internal val catalogProject: Boolean = false,
 ) {
     val members: List<AgentSession> get() = worktrees.flatMap { it.members }
-    val pinnedAt: Instant? get() = worktrees.mapNotNull { it.pinnedAt }.maxOrNull()
+    /** Its first native pin, which places the repository among the others. */
+    val pin: NativePin? get() = worktrees.mapNotNull { it.pin }.minOrNull()
     /**
-     * A lone unnamed checkout, or a herdr workspace that repeats the repository's name, shares its heading.
+     * A lone unnamed checkout, or a herdr workspace that repeats the repository's name, shares its heading. A pinned one
+     * keeps its own row, which carries the pin mark.
      */
     val flat: Boolean get() {
         val tree = worktrees.singleOrNull() ?: return false
         if (tree.branch != null || tree.hasChildren) return false
         if (tree.workspace?.source == "herdr") return tree.name == name && tree.members.isNotEmpty()
-        return tree.main && tree.workspace == null
+        return tree.main && tree.workspace == null && tree.pin == null
     }
 }
+
+/**
+ * Where a native workspace pin sorts, smaller first (#19323): the hub's order (`pin_order`, 1 first: Paseo's pins and
+ * Orca's alike) when it gives one; an older hub gives only Paseo's pin time, ordered newest first (a hub numbers all of
+ * its pins or none).
+ */
+@JvmInline
+value class NativePin internal constructor(private val rank: Long) : Comparable<NativePin> {
+    override fun compareTo(other: NativePin): Int = rank.compareTo(other.rank)
+}
+
+/** The workspace's native pin; none when the host has not pinned it (an invalid or cleared time is no pin). */
+internal val AgentWorkspace.nativePin: NativePin? get() {
+    pinOrder?.takeIf { it > 0 }?.let { return NativePin(it.toLong()) }
+    val at = pinnedAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return null
+    return NativePin(-1 - maxOf(at.toEpochMilli(), 0))
+}
+
+/** Pins first, in their order. */
+internal val PinsFirst: Comparator<NativePin?> = nullsLast(naturalOrder())
 
 /**
  * What a repository is called when its sessions have no cwd (iOS `RepoTree.unnamed`): sorts after every name; the
@@ -113,9 +136,9 @@ internal val NaturalOrder = Comparator<String> { a, b ->
 }
 
 private val byName = compareBy<Pair<String, String>, String>(NaturalOrder) { it.first }.thenBy { it.second }
-private val worktreeOrder = compareByDescending<AgentWorktree> { it.pinnedAt }.thenBy { !it.main }
+private val worktreeOrder = compareBy(PinsFirst) { it: AgentWorktree -> it.pin }.thenBy { !it.main }
     .thenComparing({ it.name to it.path }, byName).thenBy { it.id }
-private val repositoryOrder = compareByDescending<AgentRepo> { it.pinnedAt }
+private val repositoryOrder = compareBy(PinsFirst) { it: AgentRepo -> it.pin }
     .thenComparing({ it.name to it.path }, byName).thenBy { it.id }
 
 /**
@@ -143,6 +166,13 @@ private fun hostPlaceName(members: List<AgentSession>): String? =
 
 val AgentWorkspace.inRepositoryCatalog: Boolean get() = source == "paseo" || source == "herdr"
 
+/**
+ * A worktree pinned in Orca (#19323). Orca's worktrees are placed by their paths, not by the catalog (an Orca session
+ * shares its tree with any other source working there); only their pins join the repository tree ([agentRepos]).
+ */
+val AgentWorkspace.isPinnedOrcaWorktree: Boolean
+    get() = source == "orca" && machineId.isNotEmpty() && sourceId.isNotEmpty() && cwd.isNotBlank() && nativePin != null
+
 internal val AgentWorkspace.repoWorkspaceKey: Triple<String, String, String>
     get() = Triple(machineId, source, sourceId)
 
@@ -151,7 +181,13 @@ internal fun Session.repoWorkspaceKey(): Triple<String, String, String>? =
         (workspaceId?.takeIf(String::isNotBlank) ?: spaceId?.takeIf(String::isNotBlank))?.let { Triple(machineId, "herdr", it) }
     } else {
         paseoWorkspaceKey()?.let { (machine, id) -> Triple(machine, "paseo", id) }
+            ?: orcaWorktree?.let { Triple(machineId, "orca", it) }
     }
+
+/** The Orca worktree an Orca session runs in: a terminal's `workspace_id`, a chat's `space_id` (#17054). */
+private val Session.orcaWorktree: String?
+    get() = (workspaceId?.takeIf(String::isNotBlank) ?: spaceId?.takeIf(String::isNotBlank))
+        ?.takeIf { hostKind.ifEmpty { spaceKind.orEmpty() } == "orca" }
 
 /** Each computer's repositories, native pins first, then names in natural order. Source IDs override path inference. */
 fun agentRepos(
@@ -164,7 +200,7 @@ fun agentRepos(
         .distinctBy { it.repoWorkspaceKey }
     val byID = catalog.associateBy { it.repoWorkspaceKey }
     val assigned = rows.groupBy { it.session.repoWorkspaceKey()?.let(byID::get) }
-    val visible = catalog.filter { assigned[it].orEmpty().isNotEmpty() || it.nativePinTime != null }
+    val visible = catalog.filter { assigned[it].orEmpty().isNotEmpty() || it.nativePin != null }
     // Paseo project keys own their workspaces even if several projects use the same folder.
     val paseo = visible.filter { it.source == "paseo" }
         .groupBy { it.machineId to (it.projectId?.takeIf(String::isNotBlank) ?: it.sourceId) }.map { (key, entries) ->
@@ -175,8 +211,8 @@ fun agentRepos(
             AgentWorktree("tree/catalog/${w.machineId}/${w.source}/${w.sourceId}", w.title.ifBlank { w.branch ?: baseName(w.cwd) },
                 w.cwd, w.isMain == true, assigned[w].orEmpty(), w.branch?.takeIf(String::isNotBlank),
                 detached = w.workspaceKind == "git" && w.branch.isNullOrBlank(), workspace = w,
-                pinnedAt = w.nativePinTime)
-        }.sortedWith(compareByDescending<AgentWorktree> { it.pinnedAt }.thenBy { !it.main }
+                pin = w.nativePin)
+        }.sortedWith(compareBy(PinsFirst) { it: AgentWorktree -> it.pin }.thenBy { !it.main }
             .thenComparing({ it.name to it.id }, byName))
         AgentRepo("repo/catalog/${key.first}/paseo/${key.second}", key.first, name, path, trees, catalogProject = true)
     }
@@ -195,14 +231,17 @@ fun agentRepos(
         val tree = AgentWorktree(
             "tree/catalog/${w.machineId}/herdr/${w.sourceId}", w.title.ifBlank { branch ?: baseName(w.cwd) }, w.cwd,
             w.isMain ?: (w.cwd.trimEnd('/') == checkout), members, branch,
-            detached = w.workspaceKind == "git" && branch == null, workspace = w, pinnedAt = w.nativePinTime,
+            detached = w.workspaceKind == "git" && branch == null, workspace = w, pin = w.nativePin,
             hasChildren = w.repoWorkspaceKey in parents,
         )
         val id = if (ownProject) "repo/catalog/${w.machineId}/herdr/${project ?: w.sourceId}" else "repo/${w.machineId}/$path"
         val apart = !ownProject && explicitPath == null && roots.isEmpty() && apartRepository(w.cwd, homes[w.machineId]) == path
         AgentRepo(id, w.machineId, name, path, listOf(tree), apart, catalogProject = ownProject)
     }
-    val projected = (inferredAgentRepos(assigned[null].orEmpty(), homes) + paseo + herdr)
+    // A worktree pinned in Orca lends its pin to the tree at its path, and stays listed while empty, as a pinned Paseo
+    // workspace does (#19323).
+    val orcaPins = workspaces.filter { it.isPinnedOrcaWorktree }.distinctBy { it.repoWorkspaceKey }
+    val projected = (inferredAgentRepos(assigned[null].orEmpty(), homes, orcaPins) + paseo + herdr)
         .groupBy { it.id }.values.map { same ->
             val heading = same.firstOrNull { it.worktrees.any { tree -> tree.workspace != null } } ?: same.first()
             if (same.size == 1) heading else heading.copy(
@@ -250,17 +289,25 @@ private fun joinApartRepositories(repos: List<AgentRepo>, homes: Map<String, Str
     return result.values.toList()
 }
 
-/** Invalid or cleared source timestamps are not pins. */
-internal val AgentWorkspace.nativePinTime: Instant? get() =
-    pinnedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-
 /** Exact source attribution; another engine at the same folder or with the same ID is not this workspace. */
 internal fun Session.paseoWorkspaceKey(): Pair<String, String>? = workspaceId?.takeIf(String::isNotBlank)?.let {
     if (sourceKind == "runtime" && (sourceInstanceId?.takeIf(String::isNotBlank) ?: spaceKind) == "paseo") machineId to it else null
 }
 
-private fun inferredAgentRepos(rows: List<AgentSession>, homes: Map<String, String?>): List<AgentRepo> =
-    rows.groupBy { it.session.machineId to it.place.repo }.map { (key, members) ->
+/**
+ * The repositories [rows] are in by their paths. A worktree pinned in Orca ([orcaPins], #19323) lends its pin to the tree
+ * its Orca sessions run in (their Orca worktree), else to the tree at its path; one no session is in is listed by itself, at
+ * its path in its repository (Orca's main worktree's), as a pinned Paseo workspace stays listed while empty.
+ */
+private fun inferredAgentRepos(rows: List<AgentSession>, homes: Map<String, String?>,
+                               orcaPins: List<AgentWorkspace> = emptyList()): List<AgentRepo> {
+    val pinByWorktree = orcaPins.associateBy { it.machineId to it.sourceId }
+    val pinByPath = orcaPins.associateBy { it.machineId to it.cwd.trimEnd('/') }
+    val lent = mutableSetOf<AgentWorkspace>()
+    fun pinOf(machine: String, path: String, inTree: List<AgentSession>): NativePin? =
+        (inTree.firstNotNullOfOrNull { m -> m.session.orcaWorktree?.let { pinByWorktree[machine to it] } }
+            ?: pinByPath[machine to path])?.also { lent += it }?.nativePin
+    val repos = rows.groupBy { it.session.machineId to it.place.repo }.map { (key, members) ->
         val (machine, repo) = key
         val place = members.first().place
         val name = place.name.ifEmpty { UnnamedRepo }
@@ -268,15 +315,31 @@ private fun inferredAgentRepos(rows: List<AgentSession>, homes: Map<String, Stri
             val main = inTree.first().place.main
             // Orca's sidebar and git name a working tree by its branch.
             val branch = inTree.firstNotNullOfOrNull { it.session.branch?.takeIf(String::isNotEmpty) }
-            // Keep the saved fold key for the repository inferred from the path. If the host puts the same
-            // path under a different repository, scope its key to that repository even when filtered on its own.
-            val id = "tree/$machine/$path" + if (repo != repoOf(path).repo) "\u0000$repo" else ""
             // A linked tree takes the name its host gave it (#4497), its branch staying beside it. The main checkout keeps
             // its name: several workspaces can share it. So does a tree with an Orca session in it, which Orca names (web `orcaTrees`).
             val hostName = if (main || inTree.any { it.session.spaceKind == "orca" }) null else hostPlaceName(inTree)
-            AgentWorktree(id, hostName ?: branch ?: if (path == repo) name else baseName(path), path, main, inTree, branch,
-                detached = branch == null && inTree.any { !it.session.worktree.isNullOrBlank() })
-        }.sortedWith(compareBy<AgentWorktree> { !it.main }.thenComparing({ it.name to it.path }, byName))
+            AgentWorktree(inferredTreeID(machine, repo, path), hostName ?: branch ?: if (path == repo) name else baseName(path), path, main,
+                inTree, branch, detached = branch == null && inTree.any { !it.session.worktree.isNullOrBlank() },
+                pin = pinOf(machine, path, inTree))
+        }.sortedWith(worktreeOrder)
         val apart = members.all { knownRepo(it.session) == null && apartRepository(it.session.cwd, homes[machine]) == repo }
         AgentRepo("repo/$machine/$repo", machine, name, repo, trees, apart = apart)
-    }.sortedWith(compareBy<AgentRepo, Pair<String, String>>(byName) { it.name to it.path }.thenBy { it.machineId })
+    }
+    val empty = orcaPins.filter { it !in lent }.map { w ->
+        val path = w.cwd.trimEnd('/')
+        val repo = w.projectPath?.trimEnd('/')?.takeIf(String::isNotBlank) ?: repoOf(path).repo
+        val name = baseName(repo).ifEmpty { UnnamedRepo }
+        val branch = w.branch?.takeIf(String::isNotBlank)
+        val tree = AgentWorktree(inferredTreeID(w.machineId, repo, path), branch ?: if (path == repo) name else baseName(path), path,
+            w.isMain ?: (path == repo), emptyList(), branch, detached = w.workspaceKind == "git" && branch == null, pin = w.nativePin)
+        AgentRepo("repo/${w.machineId}/$repo", w.machineId, name, repo, listOf(tree))
+    }
+    return (repos + empty).sortedWith(compareBy<AgentRepo, Pair<String, String>>(byName) { it.name to it.path }.thenBy { it.machineId })
+}
+
+/**
+ * A tree's id by its path. It keeps the saved fold key for the repository inferred from the path; when the host puts the
+ * same path under a different repository, the key is scoped to that repository even when filtered on its own.
+ */
+private fun inferredTreeID(machine: String, repo: String, path: String): String =
+    "tree/$machine/$path" + if (repo != repoOf(path).repo) "\u0000$repo" else ""

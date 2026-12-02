@@ -44,6 +44,9 @@ internal fun ChatMessageActions(
     rewindMenu: RewindMenu?,
     onDelete: (MessageTarget) -> Unit,
     imageLimits: ImageLimits = LocalHubImageLimits.current.forAgent(session?.agent),
+    eligibilityOf: ((MessageTarget) -> persona.core.domain.rewind.RewindEligibility?)? = null,
+    onEditTarget: ((MessageTarget) -> Unit)? = null,
+    viewingHistory: Boolean = false,
 ) {
     val resources = LocalResources.current
     val context = LocalContext.current
@@ -115,17 +118,24 @@ internal fun ChatMessageActions(
     val menuWrites = messageMenuWrites(readOnly, session)
     val currentComposer by rememberUpdatedState(composer)
     val currentFork by rememberUpdatedState(onFork)
+    val currentEditTarget by rememberUpdatedState(onEditTarget)
+    val currentEligibility by rememberUpdatedState(eligibilityOf)
     val hasFork = onFork != null
-    LaunchedEffect(messageMenu, menuWrites, hasFork) {
-        messageMenu.edit = if (menuWrites) ({ text -> currentComposer.edit(text) }) else null
-        messageMenu.fork = if (hasFork) ({ itemId -> currentFork?.invoke(itemId) }) else null
+    LaunchedEffect(messageMenu, menuWrites, hasFork, viewingHistory, onEditTarget != null, eligibilityOf != null) {
+        messageMenu.edit = if (menuWrites && !viewingHistory) ({ text -> currentComposer.edit(text) }) else null
+        messageMenu.editTarget = if (menuWrites && !viewingHistory && onEditTarget != null) {
+            { target -> currentEditTarget?.invoke(target) }
+        } else null
+        messageMenu.editEligibility = if (eligibilityOf != null) ({ target -> currentEligibility?.invoke(target) }) else null
+        messageMenu.fork = if (hasFork && !viewingHistory) ({ itemId -> currentFork?.invoke(itemId) }) else null
     }
     MessageMenuSheet(messageMenu, menuWrites,
         onQuote = quoteTarget, onEdit = composer::edit,
         onContext = onContext, onForward = forwarding?.let { pick::open },
         onNotice = onNotice, onFork = onFork, rewind = rewindMenu, onDelete = onDelete,
         share = shareCardSource(session, LocalPersonaName.current),
-        star = starFlag, onStar = onStar)
+        star = starFlag, onStar = onStar,
+        onEditTarget = onEditTarget, eligibilityOf = eligibilityOf, viewingHistory = viewingHistory)
     val targets = pick.sheet ?: return
     if (forwarding == null) return
     val drafts = remember(targets, key, session, machine, renderStyle, forwarding, imageLimits) {

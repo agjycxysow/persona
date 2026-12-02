@@ -40,6 +40,7 @@ inbox_draft
 inbox_folders
 inbox_move
 inbox_post
+inbox_replay
 message_send
 kb_search
 kb_list
@@ -102,6 +103,10 @@ direction_name
 leader_progress
 decision_record
 decisions_query
+rulebook_read
+todo_split
+todo_merge
+todo_external_run
 subscription_list
 subscription_get
 subscription_sources

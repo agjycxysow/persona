@@ -257,7 +257,8 @@ struct HealthView: View {
         var itemsRetry: Int
     }
     @Environment(AppModel.self) private var model
-    /// A conversation is being started (the Persona page shows it coming).
+    /// A conversation is being started (the Persona page shows it coming), or Health's own first message did not start
+    /// one (`failed`).
     var disabled: Bool
     @Binding var launcher: String?
     /// The model picked under `launcher` (#11472), in the same menu.
@@ -268,6 +269,10 @@ struct HealthView: View {
     @Binding var effort: String
     /// Starts a health conversation with the message (`AssistantView.start(…, space:)`).
     var send: (String, [ImagePayload]) -> Void
+    /// Health's own first message whose start failed (#19500), over the composer with Resend and Delete.
+    var failed: FailedStart.Message? = nil
+    var resend: () -> Void = {}
+    var delete: () -> Void = {}
     @State private var page = HealthModel()
     @State private var items = HealthItemsModel()
     #if DEBUG
@@ -309,7 +314,9 @@ struct HealthView: View {
             sections(HealthModel.merge(page.fetched, live: model.healthConversations))
                 .themedPage()
             if !reports.items.isEmpty { UploadsBar(uploads: reports).padding(.horizontal, Theme.Space.page) }
-            Group {
+            VStack(spacing: Theme.Space.s) {
+                // Health's own first message that did not start a conversation (#19500), over the composer it holds.
+                if let failed { FailedFirstMessage(message: failed, resend: resend, delete: delete) }
                 if ChatComposerKind.padCard {
                     // iPhone and iPad, every style: Persona's new conversation's composer (#3825), with the attach panel and
                     // + menu (#3225, #3805) and the launcher, effort and permission mode in its model button.
@@ -327,6 +334,9 @@ struct HealthView: View {
             .frame(maxWidth: ChatView.readableWidth)
             .frame(maxWidth: .infinity)
             .background(Theme.groupedPage.ignoresSafeArea(edges: .bottom))
+            // Its whole height before the list, which scrolls: a failed first message over the composer (#19500) with the
+            // keyboard up on a small phone would otherwise be squeezed.
+            .layoutPriority(1)
         }
         .background(Theme.groupedPage)
         .keepsHeightUnderUndockedKeyboard() // the composer stays at the bottom under a floating keyboard (#2565)

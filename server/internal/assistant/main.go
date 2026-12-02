@@ -395,6 +395,13 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		OnEvent: func(machine, event string, params json.RawMessage) bool { return ext.NodeEvent(machine, event, params) },
 		// The messages held for a machine's Agents changed (devices held.go): its rows again, nothing else of a list.
 		HeldChanged: func(machine string) { svc.publishSessions(machine) },
+		// Manager-side checks appended to node.doctor / node.doctor.fix (execution_doctor.go).
+		DoctorChecks: func(ctx context.Context, machine string, lang i18n.Lang, fix bool) []devicewire.DoctorCheck {
+			if svc == nil {
+				return nil
+			}
+			return svc.machineDoctorChecks(ctx, machine, lang, fix)
+		},
 		// A node's new connection gets its own settings and the launchers added in Persona, with their keys
 		// (models_launchers_push.go). Not one waiting to be confirmed: it gets them when it is (trustChanged,
 		// machine_trust.go).

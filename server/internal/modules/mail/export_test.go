@@ -41,19 +41,19 @@ func TestExportImportAccountMovesCredentials(t *testing.T) {
 
 	to, toRecs, toDir := newMovingService(t)
 	for _, want := range []*MailAccount{pw, oa} {
-		data, err := from.ExportAccount(want.ID)
+		data, err := from.ExportAccount(want.ID.String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := to.ImportAccount(data)
 		if err != nil {
-			t.Fatalf("import %s: %v", want.ID, err)
+			t.Fatalf("import %s: %v", want.ID.String(), err)
 		}
-		if got.ID != want.ID || got.Email != want.Email || got.Password != "" || got.OAuth != nil {
+		if got.ID.String() != want.ID.String() || got.Email != want.Email || got.Password != "" || got.OAuth != nil {
 			t.Fatalf("imported %+v (secrets must not come back)", got)
 		}
 		if _, err := to.ImportAccount(data); !errors.Is(err, ErrAccountExists) {
-			t.Fatalf("second import of %s: %v", want.ID, err)
+			t.Fatalf("second import of %s: %v", want.ID.String(), err)
 		}
 	}
 

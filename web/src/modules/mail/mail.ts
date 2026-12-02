@@ -54,7 +54,7 @@ function splitAddressEntries(s: string): string[] {
     if (ch === '"') {
       inQuotes = true;
       cur += ch;
-    } else if (/[,，;；\n]/.test(ch)) { // i18n-ignore: full-width separators people type
+    } else if (/[,，;；\r\n]/.test(ch)) { // i18n-ignore: full-width separators people type
       out.push(cur);
       cur = "";
     } else {
@@ -71,10 +71,11 @@ export function parseAddresses(s: string): MailAddress[] {
     .map((x) => x.trim())
     .filter(Boolean)
     .map((x) => {
-      const m = /^(.*?)\s*<([^<>\s]+)>$/.exec(x);
+      const m = /^(.*?)\s*<([^<>\s]+)>$/s.exec(x);
       if (m) {
         const raw = m[1].trim();
-        const name = (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1).replace(/\\(.)/g, "$1") : raw.replace(/^"|"$/g, "")).trim();
+        const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1).replace(/\\(.)/gs, "$1") : raw.replace(/^"|"$/g, "");
+        const name = unquoted.replace(/\s*[\r\n]+\s*/g, " ").trim();
         return name ? { name, email: m[2] } : { email: m[2] };
       }
       return { email: x };
@@ -102,28 +103,41 @@ function quoteDate(iso?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// Generated fields use bare addresses: display names containing separators cannot round-trip through the composer.
+function recipientEmail(email?: string): string {
+  const value = email?.trim() ?? "";
+  return EMAIL.test(value) && !/[,;\uFF0C\uFF1B]/.test(value) ? value : "";
+}
+
+function uniqueIds(ids: readonly (string | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = raw?.trim() ?? "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /** A reply to `msg` from the account it came to: Re: subject, In-Reply-To / References, the first 40 lines quoted
  * (ComposeDraft.reply in the app). */
 export function replyDraft(accountID: string, msg: MailMessage): ComposeDraft {
   const subject = msg.subject ?? "";
   const quoted = (msg.text ?? "").split("\n").slice(0, 40).map((l) => `> ${l}`).join("\n");
   const head = [quoteDate(msg.date), addressText(msg.from)].filter(Boolean).join(t("mail.quote_head_separator"));
+  const messageId = msg.message_id?.trim() || undefined;
   return {
     accountID,
-    to: msg.from?.email ?? "",
+    to: recipientEmail(msg.from?.email),
     cc: "",
     bcc: "",
     subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
     body: `\n\n${t("mail.quote_head", { head })}\n${quoted}`,
-    inReplyTo: msg.message_id || undefined,
-    references: [...(msg.references ?? []), ...(msg.message_id ? [msg.message_id] : [])],
+    inReplyTo: messageId,
+    references: uniqueIds([...(msg.references ?? []), messageId]),
   };
-}
-
-// Generated fields use bare addresses: display names containing separators cannot round-trip through the composer.
-function recipientEmail(email?: string): string {
-  const value = email?.trim() ?? "";
-  return EMAIL.test(value) && !/[,;\uFF0C\uFF1B]/.test(value) ? value : "";
 }
 
 /** Reply to visible participants only, once each. Without the receiving identity, wait rather than include self.
@@ -147,7 +161,8 @@ export function replyAllDraft(accountID: string, msg: MailMessage, receivingEmai
 
 /** POST /api/v1/mail/send's body. The hub takes References as one string of ids (mail.SendRequest). */
 export function sendBody(d: ComposeDraft) {
-  const refs = (d.references ?? []).filter(Boolean);
+  const inReplyTo = d.inReplyTo?.trim() || undefined;
+  const refs = uniqueIds(d.references ?? []);
   return {
     account_id: d.accountID,
     to: parseAddresses(d.to),
@@ -155,7 +170,7 @@ export function sendBody(d: ComposeDraft) {
     bcc: parseAddresses(d.bcc),
     subject: d.subject,
     text: d.body,
-    ...(d.inReplyTo ? { in_reply_to: d.inReplyTo } : {}),
+    ...(inReplyTo ? { in_reply_to: inReplyTo } : {}),
     ...(refs.length ? { references: refs.join(" ") } : {}),
   };
 }

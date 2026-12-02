@@ -204,3 +204,22 @@ func TestToolsReadTheMac(t *testing.T) {
 		t.Error("a tool ran while off")
 	}
 }
+
+func TestHitsTextDoesNotAttributeNilSenderToMe(t *testing.T) {
+	ctx := context.Background()
+	c, _ := personaRemote(t, map[string]string{
+		"connector.search": `{"hits":[
+			{"chat":{"id":"imessage-000000000001","name":"张三","members":[],"services":[],"last":"2026-10-30T08:00:00Z"},
+			 "message":{"id":"30","at":"2026-10-30T08:01:00Z","kind":"message","from_me":false,"text":"示例：收到"}},
+			{"chat":{"id":"imessage-000000000002","name":"周末徒步","group":true,"members":[],"services":[],"last":"2026-10-30T08:00:00Z"},
+			 "message":{"id":"31","at":"2026-10-30T08:02:00Z","kind":"event","from_me":false,"text":"有人把群名改成「示例群」"}}
+		]}`,
+	})
+	out, err := c.Call(ctx, "imessage_search", json.RawMessage(`{"query":"示例"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "我：示例：收到") || !strings.Contains(out, "对方：示例：收到") || !strings.Contains(out, "（群）：有人把群名改成「示例群」") {
+		t.Fatalf("unexpected search output:\n%s", out)
+	}
+}

@@ -304,7 +304,7 @@ internal class AgentsViewModel(
     private val projectedPage = combine(renamer?.project(repository.sessions) ?: repository.sessions, repository.machines,
         listPreferences.combine(repository.listStatus) { prefs, status -> prefs to status },
         combine(settings, groupFilter, assistant, visibleChat, heldChat.combine(finishedChat, ::HeldChats)) { settings, group, assistant, visible, held -> HeldInputs(settings, group, assistant, visible, held) }
-            .combine(workspaceCatalog.rows) { inputs, workspaces -> ListInputs(inputs.settings, inputs.group, inputs.assistant, inputs.visible, inputs.held, workspaces) }
+            .combine(workspaceCatalog.listed) { inputs, workspaces -> ListInputs(inputs.settings, inputs.group, inputs.assistant, inputs.visible, inputs.held, workspaces) }
             .combine(seenVisit, ::Pair),
         combine(operationState, todosFlow.combine(directionsFlow, ::Pair), todosSupportedFlow, ::Triple)) { hubSessions, hubMachines, (localPrefs, pagination), (inputs, visit), (ops, todosAndTree, todosSupported) ->
         val (settings, group, assistant, visible, held, workspaces) = inputs
@@ -339,8 +339,11 @@ internal class AgentsViewModel(
         val rawGrouping = settings.pendingGrouping ?: localPrefs.grouping
         val initialFolded = if (foldsAuthority == rawGrouping || settings.query.isNotEmpty())
             settings.folded else localPrefs.folds[prefs.grouping].orEmpty()
+        val hideAgentHubs = group?.let { prefs.hideAgentIntroducedUnreadHubs.intersect(setOf(it.namespace)) } ?: prefs.hideAgentIntroducedUnreadHubs
         val requested = settings.copy(grouping = prefs.grouping, sort = prefs.sort, folded = initialFolded,
-            workspaces = workspaces.filter { it.machineId in admittedMachines })
+            hideAgentIntroducedUnreadHubs = hideAgentHubs,
+            workspaces = workspaces.filter { it.machineId in admittedMachines },
+            spaceOrder = pagination.spaceOrder)
         // A paged search already matched the words on the hub, including matches outside the truncated row summary.
         val projection = if (pagination.paged) requested.copy(query = AgentQuery.parse(requested.query).conditions) else requested
         val all = scopedAgentList(rows, knownMachines, prefs, projection.copy(quick = AgentQuickFilter.All, kept = emptySet()),
@@ -353,8 +356,8 @@ internal class AgentsViewModel(
             if (pagination.loaded && !pagination.loading) this.settings.compareAndSet(settings, settings.copy(quick = AgentQuickFilter.All, kept = emptySet()))
             requested.copy(quick = AgentQuickFilter.All, kept = emptySet())
         } else requested
-        val context = listOf(prefs.range, effective.grouping, effective.sort, hidden, effective.quick, effective.query, effective.machineFilter,
-            prefs.pins, todos, directions, effective.workspaces)
+        val context = listOf(prefs.range, effective.grouping, effective.sort, hidden, hideAgentHubs, effective.revealAgentIntroducedUnread, effective.quick, effective.query, effective.machineFilter,
+            prefs.pins, todos, directions, effective.workspaces, effective.spaceOrder)
         if (context != previousContext) previous = null
         previousContext = context
         val effectiveScope = visitScope.copy(quick = effective.quick)
@@ -396,9 +399,9 @@ internal class AgentsViewModel(
             // one throttled build behind, and a page built before the load must not say the list is in.
             loaded = pagination.loaded).let { state ->
             // Computer projects use the same held marker as the main projection; ordinary space members stay as before.
-            val spaces = agentSpaces(rows.map {
+            val spaces = orderSpacesByHub(agentSpaces(rows.map {
                 it.copy(heldInList = it.id == heldSession).placingSeenRow(visitPlaces[it.id], prefs.mutes)
-            })
+            }), pagination.spaceOrder)
             state.copy(spaces = spaces, spacesById = spacesByGroup(result, prefs.grouping, spaces), directionsAvailable = directions != null,
                 tapEpoch = maxOf(effective.tapEpoch, ops.tapEpoch), hiddenSessions = hiddenSessions.mapTo(mutableSetOf()) { it.key })
         }
@@ -433,7 +436,11 @@ internal class AgentsViewModel(
                     AgentQuickFilter.Feishu -> counts.larkGroups(projected.list.counts)
                     AgentQuickFilter.BackgroundWaiting -> counts.backgroundWaiting
                     AgentQuickFilter.Working -> ((counts.state[AgentState.Working.wire] ?: 0) - counts.backgroundWaiting).coerceAtLeast(0)
-                    AgentQuickFilter.Unread -> ((counts.state[AgentState.Unread.wire] ?: 0) - clearedUnread).coerceAtLeast(0)
+                    AgentQuickFilter.Unread -> {
+                        val hiding = !projected.settings.revealAgentIntroducedUnread && projected.settings.hideAgentIntroducedUnreadHubs.isNotEmpty()
+                        val raw = (counts.state[AgentState.Unread.wire] ?: 0) - (if (hiding) counts.agentIntroducedUnread else 0)
+                        (raw - clearedUnread).coerceAtLeast(0)
+                    }
                     else -> filter.state?.let { counts.state[it.wire] ?: 0 }
                         ?: if (filter == AgentQuickFilter.All) counts.total else projected.list.counts[filter] ?: 0
                 }
@@ -451,7 +458,11 @@ internal class AgentsViewModel(
                     repoCount = it.project.size, spaceCount = it.group.size, waitingInBackground = it.backgroundWaiting) } ?: machine
             }
             projected.copy(
-                list = projected.list.copy(counts = quickCounts, groups = countedGroups, machines = countedMachines), allCount = counts.total,
+                list = projected.list.copy(counts = quickCounts, groups = countedGroups, machines = countedMachines,
+                    agentIntroducedUnreadCount = maxOf(projected.list.agentIntroducedUnreadCount, counts.agentIntroducedUnread),
+                    hiddenAgentIntroducedUnreadCount = if (projected.settings.hideAgentIntroducedUnreadHubs.isNotEmpty())
+                        maxOf(projected.list.hiddenAgentIntroducedUnreadCount, counts.agentIntroducedUnread)
+                    else projected.list.hiddenAgentIntroducedUnreadCount), allCount = counts.total,
                 machineCounts = projected.machines.sortedBy { !it.online }.map { MachineCount(it, machineCounts.machine[it.id] ?: 0) },
                 machineTotal = machineCounts.total,
                 groupCounts = machineCounts.machine.entries.groupBy { GroupKeys.namespaceOf(it.key) }
@@ -599,7 +610,17 @@ internal class AgentsViewModel(
     fun filter(filter: AgentQuickFilter) {
         resetSeenVisit()
         previous = null
-        settings.update { it.copy(quick = filter, kept = emptySet()) }
+        settings.update { it.copy(quick = filter, kept = emptySet(), revealAgentIntroducedUnread = filter == AgentQuickFilter.Unread && it.revealAgentIntroducedUnread) }
+    }
+    fun toggleRevealAgentIntroducedUnread() { previous = null; settings.update { it.copy(revealAgentIntroducedUnread = !it.revealAgentIntroducedUnread, kept = emptySet()) } }
+    fun dismissAgentIntroducedUnreadHint() { viewModelScope.launch { preferences.dismissAgentIntroducedUnreadHint() } }
+    fun enableHideAgentIntroducedUnread() {
+        viewModelScope.launch {
+            try {
+                preferences.setHideAgentIntroducedUnreadForHub(true, groupFilter.value?.namespace)
+                previous = null; settings.update { it.copy(revealAgentIntroducedUnread = false, kept = emptySet()) }
+            } catch (c: CancellationException) { throw c } catch (e: Exception) { _failure.value = e }
+        }
     }
     fun sort(sort: AgentSort) = localChange { previous = null; preferences.sort(sort) }
     fun range(range: AgentRange) = localChange {
@@ -678,21 +699,27 @@ internal class AgentsViewModel(
             if (current.query.isEmpty()) current.copy(kept = emptySet(), tapEpoch = epoch, pendingGrouping = group, folded = targetFolds)
             else { stashedFolds = targetFolds; current.copy(kept = emptySet(), tapEpoch = epoch, pendingGrouping = group) }
         }
+        fun revertPending() {
+            if (settings.value.pendingGrouping != group) return
+            val back = stamp(ListTapMotionKind.Layout)
+            foldsAuthority = previousAuthority
+            settings.update { current ->
+                if (current.pendingGrouping != group) current
+                else if (current.query.isEmpty()) current.copy(kept = emptySet(), tapEpoch = back, pendingGrouping = null, folded = previousFolded)
+                else { stashedFolds = previousFolded; current.copy(kept = emptySet(), tapEpoch = back, pendingGrouping = null) }
+            }
+        }
         localChange {
             try {
-                preferences.grouping(group)
-                settings.update { current -> if (current.pendingGrouping == group) current.copy(pendingGrouping = null) else current }
+                val applied = preferences.grouping(group)
+                if (applied) {
+                    settings.update { current -> if (current.pendingGrouping == group) current.copy(pendingGrouping = null) else current }
+                } else {
+                    revertPending()
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (settings.value.pendingGrouping == group) {
-                    val back = stamp(ListTapMotionKind.Layout)
-                    foldsAuthority = previousAuthority
-                    settings.update { current ->
-                        if (current.pendingGrouping != group) current
-                        else if (current.query.isEmpty()) current.copy(kept = emptySet(), tapEpoch = back, pendingGrouping = null, folded = previousFolded)
-                        else { stashedFolds = previousFolded; current.copy(kept = emptySet(), tapEpoch = back, pendingGrouping = null) }
-                    }
-                }
+                revertPending()
                 throw e
             }
         }

@@ -2,8 +2,10 @@ package mail
 
 import (
 	"io"
+	"maps"
 	"mime"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -55,24 +57,44 @@ func mediaParams(v string) (params map[string]string, foreign bool) {
 	sections := map[string]map[string]string{} // base key -> section ("0", "0*", "1" ...) -> value
 	for _, field := range splitParams(v)[1:] {
 		key, value, ok := strings.Cut(field, "=")
-		key = strings.ToLower(strings.TrimSpace(key))
-		if !ok || key == "" {
+		if !ok {
 			continue
 		}
-		value = unquoteParam(strings.TrimSpace(value))
-		baseKey, section, extended := strings.Cut(key, "*")
-		if !extended {
-			params[key] = value
-			continue
-		}
-		if section == "" {
-			section = "0*"
-		}
-		if sections[baseKey] == nil {
-			sections[baseKey] = map[string]string{}
-		}
-		sections[baseKey][section] = value
+		recordParam(params, sections, key, unquoteParam(strings.TrimSpace(value)))
 	}
+	return finishParams(params, sections)
+}
+
+func mapParams(raw map[string]string) (params map[string]string, foreign bool) {
+	params = map[string]string{}
+	sections := map[string]map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		recordParam(params, sections, key, raw[key])
+	}
+	return finishParams(params, sections)
+}
+
+func recordParam(params map[string]string, sections map[string]map[string]string, rawKey, value string) {
+	key := strings.ToLower(strings.TrimSpace(rawKey))
+	if key == "" {
+		return
+	}
+	baseKey, section, extended := strings.Cut(key, "*")
+	if !extended {
+		params[key] = value
+		return
+	}
+	if section == "" {
+		section = "0*"
+	}
+	if sections[baseKey] == nil {
+		sections[baseKey] = map[string]string{}
+	}
+	sections[baseKey][section] = value
+}
+
+func finishParams(params map[string]string, sections map[string]map[string]string) (map[string]string, bool) {
+	foreign := false
 	for key, parts := range sections {
 		value, undecoded, decoded, other, found := rfc2231Value(parts)
 		foreign = foreign || other

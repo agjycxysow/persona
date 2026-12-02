@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1025,4 +1027,84 @@ func gateRefuse(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "from": "persona gate"})
+}
+
+// runnerGateSocket serves the existing credential-owning policy proxy over a
+// private local socket. Runner retries dialing it, never a dispatched API call.
+func (n *Node) runnerGateSocket(id string) (string, func(), error) {
+	root := filepath.Join(n.dir, "run", "runners")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", nil, err
+	}
+	socket := filepath.Join(root, id+".gate")
+	ln, err := osproc.Listen("unix", socket)
+	if err != nil {
+		return "", nil, err
+	}
+	if err = os.Chmod(socket, 0600); err != nil {
+		ln.Close()
+		return "", nil, err
+	}
+	server := &http.Server{Handler: n.gates(), ReadHeaderTimeout: 30 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = server.Serve(ln) }()
+	return socket, func() { _ = server.Close(); _ = os.Remove(socket) }, nil
+}
+
+// runnerGateLease is one address a runner-hosted conversation's CLI reaches the gate proxy by (the key in its base),
+// carried from one node process to the next with the runner (runner_handover.go): the CLI keeps its environment.
+type runnerGateLease struct {
+	Key     string `json:"key"`
+	Command string `json:"command"`
+	Space   bool   `json:"space,omitempty"`
+	Remote  bool   `json:"remote,omitempty"`
+}
+
+// leasesOf is every address opened for session's process.
+func (p *gateProxy) leasesOf(session string) []runnerGateLease {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []runnerGateLease
+	for key, gk := range p.keys {
+		if gk.session == session {
+			out = append(out, runnerGateLease{Key: key, Command: gk.command, Space: gk.space, Remote: gk.remote})
+		}
+	}
+	slices.SortFunc(out, func(a, b runnerGateLease) int { return strings.Compare(a.Key, b.Key) })
+	return out
+}
+
+// restoreLeases opens again, under the same keys, the addresses an earlier node process gave session's process, and
+// returns what takes them back when that process ends. A key already in use is never taken over.
+func (p *gateProxy) restoreLeases(session string, leases []runnerGateLease) (func(), error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureListenerLocked(); err != nil {
+		return func() {}, err
+	}
+	var keys []string
+	for _, l := range leases {
+		if l.Key == "" || l.Command == "" {
+			continue
+		}
+		if _, taken := p.keys[l.Key]; taken {
+			continue
+		}
+		p.keys[l.Key] = gateKey{command: l.Command, session: session, space: l.Space, remote: l.Remote}
+		if l.Space {
+			if p.spaces == nil {
+				p.spaces = map[string]struct{}{}
+			}
+			p.spaces[session] = struct{}{}
+		}
+		keys = append(keys, l.Key)
+	}
+	return func() {
+		p.mu.Lock()
+		for _, k := range keys {
+			if gk, ok := p.keys[k]; ok && gk.session == session {
+				delete(p.keys, k)
+			}
+		}
+		p.mu.Unlock()
+	}, nil
 }

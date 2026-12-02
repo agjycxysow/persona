@@ -51,13 +51,27 @@ var installClient = &http.Client{Timeout: 0}
 // BinDir is where an installed bridge goes, <PERSONA_HOME>/bin: one of the places FindBridge looks.
 func BinDir() string { return filepath.Join(identity.HomeDir(), "bin") }
 
+func normalizeSHA256(s string) (string, bool) {
+	if len(s) != sha256.Size*2 {
+		return "", false
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != sha256.Size {
+		return "", false
+	}
+	return hex.EncodeToString(b), true
+}
+
 // StartInstall installs the bridge from src in the background (the app's Install, one job at a time): download, check
 // it against src, check that it runs and says it is the bridge, then put it at <PERSONA_HOME>/bin in one rename. A
 // bridge already there is replaced only once the new one checked out.
 func (m *Manager) StartInstall(src InstallSource) error {
-	if len(src.URLs) == 0 || src.Size <= 0 || src.Size > installMax || len(src.SHA256) != 64 || len(src.BinarySHA256) != 64 {
+	sha, okSHA := normalizeSHA256(src.SHA256)
+	binSHA, okBin := normalizeSHA256(src.BinarySHA256)
+	if len(src.URLs) == 0 || src.Size <= 0 || src.Size > installMax || !okSHA || !okBin {
 		return &Error{Code: "bad_request", Message: "no build to install"}
 	}
+	src.SHA256, src.BinarySHA256 = sha, binSHA
 	for _, u := range src.URLs {
 		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
 			return &Error{Code: "bad_request", Message: "a build's address must be http(s)"}
@@ -181,9 +195,17 @@ func unpack(archive, out string) error {
 	}
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o700)
 	if err != nil {
+		_ = zr.Close()
 		return err
 	}
-	_, err = io.Copy(f, io.LimitReader(zr, installMax*4))
+	limit := installMax * 4
+	n, err := io.Copy(f, io.LimitReader(zr, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("unpacked binary exceeds %d bytes", limit)
+	}
+	if zerr := zr.Close(); err == nil {
+		err = zerr
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

@@ -4,6 +4,13 @@ import { ResourceRow, Wire } from './Wire';
 import { segment } from './HubRepository';
 import { HubTransport, HttpFailure } from '../platform/HubTransport';
 import { FileTransfer, transferMachineTrustedOnline } from './FileTransfer';
+import type { FileInfoData } from '../core/FilePermissions';
+import { parseFileInfoResponse } from '../core/FilePermissions';
+import type { TerminalControlState } from '../core/TerminalFit';
+import {
+  buildTerminalSubscribePayload,
+  canSendTerminalKeysFallback
+} from '../core/TerminalFit';
 
 const TRANSFER_LIMIT: number = 32 * 1024 * 1024;
 const TERMINAL_COLS_MIN: number = 10;
@@ -231,6 +238,11 @@ export class SessionWorkspace {
   @Trace terminalError: string = '';
   @Trace terminalControlState: string = 'off';
   @Trace terminalControlRequested: boolean = false;
+  @Trace terminalFitted: boolean = false;
+  @Trace terminalFittable: boolean = false;
+  @Trace terminalFitCols: number = 0;
+  @Trace terminalFitRows: number = 0;
+  @Trace terminalTakenBack: boolean = false;
   @Trace terminalCols: number = 80;
   @Trace terminalRows: number = 24;
   @Trace terminalGridCols: number = 80;
@@ -252,6 +264,7 @@ export class SessionWorkspace {
   private visible: boolean = false;
   private connectionReady: boolean = false;
   private terminalSubscribed: boolean = false;
+  private terminalAskedFit: boolean = false;
   private terminalEpoch: string = '';
   private terminalSeq: number = 0;
   private terminalGrid: string[][] = blankGrid(80, 24);
@@ -648,9 +661,61 @@ export class SessionWorkspace {
     let event: Record<string, Object>;
     try { event = typeof raw === 'string' ? Wire.parse(raw) : raw; } catch (_) { return; }
     const type = Wire.text(event, 'type');
-    if (type === 'terminal' || type === 'terminal_control') {
+    if (type === 'terminal' || type === 'terminal_control' || type === 'terminal.end') {
       if (Wire.text(event, 'machine_id') !== this.machineId || Wire.text(event, 'session_id') !== this.sessionId || this.tab !== 2) return;
-      if (type === 'terminal_control') { this.terminalControlState = Wire.text(event, 'state', 'off'); return; }
+      if (type === 'terminal.end') {
+        const reason = Wire.text(event, 'reason');
+        if (reason === 'taken_back' || reason === 'taken') {
+          this.terminalTakenBack = true;
+          this.terminalControlState = 'off';
+          this.terminalControlRequested = false;
+          this.terminalFitted = false;
+          this.terminalFitCols = 0;
+          this.terminalFitRows = 0;
+          this.terminalError = Wire.text(event, 'error') || 'terminal_taken_back';
+        }
+        return;
+      }
+      if (type === 'terminal_control') {
+        const nextState = Wire.text(event, 'state', 'off');
+        if (nextState === 'fitted') {
+          if (this.terminalControlRequested) {
+            this.terminalControlState = 'fitted';
+            this.terminalFitted = true;
+            this.terminalFittable = true;
+            this.terminalTakenBack = false;
+            this.terminalFitCols = Wire.number(event, 'cols', this.terminalCols);
+            this.terminalFitRows = Wire.number(event, 'rows', this.terminalRows);
+            this.terminalError = '';
+            this.pollTerminal();
+          } else {
+            this.terminalControlState = 'off';
+            this.terminalFitted = false;
+            this.sendTerminalSubscribe(false, false);
+          }
+          return;
+        }
+        if (nextState === 'active') {
+          this.terminalControlState = 'active';
+          this.terminalFitted = false;
+          this.terminalTakenBack = false;
+          this.terminalError = '';
+          return;
+        }
+        if (nextState === 'taken' || nextState === 'taken_back') {
+          this.terminalControlState = nextState;
+          this.terminalControlRequested = false;
+          this.terminalFitted = false;
+          this.terminalFitCols = 0;
+          this.terminalFitRows = 0;
+          this.terminalTakenBack = true;
+          this.terminalError = Wire.text(event, 'error') || 'terminal_taken_back';
+          return;
+        }
+        this.terminalControlState = nextState;
+        this.terminalFitted = false;
+        return;
+      }
       this.receiveTerminal(event);
       return;
     }
@@ -898,6 +963,24 @@ export class SessionWorkspace {
     if (revision !== this.revision || !this.current() || this.selectedFile !== path) throw new Error('scope_changed');
     if (result.data.byteLength > TRANSFER_LIMIT) throw new Error('transfer_limit');
     return { data: result.data, name: this.selectedFileName || path.split('/').pop() || 'download', contentType: result.contentType };
+  }
+
+  async statFileInfo(path: string): Promise<FileInfoData | undefined> {
+    if (!this.current() || !path) throw new Error('offline');
+    const target = this.ownerTarget, generation = this.ownerGeneration;
+    const url = this.requestPath('/stat?' + query(['path=' + segment(path), 'cwd=' + segment(this.cwd), 'detail=1']));
+    const result = await this.request(url);
+    if (!this.sameOwner(target, generation)) throw new Error('scope_changed');
+    return parseFileInfoResponse(result);
+  }
+
+  async chmodFile(path: string, mode: number): Promise<number> {
+    if (!this.current() || !path) throw new Error('write_unavailable');
+    const target = this.ownerTarget, generation = this.ownerGeneration;
+    const cleanMode = mode & 0o777;
+    const result = await this.request(this.requestPath('/files/chmod'), 'POST', Wire.payload(['path', 'cwd', 'mode'], [path, this.cwd, cleanMode]));
+    if (!this.sameOwner(target, generation)) throw new Error('scope_changed');
+    return Wire.number(result, 'mode', cleanMode);
   }
 
   private applyGitStatus(result:Record<string,Object>, forcePr:boolean):void {
@@ -1455,12 +1538,16 @@ export class SessionWorkspace {
       return;
     }
     this.terminalControlRequested = on;
+    this.terminalTakenBack = false;
+    this.terminalError = '';
     if (on) {
       this.terminalControlState = 'starting';
       this.sendTerminalSubscribe(false, false);
-    }
-    else {
+    } else {
       this.terminalControlState = 'off';
+      this.terminalFitted = false;
+      this.terminalFitCols = 0;
+      this.terminalFitRows = 0;
       this.sendTerminalSubscribe(false, false);
     }
   }
@@ -1468,8 +1555,34 @@ export class SessionWorkspace {
   takeOverTerminal(): void {
     if (!this.canControlTerminal()) return;
     this.terminalControlRequested = true;
+    this.terminalTakenBack = false;
     this.terminalControlState = 'starting';
+    this.terminalError = '';
     this.sendTerminalSubscribe(false, true);
+  }
+
+  canUseFallbackKeys(): boolean {
+    return this.current() && this.visible && this.tab === 2 && this.machineTrustedOnline() && this.sessionWritable() &&
+      canSendTerminalKeysFallback(this.terminalControlState as TerminalControlState, this.screenControlRequested);
+  }
+
+  async sendTerminalFallbackKeys(keys: string[], text: string): Promise<boolean> {
+    if (!this.canUseFallbackKeys() || (!keys.length && !text)) return false;
+    const safeKeys = keys.filter((key: string) => ['enter', 'esc', 'tab', 'backspace', 'up', 'down', 'left', 'right', 'ctrl+c', 'ctrl+d'].includes(key));
+    if (keys.length && safeKeys.length !== keys.length) return false;
+    const revision = this.revision;
+    try {
+      await this.request(this.screenKeysPath(), 'POST', Wire.payload(['keys', 'text'], [safeKeys as Object, text]));
+      if (revision === this.revision && this.current() && this.visible && this.tab === 2) {
+        this.pollTerminal();
+      }
+      return true;
+    } catch (error) {
+      if (revision === this.revision && this.current()) {
+        this.terminalError = this.message(error as Error);
+      }
+      return false;
+    }
   }
 
   resizeTerminal(cols: number, rows: number): void {
@@ -1486,8 +1599,13 @@ export class SessionWorkspace {
   }
 
   sendTerminalText(text: string): void {
-    if (this.terminalControlState !== 'active' || !this.terminalControlRequested || !text ||
-      !this.current() || !this.visible || this.tab !== 2 || !this.model?.connected || !this.connectionReady) return;
+    if (!text || !this.current() || !this.visible || this.tab !== 2) return;
+    if (this.terminalControlState === 'fitted' || this.terminalControlState === 'unsupported') {
+      void this.sendTerminalFallbackKeys(['enter'], text);
+      return;
+    }
+    if (this.terminalControlState !== 'active' || !this.terminalControlRequested ||
+      !this.model?.connected || !this.connectionReady) return;
     let terminalBytes = text;
     if (/\n/.test(text)) terminalBytes = '\u001b[200~' + text.replace(/\r\n/g, '\n').replace(/\n/g, '\r') + '\u001b[201~';
     this.sendTerminalBytes(terminalBytes);
@@ -1501,6 +1619,11 @@ export class SessionWorkspace {
   }
 
   sendTerminalKey(key: string): void {
+    if (this.terminalControlState === 'fitted' || this.terminalControlState === 'unsupported') {
+      const mapped = key === 'escape' ? 'esc' : key === 'ctrl_c' ? 'ctrl+c' : key === 'ctrl_d' ? 'ctrl+d' : key;
+      void this.sendTerminalFallbackKeys([mapped], '');
+      return;
+    }
     let text: string = '';
     switch (key) {
       case 'enter': text = '\r'; break;
@@ -1520,19 +1643,22 @@ export class SessionWorkspace {
 
   private sendTerminalSubscribe(continuing: boolean, takeover: boolean): void {
     if (!this.current() || !this.visible || this.tab !== 2 || !this.model?.connected) return;
-    const fields: string[] = ['type', 'machine_id', 'session_id'];
-    const values: Object[] = ['terminal_subscribe', this.machineId, this.sessionId];
-    if (this.terminalControlRequested) {
-      const control = Wire.payload(['cols', 'rows'], [this.terminalCols, this.terminalRows]);
-      fields.push('control'); values.push(control);
-    }
-    if (takeover) { fields.push('takeover'); values.push(true); }
-    if (continuing && this.terminalEpoch) {
-      fields.push('epoch'); values.push(this.terminalEpoch);
-      fields.push('after_seq'); values.push(this.terminalSeq);
-    }
+    const features = this.model.features || [];
+    this.terminalAskedFit = this.terminalControlRequested && features.includes('terminal_control') && features.includes('terminal_fit');
+    const payload = buildTerminalSubscribePayload({
+      machineId: this.machineId,
+      sessionId: this.sessionId,
+      controlRequested: this.terminalControlRequested,
+      cols: this.terminalCols,
+      rows: this.terminalRows,
+      takeover,
+      continuing,
+      epoch: this.terminalEpoch,
+      seq: this.terminalSeq,
+      features
+    });
     this.terminalSubscribed = true;
-    this.sendSocket(Wire.payload(fields, values));
+    this.sendSocket(payload);
   }
 
   private sendSocket(body: Record<string, Object>): void {
@@ -1549,12 +1675,19 @@ export class SessionWorkspace {
       this.sendSocket(body);
     }
     this.terminalSubscribed = false;
+    this.terminalAskedFit = false;
     this.terminalControlRequested = false;
     this.terminalControlState = 'off';
+    this.terminalFitted = false;
+    this.terminalFitCols = 0;
+    this.terminalFitRows = 0;
+    this.terminalTakenBack = false;
   }
 
   private beginTerminalPoll(): void {
-    this.terminalControlState = 'unsupported';
+    if (this.terminalControlState !== 'fitted') {
+      this.terminalControlState = 'unsupported';
+    }
     this.pollTerminal();
   }
 
@@ -1564,7 +1697,8 @@ export class SessionWorkspace {
     this.request('/api/v1/sessions/' + segment(this.machineId) + '/' + segment(this.sessionId) + '/screen?lines=60&source=visible')
       .then((result: Record<string, Object>) => {
         if (revision !== this.revision || !this.visible || this.tab !== 2 || !this.current()) return;
-        this.terminalText = Wire.text(result, 'text'); this.terminalError = '';
+        this.terminalText = Wire.text(result, 'text');
+        if (!this.terminalTakenBack) this.terminalError = '';
       }).catch((error: Error) => { if (revision === this.revision) this.terminalError = this.message(error); })
       .finally(() => {
         if (revision === this.revision && this.visible && this.tab === 2) this.terminalPollTimer = setTimeout(() => this.pollTerminal(), 1000);
@@ -1574,8 +1708,19 @@ export class SessionWorkspace {
   private receiveTerminal(event: Record<string, Object>): void {
     const error = Wire.text(event, 'error');
     if (error) {
-      if (Wire.bool(event, 'unsupported')) this.beginTerminalPoll();
-      else this.terminalError = error;
+      if (Wire.bool(event, 'unsupported')) {
+        if (this.terminalAskedFit && this.terminalControlState === 'busy') {
+          this.terminalFittable = true;
+        }
+        if (this.terminalControlState === 'fitted' || this.terminalFittable) {
+          this.terminalFittable = true;
+          this.pollTerminal();
+          return;
+        }
+        this.beginTerminalPoll();
+      } else {
+        this.terminalError = error;
+      }
       return;
     }
     const epoch = Wire.text(event, 'epoch'), seq = Wire.number(event, 'seq'), data = Wire.text(event, 'data');
@@ -1704,6 +1849,7 @@ export class SessionWorkspace {
   private renderTerminal(): string { return this.terminalGrid.map((row: string[]) => row.join('').replace(/ +$/, '')).join('\n'); }
 
   private message(error: Error): string {
+    if (error instanceof HttpFailure && error.userMessage) return error.userMessage;
     const text = error.message || 'failed';
     return text === 'scope_changed' ? 'request_updated' : text;
   }

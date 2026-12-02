@@ -10,8 +10,10 @@ import persona.core.contracts.DirectionTaskState
 import persona.core.contracts.DirectionTree
 import persona.core.contracts.DirectionsEvent
 import persona.core.contracts.ExternalDirection
+import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.Hello
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.mergeUndeliveredMessages
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -20,6 +22,7 @@ import persona.core.contracts.SessionsListEvent
 import persona.core.contracts.api.*
 import persona.core.domain.models.keepingDetails
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -41,8 +44,14 @@ class RealAssistantRepository(
     /** The hub's pushes: `{"type":"directions"}` (#4352) and a new hello read the direction tree again. */
     events: Flow<ServerEvent> = emptyFlow(),
 ) : AssistantConversations {
+    private var base = AssistantSnapshot()
     private val current = MutableStateFlow(AssistantSnapshot())
     override val assistant = current.asStateFlow()
+
+    private fun publish(snapshot: AssistantSnapshot = base) {
+        base = snapshot
+        current.value = snapshot.withOptimisticUndelivered(sessions.optimisticUndelivered.value)
+    }
     private val currentPins = MutableStateFlow<Set<SessionKey>>(emptySet())
     override val pinned = currentPins.asStateFlow()
     private val lock = Mutex()
@@ -71,13 +80,12 @@ class RealAssistantRepository(
         AssistantManagerChoice.current.value == request.choice
 
     private fun decode(data: JsonObject, request: Request): AssistantSnapshot {
-        val machine = data.string("machine_id")
         val main = data.string("main")
         val conversations = data.array("conversations").map { JsonCodec.decodeFromJsonElement<Session>(it) }
         (conversations.map { it.sessionId } + main).filter { it.isNotEmpty() }
             .forEach { noteConversation(it, request) }
         return AssistantSnapshot(
-            if (machine.isNotEmpty() && main.isNotEmpty()) SessionKey(machine, main) else null,
+            mainSessionOf(data),
             conversations, request.manager, request.owner,
             leaders = directionLeaderCacheOf(data) ?: leadersOf(data),
             directionNames = directionNameCacheOf(data),
@@ -89,6 +97,10 @@ class RealAssistantRepository(
             conversationTagFilters = data["conversation_tag_filters"]?.let {
                 JsonCodec.decodeFromJsonElement<ConversationTagFilters>(it)
             } ?: ConversationTagFilters.Unsupported,
+            integrationsV2 = data.strictBooleanOrNull("integrations_v2"),
+            todosV2 = data.strictBooleanOrNull("todos_v2"),
+            timelineHighlights = data.strictBooleanOrNull("timeline_highlights"),
+            agentsHighlights = data.strictBooleanOrNull("agents_highlights"),
         )
     }
 
@@ -138,14 +150,14 @@ class RealAssistantRepository(
         if (!selected(request) || restoredScope == request.key) return
         // The selected page changes before disk or network work, so old conversations cannot stay actionable.
         restoredScope = request.key
-        current.value = cached[request.key]?.copy(manager = request.manager) ?: AssistantSnapshot(manager = request.manager, managerId = request.owner)
+        publish(cached[request.key]?.copy(manager = request.manager) ?: AssistantSnapshot(manager = request.manager, managerId = request.owner))
         currentPins.value = preferences?.preferences?.value?.pins?.sessions?.mapNotNull(::sessionPath)?.toSet().orEmpty()
         if (request.key !in cached) {
             val data = snapshots.restore<JsonObject>(request.key)
             if (data != null && selected(request)) {
                 val snapshot = decode(data, request)
                 cached[request.key] = snapshot
-                current.value = snapshot
+                publish(snapshot)
             }
         }
     }
@@ -206,6 +218,13 @@ class RealAssistantRepository(
                 }
             }
         }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sessions.optimisticUndelivered.collect { optimistic ->
+                lock.withLock {
+                    current.value = base.withOptimisticUndelivered(optimistic)
+                }
+            }
+        }
         scope.launch {
             var refreshJob: Job? = null
             combine(connection.current, AssistantManagerChoice.current) { transport, choice ->
@@ -214,7 +233,7 @@ class RealAssistantRepository(
                 refreshJob?.cancel()
                 if (request == null) lock.withLock {
                     restoredScope = null
-                    current.value = AssistantSnapshot()
+                    publish(AssistantSnapshot())
                     currentPins.value = emptySet()
                 } else {
                     lock.withLock { restore(request) }
@@ -239,25 +258,26 @@ class RealAssistantRepository(
                     val transport = connection.current.value ?: return@withLock null
                     val choice = AssistantManagerChoice.current.value
                     val request = Request(transport, choice)
-                    if (restoredScope != request.key || current.value.managerId != request.owner) return@withLock null
+                    if (restoredScope != request.key || base.managerId != request.owner) return@withLock null
                     // A space's chat (health or a domain space, docs/assistant/health.md): never on the assistant's own list.
                     val owned = updates.filter { choice.owns(it.manager) && !it.isSpace }
                     val byKey = owned.associateBy { it.key }
-                    val before = current.value
+                    val before = base
+                    val pendingOptimistic = sessions.optimisticUndelivered.value
                     // A summary row (paged lists) leaves the launcher, the permission mode, the compaction and the
                     // other chat details out: they stay as the conversation had them (#5055); its model_pick is its own.
                     var staleTransientDetail = false
-                    current.update { snapshot ->
-                        snapshot.copy(conversations = (snapshot.conversations.map { prior ->
-                            val incoming = byKey[prior.key] ?: return@map prior
-                            val merged = incoming.keepingDetails(prior)
-                            if (incoming.waiting != null && hasTransientDetail(prior) && merged != prior) {
-                                staleTransientDetail = true
-                            }
-                            merged
-                        } + owned.filter { it.assistant == true }).distinctBy { it.key })
-                    }
-                    cached[request.key] = current.value
+                    val next = before.copy(conversations = (before.conversations.map { prior ->
+                        val incoming = byKey[prior.key] ?: return@map prior
+                        val merged = incoming.keepingDetails(prior)
+                        val hadTransient = hasTransientDetail(prior) || !pendingOptimistic[prior.key].isNullOrEmpty()
+                        if (incoming.waiting != null && hadTransient && merged != prior) {
+                            staleTransientDetail = true
+                        }
+                        merged
+                    } + owned.filter { it.assistant == true }).distinctBy { it.key })
+                    publish(next)
+                    cached[request.key] = base
                     if (staleTransientDetail) detailRefreshes.trySend(Unit)
                     request.takeIf { mayBeNewBackgroundSupervisor(before, owned) }
                 }
@@ -288,13 +308,14 @@ class RealAssistantRepository(
 
     private suspend fun applyCompleteRow(row: Session) {
         if (row.waiting != null || row.isSpace) return
+        sessions.reconcileUndelivered(listOf(row), sessions.optimisticUndeliveredVersion())
         lock.withLock {
             val transport = connection.current.value ?: return
             val choice = AssistantManagerChoice.current.value
             val request = Request(transport, choice)
-            if (restoredScope != request.key || current.value.managerId != request.owner) return
+            if (restoredScope != request.key || base.managerId != request.owner) return
             if (!choice.owns(row.manager)) return
-            val before = current.value
+            val before = base
             val index = before.conversations.indexOfFirst { it.key == row.key }
             if (index < 0 && row.assistant != true) return
             val updated = if (index >= 0) {
@@ -305,7 +326,7 @@ class RealAssistantRepository(
             if (updated == before.conversations) return
             val next = before.copy(conversations = updated)
             cached[request.key] = next
-            current.value = next
+            publish(next)
         }
     }
 
@@ -321,13 +342,14 @@ class RealAssistantRepository(
         val tree = directionTree(request) ?: return
         val missing = lock.withLock {
             if (!selected(request)) return
-            val snapshot = current.value
+            val snapshot = base
             val main = snapshot.mainSession?.sessionId
             val ids = tree.ids.filter { it.isNotEmpty() && it != main }
             val known = snapshot.conversations.mapTo(HashSet()) { it.sessionId }
-            current.value = snapshot.copy(leaders = ids, directionNames = tree.names, directionTree = tree,
+            val next = snapshot.copy(leaders = ids, directionNames = tree.names, directionTree = tree,
                 externalDirections = tree.leaders.mapNotNull { d -> d.external?.let { d.id to it } }.toMap())
-            cached[request.key] = current.value
+            cached[request.key] = next
+            publish(next)
             ids.any { it !in known && tree.direction(it)?.external == null }
         }
         if (missing) refresh(request)
@@ -344,11 +366,11 @@ class RealAssistantRepository(
         return { value ->
             lock.withLock {
                 val selected = selected(request)
-                val snapshot = if (selected) current.value else cached[request.key] ?: return@withLock
+                val snapshot = if (selected) base else cached[request.key] ?: return@withLock
                 if (selected) ++refreshVersion
                 val updated = snapshot.copy(recentTaskChats = value)
                 cached[request.key] = updated
-                if (selected) current.value = updated
+                if (selected) publish(updated)
             }
         }
     }
@@ -362,11 +384,11 @@ class RealAssistantRepository(
         return { value ->
             lock.withLock {
                 val selected = selected(request)
-                val snapshot = if (selected) current.value else cached[request.key] ?: return@withLock
+                val snapshot = if (selected) base else cached[request.key] ?: return@withLock
                 if (selected) ++refreshVersion
                 val updated = snapshot.copy(conversationOrder = value)
                 cached[request.key] = updated
-                if (selected) current.value = updated
+                if (selected) publish(updated)
             }
         }
     }
@@ -380,11 +402,34 @@ class RealAssistantRepository(
         return { value ->
             lock.withLock {
                 val selected = selected(request)
-                val snapshot = if (selected) current.value else cached[request.key] ?: return@withLock
+                val snapshot = if (selected) base else cached[request.key] ?: return@withLock
                 if (selected) ++refreshVersion
                 val updated = snapshot.copy(conversationTagFilters = value)
                 cached[request.key] = updated
-                if (selected) current.value = updated
+                if (selected) publish(updated)
+            }
+        }
+    }
+
+    override suspend fun applyAssistantConfig(owner: String, config: AssistantConfig) {
+        val targetOwner = config.manager?.takeIf(String::isNotBlank)
+            ?: owner.ifBlank { ManagerRoster.ASSISTANT_MANAGER }
+        val transport = connection.current.value ?: return
+        val key = "${transport.scope}:assistant" + if (targetOwner == ManagerRoster.ASSISTANT_MANAGER) "" else "@$targetOwner"
+        lock.withLock {
+            val currentChoice = AssistantManagerChoice.current.value
+            val isSelected = connection.current.value === transport && currentChoice.shown == targetOwner
+            val snapshot = if (isSelected) base else cached[key] ?: return@withLock
+            val updated = snapshot.copy(
+                integrationsV2 = config.integrationsV2,
+                todosV2 = config.todosV2,
+                timelineHighlights = config.timelineHighlights,
+                agentsHighlights = config.agentsHighlights,
+            )
+            cached[key] = updated
+            if (isSelected) {
+                ++refreshVersion
+                publish(updated)
             }
         }
     }
@@ -395,6 +440,7 @@ class RealAssistantRepository(
             restore(request)
             ++refreshVersion
         }
+        val optimisticBefore = sessions.optimisticUndeliveredVersion()
         // Network calls never hold the page/cache mutex: a slow manager cannot block switching away.
         val data = request.transport.assistantOf(request.owner)
         // The tree is read on every refresh and after a reconnect: a direction's open tasks change without the
@@ -406,12 +452,13 @@ class RealAssistantRepository(
         } ?: LeaderInfo.EMPTY)
         val pins = if (preferences != null) preferences.preferences.value.pins.sessions.mapNotNull(::sessionPath).toSet()
             else request.transport.pins().array("sessions").mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::sessionPath) }.toSet()
+        sessions.reconcileUndelivered(fresh.conversations, optimisticBefore)
         lock.withLock {
             if (!selected(request) || version != refreshVersion) return
             val snapshot = fresh.copy(leaders = info.ids ?: fresh.leaders, directionNames = info.names,
                 directionTree = info.tree, externalDirections = info.external)
             cached[request.key] = snapshot
-            current.value = snapshot
+            publish(snapshot)
             currentPins.value = pins
             snapshots.save(request.key, withDirectionCache(data, snapshot))
         }
@@ -492,13 +539,17 @@ class RealAssistantRepository(
             cached[request.key] = snapshot
             if (selected(request)) {
                 ++refreshVersion
-                current.value = snapshot
+                publish(snapshot)
             }
             snapshots.save(request.key, withDirectionCache(buildJsonObject {
                 put("machine_id", snapshot.mainSession?.machineId ?: session.machineId)
                 put("main", snapshot.mainSession?.sessionId.orEmpty())
                 put("conversations", JsonArray(snapshot.conversations.map { JsonCodec.encodeToJsonElement(it) }))
                 snapshot.backgroundSupervisor?.let { put("background_supervisor", it) }
+                snapshot.integrationsV2?.let { put("integrations_v2", it) }
+                snapshot.todosV2?.let { put("todos_v2", it) }
+                snapshot.timelineHighlights?.let { put("timeline_highlights", it) }
+                snapshot.agentsHighlights?.let { put("agents_highlights", it) }
             }, snapshot))
         }
         return session.key
@@ -509,8 +560,33 @@ class RealAssistantRepository(
     }
 }
 
-private fun mainSessionOf(data: JsonObject): SessionKey? {
-    val machine = data.string("machine_id")
+private fun AssistantSnapshot.withOptimisticUndelivered(
+    optimistic: Map<SessionKey, List<HeldAgentMessage>>,
+): AssistantSnapshot {
+    if (optimistic.isEmpty() || conversations.isEmpty()) return this
+    var changed = false
+    val updated = conversations.map { conversation ->
+        val pending = optimistic[conversation.key]
+        if (pending.isNullOrEmpty()) conversation
+        else {
+            val merged = mergeUndeliveredMessages(conversation.undelivered, pending)
+            if (merged == conversation.undelivered) conversation
+            else {
+                changed = true
+                conversation.copy(undelivered = merged)
+            }
+        }
+    }
+    return if (changed) copy(conversations = updated) else this
+}
+
+/**
+ * The main conversation of `GET /api/v1/assistant`: `main` on the computer Main is routed to (`main_machine_id`, set when
+ * Main runs on a computer other than the default one), else on the default computer (`machine_id`; also what a hub
+ * without `main_machine_id` sends). The web and iOS clients read it the same way (#19434).
+ */
+internal fun mainSessionOf(data: JsonObject): SessionKey? {
+    val machine = data.string("main_machine_id").ifEmpty { data.string("machine_id") }
     val main = data.string("main")
     return if (machine.isNotEmpty() && main.isNotEmpty()) SessionKey(machine, main) else null
 }
@@ -660,6 +736,8 @@ internal fun JsonObject.optional(key: String): String? = string(key).takeIf { it
 internal fun JsonObject.array(key: String): JsonArray = this[key] as? JsonArray ?: JsonArray(emptyList())
 internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 internal fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true
+internal fun JsonObject.strictBooleanOrNull(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 internal fun JsonObject.number(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 
 private fun sessionPath(path: String): SessionKey? = path.split('/', limit = 2).let {

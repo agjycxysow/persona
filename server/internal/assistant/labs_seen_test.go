@@ -42,8 +42,12 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	s := withSettings(t, f, New(Options{Hub: h, Logf: testLogf(t)}))
 	e := &todoEnv{t: t, s: s, f: f}
 	const path = "/api/v1/assistant"
-	if seen := readLabsSeen(t, e.do("GET", path, "")); len(seen) != 0 {
+	w, view := permissionSettingsRequest(t, s, "GET", path, s.managerIdentity(), "full", "")
+	if seen := readLabsSeen(t, w); len(seen) != 0 {
 		t.Fatalf("initial seen IDs = %v", seen)
+	}
+	if !view.WorkGuide || !view.TodosV2 {
+		t.Fatalf("expected both graduated Labs on before any receipts: work guide=%t, to-dos=%t", view.WorkGuide, view.TodosV2)
 	}
 	if w := e.doAs(roleAnswer, "PUT", path, `{"labs_seen":["terminal"]}`); w.Code != http.StatusForbidden {
 		t.Fatalf("answer role: %d %s", w.Code, w.Body)

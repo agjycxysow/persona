@@ -173,27 +173,35 @@ func TestExternalInboxReceiptsSurviveRacingWritersOfOneEvent(t *testing.T) {
 
 func TestExternalInboxSweepExcludesAnOverlappingManager(t *testing.T) {
 	first, second := open(t), open(t)
-	acquired, release := make(chan struct{}), make(chan struct{})
-	firstDone := make(chan error, 1)
-	go func() {
-		firstDone <- first.WithExternalInboxSweep(t.Context(), func() error {
-			close(acquired)
-			<-release
-			return nil
-		})
-	}()
-	select {
-	case <-acquired:
-	case err := <-firstDone:
-		t.Fatalf("first manager did not acquire its lock: %v", err)
-	case <-t.Context().Done():
-		t.Fatal("first manager did not run")
+	lease, err := first.AcquireExternalInboxSweepLease(t.Context(), "mgr-1", 2*time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("first manager did not acquire its lease: lease=%v err=%v", lease, err)
 	}
-	err := second.WithExternalInboxSweep(t.Context(), func() error {
-		return fmt.Errorf("a concurrent worker entered the same manager's sweep")
-	})
-	close(release)
-	if firstErr := <-firstDone; err != nil || firstErr != nil {
-		t.Fatalf("sweeps: first %v, second %v", firstErr, err)
+	t.Cleanup(func() { _ = first.ReleaseExternalInboxSweepLease(context.Background(), lease) })
+
+	// While first holds the durable lease, second cannot acquire it, yet first holds zero open DB
+	// transactions and can freely query the same pool even at MaxConns=1.
+	other, err := second.AcquireExternalInboxSweepLease(t.Context(), "mgr-2", 2*time.Minute)
+	if err != nil {
+		t.Fatalf("second acquire: %v", err)
+	}
+	if other != nil {
+		t.Fatalf("overlapping manager acquired sweep lease while first still holds it: %+v", other)
+	}
+	if err := first.RenewExternalInboxSweepLease(t.Context(), lease, 2*time.Minute); err != nil {
+		t.Fatalf("first renew: %v", err)
+	}
+	if _, err := first.ReadyExternalInboxEvents(t.Context(), time.Now().UTC(), 10); err != nil {
+		t.Fatalf("query while holding background lease: %v", err)
+	}
+	if err := first.ReleaseExternalInboxSweepLease(t.Context(), lease); err != nil {
+		t.Fatalf("first release: %v", err)
+	}
+	next, err := second.AcquireExternalInboxSweepLease(t.Context(), "mgr-2", 2*time.Minute)
+	if err != nil || next == nil {
+		t.Fatalf("second manager did not acquire lease after release: lease=%v err=%v", next, err)
+	}
+	if err := second.ReleaseExternalInboxSweepLease(t.Context(), next); err != nil {
+		t.Fatalf("second release: %v", err)
 	}
 }

@@ -140,8 +140,10 @@ func TestPersonasOwnAppIsNeverOperated(t *testing.T) {
 		}
 	}
 	for _, id := range []string{selfApp.BundleID, " " + strings.ToUpper(selfApp.BundleID) + " "} {
-		if v := testRules.Check(Step{Action: ActLaunch, App: id}, Touch{}, nil); v.Refused == "" {
-			t.Errorf("launching Persona as %q is allowed", id)
+		for _, act := range []string{ActLaunch, ActTerminate} {
+			if v := testRules.Check(Step{Action: act, App: id}, Touch{}, nil); v.Refused == "" {
+				t.Errorf("%s Persona as %q is allowed", act, id)
+			}
 		}
 	}
 	named := Rules{SelfNames: []string{"Persona"}}
@@ -151,7 +153,8 @@ func TestPersonasOwnAppIsNeverOperated(t *testing.T) {
 	// No bundle id known at all: the name alone keeps every touch out, whatever the bundle id in front.
 	for _, front := range []App{{BundleID: "com.example.unknown", Name: "Persona"}, {BundleID: "com.example.unknown", Name: " persona "}} {
 		scr := number(nil, snapshot{App: front, Elements: []Element{el("button", "Approve", 0, 0, 100, 40)}})
-		for _, st := range []Step{{Action: ActTap}, {Action: ActType, Text: "y"}, {Action: ActKey, Key: "return"}, {Action: ActSwipe, Direction: "up"}} {
+		for _, st := range []Step{{Action: ActTap}, {Action: ActType, Text: "y"}, {Action: ActKey, Key: "return"}, {Action: ActSwipe, Direction: "up"},
+			{Action: ActLaunch, App: front.BundleID}, {Action: ActTerminate, App: front.BundleID}} {
 			if v := named.Check(st, Touch{Target: &scr.Elements[0]}, scr); v.Refused == "" {
 				t.Errorf("%s in %+v with SelfApps empty: %+v", st.Action, front, v)
 			}

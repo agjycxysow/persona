@@ -10,7 +10,7 @@ import PersonaWire
         let json = """
         {"machine_id":"m","session_id":"s","title":"Example Agent","cwd":"/work/example",
          "status":"\(status)","state":"\(state)","agent":"codex","source_kind":"codex_history",
-         "space_kind":"herdr","space_id":"space","space_name":"Example","pane_id":"w:p",
+         "space_kind":"herdr","space_id":"space","space_name":"Example","pane_id":"w:p","tab_id":"w:t",
          "capabilities":{"read":true,"send":false,"interrupt":true,"terminal":true,"attach":true,
                          "takeover":{"running":true,"can_resume":true}},
          "subagents":[{"id":"child","session_id":"s@child","running":false}],
@@ -39,6 +39,12 @@ import PersonaWire
         #expect(row.items.map(\.id) == ids)
         #expect(row.items.contains { $0.id == .pin }, "detail has the row's Pin action")
         #expect(row.items.contains { $0.id == .terminal }, "the row has the detail's Terminal action")
+
+        // A row whose tab the node didn't name has nothing for Close Tab… to close (#17056).
+        s.tabID = nil
+        let untabbed = AgentActionFacts(session: s, review: true, preview: true, screen: true, todoHub: true,
+                                        sideCount: 2, terminalResume: .available, phone: true, git: try gitStatus(files: 3))
+        #expect(untabbed.items.map(\.id) == ids.filter { $0 != .closeTab })
     }
 
     @Test func stateAndCapabilitiesChooseTheSameActionsInBothPlaces() throws {

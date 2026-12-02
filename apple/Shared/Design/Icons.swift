@@ -38,6 +38,8 @@ extension Theme {
         static let backgroundWaiting = "clock.fill"
         /// Agents grouped or ordered by their state (the Agents list's By Status / By Status).
         static let byState = "circle.grid.2x1"
+        /// Agents ordered in stable structural order (the Agents list's Fixed order, #18770).
+        static let fixedOrder = "list.bullet"
         /// Agents grouped by the app they run in (the Agents list's By App, #3756).
         static let byApp = "macwindow"
         static let muted = "bell.slash.fill"
@@ -629,6 +631,10 @@ extension Theme {
         static let inbox = "tray.full"
         static let starredMessage = pluginStar
         static let starredMessageFilled = "star.fill"
+        /// Settings › Advanced › Labs (#18885): experimental features trial page.
+        static let labs = "flask"
+        /// Agents Highlights tab (#18885): leading chip mark in the Agents filter capsule.
+        static let highlights = starredMessageFilled
         /// The conversations Persona opened by itself (the Inbox's AI twin, scheduled tasks, Lark /agent…): the sidebar's
         /// Auto Chats (#3266).
         static let autoConversations = "sparkles.rectangle.stack"

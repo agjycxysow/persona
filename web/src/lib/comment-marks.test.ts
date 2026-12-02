@@ -45,6 +45,15 @@ describe("where picked words sit in the transcript", () => {
     expect(rangeFor(document.body, a)).toBeNull();
   });
 
+  it("matches a literal shared by both versions only when it names one passage", () => {
+    const source = scope('<div data-items="m1"><p>Read ABC.</p></div>');
+    const anchor = anchorOf(select(source.querySelector("p")!.firstChild!, 5, 8))!;
+    const translated = scope('<div data-items="m1" data-reply-translation="zh-Hans"><p>请阅读 ABC。</p></div>');
+    expect(rangeFor(translated, anchor)?.toString()).toBe("ABC");
+    const repeated = scope('<div data-items="m1" data-reply-translation="zh-Hans"><p>查看 ABC 或重新加载 ABC。</p></div>');
+    expect(rangeFor(repeated, anchor)).toBeNull();
+  });
+
   it("anchors nothing for words outside a message or across two", () => {
     const s = scope('<div data-items="a"><p>first</p></div><div data-items="b"><p>second</p></div><p id="x">free</p>');
     const across = document.createRange();
@@ -52,6 +61,22 @@ describe("where picked words sit in the transcript", () => {
     across.setEnd(s.querySelectorAll("p")[1].firstChild!, 3);
     expect(anchorOf(across)).toBeNull();
     expect(anchorOf(select(s.querySelector("#x")!.firstChild!, 0, 4))).toBeNull();
+  });
+
+  it("anchors a Markdown reply selected from its outer wrapper boundaries", () => {
+    const s = scope('<div class="action-wrapper"><div data-items="reply"><p>从<strong>这里</strong>开始。</p></div></div>');
+    const range = document.createRange();
+    range.selectNodeContents(s.querySelector('.action-wrapper')!);
+    expect(anchorOf(range)).toMatchObject({ item: "reply", exact: "从这里开始。", start: 0, end: 6 });
+  });
+
+  it("anchors a streaming reply to the user message and matches its persisted rendering", () => {
+    const s = scope('<section data-comment-turn="prompt#0"><div data-latest-text><div data-answer="streaming"><p>保留这段文字。</p></div></div></section>');
+    const text = s.querySelector('p')!.firstChild!;
+    const anchor = anchorOf(select(text, 2, 6))!;
+    expect(anchor).toMatchObject({ item: "prompt#0", turn: true, exact: "这段文字" });
+    const saved = scope('<section data-comment-turn="prompt#0"><div data-latest-text><div data-answer="true" data-items="reply#0">最终内容：保留这段文字。</div></div></section>');
+    expect(rangeFor(saved, anchor)?.toString()).toBe("这段文字");
   });
 
   it("finds the nearest of several matches", () => {

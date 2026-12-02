@@ -260,7 +260,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return s.resourceTool(ctx, machine, session, name, args)
 	}
 	if name == "secret_store" {
-		return s.toolSecretStore(ctx, machine, session, args)
+		return s.toolSecretStoreFor(ctx, machine, session, args, assistant)
 	}
 	if assistantwire.IsA2ATool(name) {
 		return s.a2aTool(ctx, a2aRef{s.canonical(machine), session}, name, args)
@@ -279,16 +279,22 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	}
 	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
 		if s.ext.ConnectorTool(name) { // a connector is told where the call comes from (connector_context.go)
-			ctx = connector.WithCallContext(ctx, s.connectorCallContext(ctx, session))
+			cc := s.connectorCallContext(ctx, session)
+			ownerCaller := false
 			if assistant && machine != "" && session != "" && !s.isRoom(session) {
 				if _, guest, err := s.guestOf(ctx, machine, session); err == nil && !guest {
-					ctx = connector.WithOwnerCaller(ctx)
-				} else {
-					ctx = connector.WithoutOwnerCaller(ctx)
+					ownerCaller = true
 				}
+			}
+			if ownerCaller {
+				if !s.isBackgroundSession(ctx, session) {
+					cc.ConversationID = session
+				}
+				ctx = connector.WithOwnerCaller(ctx)
 			} else {
 				ctx = connector.WithoutOwnerCaller(ctx)
 			}
+			ctx = connector.WithCallContext(ctx, cc)
 		}
 		callerMachine := machine
 		if name == "browser_fetch_download" {

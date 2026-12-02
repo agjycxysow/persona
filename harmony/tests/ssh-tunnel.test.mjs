@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
+import { testFixture } from './support/test-resources.mjs';
 
 const tag = { ALIAS: 1, SECRET: 2, DATA_LABEL_CRITICAL_1: 3, DATA_LABEL_CRITICAL_2: 4, RETURN_TYPE: 5, ACCESSIBILITY: 6, AUTH_TYPE: 7, SYNC_TYPE: 8, DATA_LABEL_CRITICAL_3: 9, RETURN_LIMIT: 10, CONFLICT_RESOLUTION: 11 };
 const rows = new Map();
@@ -78,6 +79,7 @@ registerHooks({
   }
 });
 const { SshTunnel, SshConfiguration } = await import('../entry/src/main/ets/models/SshTunnel.ets');
+const createTunnel = testFixture(SshTunnel, tunnel => tunnel.stop());
 const { SshCredentialVault } = await import('../entry/src/main/ets/platform/SshCredentialVault.ets');
 
 const KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-key\n-----END OPENSSH PRIVATE KEY-----\n';
@@ -94,7 +96,7 @@ function owner() {
   };
 }
 function configuration() { const config = new SshConfiguration(); config.enabled = true; config.sshHost = 'ssh.test'; config.username = 'user'; config.hostKey = PIN; return config; }
-async function fixture() { const client = owner(), tunnel = new SshTunnel(); tunnel.initialize({}); await tunnel.bind(client); return { client, tunnel }; }
+async function fixture() { const client = owner(), tunnel = createTunnel(); tunnel.initialize({}); await tunnel.bind(client); return { client, tunnel }; }
 async function configured() { const value = await fixture(); await value.tunnel.save(configuration(), KEY, 'phrase', true); return value; }
 
 test('legacy bindings keep their logical Hub target while new routes preserve a separate SSH destination', async () => {
@@ -148,7 +150,7 @@ test('captured DNS hints are deduplicated and capped at sixteen IP literals', as
 });
 test('literal Hub IP skips device DNS and carries no resolved hostname hints', async () => {
   reset(); const client = owner(); client.profile.baseUrl = 'https://192.0.2.10:8443/prefix/';
-  const tunnel = new SshTunnel(); tunnel.initialize({}); await tunnel.bind(client); await tunnel.save(configuration(), KEY, '', true);
+  const tunnel = createTunnel(); tunnel.initialize({}); await tunnel.bind(client); await tunnel.save(configuration(), KEY, '', true);
   await tunnel.acquire(); assert.deepEqual(dnsCalls, []); assert.deepEqual(calls.open[0].resolvedHubIps, []);
 });
 test('simultaneous acquisition shares one startup and stop cancels its preallocated ID', async () => {
@@ -237,7 +239,7 @@ test('same-Hub re-pairing revokes active and pending native leases before authen
 
 test('Hub-wide settings commit retires connections and excludes concurrent writers from other manager models',async()=>{
  reset();const {client,tunnel}=await configured();assert.deepEqual(client.retirements,[client.profile.id]);
- const second=new SshTunnel();second.initialize({});await second.bind(client);addGate=gate();const replacing=tunnel.save(configuration(),KEY+'new','',true);await until(()=>calls.add.length>3);
+ const second=createTunnel();second.initialize({});await second.bind(client);addGate=gate();const replacing=tunnel.save(configuration(),KEY+'new','',true);await until(()=>calls.add.length>3);
  await assert.rejects(second.disable(),/ssh_busy/);await assert.rejects(second.acquire(),/ssh_busy/);await assert.rejects(second.save(configuration(),KEY,'',true),/ssh_busy/);
  addGate.resolve();addGate=undefined;await replacing;assert.equal(client.retirements.length,2);await second.disable();assert.equal(client.retirements.length,3);tunnel.stop();second.stop();
 });
@@ -247,7 +249,7 @@ test('a pre-pair key stays in memory until binding, with rollback preserving the
   const {SshSecrets}=await import('../entry/src/main/ets/platform/SshCredentialVault.ets');
   const {client,tunnel}=await configured(),old=client.saved,previous=JSON.parse(old).keyRef;
   const material=SshSecrets.fromText(KEY,'new passphrase');
-  const fresh=new SshTunnel();const proxy=await fresh.openPairing(client.profile.baseUrl,client.profile.pin,configuration(),material,()=>true);
+  const fresh=createTunnel();const proxy=await fresh.openPairing(client.profile.baseUrl,client.profile.pin,configuration(),material,()=>true);
   assert.equal(proxy.isCurrent(),true);assert.equal(client.saved,old);
   const view={valid:()=>true,read:async()=>client.saved,write:async raw=>{client.saved=raw;},clearIfUnchanged:async raw=>{if(raw===client.saved)client.saved='';}};
   const undo=await SshTunnel.stagePairing(client.profile.id,configuration(),material,view,()=>true);

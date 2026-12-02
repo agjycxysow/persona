@@ -12,6 +12,8 @@ registerHooks({
       return { url: 'persona-todo:repository', shortCircuit: true };
     if (specifier === '../platform/HubTransport' && context.parentURL?.endsWith('/TodoWorkspace.ets'))
       return { url: 'persona-todo:transport', shortCircuit: true };
+    if (specifier === '../core/ModelSpeed')
+      return { url: new URL('../core/ModelSpeed.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
@@ -110,6 +112,25 @@ test('main conversation combines manual and handed-out tasks, plans, draft repli
   assert.equal(rows.find(r=>r.id==='manual').status,'needs_you');assert.equal(rows.find(r=>r.id==='card').status,'working');
   assert.deepEqual(assistantTrayRows(todos,sessions,[],{},[],'owner','group','other','main',now).map(r=>r.id),['held','recent']);
 });
+
+test('a deferred turn error leaves the task out of Needs You in its conversation tray', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('../../spec/fixtures/triage/triage.json', import.meta.url), 'utf8'));
+  const { input } = cases.find(({ name }) => name === 'deferred_work_card_after_turn_error');
+  const [stopped] = input.sessions;
+  const now = Date.parse(input.now);
+  const project = (fields = {}) => {
+    const row = session(stopped.session_id, stopped.state, { ...stopped, ...fields });
+    return assistantTrayRows([input.todo], [row], [], {}, [], 'owner', 'group', input.todo.origin, 'main', now)
+      .map(({ bucket, status }) => [bucket, status]);
+  };
+
+  assert.deepEqual(project(), [['progress', 'followup']]);
+  assert.deepEqual(project({ work: { ...stopped.work, phase: 'done', on: 'external' } }), [['progress', 'followup']]);
+  assert.deepEqual(project({ state: 'unread', work: { ...stopped.work, on: 'external' } }), [['progress', 'unread']]);
+  assert.deepEqual(project({ work: { ...stopped.work, deferred: false } }), [['needs', 'interrupted']]);
+  assert.deepEqual(project({ state: 'unread', turn_error_kind: 'usage_limit' }), [['progress', 'usage_limit']]);
+});
+
 test('Main lists normal open plans and direct user decisions while routing delegated questions, ordinary permissions, failed starts and supervisor reviews', async()=>{
   const {directUserRequest}=await import('../entry/src/main/ets/models/InteractionDecision.ets');
   const decision=(kind,raw={})=>directUserRequest({kind,raw:JSON.stringify({interaction:raw})});
@@ -515,4 +536,38 @@ test('the two-line recovery headline uses the native first break and preserves t
  const question=readFileSync(new URL('../entry/src/main/ets/components/TaskStartupQuestionCard.ets',import.meta.url),'utf8');
  assert.match(question,/@Param secondaryText:ResourceColor=Colors\.secondary/);
  assert.match(source,/question:this\.recovery\.question!,secondaryText:this\.sheetSecondary/);
+});
+
+test('SessionComposerModes prefers Hub userMessage over generic failed/result_unknown on mode change errors', async () => {
+  const row=session('s-mode-um','idle',{permission_mode:'default',bypass_available:true});
+  let failure=null;
+  const repo={
+    mutations:{blocked:()=>[]},
+    async call(path,verb='GET') {
+      if (verb==='GET') return {models:[]};
+      throw failure;
+    },
+  };
+  const client={
+    connected:true,
+    decision:null,
+    profile:{id:'group',manager:'owner'},
+    selected:{kind:'session',manager:'owner',group:'group',machine:'machine',session:'s-mode-um',id:'s-mode-um'},
+    sessions:[row],
+    canCompose:()=>true,
+    scope:()=>'owner',
+    connectionGeneration:()=>1,
+    target:()=>'machine:s-mode-um',
+    repo:()=>repo,
+    operationBlocked:()=>false,
+    refresh:async()=>{},
+  };
+  const modes=new SessionComposerModes();
+  await modes.load(client,false,false);
+  failure=Object.assign(new Error('internal'),{status:502,code:'internal',resultUnknown:true,userMessage:'Studio couldn’t complete this request. (HTTP 502, 84907326)'});
+  assert.equal(await modes.change(client,'permission_mode','bypassPermissions',()=>true),false);
+  assert.equal(modes.error,'Studio couldn’t complete this request. (HTTP 502, 84907326)');
+  failure=Object.assign(new Error('internal'),{status:502,code:'internal',resultUnknown:true,userMessage:''});
+  assert.equal(await modes.change(client,'permission_mode','bypassPermissions',()=>true),false);
+  assert.equal(modes.error,'result_unknown');
 });

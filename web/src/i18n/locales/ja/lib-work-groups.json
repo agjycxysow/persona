@@ -5,13 +5,18 @@
   "working": "作業中…",
   "worked_for": "{duration} 作業しました",
   "work": "作業内容",
-  "dur_seconds": "{s}s",
-  "dur_minutes_seconds": "{m}m {s}s",
-  "dur_minutes": "{m}m",
+  "dur_seconds": "{s}秒",
+  "dur_minutes_seconds": "{m}分{s}秒",
+  "dur_minutes": "{m}分",
   "dur_hours_minutes": "{h}時間{m}分",
   "dur_days_hours_minutes": "{d}日{h}時間{m}分",
   "actions_read": "{count} 個のファイルを読取",
   "actions_edit": "{count} 個のファイルを編集",
   "actions_run": "{count} 個のコマンドを実行",
-  "actions_search": "{count} 回検索"
+  "actions_search": "{count} 回検索",
+  "live_run": "{target} を実行中",
+  "live_edit": "{target} を編集中",
+  "live_read": "{target} を読み取り中",
+  "live_search": "{target} を検索中",
+  "live_agent": "{target} と連携中"
 }

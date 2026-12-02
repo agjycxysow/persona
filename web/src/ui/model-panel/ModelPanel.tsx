@@ -613,6 +613,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       const via = q ? `${name} · ${q.remaining}%` : name;
       return { text: row.model.description ? `${via} · ${row.model.description}` : via };
     }
+    if (row.kind === "model" && row.model.providerDefault && row.model.description) {
+      return { text: searching ? `${name} · ${row.model.description}` : row.model.description };
+    }
     if (!searching && !columns && row.kind === "model" && providers.some((p) => p.id !== row.provider.id && p.models?.some((m) => m.name === row.model.name))) return { text: name };
     if (!searching && row.kind === "model") return { text: row.model.description ?? "", describes: true };
     return { text: name };
@@ -641,7 +644,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
         dense={columns}
         routeTag={routeTagOf(row)}
         second={two.text}
-        keepSecond={searching || row.kind === "recent" || row.kind === "favorite" || Boolean(modelFirst && !columns)}
+        keepSecond={searching || row.kind === "recent" || row.kind === "favorite" || Boolean(modelFirst && !columns) || Boolean(row.kind === "model" && row.model.providerDefault)}
         describes={two.describes || row.kind === "preset"}
         blocked={rowBlock(row.provider, state, row.current)}
         customizable={customizable}

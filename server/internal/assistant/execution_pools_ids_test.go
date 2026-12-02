@@ -8,6 +8,7 @@ import (
 // The path words under /api/v1/execution/pools/ are no pool's id. The slots' old address is one of them, so an older
 // client's slot change is refused rather than saved as a pool (#18707).
 func TestExecutionPoolReservedIDs(t *testing.T) {
+	needsPoolsModule(t)
 	_, mux := launcherTestService(t)
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
 		t.Fatalf("seed channel: %d %s", code, raw)
@@ -25,6 +26,7 @@ func TestExecutionPoolReservedIDs(t *testing.T) {
 
 // A candidate's speed and permission mode are held where the pool is saved: a start never meets a value no start takes.
 func TestExecutionPoolRejectsUnknownSpeedAndPermissionMode(t *testing.T) {
+	needsPoolsModule(t)
 	_, mux := launcherTestService(t)
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
 		t.Fatalf("seed channel: %d %s", code, raw)

@@ -11,6 +11,7 @@ import { previewMessageImageGallery } from '../platform/NativePreview';
 import type { ClientModel } from '../models/ClientModel';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
+import { NativeImageInspectorSheet } from './NativeImageInspectorSheet';
 
 @ComponentV2
 export struct TranscriptImage {
@@ -22,11 +23,15 @@ export struct TranscriptImage {
   @Param galleryEntries: MessageImageGalleryEntry[] = [];
   @Param galleryIndex: number = -1;
   @Event onEdit: (image: LoadedMessageImage) => void = (_image: LoadedMessageImage): void => {};
+  @Event onAskPersonaText: (text: string) => void = (_text: string): void => {};
+  @Event onQuoteText: (text: string) => void = (_text: string): void => {};
+  @Event onCreateTodoText: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   private loaded: LoadedMessageImage | undefined;
   @Local pixels: image.PixelMap | undefined;
   @Local busy: boolean = false;
   @Local failed: boolean = false;
   @Local ratio: number = 1;
+  @Local inspectorOpen: boolean = false;
   private mounted: boolean = false;
   private revision: number = 0;
   private activityVisit: number = 0;
@@ -83,6 +88,7 @@ export struct TranscriptImage {
   }
 
   private resetThumbnail(): void {
+    this.inspectorOpen = false;
     this.pixels?.release(); this.pixels = undefined; this.loaded = undefined;
     this.busy = false; this.failed = false;
   }
@@ -153,6 +159,7 @@ export struct TranscriptImage {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.inspectorOpen = false;
     this.activityVisit++;
     this.sourceVisit++;
     this.revision++;
@@ -192,6 +199,11 @@ export struct TranscriptImage {
     }
   }
 
+  private openInspector(): void {
+    if (!this.pixels || !this.loaded) return;
+    this.inspectorOpen = true;
+  }
+
   private editLoaded(): void {
     const loaded = this.loaded;
     const window = this.galleryWindow();
@@ -204,18 +216,42 @@ export struct TranscriptImage {
 
   @Builder imageMenu() {
     Menu() {
+      MenuItem({ content: tr('image_inspector_title') }).enabled(!!this.pixels && !!this.loaded).onClick(() => this.openInspector())
       MenuItem({ content: tr('edit') }).enabled(!!this.loaded && !this.busy &&
         ['image/jpeg', 'image/png'].includes(this.loaded.mime)).onClick(() => this.editLoaded())
+    }
+  }
+
+  @Builder inspectorSheet() {
+    if (this.pixels) {
+      NativeImageInspectorSheet({
+        pixelMap: this.pixels!,
+        ratio: this.ratio,
+        canEdit: !!this.loaded && !this.busy && ['image/jpeg', 'image/png'].includes(this.loaded.mime),
+        showGalleryAction: true,
+        onClose: () => { this.inspectorOpen = false; },
+        onOpenGallery: () => { void this.preview(); },
+        onEdit: () => this.editLoaded(),
+        onAskPersona: (text: string) => this.onAskPersonaText(text),
+        onQuote: (text: string) => this.onQuoteText(text),
+        onCreateTodo: (text: string) => this.onCreateTodoText(text)
+      })
     }
   }
 
   build() {
     Column() {
       if (this.pixels) Image(this.pixels).width('100%').aspectRatio(this.ratio).objectFit(ImageFit.Contain)
-        .onClick(() => this.preview()).bindContextMenu(this.imageMenu, ResponseType.LongPress)
+        .onClick(() => this.openInspector()).bindContextMenu(this.imageMenu, ResponseType.LongPress)
         .accessibilityText(tr('image'))
       else if (this.busy) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
       else Button({ type: ButtonType.Circle }) { if (IconActions.busy(this.failed ? 'retry' : 'image')) LoadingProgress().width(Tokens.symbol).height(Tokens.symbol).color(Colors.link); else SymbolGlyph(IconActions.symbol(this.failed ? 'retry' : 'image')).fontSize(Tokens.symbolFont).fontColor([IconActions.color(this.failed ? 'retry' : 'image', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr(this.failed ? 'retry' : 'image')).bindTips(tr(this.failed ? 'retry' : 'image')).onClick(() => this.load())
     }.width('100%').onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => { if (visible && ratio > 0 && !this.failed) this.load(); })
+      .bindSheet($$this.inspectorOpen, this.inspectorSheet(), {
+        showClose: false,
+        height: SheetSize.LARGE,
+        backgroundColor: Colors.sheetBackground,
+        onDisappear: () => { this.inspectorOpen = false; }
+      })
   }
 }

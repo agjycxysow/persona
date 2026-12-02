@@ -258,7 +258,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	sess, ok := s.decoratedSession(machine, id)
 	if ok && s.completionChildrenRunning(machine, sess) {
 		// Only the completion decision uses this copy; session state and reports stay intact.
-		sess.Background = append([]proto.BackgroundTask{{ID: "completion-children", Kind: "agent"}}, sess.Background...)
+		sess.Background = append([]proto.BackgroundTask{{ID: "completion-children", Kind: proto.BackgroundTaskKindAgent}}, sess.Background...)
 	}
 	if ok && limitTakenUp(sess, time.Now()) {
 		// A usage limit stopped it until the reset, and its CLI or the manager goes on with it then (usage_limit.go): the
@@ -315,10 +315,17 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	if report || sess.Assistant && strings.TrimSpace(sess.TurnError) != "" {
 		long = 0 // a failed assistant turn is pushed however quick it was, as other failures are (#4669)
 	}
+	// Opt-in quiet mode for Agent-introduced sessions (#19545): silence normal finished pushes while keeping Needs you
+	// cards, unanswered questions and failures visible.
+	if sess.IsAgentIntroduced() && s.hideAgentIntroducedUnread(context.Background()) {
+		if failed, blocked := doneAlertState(sess); !failed && !blocked && !sess.AwaitsReply {
+			return
+		}
+	}
 	// The own conversation of a scheduled task that pushes only what its runs send, finished normally (#2396): its
 	// news, if any, went out with notify_user. Decided after settle, not as a push: a turn held for its background
 	// work stays followed, and the wake that ends it is judged on its own (an error there is pushed).
-	if s.quietTaskFinish(sess) || s.quietScheduledInput(context.Background(), machine, sess) {
+	if s.quietTaskFinish(sess) || s.quietTaskOwnFinish(context.Background(), sess) || s.quietScheduledInput(context.Background(), machine, sess) {
 		return
 	}
 	// A session a Lark chat bridge hosts, finished normally (#8592): the bridge posted its answer in the topic it was
@@ -343,7 +350,8 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	// signals) and tells the owner what is theirs (notify_user, ask_user and the decision push, the conclusion card), so
 	// the turn's own push and Feishu card would only say it again, as a quiet task's would (#1731). A failed or cut-off
 	// turn neither: the supervisor hears of it as an interruption. The to-do's own topic still gets its line.
-	if s.supervisedTurn(machine, id, start) {
+	if s.supervisedTurn(machine, id, start) ||
+		(!sess.Assistant && sess.State != proto.StateNeedsYou && !sess.AwaitsReply && s.supervisedSessionDigested(machine, id)) {
 		s.threadAgentDone(machine, sess)
 		return
 	}
@@ -388,6 +396,26 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	}
 	s.deliver(Notification{Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
 		Body: text, TookMS: took.Milliseconds(), LongMS: long.Milliseconds()})
+	if s.taskSessionRep(machine, id) {
+		entry := notificationEntry{
+			kind:      assistantwire.NotificationKindRoutinePush,
+			source:    "routine_done",
+			title:     head,
+			body:      text,
+			machineID: machine,
+			sessionID: id,
+			space:     space,
+		}
+		if run, ok := s.scheduleRunForSession(bg, machine, id, start, time.Now().UTC()); ok {
+			entry.runID = run.ID
+			entry.taskID = run.RefID
+			entry.taskTitle = run.Title
+			if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() {
+				entry.runStatus = st
+			}
+		}
+		s.recordNotification(bg, entry)
+	}
 	// The same finished turn's one Feishu card (#4674); the sender re-checks the pushes switch and the conversations
 	// with their own Feishu path (main, scheduled task, health).
 	go s.feishuAgentDone(machine, sess, head, text, place, redact)
@@ -497,6 +525,37 @@ func doneAlert(l i18n.Lang, sess proto.Session) (head, text string) {
 	return doneAlertIn(l, sess, spaceOf(sess) != "")
 }
 
+// doneAlertState classifies a finished turn as failed or blocked in lockstep with doneAlertIn,
+// so downstream notification layers (such as Feishu AgentDone) gate on structured state instead of title prefixes.
+func doneAlertState(sess proto.Session) (failed, blocked bool) {
+	turnErr := strings.TrimSpace(sess.TurnError)
+	turnKind := strings.TrimSpace(sess.TurnErrorKind)
+	switch {
+	case turnErr != "" && turnKind == proto.TurnErrorStopped:
+		return false, false
+	case turnErr != "":
+		return true, false
+	case strings.TrimSpace(sess.FailureReason) != "":
+		return true, false
+	case turnKind != "" && turnKind != proto.TurnErrorStopped:
+		return true, false
+	}
+	text := sess.LastText
+	if ask := replyAsk(sess); sess.AwaitsReply && ask != "" {
+		text = ask
+	}
+	if w := sess.Work; w != nil && w.Line != "" && (w.Phase == proto.WorkDone || w.Phase == proto.WorkBlocked) {
+		text = w.Line
+	}
+	if assistantwire.CutOff(text) {
+		return true, false
+	}
+	if w := sess.Work; w != nil && w.Phase == proto.WorkBlocked {
+		return false, true
+	}
+	return false, false
+}
+
 // doneAlertIn is doneAlert with whether sess's space redacts (redact) decided by the caller.
 func doneAlertIn(l i18n.Lang, sess proto.Session, redact bool) (head, text string) {
 	if redact { // the lock screen hears there is news, not what it is, nor the conversation's title
@@ -507,15 +566,21 @@ func doneAlertIn(l i18n.Lang, sess proto.Session, redact bool) (head, text strin
 	if ask := replyAsk(sess); sess.AwaitsReply && ask != "" {
 		text = ask // what it asks, not the reply's first lines: the question is what the user acts on (#5096)
 	}
+	doneFallback := i18n.T(l, "hub-machine.done")
 	if text == "" {
-		text = i18n.T(l, "hub-machine.done")
+		text = doneFallback
 	}
-	if w := sess.Work; w != nil && w.Line != "" {
+	if w := sess.Work; w != nil {
 		switch w.Phase {
 		case proto.WorkDone:
-			text = w.Line
+			if w.Line != "" {
+				text = w.Line
+			}
 		case proto.WorkBlocked:
-			head, text = "⏳ "+title, w.Line
+			head = "⏳ " + title
+			if w.Line != "" {
+				text = w.Line
+			}
 		}
 	}
 	// The model service cut the turn off: marked ⚠️, not told as done (#1516). A Codex turn's error is no words of its
@@ -529,6 +594,13 @@ func doneAlertIn(l i18n.Lang, sess proto.Session, redact bool) (head, text strin
 		head, text = "⚠️ "+title, e // the hub's sentence for it, in l: it says the turn had no output (silent_turns.go)
 	} else if e != "" {
 		head, text = "⚠️ "+title, interruptedSummary+"："+e
+	} else if fr := strings.TrimSpace(sess.FailureReason); fr != "" {
+		head, text = "⚠️ "+title, fr
+	} else if k := strings.TrimSpace(sess.TurnErrorKind); k != "" && k != proto.TurnErrorStopped {
+		head = "⚠️ " + title
+		if text == doneFallback {
+			text = interruptedSummary
+		}
 	} else if assistantwire.CutOff(text) {
 		head, text = "⚠️ "+title, interruptedSummary+"："+strings.TrimSpace(text)
 	}
@@ -589,6 +661,9 @@ func (s *Service) deliverCard(source string, n Notification) {
 		defer cancel()
 		s.capTrackPush(ctx, &n) // a track's push_cap (track_attention.go); never a card's
 		res, err := s.hub.NotifyRequest(ctx, NotifyRequest{Notification: n})
+		if n.Interaction != nil && n.Interaction.ToolName == proto.SecretHandoffTool {
+			s.noteHandoffPush(n.Interaction.ID, res, err) // what an expired hand-off says (secret_handoff.go)
+		}
 		if err != nil {
 			s.logf("assistant: push: %v", err)
 			return
@@ -681,21 +756,17 @@ func (s *Service) supervisedTurn(machine, session string, start time.Time) bool 
 // chatBridgeFinish: sess runs in a Lark chat bridge (sessionorigin.ChatBridge: its own pane, the Agents rows' "Lark
 // group", or a pane of the herdr session it runs its agents in, #8845), which answers in the topic the turn was asked
 // in, and its turn ended normally (assistantwire.NormalFinish, the host reporting no failure of its own). Only on
-// Claude Code, Codex and TRAE CLI, which tell a failed turn on the session (TRAE CLI's conversation is a Codex rollout, read
-// as Codex's: task_complete's error is TurnError); another agent's is pushed as ever.
+// agents whose runtime capabilities report turn failures on the session (assistantwire.SupportsChatBridgeFinish);
+// another agent's is pushed as ever.
 func chatBridgeFinish(sess proto.Session) bool {
-	if !sessionorigin.ChatBridge(sess) || strings.TrimSpace(sess.FailureReason) != "" {
+	if !sessionorigin.ChatBridge(sess) {
 		return false
 	}
-	switch sess.Agent {
-	case "", "claude", "codex", "traex":
-		return assistantwire.NormalFinish(sess)
-	}
-	return false
+	return assistantwire.SupportsChatBridgeFinish(sess.Agent) && assistantwire.NormalFinish(sess)
 }
 
 // quietTaskFinish: sess's finished turn is not pushed: a quiet task's own conversation (quietTaskConversation) that
-// may go unpushed now (assistantwire.QuietTaskFinish: Claude Code, not the main conversation, a normal finish).
+// may go unpushed now (assistantwire.QuietTaskFinish: an agent reporting turn errors, not the main conversation, a normal finish).
 func (s *Service) quietTaskFinish(sess proto.Session) bool {
 	r := &s.fleet.rep
 	r.mu.RLock()

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -408,7 +409,7 @@ func TestOrganizationSnapshotStateMappingFixtures(t *testing.T) {
 			if input.Planned || input.OwnerDecision || input.SupervisorWait {
 				task = &listedTodo{Todo: Todo{ID: "todo_state", Agents: []TodoAgent{}}}
 				if input.OwnerDecision {
-					task.Ask = &todoAsk{Outcome: "decide", AskedAt: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
+					task.Ask = &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: "decide", AskedAt: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}}
 				}
 				if input.SupervisorWait {
 					task.Supervision = &Supervision{Waits: &OwnerWait{}}

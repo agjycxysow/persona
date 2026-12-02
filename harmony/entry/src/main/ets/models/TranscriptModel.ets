@@ -1,5 +1,7 @@
 import { decisionSourceItem } from './InteractionHistory';
 import { TranscriptReducer, TranscriptSync, TranscriptItem, TranscriptBatch, TranscriptAction, TranscriptSnapshot } from '../core/Domain';
+import type { TailBranchSummary } from '../core/RewindEdit';
+import { parseTailBranches } from '../core/RewindEdit';
 import { HubRepository, segment } from './HubRepository';
 import { ResourceRow, Wire } from './Wire';
 import { LocalStore } from '../platform/LocalStore';
@@ -8,8 +10,11 @@ import { boundedTranscriptCache } from '../core/TranscriptCache';
 // A visible conversation owns its subscription, paging and continuity state.
 export class TranscriptModel {
   decisionSource(toolUseId: string): string { return decisionSourceItem(this.reducer.items, toolUseId); }
+  history(): string { return this.reducer.history || ''; }
+  tailBranches(): readonly TailBranchSummary[] { return this.latestTailBranches.slice(); }
   private reducer: TranscriptReducer = new TranscriptReducer();
   private sync: TranscriptSync = new TranscriptSync(this.reducer);
+  private latestTailBranches: TailBranchSummary[] = [];
   private active: boolean = true;
   private historyReady: boolean = false;
   private fillRunning: boolean = false;
@@ -17,6 +22,11 @@ export class TranscriptModel {
   private refreshAgain: boolean = false;
   private fillRequested: boolean = false;
   private pendingFetches: Promise<void> = Promise.resolve();
+  private static readonly PERSIST_THROTTLE_MS: number = 30000;
+  private persistTimer: number = -1;
+  private persistDirty: boolean = false;
+  private lastPersistAt: number = 0;
+  private lastPersistedPayload: string = '';
   private readonly liveSubscription: boolean;
   private readonly row: ResourceRow;
   private readonly repository: HubRepository;
@@ -38,10 +48,15 @@ export class TranscriptModel {
     if (!history || history === this.reducer.history) return false;
     // Cursors, in-flight fills and open folds belong to one version of the file.
     this.sync = new TranscriptSync(this.reducer);
+    this.latestTailBranches = [];
     this.fillRunning = false;
     this.fillRequested = false;
     this.historyReady = false;
     return true;
+  }
+  private observeTailBranches(data: Record<string, Object>, authoritative: boolean): void {
+    if (Wire.has(data, 'tail_branches')) this.latestTailBranches = parseTailBranches(data['tail_branches']);
+    else if (authoritative) this.latestTailBranches = [];
   }
   private currentRead(owner: TranscriptSync): boolean { return this.active && owner === this.sync; }
   private cursorWasReplaced(batch: TranscriptBatch): boolean {
@@ -61,7 +76,7 @@ export class TranscriptModel {
     if (Wire.has(data, 'backlog')) canonical['backlog'] = Wire.bool(data, 'backlog');
     if (Wire.has(data, 'has_more')) canonical['hasMore'] = Wire.bool(data, 'has_more');
     if (Wire.has(data, 'more_after')) canonical['moreAfter'] = Wire.bool(data, 'more_after');
-    return JSON.parse(JSON.stringify(canonical)) as TranscriptBatch;
+    return canonical as Object as TranscriptBatch;
   }
   async open(): Promise<void> {
     const owner = this.sync;
@@ -72,7 +87,8 @@ export class TranscriptModel {
         const snapshot = JSON.parse(cached) as TranscriptSnapshot;
         this.observeHistory(snapshot.history);
         this.reducer.restore(snapshot);
-        this.emit();
+        this.lastPersistedPayload = cached;
+        this.publish(this.reducer.items, this.reducer.hasMore === true, this.historyReady);
       } catch (_) {}
     }
     if (this.liveSubscription) await this.drive(this.sync.reconnect());
@@ -92,6 +108,7 @@ export class TranscriptModel {
       if (owner !== this.sync && Wire.text(data, 'history') !== this.reducer.history) { this.refreshAgain = true; return; }
       const batch = this.batch(data);
       this.observeHistory(batch.history);
+      this.observeTailBranches(data, true);
       owner = this.sync;
       await this.drive(owner.settle(this.reducer.latest(batch)));
       if (this.currentRead(owner)) { this.historyReady = Wire.has(data, 'has_more'); this.emit(); }
@@ -115,14 +132,17 @@ export class TranscriptModel {
   receive(data: Record<string, Object>): void {
     if (!this.active || Wire.text(data, 'machine_id') !== this.row.machine || Wire.text(data, 'session_id') !== (this.row.session || this.row.id)) return;
     const batch = this.batch(data);
-    if (this.observeHistory(batch.history)) this.historyReady = batch.fromSeq === 0 || (batch.backlog === true && batch.hasMore !== undefined);
-    if (Wire.text(data, 'type') === 'items_replace') this.sync.reload(batch.items, batch.history || null, batch.toSeq || null, batch.hasMore === true);
+    const historyChanged = this.observeHistory(batch.history);
+    if (historyChanged) this.historyReady = batch.fromSeq === 0 || (batch.backlog === true && batch.hasMore !== undefined);
+    const isReplace = Wire.text(data, 'type') === 'items_replace';
+    this.observeTailBranches(data, isReplace);
+    if (isReplace) this.sync.reload(batch.items, batch.history || null, batch.toSeq || null, batch.hasMore === true);
     else {
       const gap = this.reducer.apply(batch);
       if (gap === 'fill') this.fillRequested = true;
       this.drive(this.sync.settle(gap)).catch((error: Error) => this.failure(error));
     }
-    this.emit();
+    this.emit(historyChanged || isReplace);
   }
   async older(): Promise<void> { await this.drive(this.sync.loadOlder()); }
   async unfold(id: string): Promise<void> { await this.drive(this.sync.openFold(id)); }
@@ -141,11 +161,12 @@ export class TranscriptModel {
             const batch = this.batch(data);
             if (this.cursorWasReplaced(batch)) { await this.latest(); return; }
             const result = owner.after(batch);
-            this.emit();
+            this.emit(false);
             await this.drive(result.actions.filter((candidate) => candidate.kind !== 'fetch_after'));
             const following = result.actions.find((candidate) => candidate.kind === 'fetch_after');
             next = following?.kind === 'fetch_after' ? following.afterSeq : undefined;
           }
+          if (this.currentRead(owner)) this.flush().catch((error: Error) => { if (this.active) this.failure(error); });
         } catch (error) {
           if (!this.currentRead(owner)) return;
           owner.finishFill();
@@ -185,14 +206,54 @@ export class TranscriptModel {
       }
     }
   }
-  private emit(): void {
+  private clearPersistTimer(): void {
+    if (this.persistTimer !== -1) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = -1;
+    }
+  }
+  private persistSnapshot(): Promise<void> {
+    this.clearPersistTimer();
+    this.persistDirty = false;
+    if (!this.liveSubscription) return Promise.resolve();
+    const payload = boundedTranscriptCache(this.reducer.snapshot());
+    if (payload === this.lastPersistedPayload) return Promise.resolve();
+    this.lastPersistAt = Date.now();
+    return this.local.put('transcript:' + this.key, payload).then(() => {
+      this.lastPersistedPayload = payload;
+    }, (error: Error) => {
+      this.persistDirty = true;
+      if (this.active) this.failure(error);
+    });
+  }
+  private emit(immediate: boolean = true): void {
     if (!this.active) return;
     this.publish(this.reducer.items, this.reducer.hasMore === true, this.historyReady);
     if (!this.liveSubscription) return; // The visible chat owns its cache and WebSocket subscription.
-    this.local.put('transcript:' + this.key, boundedTranscriptCache(this.reducer.snapshot())).catch((error: Error) => { if (this.active) this.failure(error); });
+    this.persistDirty = true;
+    const now = Date.now();
+    const elapsed = this.lastPersistAt > 0 ? now - this.lastPersistAt : TranscriptModel.PERSIST_THROTTLE_MS;
+    if (immediate || elapsed >= TranscriptModel.PERSIST_THROTTLE_MS) {
+      this.persistSnapshot().catch(() => {});
+      return;
+    }
+    if (this.persistTimer === -1) {
+      const delay = Math.max(100, TranscriptModel.PERSIST_THROTTLE_MS - elapsed);
+      this.persistTimer = setTimeout(() => {
+        this.persistTimer = -1;
+        if (this.active && this.persistDirty) this.persistSnapshot().catch(() => {});
+      }, delay);
+    }
+  }
+  flush(): Promise<void> {
+    this.clearPersistTimer();
+    if (!this.liveSubscription || !this.persistDirty) return Promise.resolve();
+    return this.persistSnapshot();
   }
   close(): void {
-    if (!this.active) return; this.active = false;
+    if (!this.active) return;
+    this.flush().catch(() => {});
+    this.active = false;
     if (!this.liveSubscription) return;
     try { this.repository.transport.send(JSON.stringify(Wire.payload(['type', 'machine_id', 'session_id'], ['unsubscribe', this.row.machine, this.row.session || this.row.id]))); } catch (_) {}
   }

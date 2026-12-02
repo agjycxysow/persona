@@ -5,14 +5,21 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
 import { NAV_PAGES } from "../lib/persona-nav";
+import { CORE_MODELS_PAGES } from "../views/settings/models-pages";
 import { TABS } from "../views/settings/nav";
 import { MODULES } from ".";
 
 const src = new URL("../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, src), "utf8");
 
-/** Every name a module goes by in the shell: its id, its route bases, its sidebar keys, its Settings tab keys. */
-const names = [...new Set(MODULES.flatMap((m) => [m.id, ...(m.routes ?? []).map((r) => r.base), ...(m.navItems ?? []).map((n) => n.key), ...(m.settingsTabs ?? []).map((s) => s.key)]))];
+/** Every name a module goes by in the shell: its id, its route bases, its sidebar keys, its Settings tab keys, its Models page keys. */
+const names = [...new Set(MODULES.flatMap((m) => [
+  m.id,
+  ...(m.routes ?? []).map((r) => r.base),
+  ...(m.navItems ?? []).map((n) => n.key),
+  ...(m.settingsTabs ?? []).map((s) => s.key),
+  ...(m.modelsPages ?? []).map((p) => p.key),
+]))];
 
 /** The Route union's variant names (lib/router.ts). */
 function routeNames(): string[] {
@@ -45,6 +52,15 @@ describe("the shell's closed lists", () => {
 
   it("has no module among the Settings tabs", () => {
     expect(TABS.filter((k) => names.includes(k))).toEqual([]);
+  });
+
+  it("has no module among the Settings › Models core pages", () => {
+    expect(CORE_MODELS_PAGES.filter((k) => names.includes(k))).toEqual([]);
+    const modelsSettings = read("views/settings/ModelsSettings.tsx");
+    for (const key of MODULES.flatMap((m) => (m.modelsPages ?? []).map((p) => p.key))) {
+      expect(modelsSettings).not.toMatch(new RegExp(`["']${key}["']`));
+    }
+    expect(modelsSettings).not.toContain("execution_pools");
   });
 
   it("loads no module's code from App: only the module list", () => {

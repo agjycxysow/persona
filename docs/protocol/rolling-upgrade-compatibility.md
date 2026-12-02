@@ -380,6 +380,18 @@ reads each binding's alias as the name of its runtime or direct API, its Base UR
 and a bare name as `{protocol}`, and never writes `bindings` again. Older computers and `personad launch <alias>` keep
 seeing one managed launcher per runtime and direct API (the channel's `aliases`, read-only), named as before.
 
+### Extension event scopes (#19435)
+
+`agent.needs_you` and `agent.finished` now need `agents.attention` or `agents.read`, and `inbox.changed` needs
+`inbox.read` (`extension.EventScopes`, docs/extensions/extensions.md "Events that gained a scope").
+
+| Combination | Behavior |
+| --- | --- |
+| New extension declaring `agents.attention`, older hub/manager | The older hub never sees the scope: it relays extension routes and `extensions.emit` without reading permissions, and tokens carry it as an inert name. An older manager's closed scope vocabulary refuses a package naming it, and after a manager rollback an extension installed with it shows the manifest problem until rolled forward, as with every scope added before. A package that must install on older managers too declares `agents.read`, which every manager knows and which covers both events. An older manager tells every subscriber regardless of scopes. |
+| Older extension (no scope declared), new manager | Installed or updated by a manager without this change: the next start that loads every row records an implied grant of the topics it subscribed to for that install and version (setting `extension_event_scope_grants`, audit `event_scope_implied`), so it keeps hearing them until the owner revokes them. Installed or updated by this manager: told nothing until it declares a scope; the manifest check warns, and an update ends an implied grant the version before held (audit `event_scope_implied_ended`). |
+| New manager rolled back to an older one, then forward | The older manager ignores the setting and tells every subscriber as before. Rolled forward again, revisions the new manager already checked or wrote keep their grants and revocations; one the older manager installed or updated meanwhile was never checked, so it is checked then and granted what it subscribed to without a scope (except a topic revoked from that install). |
+| Older client, new hub | The implied grant is one more permission line (`key: implied_events`) in the extension's detail, drawn like the others; revoking it is the new `DELETE /api/v1/extensions/{id}/-/implied-events`, which no client calls yet; the line's text points to switching the events contribution off, which every client already offers and which stops delivery. |
+
 ### The spec as the execution identity
 
 A pick, a tier candidate, a switch request and a logical segment keep the spec (runtime, channel, canonical model,
@@ -390,6 +402,23 @@ what it ran before. The catalog's `combinations` (one verdict per alias) became 
 pair), and `CombinationVerdict.launcher` and `LastGoodSpec.launcher` are gone; the Web that reads them ships with the
 hub, and the apps never read them. Segments written before carry an empty `runtime` and `channel` and are read through
 their launcher.
+
+### Read-only execution aliases during P7
+
+`POST /api/v1/sessions` now accepts `runtime` and `channel`: the Hub relays them to the manager, which validates
+them and supplies the legacy launcher and `exec` for the node. An older client still submits only a launcher.
+
+The Web no longer reads `ExecutionCatalog.aliases` or a channel's read-only `aliases` to choose an execution spec.
+The Hub retains these two output projections during the rolling-upgrade window: the shipped Android
+`ExecutionRules.aliasSpec` and `aliasFor` still read the catalog projection, and older clients and
+`personad launch <alias>` need the managed channel aliases described above. They are not writable configuration or
+a second routing authority. Remove the projections after those clients migrate and one compatibility version has
+elapsed; P7 alone provides no evidence that the window has elapsed. Apple does not declare `ExecutionCatalog`.
+
+An unlisted literal `default` in an execution spec is read as an empty model, so the target launcher/runtime chooses
+its own default. A channel explicitly listing that model ID keeps its declared meaning at validation. Codex launch
+arguments discard placeholder `--model default`, including legacy launcher arguments; display labels never become
+model routing IDs.
 
 ### New omp sessions in herdr and Orca (#11964)
 
@@ -537,6 +566,19 @@ Both the node (`nodeproto.Announced`) and the devices manager (`NodeInfoQuery.Ma
 | New manager and Step-2 node (`session_route_leases_v1` only) | The node omits `session_route_fencing_v1`; the manager still negotiates leases and attaches `route: {kind, id}`, omits/strips `route_epoch` so it never leaks to older nodes or external runtimes, sends no `session.route_fence` notifications, and performs no epoch re-route. |
 | New manager and older node (neither capability) | The node omits `session_route_leases_v1` and `session_route_fencing_v1`; the manager leaves multi-instance read-only reasons intact, attaches no `route_lease`, and strips/omits `route` and `route_epoch` on session writes so the older node keeps its local rules. |
 | Older manager and new node | The older manager sends no `route_epoch_prefix`, no `route_epoch`, and (if pre-Step-2) no `route`; the node skips epoch fencing when `route_epoch` is absent and keeps Step-2 or local routing rules (including refusing unrouted ambiguous multi-instance Codex writes as view-only). |
+
+## Outbound sender selection and `outbound_send`
+
+`sender_options`, `default_sender`, and `selected_sender` on `Interaction` / `Resolution`, the connector capability `outbound_send` (`connector.outbound.prepare` / `connector.outbound.send`), and the optional `reply_to`, `reply_in_thread`, `source_account`, and `canonical_target` outbound protocol fields (plus server-internal `dispatch_target` binding) are additive and do not raise any protocol version floor.
+
+| Pair | Behavior |
+| --- | --- |
+| New hub/manager and older client | Older clients ignore `sender_options` and `default_sender`, and resolve Allow without `selected_sender`. The manager defaults empty `selected_sender` to `default_sender` (matching the owner's configured channel identity): if that configured default is enabled it sends through it; if the default is disabled or empty (for example a bot not in a group), the manager never auto-promotes from `bot` to `user` or to another connector's personal option and rejects the resolve with HTTP 400 while keeping the card pending. |
+| New client and older hub/manager | Older cards omit `sender_options` and `default_sender`; new clients hide any sender picker and omit `selected_sender` on resolution. |
+| New hub and older extension without `outbound_send` | The hub calls `outbound.prepare` only on connectors that declare `outbound_send`; older extensions are skipped without error and keep existing `inbox` / `actions` behavior. |
+| New hub and older `outbound_send` extension (without `canonical_target` / reply fields) | Older extensions ignore optional `reply_to`, `reply_in_thread`, and `source_account` fields and omit `canonical_target`; the hub skips phase-2 re-probing and preserves single-phase prepare behavior. Cross-channel `canonical_target` resolution and thread-reply enforcement take effect once the extension is upgraded. |
+| New extension declaring `outbound_send` (with `canonical_target`) and older hub | Hubs built since `#1680` drop an unknown extension capability once with a log while keeping other capabilities running; older hubs that already support `outbound_send` ignore the optional `canonical_target` field and keep single-phase prepare behavior. Extensions depending on `outbound_send` should pin `engines.persona` to a build that includes it. |
+| New hub and older manager | An older manager does not invoke `inbox.outbound_prepare` / `inbox.outbound_send` and continues using its existing single-connector outbound send path. |
 
 ## Apple 端交接
 

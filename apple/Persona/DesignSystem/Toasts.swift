@@ -139,13 +139,15 @@ struct ToastTimer: Equatable {
     }
 }
 
-/// The app's toast at the top of what it covers, over the content (it moves nothing), gone after `ToastCapsule.shown`,
-/// not counting the time VoiceOver is on it (`ToastTimer`).
+/// The app's toast at the top of what it covers (at its bottom where a page asks, `ToastDock`), over the content (it
+/// moves nothing), gone after `ToastCapsule.shown`, not counting the time VoiceOver is on it (`ToastTimer`).
 /// `tapToDismiss`: a tap on it closes it (the Mac, the welcome page); on the iPhone and iPad it is shown in a window of
 /// its own that takes no touches but on its button (`ToastWindow`), so nothing under it ever misses a tap.
 struct ToastOverlay: View {
     @Environment(AppModel.self) private var model
     var tapToDismiss = true
+    /// The edge it slides in from and out to: the one it sits by.
+    var edge: Edge = .top
     /// Where the toast's button is (`ToastCapsule.onActionFrame`).
     var onActionFrame: ((CGRect) -> Void)?
     @AccessibilityFocusState private var focus: ToastFocus?
@@ -163,7 +165,7 @@ struct ToastOverlay: View {
                 ToastCapsule(toast: toast, dismiss: { dismiss(toast) },
                              onActionFrame: onActionFrame, focus: $focus)
                     .padding(.horizontal, Theme.Space.xl)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.move(edge: edge).combined(with: .opacity))
                     .onTapGesture { if tapToDismiss { dismiss(toast) } }
                     .accessibilityElement(children: toast.action == nil ? .combine : .contain)
                     .accessibilityIdentifier("toast")

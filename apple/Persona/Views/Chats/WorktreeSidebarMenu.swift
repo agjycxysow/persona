@@ -3,7 +3,7 @@ import SwiftUI
 /// Every hit region of a worktree shares these commands and the exact host-owned creation target.
 struct WorktreeSidebarMenu: View, Equatable {
     enum Command: CaseIterable {
-        case open, newSession, newChild, rename, copyPath, copyName, openParent
+        case open, newSession, newChild, rename, copyPath, copyName, openParent, delete
 
         var title: LocalizedStringResource {
             switch self {
@@ -14,6 +14,7 @@ struct WorktreeSidebarMenu: View, Equatable {
             case .copyPath: "Copy Path"
             case .copyName: "Copy Name [Agent Menu]"
             case .openParent: "Open Parent [Agent Menu]"
+            case .delete: "Delete Worktree [Agent Menu]"
             }
         }
 
@@ -27,6 +28,8 @@ struct WorktreeSidebarMenu: View, Equatable {
     nonisolated let parent: HostWorkspace?
     nonisolated let sessions: [Session]
     nonisolated let agent: Session?
+    /// Worktrees sit under it: it is not deleted before them (the node refuses).
+    nonisolated let hasChildren: Bool
     #if os(iOS)
     /// Each Agent's menu reads its own facts (`AgentActionMenuReader`): built here, they made the list observe the
     /// machines and links of every Agent in it (#10231).
@@ -38,11 +41,14 @@ struct WorktreeSidebarMenu: View, Equatable {
     var newSession: (HostWorkspace) -> Void
     var newChild: (HostWorkspace) -> Void
     var rename: (HostWorkspace) -> Void = { _ in }
+    /// Delete Worktree… (an Orca worktree, #17056); nil: not offered here.
+    var delete: ((HostWorkspace) -> Void)? = nil
 
     /// Transcript pushes and workspace polling must not replace an open native menu.
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.workspace.key == b.workspace.key && a.workspace.title == b.workspace.title && a.workspace.cwd == b.workspace.cwd
             && a.workspace.online == b.workspace.online && a.workspace.available == b.workspace.available
+            && a.workspace.isMain == b.workspace.isMain && a.hasChildren == b.hasChildren
             && a.parent?.key == b.parent?.key && a.agent?.key == b.agent?.key && sameMenus(a, b)
             && a.sessions.map { [$0.key.path, $0.title] } == b.sessions.map { [$0.key.path, $0.title] }
     }
@@ -90,6 +96,16 @@ struct WorktreeSidebarMenu: View, Equatable {
                     Command.openParent.label(Theme.Icon.parentFolder)
                 }
                 .accessibilityIdentifier("worktree.openParent")
+            }
+        }
+        // Previewed and confirmed in its sheet; never the main checkout or a parent of other worktrees.
+        if let delete, WorktreeDeletionTarget.offered(workspace) {
+            Section {
+                Button(role: .destructive) { delete(workspace) } label: {
+                    Command.delete.label(Theme.Icon.delete)
+                }
+                .disabled(!WorktreeDeletionTarget.allowed(workspace, hasChildren: hasChildren))
+                .accessibilityIdentifier("worktree.delete")
             }
         }
         if let agent {

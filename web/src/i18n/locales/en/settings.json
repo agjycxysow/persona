@@ -160,7 +160,6 @@
   "sidebar_pages_footer": "Drag, or use the arrows, to reorder; a page's menu moves it to another group. Pages switched off go under More at the bottom of the sidebar, still a click away, with their badges. The sidebar holds up to {cap} extension pages; more go under More until you switch them on here.",
   "sidebar_pages_reset": "Reset",
   "sidebar_pages_drag": "Drag to reorder",
-  "sidebar_pages_locked": "Always in the sidebar",
   "sidebar_pages_in_list": "In the sidebar",
   "sidebar_pages_in_more": "Under More",
   "sidebar_pages_up": "Move {name} up",
@@ -215,7 +214,11 @@
   "botmux_owner_source": "You can find it in ~/.botmux/bots.json on the computer running BotMux (ownerUnionId or allowedUsers), or in the Feishu / Lark Open Platform.",
   "sort_by_activity": "Sort Agents by recent activity",
   "sort_by_activity_hint": "Off keeps the stable order. On orders by latest activity, moving only while the pointer is off the sidebar.",
-  "show_agents_filter": "Show the Filter on the Agents list",
-  "show_agents_filter_hint": "Adds a Filter button and chips to the Agents list. Off hides them and clears any filter.",
-  "botmux_owner_details": "Message as the bot owner"
+  "botmux_owner_details": "Message as the bot owner",
+  "keep_seen_unread": "Keep read Agents in Unread",
+  "keep_seen_unread_hint": "Keep Agents you open or mark as seen from Unread or Just finished in place, marked as seen, across page switches until you reload, click Clear seen, or choose a filter. Syncs across devices on this hub.",
+  "keep_seen_unread_saving": "Saving Unread list preference…",
+  "hide_agent_introduced_unread": "Quiet Agent-introduced sessions",
+  "hide_agent_introduced_unread_hint": "Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices.",
+  "hide_agent_introduced_unread_saving": "Saving Unread noise setting…"
 }

@@ -20,7 +20,7 @@ import { loadPages } from "../../lib/lazy-page";
 // Overview draws its rows of cards (#10905), and holds their one fold
 import { OverviewBody } from "../OverviewBody";
 
-const NONE = { needs_you: null, waiting_on_computer: null, in_progress: null, working: null, unread: null, computers: null };
+const NONE = { computers: null, tokens: null, knowledge: null, persona: null };
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

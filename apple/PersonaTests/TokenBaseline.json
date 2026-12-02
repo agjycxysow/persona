@@ -38,9 +38,6 @@
   "Persona\/Views\/Chat\/MessageMenu.swift" : {
     "hstackSpacing" : 1
   },
-  "Persona\/Views\/Chat\/MessageViews.swift" : {
-    "rawSymbol" : 1
-  },
   "Persona\/Views\/Chat\/RenderedMarkdown.swift" : {
     "rawSymbol" : 2
   },

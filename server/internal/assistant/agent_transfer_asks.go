@@ -205,8 +205,11 @@ func (s *Service) transferPendingAsks(ctx context.Context, t Todo) error {
 // currentSupervisorSignal uses the same persisted ordinary recipient at admission, dispatch and queue recheck.
 // Ask rungs and owner escalations retain their distinct state. It also repairs a supervisor-write/queue-checkpoint crash.
 func (s *Service) currentSupervisorSignal(g superviseSignal) superviseSignal {
+	if g.Kind == sigAgentSendReplies || g.TaskResultID != "" {
+		return g // a send already bound to a conversation keeps its destination
+	}
 	if g.Kind != sigAsk {
-		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated {
+		if t, ok := s.todoNow(g.Todo); ok && t.Supervision.assigned() && g.Kind != sigEscalated && g.Kind != sigStuckEscalated {
 			to := t.Supervision.Supervisor
 			if g.todoV2Wake() && s.agentSupervised(t) {
 				to = "" // the worker signal goes through leaderRoute to the assigned Agent session

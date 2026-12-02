@@ -42,7 +42,7 @@ func TestTodoReadContractAcrossManagers(t *testing.T) {
 		SettingsRevisionsByManager map[string]string `json:"settings_revisions_by_manager"`
 		Board                      struct {
 			ProjectGroups []struct {
-				TodoIDs []wireids.TodoID    `json:"todo_ids"`
+				TodoIds []wireids.TodoID    `json:"todo_ids"`
 				Counts  struct{ Total int } `json:"counts"`
 			} `json:"project_groups"`
 			PendingDecisions []struct {
@@ -67,7 +67,7 @@ func TestTodoReadContractAcrossManagers(t *testing.T) {
 		t.Fatalf("incorrect metadata: %+v", got)
 	}
 	if len(got.Board.ProjectGroups) != 1 || got.Board.ProjectGroups[0].Counts.Total != 2 ||
-		!slices.Equal(got.Board.ProjectGroups[0].TodoIDs, []wireids.TodoID{"todo_first", "todo_second"}) ||
+		!slices.Equal(got.Board.ProjectGroups[0].TodoIds, []wireids.TodoID{"todo_first", "todo_second"}) ||
 		len(got.Board.PendingDecisions) != 2 {
 		t.Fatalf("incorrect board merge: %+v", got.Board)
 	}
@@ -91,8 +91,8 @@ func TestMergeSharedTodoBlockersKeepsResolvedTarget(t *testing.T) {
 		}
 		group := groups[0]
 		if group.Kind != assistantwire.TodoSharedBlockerKindTodo || group.Label != "Write release notes" || group.TargetTodoID != "todo_release" ||
-			group.TargetStatus != assistantwire.TodoBlockerTargetDone ||
-			group.Count != 4 || !slices.Equal(group.TodoIDs, []wireids.TodoID{"todo_a", "todo_b", "todo_c", "todo_d"}) {
+			group.TargetStatus != assistantwire.TodoBlockerTargetStatusDone ||
+			group.Count != 4 || !slices.Equal(group.TodoIds, []wireids.TodoID{"todo_a", "todo_b", "todo_c", "todo_d"}) {
 			t.Fatalf("resolved prerequisite metadata was lost: %+v", group)
 		}
 	}
@@ -207,9 +207,9 @@ func todoViewGet(t *testing.T, h *Hub, srv *httptest.Server, path string, header
 
 // todoCountsJSON is counts with every section, n in the ones named.
 func todoCountsJSON(open, needsYou, inProgress int, sections map[string]int) string {
-	c := assistantwire.TodoCounts{Open: open, NeedsYou: needsYou, InProgress: inProgress, Sections: map[string]int{}}
+	c := assistantwire.TodoCounts{Open: open, NeedsYou: needsYou, InProgress: inProgress}
 	for _, s := range assistantwire.TodoListSections {
-		c.Sections[s] = sections[s]
+		c.Sections.Add(s, sections[string(s)])
 	}
 	b, _ := json.Marshal(c)
 	return string(b)
@@ -324,11 +324,8 @@ func TestTodosListCountsAddedUp(t *testing.T) {
 		return resp, body, out.Counts, out.Todos
 	}
 	resp, body, counts, todos := read()
-	want := assistantwire.TodoCounts{Open: 5, NeedsYou: 2, InProgress: 3, Sections: map[string]int{}}
-	for _, s := range assistantwire.TodoListSections {
-		want.Sections[s] = 0
-	}
-	want.Sections["needs_you"], want.Sections["working"], want.Sections["waiting"], want.Sections["todo"], want.Sections["done"] = 3, 1, 2, 1, 3
+	want := assistantwire.TodoCounts{Open: 5, NeedsYou: 2, InProgress: 3,
+		Sections: assistantwire.TodoCountsSections{NeedsYou: 3, Working: 1, Waiting: 2, Todo: 1, Done: 3}}
 	if counts == nil || !reflect.DeepEqual(*counts, want) {
 		t.Fatalf("counts %+v, want %+v", counts, want)
 	}
@@ -353,13 +350,13 @@ func TestTodosListCountsAddedUp(t *testing.T) {
 
 	// An older m-0c0c0c sends no counts: the default's alone, though its list still merges.
 	rb.set(`{"todos":[{"id":"todo_b1","title":"Book the ferry"}]}`, "", 0)
-	if _, _, counts, todos := read(); counts == nil || counts.Open != 3 || counts.Sections["done"] != 2 || len(todos) != 2 {
+	if _, _, counts, todos := read(); counts == nil || counts.Open != 3 || counts.Sections.Done != 2 || len(todos) != 2 {
 		t.Fatalf("with an older manager: %+v, %d rows", counts, len(todos))
 	}
 	// An older default and a newer m-0c0c0c: its counts, though the rest of the answer is the default's.
 	ra.set(`{"todos":[{"id":"todo_a1","title":"Water the roses"}],"as_of":"t"}`, "", 0)
 	rb.set(`{"counts":`+cb+`,"todos":[{"id":"todo_b1","title":"Book the ferry"}],"as_of":"u"}`, "", 0)
-	if _, body, counts, _ := read(); counts == nil || counts.Open != 2 || counts.Sections["waiting"] != 2 {
+	if _, body, counts, _ := read(); counts == nil || counts.Open != 2 || counts.Sections.Waiting != 2 {
 		t.Fatalf("with an older default: %s", body)
 	}
 	// Nobody sends counts: the list has none.
@@ -411,87 +408,6 @@ func TestTodosCompleteListKeepsAllRowsAndItsETag(t *testing.T) {
 	if again.StatusCode != http.StatusNotModified || len(againBody) != 0 {
 		t.Fatalf("same complete response: %d %s, want 304 with no body", again.StatusCode, againBody)
 	}
-}
-
-func TestTodosV2BoardMergedAcrossManagers(t *testing.T) {
-	h, srv, _, _, ra, rb := todoViewHub(t)
-	const a = `{
-		"status_groups":[{"key":"needs_you","total_count":0,"visible_count":0,"entries":[]},
-			{"key":"todo","total_count":2,"visible_count":1,"entries":[{"todo_id":"a","folded_child_ids":["a-step"],"folded_count":1}]}],
-		"direction_groups":[{"direction_id":"shared","label":"Shared work","counts":{"total":2},"todo_ids":["a","a-step"]},
-			{"direction_id":"","counts":{"total":1},"todo_ids":["a-other"]}],
-		"sidebar_tree":[{"todo_id":"a","section":"todo","child_ids":["a-step"]}],
-		"counts":{"open_total":1,"needs_you":0},"future_member":"keep"
-	}`
-	const b = `{
-		"status_groups":[{"key":"needs_you","total_count":2,"visible_count":2,"entries":[{"todo_id":"b"},{"todo_id":"b-child"}]},
-			{"key":"todo","total_count":1,"visible_count":1,"entries":[{"todo_id":"b-other"}]},
-			{"key":"cancelled","total_count":1,"visible_count":1,"entries":[{"todo_id":"b-ended"}]}],
-		"direction_groups":[{"direction_id":"shared","counts":{"total":2,"needs_you":1},"todo_ids":["b","b-child"]},
-			{"direction_id":"another","label":"Another direction","counts":{"total":1},"todo_ids":["b-ended"]},
-			{"direction_id":"","counts":{"total":1},"todo_ids":["b-other"]}],
-		"sidebar_tree":[{"todo_id":"b","section":"needs_you","surfaced_child_ids":["b-child"]},
-			{"todo_id":"b-other","section":"todo"}],
-		"counts":{"open_total":2,"needs_you":1,"cancelled":1}
-	}`
-	const expected = `{
-		"status_groups":[{"key":"needs_you","total_count":2,"visible_count":2,"entries":[{"todo_id":"b"},{"todo_id":"b-child"}]},
-			{"key":"todo","total_count":3,"visible_count":2,"entries":[{"todo_id":"a","folded_child_ids":["a-step"],"folded_count":1},{"todo_id":"b-other"}]},
-			{"key":"cancelled","total_count":1,"visible_count":1,"entries":[{"todo_id":"b-ended"}]}],
-		"direction_groups":[{"direction_id":"shared","label":"Shared work","counts":{"total":4,"needs_you":1},"todo_ids":["a","a-step","b","b-child"]},
-			{"direction_id":"another","label":"Another direction","counts":{"total":1},"todo_ids":["b-ended"]},
-			{"direction_id":"","counts":{"total":2},"todo_ids":["a-other","b-other"]}],
-		"sidebar_tree":[{"todo_id":"a","section":"todo","child_ids":["a-step"]},
-			{"todo_id":"b","section":"needs_you","surfaced_child_ids":["b-child"]},{"todo_id":"b-other","section":"todo"}],
-		"counts":{"open_total":3,"needs_you":1,"cancelled":1},"future_member":"keep"
-	}`
-	const aList = `{"todos":[{"id":"a"},{"id":"a-step"},{"id":"a-other"}]`
-	const bList = `{"todos":[{"id":"b"},{"id":"b-child"},{"id":"b-other"},{"id":"b-ended"}]`
-	ra.set(aList+`,"board":`+a+`}`, "", 0)
-	rb.set(bList+`,"board":`+b+`}`, "", 0)
-
-	read := func(want string, boards map[string]string) string {
-		t.Helper()
-		resp, body := todoViewGet(t, h, srv, "/api/v1/todos", nil)
-		var list struct {
-			Board           json.RawMessage            `json:"board"`
-			BoardsByManager map[string]json.RawMessage `json:"boards_by_manager"`
-		}
-		if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &list) != nil {
-			t.Fatalf("list: %d %s", resp.StatusCode, body)
-		}
-		if want == "" && list.Board != nil || want != "" && !sameJSONValue(string(list.Board), want) {
-			t.Fatalf("board = %s, want %s", list.Board, want)
-		}
-		if len(boards) == 0 && list.BoardsByManager != nil || len(list.BoardsByManager) != len(boards) {
-			t.Fatalf("boards_by_manager = %v, want IDs from %v", list.BoardsByManager, boards)
-		}
-		for id, board := range boards {
-			if got := string(list.BoardsByManager[id]); !sameJSONValue(got, board) {
-				t.Errorf("boards_by_manager[%q] = %s, want %s", id, got, board)
-			}
-		}
-		return resp.Header.Get("ETag")
-	}
-	both := map[string]string{assistantwire.AssistantID: a, "m-0c0c0c": b}
-	tag := read(expected, both)
-	if again := read(expected, both); tag == "" || again != tag {
-		t.Fatalf("identical board merges gave different ETags: %q and %q", tag, again)
-	}
-	ra.set(aList+`}`, "", 0)
-	read(b, map[string]string{"m-0c0c0c": b}) // An older default manager has no board.
-	rb.set(bList+`}`, "", 0)
-	read("", nil) // No manager publishes a board.
-
-	answers := []listAnswer{listOf("assistant", 200, aList+`,"board":`+a+`}`)}
-	sums := todoListSums(answers)
-	if raw := string(sums["board"]); raw != a {
-		t.Fatalf("a single manager's board must pass through as sent, got %s", raw)
-	}
-	withBoardMerge, withoutBoardMerge := httptest.NewRecorder(), httptest.NewRecorder()
-	writeMergedSet(withBoardMerge, "todos", answers, sums)
-	writeMerged(withoutBoardMerge, "todos", answers)
-	sameResponse(t, "single-manager board", withBoardMerge, withoutBoardMerge)
 }
 
 // The merge writes the added-up counts byte for byte as decoding every answer and encoding the merge again does, on

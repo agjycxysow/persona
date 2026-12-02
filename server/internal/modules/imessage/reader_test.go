@@ -103,6 +103,72 @@ func TestChatsAreConversationsNewestFirst(t *testing.T) {
 	}
 }
 
+func TestChatsKeepContactsPagination(t *testing.T) {
+	r := fixture(t)
+	ctx := context.Background()
+
+	first, err := r.Chats(ctx, 2, "", KeepContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Chats) != 2 || first.Chats[0].Name != "张三" || first.Chats[1].Name != "李四、+15550102" || !first.More {
+		t.Fatalf("first page = %+v", first)
+	}
+	second, err := r.Chats(ctx, 2, first.Before, KeepContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Chats) != 2 || second.Chats[0].Name != "周末徒步" || second.Chats[1].Name != "Alice Example" || second.More || second.Before != "" {
+		t.Fatalf("second page = %+v", second)
+	}
+
+	var oneByOne []string
+	before := ""
+	for range 6 {
+		p, err := r.Chats(ctx, 1, before, KeepContacts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Chats) != 1 {
+			t.Fatalf("before %q returned %d chats (more=%v)", before, len(p.Chats), p.More)
+		}
+		oneByOne = append(oneByOne, p.Chats[0].Name)
+		if !p.More {
+			break
+		}
+		before = p.Before
+	}
+	if strings.Join(oneByOne, "|") != "张三|李四、+15550102|周末徒步|Alice Example" {
+		t.Fatalf("one by one = %v", oneByOne)
+	}
+
+	home := t.TempDir()
+	if err := os.CopyFS(home, os.DirFS("testdata/home")); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(home, "Library", "Messages", "chat.db")
+	if err := os.Chmod(db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sql := `INSERT INTO handle (ROWID, id, service) VALUES (900, '99999', 'SMS');
+INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name) VALUES (900, 'SMS;-;99999', 45, '99999', 'SMS', '');
+INSERT INTO message (ROWID, guid, text, handle_id, service, date, is_from_me, is_read, item_type, associated_message_type)
+  VALUES (900, 'msg-900', 'OTP 654321', 900, 'SMS', 1000, 0, 0, 0, 0);
+INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (900, 900);
+INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (900, 900, 1000);`
+	if out, err := exec.CommandContext(ctx, r.SQLite, db, sql).CombinedOutput(); err != nil {
+		t.Fatalf("insert trailing unkept chat: %v: %s", err, out)
+	}
+	r2 := &Reader{Home: home, SQLite: r.SQLite, Via: "ssh"}
+	trailing, err := r2.Chats(ctx, 4, "", KeepContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trailing.Chats) != 4 || trailing.More || trailing.Before != "" {
+		t.Fatalf("trailing unkept chats leaked More cursor: %+v", trailing)
+	}
+}
+
 func TestMessagesOfAConversation(t *testing.T) {
 	r := fixture(t)
 	ctx := context.Background()

@@ -856,13 +856,15 @@ final class TodoOutbox {
                 // a repeat, so it is dropped and said rather than sent again. Not one that reached no assistant at all.
                 let away = api.status == 0 || [408, 425, 429].contains(api.status) || api.code == "assistant_offline"
                 if !away, (400..<500).contains(api.status) || (api.status >= 500 && api.fields["delivered"] == "none") {
-                    return .refused(api.message)
+                    return .refused(api.userMessage != nil ? api.localizedDescription : api.message)
                 }
             }
         }
         if let api, write.edits, TodoNotThere.deleted(api) { return .done(created: nil) }
         if reachedNothing(error) { return .notSent }
-        if let api, (400..<500).contains(api.status) { return .refused(api.message, project: api.status == 400 && write.inProject) }
+        if let api, (400..<500).contains(api.status) {
+            return .refused(api.userMessage != nil ? api.localizedDescription : api.message, project: api.status == 400 && write.inProject)
+        }
         return .unknown
     }
 

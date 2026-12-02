@@ -9,29 +9,23 @@ import (
 )
 
 type todoWriteResponse struct {
-	Todo              *Todo             `json:"todo,omitempty"`
-	OK                bool              `json:"ok,omitempty"`
-	Summary           *todoWriteSummary `json:"summary,omitempty"`
-	Counts            *todoBoardCounts  `json:"counts,omitempty"`
-	BaseCountRevision string            `json:"base_count_revision,omitempty"`
-	CountRevision     string            `json:"count_revision,omitempty"`
-}
-
-type todoWriteSummary struct {
-	TodoID      wireids.TodoID                 `json:"todo_id"`
-	Deleted     bool                           `json:"deleted,omitempty"`
-	Section     string                         `json:"section,omitempty"`
-	View        *assistantwire.TodoSummary     `json:"view,omitempty"`
-	PrimaryWait *assistantwire.TodoPrimaryWait `json:"primary_wait,omitempty"`
+	Todo *Todo `json:"todo,omitempty"`
+	OK   bool  `json:"ok,omitempty"`
+	assistantwire.TodoWriteDelta
 }
 
 type todoWriteObservation struct {
 	cfg    Settings
 	now    time.Time
 	ids    map[string]bool
-	counts todoBoardCounts
-	writes uint64
-	valid  bool
+	counts assistantwire.TodoBoardCounts
+	// boardCounts is the FULL-board projection at obs.now (the same totals a GET stamps into its
+	// count_revision). The window-scoped counts above drive the bounded delta; these fingerprint the
+	// base revision so it names the complete snapshot the client applies the delta to.
+	boardCounts assistantwire.TodoBoardCounts
+	boardOK     bool
+	writes      uint64
+	valid       bool
 }
 
 // observeTodoWrite observes the rows whose board contribution a write can change. Moving a child includes both
@@ -67,6 +61,13 @@ func (s *Service) observeTodoWrite(ctx context.Context, id, newParent string, co
 		obs.counts = todoWriteCounts(rows, p)
 		obs.valid = true
 	}
+	// The base revision names the full board at the observation clock, including clock-driven
+	// reclassifications outside the write window (issue #18901). Best-effort: if the full
+	// projection fails the reply omits the delta/revisions and the client refreshes.
+	if boardCounts, berr := s.todoBoardCountsAt(ctx, obs.now, cfg); berr == nil {
+		obs.boardCounts = boardCounts
+		obs.boardOK = true
+	}
 	return obs
 }
 
@@ -86,7 +87,7 @@ func (s *Service) todoWriteReply(ctx context.Context, id string, obs *todoWriteO
 		return out
 	}
 	if t == nil {
-		out.Summary = &todoWriteSummary{TodoID: wireids.TodoID(id), Deleted: true}
+		out.Summary = &assistantwire.TodoWriteSummary{TodoID: wireids.TodoID(id), Deleted: true}
 	}
 	if obs.ids == nil {
 		return out
@@ -100,30 +101,38 @@ func (s *Service) todoWriteReply(ctx context.Context, id string, obs *todoWriteO
 		if row.ID == id && t != nil {
 			section, _ := classifyBoardSection(row)
 			row.View.Rank = 0
-			out.Summary = &todoWriteSummary{TodoID: wireids.TodoID(id), Section: section, View: row.View, PrimaryWait: row.PrimaryWait}
+			out.Summary = &assistantwire.TodoWriteSummary{TodoID: wireids.TodoID(id), Section: section, View: row.View, PrimaryWait: row.PrimaryWait}
 			break
 		}
 	}
 	// A raced snapshot still returns the successful write. Clients apply a count delta only to its named base.
 	cfg, _ := s.settingsLastGood(ctx)
-	if obs.valid && writes == obs.writes+1 && writes == s.trevision.writes.Load() &&
+	if obs.valid && obs.boardOK && writes == obs.writes+1 && writes == s.trevision.writes.Load() &&
 		todoRevisionPrefsOf(cfg) == todoRevisionPrefsOf(obs.cfg) {
 		delta := subtractBoardCounts(todoWriteCounts(rows, p), obs.counts)
 		out.Counts = &delta
-		out.BaseCountRevision = s.todoCountRevision(obs.writes, cfg)
-		out.CountRevision = s.todoCountRevision(writes, cfg)
+		// The base revision names the full pre-write board at the observation clock (including clock-driven
+		// reclassifications outside the write window); the count revision names the full post-write board at the
+		// same clock. The delta itself remains the bounded window difference. If the post projection fails, omit
+		// the revisions so the client takes its refresh fallback rather than applying a delta to an unnamed base.
+		if postBoard, berr := s.todoBoardCountsAt(ctx, obs.now, cfg); berr == nil {
+			out.BaseCountRevision = s.todoCountRevision(obs.writes, cfg, obs.boardCounts)
+			out.CountRevision = s.todoCountRevision(writes, cfg, postBoard)
+		} else {
+			out.Counts = nil
+		}
 	}
 	return out
 }
 
-func todoWriteCounts(rows []listedTodo, p todoProjection) todoBoardCounts {
-	sections := make(map[string]string, len(rows))
+func todoWriteCounts(rows []listedTodo, p todoProjection) assistantwire.TodoBoardCounts {
+	sections := make(map[string]assistantwire.TodoBoardSectionKey, len(rows))
 	byID := make(map[string]listedTodo, len(rows))
 	for _, row := range rows {
 		sections[row.ID], _ = classifyBoardSection(row)
 		byID[row.ID] = row
 	}
-	counted := make(map[string]int, len(boardSectionOrder))
+	counted := make(map[assistantwire.TodoBoardSectionKey]int, len(assistantwire.TodoBoardSectionKeys))
 	for _, row := range rows {
 		parent, has := byID[row.PartOf]
 		if !has || !todoBoardCarried(row, parent, sections[parent.ID]) {
@@ -133,8 +142,8 @@ func todoWriteCounts(rows []listedTodo, p todoProjection) todoBoardCounts {
 	return boardCountsFromSections(counted, p.counts())
 }
 
-func subtractBoardCounts(a, b todoBoardCounts) todoBoardCounts {
-	return todoBoardCounts{
+func subtractBoardCounts(a, b assistantwire.TodoBoardCounts) assistantwire.TodoBoardCounts {
+	return assistantwire.TodoBoardCounts{
 		NeedsYou: a.NeedsYou - b.NeedsYou, CanWait: a.CanWait - b.CanWait,
 		InProgress: a.InProgress - b.InProgress, PendingReview: a.PendingReview - b.PendingReview,
 		Waiting: a.Waiting - b.Waiting, Todo: a.Todo - b.Todo, Someday: a.Someday - b.Someday,

@@ -1,0 +1,1268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "collab.schema.json",
+  "title": "Multi-agent group collaboration and organization architecture",
+  "description": "Phase 1 domain and wire contracts for Persona multi-agent group collaboration in the Messages tab (collab source) and the independent hierarchical organization / OKR graph (#18605).",
+  "x-out": {
+    "go": "server/internal/collabwire/collab_gen.go"
+  },
+  "$defs": {
+    "GroupID": {
+      "description": "Stable identifier of a virtual collaboration group projected into the Messages tab collab source.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "GroupID"
+    },
+    "ParticipantID": {
+      "description": "Stable participant identity decoupled from display name across humans, Persona agents, coding agents, and personal agents.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "ParticipantID"
+    },
+    "GroupRunID": {
+      "description": "Bounded collaboration run within a group governed by RunPolicy.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "GroupRunID"
+    },
+    "GroupTurnID": {
+      "description": "Single-turn permit identifier bound to (group_id, run_id, epoch, turn_id).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "GroupTurnID"
+    },
+    "GroupMessageID": {
+      "description": "Immutable identifier of a message entry in a group event log.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "GroupMessageID"
+    },
+    "AnnotationID": {
+      "description": "Identifier of a revision-anchored inline annotation on a group message.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "AnnotationID"
+    },
+    "OrgNodeID": {
+      "description": "Identifier of a formal organization or direction node in the reporting hierarchy.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "OrgNodeID"
+    },
+    "ReportingEdgeID": {
+      "description": "Identifier of a versioned reporting or cross-team collaboration edge between OrgNodes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "ReportingEdgeID"
+    },
+    "ObjectiveID": {
+      "description": "Identifier of an OKR Objective owned by an OrgNode.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "ObjectiveID"
+    },
+    "KeyResultID": {
+      "description": "Identifier of a measurable Key Result under an Objective.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "KeyResultID"
+    },
+    "WorkLinkID": {
+      "description": "Identifier of a many-to-many link connecting groups, org nodes, key results, leaders, and to-dos.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "WorkLinkID"
+    },
+    "LeaderID": {
+      "description": "Optional identifier referencing an assistant.leaders direction leader without conflating supervision.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "LeaderID"
+    },
+    "MessageBlockID": {
+      "description": "Identifier of a structured block inside a GroupMessage for inline annotations.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "x-id": "MessageBlockID"
+    },
+    "OrgCycleID": {
+      "description": "Identifier of an organizational / OKR planning cycle (for example 2026-Q4).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "x-id": "OrgCycleID"
+    },
+    "CollabBlockerID": {
+      "description": "Deduplication identifier for an escalated blocker across org nodes and todos.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "x-id": "CollabBlockerID"
+    },
+    "GroupVisibility": {
+      "description": "Audience boundary of a collaboration group: private stays strictly member-scoped even across reporting edges.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "private",
+        "shared"
+      ]
+    },
+    "ParticipantKind": {
+      "description": "Runtime class of a group participant.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "human",
+        "persona_agent",
+        "coding_agent",
+        "leader_agent",
+        "personal_agent"
+      ]
+    },
+    "GroupMemberRole": {
+      "description": "In-room collaboration role. Chair coordinates roundtable order without inheriting todo supervision.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "owner",
+        "chair",
+        "member",
+        "reviewer",
+        "observer"
+      ]
+    },
+    "BindingEndpointKind": {
+      "description": "Delivery transport used to reach a participant.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "human_device",
+        "persona_conversation",
+        "coding_a2a",
+        "ensemble_relay"
+      ]
+    },
+    "BindingCapability": {
+      "description": "Negotiated transport capability for safe non-impersonating group participation.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "structured_reply",
+        "non_impersonating_send",
+        "scoped_context",
+        "draft_relay_only"
+      ]
+    },
+    "RunPolicyMode": {
+      "description": "Per-run collaboration orchestration mode on Run.policy (#18605).",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "linear",
+        "roundtable",
+        "review_panel",
+        "debate",
+        "pipeline"
+      ]
+    },
+    "GroupRunStatus": {
+      "description": "Lifecycle status of a bounded GroupRun.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "queued",
+        "running",
+        "paused",
+        "waiting_decision",
+        "converged",
+        "stopped",
+        "aborted"
+      ]
+    },
+    "RoundtablePhase": {
+      "description": "Bounded state machine phase for Run.policy = roundtable.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "draft_agenda",
+        "confirmed",
+        "statements",
+        "feedback_window",
+        "chair_eval",
+        "next_round",
+        "synthesize",
+        "closed",
+        "waiting_decision"
+      ]
+    },
+    "RunStopReason": {
+      "description": "Why a GroupRun exited or paused.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "completed",
+        "converged",
+        "max_rounds_reached",
+        "no_new_evidence",
+        "causal_budget_exhausted",
+        "ping_pong_guardrail",
+        "timeout_guardrail",
+        "owner_takeover",
+        "waiting_owner_decision"
+      ]
+    },
+    "GroupMessageKind": {
+      "description": "Semantic kind of an entry in a group's event log.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "statement",
+        "handoff",
+        "chair_summary",
+        "system",
+        "relay_draft"
+      ]
+    },
+    "AnnotationKind": {
+      "description": "Kind of revision-pinned inline annotation in roundtable or review runs.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "comment",
+        "critique",
+        "evidence",
+        "objection"
+      ]
+    },
+    "ResolutionKind": {
+      "description": "Distinguishes unapproved group recommendation from owner-approved decision and verified todo delivery.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "recommendation",
+        "owner_approved",
+        "verified_delivery"
+      ]
+    },
+    "CollabEventKind": {
+      "description": "Event emitted by the collab orchestrator and bridged to messaging.changed.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "group_created",
+        "member_joined",
+        "run_started",
+        "turn_issued",
+        "message_appended",
+        "late_reply_quarantined",
+        "phase_changed",
+        "run_stopped",
+        "owner_takeover",
+        "reaction_updated",
+        "annotation_added",
+        "org_updated",
+        "link_updated"
+      ]
+    },
+    "OrgNodeKind": {
+      "description": "Structural level of an OrgNode in the formal reporting tree.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "organization",
+        "department",
+        "direction",
+        "team",
+        "position"
+      ]
+    },
+    "OrgEdgeKind": {
+      "description": "reporting enforces single administrative parent and acyclicity per cycle; dotted_collab expresses cross-team alignment.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "reporting",
+        "dotted_collab"
+      ]
+    },
+    "OKRStatus": {
+      "description": "Status of an Objective in an OKR cycle.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "draft",
+        "active",
+        "at_risk",
+        "closed"
+      ]
+    },
+    "KRValueState": {
+      "description": "Missing measurement stays unknown, never coerced to zero (#18605 section 3).",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "unknown",
+        "measured"
+      ]
+    },
+    "GroupOrgRelation": {
+      "description": "Many-to-many relation between a virtual collaboration Group and a formal OrgNode.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "discusses",
+        "reviews",
+        "escalates_to"
+      ]
+    },
+    "WorkLinkRelation": {
+      "description": "Many-to-many relation linking collaboration artifacts, org nodes, key results, and executable todos.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "tracks",
+        "proposes",
+        "verifies",
+        "escalates_blocker"
+      ]
+    },
+    "ParticipantBinding": {
+      "description": "Delivery endpoint and negotiated capabilities for a group member.",
+      "type": "object",
+      "required": [
+        "endpoint_kind"
+      ],
+      "properties": {
+        "endpoint_kind": {
+          "$ref": "#/$defs/BindingEndpointKind"
+        },
+        "conversation_id": {
+          "type": "string",
+          "x-id": "ConversationID"
+        },
+        "agent_ref": {
+          "$ref": "ids.schema.json#/$defs/AgentRef"
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/BindingCapability"
+          }
+        }
+      }
+    },
+    "RunPolicy": {
+      "description": "Unified orchestration policy attached per GroupRun (or as a Group's default_policy).",
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/RunPolicyMode"
+        },
+        "chair_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "max_auto_handoffs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "max_ping_pong_per_pair": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "max_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32
+        },
+        "max_no_evidence_rounds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "max_wall_clock_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "x-go-type": "int64"
+        },
+        "participant_order": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/ParticipantID"
+          }
+        }
+      }
+    },
+    "CollabGroup": {
+      "description": "Virtual collaboration space projected into the Messages tab collab source.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "visibility",
+        "default_policy",
+        "epoch",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "visibility": {
+          "$ref": "#/$defs/GroupVisibility"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "default_policy": {
+          "$ref": "#/$defs/RunPolicy"
+        },
+        "active_run_id": {
+          "$ref": "#/$defs/GroupRunID"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "GroupMember": {
+      "description": "Membership, role, and endpoint binding of a participant inside a Group.",
+      "type": "object",
+      "required": [
+        "group_id",
+        "participant_id",
+        "display_name",
+        "kind",
+        "role",
+        "binding",
+        "joined_at"
+      ],
+      "properties": {
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "participant_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "avatar": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "kind": {
+          "$ref": "#/$defs/ParticipantKind"
+        },
+        "role": {
+          "$ref": "#/$defs/GroupMemberRole"
+        },
+        "binding": {
+          "$ref": "#/$defs/ParticipantBinding"
+        },
+        "joined_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TurnPermit": {
+      "description": "Single-turn authorization token (group_id + run_id + epoch + turn_id) granted to exactly one active speaker.",
+      "type": "object",
+      "required": [
+        "group_id",
+        "run_id",
+        "epoch",
+        "turn_id",
+        "speaker_id",
+        "round",
+        "issued_at"
+      ],
+      "properties": {
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "run_id": {
+          "$ref": "#/$defs/GroupRunID"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "turn_id": {
+          "$ref": "#/$defs/GroupTurnID"
+        },
+        "speaker_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "issued_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "RunResolution": {
+      "description": "Structured synthesis of a run preserving minority objections and decision authority boundaries.",
+      "type": "object",
+      "required": [
+        "kind",
+        "summary",
+        "created_at"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ResolutionKind"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "chair_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "minority_objections": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "linked_todo_ids": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "x-id": "TodoID"
+          }
+        },
+        "decision_card_ref": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "GroupRun": {
+      "description": "Bounded collaboration execution state machine inside a Group.",
+      "type": "object",
+      "required": [
+        "id",
+        "group_id",
+        "status",
+        "policy",
+        "epoch",
+        "current_round",
+        "causal_hops",
+        "consecutive_no_evidence_rounds",
+        "started_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GroupRunID"
+        },
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "status": {
+          "$ref": "#/$defs/GroupRunStatus"
+        },
+        "roundtable_phase": {
+          "$ref": "#/$defs/RoundtablePhase"
+        },
+        "policy": {
+          "$ref": "#/$defs/RunPolicy"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "current_round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "causal_hops": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "consecutive_no_evidence_rounds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active_turn": {
+          "$ref": "#/$defs/TurnPermit"
+        },
+        "agenda": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "pending_queue": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/ParticipantID"
+          }
+        },
+        "stop_reason": {
+          "$ref": "#/$defs/RunStopReason"
+        },
+        "resolution": {
+          "$ref": "#/$defs/RunResolution"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "MessageReaction": {
+      "description": "Revision-pinned lightweight reaction (signals agreement on target_revision, never task approval).",
+      "type": "object",
+      "required": [
+        "actor_id",
+        "key",
+        "target_revision",
+        "created_at"
+      ],
+      "properties": {
+        "actor_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "target_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "MessageAnnotation": {
+      "description": "Revision-anchored inline critique, evidence, or objection on a group message.",
+      "type": "object",
+      "required": [
+        "id",
+        "actor_id",
+        "kind",
+        "target_revision",
+        "text",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AnnotationID"
+        },
+        "actor_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "kind": {
+          "$ref": "#/$defs/AnnotationKind"
+        },
+        "target_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "block_id": {
+          "$ref": "#/$defs/MessageBlockID"
+        },
+        "quote_hash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "GroupMessageEdit": {
+      "description": "Historical snapshot recorded before a substantive message edit advances revision.",
+      "type": "object",
+      "required": [
+        "revision",
+        "text",
+        "edited_at"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "edited_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "GroupMessage": {
+      "description": "Independent room event-log message projected to MessagingMessage in the collab source.",
+      "type": "object",
+      "required": [
+        "id",
+        "group_id",
+        "epoch",
+        "position",
+        "revision",
+        "sender_id",
+        "sender_name",
+        "sender_kind",
+        "kind",
+        "text",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/GroupMessageID"
+        },
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "run_id": {
+          "$ref": "#/$defs/GroupRunID"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/GroupTurnID"
+        },
+        "round": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "x-go-type": "int64"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sender_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "sender_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sender_kind": {
+          "$ref": "#/$defs/ParticipantKind"
+        },
+        "kind": {
+          "$ref": "#/$defs/GroupMessageKind"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "mentions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/ParticipantID"
+          }
+        },
+        "reply_to": {
+          "$ref": "#/$defs/GroupMessageID"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "reactions": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/MessageReaction"
+          }
+        },
+        "annotations": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/MessageAnnotation"
+          }
+        },
+        "edit_history": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/GroupMessageEdit"
+          }
+        },
+        "returned_after_takeover": {
+          "type": "boolean"
+        },
+        "client_id": {
+          "type": "string",
+          "x-id": "ClientMsgID"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "edited_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "TurnContextPack": {
+      "description": "Audience-filtered context delivered to an active turn holder without leaking private 1:1 transcripts.",
+      "type": "object",
+      "required": [
+        "permit",
+        "group_name",
+        "recent_messages"
+      ],
+      "properties": {
+        "permit": {
+          "$ref": "#/$defs/TurnPermit"
+        },
+        "group_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "topic": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "agenda": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "referenced_message": {
+          "$ref": "#/$defs/GroupMessage"
+        },
+        "recent_messages": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/GroupMessage"
+          }
+        },
+        "evidence_refs": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      }
+    },
+    "CollabEvent": {
+      "description": "Structured domain event emitted by the collab engine.",
+      "type": "object",
+      "required": [
+        "kind",
+        "at"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CollabEventKind"
+        },
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "run_id": {
+          "$ref": "#/$defs/GroupRunID"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/GroupTurnID"
+        },
+        "message_id": {
+          "$ref": "#/$defs/GroupMessageID"
+        },
+        "org_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "OrgNode": {
+      "description": "Formal organizational or direction ownership node, independent from collaboration groups.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "version",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kind": {
+          "$ref": "#/$defs/OrgNodeKind"
+        },
+        "owner_participant_id": {
+          "$ref": "#/$defs/ParticipantID"
+        },
+        "leader_id": {
+          "$ref": "#/$defs/LeaderID"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ReportingEdge": {
+      "description": "Directed organizational edge (child reports to parent). Active reporting edges form a cycle-free single-parent forest per cycle.",
+      "type": "object",
+      "required": [
+        "id",
+        "child_node_id",
+        "parent_node_id",
+        "kind",
+        "cycle_id",
+        "version",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ReportingEdgeID"
+        },
+        "child_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "parent_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "kind": {
+          "$ref": "#/$defs/OrgEdgeKind"
+        },
+        "cycle_id": {
+          "$ref": "#/$defs/OrgCycleID"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "Objective": {
+      "description": "Goal node owned by an OrgNode within a planning cycle.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_node_id",
+        "cycle_id",
+        "title",
+        "status",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ObjectiveID"
+        },
+        "org_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "cycle_id": {
+          "$ref": "#/$defs/OrgCycleID"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "parent_objective_id": {
+          "$ref": "#/$defs/ObjectiveID"
+        },
+        "status": {
+          "$ref": "#/$defs/OKRStatus"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "KeyResult": {
+      "description": "Measurable outcome under an Objective; unmeasured values stay value_state=unknown rather than 0.",
+      "type": "object",
+      "required": [
+        "id",
+        "objective_id",
+        "title",
+        "unit",
+        "value_state",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/KeyResultID"
+        },
+        "objective_id": {
+          "$ref": "#/$defs/ObjectiveID"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "baseline": {
+          "type": "number",
+          "x-go-pointer": true
+        },
+        "current": {
+          "type": "number",
+          "x-go-pointer": true
+        },
+        "target": {
+          "type": "number",
+          "x-go-pointer": true
+        },
+        "value_state": {
+          "$ref": "#/$defs/KRValueState"
+        },
+        "confidence_bps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "evidence_refs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "GroupOrgLink": {
+      "description": "Many-to-many association between a Group and an OrgNode without parent-child coupling or implicit read grants.",
+      "type": "object",
+      "required": [
+        "group_id",
+        "org_node_id",
+        "relation",
+        "created_at"
+      ],
+      "properties": {
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "org_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "relation": {
+          "$ref": "#/$defs/GroupOrgRelation"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "CollabTodoLink": {
+      "description": "Many-to-many link joining Groups, OrgNodes, KeyResults, direction Leaders, and executable Persona todos.",
+      "type": "object",
+      "required": [
+        "id",
+        "todo_id",
+        "relation",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WorkLinkID"
+        },
+        "todo_id": {
+          "type": "string",
+          "x-id": "TodoID"
+        },
+        "group_id": {
+          "$ref": "#/$defs/GroupID"
+        },
+        "org_node_id": {
+          "$ref": "#/$defs/OrgNodeID"
+        },
+        "key_result_id": {
+          "$ref": "#/$defs/KeyResultID"
+        },
+        "leader_id": {
+          "$ref": "#/$defs/LeaderID"
+        },
+        "relation": {
+          "$ref": "#/$defs/WorkLinkRelation"
+        },
+        "blocker_id": {
+          "$ref": "#/$defs/CollabBlockerID"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

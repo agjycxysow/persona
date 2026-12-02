@@ -68,6 +68,10 @@
   "launchd_not_back_log_hint": "等一会儿再运行 personad node doctor；一直这样就是常驻 node 没起来，原因看它的日志 {path}",
   "launchd_other_process_type": "常驻 node 的 LaunchAgent 的 ProcessType 是 {process_type}，不是 Interactive：launchd 会限制 node 和它启动的 Claude 的 CPU 和 IO",
   "launchd_rewrite_failed": "改写 {path} 失败：{error}",
+  "launchd_smappservice_hint": "重开 Persona Link.app（或在 Persona Link 菜单里点「重启后台服务」）来重新加载应用包托管的代理",
+  "launchd_smappservice_ok": "由 Persona Link.app 托管（SMAppService，ProcessType=Interactive）",
+  "launchd_smappservice_running": "由 Persona Link.app 托管（SMAppService，ProcessType=Interactive）；launchd 按 {spawn} 运行",
+  "launchd_smappservice_stale": "由 Persona Link.app 托管（SMAppService，ProcessType=Interactive），但 launchd 现在按 {spawn} 运行",
   "launchd_stale_load": "LaunchAgent 写了 ProcessType=Interactive，但 launchd 还按加载时的旧设置运行常驻 node（spawn type = {spawn}）",
   "launchd_unreadable": "读不了常驻 node 的 LaunchAgent（{error}）",
   "list_separator": "、",
@@ -171,5 +175,10 @@
   "orca_stopped": "Orca 装了，但没在运行",
   "orca_stopped_hint": "Orca 是这台电脑的引擎时先打开它；用别的引擎时可以忽略",
   "orca_incompatible": "Orca {version} 在运行，但和这个版本的 Persona 不兼容",
-  "orca_incompatible_hint": "把 Orca 和 Persona 都更新到最新版"
+  "orca_incompatible_hint": "把 Orca 和 Persona 都更新到最新版",
+  "execution_channels_ok": "所有可选启动器都有对应的执行渠道",
+  "execution_channels_mismatch": "选择器里可选、但执行渠道不可用的启动器：{count} 个（首个：{first}）",
+  "execution_channels_mismatch_hint": "启动器（{launchers}）出现在这台电脑的选择器中，但执行层没有对应的可用渠道。请在「模型设置」中刷新启动器，或检查这台电脑的启动器同步与登录状态",
+  "execution_channels_no_alias": "执行目录中没有对应渠道",
+  "execution_channels_item": "{launcher}：{reason}"
 }

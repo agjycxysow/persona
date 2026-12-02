@@ -99,6 +99,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
               },
               "requested_ref": {
                 "type": "object",
+                "description": "default: no value; branch/tag/commit/ref: a value.",
                 "properties": {
                   "kind": {
                     "type": "string",
@@ -112,7 +113,6 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                   },
                   "value": {
                     "type": "string",
-                    "description": "Required when kind is not default.",
                     "minLength": 1
                   }
                 },
@@ -125,10 +125,10 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
                 "type": "array",
                 "items": {
                   "type": "object",
+                  "description": "url alone, or kind+number.",
                   "properties": {
                     "url": {
                       "type": "string",
-                      "description": "Exact issue/PR URL; use url or kind+number, not both.",
                       "minLength": 1
                     },
                     "kind": {

@@ -44,6 +44,7 @@ export interface CoreAgentListGroup {
   firstProject?: boolean;
   lastProject?: boolean;
   capped?: boolean;
+  held_seen?: string[];
 }
 export interface CoreAgentListProjection {
   counts: Record<string, Object>;

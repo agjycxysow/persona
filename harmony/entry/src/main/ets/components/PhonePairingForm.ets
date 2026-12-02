@@ -1,4 +1,5 @@
 import { Colors } from '../design/Colors';
+import { Tokens } from '../design/Tokens';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { PhoneOutlineIcon } from '../design/PhoneOutlineIcon';
 import { tr } from '../design/Strings';
@@ -73,6 +74,7 @@ export struct PhonePairingForm {
   segment(isPassword: boolean) {
     Button(tr(isPassword ? 'phone_pair_password' : 'phone_pair_token'), { type: ButtonType.Capsule })
       .layoutWeight(1).height(32).padding({ left: 3, right: 3 })
+      .responseRegion({ x: 0, y: -6, width: '100%', height: Tokens.controlBar })
       .fontSize('13vp').fontWeight(this.password === isPassword ? 600 : 400).fontColor(Colors.ink)
       .backgroundColor(this.password === isPassword ? Colors.pairSegmentActive : Color.Transparent)
       .accessibilitySelected(this.password === isPassword)

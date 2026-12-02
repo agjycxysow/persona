@@ -50,6 +50,18 @@ struct DispatchedTasksTests {
         #expect(entries.map(\.id) == ["plan:plan:0", "plan:plan:1", "plan:plan:2"])
     }
 
+    @Test func quotaDetourFromTheHubReachesTheHandoffCard() throws {
+        let raw = """
+        {"title":"Check files","prompt":"Work","machine":"computer","cwd":"/example","todo_id":"one",
+         "dispatch":{"quota_note":"Using Backup instead. Primary is expected to recover in about 2 hr."}}
+        """
+        let task = try JSONDecoder().decode(PlanTask.self, from: Data(raw.utf8))
+        let p = plan([task])
+        let entries = try #require(DispatchedTasks.entries(for: feed(.plan), plans: [p.id: p],
+                                                          titleOf: { _ in nil }, fallback: "Task"))
+        #expect(entries.first?.quotaNote == "Using Backup instead. Primary is expected to recover in about 2 hr.")
+    }
+
     @Test func planTasksHaveNoDuplicateFeedLink() {
         let p = plan([task("Planned", id: "one")])
         #expect(DispatchedTasks.entries(for: feed(.task, ref: "one"), plans: [p.id: p], titleOf: { _ in nil }, fallback: "Task") == [])
@@ -186,9 +198,14 @@ struct DispatchHandoffFailureTests {
     }
 
     @Test func aTurnCutOffShowsOnTheCardWithWhy() throws {
-        let cut = try session(#""state":"idle","status":"idle","turn_error":"The model service did not answer""#)
+        let cutFields = #""state":"idle","status":"idle","turn_error":"The model service did not answer""#
+        let cut = try session(cutFields)
         #expect(DispatchHandoffCard.interruption(cut, closed: false) == "The model service did not answer")
         #expect(DispatchHandoffCard.interruption(cut, closed: true) == nil)
+        let deferred = try session(cutFields + #","work":{"phase":"blocked","on":"user","deferred":true}"#)
+        let actionable = try session(cutFields + #","work":{"phase":"blocked","on":"user","deferred":false}"#)
+        #expect(DispatchHandoffCard.interruption(deferred, closed: false) == nil)
+        #expect(DispatchHandoffCard.interruption(actionable, closed: false) == "The model service did not answer")
         // a usage limit has its own words on the card; an Agent at work again, or with no error, was not cut off
         #expect(DispatchHandoffCard.interruption(try session(#""state":"idle","status":"idle","turn_error":"limit","turn_error_kind":"usage_limit""#), closed: false) == nil)
         #expect(DispatchHandoffCard.interruption(try session(#""state":"working","status":"working","turn_error":"boom""#), closed: false) == nil)

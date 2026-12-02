@@ -41,7 +41,11 @@ import persona.core.contracts.TodoDue
 import persona.core.contracts.TodosPageResponse
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AssistantViewAnswer
+import persona.core.contracts.api.SessionChanges
+import persona.core.contracts.api.SessionListExpired
+import persona.core.contracts.api.SessionListPage
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.SessionKey
 import persona.core.contracts.generated.ExtensionAssistantHTMLActionInput
 import persona.core.contracts.generated.ExtensionAssistantHTMLOpenResult
 import persona.core.contracts.generated.ExtensionViewAction
@@ -53,6 +57,7 @@ private const val TODO_REVISION_FEATURE = "todo_revision"
 private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
 private const val TODO_PAGE_LIMIT = 200
 private const val MAX_TODO_PAGES = 256
+private val JsonMediaType = "application/json".toMediaType()
 
 internal data class TasksRequestOptions(
     val headers: Map<String, String> = emptyMap(),
@@ -79,7 +84,7 @@ class HttpTasksApi internal constructor(
         connection.request(
             path = path,
             method = method,
-            body = body?.toString()?.toRequestBody("application/json".toMediaType()),
+            body = body?.toString()?.toRequestBody(JsonMediaType),
             headers = options.headers,
             buffered = options.buffered,
             readTimeoutSeconds = if (options.slow) START_ANSWER_READ_TIMEOUT_SECONDS else null,
@@ -228,6 +233,44 @@ class HttpTasksApi internal constructor(
             "machine_id" to key.machineId, "session_id" to key.sessionId)))
         return JsonCodec.decodeFromJsonElement<persona.core.contracts.SessionsResponse>(response)
             .sessions.firstOrNull { it.key == key }
+    }
+
+    /**
+     * Summary rows of the unfiltered changes, only their identities kept, directory-hidden rows included as an exact
+     * lookup finds them. No [since]: the counts answer's revision, which leaves no frozen page behind on the hub (a
+     * one-row page of a longer list would).
+     */
+    override suspend fun sessionChanges(since: String?): SessionChanges? {
+        if (features?.value?.contains("sessions_list") != true) return null
+        if (since == null) {
+            val counts = sessionList(mapOf("summary" to "1", "counts" to "1", "include_hidden" to "1"))
+            return (counts["revision"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }
+                ?.let { SessionChanges(it.content, emptySet()) }
+        }
+        val touched = mutableSetOf<SessionKey>()
+        var cursor: String? = null
+        while (true) {
+            val query = mapOf("summary" to "1", "limit" to "200", "include_hidden" to "1", "since" to since) +
+                (cursor?.let { mapOf("cursor" to it) } ?: emptyMap())
+            val page = JsonCodec.decodeFromJsonElement<SessionListPage>(sessionList(query))
+            if (page.revision.isEmpty()) return null
+            page.sessions.mapTo(touched) { it.key }
+            page.remove.forEach { encoded ->
+                runCatching { JsonCodec.decodeFromString<List<String>>(encoded) }.getOrNull()
+                    ?.takeIf { it.size == 2 }?.let { touched += SessionKey(it[0], it[1]) }
+            }
+            if (!page.hasMore) return SessionChanges(page.revision, touched)
+            val next = requireNotNull(page.nextCursor) { "Missing session delta cursor" }
+            require(next != cursor) { "Repeated session delta cursor" }
+            cursor = next
+        }
+    }
+
+    private suspend fun sessionList(query: Map<String, String>): JsonObject = try {
+        call(path("sessions", query = query))
+    } catch (failure: HubFailure) {
+        if (failure.status == 409 && failure.code in setOf("cursor_expired", "revision_expired")) throw SessionListExpired()
+        throw failure
     }
 
     private data class TodosFetchResult(

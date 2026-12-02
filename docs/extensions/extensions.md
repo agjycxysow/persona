@@ -127,6 +127,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `quota` (version 1) | `quota.` | `id`, `name`, `hosts?` (gateway host names, may start with `*.`) | Process speaks the protocol, permission `launcher_keys` | **Quota** on the launcher page, see "Quota" below |
 | `usage` (version 2, #12402) | `usage.` | `id`, `name`, `hosts?` (gateway host names, may start with `*.`), `direct?` (discover without a launcher), `remote_address?`, `remote_key?` | Process speaks the protocol; launcher-backed items need permission `launcher_keys` | Rows of the **subscription usage bars** from a gateway or direct source whose usage answer has its own shape, see "Usage extensions" below |
 | `providers` (version 1) | `provider.` | `id`, `name`, `description?`, `kind?` (`launcher` / `api`), `api?` (`messages` / `responses`), `base_url`, `model?`, `small_model?`, `models?: [{id, name?}]`, `dynamic_models?`, `key_hint?` | Declarative is enough; `dynamic_models` needs the process to speak the protocol | **From Extension** in **Settings › Model Providers**, see "Model providers" below |
+| `model_channels` (version 1) | `model_channel.` | `id` (`^[a-z][a-z0-9_-]{0,31}$`), `name` (1–80 characters), `description?`, `dynamic?`, `default_channel_name?`, `protocols` (1–8 of `anthropic_messages`, `openai_responses`, `openai_chat`, `gemini_native`), `supports_direct_api?`, `base_url?` (required when `dynamic` is false), `endpoints?`, `models?`, `credential?` (slot metadata only: `mode`, `required?`, `auth?`, `allow_reference?`, `key_hint?`), `config_keys?`, `adopt_launchers?` | Declarative is enough for static channels; `dynamic: true` needs the process to speak the protocol | Extension-backed live channels in **Settings › Models › Channels** (`model_channel.describe`, `model_channel.changed`; `schema/extension/model_channel.schema.json`): metadata stays synced while API keys remain sealed on the hub and a last-known-good snapshot keeps serving when the extension is unavailable |
 | `api` (version 1) | `api.` | `id`, `prefix` (one path segment), `features?`, `events?`, `receipts?` (`[{method, path, kind}]`: writes that need send receipts) | `runtime.http`, `on_startup`; with `events`, the process must speak the protocol | A block of App-facing API `/api/v1/<prefix>/…`, see "App API" below |
 | `assistant` (version 1) | `assistant.` | `id`, `title?` (≤ 40 characters, for the contribution switch), `skills?` (directories in the package, each with `SKILL.md`), `instructions?` (an `.md` in the package), `gate?` (a `.json` in the package: the gate for one command in a skill) | These files exist in the package; `gate` requires `skills`, and when credentials are needed the process speaks the protocol | The assistant's skills, instructions and command gates, see "Assistant" below |
 | `mcp_servers` (version 1) | `mcp.` | `id` (`a-z0-9_-`, cannot be `persona` or the legacy server name), `title?` (≤ 40 characters, for the contribution switch), `command`, `env?`, `args?`, `requires?`, `allow?`, `deny?` | Declarative is enough; the command is installed on the computer that runs the assistant | One more MCP server for the Claude assistant (tool names `mcp__<id>__*`), see "MCP servers" below |
@@ -153,6 +154,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `disk_offload` (version 1, #14576) | `offload.` | `id`, `name` (1–40 characters: the disk map offers "Offload to <name>"), `kinds?` (1–3 of `file`, `dir`, `app`, each once; omitted means `file`, `dir`), `restore?` (items can be brought back) | Process speaks the protocol | A provider for a computer's disk usage map: the map lists the enabled contributions, draws what the provider already holds of that computer beside the local map (`offload.inventory`), and, after the user confirmed and the computer's own protection rules agreed to every path, starts an offload or restore (`offload.run`, followed with `offload.job`, the optional `offload.cancel`; `schema/extension/offload.schema.json`). Asked by the manager only, each answer held to the schema; see "Disk offload" below |
 | `cloud_hosts` (version 1) | `cloud.` | `id`, `name` (1–40 characters: what the apps call the provider), `vendor` (a short lowercase id the apps draw as text), `custom_actions?` (at most 8, each id once: `id`, `title` (1–40 characters), `safety` (`read`, `confirm` or `destructive`), `confirm` (the confirmation's sentence, required unless `safety` is `read`)) | Process speaks the protocol; a sandboxed program reaches the vendor's API only through `permissions.network` | A provider for rented computers: the manager lists the instances of the user's accounts (`cloud.instances`, `cloud.instance`), binds a computer to its instance at the user's word, and, after the hub's safety gate passed, asks for an action (`cloud.action`: start, stop, reboot, hard reset, force stop, read the addresses back, snapshot, console, or a declared custom action; the optional `cloud.snapshots`; `schema/extension/cloud.schema.json`). Asked by the manager only, each answer held to the schema and re-checked; see "Cloud hosts" below |
 | `track_kinds` (version 1, #14574) | `track_kinds.` | `id`, `title`, `config` (`schema: 1`, the declarative `assistantwire.TrackKindConfig`: template, context, categories, rhythms, attention, supervision, usage, assembly, capture target, channels and sidebar) | Declarative only; the manager validates every field and option | The headless assistant track registry and execution policy. The optional `space-conversations` extension contributes the `space` kind. An extension-provided kind is read-only through the custom-kind API; disabling its provider hides its surface but preserves existing records and conversations. |
+| `web_shells` (version 1, #15396) | — | `id` (`a-z0-9_-`, not `builtin` / `default`), `name` (1–40 characters), `description?` (≤ 200 characters), `dir` (a directory in the package containing `index.html`) | Declarative is enough; every file stays inside `dir` (no symlinks or hidden files, ≤ 512 files, ≤ 8 MiB per file, ≤ 16 MiB total) | Opt-in custom Web/Desktop frontend shells served on the hub origin (**Settings › Advanced › Appearance**, `GET /api/v1/extensions/-/web-shells`), with a guaranteed `?shell=builtin` escape hatch and `/pake/*` fallback to the built-in OPAQUE assets; see "Web shells" below |
 
 Extension points the hub doesn't know: the extension still installs (it may be written for a newer hub), that item has no effect, and the preview and list show a warning. When adding extension points later (knowledge base sources, link recognition…), add a row to this table.
 
@@ -378,6 +380,13 @@ is checked against the schema (and, for the built-in Messages extension, its one
 and the field's `x-confirm` sentence when the change turns it on). Only once approved is it saved, through the same path as Settings › Extensions (the extension restarts); a field the card showed that changed meanwhile
 (on another device) is not overwritten: nothing is saved and the assistant is told to read it again. Secrets never pass through it; manager.json's extensions and development installs are not listed.
 
+**Switching an extension on or off in a conversation**: every extension the user can switch is also `extension.<id>.enabled` in `persona_settings`, with or without a form.
+`get` says whether it is on, which pack members it would take with it and which enabled extensions depend on it. `set` takes `true` / `false`, or `{"enabled": false, "cascade": true}`
+to switch the dependents off too (without `cascade` a disable with dependents is refused before any card). It is always a phone card (`before → after`, plus the members and dependents it also switches);
+the key is classed `irreversible` (`proto.SettingDecisionClass`) and is never in the reversible-settings auto-approval list. Once approved it runs the same serialized switch as
+`PUT /api/v1/admin/extensions/{id}/enabled` (`switchExtensionCore`, packs and cascades included), after checking that the state, members and dependents still match the card; if not, nothing changes
+and the assistant is told to read it again. Declining or leaving the card unanswered changes nothing. manager.json's extensions and development installs are not listed.
+
 Extensions that use the Inbox **must** have `triage_rules`; see "General rules for the Inbox" below.
 
 ### General rules for the Inbox (#1730)
@@ -492,7 +501,7 @@ The manager derives the persisted installation, grant revision and opaque proces
 
 #### Typed RPC and SDK
 
-`schema/extension/storage.schema.json` defines the plugin-side methods; generated wire DTOs and the official TypeScript `ExtensionStorage` client share them. The client forwards calls without automatic retries. Values and chunks use canonical standard base64; `storageBytes` / `storageValue` encode and decode bounded bytes, not files.
+`schema/extension/storage.schema.json` defines the plugin-side methods; generated wire DTOs, the official TypeScript `ExtensionStorage` client, and the Go SDK's `Hub.Storage*` methods share them. Both clients forward calls without automatic retries. Values and chunks use canonical standard base64; `storageBytes` / `storageValue` (TypeScript) and `ext.StorageBytes` / `ext.StorageValue` (Go) encode and decode bounded bytes, not files.
 
 | Method | Purpose |
 | --- | --- |
@@ -578,7 +587,8 @@ To call the hub's HTTP API, an extension lists the scopes it uses in `permission
 | `inbox.read` | Read the Inbox | `GET /api/v1/inbox`, `/inbox/{id}`, `/inbox/mutes`, `/inbox/policies` |
 | `inbox.write` | Handle the Inbox | Mark as handled, draft, reply (text only: replies with `changes` or `/agent` still require full access), document status, mute, set policies, refresh |
 | `agents.read` | See the Agents and chats on your computers | `GET /api/v1/sessions…` (list, info, items, images, screen), `/interactions`, `/interactions/history` (paged by time, see "Question history"), `/agents…` (personal Agents), `/workspaces`, `/workspace-board`, `GET /api/v1/agents/triage` (the triage's switches, read-only: the PUT stays with full credentials, and a scoped device's `agents.read` does not open it); never the health space's chats or a private card (see "Never shown to extensions") |
-| `agents.control` | Drive Agents | `POST /api/v1/sessions` (create), a chat's `messages` / `interrupt` / `queue` / `queue/send-now` / `seen` / `rename`, `POST /api/v1/interactions/{id}/resolve` (approving a plan, or answering a terminal card with anything but a bare `dismiss`, also needs `agents.permission_mode`), `/choose` and `/reanswer`, sending messages to and marking read for personal Agents; with no terminal control characters in the text it sends (messages, prompts, notes, titles, answers; see below) |
+| `agents.attention` (#19435) | Know when an Agent needs you or finishes (computer, session, and its title or question only; cannot open chats) | No HTTP route: gates the `agent.needs_you` and `agent.finished` events (see "Events"). `agents.read` includes it; in every scope, so the legacy `hub_api` grant has it too |
+| `agents.control` | Control agents (create, message, interrupt, answer questions, approve), except cards only you decide (payments, deletions, sending as you, forms and passwords), which it can only decline | `POST /api/v1/sessions` (create), a chat's `messages` / `interrupt` / `queue` / `queue/send-now` / `seen` / `rename`, `POST /api/v1/interactions/{id}/resolve` (approving a plan, or answering a terminal card with anything but a bare `dismiss`, also needs `agents.permission_mode`; an owner-only card takes only a decline or dismiss, see "Owner-only cards"), `/choose` and `/reanswer` (the same rule), sending messages to and marking read for personal Agents; with no terminal control characters in the text it sends (messages, prompts, notes, titles, answers; see below) |
 | `agents.permission_mode` | Change the permission mode of the chats it started itself | A chat's `modes` with `permission_mode` only, `POST /api/v1/sessions` resuming a chat with a `permission_mode`, approving a plan (`POST /api/v1/interactions/{id}/resolve` with `approve: true`, which sets the chat's mode) and answering a terminal card (`kind: "screen"`, whose keys can change it): only of a chat its extension opened (see below) |
 | `machines.read` | See your computers | `GET /api/v1/machines`, `/machines/{id}/metrics`, `/machines/{mid}/stat`, `GET /api/v1/assistant/machine-resources` (read-only per-machine resource summary including disk, current receive/transmit bytes per second, OS/arch, failing launcher names and `is_hub`, excluding space sessions from `working_agents` and omitting connection errors and session details) |
 | `browser.run` | Run scripts in an isolated tab of your paired computer's browser | No HTTP route: the `browser.machines` and `browser.run` RPCs (see "Browser sites"). The node keeps main-frame navigation and top-level document loads inside the exact HTTPS origins declared by `permissions.browser.sites`; a declared list is required by new extensions, while a legacy grant without one is warned and kept for one compatibility release |
@@ -598,8 +608,9 @@ To call the hub's HTTP API, an extension lists the scopes it uses in `permission
 | `bots.feishu.handoff` | Hand a group question to the Lark bot | `POST /api/v1/bots/feishu/handoffs`; the bot replies in the group. Granted by name only: it makes the bot write where other people read, and can interrupt the owner (`docs/extensions/bots.md`) |
 | `decisions.raise` | Ask the owner for a decision | `POST /api/v1/decisions`, `GET /api/v1/decisions/{id}`, `POST /api/v1/decisions/{id}/withdraw`; raise a rich pending Needs-you decision, poll only the caller's own answer and withdraw it ([todos.md](../assistant/todos.md) "Decisions raised outside a supervisor"). It does not open any owner answer route and is never included in legacy every-scope access |
 | `assistant.read` | Read your Persona chats (your messages and its replies) | No HTTP route: the `assistant.conversations` / `assistant.messages` RPC (see "Assistant conversations"). `assistant.ask` does not include it |
-| `spaces` (#14574) | Manage domain-space metadata and SPACE.md, and list a space's chats (title and latest message) | List and create tracks, change a track and its `SPACE.md`, list a space's open conversations (`GET /api/v1/assistant/tracks/{slug}/conversations`, #15991: 404 for a space hidden from extensions, and each conversation the extension's information policy hides left out), and read or change a visible conversation's categories; no custom-kind writes. Explicit by name only, never included in the legacy every-scope grant. Other conversation reads and starts still require `assistant.ask`; sensitive tracks remain hidden by their existing policy. |
+| `spaces` (#14574) | Manage domain-space metadata and SPACE.md, and list a space's chats (title and latest message) | List and create tracks, change a track and its `SPACE.md`, list a space's open conversations (`GET /api/v1/assistant/tracks/{slug}/conversations`, #15991: 404 for a space hidden from extensions, and each conversation the extension's information policy hides left out), read or change a visible conversation's categories, and read the latest words of one such open conversation or send the owner's message to it (`GET`/`POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages`, the same 404s); no custom-kind writes. Explicit by name only, never included in the legacy every-scope grant. Other conversation reads and starts still require `assistant.ask`; sensitive tracks remain hidden by their existing policy. |
 | `assistant.entries.read` | Read unified ledger entries | `assistant.entries.list` RPC and `GET /api/v1/assistant/entries`; see "Unified entries ledger" |
+| `assistant.entries.write` | Add, replace and withdraw rules of the managed rulebooks the owner set up | `assistant.entries.write` and `assistant.entries.withdraw` RPCs only, no route; granted by name, never by the legacy full-hub grant; see "Managed rulebooks" |
 | `assistant.memory.read` | Read what Persona remembers about you (read-only; another track's memory only as the user lets this extension read it) | No HTTP route: the `assistant.memory` RPC (see "Assistant memory"). Writing and deleting memory stay with full credentials; `assistant.read` does not include it |
 | `assistant.events` | Tell your Persona main chat what it observes (events it can pass on to you; it cannot start or change chats) | No HTTP route: the `assistant.event` RPC (see "Assistant events"). Neither `assistant.ask` nor `assistant.read` includes it |
 | `lark.messages.read` | Receive newly synced Lark message metadata events | No HTTP route: gates the `lark.messages` event (see "Lark message events"). Carries binding, chat ID, message ID, sender open ID, time and type — never message bodies. Granted by name only, not covered by the legacy `hub_api` or every-scope grant |
@@ -629,7 +640,7 @@ Scopes cover what an extension calls with its token. The owner's own answers tha
   `GET /api/v1/ws`, its wake-up (the package is told of changes by an extension event instead, `agent.changed`, the other part of #17851); `GET /api/v1/recordings/{id}/live` (the package tells a meeting's room by its session row, `origin` `meeting` and `origin_ref` the recording);
   `GET /api/v1/channels` (the package names the built-in channels itself); and `POST /api/v1/machines/{mid}/files/mkdir` and `…/files/write`, a call's archive (the first package version writes none, and a hub with an archive computer set keeps the built-in).
 - **Token**: starts with `pext_`. Each time the hub starts an extension's program it signs a new one (revoking the old one at the same time) and gives it via the env vars `PERSONA_HUB_URL` / `PERSONA_HUB_TOKEN` (old names `PERSONA_*` given too)
-  and `initialize`'s `hub.url` / `hub.token` / `hub.scopes` (extensions running elsewhere get only `initialize`). It is revoked when the extension is disabled, upgraded, reconfigured or uninstalled, or when the start it was signed for does not come up (its `initialize` refused or failed), and a new one is signed at the next start.
+  and `initialize`'s `hub.url` / `hub.token` / `hub.scopes` (extensions running elsewhere get only `initialize`). In Go (`sdk/go/ext`), `ext.HubHTTPClient` (`ext.NewHubHTTPClient`, `ext.NewHubHTTPClientFromEnv`, `init.HubHTTPClient`, `hub.HTTPClient`) provides typed wrappers without automatic retries for `decisions.raise`, `notify`, `todos.read`/`todos.write` (including `external-run` and outcome decisions) and `leaders.read`/`leaders.write`. It is revoked when the extension is disabled, upgraded, reconfigured or uninstalled, or when the start it was signed for does not come up (its `initialize` refused or failed), and a new one is signed at the next start.
   Whenever the manager drops a token (revoked, or replaced by the next one) it tells the hub (`extensions.token_revoked`, the token's SHA-256), and the hub ends at once what that token has open over the relay streams to the manager, such as WebSockets and streams, as when a device is revoked. A request the hub forwards to the manager as a single bus call is not ended: one already under way completes. A request let in just before is ended as it starts. If telling the hub fails (a timeout, a dropped connection, a moment off the bus while the manager reconnects), the manager tries again a few times, for up to about a minute. A manager off the hub's bus cannot tell it, so when a manager's connection to the bus ends the hub ends, the same way, what all of its extensions' tokens have open; the token opens nothing new meanwhile, since the hub asks the manager whose a token is.
   An extension running elsewhere loses its token whenever its run ends, up or not (an idle stop, a lost connection), since its program goes on running; it gets a new one in the next `initialize`.
   Only the tokens the manager holds in memory open anything: extension processes are the manager's child processes and restart with it (`docs/operations/hub-restart.md`), and the new run signs new ones, so a token never outlives the run that signed it.
@@ -637,7 +648,7 @@ Scopes cover what an extension calls with its token. The owner's own answers tha
   Nothing recorded is read back as a credential. When a manager starts, before any extension starts, it marks its own rows still live from its last run as `manager_restart`, so a restart never revives a revoked token or one of an extension that is now switched off or uninstalled; other managers' rows are left alone. Revoked rows are dropped after 7 days.
   On a manager other than the built-in one, the manager signs it the same way, and `PERSONA_HUB_URL` / `hub.url` is that manager's relay to the hub on the loopback of its computer; the extension also gets `PERSONA_MANAGER` / `hub.manager` (`docs/assistant/managers.md`, "Extensions and the hub's API").
 - Local only: requests with an extension token coming from the public internet return 403 `extension_token_local_only`, unless they came through the extension's manager's relay with its proof (`X-Persona-Manager-Proof`, `docs/assistant/managers.md` "Extensions and the hub's API", which also has the answers to a proof that is the manager's but not taken: `clock_skew`, `proof_replayed`, `proof_busy`, and `manager_offline` for one naming a manager the hub has no bus connection to): a relayed manager's computer may reach the hub no other way. Routes without a scope return 403 `{"code": "permission_denied"}`, and a missing scope also carries `scope` (the missing one).
-- When an extension calls these routes with its token, it is treated like a device with full access (not limited the way read-only devices like the watch are: answering cards and sending messages work as usual), except Inbox replies with `changes` / `/agent` and terminal control characters (below).
+- When an extension calls these routes with its token, it is treated like a device with full access (not limited the way read-only devices like the watch are: answering cards and sending messages work as usual), except Inbox replies with `changes` / `/agent`, owner-only cards and terminal control characters (below).
 - **Who opened a chat, and its title**: only a scoped token tells the hub which extension asks. A chat an extension opens with it counts as opened by that extension (`origin` `lark_agent` / `extension`, `opened_by`, folded into Auto Chats), and a title it gives (`rename`) is a hint the hub names the chat by after its first turn (#3758). With the full token (`hub_api`) it is the user: the chat lands in Recent and its rename is the user's title.
 - **Permission mode** (`agents.permission_mode`): a chat is the extension's when the extension opened it with its token (`POST /api/v1/assistant/conversations`, whatever its `purpose`), on its own manager's computer.
   That includes a chat it opened for a `/agent …` it received: an Inbox reply starting with `/agent` is posted as the user (it still needs full access) and comes back to the extension like any message, so the chat it then opens is its own.
@@ -649,6 +660,24 @@ Scopes cover what an extension calls with its token. The owner's own answers tha
   A terminal card (`kind: "screen"`) is answered with keys pressed in the chat's terminal, where a dialog's option or shift+tab can change the mode, so any answer that presses keys (`option`, `options`, `keys`, `pre_keys`, `text`) is checked the same way (the audit's `mode` is empty); a bare `dismiss`, which only drops the card, is not, and keys for a card the hub does not hold pending are refused (`not_opened`).
   `POST /api/v1/sessions` starting a new chat with a `permission_mode` is unchanged (`agents.control`): the mode is chosen when the chat is opened.
   A chat opened before `opened_by` was noted has none (it is never backfilled), so a change of its mode is refused (`not_opened`); so is every change through a manager older than this, which reports none.
+- **Owner-only cards** (#19438): some cards are the owner's alone to allow, approve or fill in, and an extension's token may only decline or dismiss them
+  (`allow: false`, `approve: false`, an elicitation's `decline` / `cancel`, a question's `cancel`, `dismiss`; with at most a `message` or `feedback`).
+  They are the cards the assistant may not allow either (`userApproval`: a permission or plan card that sends, replies or comments in the owner's name, spends money or deletes;
+  `userScreen`: a terminal dialog that does, trusts a folder or accepts Bypass Permissions mode, or one Persona cannot read),
+  form and secret cards (`fields`, `secret`, an MCP elicitation), owner action proposals (`owner_proposal`, `approval_batch_id`), cards whose `decision_class` is `money`,
+  `irreversible` or `in_person`, a question whose asker said it cannot be undone (`reversible: false`), and an extension page's own confirmation
+  (`confirm` on an action: a card with no computer or directory).
+  Anything else (an allow, an approval, answers, field values, keys, an option, an edited text, a sender, an "Always") gets 403 `{"code": "owner_only_card", "reason"}`
+  with a localized `error`, where `reason` is `form_or_secret`, `owner_action`, `extension_page`, `decision_class` or `owner_approval`; the card stays pending for the owner,
+  and the extension's manager records the refusal in that extension's audit log (`owner_only_card_refused`, with `interaction_id`, `machine_id`, `session_id`, `reason`
+  and `route`; never the answer). The same holds for `…/choose`, which the hub forwards as a resolve, and for `…/reanswer`, which has no decline: an extension's changed
+  answer to such a card is refused the same way. The manager decides it (`server/internal/assistant/owner_only_cards.go`), so a card the hub does not hold is covered too.
+  Secret hand-offs and outward-message settings cards keep their own, stricter checks (`secret_handoff_elsewhere`, full access).
+  Nor does an extension's token make a standing grant: its `always: true` ("Always allow in this session") allows that one card once, because a kept grant would allow
+  the conversation's later cards of the same tool, owner-only ones among them, without the owner.
+  A scoped device credential with `agents.control` (`docs/protocol/protocol.md`, "Scoped device credentials") is held to the same rule on the questions it may answer
+  (its refusals are only logged: it has no extension's audit). A device's answer is unchanged; an extension that holds the full token (`hub_api`) answers as the owner.
+  An answer to a card that already took one (answered a moment ago, being recorded, a Codex answer on its way) is answered as before (`already`, `answer_queued`), not refused.
 - **Terminal control characters**: an extension's token may not send them on the routes that type what it sends into an agent's terminal, or keep it for an agent's prompt, where control characters are keys rather than text, and keys can do what the extension was not granted.
   The routes: `POST /api/v1/sessions`, a chat's `messages`, `queue`, `queue/send-now` and `rename`, `POST /api/v1/interactions/{id}/resolve` and `/reanswer`, those of personal Agents under `/api/v1/agents/`, `POST /api/v1/todos`, `PATCH /api/v1/todos/{id}`, `POST /api/v1/todos/{id}/decisions` and `PUT /api/v1/kb/{kind}/{id}` (`server/internal/hub/terminal_controls.go`).
   On them a request with a control character other than newline, carriage return and tab (Unicode `Cc`: C0, DEL and C1) in its path, its query or any string, key or value, of its JSON body gets 403 `{"code": "terminal_control_refused"}`, in any chat, those its extension opened included; a body there that is not JSON gets 400.
@@ -656,7 +685,7 @@ Scopes cover what an extension calls with its token. The owner's own answers tha
 - **Compatibility**: old extensions with `hub_api: true` still get the hub's full token (only in env vars), with an extra warning on install and upgrade, "hub_api is the legacy form"; extensions in manager.json still get the full token. On a manager other than the built-in one, both get a token of every scope instead (none of the routes open to full credentials only): that manager has no token of the hub's to hand on. Every other extension's token there opens the scopes it asked for and no more.
   An attached package ("Attaching an installed package") granted `hub_api` gets a token of every scope too, on any manager, in `initialize` only: its program is not the manager's child, so it never gets the hub's own token.
   One installed from `remote:` and granted `hub_api` gets no hub token (one granted scopes gets a token of those).
-  A token of every scope has every scope but `agents.archive_idle`, `agents.permission_mode`, `assistant.start_defaults`, `bots.feishu.handoff`, `decisions.raise`, `dispatch.guard`, `health.archive.read`, `lark.messages.read`, `push.grading`, `tasks.schedule` and `market.refresh_own`, which an extension gets only by naming them in `permissions.hub` (`extension.EveryScope`). A manifest that names any scope gets a token of exactly the named scopes, even with `hub_api` set (`Permissions.FullHub`), so an extension that needs one of them lists every scope it uses.
+  A token of every scope (`agents.attention` included) has every scope but `agents.archive_idle`, `agents.permission_mode`, `assistant.start_defaults`, `bots.feishu.handoff`, `decisions.raise`, `dispatch.guard`, `health.archive.read`, `lark.messages.read`, `push.grading`, `tasks.schedule` and `market.refresh_own`, which an extension gets only by naming them in `permissions.hub` (`extension.EveryScope`). A manifest that names any scope gets a token of exactly the named scopes, even with `hub_api` set (`Permissions.FullHub`), so an extension that needs one of them lists every scope it uses.
   The `hub_api` grant covers every scope but those named-only scopes: upgrading from `hub_api` to a new version that asks for only a few scopes needs no new consent, unless one of them is one of those named-only scopes (which `added_permissions` then lists); the reverse does.
 - The permission summary includes the scopes (normalized: sorted, deduplicated); for extensions without `hub` the summary is the same as before. An upgrade that adds scopes needs consent again, and `added_permissions` shows "Use more of the hub's features".
 
@@ -671,15 +700,16 @@ so the extension does not need to read the hub's or the manager's data directory
 | Method | Parameters | Returns | Scope |
 | --- | --- | --- | --- |
 | `kb.list` | `{kind,tag?,limit?,offset?,since?}` | `{items,tags,total,next_offset?}` | `kb.read` |
-| `kb.recent` | `{since,until?,kinds?,limit?,offset?}` | `{items,total,next_offset?}`: what came in from every source, newest first | `kb.read` |
+| `kb.recent` | `{since,until?,kinds?,limit?,offset?,by_modified?}` | `{items,total,next_offset?}`: what came in from every source, newest first (`by_modified: true` filters and sorts by `modified_at`, falling back to `updated`) | `kb.read` |
 | `kb.get` | `{kind,id,recent_chars?}` | `{detail}` | `kb.read` |
 | `kb.day` | `{id,day}`, day is `YYYY-MM-DD` | `{day,messages,prev,next,sent_origin}`; `messages[].n` is the 1-based line number in the source file | `kb.read`; `sent.read` adds origin marks |
 | `kb.search` | `{query,messages?,limit?}` | `{hits}` | `kb.read` |
 | `kb.update` | `{kind,id,...fields to update,evidence?,unlock?}` | `{id,before?,ignored?}` | `kb.write` |
 | `kb.owner` | `{}` | `{name,aliases,handles:[{kind,value}]}` | `kb.read` |
 | `kb.put_recording` | `{id,started_at,title?,ended_at?,language?,minutes?,transcript?,projects?,meeting?}` | `{id,revision,created?,unchanged?,minutes_version?}`: the extension's own recording ("Writing recordings and minutes" below) | `kb.write` |
+| `kb.put_doc` | `{id,title,body,summary?,category?,tags?,sensitive?,at?,projects?,expected_revision?}` | `{id,revision,created?,unchanged?,sensitive?,category?,modified_at?}`: the extension's own controlled document under `docs/` | `kb.write` |
 
-The params, answers, error codes and events are described in `schema/extension/kb.schema.json`; the Go SDK has them as `ext.Hub`'s `KBList`, `KBRecent`, `KBGet`, `KBDay`, `KBSearch`, `KBUpdate`, `KBPutRecording` and `KBOwner`.
+The params, answers, error codes and events are described in `schema/extension/kb.schema.json`; the Go SDK has them as `ext.Hub`'s `KBList`, `KBRecent`, `KBGet`, `KBDay`, `KBSearch`, `KBUpdate`, `KBPutRecording`, `KBPutDoc` and `KBOwner`.
 
 kind is `projects`, `chats`, `people`, `docs`, `meetings`, `events`, `recordings` or `topics` (knowledge points by subject; `kb.get` adds `points`, `docs/assistant/knowledge.md` "Topics"). list returns 30 by default, at most 200, with offset starting at 0;
 if not finished, continue with next_offset. Paging is not a snapshot when things change between requests, so extensions should deduplicate and re-read when needed. search searches messages by default, 40 by default, at most 200;
@@ -1178,7 +1208,7 @@ future increments; an empty result retains the incoming cursor. Source timestamp
 | `origin_space`, `category` | Source-space string (`""` means main) and content-category string array (`[]` means general); for example `health`, `finance`, `relationships`, `emotion`, `legal_id`; third-party extension reads require category grants covering both the source track's default categories and every entry category |
 | `id`, `type`, `text` | Stable ID, one of the four persisted types, one-line judgment; hot state is not stored |
 | `quote` | Source wording; model-supplied quotes stay inferred until later verification |
-| `source` | `{machine, session, msg_uuid?, card_id?, file?, line?}`; original source pointer |
+| `source` | `{machine, session, msg_uuid?, card_id?, file?, line?, ui?}`; original source pointer; `ui` names the extension whose app screen the owner wrote a managed rule on |
 | `relayed_via` | Array of relay session identifiers; direct input uses `[]` |
 | `scope` | `{executor: "system"|"assistant"|"any", machine: [], project: [], personal: false}` |
 | `at`, `expires_at` | RFC 3339 publication time and nullable expiry time |
@@ -1186,7 +1216,8 @@ future increments; an empty result retains the incoming cursor. Source timestamp
 | `trust`, `status`, `by` | Values listed above; effective lifecycle status is projected on read |
 | `tag` | Array of arbitrary tags; reserved tags include `seed`, `import`, `probe` |
 | `decision` | Required for decisions: `{options: string[], selected: string[], rejected: string[], reason: string, reversible: boolean|null}` |
-| `ext_id` | Optional reserved publisher identity for a later write protocol |
+| `ext_id` | Optional publisher identity: a managed rulebook entry's stable reference from its extension |
+| `rule` | Managed rulebook entries only (`type: "rule"`): `{rulebook, key, group, priority?, compact_text?, review_by?, until_condition?, supersede_note?, provenance_note?}`; see "Managed rulebooks" |
 
 The four provenance/lifecycle fields `relayed_via`, `supersedes`, `expires_at`, `tag` are always serialized, including
 for `by=user`. Empty values are `[]`, `""`, `null`, `[]`. Selected/rejected values must occur in options and cannot
@@ -1219,6 +1250,32 @@ question-card answers enter automatically with their card pointer. `decision_rec
 `by=agent, trust=agent`. A model cannot supersede a user's or verified entry. This is the H1a source inlet, not the
 external publisher protocol: `assistant.entries.write` / `assistant.entries.withdraw` and transcript quote verification
 are deferred. Existing source pointers and the reserved publisher identity leave room for those later steps.
+
+#### Managed rulebooks
+
+A managed rulebook is a small, named set of rules the owner sets up in the assistant setting `assistant.rulebooks`
+(`docs/assistant/rulebooks.md`); its rules are `type: "rule"` entries carrying `rule.rulebook` and the tag
+`rulebook:<slug>`. An extension granted `assistant.entries.read` lists the rulebooks with `assistant.rulebooks.list`
+(`{}` → `{rulebooks: [{slug, title, description, groups, max_lines, max_bytes, snapshot_max_bytes, scope, audience
+{roles, project, inject_snapshot}, writers {roles, app_ui}, header_notice, materialize {enabled, machine_id,
+target_slug}}]}`; never a file path). One granted `assistant.entries.write` by name curates them:
+
+| Method | Params → result |
+| --- | --- |
+| `assistant.entries.write` | `{entry, owner_ui_token?, caller_session?, replace_ids?, expected_head_id?, idempotency_key?}` → `{entry, id, head_id, replaced_ids?, deduplicated?}` |
+| `assistant.entries.withdraw` | `{id, status: "superseded"|"wrong", reason, owner_ui_token?, caller_session?, expected_head_id?, idempotency_key?}` → `{entry, id, head_id}` |
+
+The hub accepts only `type: "rule"` entries of a rulebook the owner set up, and withdraws only those; anything else is
+`permission_denied` with `{scope}`. The hub assigns the id. A write is the owner's own (`by: "user"`,
+`trust: "user_verbatim"`, `source.ui` the extension) only when it carries the `owner_ui_token` its `ui.action` was given
+(one use, 30 seconds, only to an extension granted the scope) and the rulebook's `writers.app_ui` is on; otherwise
+`caller_session` must be a conversation of the rulebook's `writers.roles` (`main`, `leader`, `leader:<slug>`) and the
+entry is stored as `by: "enkeep"`, `trust: "agent"`, whatever the request said. One write is one transaction: a stale
+`expected_head_id` or `supersedes`, or a second active entry for the same `rule.key` in the rulebook (not the one it
+supersedes or replaces), answers `conflict` with data `{current_head_id, existing_id}`; each `replace_ids` entry gets a
+`superseded` record in the same transaction; a repeated `idempotency_key` answers the first write with
+`deduplicated: true`. A withdrawal appends a record superseding `id` with the given status, the reason in
+`rule.supersede_note`.
 
 ### Question history
 
@@ -1300,11 +1357,13 @@ and the extensions' `agent.needs_you` / `agent.finished` / `agent.changed` event
 - **Private and health cards**: a card a Just me turn raised (`private`, `docs/assistant/meeting-minutes.md` "Just me"), a card of
   the health space (by its directory or its conversation's space), and a card without a directory whose conversation cannot be found
   are left out of `GET /api/v1/interactions` and `/interactions/history`, and `agent.needs_you` and `agent.changed` are not sent of them. An extension
-  page's own confirmation card (`confirm` on an action) names no computer or directory, so it is one of them: the page's action
-  already waits for its answer. A token that nonetheless holds or guesses such a pending card's id cannot act on it either:
+  page's own confirmation card (`confirm` on an action) names no computer or directory, so it is left out of those reads too: the page's action
+  already waits for its answer. A token that nonetheless holds or guesses a private card's or a space's pending card's id cannot act on it either:
   `POST /api/v1/interactions/{id}/resolve` and `…/choose` answer 404 as for a card that does not exist, and nothing is forwarded
   to the manager (#12216). The action rule uses the definitive signals (the card's own directory, its listed session's space or
-  `private`); a pending card whose session is not currently listed keeps going to its manager, which applies its own scoping.
+  `private`); a pending card with no directory whose session is not listed, such as an extension page's confirmation, keeps going to
+  its manager, which takes only a decline or dismiss of an owner-only card from an extension ("Owner-only cards" above; the page's
+  confirmation is one, 403 `owner_only_card`).
   `POST /api/v1/interactions/{id}/reanswer` names an answered card and is guarded by the manager: for an extension token,
   a private card, a card of a hidden space (by directory, listed session or noted conversation space) or an unlocated empty-cwd card
   answers 409 identically to an unknown or non-delegated card without sending to the agent (#12216).
@@ -1336,8 +1395,8 @@ and the extensions' `agent.needs_you` / `agent.finished` / `agent.changed` event
   not exist (its item, timeline, decisions and repositories, and every write: `PATCH`, its runs, spaces, decisions and
   repositories), and `todo.changed` and
   `todo.decision` are not sent of it; one that only cannot be told yet waits rather than being dropped, and is sent once
-  it can be told (judged again after 30 seconds, then less often, up to every 10 minutes; at most 512 wait; a manager
-  restart in between drops what waits). Nor is such a to-do answered as one that does not exist, which an extension
+  it can be told (judged again after 30 seconds, then less often, up to every 10 minutes; at most 512 wait; kept in the
+  manager's settings across restarts, #12216). Nor is such a to-do answered as one that does not exist, which an extension
   that mirrors the to-dos would take as a deletion (#12216): every route of it answers 503 `todo_not_told_yet` with
   `Retry-After`, `GET /api/v1/todos` leaves it out but says `"partial": true`, so keep your copy and read again later,
   and a store that cannot tell the to-dos' history answers 503 on the list and on their routes. Nor can a token take onto a to-do of its own a run of the space, one of such a
@@ -1349,8 +1408,8 @@ and the extensions' `agent.needs_you` / `agent.finished` / `agent.changed` event
   space when the run's shell leaves it, and a space's unlink, move or void releases such a link rather than delete it.
   Such a task's outcome is not written into a knowledge-base project's timeline or worker memory (`memory.jsonl`) either, where `kb.read` would read it:
   one that only cannot be told yet waits, is written once the task is told outside the space and is
-  dropped once it is told in it (judged again as the events are; a manager restart in between drops it, and a closed task's
-  outcome stays in the to-do's decisions).
+  dropped once it is told in it (judged again as the events are; kept in the manager's settings across restarts, #12216,
+  and a closed task's outcome stays in the to-do's decisions).
   A chat's feed (`assistant.ask`) leaves out the same: the items, plans and task cards of such a to-do, a plan with a task in
   the space, every answered card, and the digests that gather many to-dos and cards at once (a routine's `brief`, the
   Today card).
@@ -1409,7 +1468,7 @@ that token can already message the main conversation as the user, and an event i
 
 | Method | Parameters | Returns | Scope |
 | --- | --- | --- | --- |
-| `assistant.event` | `{key, title, severity?, body?, action_hint?, state?, replace?}` | `{delivery}` | `assistant.events` |
+| `assistant.event` | `{key, title, severity?, body?, action_hint?, state?, replace?, conversation_id?}` | `{delivery}` | `assistant.events` |
 
 The schema is `schema/extension/assistant.schema.json`; the Go SDK has it as `ext.Hub.AssistantEvent` (the fake hub in `sdk/go/exttest` refuses it without the scope).
 
@@ -1422,12 +1481,13 @@ The schema is `schema/extension/assistant.schema.json`; the Go SDK has it as `ex
 | `action_hint` | What the extension suggests be done: a suggestion for the assistant to weigh, not an order | 500 |
 | `state` | Where the thing the key names is now, in the extension's words (`firing`, `resolved`…) | 64 |
 | `replace` | `false` keeps an earlier event with the same key as a message of its own. Absent is `true` | |
+| `conversation_id` | Optional target active owner assistant conversation id. Absent delivers to the main conversation | 128 |
 
 Params are strict: an unknown field, a missing `key` or `title`, an unknown `severity` or a field over its limit is `invalid_params`
 (nothing is cut). Fields are trimmed.
 
-- **Only the existing main conversation.** The event goes to the conversation the user made main (`PUT /api/v1/assistant {"main": …}`). Without one the call fails with
-  `no_main_conversation`: nothing is started, restarted or replaced, and nothing is kept. This is what makes it different from `assistant.ask`'s
+- **Only an existing owner assistant conversation.** When `conversation_id` is absent or empty, the event goes to the conversation the user made main (`PUT /api/v1/assistant {"main": …}`); without one the call fails with
+  `no_main_conversation`. When `conversation_id` is set, the event is routed directly to that active owner assistant conversation (and fails with `not_found` — never falling back to main — if it is missing, deleted, archived, a coding agent session, a guest conversation, a meeting room, or a background supervisor session). Nothing is started, restarted or replaced, and nothing is kept. This is what makes it different from `assistant.ask`'s
   `POST /api/v1/assistant/conversations` with `main: true`, which starts a new main conversation, and from `agents.control`'s
   `POST /api/v1/sessions/{mid}/{sid}/messages`, which is the user's own voice.
 - **Delivery.** `delivered`: the main conversation was idle and the event went in now. `queued`: it is running (or its computer could not take the message just now), so the event waits in the same persisted
@@ -1442,7 +1502,7 @@ Params are strict: an unknown field, a missing `key` or `title`, an unknown `sev
 - **Who is speaking** is the manager's word: the extension's id and name come from its registration, never from the params, and an event is not a hop of a chain between conversations.
 - **Limits.** At most 20 calls per extension in 10 minutes (refused ones count too), then `rate_limited` with `data.retry_after` in seconds; and at most 10 events of one extension waiting in the queue, then `queue_full`
   (a replacement still goes through). They stop a faulty extension from filling the main conversation; a monitor that tells what changed is far below them.
-- **Errors**: `permission_denied` (`{scope: "assistant.events"}`), `invalid_params`, `no_main_conversation` (do not retry until the user has one), `rate_limited`, `queue_full`, `assistant_offline` and `machine_offline` (try again).
+- **Errors**: `permission_denied` (`{scope: "assistant.events"}`), `invalid_params`, `no_main_conversation` (when targeting main and the user has none; do not retry until they have one), `not_found` (when an explicit `conversation_id` does not match an active owner assistant conversation), `rate_limited`, `queue_full`, `assistant_offline` and `machine_offline` (try again).
 
 ```json
 {"permissions":{"hub":["assistant.events"]}}
@@ -1599,7 +1659,7 @@ The way out is a shorter data directory (`PERSONA_HOME`) or manager directory (`
   unix socket, then runs the extension's program (stdin / stdout / stderr as-is, signals forwarded, exit code passed through). So any language's HTTP client works as long as it honors `HTTP(S)_PROXY` (Node's native `fetch` and `WebSocket` through `NODE_USE_ENV_PROXY`, set by the hub), with no SDK changes; only to reach local services on the hub machine you write `host.persona.internal`, not a loopback address ("Egress" above).
 - `systemd-run --user --scope` sets limits: `MemoryMax` (default 1024 MB), `MemorySwapMax=0`, `CPUQuota` (default 100%, i.e. one core). The manifest can request others:
   `runtime.resources: {"memory_mb": 64–8192, "cpu_percent": 10–800}` (old hubs read manifests strictly, so extensions using it put a build number that includes #1856 in `engines.persona`).
-  When `systemd-run --user` isn't available (no user systemd), there is only bwrap, with no limits.
+  When `systemd-run --user` isn't available (no user systemd, such as inside a Docker container), bwrap still runs without a systemd scope. To protect `persona-hub` and `persona-manager` in shared containers, the manager raises each extension child's Linux `oom_score_adj` (default `+500`, applied before `bwrap` starts so it is inherited across the read-only `/proc` mount, degrading safely with a log line if unsupported) and injects a soft `GOMEMLIMIT` (default `512MiB`, or 85% of manifest `runtime.resources.memory_mb` when declared, preserving any `GOMEMLIMIT` explicitly set by the extension). Both can be tuned globally or per extension via `extension_resources` in `manager.json` or `PERSONA_EXTENSION_OOM_SCORE_ADJ`, `PERSONA_EXTENSION_MEMORY_MB`, `PERSONA_EXTENSION_MAX_MEMORY_MB`, `PERSONA_EXTENSION_MEMORY_BUDGET_MB`, and `PERSONA_EXTENSION_MEMORY_OVERRIDES`.
 - The first time it's used after the hub starts, it probes once: whether `bwrap` exists, whether it can create a network namespace, whether it can do the mounts a real start does (`/proc`, `/dev`, tmpfs for `/tmp` and `/run`, read-only remount of the root, running `true` once with temp directories as package / data / run directories), and whether `systemd-run --user --scope` works.
   In containers or on machines with restricted user namespaces, it can often create namespaces but can't mount `/proc`; that counts as no sandbox, and `why` says "bwrap can't set up the sandbox mounts: …".
 
@@ -2319,7 +2379,7 @@ A process only runs when "something needs it":
 | `on_http` | When the first request forwarded to it arrives (waits for its `/health` to pass, up to 30 seconds) | After 10 minutes with no requests and no open connections (WebSockets count) |
 | Contributes a connector | Starts while the connector is on (the connector holds it) | When the connector is switched off in settings and nothing else needs it; `on_call` does not count for such extensions |
 
-- On exit it restarts with backoff: from 2 seconds, doubling, up to 5 minutes; running for a full minute counts as recovered. An extension installed from `remote:` is reached, not started: see "Attached extensions" below.
+- On exit it restarts with backoff: from 2 seconds, doubling, up to 5 minutes; running for a full minute counts as recovered. When a managed process is terminated by external `SIGKILL` (including exit code 137 inside `__sandbox-run`, suspected OOM), the host waits briefly on RPC EOF to capture the real exit signal, logs `killed_by_signal=SIGKILL suspected_oom=true`, backs off from 30 seconds (doubling, not reset by running longer than 1 minute), and pauses auto-restart after 3 suspected OOM kills (or 6 rapid crashes) within 15 minutes until manually restarted (`personad extension restart <id>`, `POST /api/v1/extensions/{id}/-/restart`, `POST /api/v1/admin/extensions/{id}/restart`, or re-enabling/reconfiguring). An extension installed from `remote:` is reached, not started: see "Attached extensions" below.
 - An HTTP-only extension the hub started whose `/health` does not answer within 30 seconds becomes `error` (reason `not answering /health within 30s`) and restarts with the same backoff, instead of staying in `starting`.
 - Status: `stopped` (not running, nothing needs it, not an error), `starting`, `running`, `error` (with a reason), `disabled`, `needs_setup`, `incompatible`.
   Clients (app, web, admin UI) show both `running` and `stopped` as **On**: to the user an extension is only on or off; an idle extension starts by itself when used,
@@ -2671,7 +2731,7 @@ An extension contributes `api` to provide a set of app-facing endpoints `/api/v1
   since 3c (#1520) the hub no longer has its own copy, and the migrated id is simply not reserved. How its Inbox entries stay unchanged: see
   `docs/protocol/connector-protocol.md` ("Connectors migrated out of hub").
 - `features` are added to the `features` of hello and `/health`: clients decide what to show based on features as before, and they disappear once the extension is disabled.
-- The extension sends the event `api.broadcast {type, …}`: the hub pushes it as-is to online clients (with `contribution` removed); `type` must be in `events`, otherwise it is dropped and logged. The manager reports the running extensions' `events` to the hub (the extensions' report, `events_declared: true`), which passes a manager's message of such a type only from that manager (from an older manager, whose report does not say, any type but the hub's own), never one of the hub's own types, and only about that manager's computers and sessions (`docs/assistant/managers.md`, "What the hub keeps of each manager").
+- The extension sends the event `api.broadcast {type, …}` (Go SDK: `hub.APIBroadcast(ctx, event, payload)`): the hub pushes it as-is to online clients (with `contribution` removed); `type` must be in `events`, otherwise it is dropped and logged. The manager reports the running extensions' `events` to the hub (the extensions' report, `events_declared: true`), which passes a manager's message of such a type only from that manager (from an older manager, whose report does not say, any type but the hub's own), never one of the hub's own types, and only about that manager's computers and sessions (`docs/assistant/managers.md`, "What the hub keeps of each manager").
 - Extensions that push in real time must stay resident: `api` requires `on_startup`.
 - **Send receipts** (#1503): writes listed in `receipts` (`method` is POST / PUT / PATCH / DELETE, `path` is a path under the prefix with `*` for one segment, `kind` is the receipt kind) get the hub's
   same receipt as its own sends (`withReplyReceipt`): the receipt id is derived from the request body's `client_id` and `kind` (or the caller's own `X-Persona-Op-Id`); a retry with the same id gets the first answer
@@ -3201,7 +3261,7 @@ the hub's `features` includes `extension_ui_v3`, and `hub.extension_points.ui` i
 ### New components
 
 - **`markdown`**: a safe subset: headings 1–3, paragraphs, ordered / unordered lists, bold, italic, inline code, code blocks, quotes and links. Links must be https (opened in-app); **no** HTML (treated as text),
-  images or tables (use `table` for tables). The hub rejects images and non-https links (not those inside code). At most 20,000 characters.
+  images or tables (use `table` for tables). On the web, fenced `mermaid` code blocks render offline via the built-in Mermaid diagram renderer (falling back to code on invalid syntax). The hub rejects images and non-https links (not those inside code). At most 20,000 characters.
 - **`table`**: 1–8 `columns` (`align` is `start` / `end`; use `end` for numeric columns), at most 100 `rows`, with as many cells per row as columns; `caption` appears below. Horizontal scrolling on narrow screens, not wrapped cells squeezed together.
 - **`empty`**: an empty state: one `title`, one `detail`, an icon and at most one button (`button: {title, action}`). Each client draws it with its own empty-state component.
 - **`loading`**: loading. Return it first while extension data is not yet available (e.g. `{"sections":[{"items":[{"type":"loading"}]}]}`), then send `ui.invalidate` when data arrives so the app redraws.
@@ -4104,12 +4164,12 @@ Extensions contribute `events` to subscribe to things happening on the hub. Thes
 
 | Event | Parameters |
 | --- | --- |
-| `inbox.changed` | `id`, `source`, `kind`, `title`: new or updated Inbox item (if more than 50 items are stored at once, only the first 50 are sent) |
-| `agent.needs_you` | `machine_id`, `machine`, `session_id`, `interaction_id`, `kind`, `summary`: an Agent is waiting for your answer or approval (never of a card it is not shown, "Never shown to extensions") |
-| `agent.finished` | `machine_id`, `machine`, `session_id`, `title`: an Agent finished (never of a chat it is not shown) |
+| `inbox.changed` | `id`, `source`, `kind`, `title`: new or updated Inbox item (if more than 50 items are stored at once, only the first 50 are sent; needs `inbox.read`) |
+| `agent.needs_you` | `machine_id`, `machine`, `session_id`, `interaction_id`, `kind`, `summary`: an Agent is waiting for your answer or approval (needs `agents.attention` or `agents.read`; never of a card it is not shown, "Never shown to extensions") |
+| `agent.finished` | `machine_id`, `machine`, `session_id`, `title`: an Agent finished (needs `agents.attention` or `agents.read`; never of a chat it is not shown) |
 | `agent.changed` | `machine_id`, `session_id`, `ended?`: a chat's state changed, a card of it was raised or is over, or (`ended: true`) a turn of it just ended; it says nothing of what changed (needs `agents.read`; never of a chat or a card it is not shown; see "Agent changes") |
 | `todo.changed` | `id`, `title`, `thread?`, `responsible?`, `done?`, `supervisor?`, `kind?`, `what`: a to-do was created, deleted, or its title, whether it is done, its supervisor, its responsible party, or the thread it is bound to changed (needs `todos.read`, see below; never of a to-do it is not shown, "Never shown to extensions") |
-| `assistant.entries.changed` | `id`, `record_id`, `status:"wrong"`: an entry was marked wrong; needs `assistant.entries.read` (see "Unified entries ledger") |
+| `assistant.entries.changed` | `id`, `record_id`, `status`, `rulebook?`: an entry was marked wrong (`wrong`), or a managed rulebook write made one active (`active`) or retired one (`superseded`, `wrong`) with its `rulebook`; needs `assistant.entries.read` (see "Unified entries ledger", "Managed rulebooks") |
 | `todo.decision` | `id`, `title`, `thread?`, `decision`: a decision was written on a to-do (needs `todos.read`, see below; never of a to-do it is not shown) |
 | `leader.changed` | `id`, `title`, `project?`, `ended?`: a direction was made, retitled, filed under another project, ended or made current again (needs `leaders.read`, see "Leader events") |
 | `leader.report` | `id`, `leader`, `kind`, `todo`, `text`, `link?`, `at`: a direction's task reached its goal, needs the owner's decision or is stuck, or the direction reported progress (needs `leaders.read`) |
@@ -4117,6 +4177,18 @@ Extensions contribute `events` to subscribe to things happening on the hub. Thes
 | `lark.messages` | `binding`, `page`, `pages`, `total`, `messages`: batched metadata for new Lark messages committed to the sync outbox in a round (`messages[]` carries `chat_id`, `message_id`, `sender_open_id?`, `at`, `type?`, never message bodies; needs `lark.messages.read`, granted by name only; see "Lark message events") |
 
 SDK programs receive them in `Namespaces["event"]` (method name is the event name).
+
+An event listed with a scope (`extension.EventScopes`) needs one of its scopes besides the subscription: an extension subscribed without one is told nothing, and the hub's manifest check warns of it (`contributes.events: <topic> needs … under permissions.hub; a new install or an update without one is not told it`) without refusing the package. The grant is what counts, not the declaration; the legacy `hub_api` grant covers every scope in every scope, as on the routes.
+
+### Events that gained a scope (#19435)
+
+Until #19435, `agent.needs_you`, `agent.finished` and `inbox.changed` reached every subscriber, although they carry a chat's title or question and an Inbox item's title. They now need `agents.attention` or `agents.read`, and `inbox.read`. `agents.attention` is event-only (it opens no route) for an extension that only needs the signal, such as a notifier; a grant of `agents.read` covers it, so narrowing an upgrade from `agents.read` to `agents.attention` asks no new consent.
+
+- **Older installs keep working.** An installed extension (not a built-in or a dev directory) that a manager without this change installed or updated, subscribed to one of these topics and granted none of its scopes, is given an **implied grant** of exactly those topics, for that install at that version: never a scope, so it opens no route and is never in a token. It is audited once (`event_scope_implied`, actor `hub`) and shown in the extension's details as a permission line, "Kept from before: receive these events".
+- **Checked once per install, not once per hub.** The manager's setting `extension_event_scope_grants` keeps, by storage key, the revision (install time and version) already checked or written by this manager itself (`considered`), and the grants with the revision each was made for. At each start whose registry load listed every row, a revision not in it is checked: so a row set aside while its module was switched off is checked when a start lists it again, and an extension an older manager installed or updated after a rollback is checked when the manager is rolled forward. A start whose load failed checks nothing. A write of the setting that fails is retried in the background, and the audit rows wait for it, so nothing is audited twice.
+- **Revoking.** `DELETE /api/v1/extensions/{id}/-/implied-events` (a device with full rights) revokes the implied grant, or one topic of it with `?topic=`; delivery stops at the next event. Audited `event_scope_implied_revoke`; revoking what is not held changes nothing. A revoked topic is remembered for that install, so no later check grants it again. The apps do not call this route yet; the permission line tells the owner to switch off the extension's events contribution, which stops delivery too ("Turning contributions on and off") and hides the line.
+- **New installs and updates** are never given an implied grant: they declare `agents.attention` (or `agents.read`) and `inbox.read` in `permissions.hub`, which the install screen shows and an upgrade asks consent for. An update made by this manager ends an implied grant of a topic the new version still subscribes to without a scope (audited `event_scope_implied_ended`, with `from` and `to`), and the upgrade preview carries the manifest check's warning; a rollback to the version the grant was made for brings it back. Uninstalling drops it; an install of the same id later starts with none.
+- **Why a setting and not the extension's row**: the row's granted permissions are what its token is made of, and an upgrade or rollback rewrites them; the setting holds only event topics bound to an install's revision, survives those, and a manager without this change neither reads nor drops it.
 
 ### To-do events (#5279)
 
@@ -5264,3 +5336,14 @@ App-configured upstreams need no hub restart: changing settings/keys restarts th
 - A real-time service speaking the public GPT-Live protocol (company-hosted): typed utterance, model speech/captions, delegation to main chat, function tools and connection through an `ssh` jump host all tested.
 - Codex dialect: implemented from Codex source (`codex-rs` realtime_websocket), unit-tested with a fake upstream; an OpenAI-compatible gateway's `/v1/live` needs a voice-capable Codex account,
   otherwise handshake returns `503 no eligible upstream account` (shown unchanged in the app by the extension).
+
+## Web shells
+
+`contributes.web_shells` (version 1, #15396) lets a purely declarative extension ship an optional static Web/Desktop frontend bundle (`dir` inside the package, containing `index.html` and static assets) without modifying Persona core or growing the built-in first-screen bundle.
+
+- **Packaging & limits**: every file under `dir` must be a regular file inside the package (no symlinks, no hidden path segments, `index.html` required, at most 512 files, 8 MiB per file, and 16 MiB total per web shell). `personad extension pack` bundles every declared `web_shells[].dir`, and `personad extension` previews and installs check these bounds before accepting a package.
+- **Discovery & multi-manager consistency**: enabled contributions are merged across managers in default-first order by `GET /api/v1/extensions/-/web-shells` (also in `extwire.KeptRoutes`), deduplicated by `<extension>/<shell-id>` so every listed entry matches the manager that serves it. `extensions.report` carries only lightweight descriptors and content digests (`WebShellRef`); the hub fetches one shell's static files on demand via `HubWebShellBundle` (`web_shell.bundle`) and caches them in memory by digest, keeping reports well below `bus.MaxMessage`.
+- **Opt-in same-origin activation**: installing a `web_shells` extension never activates it automatically, and cross-site GET `?shell=...` links cannot activate a custom shell. The user opts in explicitly per browser from **Settings › Advanced › Appearance** (same-origin `persona_web_shell` cookie, `SameSite=Lax`, clearing built-in Service Worker caches before reload). Native mobile clients ignore `web_shells`.
+- **Same-origin API & Service Worker isolation**: when selected, the hub serves the extension's bundle on the hub origin with `X-Persona-Web-Shell`, `Vary: Cookie`, private cache headers, and `<base>` rewriting for reverse-proxy subpaths; `/pake/*` falls back to built-in OPAQUE assets when unbundled. Custom Web Shells cannot register a Hub-origin Service Worker (`Service-Worker: script` returns `404`), and the built-in Service Worker drops its caches and unregisters itself on `X-Persona-Web-Shell` responses.
+- **Guaranteed fallback**: navigating to `?shell=builtin` on any Web UI path (for example `/?shell=builtin`) bypasses the Service Worker, clears the shell cookie server-side, sends `Clear-Site-Data: "cache"` (preserving `localStorage` login tokens), and redirects to a strictly same-origin path back to the built-in Web UI. Disabling or uninstalling the active shell extension automatically falls back to the built-in Web UI.
+- **Permission consent**: `web_shells` IDs are part of `extension.Digest` and `MorePermissions`, and `ExplainWith` discloses that the extension renders an opt-in Web/Desktop UI on the hub origin. A reference 4-layer workspace template lives in `sdk/templates/web-shell/`.

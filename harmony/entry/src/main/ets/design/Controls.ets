@@ -27,7 +27,7 @@ class PersonaButtonModifier implements AttributeModifier<ButtonAttribute> {
       .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.gap, bottom: Tokens.gap });
     if (this.role === 'primary') button.buttonStyle(ButtonStyleMode.EMPHASIZED).backgroundColor(Colors.action)
       .fontColor(Colors.onAction).fontWeight(FontWeight.Medium).borderRadius(Tokens.capsule)
-      .shadow({ radius: 10, color: '#24007AFF', offsetY: 3 });
+      .shadow({ radius: 10, color: Colors.buttonPrimaryShadow, offsetY: 3 });
     else if (this.role === 'secondary') button.buttonStyle(ButtonStyleMode.NORMAL).backgroundColor(Colors.control)
       .fontColor(Colors.link).fontWeight(FontWeight.Medium).borderRadius(Tokens.capsule)
       .border({ width: 0.5, color: Colors.divider, radius: Tokens.capsule });

@@ -36,14 +36,14 @@ func (s *Recordings) minutesWritten(ctx context.Context, r recordingwire.Recordi
 	title := i18n.T(l, "assistant-minutes.ready_title")
 	body := i18n.T(l, "assistant-minutes.ready_body", i18n.Args{"name": m.Title, "decisions": len(m.Decisions), "actions": len(m.Actions)})
 	set := s.settings(ctx)
-	n := Notification{ID: "ntf_minutes_" + r.ID + "_" + strconv.Itoa(m.Version), Kind: NotifyPush, Title: title, Body: body,
-		DeviceID: set.MachineID, SessionID: set.Main, RecordingID: r.ID}
+	n := Notification{ID: "ntf_minutes_" + string(r.ID) + "_" + strconv.Itoa(m.Version), Kind: NotifyPush, Title: title, Body: body,
+		DeviceID: set.MachineID, SessionID: set.Main, RecordingID: string(r.ID)}
 	if err := s.h.Notify(ctx, n); err != nil {
 		s.logf("assistant: minutes push: %v", err)
 	} else {
 		s.noteCard(ctx, cardMinutesReady, n)
 	}
-	if link := recordingLink(s.webBase(ctx), r.ID); link != "" {
+	if link := recordingLink(s.webBase(ctx), string(r.ID)); link != "" {
 		body += "\n" + link
 	}
 	// Not as the main conversation's: a channel holds back its mirror of a conversation it was just pushed for.
@@ -87,7 +87,7 @@ func (s *Recordings) minutesRoutes(engine func(http.ResponseWriter, *http.Reques
 		s.kbWake()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]string{"state": recordingwire.MinutesPending})
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": string(recordingwire.MinutesPending)})
 	})
 	// The action items the user confirmed become to-dos.
 	s.handle("POST /api/v1/recordings/{id}/minutes/todos", func(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +193,7 @@ func (s *Recordings) minutesTodos(ctx context.Context, e *kb.Engine, id string, 
 // minutesTodoNotes is what a to-do made of an action of minutes m of recording rec says: which meeting, when it was
 // said, the deadline as said, the recording's page. The zone, language and web address are read once a request.
 func (s *Recordings) minutesTodoNotes(ctx context.Context, rec *recordingwire.Recording, m *recordingwire.Minutes) func(recordingwire.MinutesAction) string {
-	loc, l, link := s.location(ctx), s.lang(ctx), recordingLink(s.webBase(ctx), rec.ID)
+	loc, l, link := s.location(ctx), s.lang(ctx), recordingLink(s.webBase(ctx), string(rec.ID))
 	return func(a recordingwire.MinutesAction) string {
 		clock := rec.StartedAt.Add(time.Duration(a.At * float64(time.Second))).In(loc).Format("15:04:05")
 		notes := i18n.T(l, "assistant-minutes.todo_notes", i18n.Args{"meeting": m.Title, "when": m.When, "clock": clock})

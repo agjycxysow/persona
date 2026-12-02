@@ -273,3 +273,57 @@ func TestSessionItemsPreservesCommittedToSeqWhenPresent(t *testing.T) {
 		})
 	}
 }
+
+// Regression for #18751 (3): Hub accepts a multi-segment logical strict=1 page
+// when the combined payload preserves strict_read:true, and rejects it with
+// 409 node_outdated when strict_read is absent/false.
+func TestSessionItemsStrictLogicalPageContract(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		strictAck  bool
+		wantStatus int
+	}{
+		{name: "logical_strict_ack_returns_200", strictAck: true, wantStatus: http.StatusOK},
+		{name: "logical_missing_strict_ack_returns_409", strictAck: false, wantStatus: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wireNodeRPC(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				if method != "session.items" {
+					t.Fatalf("unexpected method %q", method)
+				}
+				var p map[string]any
+				if err := json.Unmarshal(raw, &p); err != nil || p["strict_read"] != true {
+					t.Fatalf("expected strict_read=true, got %s (%v)", raw, err)
+				}
+				resp := map[string]any{
+					"history":  "logical:v1:h1",
+					"from_seq": 0,
+					"to_seq":   8,
+					"has_more": false,
+					"items": []proto.Item{
+						{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "seg1"},
+						{ID: "segment:two:u2#0", Seq: 7, Role: "user", Kind: proto.KindText, Text: "seg2"},
+					},
+				}
+				if tc.strictAck {
+					resp["strict_read"] = true
+				}
+				return resp, nil
+			})
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/logical-chat/items?strict=1&limit=100", nil)
+			req.SetPathValue("sid", "logical-chat")
+			w := httptest.NewRecorder()
+			(&Hub{}).sessionItems(w, req, m)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status=%d, want %d (body=%s)", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.strictAck {
+				if !strings.Contains(w.Body.String(), `"strict_read":true`) || !strings.Contains(w.Body.String(), `"segment:two:u2#0"`) {
+					t.Fatalf("expected strict_read:true and projected segment item, got %s", w.Body.String())
+				}
+			} else if !strings.Contains(w.Body.String(), proto.CodeNodeOutdated) {
+				t.Fatalf("expected %s, got %s", proto.CodeNodeOutdated, w.Body.String())
+			}
+		})
+	}
+}

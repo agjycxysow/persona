@@ -17,6 +17,7 @@ export function phonePanIntent(section: number, atRoot: boolean, drawerOpen: boo
   if (width <= 0 || height <= 0 || x < 0 || x > width || Math.abs(dx) < 12 || Math.abs(dx) <= Math.abs(dy)) return '';
   if (drawerOpen) return dx < 0 ? 'close' : '';
   if (!atRoot || y > height - 88) return '';
+  if (dx > 0 && x < 28) return 'open';
   if (section === 0 && dx < 0) return 'agents';
   if ((section === 1 || section === 4) && dx > 0) return 'persona';
   return dx > 0 ? 'open' : '';

@@ -52,7 +52,7 @@ internal fun capsuleUnreadSessions(sessions: List<Session>, preferences: AgentsP
  */
 private fun capsuleNotifiableUnreadSessions(sessions: List<Session>, preferences: AgentsPreferencesSnapshot, hierarchy: Boolean = false): List<Session> =
     foldRows(sessions.distinctBy { it.key }.map { it.listSession(preferences) }, hierarchy).filter { row ->
-        !row.session.quiet && row.let {
+        !row.session.quiet && !(row.session.isAgentIntroduced && preferences.hidesAgentIntroducedUnread(row.session)) && row.let {
             it.state == AgentState.Unread && !it.isNestedSubtask && !preferences.mutes.mutes(it)
         }
     }.map { it.session }.sortedByDescending { it.updatedAt.orEmpty() }
@@ -67,7 +67,7 @@ private fun capsuleActivity(sessions: List<Session>, main: SessionKey?, requests
     val rows = foldRows(sessions.map { it.listSession(preferences) }, hierarchy)
     val going = rows.filter { row -> !row.session.quiet && (!preferences.mutes.mutes(row) || row.session.key == main) }
         .map { row -> row to capsuleEntry(row.session, requests) }
-        .filter { (row, entry) -> entry.state != CapsuleState.Idle && !(entry.state == CapsuleState.Done && row.isNestedSubtask) }
+        .filter { (row, entry) -> entry.state != CapsuleState.Idle && !(entry.state == CapsuleState.Done && (row.isNestedSubtask || (row.session.isAgentIntroduced && preferences.hidesAgentIntroducedUnread(row.session)))) }
     val listed = going.mapTo(HashSet()) { (row, _) -> row.id }
     val folded = foldedSubtasks(rows) { it.id in listed }
     return going.filterNot { (row, _) -> row.id in folded }.map { it.second }.sortedBy { it.state.ordinal }

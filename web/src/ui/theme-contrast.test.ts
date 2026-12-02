@@ -7,6 +7,8 @@ import { ACCENT_PRESETS, accentTokens, PRESET_COLORS } from "./look";
 import { COLORS } from "../lib/extension-ui-v6";
 import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
 import { MODULES } from "../modules";
+import { pageTokens } from "../../page-tokens";
+import { TONES } from "./tone";
 
 // The default palette's text tokens must stay readable as small text (WCAG AA 4.5:1) on every background token
 // (#2804); the same backgrounds extension themes are checked against (extension-theme.ts).
@@ -200,4 +202,73 @@ describe("default palette contrast", () => {
       if (scheme === "dark") expect(lum(t.canvas)).toBeLessThan(lum(t.inset));
     });
   }
+});
+
+// Tones (#19395, src/ui/tone.ts): five neutral palettes for each scheme, each held to the default palette's floors.
+const VARIANTS = (["light", "dark"] as const).flatMap((scheme) => TONES.map((tone) => [scheme, tone] as const));
+describe.each(VARIANTS)("%s %s tone contrast", (scheme, tone) => {
+  const all = pageTokens(css);
+  const overrides = all.tones[scheme][tone] ?? {};
+  const neutralBubble = [...css.matchAll(/--neutral-bubble:\s*(#[0-9a-f]{6})/gi)][scheme === "light" ? 0 : 1][1];
+  const t: Record<string, string> = { "neutral-bubble": neutralBubble, ...all[scheme], ...overrides };
+  // A light tooltip stays the dark default one, so it is checked only against its own text.
+  const backgrounds = [...BACKGROUNDS, "stripe-bg", "accent-tint", "red-tint", "neutral-bubble", ...(scheme === "dark" ? ["tooltip-bg"] : [])];
+
+  it("defines the neutral palette and keeps every text role at 4.5:1 on each neutral fill", () => {
+    if (tone !== "default") {
+      expect(Object.keys(overrides).length, "the tone's block").toBeGreaterThan(0);
+      for (const role of [...backgrounds, "line", "line-strong", "ink", "ink-2", "ink-3", ...(scheme === "dark" ? ["tooltip-border"] : [])]) {
+        expect(overrides[role], `--${role}`).toMatch(/^#[0-9a-f]{6}$/);
+      }
+    }
+    for (const bg of backgrounds) {
+      for (const fg of TEXT) expect(contrast(t[fg], t[bg]), `--${fg} on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    for (const fg of ["tooltip-fg", "tooltip-muted"]) {
+      expect(contrast(t[fg], t["tooltip-bg"]), fg).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    expect(t["red-tint"]).toBe(t.inset);
+    expect(t["accent-tint"]).toBe(t["hover-2"]);
+    expect(contrast(t["ink-2"], t.surface)).toBeGreaterThan(contrast(t["ink-3"], t.surface));
+  });
+
+  it("keeps the shell deeper than the main card and the card below raised surfaces", () => {
+    const lum = (hex: string) => channels(hex).map((c) => c / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      .reduce((n, c, i) => n + c * [0.2126, 0.7152, 0.0722][i], 0);
+    expect(lum(t.canvas)).toBeLessThan(lum(t.page));
+    expect(lum(t.page)).toBeLessThan(lum(t.surface));
+    if (scheme === "dark") expect(lum(t.canvas)).toBeLessThan(lum(t.inset));
+  });
+
+  it("keeps semantic text readable on its own composited tint", () => {
+    for (const role of ["green", "orange", "ai"]) {
+      expect(contrast(t[role], over(t[`${role}-tint`], t.surface)), `--${role} on --${role}-tint`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
+
+  it("adjusts theme-color and extension-theme accents to the page palette", () => {
+    const extension = { extension: "example-theme", extension_name: "Example Theme", id: "sea", name: "Sea", light: { accent: "#1d4ed8", ai: "#5347cc" }, dark: { accent: "#5279a5", ai: "#7f8fdd" } };
+    const extensionTokens = extensionThemeTokens(extension, scheme, tone);
+    expect(extensionTokens).toHaveProperty("--accent");
+    const colors = [...ACCENT_PRESETS.map((preset) => accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme]), extensionTokens];
+    for (const bg of backgrounds) {
+      for (const tokens of colors) {
+        expect(contrast(tokens["--accent"], t[bg]), `--accent on --${bg}`).toBeGreaterThanOrEqual(MIN_ROLE_CONTRAST);
+        expect(contrast(tokens["--accent-ink"], t[bg]), `--accent-ink on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
+      expect(contrast(extensionTokens["--ai"], t[bg]), `extension --ai on --${bg}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+  });
+});
+
+describe("frosted glass", () => {
+  it("is the active tone made translucent, with no fixed tint of its own", () => {
+    expect(css).not.toMatch(/--(canvas|page):\s*rgba\(/);
+    for (const scheme of ["light", "dark"] as const) {
+      const selector = scheme === "light" ? ':root[data-surface-style="liquid-glass"]:not(.dark) {' : ':root.dark[data-surface-style="liquid-glass"] {';
+      const body = css.slice(css.indexOf(selector), css.indexOf("}", css.indexOf(selector)));
+      expect(body, scheme).toContain(`var(--tone-canvas, ${pageTokens(css)[scheme].canvas})`);
+      expect(body, scheme).toContain("var(--glass-floor, 0)");
+    }
+  });
 });

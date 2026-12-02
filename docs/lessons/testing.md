@@ -423,6 +423,9 @@ Pitfalls, odd behavior, and the tradeoffs made at the time (originally in `CLAUD
 - Watch Release binaries can be arm64 + arm64_32 universal Mach-O. Certificate email/personal names in signatures are not business data; privacy scans exclude only embedded signature blobs verified structurally and by bounds in every slice.
   `LC_CODE_SIGNATURE` offsets are slice-relative; never truncate the entire file at the first slice's signature, or remove private terms because certificate false positives occurred in a universal file.
   Scan both architectures before/after signatures, unused signature-placeholder bytes, and file tails normally; malformed signatures and out-of-bounds/overlapping slices are not excluded. Regress thin/universal 32-/64-bit and both endiannesses, plus a real Watch archive.
+- 2026-12-01, #19350: once #17566 also read an LZFSE file's raw compressed bytes, every beta failed on the App Intents NLU data. A small file is LZVN, which stores literal runs as plain bytes: the bundle id's prefix became a match and its tail a literal equal to a private word, so the whole id, removed before matching, was no longer there to remove.
+  Inside a stream that decodes, a value its decoded text contains is judged on that text; values it lacks, IP addresses and emails are still looked for in the compressed bytes (`compression_tool` silently skips extra bytes at the start of a bvx2 payload), bytes outside the streams are scanned raw, and a stream that doesn't decode fails the file.
+  Reproduce with a made-up id whose prefix appears earlier in the text; never log the piece. Rerun an archive that shipped before the scanner change to tell a new false positive from a new leak.
 - `privacy_check: clean` does not prove a complete private-value dictionary. Without local config/private terms, registered matches may include only local paths. npm lockfile download hosts need independent public-source rules, not only private terms; public package names do not prove public `resolved` URLs.
 - Staged-content checks must read the Git index, not only the worktree. If fixed in the worktree but still old in the index, commit hooks must reject; conversely, a safe index must not be rejected because subsequent worktree edits are unsafe.
 - Check lockfiles as complete JSON before ordinary text scans. NUL/binary detection must not skip them, and duplicate keys/JSON escapes must not bypass checks. Errors report only location/type, never blocked addresses.
@@ -603,6 +606,8 @@ The live screen's route acceptance (#6398) ran the simulator on the same Mac as 
 
 The iPhone's Add to To-Dos decoded `todos[].item` as `{"id": …}` while the hub sent the bare row id, so every tap made the to-do, filed the row and then showed "The data couldn't be read because it isn't in the correct format" (`DecodingError.typeMismatch`). The app's unit test and `scripts/mock/mock_hub.py` were both written from the client's guess, so everything passed until a real hub answered. When a client starts reading a new answer, take its fixture from the hub's own handler output (a Go test's response body) or the protocol table, and pin the shape on the hub side with a test that decodes it the way the shipped client does (`TestInboxTodoReplyItemIsAnObject`). A decoding error on a 200 means the shapes disagree: fix the hub first so installed apps work again, then make the client accept both.
 
+A new `schema/wire` definition's name must be new in every language the schema generates or guards, Go included: `scripts/test/test_wire_schema.py`'s hand-copy guard reads every tracked file, so a hand-written type of the same name anywhere (`assistant.InboxHandoff`, `prompts.InboxHandoffTarget`) fails it, one hit at a time (2026-12-01, #19151). List every hit with its `hand_copies` before choosing the names.
+
 ## Live-only Go tests need their own compile pass (2026-11-11, #4654)
 
 Ordinary `go test` and CI do not include `//go:build herdrlive`, so a node helper signature change can leave live-only callers uncompilable while every default test stays green. After changing such a signature, compile the whole node test package with `go test -c -tags herdrlive -o /tmp/node-live.test ./internal/node`; `-run` selects which test executes but does not reduce which source files must compile. Run the live tests themselves only on demand in an isolated herdr session, never against the working one.
@@ -631,6 +636,22 @@ the call weighs before it sends it on), then trigger what it races with. A longe
 seeded their agent (which lists the sessions, and listing scans for the pane's data directory) and only then stubbed
 the clock and the scan, so the real scan recorded the real time and the earlier stubbed time never passed the rescan
 limit; both failed on every run (#17724, fixed by #17739).
+
+## Take a baseline after the background work already scheduled (2026-12-01, #19497, #19483, #19484)
+
+- `TestTerminalResumeTextAnswerKeepsDecisionOpen` counts every device call after raising a decision, to prove a refused
+text answer reaches no device. Raising the decision also schedules a direction tree rebuild a second later (`askChanged`
+→ `directionTreeSoon`), and the rebuild lists the task machine's sessions. Alone the test ends within that second; on
+the loaded deploy gate its loop took longer, the rebuild's `sessions.list` was counted, and the deploy stopped. Wait for
+the work already scheduled before taking the baseline (`s.dtree.runs.Wait()`) and keep counting every call: leaving
+`sessions.list` out of the count would let a real stray call through too. To name such a call, run the one test binary
+pinned to a CPU shared with a few busy loops (`taskset -c 0`, `-test.cpu 1`: 11 failures in 30 runs, none in 10 alone)
+with a fake that records `debug.Stack()` for each call it gets.
+- A wait's condition is the same kind of baseline. A Codex join marks the thread joined before its `thread/resume` goes
+out, on purpose, so a test that waited for the joined route and then read the app-server's calls sometimes found none
+(#19483): wait for the effect the test reads. A deadline that holds a wall-clock delay leaves only the rest for the
+work: the Lark CLI recovery's 5 s cooldown ran on the real clock inside an 8 s wait (#19484), and now reads the clock
+the test world already advances.
 
 ## A moved file or block needs a test that fails when the old copy comes back (2026-11-20, #11476, #11543)
 
@@ -1251,6 +1272,13 @@ Walking files has pitfalls of its own. Reviews of `server/plugins/guard_test.go`
 - Decide what a directory is (a plugin's program or not) from its non-test files: a test importing a plugin is not linked into a program.
 - Skip files whose names start with `.` or `_` (the go tool never builds them; editors leave lock files so named), but not directories so named.
 
+## The i18n key scanner reads a function's constant in every function of its package (2026-12-01, #19368)
+
+`TestEveryKeyIsUsed` (`server/internal/i18n`) collects the string constants of each package by name, function-local ones included, and does not see scope. #18804 added `const id = "execution-pools"` inside one function of `server/internal/assistant`; in another function, `i18n.T(l, "assistant-setup_suggest."+id, args)` builds its key from a parameter named `id`. The scanner resolved the parameter to the constant, read the call as the single key `assistant-setup_suggest.execution-pools` instead of the prefix `assistant-setup_suggest.`, and reported every key the prefix covered as unused: main went red, and the message said to delete keys the briefing still shows.
+
+- When the test names keys whose caller is plainly still there, look for a new string constant in the caller's package whose name matches the variable the key is built from (`git log -S'const <name>' -- <package>`), before deleting a key or restoring code.
+- Don't give a local string constant the name of a common parameter or variable (`id`, `key`, `name`, `kind`) in a package that builds catalog keys with `"prefix."+variable`; use the package's own named constant when one already exists, as the fix did (`executionPoolsModule`).
+
 ## Apple 改名验收要区分测试语义、注册身份与升级版本（2026-11-07，#6152）
 
 - 批量改名可能把负向 URL fixture 变成合法链接。先按协议确认解析器契约，再用中性的其他 scheme 保留拒绝断言，并补上 canonical 链接的正向用例；不能为了旧断言限制合法的 opaque item ID。
@@ -1455,3 +1483,29 @@ release it. No sleep is needed, and the refresh meant to be stale always is.
   ran this Swift Testing suite once ("Test run with 9 tests in 1 suite"). Repeat a Swift Testing suite by looping
   `xcodebuild … test-without-building` (about 20 s a run once built), and accept its `TEST EXECUTE SUCCEEDED`, not
   `TEST SUCCEEDED`.
+
+## Hot-update reconnects must keep the watchdog armed
+
+A reconnect handler can run before the deployment worker resumes. Never send an eager update
+confirmation before reading the persisted hot-update intent: a replacement that omits its capability
+must not fall through to legacy confirmation. Let the active worker own confirmation; after a hub
+restart, resume the saved transaction and check its instance and complete Runner counts first.
+
+## A page opened by a launch argument comes back over Persona's page (2026-12-01, #19500)
+
+`-openShellPage <page>` and `-openAssistantPage <page>` are read by a debug `.task` on the Persona page's root, which
+runs again each time that root appears: a page sent back to the root (a first message from Health or a space starts
+there) is pushed back over it a moment later, over whatever the test waits for on the root. A test that has to see the
+root after leaving the page opens the page from the sidebar, as a person does (`FirstMessageFailedTests`); a launch
+argument is fine for a page the test never leaves. In the phone's sidebar drawer, New Chat and Settings float over the
+list's last rows and the list cannot scroll them clear: pick a row higher up, and scroll by one of the list's rows, since
+those foot buttons carry the sidebar's `assistant-sidebar` identifier too.
+
+## A `.combine` element's text is listed twice (2026-12-01, #19633)
+
+XCUITest (iOS 27.2) lists BeautifulUI's start error line over Persona's composer (`ShellErrorNote`: an icon and a `Text`
+in an `HStack` with `.accessibilityElement(children: .combine)`) as one static text labeled with the line's words. Its
+parts are still listed under it: the icon's image, and the `Text` as a static text with the same label. A query for
+that label finds two elements for one line, so a count of the matches said the words twice where the page draws them
+once (`FirstMessageFailedTests`, which checks that Persona's page says why once). To count the places a text is drawn,
+count the matches that have no match inside them (`places(saying:)`); to find one, any match does.

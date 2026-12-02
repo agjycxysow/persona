@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"math"
 	"os"
 	"slices"
@@ -20,7 +21,8 @@ func TestRecordingAttendanceFields(t *testing.T) {
 	long := strings.Repeat("é", maxSessionIDRunes+1)
 	for _, c := range []struct {
 		name        string
-		kind, role  string
+		kind        recordingwire.RecordingKind
+		role        string
 		session     *SessionRef
 		want, prob  string
 		wantSession *SessionRef
@@ -418,7 +420,7 @@ func TestAttendingRecordings(t *testing.T) {
 	}
 	var ids []string
 	for _, r := range e.AttendingRecordings() {
-		ids = append(ids, r.ID)
+		ids = append(ids, string(r.ID))
 	}
 	if strings.Join(ids, ",") != a+","+b {
 		t.Fatalf("attending %v", ids)

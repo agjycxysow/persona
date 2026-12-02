@@ -196,6 +196,7 @@ test("test-only instrumentation forwards the real updater's full restart argumen
       isDefaultProtocolClient: () => false,
       setAsDefaultProtocolClient: () => false,
       quit() {},
+      on() {},
     },
     autoUpdater: { on() {} },
   };

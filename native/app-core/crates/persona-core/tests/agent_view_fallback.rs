@@ -70,7 +70,7 @@ fn a_single_session_infers_waiting_and_honors_its_badge_exclusions() {
     let waiting = json!({"status": "blocked"});
     assert_eq!(
         infer(waiting.clone()),
-        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "counted": true, "rank": 0})
+        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "counted": true, "rank": 10})
     );
     assert_eq!(
         infer(json!({"status": "blocked", "pending_interactions": 2}))["reason"],
@@ -89,7 +89,7 @@ fn a_single_session_infers_waiting_and_honors_its_badge_exclusions() {
             .extend(excluded.as_object().unwrap().clone());
         assert_eq!(
             infer(fields),
-            json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 1})
+            json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 11})
         );
     }
 }
@@ -136,7 +136,7 @@ fn cross_computer_folds_stay_on_each_computers_list() {
     assert_eq!(serde_json::to_value(&views[0].view).unwrap()["phase"], "working");
     assert_eq!(
         serde_json::to_value(&views[1].view).unwrap(),
-        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 1}, "counted": true, "rank": 0})
+        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 1}, "counted": true, "rank": 10})
     );
 }
 
@@ -156,11 +156,11 @@ fn a_folded_dialog_counts_even_when_every_card_in_its_row_is_held() {
         .collect();
     assert_eq!(
         views[0],
-        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 1, "held": true}, "counted": true, "rank": 0})
+        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 1, "held": true}, "counted": true, "rank": 10})
     );
     assert_eq!(
         views[1],
-        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 1})
+        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 11})
     );
 }
 
@@ -176,7 +176,7 @@ fn muted_errors_and_finished_turns_go_last_in_their_phase_and_idle_keeps_its_ran
     }))
     .unwrap();
     let ranks: Vec<i64> = legacy_views(&fleet).iter().map(|keyed| keyed.view.rank).collect();
-    assert_eq!(ranks, [19, 39, 42]);
+    assert_eq!(ranks, [9, 29, 42]);
 }
 
 #[test]
@@ -211,14 +211,14 @@ fn before_the_cards_are_read_each_session_reads_alone() {
         .collect();
     assert_eq!(
         views[0],
-        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 2}, "counted": true, "rank": 0})
+        json!({"phase": "needs_you", "reason": {"kind": "cards", "n": 2}, "counted": true, "rank": 10})
     );
     assert_eq!(
         views[1],
-        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 1})
+        json!({"phase": "needs_you", "reason": {"kind": "terminal_dialog"}, "rank": 11})
     );
     assert_eq!(
         views[2],
-        json!({"phase": "working", "reason": {"kind": "turn"}, "rank": 29})
+        json!({"phase": "working", "reason": {"kind": "turn"}, "rank": 39})
     );
 }

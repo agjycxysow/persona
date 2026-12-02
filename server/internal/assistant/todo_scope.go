@@ -401,9 +401,13 @@ func (s *Service) extensionRows(ctx context.Context, list []listedTodo, p todoPr
 
 // writeTodoScopeRefusal writes an extension's refusal for a non-shown to-do verdict and reports whether it wrote one.
 func writeTodoScopeRefusal(w http.ResponseWriter, v todoVerdict, decided bool, storeErr error) bool {
+	return writeTaskSubjectRefusal(w, v, decided, storeErr, "todo_not_found", i18n.Err("assistant-todos.not_found"))
+}
+
+func writeTaskSubjectRefusal(w http.ResponseWriter, v todoVerdict, decided bool, storeErr error, missingCode string, missing error) bool {
 	switch {
 	case !decided || v == todoHidden:
-		apierr.WriteCode(w, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found"))
+		apierr.WriteCode(w, http.StatusNotFound, missingCode, missing)
 		return true
 	case v == todoShown:
 		return false
@@ -411,10 +415,14 @@ func writeTodoScopeRefusal(w http.ResponseWriter, v todoVerdict, decided bool, s
 		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 		return true
 	default:
-		w.Header().Set("Retry-After", strconv.Itoa(todoUntoldRetrySeconds))
-		apierr.WriteCode(w, http.StatusServiceUnavailable, "todo_not_told_yet", i18n.Err("assistant-todos.not_told_yet"))
+		writeTodoUntold(w)
 		return true
 	}
+}
+
+func writeTodoUntold(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(todoUntoldRetrySeconds))
+	apierr.WriteCode(w, http.StatusServiceUnavailable, "todo_not_told_yet", i18n.Err("assistant-todos.not_told_yet"))
 }
 
 func sessionsReadMap(sessions []proto.Session) map[[2]string]proto.Session {
@@ -431,13 +439,18 @@ func sessionsReadMap(sessions []proto.Session) map[[2]string]proto.Session {
 // extensionTodoAllowed judges to-do id (including copied, if already copied for a response) for an extension caller,
 // writing the refusal (404 todo_not_found, 503 todo_not_told_yet, or 503 store error) when it is not todoShown.
 func (s *Service) extensionTodoAllowed(ctx context.Context, w http.ResponseWriter, id string, copied *Todo, read map[[2]string]proto.Session) bool {
+	v, decided, storeErr := s.extensionTodoVerdict(ctx, id, copied, read)
+	return !writeTodoScopeRefusal(w, v, decided, storeErr)
+}
+
+func (s *Service) extensionTodoVerdict(ctx context.Context, id string, copied *Todo, read map[[2]string]proto.Session) (todoVerdict, bool, error) {
 	var copies map[string]Todo
 	if copied != nil {
 		copies = map[string]Todo{id: *copied}
 	}
 	verdicts, storeErr := s.todoVerdictsWithCopies(ctx, []string{id}, nil, copies, read, func(p TrackPolicy) bool { return p.HideFromExtensions })
 	v, decided := verdicts[id]
-	return !writeTodoScopeRefusal(w, v, decided, storeErr)
+	return v, decided, storeErr
 }
 
 // todoScoped is route fn of one to-do (/api/v1/todos/{id}…) as an extension's token reaches it: a to-do it is not
@@ -484,7 +497,11 @@ func (s *Service) todoDecisionVerdict(n todoNotice) todoVerdict {
 		}
 		ctx, cancel := context.WithTimeout(s.runCtx(), todoNoticeTimeout)
 		defer cancel()
-		return s.todoVerdicts(ctx, []string{p.ID}, nil, nil)[p.ID]
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return todoUntold
+		}
+		id := p.ID.String()
+		return s.todoVerdicts(ctx, []string{id}, nil, nil)[id]
 	case assistantwire.LeaderReportEvent:
 		return s.leaderReportVerdict(p)
 	default:
@@ -513,6 +530,9 @@ func (s *Service) leaderReportVerdict(r assistantwire.LeaderReportEvent) todoVer
 	defer cancel()
 	verdict := todoShown
 	if r.Todo != "" {
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return todoUntold
+		}
 		verdict = max(verdict, s.todoVerdicts(ctx, []string{r.Todo}, nil, nil)[r.Todo])
 		if verdict == todoHidden {
 			return todoHidden
@@ -555,7 +575,8 @@ func (s *Service) leaderReportVerdict(r assistantwire.LeaderReportEvent) todoVer
 
 // todoTakeRefused says whether an extension's token may not take run c of computer mid onto a to-do (PUT
 // …/agents/{mid}/{sid}, and each run a PUT …/spaces brings): one in a space hidden from extensions, as /sessions answers
-// 404 for a chat of the space, and one linked to a to-do it is not shown, since the link would move the run off it.
+// 404 for a chat of the space, and one ever linked (active, released, or dismissed) to a to-do it is not shown, so
+// taking a run off a hidden to-do cannot expose that run to an extension (#12216).
 func (s *Service) todoTakeRefused(ctx context.Context, mid string, c proto.Session) bool {
 	if s.trackPolicy(ctx, runSpace(c)).HideFromExtensions {
 		return true
@@ -564,12 +585,15 @@ func (s *Service) todoTakeRefused(ctx context.Context, mid string, c proto.Sessi
 	s.todos.mu.RLock()
 	for id, t := range s.todos.todos {
 		if slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
-			return a.MachineID == mid && a.SessionID == c.SessionID && a.ReleasedAt == nil
+			return a.MachineID == mid && a.SessionID == c.SessionID
 		}) {
 			holders = append(holders, id)
 		}
 	}
 	s.todos.mu.RUnlock()
+	if len(holders) == 0 {
+		return false
+	}
 	hidden := s.todosHidden(ctx, holders, nil)
 	return slices.ContainsFunc(holders, func(id string) bool { return hidden[id] })
 }

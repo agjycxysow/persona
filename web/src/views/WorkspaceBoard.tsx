@@ -198,7 +198,7 @@ function Board({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
         <div className="min-w-0 flex-1"><h1 className="truncate text-base font-semibold text-ink">{t("workspaceboard.title")}</h1><p className="truncate text-xs text-ink-3">{t("workspaceboard.subtitle")}</p></div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        <div className="flex shrink-0 items-center gap-1 rounded-control bg-field p-1" role="group" aria-label={t("workspaceboard.view_label")}>
+        <div className="flex shrink-0 items-center gap-1 rounded-[12px] bg-field p-1" role="group" aria-label={t("workspaceboard.view_label")}>
           <Button tone={view === "manual" ? "primary" : "quiet"} className="!px-2 !py-1 text-xs" disabled={state.busy} onClick={() => changeView("manual")}>{t("workspaceboard.view_manual")}</Button>
           <Button tone={view === "auto" ? "primary" : "quiet"} className="!px-2 !py-1 text-xs" disabled={state.busy} onClick={() => changeView("auto")}>{t("workspaceboard.view_auto")}</Button>
         </div>

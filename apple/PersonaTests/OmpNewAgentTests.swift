@@ -3,23 +3,24 @@ import PersonaWire
 import Testing
 @testable import Persona
 
-/// New Agent on an omp launcher (docs/integrations/omp.md): omp's own config.yml picks its model and thinking level, so
-/// the sheet offers no permission mode, effort or ultracode and sends none, and the first message goes with the start as
-/// text, as a Codex's does (the node types it into omp's command and refuses a start that sets those options).
+/// New Agent on the native omp launcher (docs/integrations/omp.md): omp's own config.yml picks its thinking level, so the
+/// sheet offers no permission mode, effort or ultracode and sends none (the model picked for it does go, #11964), and the
+/// first message goes with the start as text, as a Codex's does (the node types it into omp's command and refuses a
+/// start that sets those options).
 struct OmpNewAgentTests {
     private static let omp = Launcher(name: "omp", model: "", agent: "omp", source: "zshrc")
     private static let claude = Launcher(name: "claude", source: "zshrc")
 
-    @Test func ompIsToldByTheAgentItRuns() throws {
-        #expect(Self.omp.isOmp)
-        // The hub's configured kind wins (Launcher.runtimeAgent): a provider the hub says runs omp is omp.
-        #expect(Launcher(name: "omp-work", agent: nil, agentType: "omp").isOmp)
-        #expect(!Self.claude.isOmp)
-        #expect(!Launcher(name: "codex", agent: "codex").isOmp)
-        #expect(!Launcher(name: "pi", agent: "pi").isOmp)
+    @Test func onlyTheNativeOmpLauncherStartsOmp() throws {
+        #expect(Self.omp.startsOmp)
+        // Only the launcher named omp on the computer: a provider the hub says runs omp is not started as omp.
+        #expect(!Launcher(name: "omp-work", agent: nil, agentType: "omp").startsOmp)
+        #expect(!Self.claude.startsOmp)
+        #expect(!Launcher(name: "codex", agent: "codex").startsOmp)
+        #expect(!Launcher(name: "pi", agent: "pi").startsOmp)
         // As the node lists it (server/internal/node/launchers.go).
         let listed = try JSON.decoder.decode(Launcher.self, from: Data(#"{"name":"omp","agent":"omp","source":"zshrc"}"#.utf8))
-        #expect(listed.isOmp && !listed.isCodex && !listed.needsFirstMessage)
+        #expect(listed.startsOmp && !listed.isCodex && !listed.needsFirstMessage)
     }
 
     @Test func ompTakesNoModeAndNoEffort() {

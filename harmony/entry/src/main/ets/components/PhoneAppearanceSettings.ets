@@ -15,6 +15,8 @@ import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { Haptics } from '../platform/Haptics';
+import { HAND_PREFERENCE_MODES, HandPreferenceMode } from '../core/HandPreference';
+import { nativeHandPreference, NativeHandPreference } from '../platform/NativeHandPreference';
 
 const NAVIGATION: string[] = ['merged','separate'];
 const DISPLAY: string[] = ['avatar','compact','cards','list'];
@@ -43,6 +45,7 @@ export struct PhoneAppearanceSettings {
   aboutToDisappear(): void { this.owner = undefined; }
   @Local textSize: PhoneTextSizePreference = phoneTextSize;
   @Local environment: NativeEnvironment = nativeEnvironment;
+  @Local handPreference: NativeHandPreference = nativeHandPreference;
 
   private selected(page: string): string {
     if (page === 'phone_look_color') return this.look.accentId;
@@ -126,7 +129,7 @@ export struct PhoneAppearanceSettings {
     if (page === 'phone_look_style') return Colors.ai;
     if (page === 'phone_look_navigation') return Colors.teal;
     if (page === 'phone_look_layout') return Colors.working;
-    if (page === 'phone_look_scheme') return '#5856D6';
+    if (page === 'phone_look_scheme') return Colors.indigo;
     return Colors.iconAccent;
   }
   @Builder overview() {
@@ -160,36 +163,51 @@ export struct PhoneAppearanceSettings {
       if (glow) Divider().color(Colors.divider).strokeWidth(0.5).margin({left:60})
     }.width('100%')
   }
-  @Builder herdrTabSwitch() {
+  @Builder displaySwitch(titleKey: string, hintKey: string, isOn: boolean, saving: boolean, isHerdr: boolean, onChange: (v: boolean) => void) {
     Row({ space: 12 }) {
       Column({ space: 3 }) {
-        Text(tr('agents_use_herdr_tab_name'))
+        Text(tr(titleKey)).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17)).fontColor(Colors.ink)
+        Text(tr(hintKey)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (isHerdr) {
+        Toggle({ type: ToggleType.Switch, isOn }).selectedColor(Colors.positive).enabled(!saving && this.model.connected && !this.model.demo).accessibilityText(tr(titleKey)).accessibilityDescription(tr(hintKey)).id('settings.appearance.herdr_tab_name').onChange((v: boolean) => { if (this.active && v !== isOn) { Haptics.selection(); onChange(v); } })
+      } else {
+        Toggle({ type: ToggleType.Switch, isOn }).selectedColor(Colors.positive).enabled(!saving && this.model.connected && !this.model.demo).accessibilityText(tr(titleKey)).accessibilityDescription(tr(hintKey)).id('settings.appearance.hide_agent_introduced_unread').onChange((v: boolean) => { if (this.active && v !== isOn) { Haptics.selection(); onChange(v); } })
+      }
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 }).backgroundColor(Colors.card(true)).borderRadius(PhoneStyle.cardRadius).border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: PhoneStyle.cardRadius }).shadow(PhoneStyle.cardElevation(this.environment.dark)).margin({ top: 16 })
+  }
+  @Builder keepSeenUnreadSwitch() {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
+        Text(tr('agents_keep_seen_unread'))
           .fontSize(17)
           .maxFontScale(Tokens.interfaceScaleFor(17))
           .fontColor(Colors.ink)
-        Text(tr('agents_use_herdr_tab_name_hint'))
+        Text(tr('agents_keep_seen_unread_hint'))
           .fontSize(13)
           .maxFontScale(Tokens.interfaceScaleFor(13))
           .fontColor(Colors.secondary)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Toggle({ type: ToggleType.Switch, isOn: this.model.useHerdrTabName })
+      Toggle({ type: ToggleType.Switch, isOn: this.model.keepSeenUnread })
         .selectedColor(Colors.positive)
-        .enabled(!this.model.agentsDisplaySaving && this.model.connected && !this.model.demo)
-        .accessibilityText(tr('agents_use_herdr_tab_name'))
-        .accessibilityDescription(tr('agents_use_herdr_tab_name_hint'))
-        .id('settings.appearance.herdr_tab_name')
+        .enabled(!this.model.agentsDisplaySaving && (this.model.connected || this.model.demo))
+        .accessibilityText(tr('agents_keep_seen_unread'))
+        .accessibilityDescription(tr('agents_keep_seen_unread_hint'))
+        .id('settings.appearance.keep_seen_unread')
         .onChange((value: boolean) => {
-          if (this.active && value !== this.model.useHerdrTabName) {
+          if (this.active && value !== this.model.keepSeenUnread) {
             Haptics.selection();
-            this.model.setUseHerdrTabName(value);
+            this.model.setKeepSeenUnread(value).catch(() => undefined);
           }
         })
     }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .backgroundColor(Colors.card(true)).borderRadius(PhoneStyle.cardRadius)
       .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: PhoneStyle.cardRadius })
       .shadow(PhoneStyle.cardElevation(this.environment.dark))
-      .margin({ top: 16 })
+      .margin({ top: 12 })
   }
+  @Builder herdrTabSwitch() { this.displaySwitch('agents_use_herdr_tab_name', 'agents_use_herdr_tab_name_hint', this.model.useHerdrTabName, this.model.agentsDisplaySaving, true, (v: boolean) => { this.model.setUseHerdrTabName(v); }) }
+  @Builder quietAgentIntroducedSwitch() { this.displaySwitch('agents_hide_agent_introduced_unread', 'agents_hide_agent_introduced_unread_hint', this.model.hideAgentIntroducedUnread, this.model.hideAgentIntroducedUnreadSaving, false, (v: boolean) => { this.model.setHideAgentIntroducedUnread(v); }) }
   @Builder nextSuggestionsSwitch() {
     if (this.model.nextSuggestionsValue !== null) {
       Column({ space: Tokens.spaceXs }) {
@@ -235,6 +253,70 @@ export struct PhoneAppearanceSettings {
       .width('100%')
       .margin({ top: 16 })
     }
+  }
+  @Builder handPreferenceCard() {
+    Column({ space: Tokens.spaceS }) {
+      Row({ space: Tokens.spaceM }) {
+        SymbolGlyph($r('sys.symbol.hand_point_up_tap'))
+          .fontSize('22vp')
+          .fontColor([Colors.iconAccent])
+          .width(32)
+          .accessibilityLevel('no')
+        Column({ space: Tokens.spaceXxs }) {
+          Text(tr('phone_look_hand_title'))
+            .fontSize(Tokens.typeBody)
+            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+            .fontColor(Colors.ink)
+          Text(tr('phone_look_hand_note'))
+            .fontSize(Tokens.typeCaption)
+            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+            .fontColor(Colors.secondary)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+
+      Row({ space: Tokens.spaceXxs }) {
+        ForEach(HAND_PREFERENCE_MODES.slice(), (key: HandPreferenceMode) => {
+          Button({ type: ButtonType.Capsule }) {
+            Text(tr('phone_look_hand_' + key))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .maxFontScale(Tokens.interfaceScaleFor(14))
+              .fontColor(this.handPreference.mode === key ? $r('app.color.phone_filter_segment_ink') : Colors.ink)
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .height(32)
+          .padding({ left: 6, right: 6 })
+          .borderRadius(Tokens.radiusCapsule)
+          .responseRegion({ x: 0, y: -6, width: '100%', height: Tokens.controlBar })
+          .backgroundColor(this.handPreference.mode === key ? $r('app.color.phone_filter_segment_fill') : Color.Transparent)
+          .animation(Motion.state(this.environment.reduceMotion))
+          .accessibilityText(tr('phone_look_hand_title') + ' · ' + tr('phone_look_hand_' + key))
+          .accessibilitySelected(this.handPreference.mode === key)
+          .onClick(() => {
+            if (this.active && this.route === 'appearance') {
+              Haptics.selection();
+              void this.handPreference.setMode(key);
+            }
+          })
+          .id('settings.appearance.hand.' + key)
+        }, (key: HandPreferenceMode) => key)
+      }
+      .width('100%')
+      .padding(2)
+      .backgroundColor(Colors.control)
+      .borderRadius(Tokens.capsule)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 16, top: 12, bottom: 12 })
+    .backgroundColor(Colors.card(true))
+    .borderRadius(PhoneStyle.cardRadius)
+    .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: PhoneStyle.cardRadius })
+    .shadow(PhoneStyle.cardElevation(this.environment.dark))
+    .margin({ top: 16 })
   }
   @Builder caption(value: string) {
     Text(tr(value)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
@@ -460,8 +542,11 @@ export struct PhoneAppearanceSettings {
             Text(tr('phone_look_section')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary)
               .width('100%').height(PhoneStyle.formSize(40.3,47.5,this.environment.fontScale)).padding({left:20}).id('settings.appearance.section')
             this.overview()
+            this.handPreferenceCard()
             this.nextSuggestionsSwitch()
             if (this.model.agentsDisplaySupported) this.herdrTabSwitch()
+            if (this.model.keepSeenUnreadSupported) this.keepSeenUnreadSwitch()
+            if (this.model.hideAgentIntroducedUnreadSupported) this.quietAgentIntroducedSwitch()
           }
           else if (page==='phone_look_color') { this.colors(); this.caption('phone_look_color_footer'); }
           else if (page==='phone_look_style') { this.styles(); this.caption('phone_look_style_footer'); this.textSizeChoices(); this.caption('phone_look_text_footer'); }
@@ -470,6 +555,8 @@ export struct PhoneAppearanceSettings {
               .fontColor(Colors.secondary).width('100%').height(PhoneStyle.formSize(40.3,47.7,this.environment.fontScale)).padding({left:20})
             this.choices(page)
             if (page==='phone_look_layout' && this.model.agentsDisplaySupported) this.herdrTabSwitch()
+            if (page==='phone_look_layout' && this.model.keepSeenUnreadSupported) this.keepSeenUnreadSwitch()
+            if (page==='phone_look_layout' && this.model.hideAgentIntroducedUnreadSupported) this.quietAgentIntroducedSwitch()
             if (page==='phone_look_scheme' || page==='phone_look_navigation') this.caption(page+'_footer')
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding({left:16,right:16,top:page==='appearance' || page==='phone_look_layout' ? 0 : 35,bottom:28})

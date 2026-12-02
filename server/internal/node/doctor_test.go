@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -166,6 +167,39 @@ func TestDoctorStaleAndMissingFiles(t *testing.T) {
 	wantStatus(t, rep, agentPluginGroup, DoctorWarn, "missing") // only the office skill is lost: not a failure
 }
 
+// A node upgrading from before #16265 has the skills plugin in agent-plugin itself: the doctor names that layout as
+// stale (the skills still load for the sessions that started on it), and --fix writes the current version beside it,
+// keeping the old one for those sessions.
+func TestDoctorKnowsTheUnversionedAgentPlugin(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.healthy(t)
+	root := filepath.Join(e.opts.Dir, agentPluginGroup)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(root, "skills", "persona-office", "scripts", "office.sh")
+	writeFile(t, filepath.Join(root, ".claude-plugin", "plugin.json"), `{"name":"persona","version":"0123456789ab"}`)
+	writeFile(t, old, "#!/bin/sh\n")
+	writeFile(t, filepath.Join(root, ".persona-builtin"), "0123456789ab\n")
+	rep := RunDoctor(context.Background(), e.opts)
+	c := wantStatus(t, rep, agentPluginGroup, DoctorWarn, "stale")
+	if !slices.Equal(c.Items, []string{"unversioned"}) {
+		t.Errorf("items %v", c.Items)
+	}
+	e.opts.Fix = true
+	rep = RunDoctor(context.Background(), e.opts)
+	wantStatus(t, rep, agentPluginGroup, DoctorOK, "current")
+	if !slices.Contains(rep.Fixed, agentPluginGroup) {
+		t.Errorf("fixed %v", rep.Fixed)
+	}
+	if _, err := os.Stat(filepath.Join(assistantskills.PluginPath(root), "skills", "persona-office", "SKILL.md")); err != nil {
+		t.Fatalf("the current version: %v", err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("the unversioned plugin, still a running session's, went: %v", err)
+	}
+}
+
 func TestDoctorFixRewritesOnlyGeneratedFiles(t *testing.T) {
 	e := newDoctorEnv(t)
 	e.healthy(t)
@@ -250,14 +284,39 @@ func TestDoctorSockets(t *testing.T) {
 	wantStatus(t, rep, "runtime.sock", DoctorWarn, "") // optional: no runtime may be wanted
 }
 
-// ping changes nothing and says which program and build answer (persona-link node switch waits for persona-node).
+// ping changes nothing and says which program, build and process answer (persona-link node switch waits for
+// persona-node; the Persona Link app's bundle update tells the old process from the new one by its pid, #18733).
 func TestNodeAnswersPing(t *testing.T) {
 	e := newDoctorEnv(t)
 	e.n.Program, e.n.Version = "persona-node", "v9"
 	e.listenNode(t, e.opts.NodeSock)
 	line, err := nodeclient.DialAt(context.Background(), e.opts.NodeSock, sockRequest{Kind: "ping"})
-	if err != nil || strings.TrimSpace(string(line)) != `{"ok":true,"program":"persona-node","version":"v9"}` {
-		t.Errorf("ping: %q, %v", line, err)
+	if err != nil {
+		t.Fatalf("ping: %v", err)
+	}
+	pingFieldsAre(t, line, map[string]any{"ok": true, "program": "persona-node", "version": "v9", "pid": os.Getpid()})
+}
+
+// pingFieldsAre checks a ping answer field by field: exactly the fields in want, each with its value.
+func pingFieldsAre(t *testing.T, line []byte, want map[string]any) {
+	t.Helper()
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(line, &got); err != nil {
+		t.Fatalf("ping answer %q: %v", line, err)
+	}
+	for name, value := range want {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got[name]) != string(raw) {
+			t.Errorf("ping answer %q: %s = %s, want %s", line, name, got[name], raw)
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("ping answer %q: unexpected field %s", line, name)
+		}
 	}
 }
 
@@ -280,10 +339,11 @@ func TestNodePingIncludesTheBoundMachineIdentity(t *testing.T) {
 func TestStandbyAnswersPingAsTheResident(t *testing.T) {
 	SetResident("persona-node", "v9")
 	t.Cleanup(func() { SetResident("", "") })
-	b, _ := json.Marshal((&standby{}).answer(sockRequest{Kind: "ping"}))
-	if string(b) != `{"ok":true,"program":"persona-node","standby":true,"version":"v9"}` {
-		t.Errorf("standby ping: %s", b)
+	b, err := json.Marshal((&standby{}).answer(sockRequest{Kind: "ping"}))
+	if err != nil {
+		t.Fatal(err)
 	}
+	pingFieldsAre(t, b, map[string]any{"ok": true, "program": "persona-node", "standby": true, "version": "v9", "pid": os.Getpid()})
 }
 
 func TestDoctorCommandPaths(t *testing.T) {

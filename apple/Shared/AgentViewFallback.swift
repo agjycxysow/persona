@@ -26,16 +26,16 @@ nonisolated enum AgentViewFallback {
     /// The ranks, lower first (docs/protocol/agent-states.md "Rank"); a muted session in error, working or done takes its
     /// phase's last place.
     enum Rank {
-        static let needsYouCounted = 0
-        static let needsYouUncounted = 1
-        static let error = 10
-        static let errorResuming = 11
-        static let workingTurn = 20
-        static let workingBackground = 21
-        static let workingWaiting = 22
-        static let doneUnseen = 30
-        static let doneAsks = 31
-        static let doneJustFinished = 32
+        static let error = 0
+        static let errorResuming = 1
+        static let needsYouCounted = 10
+        static let needsYouUncounted = 11
+        static let doneUnseen = 20
+        static let doneAsks = 21
+        static let doneJustFinished = 22
+        static let workingTurn = 30
+        static let workingBackground = 31
+        static let workingWaiting = 32
         static let idleSeen = 40
         static let idleHostUnknown = 41
         static let idleNotRunning = 42

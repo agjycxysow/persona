@@ -74,6 +74,12 @@ data class ModelPillContent(
     val pendingEngine: Boolean = false,
     /** Non-standard acknowledged live speed (`fast`, `ultrafast`); null for Standard or unreported (#14495). */
     val speed: String? = null,
+    /**
+     * The runtime the setup runs on, as people read it ("Claude Code", "Antigravity CLI"), named in words before the
+     * model with its mark: one model runs on several runtimes, and a phone's pill would otherwise read the same on each.
+     * Null: not named (an Agent chat, whose engine is the chat's own).
+     */
+    val runtime: String? = null,
 )
 
 /** A provider's letter tile (the web's `ProviderMark`): its first letter in a small framed square, in the secondary ink. */
@@ -151,13 +157,20 @@ fun JModelPill(
             else -> {
                 if (width == ModelPillWidth.Wide && content.pending)
                     Text(content.provider, Modifier.widthIn(max = Tokens.Size.box80), style = text, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else content.runtime?.takeIf(String::isNotBlank)?.let { runtime ->
+                    // the runtime leads with its mark: the same model on another runtime must read differently
+                    if (agentComposer) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
+                    Text(runtime, Modifier.widthIn(max = Tokens.Size.box120), style = text,
+                        color = if (content.pending) palette.ink3 else palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (content.model != null) Text("·", style = text, color = palette.ink3, maxLines = 1)
+                }
                 content.model?.let {
                     // the name gives way first: at most this much below the widest composer
                     Text(it, Modifier.weight(1f, fill = false).widthIn(max = if (width == ModelPillWidth.Wide) Tokens.Size.box150 * 2 else Tokens.Size.box120),
                         style = if (agentComposer) text.copy(fontWeight = FontWeight.SemiBold) else text,
                         color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (!agentComposer || content.pendingEngine) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
+                if (!agentComposer || content.pendingEngine && content.runtime.isNullOrBlank()) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
                 content.effort?.let { Text(it, style = text, color = if (agentComposer) palette.ink2 else palette.ink, maxLines = 1, softWrap = false) }
                 if (!content.pending) content.speed?.let { speed ->
                     JSpeedMark(speed, size = Tokens.Size.markXS, tint = palette.ink2, modifier = Modifier.testTag("pill-speed-$speed"))

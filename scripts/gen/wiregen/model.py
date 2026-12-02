@@ -35,6 +35,7 @@ class Field:
     doc: str = ""
     pointer: bool = False  # x-go-pointer: a Go scalar whose absence means something
     literal: object = None  # const fields retain literal types in TypeScript
+    nullable: bool = False  # an optional property accepting an explicit null
 
 
 @dataclass
@@ -63,7 +64,8 @@ class Def:
     strict: bool = False  # x-decode "strict": decoding throws on a missing or mistyped field instead of defaulting
     reason: str = ""  # x-opaque: why this JSON stays open
     keyed: str = ""  # a struct made from an enum-keyed map: the closed enum its fields are the values of
-    external: str = ""  # an x-id definition of a shared file (ids.schema.json) a property names: used, never emitted
+    external: str = ""  # a definition from a sibling wire schema: referenced, never emitted again
+    embedded: str = ""  # x-embed: a flat object whose fields precede this object's own
 
 
 # The opt-in keywords and the values they take.
@@ -93,13 +95,13 @@ def is_scalar(s: dict) -> bool:
 
 
 def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] = (), typed: bool = True) -> dict[str, Def]:
-    """The definitions of schema_files. shared names files in schema_dir (ids.schema.json) whose x-id definitions a
-    property's x-id may name when schema_files define no such name: such a definition is returned with external set to
-    its file, for the generators to refer to and never write. typed=False reads every file without the typed keywords
+    """The definitions of schema_files. shared names sibling wire schemas whose objects and IDs a property may
+    reference. A shared definition is returned with external set to its file, for the generators to refer to and
+    never write. typed=False reads every file without the typed keywords
     (TYPED_KEYWORDS), as if the schemas had none: closed enums are open ones, IDs and enum-keyed structs strings and
     maps."""
     raw: dict[str, tuple[str, dict]] = {}
-    shared_raw: dict[str, tuple[str, dict]] = {}
+    shared_docs: dict[str, dict] = {}
     externals: dict[str, Def] = {}
     sides: dict[str, str] = {}
     decode: dict[str, str] = {}  # a file's x-decode: the default of its objects
@@ -107,9 +109,7 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
     for f in shared:
         if f in schema_files or not (schema_dir / f).exists():
             continue
-        for name, s in json.loads((schema_dir / f).read_text()).get("$defs", {}).items():
-            if s.get("x-id") == name:
-                shared_raw[name] = (f, s)
+        shared_docs[f] = json.loads((schema_dir / f).read_text()).get("$defs", {})
     for f in schema_files:
         doc = json.loads((schema_dir / f).read_text())
         if not typed:
@@ -126,19 +126,32 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
             raw[name] = (f, s)
 
     def resolve(ref: str, here: str) -> str:
-        m = re.fullmatch(r"(?:([a-z.]+\.json))?#/\$defs/([A-Za-z0-9]+)", ref)
+        m = re.fullmatch(r"(?:([a-z.-]+\.json))?#/\$defs/([A-Za-z0-9]+)", ref)
         if not m:
             raise SchemaError(f"{here}: $ref {ref!r}: only #/$defs/X and <file>.json#/$defs/X")
         f, name = m.group(1) or raw.get(here, (None,))[0], m.group(2)
-        if name not in raw:
+        if name not in raw and name not in shared_docs.get(f, {}):
             raise SchemaError(f"$ref {ref!r}: no definition {name}")
-        if m.group(1) and raw[name][0] != m.group(1):
+        if name in raw and raw[name][0] != f:
             raise SchemaError(f"$ref {ref!r}: {name} is in {raw[name][0]}")
         return name
 
     def typeof(s: dict, at: str, aliases: tuple[str, ...] = ()) -> TypeRef:
         if "$ref" in s:
             name = resolve(s["$ref"], at.split(".")[0])
+            if name not in raw:
+                f = s["$ref"].split("#", 1)[0]
+                target = shared_docs[f][name]
+                if target.get("x-id") == name:
+                    kind = "id"
+                elif target.get("type") == "object" and "properties" in target:
+                    kind = "struct"
+                else:
+                    raise SchemaError(f"{at}: a sibling wire reference needs an object or ID")
+                if name in externals and externals[name].external != f:
+                    raise SchemaError(f"{at}: {name} is referenced from two wire schemas")
+                externals[name] = Def(name, kind, external=f)
+                return TypeRef("ref", ref=name)
             target = raw[name][1]
             if "$ref" in target:
                 if name in aliases:
@@ -162,8 +175,9 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
             # A property may name its ID, label or three-state type in place of a $ref: the definition with that
             # keyword, in these files, or (an ID) in a shared file (ids.schema.json).
             name = s[key]
-            if key == "x-id" and t == json_type and name not in raw and name in shared_raw:
-                f, target = shared_raw[name]
+            f = "ids.schema.json"
+            target = shared_docs.get(f, {}).get(name, {})
+            if key == "x-id" and t == json_type and name not in raw and target.get(key) == name:
                 externals[name] = Def(name, "id", target.get("description", ""), external=f)
                 return TypeRef("ref", ref=name)
             if t != json_type or name not in raw or raw[name][1].get(key) != name:
@@ -269,8 +283,11 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
             fields = []
             req = set(s.get("required", []))
             for fname, fs in s.get("properties", {}).items():
-                fields.append(Field(fname, typeof(fs, f"{name}.{fname}"), fname in req, fs.get("description", ""),
-                                    bool(fs.get("x-go-pointer")), fs.get("const")))
+                options = fs.get("anyOf", [])
+                nullable = fname not in req and len(options) == 2 and options[1] == {"type": "null"}
+                field_type = typeof(options[0] if nullable else fs, f"{name}.{fname}")
+                fields.append(Field(fname, field_type, fname in req, fs.get("description", ""),
+                                    bool(fs.get("x-go-pointer")), fs.get("const"), nullable))
                 if fields[-1].type.kind == "bool" and fields[-1].type.ref and (fields[-1].required or fields[-1].pointer):
                     raise SchemaError(f"{name}.{fname}: an x-tristate field is optional (its absence is the third "
                                       "value) and takes no x-go-pointer")
@@ -289,6 +306,11 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
                 raise SchemaError(f"{name}: additionalProperties is reserved for the extra-key map")
             defs[name] = Def(name, "struct", doc, fields=fields, since=s.get("x-since", 0), extra=keep_extra,
                              exclusive=exclusive)
+            if s.get("x-embed"):
+                bases = s.get("allOf", [])
+                if len(bases) != 1 or set(bases[0]) != {"$ref"} or not bases[0]["$ref"].startswith("#/"):
+                    raise SchemaError(f"{name}: x-embed needs one local object reference in allOf")
+                defs[name].embedded = resolve(bases[0]["$ref"], name)
         else:
             raise SchemaError(f"{name}: not a struct, string enum, discriminated union or x-untagged")
         if name not in defs:
@@ -310,6 +332,15 @@ def load(schema_dir: Path, schema_files: list[str], *, shared: tuple[str, ...] =
         d.side, d.strict = sides[f], decode[f] == "strict"
         defs[name] = d
     defs.update(externals)
+
+    for d in defs.values():
+        if d.embedded:
+            base = defs[d.embedded]
+            if base.kind != "struct" or base.embedded or base.extra or base.exclusive:
+                raise SchemaError(f"{d.name}: x-embed needs a plain object")
+            if {f.name for f in d.fields} & {f.name for f in base.fields}:
+                raise SchemaError(f"{d.name}: x-embed fields overlap with {base.name}")
+            d.fields = base.fields + d.fields
 
     for u in [d for d in defs.values() if d.kind == "union"]:
         for v in u.variants:

@@ -106,12 +106,12 @@ func TestGmailThroughSOCKS5Proxy(t *testing.T) {
 				t.Fatal(err)
 			}
 			accts, _ := s.ListAccounts()
-			id := accts[0].ID
+			id := accts[0].ID.String()
 			s.mu.Lock()
 			s.accts[id].Provider = ProviderGmail
 			s.mu.Unlock()
 			s.dropConn(id)
-			res, err := s.ListMessages(context.Background(), ListOptions{AccountID: id})
+			res, err := s.ListMessages(context.Background(), ListOptions{AccountID: MailAccountID(id)})
 			if err != nil {
 				t.Fatalf("list through socks5: %v", err)
 			}

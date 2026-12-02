@@ -244,7 +244,7 @@ export struct SettingsDirectory {
     const ui=this.getUIContext();
     setTimeout(() => {
       if (!this.mounted || scope!==this.model.scope() || query!==this.query) return;
-      ui.getFocusController().requestFocus('settings.search');
+      try { ui.getFocusController().requestFocus('settings.search'); } catch (_) {}
       this.field.caretPosition(this.query.length);
     },0);
   }
@@ -319,7 +319,7 @@ export struct SettingsDirectory {
           ForEach(entries ?? this.results,(id:string,ix:number) => {
             PhoneSettingsRow({elevated:this.elevated,label:settingLabel(id,this.label),detail:this.subtitle(id),symbol:settingIcon(id),artwork:settingArtwork(id),tint:settingTint(id),
               identity:id==='phone_settings_advanced' ? 'settings.advanced' : 'settings.'+id,last:ix+1===(entries ?? this.results).length,action:() => this.openEntry(id)})
-          },(id:string,ix:number) => JSON.stringify([id,ix,this.subtitle(id),(entries ?? this.results).length]))
+          },(id:string,ix:number) => id + ':' + String(ix) + ':' + this.subtitle(id) + ':' + String((entries ?? this.results).length))
           if (!(entries ?? this.results).length) Text(tr('no_results')).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.secondary).width('100%').padding(15).id('settings.no_results')
         }.width('100%').clip(true).backgroundColor(Colors.card(this.elevated)).borderRadius(PhoneStyle.cardRadius)
           .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(this.environment.dark),radius:PhoneStyle.cardRadius})
@@ -347,7 +347,7 @@ export struct SettingsDirectory {
       }.accessibilityLevel('no')
     }.width(PhoneStyle.bar).height(PhoneStyle.bar).padding(0).backgroundColor(Color.Transparent)
       .accessibilityText(tr('clear')).onClick(()=>{
-        this.query=''; this.onQueryChange(''); this.getUIContext().getFocusController().requestFocus('settings.search'); this.field.caretPosition(0);
+        this.query=''; this.onQueryChange(''); try { this.getUIContext().getFocusController().requestFocus('settings.search'); } catch (_) {} this.field.caretPosition(0);
       }).id('settings.search.clear')
   }
   build() {

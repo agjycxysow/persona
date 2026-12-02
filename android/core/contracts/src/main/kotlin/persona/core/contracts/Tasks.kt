@@ -15,6 +15,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import persona.core.contracts.generated.TodoDecisionOption
+import persona.core.contracts.generated.TodoCounts
 import persona.core.contracts.generated.TodoSummary
 import persona.core.contracts.generated.TodoWait
 
@@ -80,10 +82,12 @@ data class FeedItem(
     val id: String,
     val conversation: String = "",
     @WireTime val at: String? = null,
-    @WireEnum("plan", "task", "answered", "receipt", "review", "report", "routed", "today", "brief", "message", "view", "notice", "unknown")
+    @WireEnum("plan", "task", "answered", "receipt", "review", "report", "routed", "today", "brief", "message", "view", "notice", "conclusion", "unknown")
     val kind: String = "unknown",
     val ref: String? = null,
     val body: JsonElement? = null,
+    /** Anchor transcript item id when projected alongside branch history (#18238); absent on older hubs. */
+    @SerialName("after_item_id") val afterItemId: String? = null,
 ) {
     /** A plan card carries the plan in its body: drawn even when the `task_plan` event for it was missed or raced. */
     val plan: TaskPlan? get() = ((body as? JsonObject)?.get("plan"))?.let { runCatching { Json.decodeFromJsonElement<TaskPlan>(it) }.getOrNull() }
@@ -124,6 +128,30 @@ data class FeedItem(
         val line = AnsweredItem(field("question").orEmpty(), field("answer").orEmpty())
         return if (line.question.isEmpty() && line.answer.isEmpty()) emptyList() else listOf(line)
     }
+
+    /**
+     * `routed`: the hub relayed an answer of the user's to the task's agent (a decision option, a recommendation, or a
+     * reply to a card; #3804, #19825), rather than words the user typed directly to the task. Drawn as a compact
+     * expandable capsule like `answered`, never as a right-aligned user bubble.
+     */
+    val relayedAnswer: Boolean get() = kind == "routed" && field("from") != "assistant" && field("relay") == "answer"
+
+    /**
+     * Concise single-line label for a relayed answer (`routed` with `relay == "answer"`): uses the server's structured
+     * `answer` field when present, and falls back in a language-agnostic way for historical records that only carry the
+     * third-person prompt `text` (whose first non-empty line ends with `:` or full-width U+FF1A followed by the chosen
+     * option or reply).
+     */
+    fun relayedAnswerSummary(): String? {
+        field("answer")?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        val text = field("text") ?: return null
+        val lines = text.lineSequence().map(String::trim).filter(String::isNotEmpty).take(2).toList()
+        if (lines.isEmpty()) return null
+        return if (lines.size >= 2 && (lines[0].endsWith(':') || lines[0].endsWith('\uFF1A'))) lines[1] else lines[0]
+    }
+
+    /** Full relayed prompt text shown when a relayed-answer capsule expands; null when absent or blank. */
+    fun relayedAnswerDetail(): String? = if (relayedAnswer) field("text")?.trim()?.takeIf(String::isNotEmpty) else null
 }
 
 /** One question of an answered card and what the user answered ([FeedItem.answeredItems]). */
@@ -247,6 +275,10 @@ data class Todo(
     val after: List<String> = emptyList(),
     /** Unmet prerequisite piece ids for a strict piece (`prerequisite_blockers` on the wire); null when absent. */
     @SerialName("prerequisite_blockers") val prerequisiteBlockers: List<String>? = null,
+    /** When the owner last restored this to-do from Inactive on the hub (`restored_at`); null on older hubs. */
+    @WireTime @SerialName("restored_at") val restoredAt: String? = null,
+    /** Until when the owner deferred this to-do into Someday (`someday_until`); null otherwise or on older hubs. */
+    @WireTime @SerialName("someday_until") val somedayUntil: String? = null,
     /** Server-computed view summary (`view` on GET /api/v1/todos); null from older hubs or without `todo_view`. */
     val view: TodoSummary? = null,
 ) {
@@ -327,7 +359,7 @@ data class TodoAsk(
     @WireTime @SerialName("asked_at") val askedAt: String = "",
     val question: String? = null,
     @SerialName("why_owner") val whyOwner: String? = null,
-    val options: List<AskOption>? = null,
+    val options: List<TodoDecisionOption>? = null,
     @SerialName("cost_of_waiting") val costOfWaiting: String? = null,
     val background: String? = null,
     @WireTime val deadline: String? = null,
@@ -339,10 +371,6 @@ data class TodoAsk(
     val summary: String? = null,
     val link: String? = null,
 )
-
-/** One option of a decision: its [label], which is the answer, and what choosing it leads to. */
-@Serializable
-data class AskOption(val label: String = "", @SerialName("leads_to") val leadsTo: String? = null)
 
 /** Fresh observed facts for one PR of a task (#7935); older hubs omit them. */
 @KeepGeneratedSerializer
@@ -460,13 +488,24 @@ enum class TodoState(val title: CoreText, val rank: Int) {
     NotStarted(CoreText.of(CoreText.Key.TodoNotStarted), 5);
 }
 
+/** True when this open parent to-do's server view rolls up actively working or waiting subtasks. */
+fun Todo.hasActiveStepView(): Boolean {
+    if (isDone) return false
+    val summary = view ?: return false
+    if ((summary.steps?.total ?: 0) <= 0) return false
+    return summary.phase == persona.core.contracts.generated.TodoPhase.Working ||
+        summary.section == persona.core.contracts.generated.TodoListSection.Working ||
+        summary.phase == persona.core.contracts.generated.TodoPhase.Waiting ||
+        summary.section == persona.core.contracts.generated.TodoListSection.Waiting
+}
+
 /**
  * Calculates a todo's state from its current active agents and their session states.
  */
 fun Todo.state(sessionLookup: (SessionKey) -> Session?): TodoState {
     if (isDone) return TodoState.Done
     val cur = currentAgents
-    if (cur.isEmpty()) return TodoState.NotStarted
+    if (cur.isEmpty()) return if (hasActiveStepView()) TodoState.Working else TodoState.NotStarted
     val sessions = cur.map { a -> sessionLookup(a.key) }
     val states = sessions.map { it?.agentState ?: AgentState.Idle }
     val isStarting = sessions.any { it?.starting == true }
@@ -534,9 +573,13 @@ data class TodosResponse(val todos: List<Todo> = emptyList())
  * Uses the generated serializer so the whole payload is never materialized into a `JsonObject` DOM;
  * each [Todo] element still decodes through [TodoSerializer].
  */
+/** Hub hello capability announcing every manager attaches server-authoritative `view` and `counts` to to-do reads. */
+const val TODO_VIEW_FEATURE = "todo_view"
+
 @Serializable
 data class TodosPageResponse(
     val todos: List<Todo> = emptyList(),
+    val counts: TodoCounts? = null,
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("has_more") val hasMore: Boolean? = null,
 )

@@ -308,4 +308,23 @@ import PersonaWire
         let none = try JSONSerialization.jsonObject(with: JSONEncoder().encode(APIClient.StartRequest(machineID: "box", cwd: "/code", launcher: "claude"))) as? [String: Any]
         #expect(none?["model"] == nil)
     }
+
+    @Test func customChoiceSuggestsValidSlugForInvalidTypedInput() {
+        let choice = LauncherModelChoice(
+            list: LauncherModels(
+                agent: "codex",
+                models: [
+                    AgentModel(id: "gpt-6.2-sol", name: "GPT-6.2 Sol"),
+                    AgentModel(id: "codex-mini-latest", name: "Codex Mini"),
+                ],
+                supportsStartModel: true
+            ),
+            picked: "",
+            startLauncher: Launcher(name: "codex", agent: "codex")
+        )
+        #expect(choice.suggestedCustomID("GPT-6.2 Sol") == "gpt-6.2-sol")
+        #expect(choice.suggestedCustomID("Codex Mini") == "codex-mini-latest")
+        #expect(choice.suggestedCustomID("gpt-6.2-sol") == nil)
+        #expect(choice.suggestedCustomID("a;b") == nil)
+    }
 }

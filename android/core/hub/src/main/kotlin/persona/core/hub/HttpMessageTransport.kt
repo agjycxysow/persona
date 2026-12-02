@@ -1,5 +1,6 @@
 package persona.core.hub
 
+import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.HubScope
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessageEcho
@@ -30,6 +31,8 @@ class HttpMessageTransport(
     scope: CoroutineScope,
     /** A waiting Codex pane's first message returns the thread it started, before the next list push. */
     private val onSessionStarted: suspend (SessionKey, Session) -> Unit = { _, _ -> },
+    /** A kept or held message (`delivered == "later"`) is surfaced on its session row before outbox hides it. */
+    private val onUndelivered: suspend (SessionKey, HeldAgentMessage) -> Unit = { _, _ -> },
     private val onPairingExpired: () -> Unit = {},
 ) : MessageTransport {
     /** Credentials always come from the live connection, including in compatibility tests. */
@@ -75,11 +78,12 @@ class HttpMessageTransport(
                 val status = saved?.get("status")?.jsonPrimitive?.intOrNull
                 val body = saved?.get("body")?.jsonPrimitive?.contentOrNull
                 if (opState == "unknown") {
-                    val result = if (status != null && body != null) {
-                        decodeResult(request.session, status, String(Base64.getDecoder().decode(body), Charsets.UTF_8))
+                    val decoded = if (status != null && body != null) {
+                        decodeResult(request.session, request.opId, status, String(Base64.getDecoder().decode(body), Charsets.UTF_8))
                     } else {
-                        MessageTransportResult.NoReceipt
+                        DecodedResult(MessageTransportResult.NoReceipt)
                     }
+                    val result = decoded.result
                     // When the saved error proves nothing reached the node, return it directly without fuzzy transcript matching.
                     if (result is MessageTransportResult.HubError &&
                         (result.delivered == "none" || (result.code == "assistant_offline" && result.delivered == null))) {
@@ -94,10 +98,13 @@ class HttpMessageTransport(
                     } catch (_: Exception) {
                         null
                     }
-                    return shown ?: MessageEvidence.Receipt(result)
+                    if (shown != null) return shown
+                    decoded.undelivered?.let { onUndelivered(request.session, it) }
+                    return MessageEvidence.Receipt(result)
                 }
                 if (status != null && body != null) {
-                    val result = decodeResult(request.session, status, String(Base64.getDecoder().decode(body), Charsets.UTF_8))
+                    val decoded = decodeResult(request.session, request.opId, status, String(Base64.getDecoder().decode(body), Charsets.UTF_8))
+                    val result = decoded.result
                     if (result == MessageTransportResult.Held) {
                         // A failed follow-up read does not undo the manager's receipt. Only an exact
                         // transcript echo can promote it to Agent delivery.
@@ -108,9 +115,14 @@ class HttpMessageTransport(
                         } catch (_: Exception) {
                             null
                         }
-                        return shown ?: MessageEvidence.Receipt(result)
+                        if (shown != null) return shown
+                        decoded.undelivered?.let { onUndelivered(request.session, it) }
+                        return MessageEvidence.Receipt(result)
                     }
-                    if (result != MessageTransportResult.Accepted) return MessageEvidence.Receipt(result)
+                    if (result != MessageTransportResult.Accepted) {
+                        decoded.undelivered?.let { onUndelivered(request.session, it) }
+                        return MessageEvidence.Receipt(result)
+                    }
                     // A successful receipt still needs the transcript to replace the local bubble: an item tagged with
                     // this id, or (older hubs; Claude Code keeps its own id for the message) one with its words.
                     val shown = transcriptEvidence(request, createdAt, allowTextMatch)
@@ -130,25 +142,28 @@ class HttpMessageTransport(
         return MessageEvidence.Shown.takeIf { shown }
     }
 
-    private suspend fun decodeResult(target: SessionKey, status: Int, body: String): MessageTransportResult {
+    private data class DecodedResult(
+        val result: MessageTransportResult,
+        val undelivered: HeldAgentMessage? = null,
+    )
+
+    private suspend fun decodeResult(target: SessionKey, opId: String, status: Int, body: String): DecodedResult {
         val reply = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull()
         if (reply?.get("state")?.jsonPrimitive?.contentOrNull in setOf("pending", "unknown"))
-            return MessageTransportResult.NoReceipt
+            return DecodedResult(MessageTransportResult.NoReceipt)
         if (status in 200..299) {
             if (reply?.get("delivered")?.jsonPrimitive?.contentOrNull == "later") {
-                val kept = reply?.get("undelivered") as? JsonObject
-                // An offline Agent names its computer. Assistant conversations do not; a bare replay stays Held as upstream.
-                return if (kept == null || kept["computer"] != null) MessageTransportResult.Held
-                    else MessageTransportResult.Kept
+                val later = decodeLaterReply(reply, opId)
+                return DecodedResult(later.result, later.undelivered)
             }
             onAccepted(target, reply)
-            return MessageTransportResult.Accepted
+            return DecodedResult(MessageTransportResult.Accepted)
         }
-        return MessageTransportResult.HubError(
+        return DecodedResult(MessageTransportResult.HubError(
             reply?.get("code")?.jsonPrimitive?.contentOrNull,
             reply?.get("delivered")?.jsonPrimitive?.contentOrNull,
             reply?.get("error")?.jsonPrimitive?.contentOrNull,
-            reply?.get("retryable")?.jsonPrimitive?.booleanOrNull ?: false)
+            reply?.get("retryable")?.jsonPrimitive?.booleanOrNull ?: false))
     }
 
     override suspend fun onAccepted(session: SessionKey, reply: JsonObject?) {
@@ -159,6 +174,13 @@ class HttpMessageTransport(
         try { onSessionStarted(session, started.copy(machineId = session.machineId)) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* A presentation failure cannot change confirmed delivery. */ }
+    }
+
+    override suspend fun onUndelivered(session: SessionKey, kept: HeldAgentMessage) {
+        if (kept.id.isBlank()) return
+        try { onUndelivered.invoke(session, kept) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* A later session snapshot also carries the queue. */ }
     }
 
     override suspend fun send(request: MessageRequest): MessageTransportResult {
@@ -184,7 +206,9 @@ class HttpMessageTransport(
         return try {
             // Non-2xx replies throw HubFailure (handled below); a 2xx body may still be a pending receipt.
             connection.request(requireNotNull(base.hubPath(url)), "POST", body, request.headers, expectedRoute = route).use { response ->
-                decodeResult(request.session, response.code, response.body?.string().orEmpty())
+                val decoded = decodeResult(request.session, request.opId, response.code, response.body?.string().orEmpty())
+                decoded.undelivered?.let { onUndelivered(request.session, it) }
+                decoded.result
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -203,4 +227,24 @@ class HttpMessageTransport(
             }
         }
     }
+}
+
+internal data class DecodedLaterReply(
+    val result: MessageTransportResult,
+    val undelivered: HeldAgentMessage?,
+)
+
+internal fun decodeLaterReply(reply: JsonObject, opId: String): DecodedLaterReply {
+    val raw = reply["undelivered"] as? JsonObject
+    val decoded = raw?.let { runCatching { JsonCodec.decodeFromJsonElement<HeldAgentMessage>(it) }.getOrNull() }
+    // Older hubs or malformed replies may omit `undelivered` or `id`, or leave `id` blank; never inject invalid ids.
+    val matching = decoded?.takeIf { it.id.isNotBlank() && it.id.equals(opId, ignoreCase = true) }
+    val hasComputer = when {
+        decoded != null -> !decoded.computer.isNullOrBlank()
+        raw != null -> !(raw["computer"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+        else -> false
+    }
+    // An offline Agent names its computer. Assistant conversations do not; a bare replay stays Held as upstream.
+    val result = if (raw == null || hasComputer) MessageTransportResult.Held else MessageTransportResult.Kept
+    return DecodedLaterReply(result, matching)
 }

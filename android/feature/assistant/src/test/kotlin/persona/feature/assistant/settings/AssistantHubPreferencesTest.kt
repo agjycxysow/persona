@@ -26,6 +26,7 @@ import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AssistantManagerChoice
 import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.HubManager
 import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.StandingMemoryBytes
@@ -57,6 +58,7 @@ class AssistantHubPreferencesTest {
                 autoSupervisionMode = AutoSupervisionMode.All,
                 autoSupervisionMessages = true,
                 memoryExtensionStandingBytes = StandingMemoryBytes.Kb4,
+                orchestrationPolicy = OrchestrationPolicy.Guided,
             ),
         )
         var style by mutableStateOf(AppStyle.Glass)
@@ -76,6 +78,7 @@ class AssistantHubPreferencesTest {
             rule.waitForIdle()
             rule.onNodeWithTag("assistant-standing-memory").performScrollTo().assertIsDisplayed()
             rule.onNodeWithTag("assistant-supervision-mode").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo().assertIsDisplayed()
         }
 
         // Standing memory: 4 KB (default) -> 16 KB
@@ -105,6 +108,16 @@ class AssistantHubPreferencesTest {
         rule.waitForIdle()
         assertEquals(AutoSupervisionMode.Off, values.getValue("assistant").autoSupervisionMode)
         assertEquals(false, values.getValue("assistant").autoSupervisionMessages)
+
+        // Orchestration policy: Guided (default) -> Model-led
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        rule.onNodeWithText("Guided (default)").assertExists()
+        rule.onNodeWithTag("assistant-orchestration-policy").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Model-led").performClick()
+        rule.waitForIdle()
+        assertEquals(OrchestrationPolicy.ModelLed, values.getValue("assistant").orchestrationPolicy)
+        rule.onNodeWithText("Model-led").assertExists()
     }
 
     @Test fun legacyHubOffersTwoSupervisionChoicesAndHidesStandingMemory() {
@@ -151,6 +164,7 @@ class AssistantHubPreferencesTest {
 
         rule.onNodeWithTag("assistant-supervision-mode").assertDoesNotExist()
         rule.onNodeWithTag("assistant-standing-memory").assertDoesNotExist()
+        rule.onNodeWithTag("assistant-orchestration-policy").assertDoesNotExist()
     }
 
     @Test fun unknownFutureValuesStayVisibleWithoutCoercionAndAllowSwitchingToKnownOptions() {
@@ -160,6 +174,7 @@ class AssistantHubPreferencesTest {
                 machineId = "server",
                 autoSupervisionMode = AutoSupervisionMode.Unknown("digest_only"),
                 memoryExtensionStandingBytes = StandingMemoryBytes.Unknown(32768),
+                orchestrationPolicy = OrchestrationPolicy.Unknown("custom_future"),
             ),
         )
         rule.setContent {
@@ -189,5 +204,14 @@ class AssistantHubPreferencesTest {
         rule.onNodeWithText("All (default)").assertIsEnabled().performClick()
         rule.waitForIdle()
         assertEquals(AutoSupervisionMode.All, values.getValue("assistant").autoSupervisionMode)
+
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        rule.onNodeWithText("custom_future").assertExists()
+        rule.onNodeWithTag("assistant-orchestration-policy").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasText("custom_future") and hasNoClickAction()).assertExists()
+        rule.onNodeWithText("Model-led").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(OrchestrationPolicy.ModelLed, values.getValue("assistant").orchestrationPolicy)
     }
 }

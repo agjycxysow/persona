@@ -34,7 +34,7 @@ class Socket {
 const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
-  work_guide: true, todos_v2: false, integrations_v2: true, labs_seen: [],
+  todos_v2: false, integrations_v2: true, timeline_highlights: false, agents_highlights: false, labs_seen: [],
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const noop = () => {};
@@ -83,8 +83,22 @@ const render = () => act(async () => {
   await refreshAssistant();
   root.render(<><Sidebar route={{ name: "home" }} onSearch={noop} onNewAgent={noop} /><Settings onToggleSidebar={noop} /></>);
 });
-const settings = () => host.querySelector<HTMLAnchorElement>('a[href="/settings"]')!;
-const settingsDot = () => settings().querySelector(".rounded-full.bg-accent");
+const head = () => host.querySelector<HTMLElement>("[data-sidebar-root] [data-assistant-switcher]")!;
+/** Settings is a row of the sidebar head's assistant menu (with Scheduled tasks, Knowledge and Machines): neither the
+ *  head nor that row carries a Labs dot, badge or spoken count. The menu's chunk loads on the first open. */
+const expectNoSettingsIndicator = async () => {
+  expect(host.querySelector('[data-sidebar-root] a[href="/settings"]')).toBeNull();
+  expect(head().querySelector(".rounded-full.bg-accent")).toBeNull();
+  await act(async () => head().click());
+  await act(() => vi.dynamicImportSettled());
+  const row = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((r) => r.textContent?.startsWith(t("sidebar.nav_settings")));
+  expect(row).toBeDefined();
+  expect(row!.querySelector("[data-menu-badge]")).toBeNull();
+  expect(row!.querySelector(".sr-only")).toBeNull();
+  expect(row!.querySelector(".rounded-full.bg-accent")).toBeNull();
+  await act(async () => head().click());
+  expect(document.body.querySelector('[role="menu"]')).toBeNull();
+};
 const labs = () => host.querySelector<HTMLButtonElement>('[data-settings-nav-group="labs"] button')!;
 const general = () => [...host.querySelectorAll<HTMLButtonElement>('nav button')].find((b) => b.textContent === TAB_INFO.general.label)!;
 const newCards = () => [...host.querySelectorAll("[data-configuration]")]
@@ -97,14 +111,12 @@ describe("the Labs read receipt", () => {
     let commit!: (result: Response) => void;
     put = () => new Promise((resolve) => { commit = resolve; });
     await render();
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBe(`${TAB_INFO.labs.label}, New Labs experiments`);
 
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["assistant-todos-v2", "terminal"]));
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await vi.waitFor(() => expect(newCards()).toEqual(["assistant-todos-v2", "assistant-timeline-highlights", "assistant-agents-highlights", "terminal"]));
+    await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
     expect(writes()).toHaveLength(1);
     const init = writes()[0][1]!;
@@ -118,7 +130,7 @@ describe("the Labs read receipt", () => {
     });
     expect(getState().assistant).toBe(assistant);
     expect(readAssistantSnapshot("")?.assistant.labs_seen).toEqual(LABS_CATALOG);
-    expect(newCards()).toEqual(["assistant-todos-v2", "terminal"]);
+    expect(newCards()).toEqual(["assistant-todos-v2", "assistant-timeline-highlights", "assistant-agents-highlights", "terminal"]);
     await act(async () => general().click());
     await act(async () => labs().click());
     await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
@@ -128,8 +140,7 @@ describe("the Labs read receipt", () => {
 
   it("merges WebSocket receipts by manager and keeps a stale GET or replay from bringing back the dot", async () => {
     await render();
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     await act(async () => { connect(); });
     const assistant = getState().assistant;
     await act(async () => {
@@ -137,28 +148,24 @@ describe("the Labs read receipt", () => {
       Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["terminal"] });
     });
     expect(getState().assistant).toBe(assistant);
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     await act(async () => {
-      Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["todos_v2", "terminal"] });
+      Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["todos_v2", "timeline_highlights", "agents_highlights", "terminal"] });
       Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["terminal"] });
       await refreshAssistant();
     });
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
     expect(writes()).toHaveLength(0);
   });
 
   it("keeps older-hub receipts in browser storage across reload without making a server write", async () => {
-    view = { manager, machine_id: "example", conversations: [], work_guide: false };
+    view = { manager, machine_id: "example", conversations: [] };
     await render();
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["assistant-work", "terminal"]));
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await vi.waitFor(() => expect(newCards()).toEqual(["terminal"]));
+    await expectNoSettingsIndicator();
     expect(writes()).toHaveLength(0);
     await act(async () => root.unmount());
     reset();
@@ -175,18 +182,15 @@ describe("the Labs read receipt", () => {
   it("can retry a failed receipt by revisiting Labs", async () => {
     put = async () => json({ error: "Unavailable" }, 503);
     await render();
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     await act(async () => labs().click());
     await vi.waitFor(() => expect(newCards()).toContain("terminal"));
-    expect(settings().getAttribute("aria-label")).toBeNull();
-    expect(settingsDot()).toBeNull();
+    await expectNoSettingsIndicator();
     expect(writes()).toHaveLength(1);
     put = async () => json({ ...view, labs_seen: LABS_CATALOG });
     await act(async () => general().click());
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(settings().getAttribute("aria-label")).toBeNull());
-    expect(settingsDot()).toBeNull();
-    expect(writes()).toHaveLength(2);
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    await expectNoSettingsIndicator();
   });
 });

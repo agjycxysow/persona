@@ -33,7 +33,7 @@ func (s *Service) PrepareMove(ctx context.Context, args json.RawMessage) (string
 		if err != nil {
 			return err
 		}
-		destination, subject, err = checkMove(c, caps, req.UID, req.MoveRequest, true)
+		destination, subject, err = checkMove(c, caps, isGmailAccount(a), req.UID, req.MoveRequest, true)
 		return err
 	})
 	if err != nil {

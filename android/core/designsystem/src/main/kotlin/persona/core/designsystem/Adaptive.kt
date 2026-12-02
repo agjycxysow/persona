@@ -39,6 +39,8 @@ data class WindowLayout(
     /** The horizontal hinge in window pixels while [tabletop]. */
     val hingeTop: Float = 0f,
     val hingeBottom: Float = 0f,
+    /** Regular window dimensions (tablet / unfolded foldable, 600dp x 480dp): auto-defaults SidebarLayout to Merged. */
+    val regular: Boolean = false,
 )
 
 val LocalWindowLayout = staticCompositionLocalOf { WindowLayout() }

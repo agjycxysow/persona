@@ -12,6 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.TodoDecisionOption
 
 class TaskAcceptanceTest {
     private class Connection : HubConnection {
@@ -230,7 +231,7 @@ class TaskAcceptanceTest {
 
     private val choice = Todo("task", origin = "main", supervision = Supervision(state = "needs_user"),
         ask = TodoAsk("decide", "Choose the release scope", "Ship it", "2026-11-01T09:00:00Z",
-            options = listOf(AskOption("Ship it", "Goes out today"), AskOption("Hold")), responses = listOf("decide_yourself", "explain_first")))
+            options = listOf(TodoDecisionOption(label = "Ship it", leadsTo = "Goes out today"), TodoDecisionOption(label = "Hold")), responses = listOf("decide_yourself", "explain_first")))
 
     @Test fun anOptionIsAnsweredWithTheRoundTheOwnerReadAndEndsTheDecision() = runTest {
         val api = Api(listOf(choice))

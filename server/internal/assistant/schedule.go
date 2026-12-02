@@ -60,8 +60,10 @@ type Task struct {
 	// runGrantBasis belongs only to the model/task snapshot consumed by this run, never the stored task.
 	runGrantBasis string
 	// PageID is the dashboard page this routine refreshes (#13020, docs/assistant/dashboards.md). Immutable once set.
-	PageID     string `json:"page_id,omitempty"`
-	pageHeader string
+	PageID         string `json:"page_id,omitempty"`
+	pageHeader     string
+	directionTodos string
+	agedDecisions  string
 
 	WorkoutID        string `json:"workout_id,omitempty"`
 	ID               string `json:"id"`
@@ -1787,6 +1789,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverSendsOut(recoverCtx) // sends of more for accepted tasks the manager before this one left out (tasks_sends_out.go)
 	s.recoverManagerApprovalJournals()
 	s.recoverIdleArchiveAudit(recoverCtx)
+	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
 	go s.delayedWaitsRecoveryLoop(ctx)     // usage-limit retries and task receipt rechecks left by the previous manager
 	go s.failedStartBatchRecoveryLoop(ctx) // deferred leader failures, including when every failed to-do is closed
@@ -1797,7 +1800,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.replyLoop(ctx)                    // questions the user looked at and left unanswered (agents_reply.go)
 	go s.nudgeLoop(ctx)                    // the Lark bot's cards left unanswered (the lark module's nudge.go)
 	go s.sourceReportLoop(ctx)             // the reports back to where a todo was asked (todo_source.go)
-	go s.remindLoop(ctx)                   // the todos' reminders (todo_plan.go)
+	s.startTodoReminders(ctx)              // the shared reminder loop (todo_plan.go)
 	go s.urgentLoop(ctx)                   // urgent calls' retries and reminders (urgent_call_loop.go)
 	go s.attentionLoop(ctx)                // the attention mode's end (attention.go)
 	go s.channelLoop(ctx)                  // the channels' runs that lost their watcher (channels.go)
@@ -1807,6 +1810,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.memoryMergeLoop(ctx)              // telling the user what the node merged into the one memory (memory_merge.go)
 	go s.viewActionLoop(ctx)               // durable card reply outbox
 	go s.pagesLoop(ctx)                    // the taps on pages and the pages' upkeep (pages_actions.go)
+	go s.rulebookViewLoop(ctx)             // the managed rulebooks' copies on computers (rulebook_materialize.go)
 	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
 	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
 	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
@@ -2265,6 +2269,41 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		}
 		t.pageHeader = header
 	}
+	// A retry continues a run that was already admitted. A one-off follow-up must never be condition-skipped.
+	if !manual && !retried && t.Repeat != repeatOnce && t.RunIf != nil {
+		checkTask := t
+		if checkTask.startsFresh() || (checkTask.SessionID != "" && !checkTask.pushesOnlyAsked() && s.quietConversation(ctx, checkTask.SessionID)) {
+			checkTask.SessionID = ""
+		}
+		message, skip := s.checkRoutine(ctx, checkTask)
+		if skip {
+			run.Status, run.Error, run.ConditionSkipped = runSkipped, message, true
+			s.recordRun(run)
+			return proto.Session{}, nil
+		}
+		run.RunIfError = message
+		// Refresh the paired task/model snapshot after run_if passes so model-config updates
+		// (e.g. PATCH /api/v1/model-config/purposes/task.<id>) made by the pre-check apply to this run.
+		refreshed, refreshedModel, err := s.taskRunSnapshot(ctx, t)
+		if err != nil {
+			if t.Facts || t.Report {
+				s.prepareRoutineFacts(ctx, &t, time.Now())
+			}
+			return s.failTaskRun(ctx, t, run, err, false)
+		}
+		pageHeader := t.pageHeader
+		t, model = refreshed, refreshedModel
+		run.Kind, run.Title = t.kind(), t.label()
+		if t.PageID != "" {
+			t.SessionID = ""
+			t.Push = pushAsked
+			t.Inbox = inboxOff
+			t.Report = false
+			t.Facts = false
+			t.TodoID = ""
+			t.pageHeader = pageHeader
+		}
+	}
 	legacyExecution := policy.legacyFallback && t.SessionID == "" && t.Space == "" && t.StartGrant == nil &&
 		t.ExecutionMachineID == "" && t.Cwd == "" && model.override == (ModelBinding{})
 	fresh := t.startsFresh()
@@ -2277,16 +2316,6 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 		// runs in its own instead (#2396).
 		s.logf("task %s: %s is a quiet task's conversation; running in its own", t.ID, short(t.SessionID))
 		t.SessionID = ""
-	}
-	// A retry continues a run that was already admitted. A one-off follow-up must never be condition-skipped.
-	if !manual && !retried && t.Repeat != repeatOnce && t.RunIf != nil {
-		message, skip := s.checkRoutine(ctx, t)
-		if skip {
-			run.Status, run.Error, run.ConditionSkipped = runSkipped, message, true
-			s.recordRun(run)
-			return proto.Session{}, nil
-		}
-		run.RunIfError = message
 	}
 	if !manual && t.Repeat != repeatOnce { // a one-off is never held back: skipped it would be lost (schedule_ready.go)
 		if err := s.gateRun(ctx, t); err != nil { // not set up yet: skipped, nothing pushed (schedule_ready.go)
@@ -2346,7 +2375,7 @@ func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool) (pro
 			// A follow-up the assistant scheduled for itself is a turn of that conversation: it keeps the
 			// conversation's launcher like a message from the phone does. On the task's category launcher (Agents
 			// then) it moved the main conversation onto another one (plain claude, not logged in there) for good (#1518).
-			params, err := s.taskSourceParams(ctx, t, taskPrompt(t, due, now, loc, manual, kb, false), sourceCwd, s.lang(ctx))
+			params, err := s.taskSourceParams(ctx, t, s.directionTaskPrompt(ctx, t, due, now, loc, manual, kb), sourceCwd, s.lang(ctx))
 			if err == nil {
 				if err := s.validateTaskSelections(ctx, t.MachineID, t.SessionID, params, t.PromptSelections); err != nil {
 					return s.failTaskRun(ctx, t, run, err, false)
@@ -2580,7 +2609,24 @@ func (s *Service) deliverScheduleFailure(ctx context.Context, t Task, run Schedu
 	default:
 		n.Title = title
 	}
-	_, err := s.pushResult(withCard(ctx, src), n)
+	res, err := s.pushResult(withCard(ctx, src), n)
+	if err == nil {
+		s.recordNotification(ctx, notificationEntry{
+			kind:       assistantwire.NotificationKindRoutinePush,
+			source:     src,
+			title:      n.Title,
+			body:       n.Body,
+			machineID:  n.DeviceID,
+			sessionID:  n.SessionID,
+			taskID:     t.ID,
+			taskTitle:  name,
+			runID:      run.ID,
+			runStatus:  assistantwire.NotificationRunStatus(run.Status),
+			space:      t.Space,
+			held:       res.Held,
+			heldReason: res.Reason,
+		})
+	}
 	return err == nil, err
 }
 
@@ -2672,8 +2718,22 @@ func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
 	if s.exitPolicy(ctx, name, t.RunSessionID, t.Space).Redact {
 		name, _ = s.redactedNotice(ctx, l, t.Space)
 	}
+	skipTitle := i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name})
+	skipBody := i18n.T(l, "assistant-schedule.waiting_skipped_body")
 	s.push(withCard(ctx, cardScheduleSkipped), Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
-		Title: i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name}), Body: i18n.T(l, "assistant-schedule.waiting_skipped_body")})
+		Title: skipTitle, Body: skipBody})
+	s.recordNotification(ctx, notificationEntry{
+		kind:      assistantwire.NotificationKindRoutinePush,
+		source:    cardScheduleSkipped,
+		title:     skipTitle,
+		body:      skipBody,
+		machineID: m.ID,
+		sessionID: t.RunSessionID,
+		taskID:    t.ID,
+		taskTitle: name,
+		runStatus: assistantwire.NotificationRunStatusSkipped,
+		space:     t.Space,
+	})
 }
 
 // waitKey names the wait session is in: the cards it waits on (their ids), else when it entered the state it is in.
@@ -2722,6 +2782,7 @@ func (s *Service) startScheduledRun(run ScheduleRun, t Task, m *Device) {
 	s.sched.mu.Unlock()
 	if t.Facts || t.Report {
 		s.briefSent(run)
+		s.writeAgedDecisionBrief(run, t)
 		s.writeRoutineContributionNotice(run, t)
 	}
 	if !t.pushesOnlyAsked() {
@@ -3303,7 +3364,7 @@ func taskPrompt(t Task, due, now time.Time, loc *time.Location, manual, kb, cont
 	r := prompts.TaskRun{Label: t.label(), TodoID: t.TodoID, Once: t.Repeat == repeatOnce, Interval: t.Repeat == repeatInterval, Due: due.In(loc),
 		Prompt: body, KBHint: kb && t.calendar() && t.PageID == "", KnowledgeDir: t.kbDir, Continued: continued,
 		PushAsked: t.pushesOnlyAsked() && t.PageID == "", InboxWorthy: t.inboxWorthy(), InboxEvery: t.inboxEvery(),
-		Facts: t.factsText, State: taskStatePrompt(t), PageHeader: t.pageHeader}
+		Facts: t.factsText, DirectionTodos: t.directionTodos, State: taskStatePrompt(t), PageHeader: t.pageHeader}
 	if r.Interval {
 		r.Every = everyText(t.EveryMinutes)
 	}

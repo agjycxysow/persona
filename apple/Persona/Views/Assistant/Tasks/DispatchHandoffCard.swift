@@ -96,11 +96,10 @@ struct DispatchHandoffCard: View {
         return .starting
     }
 
-    /// Why the Agent's turn was cut off, in words, while it is (the tray's `interrupted`: stopped on a turn error that is
-    /// not a usage limit, the task open); "" when the error says nothing readable; nil when it was not cut off.
+    /// The reason an open task's Agent was interrupted. Returns nil for usage limits and deferred work.
     nonisolated static func interruption(_ session: Session, closed: Bool) -> String? {
         let error = (session.turnError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !error.isEmpty, session.turnErrorKind != "usage_limit",
+        guard !closed, !error.isEmpty, session.turnErrorKind != "usage_limit", session.work?.deferred != true,
               session.state == .unread || session.state == .idle else { return nil }
         return TurnErrorReason.of(error) ?? error
     }
@@ -149,6 +148,9 @@ struct DispatchHandoffCardBody: View, Equatable {
                     badge
                 }
                 metaLine
+                if let note = entry.quotaNote {
+                    Text(note).font(Theme.Font.caption).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if entry.detailTodoID != nil {

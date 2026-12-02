@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 const runtimeCompactTestID = "agy-11111111-2222-3333-4444-555555555555"
@@ -428,5 +433,204 @@ func TestSilentRuntimeCompactionSettledByEventDespiteUnknownStatus(t *testing.T)
 	}
 	if n.runtimes.compacting(id) {
 		t.Fatal("compaction still reported running after settlement")
+	}
+}
+
+func TestAssistantRuntimeHandoffExtractsAgyCheckpointSummary(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	n, host, _ := runtimeCompactFixture(t)
+	conv := strings.TrimPrefix(runtimeCompactTestID, agyAgent+"-")
+	lines := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-30T10:00:00Z","content":"Old request"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T10:00:01Z","content":"Old answer"}`,
+		`{"step_index":2,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-30T10:00:02Z","content":"Older checkpoint summary"}`,
+		`{"step_index":3,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-30T10:00:03Z","content":"Middle request"}`,
+		`{"step_index":4,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-30T10:00:04Z","content":"  # Latest summary\nOpen work: finish PR.  "}`,
+		`{"step_index":5,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-30T10:00:05Z","content":"Recent question"}`,
+		`{"step_index":6,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T10:00:06Z","content":"Recent answer"}`,
+	}, "\n") + "\n"
+	agyTestFile(t, n.agyDataRoot(), conv, lines)
+
+	host.mu.Lock()
+	host.answer = func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{
+			{Seq: 1, Kind: proto.KindText, Role: "user", Text: "Old request"},
+			{Seq: 2, Kind: proto.KindText, Role: "assistant", Text: "Old answer"},
+			{Seq: 3, Kind: proto.KindNotice, Role: "system", Text: transcript.CompactedNotice, Compact: &proto.Compact{PreTokens: 1000}},
+			{Seq: 4, Kind: proto.KindText, Role: "user", Text: "Middle request"},
+			{Seq: 5, Kind: proto.KindNotice, Role: "system", Text: transcript.CompactedNotice, Compact: &proto.Compact{PreTokens: 2000}},
+			{Seq: 6, Kind: proto.KindText, Role: "user", Text: "Recent question"},
+			{Seq: 7, Kind: proto.KindText, Role: "assistant", Text: "Recent answer"},
+		}}, nil
+	}
+	host.mu.Unlock()
+
+	raw, err := nodeCall(t, n, "assistant.handoff", map[string]any{"session_id": runtimeCompactTestID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Handoff
+	want := Handoff{
+		Summary: "# Latest summary\nOpen work: finish PR.",
+		Recent: []HandoffTurn{
+			{Role: "user", Text: "Recent question"},
+			{Role: "assistant", Text: "Recent answer"},
+		},
+	}
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("handoff = %+v (raw %s), want %+v (err=%v)", got, raw, want, err)
+	}
+}
+
+func TestAssistantRuntimeHandoffClipsAgyCheckpointSummaryUTF8Bytes(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	n, host, _ := runtimeCompactFixture(t)
+	conv := strings.TrimPrefix(runtimeCompactTestID, agyAgent+"-")
+	bigSummary := strings.Repeat("界", 5000) // 15,000 UTF-8 bytes
+	line := fmt.Sprintf(`{"step_index":0,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-30T10:00:00Z","content":%q}`+"\n", bigSummary)
+	agyTestFile(t, n.agyDataRoot(), conv, line)
+
+	host.mu.Lock()
+	host.answer = func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{}}, nil
+	}
+	host.mu.Unlock()
+
+	raw, err := nodeCall(t, n, "assistant.handoff", map[string]any{"session_id": runtimeCompactTestID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Handoff
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Summary) == 0 || len(got.Summary) > handoffSummaryMaxBytes || !utf8.ValidString(got.Summary) || !strings.HasSuffix(got.Summary, "…") {
+		t.Fatalf("over-limit agy checkpoint was not safely truncated: bytes=%d valid=%v suffix=%v", len(got.Summary), utf8.ValidString(got.Summary), strings.HasSuffix(got.Summary, "…"))
+	}
+}
+
+func TestAssistantRuntimeHandoffRestoresTruncatedAgyCheckpointFromFullExport(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	n, host, _ := runtimeCompactFixture(t)
+	conv := strings.TrimPrefix(runtimeCompactTestID, agyAgent+"-")
+	middle := strings.Repeat("checkpoint detail ", 300)
+	fullSummary := "Header\n" + middle + "\nFooter"
+	preview := fmt.Sprintf("Header\n<truncated %d bytes>\nFooter", len(middle)+2)
+	const record = `{"step_index":0,"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","created_at":"2026-11-30T10:00:00Z","content":%q%s}` + "\n"
+	agyTestFile(t, n.agyDataRoot(), conv, fmt.Sprintf(record, preview, `,"truncated_fields":["content"]`))
+	agyTestWrite(t, filepath.Join(n.agyDataRoot(), "brain", conv, agyFullTranscriptPath), fmt.Sprintf(record, fullSummary, ""))
+
+	host.mu.Lock()
+	host.answer = func(string, json.RawMessage) (any, error) {
+		return map[string]any{"items": []proto.Item{}}, nil
+	}
+	host.mu.Unlock()
+
+	raw, err := nodeCall(t, n, "assistant.handoff", map[string]any{"session_id": runtimeCompactTestID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Handoff
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Summary != fullSummary {
+		t.Fatalf("truncated checkpoint was not restored from transcript_full.jsonl: got len=%d want len=%d", len(got.Summary), len(fullSummary))
+	}
+}
+
+// Only a silent (node-initiated) compaction keeps the published status at its pre-compaction idle/done value while the
+// runtime reports working (#14686). Silent gating follows main (#16628): an explicit assistant.compact, including the
+// manager's automatic main-conversation trigger, publishes the runtime's working status.
+func TestAssistantRuntimeCompactionKeepsSilentStatus(t *testing.T) {
+	n, _, push := runtimeCompactFixture(t)
+	id := runtimeCompactTestID
+	push(proto.StatusDone, 5, "")
+	_, host, ok := n.runtimes.rowOf(id)
+	if !ok {
+		t.Fatal("missing runtime owner")
+	}
+	unlock := n.typing.lock(id)
+	compaction, err := n.startRuntimeCompactionLocked(t.Context(), host, id, true, true, false)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	push(proto.StatusWorking, 5, "")
+	during := listed(t, n)[id]
+	if during.Compaction == nil || during.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("expected running compaction: %+v", during.Compaction)
+	}
+	if during.Status != proto.StatusDone {
+		t.Fatalf("silent runtime compaction leaked working status %q, want %q", during.Status, proto.StatusDone)
+	}
+	push(proto.StatusDone, 6, "")
+	select {
+	case <-compaction.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent compaction did not settle after the runtime finished")
+	}
+	waitFor(t, "silent compaction settled", func() bool {
+		got := listed(t, n)[id].Compaction
+		return got != nil && got.State == proto.CompactionDone && got.FinishedAt != nil
+	})
+}
+
+func TestAssistantRuntimeExplicitCompactionShowsWorking(t *testing.T) {
+	n, _, push := runtimeCompactFixture(t)
+	id := runtimeCompactTestID
+	push(proto.StatusDone, 5, "")
+	if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	push(proto.StatusWorking, 5, "")
+	during := listed(t, n)[id]
+	if during.Compaction == nil || during.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("expected running compaction: %+v", during.Compaction)
+	}
+	if during.Status != proto.StatusWorking {
+		t.Fatalf("explicit compaction status = %q, want %q", during.Status, proto.StatusWorking)
+	}
+	push(proto.StatusDone, 6, "")
+	waitFor(t, "explicit compaction settled", func() bool {
+		got := listed(t, n)[id].Compaction
+		return got != nil && got.State == proto.CompactionDone && got.FinishedAt != nil
+	})
+}
+
+func TestAssistantRuntimeCompactionForwardsEnvironment(t *testing.T) {
+	n, hub := runtimeNode(t)
+	assistantHub(hub)
+	cwd := prepareRuntimeAssistantEnvironment(t, n, false)
+	hello := assistantRuntimeHello()
+	hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
+	hello["caps"].(map[string]any)["assistant_environment"] = true
+	host := dialRuntime(t, n, hello)
+	id := runtimeCompactTestID
+	row := proto.Session{SessionID: id, Cwd: cwd, Status: proto.StatusDone, Rev: 3}
+	if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{row}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "runtime row listed", func() bool {
+		got, _, ok := n.runtimes.rowOf(id)
+		return ok && got.Rev == 3
+	})
+	if _, err := nodeCall(t, n, "assistant.compact", map[string]any{"session_id": id}); err != nil {
+		t.Fatal(err)
+	}
+	sends := host.got("session.send")
+	if len(sends) != 1 {
+		t.Fatalf("runtime sends: %d", len(sends))
+	}
+	env := runtimeAssistantEnvironment(t, sends[0])
+	wantEnv := n.assistantEnvForRuntime(n.runtimes.ownerOf(id), cwd, id)
+	if len(env) == 0 || !maps.Equal(env, wantEnv) {
+		t.Fatalf("compact env = %v, want %v", env, wantEnv)
+	}
+	if env["PERSONA_ASSISTANT_BIN"] != n.assistantBin(cwd) || env["PERSONA_SPACE"] != "main" {
+		t.Fatalf("compact env missing assistant paths/space: %v", env)
+	}
+	if runtime.GOOS != "windows" && (env["EXAMPLE_ACCOUNT"] != "2" || env["EXAMPLE_TOKEN"] != "fake-credential-handle=with-equals") {
+		t.Fatalf("compact env missing assistant credentials: %v", env)
 	}
 }

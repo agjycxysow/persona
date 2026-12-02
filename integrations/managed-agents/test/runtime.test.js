@@ -320,6 +320,26 @@ test('a session the server does not have is not_found and leaves nothing behind'
   assert.equal(rt.sessions.has('cloud.sesn-missing'), false)
 })
 
+test('session.image loads an unloaded session and cleans up missing session stubs', async (t) => {
+  const { ma, node, rt } = await fixture(t, { ma: { list: false } })
+  const s = ma.create({ title: 'Screenshot' })
+  ma.emit(s.id, {
+    type: 'user.message',
+    content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
+      { type: 'text', text: 'check this' },
+    ],
+  })
+  const sid = `cloud.${s.id}`
+  assert.equal(rt.sessions.has(sid), false)
+  const img = await node.peer.call('session.image', { session_id: sid, item_id: '1#0' })
+  assert.deepEqual(img, { mime: 'image/png', data: 'aGVsbG8=' })
+
+  const missing = await node.peer.call('session.image', { session_id: 'cloud.sesn-missing', item_id: '1#0' }).then(() => undefined, (e) => e)
+  assert.equal(missing?.code, 'not_found')
+  assert.equal(rt.sessions.has('cloud.sesn-missing'), false)
+})
+
 test('a wrong key is reported without the key, and nothing is listed', async (t) => {
   const ma = await startFakeMA({ key: 'right-key-123456' })
   t.after(() => ma.close())
@@ -340,7 +360,9 @@ test('a wrong key is reported without the key, and nothing is listed', async (t)
 test('start reconciles warm-container idle sessions with bounded concurrency before first push and falls back to created_at', async (t) => {
   const ma = await startFakeMA()
   t.after(() => ma.close())
-  const createdAt = '2026-11-23T09:15:00.000Z'
+  // Keep the recovered event timestamp inside the SDK's rolling recent window; the session metadata stays older,
+  // so the test still proves the event's created_at wins without depending on the wall-clock date it runs.
+  const createdAt = new Date(Date.now() - 60_000).toISOString()
   const createdIds = []
   for (let i = 0; i < 8; i++) {
     const s = ma.create({ title: `Warm ${i}` })

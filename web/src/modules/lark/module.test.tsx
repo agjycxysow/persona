@@ -38,6 +38,8 @@ const flush = async () => {
   for (let i = 0; i < 12; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 };
 const links = () => [...host.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.textContent?.trim() ?? "");
+// the pages under More, in their order (the sidebar's page list, SidebarPageList)
+const moreLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('[data-page-group="more"] a')].map((a) => a.textContent?.trim() ?? "");
 const sidebar = async () => {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
@@ -47,6 +49,7 @@ const MESSAGES = () => t("sidebar.nav_messages");
 beforeEach(() => {
   connectModuleHub(getState, subscribe);
   localStorage.clear();
+  localStorage.setItem("fold:pages:more", "0"); // More open: a page that waits under it is drawn
   forgetModuleSwitches();
   resetModulesForTest();
   chunk.mockClear();
@@ -70,7 +73,7 @@ afterEach(() => {
 });
 
 describe("first-class Messages and the optional lark module", () => {
-  it("shows Messages right after Inbox when enabled in Settings › Messages, independent of module.lark", async () => {
+  it("shows Messages first under More (it follows Inbox in the pages' order) when enabled in Settings › Messages, independent of module.lark", async () => {
     registerModule(counted());
     await sidebar();
     expect(links()).not.toContain(MESSAGES());
@@ -78,7 +81,7 @@ describe("first-class Messages and the optional lark module", () => {
     await flush();
     const pages = links();
     expect(pages).toContain(MESSAGES());
-    expect(pages.indexOf(MESSAGES())).toBe(pages.indexOf(t("sidebar.nav_inbox")) + 1);
+    expect(moreLinks()[0]).toBe(MESSAGES());
     expect(host.querySelector('a[href="/messages"]')).not.toBeNull();
     // Stays visible even when the hub publishes module flags without module.lark and without lark feature
     setState({ features: [MODULES_FEATURE, "starred_messages"], loaded: true });

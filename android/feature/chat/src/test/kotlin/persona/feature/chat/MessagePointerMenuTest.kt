@@ -158,7 +158,7 @@ class MessagePointerMenuTest {
                     MessageAction.Star, MessageAction.Unstar -> Unit
                     MessageAction.Forward -> assertEquals("forward:${target.id}", events.last())
                     MessageAction.Context -> assertEquals("context:${target.text}", events.last())
-                    MessageAction.Edit -> assertEquals("edit:${target.editText}", events.last())
+                    MessageAction.Edit, MessageAction.EditAsNew -> assertEquals("edit:${target.editText}", events.last())
                     MessageAction.Fork -> assertEquals("fork:${target.id}", events.last())
                     MessageAction.Rewind -> {
                         rule.onNodeWithText(resources.getString(R.string.chat_rewind_title)).assertExists()

@@ -120,23 +120,25 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 	}
 	var created *host.Created
 	if ws == "" { // a start's tab, as newTab's (startenv.go)
-		if created, err = createStartSpace(ctx, launch, cwd, filepath.Base(cwd)); err == nil && created.SlotID != "" {
+		if created, err = createStartSpaceWithDir(ctx, launch, n.dir, cwd, filepath.Base(cwd)); err == nil && created.SlotID != "" {
 			_ = renameSlot(ctx, launch, created.SlotID, tabLabel("", nil))
 		}
 	} else {
-		created, err = createStartSlot(ctx, launch, ws, cwd, tabLabel("", n.tabLabels(ctx, launch, ws)))
+		created, err = createStartSlotWithDir(ctx, launch, n.dir, ws, cwd, tabLabel("", n.tabLabels(ctx, launch, ws)))
 	}
 	if err != nil {
 		return nil, hostFailure(ctx, "terminal_open_failed", err)
 	}
 	pane := created.Pane.String()
-	n.forgetPane(pane)                 // a new tab, as newTab's: no older session's binding of its id stays
-	n.bindPane(pane, id)               // the pane is this session's before herdr or the extension says so
-	time.Sleep(300 * time.Millisecond) // the fresh shell loads ~/.zshrc; typed input is buffered either way
+	n.forgetPane(pane) // a new tab, as newTab's: no older session's binding of its id stays
+	if err := n.settleShell(ctx, pane); err != nil {
+		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)
+	}
 	shells := n.startPaneShells(ctx, launch, created)
 	if err := windowsPaneShellError(shells...); err != nil {
 		return nil, err
 	}
+	n.bindPane(pane, id) // the pane is this session's before herdr or the extension says so
 	cmd := n.agentStartCommand(shellQuote(n.bin)+" tab-start "+shellQuote(file), shellQuote, shells...)
 	if powerShellPane(shells...) {
 		done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)

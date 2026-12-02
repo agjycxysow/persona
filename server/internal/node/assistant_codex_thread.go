@@ -33,6 +33,11 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	if err := c.send(map[string]any{"jsonrpc": "2.0", "method": "initialized"}); err != nil {
 		return err
 	}
+	if c.p.agent == "codex" && c.p.model.Model == "" && (c.p.launcher == "" || c.p.launcher == "codex") {
+		if err := validateCodexConfigModel(firstNonEmpty(init.CodexHome, n.codexHome())); err != nil {
+			return err
+		}
+	}
 	// The extensions' skills are installed for Claude under .claude/skills (assistantLarkEnv); Codex reads the same format.
 	if err := c.call(ctx, "skills/extraRoots/set", map[string]any{"extraRoots": []string{filepath.Join(cwd, ".claude", "skills")}}, nil); err != nil {
 		n.logger.Printf("assistant codex: skills root: %v", err)
@@ -202,6 +207,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if turn != "" {
 		err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil)
 		if err == nil {
+			if c.p != nil {
+				c.p.printed()
+			}
 			return nil
 		}
 		n.logger.Printf("assistant codex %s: steer: %v; starting a turn instead", short(thread), err) // the turn just ended
@@ -240,6 +248,9 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if err := c.call(ctx, "turn/start", params, &res); err != nil {
 		return err
 	}
+	if c.p != nil {
+		c.p.printed()
+	}
 	n.ttft.arm(c.p.id, sentAt, res.Turn.ID)
 	c.mu.Lock()
 	if res.Turn.ID != "" && c.endedTurnID != res.Turn.ID {
@@ -261,12 +272,11 @@ func (c *codexConn) interrupt(ctx context.Context) error {
 			return err
 		}
 	}
-	c.cleanBackgroundTerminals(ctx)
-	return nil
+	return c.cleanBackgroundTerminals(ctx)
 }
 
 // cleanBackgroundTerminals asks Codex to stop PTY-hosted background terminals before the thread stops or restarts.
-func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) {
+func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -276,14 +286,17 @@ func (c *codexConn) cleanBackgroundTerminals(ctx context.Context) {
 	thread := c.threadID
 	c.mu.Unlock()
 	if thread == "" {
-		return
+		return nil
 	}
 	if err := c.call(ctx, "thread/backgroundTerminals/clean", map[string]any{"threadId": thread}, nil); err != nil {
 		c.p.ownerOr(c.n).logger.Printf("assistant codex %s: clean background terminals: %v", short(thread), err)
+		c.p.invalidateUpdateTasks()
+		return err
 	}
 	c.p.mu.Lock()
 	c.p.tasks = nil
 	c.p.mu.Unlock()
+	return nil
 }
 
 // compact asks Codex to compact the thread (the user's compaction, assistant_compact.go); it reports the end with

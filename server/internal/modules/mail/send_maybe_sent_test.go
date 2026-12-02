@@ -84,7 +84,7 @@ func sendVia(t *testing.T, addr string) error {
 	a := srv.testAccount()
 	a.SMTPHost, a.SMTPPort, a.SMTPSecurity = host, port, "none"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 	return s.Send(context.Background(), SendRequest{AccountID: "acc_test", To: []Address{{Email: "li@example.com"}}, Subject: "Queued", Text: "body"})
 }

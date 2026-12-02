@@ -16,6 +16,9 @@ class HubTerminalTransport(private val hub: OkHttpHubConnection) : TerminalTrans
     override fun subscribe(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean) =
         hub.send(subscribeMessage(key, epoch, after, size, takeover))
 
+    override fun subscribeFit(key: SessionKey, epoch: String?, after: Int, size: TerminalSize, takeover: Boolean) =
+        hub.send(subscribeMessage(key, epoch, after, size, takeover, fit = true))
+
     override fun unsubscribe(key: SessionKey) { hub.send(terminalMessage("terminal_unsubscribe", key)) }
 
     override fun input(key: SessionKey, text: String, size: TerminalSize?, scroll: Int,
@@ -47,11 +50,12 @@ internal fun terminalMessage(type: String, key: SessionKey, body: JsonObjectBuil
     put("type", type); put("machine_id", key.machineId); put("session_id", key.sessionId); body()
 }
 
-internal fun subscribeMessage(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean) =
+internal fun subscribeMessage(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean, fit: Boolean = false) =
     terminalMessage("terminal_subscribe", key) {
         epoch?.let { put("epoch", it); put("after_seq", after) }
         size?.let { grid(it) }
         if (takeover) put("takeover", true)
+        if (fit && size != null) put("fit", true)
     }
 
 internal fun inputMessage(key: SessionKey, text: String, size: TerminalSize?, scroll: Int,

@@ -20,8 +20,9 @@ vi.hoisted(() => {
 
 const captured = vi.hoisted(() => ({
   session: { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle" } as Session,
+  conn: "online" as "online" | "connecting" | "offline",
 }));
-const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, error: "", hasMore: false, streaming: "" }));
+const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, error: "", hasMore: false, streaming: "", streamEnded: false, streamEndedThrough: undefined as number | undefined }));
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("../../lib/store")>();
@@ -29,7 +30,7 @@ vi.mock("../../lib/store", async (importOriginal) => {
     ...store,
     getSession: () => captured.session,
     useStore: <T,>(select: (s: ReturnType<typeof store.getState>) => T) =>
-      select({ ...store.getState(), sessions: { hub: [captured.session] } }),
+      select({ ...store.getState(), conn: captured.conn, sessions: { hub: [captured.session] } }),
   };
 });
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
@@ -57,6 +58,8 @@ beforeEach(async () => {
   transcript.items = [{ id: "u1#0", seq: 1, role: "user", kind: "text", text: "What should I do today?", ts: "2026-11-13T01:00:00Z" }];
   transcript.loading = false;
   transcript.streaming = "";
+  transcript.streamEnded = false;
+  transcript.streamEndedThrough = undefined;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })));
   host = document.createElement("div");
   document.body.append(host);
@@ -238,7 +241,7 @@ describe("Agent chats never render duplicate competing Working… timers (#12380
     expect(workClocks()).toHaveLength(0);
   });
 
-  it("keeps the expandable live work summary when tool steps exist without rendering a second elapsed timer", async () => {
+  it("keeps the expandable live work summary when tool steps exist without duplicating foreground verb or elapsed timer", async () => {
     captured.session = { machine_id: "hub", session_id: "c1", title: "Agent", cwd: "/code", status: "working", state: "working", state_since: "2026-11-13T01:00:01Z", assistant: false } as Session;
     transcript.items = [
       { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Fix the bug", ts: "2026-11-13T01:00:00Z" },
@@ -248,9 +251,9 @@ describe("Agent chats never render duplicate competing Working… timers (#12380
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     expect(dockBar()).not.toBeNull();
-    expect(dockBar()?.querySelector("[data-running-verb]")?.textContent).toBe("正在工作…");
+    expect(dockBar()?.querySelector("[data-running-verb]")).toBeNull();
     expect(dockClocks()).toHaveLength(1);
-    expect(liveWorkLine()).not.toBeNull();
+    expect(liveWorkLine()?.textContent).toContain("正在工作…");
     expect(liveWorkLine()?.querySelector<HTMLButtonElement>(":scope > button")?.getAttribute("aria-expanded")).toBe("false");
     expect(workClocks()).toHaveLength(0);
   });
@@ -528,5 +531,160 @@ describe("foreground Stop and Esc are hidden when only background work remains",
     expect(host.querySelector("[data-queue-panel]")).toBeNull();
     resolveSend(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
     await flush();
+  });
+
+  it("never shows message feedback alongside a live work group when the echoed turn renders while state is still idle", async () => {
+    const { resetMessageFeedback } = await import("../../lib/message-send");
+    let resolveSend!: (r: Response) => void;
+    let clientMsgId = "";
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/messages") && init?.method === "POST") {
+        clientMsgId = JSON.parse(String(init.body ?? "{}")).client_msg_id ?? "";
+        return new Promise<Response>((res) => { resolveSend = res; });
+      }
+      return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    }));
+    captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle", capabilities: { send: true } } as Session;
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "What should I do today?", ts: "2026-11-13T01:00:00Z" },
+      { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Ready to help.", ts: "2026-11-13T01:00:00Z" },
+    ];
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    const box = composerInput()!;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(box, "Also check test coverage");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composer.send")}"]`)!.click();
+    });
+    await flush();
+    expect(clientMsgId).not.toBe("");
+    expect(sendFeedback()?.getAttribute("data-message-feedback")).toBe("sending");
+
+    resolveSend(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    await flush();
+    expect(sendFeedback()?.getAttribute("data-message-feedback")).toBe("processing");
+    expect(liveWorkLine()).toBeNull();
+
+    // Even when the echoed user item renders without clearing message-send first and session.state is still "idle",
+    // liveSeg takes ownership of the turn indicator so Processing… and Working… never overlap.
+    act(() => {
+      transcript.items = [
+        ...transcript.items,
+        { id: "u2#0", seq: 3, role: "user", kind: "text", text: "Also check test coverage", ts: new Date().toISOString() },
+      ];
+      root.render(<ChatView mid="hub" sid="c1" assistant />);
+    });
+    await flush();
+
+    expect(liveWorkLine()).not.toBeNull();
+    expect(sendFeedback()).toBeNull();
+    expect(host.querySelectorAll('[data-work-group="live"], [data-message-feedback]')).toHaveLength(1);
+    act(() => resetMessageFeedback());
+  });
+
+  it("Agent chats surface active action in stream while dock bar omits duplicate foreground verb and owns timer (Route 2)", async () => {
+    const { turnCapsule } = await import("./TurnStatusCapsule");
+    await turnCapsule.load();
+    captured.session = { machine_id: "hub", session_id: "c1", title: "Agent", cwd: "/code", status: "working", state: "working", state_since: "2026-11-13T01:00:01Z", assistant: false } as Session;
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Inspect and test", ts: "2026-11-13T01:00:00Z" },
+      { id: "t1#0", seq: 2, role: "assistant", kind: "tool_use", tool_name: "Read", tool_use_id: "call-1", tool_input: { file_path: "src/a.ts" }, ts: "2026-11-13T01:00:01Z" },
+      { id: "t1-r#0", seq: 3, role: "user", kind: "tool_result", tool_use_id: "call-1", text: "ok", ts: "2026-11-13T01:00:02Z" },
+      { id: "t2#0", seq: 4, role: "assistant", kind: "tool_use", tool_name: "Bash", tool_use_id: "call-2", tool_input: { command: "npm test" }, ts: "2026-11-13T01:00:03Z" },
+    ];
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+
+    expect(dockBar()?.querySelector("[data-running-verb]")).toBeNull();
+    expect(dockBar()?.querySelectorAll("[data-running-elapsed]")).toHaveLength(1);
+    const live = liveWorkLine();
+    expect(live?.textContent).toContain("正在运行 npm test");
+    expect(live?.querySelector(".chat-shimmer")).not.toBeNull();
+    expect(live?.textContent).not.toContain("读取 1 个文件");
+    expect(live?.textContent).not.toContain("运行 1 条命令");
+    expect(live?.textContent).not.toContain("正在工作…");
+    expect(live?.querySelector("[data-work-elapsed]")).toBeNull();
+  });
+});
+
+
+describe("previous reply translation while another turn starts (#19309)", () => {
+  it.each([true, false])("keeps translation through pending send and streaming (assistant=%s)", async (assistant) => {
+    const { setOutbox } = await import("../../lib/store");
+    const { outboxKey } = await import("../../lib/outbox");
+    const { setToken } = await import("../../lib/api");
+    setToken(`translation-19309-${assistant}`);
+    const translated = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      const isTranslation = String(url).endsWith("/translate/message");
+      if (isTranslation) translated();
+      return new Response(JSON.stringify(isTranslation ? { text: "Translated previous reply" } : {}),
+        { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", status: "idle", state: "idle" } as Session;
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "First question" },
+      { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Completed previous reply" },
+    ];
+    const draw = async () => {
+      await act(async () => {
+        root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />);
+        await vi.dynamicImportSettled();
+      });
+      await flush();
+      await act(async () => { await vi.dynamicImportSettled(); });
+    };
+    const previous = () => host.querySelector('[data-items="a1#0"]')?.closest("[data-segment]");
+    const toggle = () => previous()?.querySelector<HTMLButtonElement>('[data-reply-bar] button[aria-pressed]');
+    await draw();
+    expect(toggle()).toBeTruthy();
+    await act(async () => { toggle()!.click(); await vi.dynamicImportSettled(); });
+    await flush();
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    // A new prompt is still local; the transcript ends at the completed answer.
+    setOutbox(outboxKey("hub", "c1"), [{ id: "next-prompt", text: "Next question", images: [], at: Date.now(), state: "sending" }]);
+    await draw();
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    expect(toggle()?.disabled).toBe(false);
+    await act(async () => toggle()!.click());
+    expect(previous()?.textContent).toContain("Completed previous reply");
+    await act(async () => toggle()!.click());
+    expect(translated).toHaveBeenCalledTimes(1);
+    // The stream can beat the prompt's transcript echo. It belongs after the pending bubble,
+    // never inside the previous answer (including the end-marker / saved-item gap).
+    captured.session = { ...captured.session, status: "working", state: "working" } as Session;
+    transcript.streaming = "New words before the prompt echo";
+    await draw();
+    const pendingStream = host.querySelector('[data-answer="streaming"]');
+    expect(pendingStream?.textContent).toContain("New words before the prompt echo");
+    const pendingBubble = [...host.querySelectorAll("[data-user-bubble]")].at(-1)!;
+    expect(pendingBubble.compareDocumentPosition(pendingStream!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    transcript.streamEnded = true;
+    transcript.streamEndedThrough = 2;
+    captured.session = { ...captured.session, status: "idle", state: "idle" } as Session;
+    await draw();
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    expect(host.querySelector('[data-answer="streaming"]')?.textContent).toContain("New words before the prompt echo");
+    transcript.streamEnded = false;
+    transcript.streamEndedThrough = undefined;
+    // The next turn is echoed and streaming; the previous translation stays mounted.
+    setOutbox(outboxKey("hub", "c1"), []);
+    transcript.items = [...transcript.items, { id: "u2#0", seq: 3, role: "user", kind: "text", text: "Next question" }];
+    captured.session = { ...captured.session, status: "working", state: "working" } as Session;
+    transcript.streaming = "The next answer is growing";
+    await draw();
+    expect(host.querySelector('[data-answer="streaming"]')?.textContent).toContain("The next answer is growing");
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    await act(async () => toggle()!.click());
+    expect(previous()?.textContent).toContain("Completed previous reply");
+    await act(async () => toggle()!.click());
+    expect(previous()?.querySelector("[data-reply-translation]")?.textContent).toBe("Translated previous reply");
+    expect(translated).toHaveBeenCalledTimes(1);
   });
 });

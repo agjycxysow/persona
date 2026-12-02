@@ -888,7 +888,7 @@ export struct ExtensionView {
             .fontSize(Tokens.meta).fontWeight(FontWeight.Bold).width(160).padding(Tokens.gap), (column: Record<string, Object>, index: number) => String(index)) }
           ForEach(recordArrays(item['rows']), (row: Object[], rowIndex: number) => {
             Row() { ForEach(row, (cell: Object, cellIndex: number) => Text(typeof cell === 'string' ? cell as string : '')
-              .fontSize(Tokens.meta).width(160).padding(Tokens.gap).border({ width: Tokens.hairline, color: $r('sys.color.font_secondary') }), (cell: Object, cellIndex: number) => String(cellIndex) + ':' + JSON.stringify(cell)) }
+              .fontSize(Tokens.meta).width(160).padding(Tokens.gap).border({ width: Tokens.hairline, color: $r('sys.color.font_secondary') }), (cell: Object, cellIndex: number) => String(cellIndex) + ':' + String(cell)) }
           }, (_row: Object[], rowIndex: number) => String(rowIndex))
         }
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%')
@@ -914,12 +914,12 @@ export struct ExtensionView {
           Text('O ' + point.open + '   H ' + point.high + '   L ' + point.low + '   C ' + point.close + (point.volume ? '   V ' + point.volume : ''))
             .fontSize(Tokens.meta - 1).fontFamily('monospace').width('100%').wordBreak(WordBreak.BREAK_WORD)
         }.width('100%').padding(Tokens.gap).backgroundColor($r('sys.color.comp_background_secondary')),
-          (point: ExtensionChartRow, pointIndex: number) => String(pointIndex) + ':' + JSON.stringify(point))
+          (point: ExtensionChartRow, pointIndex: number) => String(pointIndex) + ':' + point.series + ':' + point.label + ':' + point.open + ':' + point.close)
       } else {
         ForEach(chartRows(item), (point: ExtensionChartRow, pointIndex: number) => Row({ space: Tokens.gap }) {
           Text(this.chartPointLabel(point)).fontSize(Tokens.meta - 1).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
           Text(point.value).fontSize(Tokens.meta - 1).textAlign(TextAlign.End).wordBreak(WordBreak.BREAK_WORD)
-        }.width('100%').padding({ top: Tokens.fine, bottom: Tokens.fine }), (point: ExtensionChartRow, pointIndex: number) => String(pointIndex) + ':' + JSON.stringify(point))
+        }.width('100%').padding({ top: Tokens.fine, bottom: Tokens.fine }), (point: ExtensionChartRow, pointIndex: number) => String(pointIndex) + ':' + point.series + ':' + point.label + ':' + point.value)
       }
       if (Wire.text(item, 'detail')) Text(Wire.text(item, 'detail')).fontSize(Tokens.meta).fontColor($r('sys.color.font_secondary'))
     }.width('100%').padding(Tokens.inset).backgroundColor($r('sys.color.comp_background_tertiary')).borderRadius(Tokens.gap)
@@ -1133,7 +1133,7 @@ export struct ExtensionView {
     if (this.lineResultValues(key, path.value).length) {
       Text(this.lineResultHeader(key, path.value)).fontSize(Tokens.meta).fontWeight(FontWeight.Medium).width('100%')
       ForEach(this.lineResultValues(key, path.value), (line: Object, index: number) => Text(String(Wire.number(this.matchingLineResult(key, path.value), 'start', 1) + this.lineResultOffset(key, path.value) + index) + '  ' + String(line))
-        .fontSize(Tokens.meta).fontFamily('monospace').width('100%'), (line: Object, index: number) => String(index) + ':' + JSON.stringify(line))
+        .fontSize(Tokens.meta).fontFamily('monospace').width('100%'), (line: Object, index: number) => String(index) + ':' + String(line))
       Row({ space: Tokens.gap }) {
         if (this.hasEarlierLineWindow(key, path.value)) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('back')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('back', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('back')).bindTips(tr('back')).onClick(() => this.moveLineWindow(key, path.value, false))
         if (this.hasMoreLineWindows(key, path.value)) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('more')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('more', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('more')).bindTips(tr('more')).onClick(() => this.moveLineWindow(key, path.value, true))
@@ -1173,7 +1173,7 @@ export struct ExtensionView {
   @Builder private diffExpandButtons(item: ExtensionViewRecord, key: string, hunk: number, direction: ExtensionDiffDirection) {
     ForEach(this.expandRequests(item).filter((request: ExtensionDiffExpandRequest) => request.hunk === hunk && request.direction === direction),
       (request: ExtensionDiffExpandRequest, index: number) => this.actionButton(UIUtils.makeBinding((): NativeActionButton => ({ action: Wire.object(item, 'expand'), key: key, title: tr('extension_ui_expand_diff') + ' ' + request.direction, event: 'press', role: '', summary: '', values: { path: request.path, hunk: String(request.hunk), direction: request.direction } }))),
-      (request: ExtensionDiffExpandRequest, index: number) => JSON.stringify(request))
+      (request: ExtensionDiffExpandRequest, _index: number) => request.path + ':' + String(request.hunk) + ':' + request.direction)
   }
   @Builder private diffView(item: ExtensionViewRecord, key: string) {
     Column({ space: Tokens.gap }) {
@@ -1196,7 +1196,7 @@ export struct ExtensionView {
             if (Array.isArray(hunk['lines'])) ForEach(objectValues(hunk['lines']), (line: Object, lineIndex: number) => {
               Text(diffLineText(line) || ' ').fontSize(Tokens.meta).fontFamily('monospace').wordBreak(WordBreak.BREAK_ALL).width('100%')
                 .fontColor($r(diffLineText(line).charAt(0) === '+' ? 'app.color.persona_brand' : diffLineText(line).charAt(0) === '-' ? 'app.color.persona_danger' : 'sys.color.font_primary'))
-            }, (line: Object, lineIndex: number) => String(lineIndex) + ':' + JSON.stringify(line))
+            }, (line: Object, lineIndex: number) => String(lineIndex) + ':' + diffLineText(line))
           }.width('100%').padding(Tokens.gap).backgroundColor($r('sys.color.comp_background_secondary'))
           if (Wire.has(item, 'expand') && !Wire.has(item, 'context')) this.diffExpandButtons(item, key, hunkIndex, 'down')
         }, (_hunk: Record<string, Object>, hunkIndex: number) => String(hunkIndex))

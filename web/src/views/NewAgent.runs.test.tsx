@@ -25,6 +25,7 @@ let root: Root;
 let host: HTMLDivElement;
 let closes: number;
 let started: number;
+let repoAvailable: boolean;
 const flush = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
 const tick = (ms = 0) => act(async () => {
   await vi.advanceTimersByTimeAsync(0);
@@ -36,6 +37,8 @@ const textarea = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
 const adds = () => calls.filter((c) => c.url.endsWith("/worktree/add"));
 const starts = () => calls.filter((c) => c.url.endsWith("/sessions"));
 const runsGroup = () => document.querySelector('[data-new-agent-runs] [role="radiogroup"]');
+const advancedButton = () => document.querySelector<HTMLElement>('[data-testid="new-agent-advanced"] > summary')!;
+const advancedOpen = () => advancedButton().parentElement!.hasAttribute("open");
 async function type(text: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), text);
@@ -69,7 +72,7 @@ beforeEach(async () => {
   resetRunner();
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-  calls = []; pending = []; closes = 0; started = 0;
+  calls = []; pending = []; closes = 0; started = 0; repoAvailable = true;
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL = vi.fn(() => "blob:synthetic-preview");
     static revokeObjectURL = vi.fn();
@@ -89,7 +92,7 @@ beforeEach(async () => {
     if (url.includes("/launchers/") && url.includes("/models")) return json({ agent: "claude", models: [{ id: "synthetic-model", name: "Synthetic model", efforts: ["low", "high"] }] });
     if (url.endsWith("/launchers")) return json({ launchers: [{ name: "claude", agent: "claude" }] });
     if (url.includes("/dirs?")) return json({ path: "/projects", entries: [] });
-    if (url.endsWith("/worktree/status")) return json({ path: call.body!.cwd, dirty: 0, unmerged: 0 });
+    if (url.endsWith("/worktree/status")) return json(repoAvailable ? { path: call.body!.cwd, dirty: 0, unmerged: 0 } : { dirty: 0, unmerged: 0 });
     if (url.endsWith("/worktree/add")) return new Promise<Response>((resolve) => pending.push({ ...call, answer: (value, status = 200) => resolve(json(value, status)) }));
     if (url.endsWith("/sessions")) {
       started++;
@@ -118,6 +121,71 @@ afterEach(async () => {
 });
 
 describe("New agent's Runs (#8916)", () => {
+  it("puts the task, target, model and attachments first with Advanced folded", async () => {
+    expect(document.activeElement).toBe(textarea());
+    expect(textarea().compareDocumentPosition(advancedButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(advancedOpen()).toBe(false);
+    expect(document.querySelector('[data-testid="new-agent-model"]')).not.toBeNull();
+    expect(document.querySelector(`[aria-label="${t("newagent.add_files")}"]`)).not.toBeNull();
+    const content = document.getElementById(advancedButton().getAttribute("aria-controls")!)!;
+    await click(advancedButton());
+    expect(advancedOpen()).toBe(true);
+    const folder = [...content.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === "/projects/demo");
+    expect(folder).toBeDefined();
+    await click(advancedButton());
+    expect(folder!.value).toBe("/projects/demo");
+  });
+
+  it("keeps custom branch, permission, effort and Runs after folding and sends them unchanged", async () => {
+    await click(advancedButton());
+    await worktreeOn();
+    const branch = document.querySelector<HTMLInputElement>("[data-worktree-branch]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(branch, "custom/branch");
+      branch.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(runsGroup()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]);
+    const permissions = document.querySelectorAll<HTMLButtonElement>(`[aria-label="${t("newagent.permission_mode")}"] [role="radio"]`);
+    await click(permissions[permissions.length - 1]);
+    const effort = document.querySelector<HTMLSelectElement>('[data-testid="new-agent-effort"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(effort, "high");
+      effort.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(advancedButton());
+    expect(advancedOpen()).toBe(false);
+    expect(advancedButton().textContent).toContain("custom/branch");
+    expect(advancedButton().textContent).toContain(t("newagent.advanced_runs", { count: 2 }));
+    await click(button(t("newagent.start_runs", { count: 2 })));
+    await flush();
+    expect(adds()[0]?.body?.branch).toBe("custom/branch-1");
+    await answer(pending[0], made(1));
+    expect(adds()[1]?.body?.branch).toBe("custom/branch-2");
+    await answer(pending[1], made(2));
+    expect(starts()).toHaveLength(2);
+    for (const call of starts()) expect(call.body).toMatchObject({ effort: "high", permission_mode: "bypassPermissions" });
+  });
+
+  it("drops an unavailable Worktree from the summary when the folder changes", async () => {
+    await click(advancedButton());
+    await worktreeOn();
+    const branch = document.querySelector<HTMLInputElement>("[data-worktree-branch]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(branch, "custom/branch");
+      branch.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(advancedButton().textContent).toContain("custom/branch");
+    const folder = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder === t("newagent.folder_placeholder"))!;
+    repoAvailable = false;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(folder, "/projects/not-a-repository");
+      folder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await tick(401);
+    expect(advancedButton().textContent).not.toContain("custom/branch");
+    expect(advancedButton().textContent).toContain("/projects/not-a-repository");
+  });
+
   it("offers Runs only with the worktree switch on, and with 1 starts exactly as before", async () => {
     await tick(401);
     expect(runsGroup()).toBeNull();

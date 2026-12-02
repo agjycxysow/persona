@@ -139,17 +139,22 @@ class ComposerMediaTest {
         clipboard.setPrimaryClip(ClipData.newPlainText("words", "just words"))
         images.changed()
         assertFalse(images.offered)
+        assertFalse(images.hasImage)
         val picture = ClipData(ClipDescription("shot", arrayOf("image/png")), ClipData.Item(Uri.parse("content://example.com/shot.png")))
         clipboard.setPrimaryClip(picture)
         images.changed()
         assertTrue(images.offered)
+        assertTrue(images.hasImage)
         images.dismiss()
         assertFalse(images.offered)
+        assertTrue("dismissing the chip keeps the clipboard picture available for explicit Ctrl+V", images.hasImage)
         images.refresh()
         assertFalse(images.offered)
+        assertTrue(images.hasImage)
         clipboard.setPrimaryClip(ClipData(ClipDescription("next", arrayOf("image/jpeg")), ClipData.Item(Uri.parse("content://example.com/next.jpg"))))
         images.changed()
         assertTrue(images.offered)
+        assertTrue(images.hasImage)
     }
 
     @Test fun aPictureLeftOnTheClipboardIsCopiedForTheDraft() {

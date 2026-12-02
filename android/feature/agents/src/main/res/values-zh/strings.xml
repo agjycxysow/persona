@@ -313,6 +313,8 @@
     <string name="agents_new_preset_left_out">此预设的以下设置无法在这里使用：</string>
     <string name="agents_new_opens_orca_chat">将以 %1$s 打开：这台电脑设为新建 Agent 以 Orca 聊天打开。</string>
     <string name="agents_new_opens_orca_chat_own">将以 %1$s 打开，使用 Orca 自己的模型：这台电脑设为新建 Agent 以 Orca 聊天打开。</string>
+    <string name="agents_new_host_dropped">%1$s 无法在 %2$s 中运行，已改用 %2$s 的默认设置。</string>
+    <string name="agents_new_error_host_launchers">未能读取 %1$s 的启动器，请重试</string>
     <string name="agents_new_preset_left_out_model">模型「%1$s」无法在这里使用，将按启动器的模型运行。</string>
     <string name="agents_new_preset_left_out_effort">思考强度「%1$s」无法在这里使用，将按启动器或模型自身的强度运行。</string>
     <string name="agents_new_type_other">其他 Agent</string>
@@ -580,6 +582,7 @@
     <string name="agents_menu_sort">排序：%1$s</string>
     <string name="agents_sort_state">状态优先</string>
     <string name="agents_sort_updated">最近更新</string>
+    <string name="agents_sort_structural">固定顺序</string>
     <string name="agents_empty_search_title">没有找到「%1$s」</string>
     <string name="agents_empty_search_hint">空间、标签、会话的标题和内容都能搜，换个词试试。</string>
     <string name="agents_empty_first_title">开始第一个开发会话</string>
@@ -802,4 +805,30 @@
     <string name="agents_worktree_branch_pattern">分支名称包含 Git 不允许的字符组合</string>
     <string name="agents_worktree_branch_edges">分支名称的开头或结尾格式无效</string>
     <string name="agents_worktree_branch_parts">分支名称的任意部分均不能以 . 开头或以 .lock 结尾</string>
+    <string name="agents_orch_section">Orchestrator</string>
+    <string name="agents_orch_planner">思考模型 (Planner)</string>
+    <string name="agents_orch_executor">执行模型 (Executor)</string>
+    <string name="agents_orch_planner_short">Planner</string>
+    <string name="agents_orch_executor_short">Executor</string>
+    <string name="agents_orch_role_effort">思考深度</string>
+    <string name="agents_orch_hint">为当前 Orchestrator 混合模型分别选择思考模型与执行模型；若模型包含多个思考深度档位，可单独选择对应深度。</string>
+    <string name="agents_orch_follow_default">跟随默认</string>
+    <string name="agents_orch_follow_resolved">跟随默认（%1$s）</string>
+    <string name="agents_orch_custom_action">输入自定义模型 ID…</string>
+    <string name="agents_orch_custom_placeholder">模型 ID（留空跟随默认）</string>
+    <string name="agents_orch_err_recursive">Planner 与 Executor 不能再选择 Orchestrator 模型。</string>
+    <string name="agents_orch_err_model_id">Orchestrator 角色模型 ID 格式无效。</string>
+    <plurals name="agents_agent_introduced_unread_hidden">
+        <item quantity="other">已隐藏 %d 个 Agent 引入会话</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_shown">
+        <item quantity="other">已显示 %d 个 Agent 引入会话</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_hint">
+        <item quantity="other">有 %d 个完成未看会话由 Agent 自行引入。</item>
+    </plurals>
+    <string name="agents_agent_introduced_unread_show">显示</string>
+    <string name="agents_agent_introduced_unread_hide">隐藏</string>
+    <string name="agents_agent_introduced_unread_enable">开启降噪</string>
+    <string name="agents_agent_introduced_unread_dismiss">关闭提示</string>
 </resources>

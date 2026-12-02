@@ -83,9 +83,9 @@ func TestFallbackJobStalled(t *testing.T) {
 	if f := p.wait("problem", 1); f["code"] != problemUpstreamFailed {
 		t.Fatalf("problem %v", f)
 	}
-	if !h.tr.jobsOf(extwire.TranscriptionLive)[0].over() {
-		t.Fatal("the stalled job is still open")
-	}
+	// The manager closes the job's connection as it reports the problem; the fake marks the job over once its handler
+	// sees the connection end, a moment later. Wait for that, not for the problem alone.
+	waitFor(t, "the stalled job closed", func() bool { return h.tr.jobsOf(extwire.TranscriptionLive)[0].over() })
 	waitFor(t, "the fallback", func() bool { return h.transcription(meetingRec)["fallback"] == true })
 	waitFor(t, "the phone's line", func() bool { return slices.Contains(lineTexts(h.lines(meetingRec)), "Phone text.") })
 }

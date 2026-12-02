@@ -29,6 +29,8 @@ const moduleCatalogs: Record<string, Record<string, () => Promise<Catalog>>> = {
   recording: import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-recording" }),
   lark: import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-lark" }),
   "screen-share": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-screen-share" }),
+  "weekly-review": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-weekly-review" }),
+  "execution-pools": import.meta.glob<Catalog>("./src/i18n/locales/*/_meta.json", { query: "?catalog=module-execution-pools" }),
 };
 /** flatten() over a language's namespace files of one kind, keyed like the import form's entries. The files are read
  *  from disk, not through an eager import.meta.glob: that made ~900 JSON modules, the slowest import of the suite. */
@@ -39,7 +41,7 @@ function expected(lang: string, kind: "client" | "admin"): Record<string, string
   const read = (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, string>;
   const resources = Object.fromEntries(files.map((name) => [`./${name}`, read(name)]));
   if (kind === "client") {
-    for (const id of ["office", "mail"]) {
+    for (const id of ["office", "mail", "execution-pools"]) {
       resources[`./${id}.json`] = JSON.parse(readFileSync(join(dir, "../../../modules", id, "locales", lang, `${id}.json`), "utf8"));
     }
   }

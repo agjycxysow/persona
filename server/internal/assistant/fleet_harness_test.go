@@ -34,6 +34,7 @@ type fleetDevs struct {
 	accounts     []proto.UsageAccount   // what UsageAccounts answers (candidate_headroom_test.go)
 	gatewayRetry func(source, provider string, now time.Time) time.Time
 	gateways     proto.GatewayAccounts
+	gatewayURLs  map[string]string // source id → gateway base URL (UsageGatewaySourceForURL)
 	// attention is every Persona Link summary handed over (SetAttention), in order.
 	attention []link.Attention
 	// linkDesktop: the manager has a Persona Link desktop; confirmed: the cards its app confirmed it handed to
@@ -291,6 +292,26 @@ func (d *fleetDevs) UsageGatewayAccounts() proto.GatewayAccounts {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.gateways
+}
+
+func (d *fleetDevs) UsageGatewaySourceForURL(baseURL string) (string, bool) {
+	want := normalGatewayEndpoint(baseURL)
+	if want == "" {
+		return "", false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	matched := ""
+	for src, raw := range d.gatewayURLs {
+		if normalGatewayEndpoint(raw) != want {
+			continue
+		}
+		if matched != "" && matched != src {
+			return "", false
+		}
+		matched = src
+	}
+	return matched, matched != ""
 }
 
 func (d *fleetDevs) GatewayRetryAt(source, provider string, now time.Time) time.Time {
@@ -679,13 +700,13 @@ type fleetTest struct {
 }
 
 // newFleetTest is a manager carrying the machine "mac" (named "Mac") with a store, on a fake hub.
-func newFleetTest(t *testing.T) *fleetTest {
+func newFleetTest(t *testing.T, modulesOff ...string) *fleetTest {
 	t.Helper()
 	f := newFakeHub()
 	d := newFleetDevs()
 	d.add("mac", "Mac")
 	st := newFleetMem()
-	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d})
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d, ModulesOff: modulesOff})
 	return &fleetTest{t: t, s: s, d: d, f: f, st: st}
 }
 

@@ -12,7 +12,7 @@ on:
       lane:
         description: Apple platform lane
         type: choice
-        options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic]
+        options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]
         default: ios
         required: true
 permissions:
@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   apple:
-    if: inputs.lane != 'ios18' && inputs.lane != 'ios-core-only'
+    if: inputs.lane != 'ios18' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'
     name: ${{ inputs.lane == 'packages' && 'Native package tests (Xcode 26.0)' || inputs.lane == 'ios-build' && 'Unsigned iOS and Watch build (Xcode 26.0)' || inputs.lane == 'ios-focused' && 'Focused iOS and About tests (Xcode 26.0)' || inputs.lane == 'ios-regressions' && 'iOS stack and Live Activity regressions (Xcode 26.0)' || inputs.lane == 'ios-model-picker' && 'iOS Assistant model picker regressions (Xcode 26.0)' || inputs.lane == 'ios-ipad-diagnostic' && 'Regular iPad app-host launch diagnostics (Xcode 26.0)' || 'iOS, Watch and HTML tests (Xcode 26.0)' }}
     runs-on: macos-26
     timeout-minutes: 120
@@ -70,6 +70,46 @@ jobs:
         with:
           name: apple-${{ inputs.lane }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/persona-apple-diagnostics-${{ inputs.lane }}-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 7
+  vision:
+    if: inputs.lane == 'vision'
+    name: Vision Pro build and smoke (Xcode 26.0.1)
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Initialize pinned visionOS toolchain
+        run: |
+          source scripts/ci/common.sh
+          ci_run 'Select visionOS Xcode' 60 sudo xcode-select --switch "$DEVELOPER_DIR"
+          ci_run 'Initialize visionOS platform services' 900 sudo env DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -runFirstLaunch
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Run Vision Pro smoke
+        env:
+          CI_APPLE_DIAGNOSTICS: ${{ runner.temp }}/persona-vision-diagnostics
+        run: scripts/ci/apple.sh vision
+      - name: Upload Vision Pro smoke screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: persona-vision-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/persona-vision-diagnostics/vision-demo.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Vision Pro failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: persona-vision-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/persona-vision-diagnostics
           if-no-files-found: warn
           retention-days: 7
   ios-core-only:

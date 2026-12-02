@@ -169,7 +169,7 @@ struct ConnectionDetails: View {
             stalled ? String(localized: "The network is slow: the hub hasn't responded for several seconds. Waiting for it.")
                 : String(localized: "You're online but can't reach the hub (the hub machine may be off, asleep, or offline). Persona keeps retrying automatically.")
         case .updating: String(localized: "Connected. Catching up on messages and pending requests from while you were disconnected.")
-        case .rejected: String(localized: "The hub no longer accepts this device's credentials. They may have been revoked in Settings › Devices, or the last pairing didn't finish. Generate a new pairing code on the hub machine and scan it again to fix it.")
+        case .rejected: String(localized: "The hub no longer accepts this device's credentials. They may have been revoked in Devices settings (under Advanced › Devices & Pairing on Apple, or Advanced on Web), or the last pairing didn't finish. Generate a new pairing code on the hub machine and scan it again to fix it.")
         }
     }
 

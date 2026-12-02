@@ -121,6 +121,9 @@ func (s *Service) supervisedDecisionCandidates(supervisorID string) []Todo {
 			ownerDecisionReturned(t.Supervision) {
 			continue
 		}
+		if _, findingDrop := findingDropID(a.Reason); findingDrop {
+			continue
+		}
 		out = append(out, t)
 	}
 	return out
@@ -184,7 +187,8 @@ func (s *Service) settleSupervisorChoice(ctx context.Context, key [3]string, p s
 	if label == "" {
 		return
 	}
-	if _, err := s.chooseOptionLocked(ctx, id, p.asked.UTC().Format(timeKeyLayout), label); err != nil {
+	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants.
+	if _, err := s.chooseOptionLocked(withoutCompositeOneShot(ctx), id, p.asked.UTC().Format(timeKeyLayout), label); err != nil {
 		s.logf("task %s: decision: deliver supervisor choice: %v", id, err)
 	}
 }

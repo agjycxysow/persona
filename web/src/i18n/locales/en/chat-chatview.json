@@ -25,6 +25,7 @@
   "waiting_for_hub": "Waiting for the hub to come back",
   "view_only": "This session is view-only",
   "ask_placeholder": "What can {name} do for you today?",
+  "reply_placeholder": "Reply to {name}…",
   "resume_placeholder": "Sending a message resumes this session on the computer…",
   "agent_placeholder": "What shall we work on today?",
   "queue_placeholder": "Add more (queued until it finishes)",
@@ -108,5 +109,7 @@
   "export": "Export Conversation…",
   "side_sessions_count": "Side sessions ({count})",
   "side_sessions_needs_you": "A side session needs you",
-  "open_agent_page": "Open Agent page"
+  "open_agent_page": "Open Agent page",
+  "ask_on_side": "Ask on the side…",
+  "readonly_session_notice": "Temporary read-only view. Sign in to send messages."
 }

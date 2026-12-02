@@ -349,7 +349,7 @@ export struct LiveViewSettingsCard {
         Row({ space: 10 }) {
           Button(tr('live_view_test_publish'), { type: ButtonType.Capsule })
             .layoutWeight(1)
-            .height(42)
+            .height(Tokens.controlBar)
             .fontSize(Tokens.interfaceFontVp(14, this.env.fontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(Colors.onAction)
@@ -371,7 +371,7 @@ export struct LiveViewSettingsCard {
             .id('live_view.test.publish')
           if (this.liveView.active) {
             Button(tr('live_view_test_stop'), { type: ButtonType.Capsule })
-              .height(42)
+              .height(Tokens.controlBar)
               .padding({ left: 16, right: 16 })
               .fontSize(Tokens.interfaceFontVp(14, this.env.fontScale))
               .fontWeight(FontWeight.Medium)

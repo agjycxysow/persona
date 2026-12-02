@@ -16,9 +16,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.navigation.MessageJumps
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
@@ -117,6 +119,10 @@ internal fun ChatHeader(
     onOpenSubagentsHandled: () -> Unit = {},
     /** Reports when Session Overview is open so child sessions can refresh on demand. */
     onOverviewVisible: (Boolean) -> Unit = {},
+    assistantManagement: AssistantManagement? = null,
+    topicsState: ConversationTopicsUiState? = null,
+    topicsActions: ConversationTopicsActions? = null,
+    onJumpToMessage: ((String) -> Unit)? = null,
     hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
@@ -155,6 +161,17 @@ internal fun ChatHeader(
     val peers = remember(session, sessions) { spaceCompanions(session, sessions) }
     val places = remember(session, peers) { companionPlaces(session, peers) }
     val subagentRollup = remember(session, childRows) { session?.let { childRollup(it, childRows) } }
+    val topicsController = rememberConversationTopicsController(
+        session = session?.key,
+        isAssistant = session?.assistant == true && topicsState == null,
+        api = assistantManagement,
+        connection = overviewConnection,
+        features = LocalHubFeatures.current,
+    )
+    val observedTopicsState = topicsController?.state?.collectAsStateWithLifecycle()?.value
+    val effectiveTopicsState = topicsState ?: observedTopicsState ?: ConversationTopicsUiState.Hidden
+    val effectiveTopicsActions = topicsActions ?: topicsController?.actions() ?: ConversationTopicsActions()
+    val topicsBadge = effectiveTopicsState.toBadge()
     val subagentOpener = onOpenSubagent ?: onOpenSession
     val linkTitle = connectionTitle(connection)
     val online = connection == null || connection == ConnectionState.Online
@@ -242,6 +259,10 @@ internal fun ChatHeader(
                 badge = subagentRollup.kind == ChildRollupKind.NeedsYou,
                 count = subagentRollup.count,
             )
+        }
+        // Conversation Topics entry badge (Assistant conversations only; zero presence when empty or unavailable).
+        if (session?.assistant == true) {
+            ConversationTopicsEntryButton(topicsBadge, onClick = { scrollToSubagents = false; dialog = "info" })
         }
         actions()
         // The permission mode, always in view and changed here (#3957, iOS #3719).
@@ -434,6 +455,9 @@ internal fun ChatHeader(
                 onOpenBackground = onOpenBackgroundDestination,
                 onStopLoop = onStopLoop,
                 preferHerdrTabName = preferHerdrTabName,
+                topicsState = effectiveTopicsState,
+                topicsActions = effectiveTopicsActions,
+                onJumpToMessage = onJumpToMessage ?: { itemId -> MessageJumps.request(target.machineId, target.sessionId, itemId) },
                 onDismiss = {
                     savedOverviewIndex = 0
                     savedOverviewOffset = 0

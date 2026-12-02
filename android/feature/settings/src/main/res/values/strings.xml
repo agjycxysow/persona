@@ -11,8 +11,15 @@
     <string name="settings_sidebar">Sidebar</string>
     <string name="settings_sidebar_separate">Separate</string>
     <string name="settings_sidebar_merged">Merged</string>
+    <string name="settings_sidebar_auto_hint">Automatic until you choose: Merged on tablets and unfolded foldables, Separate on phones.</string>
+    <string name="settings_sidebar_icons">Sidebar icons</string>
+    <string name="settings_sidebar_icons_monochrome">Monochrome</string>
+    <string name="settings_sidebar_icons_colored">Colored</string>
+    <string name="settings_sidebar_icons_hint">Monochrome draws sidebar page icons in neutral ink, as before. Colored gives each page its own color. Saved on this device only.</string>
     <string name="settings_needs_you_auto_open">Auto-open \"Needs you\" on entering main chat</string>
     <string name="settings_needs_you_auto_open_hint">Open the tray when entering Main chat with waiting items. The count capsule always stays available for manual opening.</string>
+    <string name="settings_return_key_sends">Return Key Sends</string>
+    <string name="settings_return_key_sends_hint">Send with Return; Shift-Return starts a new line</string>
     <string name="settings_agent_icons">Agent icons</string>
     <string name="settings_agent_icon_backdrop_bare">Bare</string>
     <string name="settings_agent_icon_backdrop_circle">Circle</string>

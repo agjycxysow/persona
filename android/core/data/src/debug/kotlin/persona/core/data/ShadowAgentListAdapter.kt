@@ -211,14 +211,17 @@ private fun CoreProjection.toAndroidIdentities(): CoreProjection {
 }
 
 private fun unsupported(input: AgentListAdapter.Input): String? = when {
-    input.settings.heldSeen.isNotEmpty() -> "held-set-scope"
     input.settings.grouping !in listOf(AgentGrouping.State, AgentGrouping.Space, AgentGrouping.Machine,
         AgentGrouping.Repo, AgentGrouping.MachineSpace) -> "unsupported-grouping"
+    input.settings.sort == persona.core.domain.sort.AgentSort.Structural -> "unsupported-sort"
+    input.settings.spaceOrder != null && input.settings.grouping in listOf(AgentGrouping.Space, AgentGrouping.MachineSpace) ->
+        "unsupported-space-order"
     input.settings.quick !in listOf(AgentQuickFilter.All, AgentQuickFilter.NeedsYou, AgentQuickFilter.Unread,
         AgentQuickFilter.Working, AgentQuickFilter.BackgroundWaiting) -> "unsupported-quick-filter"
     input.settings.queryAncestors.isNotEmpty() -> "unsupported-query-ancestors"
     input.settings.includeCodexHistory -> "unsupported-history"
     input.settings.hideBotmux -> "unsupported-botmux"
+    !input.settings.revealAgentIntroducedUnread && input.settings.hideAgentIntroducedUnreadHubs.isNotEmpty() -> "unsupported-agent-introduced-hubs"
     input.settings.hierarchy && input.sessions.any { it.hierarchyKnown || it.session.foldedUnder != null || it.session.children != null } ->
         "unsupported-hierarchy"
     input.settings.grouping in listOf(AgentGrouping.Repo, AgentGrouping.MachineSpace) &&

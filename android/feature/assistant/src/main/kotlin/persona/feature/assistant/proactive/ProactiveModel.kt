@@ -75,7 +75,7 @@ internal fun normalizeDays(days: List<Int>): List<Int> =
 
 /** How a task repeats (the hub's `repeat`). */
 internal enum class TaskRepeat(val wire: String) {
-    Once(ScheduledTask.ONCE), Daily(ScheduledTask.DAILY), Interval(ScheduledTask.INTERVAL);
+    Once(ScheduledTask.ONCE), Daily(ScheduledTask.DAILY), Interval(ScheduledTask.INTERVAL), Cron(ScheduledTask.CRON);
     companion object { fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: Once }
 }
 
@@ -106,6 +106,7 @@ internal data class TaskDraft(
     val permissionMode: String = "",
     val push: String = "",
     val inbox: String = "",
+    val cron: String = "",
 ) {
     val pushesOnlyAsked: Boolean get() = push == ScheduledTask.PUSH_ASKED
     /** "Push when done" set to [value]: only its alerts leaves "Continue the original chat" (the hub runs such a task in its own conversation). */
@@ -117,26 +118,35 @@ internal data class TaskDraft(
         TaskRepeat.Once -> at != null
         TaskRepeat.Daily -> validTime(normalizeTime(time))
         TaskRepeat.Interval -> everyMinutes in IntervalRange
+        TaskRepeat.Cron -> isValidCronExpression(cron)
     }
     val valid: Boolean get() = titled && prompt.isNotBlank() && timed
-    fun normalized() = copy(title = title.trim(), prompt = prompt.trim(), time = normalizeTime(time), weekdays = normalizeDays(weekdays))
+    fun normalized() = copy(
+        title = title.trim(),
+        prompt = prompt.trim(),
+        time = normalizeTime(time),
+        weekdays = normalizeDays(weekdays),
+        cron = cron.trim(),
+    )
     /** Only what the rule uses counts: another rule's leftover fields do not make a change. */
     private fun key() = normalized().let {
         it.copy(
             at = it.at.takeIf { _ -> repeat == TaskRepeat.Once },
-            time = it.time.takeIf { repeat == TaskRepeat.Daily } ?: "",
-            weekdays = it.weekdays.takeIf { repeat == TaskRepeat.Daily }.orEmpty(),
-            everyMinutes = it.everyMinutes.takeIf { repeat == TaskRepeat.Interval } ?: 0,
+            time = it.time.takeIf { _ -> repeat == TaskRepeat.Daily } ?: "",
+            weekdays = it.weekdays.takeIf { _ -> repeat == TaskRepeat.Daily }.orEmpty(),
+            everyMinutes = it.everyMinutes.takeIf { _ -> repeat == TaskRepeat.Interval } ?: 0,
+            cron = it.cron.takeIf { _ -> repeat == TaskRepeat.Cron } ?: "",
         )
     }
     /** Same schedule and words, ignoring surrounding spaces, "9:00" against "09:00" and how "every day" is spelled. */
     fun sameAs(other: TaskDraft) = key() == other.key()
 
-    /** Switching to "Once" picks the next full hour an hour from now; to "Every", half an hour (iOS does the same). */
+    /** Switching to "Once" picks the next full hour an hour from now; to "Every", half an hour; to "Cron", weekdays at 09:00. */
     fun repeating(next: TaskRepeat, now: Instant, zone: ZoneId): TaskDraft = copy(
         repeat = next,
         at = if (next == TaskRepeat.Once && (at == null || at.isBefore(now))) nextHour(now, zone) else at,
         everyMinutes = if (next == TaskRepeat.Interval && everyMinutes !in IntervalRange) DefaultInterval else everyMinutes,
+        cron = if (next == TaskRepeat.Cron && cron.isBlank()) DefaultCronExpression else cron,
     )
 }
 
@@ -163,6 +173,7 @@ internal fun ScheduledTask.draft() = TaskDraft(
     time = normalizeTime(time?.takeIf { it.isNotBlank() } ?: "09:00"), weekdays = weekdays,
     everyMinutes = everyMinutes.takeIf { it > 0 } ?: DefaultInterval, enabled = enabled,
     continues = !sessionId.isNullOrBlank(), permissionMode = permissionMode.orEmpty(), push = push.orEmpty(), inbox = inbox.orEmpty(),
+    cron = cron.orEmpty(),
 )
 
 /**
@@ -172,12 +183,17 @@ internal fun ScheduledTask.draft() = TaskDraft(
 internal fun ScheduledTask.applying(draft: TaskDraft): ScheduledTask = draft.normalized().let {
     copy(
         title = it.title, prompt = it.prompt, repeats = it.repeat.wire,
-        at = when (it.repeat) { TaskRepeat.Once -> it.at?.toString(); TaskRepeat.Interval -> at; TaskRepeat.Daily -> null },
+        at = when (it.repeat) { TaskRepeat.Once -> it.at?.toString(); TaskRepeat.Interval -> at; TaskRepeat.Daily, TaskRepeat.Cron -> null },
         time = it.time.takeIf { _ -> it.repeat == TaskRepeat.Daily }, weekdays = if (it.repeat == TaskRepeat.Daily) it.weekdays else emptyList(),
         everyMinutes = if (it.repeat == TaskRepeat.Interval) it.everyMinutes else 0, enabled = it.enabled,
         sessionId = sessionId.takeIf { _ -> it.continues && !it.pushesOnlyAsked }, permissionMode = it.permissionMode.ifBlank { null },
         push = it.push.takeIf { p -> p.isNotEmpty() || push != null },
         inbox = it.inbox.takeIf { p -> p.isNotEmpty() || inbox != null },
+        cron = when {
+            it.repeat == TaskRepeat.Cron -> it.cron
+            repeats == ScheduledTask.CRON || cron != null -> ""
+            else -> null
+        },
     )
 }
 
@@ -197,6 +213,7 @@ internal fun ScheduledTask.patched(from: TaskDraft, to: TaskDraft): ScheduledTas
         everyMinutes = if (ruleChanged) after.everyMinutes else pick { it.everyMinutes },
         enabled = pick { it.enabled }, continues = pick { it.continues }, permissionMode = pick { it.permissionMode }, push = pick { it.push },
         inbox = pick { it.inbox },
+        cron = if (ruleChanged) after.cron else pick { it.cron },
     ))
     // Unlike the other task fields, the hub's contract is to send inbox only when this edit changed it.
     return patched.copy(inbox = patched.inbox.takeIf { before.inbox != after.inbox })
@@ -263,7 +280,7 @@ internal data class ProactiveState(
     val shownTasks: List<ScheduledTask>? get() = tasks.value?.let { list ->
         pending.fold(list) { tasks, pending -> tasks.map { if (it.id == pending.change.id) it.copy(enabled = pending.change.enabled) else it } }
     }
-    /** Scheduled tasks: daily and interval ones, in the hub's order. */
+    /** Scheduled tasks: daily, interval and cron ones, in the hub's order. */
     val repeating: List<ScheduledTask>? get() = shownTasks?.filter { it.repeat != TaskRepeat.Once }
     /** One-off follow-ups: soonest first. */
     val oneOff: List<ScheduledTask>? get() = shownTasks?.filter { it.repeat == TaskRepeat.Once }

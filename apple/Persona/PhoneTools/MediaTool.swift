@@ -412,6 +412,7 @@ enum MediaAccess {
         case .granted, .limited, .notNeeded: return
         case .denied: throw ToolFailure(.denied, "Apple Music")
         case .notDetermined: throw ToolFailure(.denied, "Apple Music access has not been requested yet")
+        case .unavailable: throw ToolFailure(.unavailable, "Apple Music is not available on this device")
         }
     }
 }

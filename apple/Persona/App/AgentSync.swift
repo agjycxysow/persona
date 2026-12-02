@@ -13,6 +13,15 @@ import PersonaWire
 @MainActor
 final class AgentSync {
     static let shared = AgentSync()
+    private static weak var started: AgentSync?
+
+    /// A newly opened or forgotten chat owns its cache. Do not initialize the warmer just to cancel a pull.
+    static func stopDiskPull(_ key: SessionKey) { started?.running[key]?.cancel() }
+
+    static func stopDiskPulls(in groups: Set<String>) {
+        guard let started else { return }
+        for (key, task) in started.running where groups.contains(key.group) { task.cancel() }
+    }
 
     /// The app's model (the sync scenarios hand it theirs, PersonaTests/Sync).
     var model: () -> AppModel = { AppModel.shared }
@@ -53,6 +62,7 @@ final class AgentSync {
         saved = synced
         // Where it was kept before 2026-11-01: the recent chats are pulled once more.
         UserDefaults.standard.removeObject(forKey: "agentSync.revs")
+        Self.started = self
     }
 
     /// The disk cache was cleared: pull everything recent again.
@@ -324,7 +334,7 @@ final class AgentSync {
         guard let api = model.api(key.group) else { return .failed(refused: false) }
 
         do {
-            try await Self.pullToDisk(key, api, cacheFolder: model.stateFolder)
+            try await pullToDisk(key, api, cacheFolder: model.stateFolder)
             return .pulled
         } catch let error where Task.isCancelled || error.isCancellation {
             return .stopped
@@ -356,36 +366,52 @@ final class AgentSync {
     /// No store in memory: update the disk cache the chat will open from (decoding and writing off the main thread).
     /// What comes after the cache's `covered` is added when it continues it; anything else (a capped catch-up, a
     /// replaced transcript) writes the latest page instead. Not cancelled once it writes: a file is never left half done.
-    private nonisolated static func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?) async throws {
-        let cached = await Task.detached(priority: .utility) { ChatCache.load(key, in: cacheFolder) }.value
+    private func pullToDisk(_ key: SessionKey, _ api: APIClient, cacheFolder: URL?) async throws {
+        let cached = await withCheckedContinuation { continuation in
+            CacheWrites.enqueue { continuation.resume(returning: ChatCache.load(key, in: cacheFolder)) }
+        }
+        try checkDiskPull(key, api)
         if let cached, let covered = cached.covered ?? cached.items.last?.seq {
             let r = try await api.items(key, afterSeq: covered)
             let sameFile = r.history == nil || cached.history == nil || r.history == cached.history
             if sameFile && r.moreAfter != true && (r.fromSeq ?? covered) <= covered {
                 if r.items.isEmpty && r.toSeq == nil { return }
-                try Task.checkCancellation()
-                await Task.detached(priority: .utility) {
+                let snapshot = await Task.detached(priority: .utility) {
+                    () -> (items: [Item], hasMore: Bool, history: String?, covered: Int)? in
                     let have = Set(cached.items.map(\.id))
                     let all = ChatStore.ordered(cached.items + ChatStore.withImageRefs(r.items, key).filter { !have.contains($0.id) })
                     let tail = ChatCache.tail(all, turns: 2)
                     let hasMore = cached.hasMore || tail.count < all.count
                     let history = r.history ?? cached.history
-                    // Nothing it shows changed (lines it already had, or none to show): the file stays. Its `covered`
-                    // lags then, and the next pull or the chat's subscription asks from there, which only costs a request.
-                    guard !AgentSync.unchanged(cached, items: tail, hasMore: hasMore, history: history) else { return }
-                    ChatCache.save(key, items: tail, hasMore: hasMore,
-                                   history: history, covered: max(covered, r.toSeq ?? all.last?.seq ?? covered), in: cacheFolder)
+                    // With nothing new to show the next read can safely replay from the saved cursor.
+                    guard !Self.unchanged(cached, items: tail, hasMore: hasMore, history: history) else { return nil }
+                    return (tail, hasMore, history, max(covered, r.toSeq ?? all.last?.seq ?? covered))
                 }.value
+                try checkDiskPull(key, api)
+                guard let snapshot else { return }
+                ChatCache.queueSave(key, items: snapshot.items, hasMore: snapshot.hasMore, history: snapshot.history,
+                                    covered: snapshot.covered, in: cacheFolder, trimsTail: false)
+                await CacheWrites.drain()
                 return
             }
         }
         let page = try await api.items(key, beforeSeq: nil)
-        try Task.checkCancellation()
-        await Task.detached(priority: .utility) {
+        let items = await Task.detached(priority: .utility) { () -> [Item]? in
             let items = ChatStore.withImageRefs(page.items, key)
-            if let cached, AgentSync.unchanged(cached, items: items, hasMore: page.hasMore, history: page.history) { return }
-            ChatCache.save(key, items: items, hasMore: page.hasMore, history: page.history, covered: page.toSeq, in: cacheFolder)
+            guard !items.isEmpty else { return nil }
+            if let cached, Self.unchanged(cached, items: items, hasMore: page.hasMore, history: page.history) { return nil }
+            return items
         }.value
+        try checkDiskPull(key, api)
+        guard let items else { return }
+        ChatCache.queueSave(key, items: items, hasMore: page.hasMore, history: page.history, covered: page.toSeq,
+                            in: cacheFolder, trimsTail: false)
+        await CacheWrites.drain()
+    }
+
+    private func checkDiskPull(_ key: SessionKey, _ api: APIClient) throws {
+        try Task.checkCancellation()
+        guard canPrefetch(key), api.sameSettingsScope(as: model().api(key.group)) else { throw CancellationError() }
     }
 
     /// What the chat would show from the cache is what it shows already (#10582): a pull whose lines were all there, or

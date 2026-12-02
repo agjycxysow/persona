@@ -206,6 +206,7 @@ data class ClaudeSetting(
     @SerialName("options") val options: List<String>? = null,
     @SerialName("default") val default: JsonElement? = null,
     @SerialName("value") val value: JsonElement? = null,
+    @SerialName("ignored_value") val ignoredValue: String? = null,
 ) {
     /** What is in effect: the set value, else the default. */
     val effective: JsonElement? get() = value?.takeUnless { it is JsonNull } ?: default

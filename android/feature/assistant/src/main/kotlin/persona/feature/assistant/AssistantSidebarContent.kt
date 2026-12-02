@@ -20,6 +20,8 @@ import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
+import persona.core.contracts.api.SidebarNavigationStore
+import persona.core.contracts.api.SidebarPrefs
 import persona.core.designsystem.*
 
 /**
@@ -106,6 +108,10 @@ fun AssistantSidebarContent(
      * copy actions (#17123). Null: the composition local, as an assistant-hosted page has it.
      */
     management: AssistantManagement? = LocalAssistantHost.current?.management,
+    /** Hub-synced sidebar page arrangement (`/api/v1/navigation`); null falls back to [sidebarPrefs]. */
+    sidebarNavigation: SidebarNavigationStore? = null,
+    /** Explicit sidebar arrangement for previews/tests when [sidebarNavigation] is not attached. */
+    sidebarPrefs: SidebarPrefs = SidebarPrefs.Empty,
 ) {
     val choice by AssistantManagerChoice.current.collectAsStateWithLifecycle()
     val received = snapshot.takeIf { it.managerId == choice.shown }
@@ -310,7 +316,8 @@ fun AssistantSidebarContent(
                 spaces = spaces?.sidebar,
                 onSpace = { slug -> sidebarHost?.openSpace = slug; onAction(AssistantSidebarAction.Space) },
                 onNewSpace = { sidebarHost?.openSpace = SpacesModel.NEW; onAction(AssistantSidebarAction.Space) },
-                frontSpace = sidebarHost?.spaceInFront)
+                frontSpace = sidebarHost?.spaceInFront,
+                sidebarPrefs = sidebarNavigation?.state?.collectAsStateWithLifecycle()?.value?.prefs ?: sidebarPrefs)
             JToastHost(toast, Modifier.align(Alignment.TopCenter))
         }
     }

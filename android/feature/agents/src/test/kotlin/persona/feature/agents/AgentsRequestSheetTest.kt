@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -97,7 +98,7 @@ class AgentsRequestSheetTest {
         assertEquals("Denied: notes.md", notices.last())
         // On Glass the requests and their history are in ⋯ (#4338 A1).
         rule.onNodeWithContentDescription("List settings").performClick()
-        rule.onNodeWithText("Requests and history").performClick()
+        rule.onNodeWithText("Requests and history").performScrollTo().performClick()
         rule.onNodeWithText("History 2").performClick()
         rule.onAllNodesWithText("Waiting for your approval")[0].performClick()
         rule.mainClock.advanceTimeBy(2_500)

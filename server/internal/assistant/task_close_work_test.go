@@ -43,7 +43,42 @@ func closeTestTodo(t *testing.T) (*fleetTest, Todo, proto.Session) {
 	return e.fleetTest, todoNow(e.s, e.todo.ID), row
 }
 
-func TestTaskCloseWorkRefusesToolsAndDefersJudge(t *testing.T) {
+func confirmActiveTaskClose(t *testing.T, s *Service, todo Todo, method, path, payload, agentTitle string, allow bool) *httptest.ResponseRecorder {
+	t.Helper()
+	res := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(payload)).WithContext(t.Context()))
+	}()
+	waitFor(t, "the active-work confirmation", func() bool { return len(s.pendingQuestions()) == 1 })
+	card := s.pendingQuestions()[0]
+	if got := todoNow(s, todo.ID); got.DoneAt != nil {
+		t.Fatal("first app press closed the to-do")
+	}
+	if card.Kind != proto.IxPermission {
+		t.Fatalf("active-work confirmation kind = %q, want %q", card.Kind, proto.IxPermission)
+	}
+	if !strings.Contains(card.Summary, agentTitle) {
+		t.Fatalf("confirmation does not name the Agent: %s", card.Summary)
+	}
+	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
+	if _, err := s.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("confirmation did not finish the app request")
+	}
+	got := todoNow(s, todo.ID)
+	if (got.DoneAt != nil) != allow || (res.Code == http.StatusOK) != allow {
+		t.Fatalf("confirm=%t: status=%d done=%v: %s", allow, res.Code, got.DoneAt != nil, res.Body.String())
+	}
+	return res
+}
+
+func TestTaskCloseWorkRefusesCloseAndAllowsReporting(t *testing.T) {
 	for _, kind := range []string{"cron", "wakeup"} {
 		t.Run(kind, func(t *testing.T) {
 			ft, todo, row := closeTestTodo(t)
@@ -59,30 +94,34 @@ func TestTaskCloseWorkRefusesToolsAndDefersJudge(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := json.RawMessage(fmt.Sprintf(`{"id":%q}`, todo.ID))
-			check := func(entry string, err error) {
+			check := func(entry string, err error, offerUserCheck bool) {
 				t.Helper()
 				if err == nil || !strings.Contains(err.Error(), "loop ("+kind+")") ||
 					!strings.Contains(err.Error(), quote) || strings.Contains(err.Error(), strings.Repeat("x", 200)) ||
 					!strings.Contains(err.Error(), "needs_user") {
 					t.Fatalf("%s did not report runtime work and a clipped owner excerpt: %v", entry, err)
 				}
+				if got := strings.Contains(err.Error(), "user_check"); got != offerUserCheck {
+					t.Fatalf("%s user_check guidance = %t, want %t: %v", entry, got, offerUserCheck, err)
+				}
 				t.Logf("%s blocked: %s", entry, strings.Split(err.Error(), "\n")[0])
 			}
 			_, err := s.toolTodoDone(ctx, "server", "conv1", "todo_complete", args)
-			check("todo_complete", err)
+			check("todo_complete", err, false)
 			for _, verdict := range []string{reviewAccepted, reviewCancelled} {
 				_, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": verdict})
-				check(verdict, err)
+				check(verdict, err, verdict == reviewAccepted)
 			}
 			if close, err := s.autoDoneTodo(ctx, todo.ID, "Done", time.Now()); close || err == nil || !strings.Contains(err.Error(), "loop ("+kind+")") || strings.Contains(err.Error(), quote) {
 				t.Fatalf("automatic close was not held without disclosing the excerpt in logs: %v %v", close, err)
 			}
+			clock := &fakeClock{now: time.Now().Add(taskUserIdle + time.Second)}
+			s.taskActivity.now = clock.Now
 			s.applyTaskDone(ctx, todo, time.Time{}, false, taskDoneCheck{Verdict: verdictDone}, nil)
 			after := todoNow(s, todo.ID)
-			if after.DoneAt != nil || after.Supervision.state(after) != todo.Supervision.state(todo) || len(s.pendingQuestions()) != 0 {
-				t.Fatalf("guard closed the task, recorded a review, or asked the owner: %+v", after)
+			if after.DoneAt != nil || after.Supervision.state(after) != reviewPending || len(s.pendingQuestions()) != 0 {
+				t.Fatalf("the result did not enter review with follow-up work still protected: %+v", after)
 			}
-			t.Logf("judge deferred: done=false, review=%q, confirmation cards=0", after.Supervision.state(after))
 		})
 	}
 }
@@ -149,7 +188,7 @@ func TestTaskCloseOwnerAppConfirmation(t *testing.T) {
 	for _, action := range []string{"complete", "pass"} {
 		t.Run(action, func(t *testing.T) {
 			ft, todo, row := closeTestTodo(t)
-			s, ctx := ft.s, t.Context()
+			s := ft.s
 			path, method, payload := "/api/v1/todos/"+todo.ID, http.MethodPatch, `{"done":true}`
 			if action == "pass" {
 				_, err := runJSON(t, s, "conv1", "task_review", map[string]any{
@@ -167,34 +206,8 @@ func TestTaskCloseOwnerAppConfirmation(t *testing.T) {
 			row.Loop = closeTestLoop(t, time.Now(), "cron")
 			ft.d.setSessions("mac", []proto.Session{row})
 			for _, allow := range []bool{false, true} {
-				res := httptest.NewRecorder()
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					s.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(payload)).WithContext(ctx))
-				}()
-				waitFor(t, "the second confirmation", func() bool { return len(s.pendingQuestions()) == 1 })
-				card := s.pendingQuestions()[0]
-				if got := todoNow(s, todo.ID); got.DoneAt != nil {
-					t.Fatal("first app press closed the to-do")
-				}
-				if !strings.Contains(card.Summary, row.Title) {
-					t.Fatalf("confirmation does not name the Agent: %s", card.Summary)
-				}
-				raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-				if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
-					t.Fatal(err)
-				}
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					t.Fatal("confirmation did not finish the app request")
-				}
-				got := todoNow(s, todo.ID)
-				if (got.DoneAt != nil) != allow || (res.Code == http.StatusOK) != allow {
-					t.Fatalf("confirm=%v: status=%d done=%v: %s", allow, res.Code, got.DoneAt != nil, res.Body.String())
-				}
-				t.Logf("%s confirm=%v status=%d done=%v", action, allow, res.Code, got.DoneAt != nil)
+				res := confirmActiveTaskClose(t, s, todo, method, path, payload, row.Title, allow)
+				t.Logf("%s confirm=%v status=%d done=%v", action, allow, res.Code, todoNow(s, todo.ID).DoneAt != nil)
 			}
 		})
 	}
@@ -234,8 +247,9 @@ func TestTaskCloseWorkRefusesLeaderAndRehome(t *testing.T) {
 	s.devs = d
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
 		raw, _ := json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": verdict})
-		if _, err := s.leaderReview(ctx, lead.Agents[0], raw); err == nil || !strings.Contains(err.Error(), "loop (cron)") {
-			t.Fatalf("leader %s did not refuse active work: %v", verdict, err)
+		if _, err := s.leaderReview(ctx, lead.Agents[0], raw); err == nil || !strings.Contains(err.Error(), "loop (cron)") ||
+			!strings.Contains(err.Error(), "needs_user") || strings.Contains(err.Error(), "user_check") {
+			t.Fatalf("leader %s did not refuse active work with the leader-only recovery path: %v", verdict, err)
 		}
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = "" })

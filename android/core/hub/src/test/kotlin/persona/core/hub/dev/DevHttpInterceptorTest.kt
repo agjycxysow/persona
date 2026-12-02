@@ -9,6 +9,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -64,6 +65,16 @@ class DevHttpInterceptorTest {
         val request = sink.requests.single()
         assertEquals(null, request.status)
         assertEquals(0, request.bytesIn)
+    }
+
+    @Test fun inactiveProbePassesResponseThroughWithoutCountingWrapper() {
+        DevProbe.install(null)
+        server.enqueue(MockResponse().setBody("plain").setHeader("Content-Type", "text/plain"))
+        client.newCall(Request.Builder().url(server.url("/api/v1/todos")).build()).execute().use { response ->
+            assertNotEquals("CountingResponseBody", response.body!!::class.java.simpleName)
+            assertEquals("plain", response.body!!.string())
+        }
+        assertTrue(sink.requests.isEmpty())
     }
 
     private data class RequestMetric(val method: String, val url: String?, val status: Int?, val bytesIn: Long, val bytesOut: Long, val millis: Long)

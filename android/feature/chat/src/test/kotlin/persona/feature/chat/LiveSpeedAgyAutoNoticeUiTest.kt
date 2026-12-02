@@ -21,7 +21,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -50,6 +54,12 @@ import persona.core.designsystem.PersonaTheme
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
 class LiveSpeedAgyAutoNoticeUiTest {
     @get:Rule val rule = createComposeRule()
+
+    @Before @After fun clearDismissPrefs() {
+        ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences(AUTO_DEGRADED_DISMISSED_PREFS, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+    }
 
     private class RecordingActions : ChatActions {
         val asked = mutableListOf<ChatAction>()
@@ -297,13 +307,10 @@ class LiveSpeedAgyAutoNoticeUiTest {
             }
         }
         rule.waitForIdle()
-        // Chat banner shows the Auto degradation notice and can be dismissed.
-        rule.onNodeWithTag("chat-auto-degraded-note").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Dismiss Auto-review notice").performClick()
-        rule.waitForIdle()
+        // Native/default bypassPermissions must NOT show the chat-page degradation banner.
         rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
 
-        // Mode menu hides Auto-review, preserves Default permissions, and shows the degradation notice.
+        // Mode menu still hides Auto-review, preserves Default permissions, and shows the degradation notice.
         rule.onNodeWithTag("chat-mode").performClick()
         rule.waitForIdle()
         popupNode(hasText("Default permissions")).assertExists()
@@ -317,6 +324,124 @@ class LiveSpeedAgyAutoNoticeUiTest {
                 capabilities = SessionCapabilities(read = true, send = true, modes = true),
             )
         }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+    }
+
+    @Test fun explicitAutoDegradationBannerDismissPersistsAcrossSwitchAndRecreation() {
+        val degradedCaps = SessionCapabilities(
+            read = true,
+            send = true,
+            modes = true,
+            permissionModes = listOf("default", "acceptEdits", "plan", "bypassPermissions"),
+        )
+        val initialAuto = Session(
+            machineId = "box",
+            sessionId = "s-agy-live-degraded",
+            agent = "agy",
+            sourceKind = "runtime",
+            status = "idle",
+            state = "idle",
+            permissionMode = "auto",
+            capabilities = SessionCapabilities(read = true, send = true, modes = true),
+        )
+        val degraded = initialAuto.copy(
+            permissionMode = SessionModes.BYPASS,
+            capabilities = degradedCaps,
+        )
+        val otherSession = degraded.copy(sessionId = "s-agy-other")
+
+        var session by mutableStateOf(initialAuto)
+        var explicitSignal by mutableStateOf(false)
+        var mounted by mutableStateOf(true)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, style = AppStyle.Glass) {
+                Box {
+                    if (mounted) {
+                        ChatHostNote(
+                            session,
+                            retried = null,
+                            canRetry = true,
+                            retryEnabled = true,
+                            onRetry = {},
+                            degradedFromAuto = explicitSignal,
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+
+        // Live auto -> bypassPermissions transition shows the degradation banner.
+        rule.runOnUiThread { session = degraded }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertIsDisplayed()
+
+        // Dismissing persists per session.key.
+        rule.onNodeWithContentDescription("Dismiss Auto-review notice").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+
+        // Switching to another session and back keeps the dismissed banner hidden even if explicitly signalled.
+        rule.runOnUiThread {
+            session = otherSession
+            explicitSignal = true
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertIsDisplayed()
+
+        rule.runOnUiThread { session = degraded }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+
+        // Recreating the composable tree (e.g. navigation back / cold restart) still keeps it hidden.
+        rule.runOnUiThread { mounted = false }
+        rule.waitForIdle()
+        rule.runOnUiThread { mounted = true }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+    }
+
+    @Test fun serverFlaggedAutoDegradedShowsOnInitialMountWithoutLiveTransitionAndPersistsDismiss() {
+        val degradedCaps = SessionCapabilities(
+            read = true,
+            send = true,
+            modes = true,
+            permissionModes = listOf("default", "acceptEdits", "plan", "bypassPermissions"),
+        )
+        val backgroundDegraded = Session(
+            machineId = "box",
+            sessionId = "s-agy-bg-degraded",
+            agent = "agy",
+            sourceKind = "runtime",
+            status = "idle",
+            state = "idle",
+            permissionMode = SessionModes.BYPASS,
+            autoDegraded = true,
+            capabilities = degradedCaps,
+        )
+        var mounted by mutableStateOf(true)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, style = AppStyle.Glass) {
+                Box {
+                    if (mounted) {
+                        // Production call shape (ChatScreen.kt): does not pass degradedFromAuto.
+                        ChatHostNote(backgroundDegraded, retried = null, canRetry = true, retryEnabled = true, onRetry = {})
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Dismiss Auto-review notice").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+
+        rule.runOnUiThread { mounted = false }
+        rule.waitForIdle()
+        rule.runOnUiThread { mounted = true }
         rule.waitForIdle()
         rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
     }

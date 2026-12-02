@@ -41,6 +41,11 @@ type testAssistant struct {
 // the hub has no database), and waits until the hub has its tools and its snapshot.
 func connectAssistant(t *testing.T, h *Hub, stores ...assistant.Store) *testAssistant {
 	t.Helper()
+	return connectAssistantWithModulesOff(t, h, nil, stores...)
+}
+
+func connectAssistantWithModulesOff(t *testing.T, h *Hub, modulesOff []string, stores ...assistant.Store) *testAssistant {
+	t.Helper()
 	if h.busStore() == nil {
 		h.bus.idents = &memIdents{}
 	}
@@ -52,7 +57,7 @@ func connectAssistant(t *testing.T, h *Hub, stores ...assistant.Store) *testAssi
 	if len(stores) > 0 {
 		store = stores[0]
 	}
-	return dialAssistantWithStore(t, h, srv.URL, false, store)
+	return dialAssistantWithModulesOff(t, h, srv.URL, false, store, modulesOff)
 }
 
 // dialAssistant runs the assistant against the hub at url with a new token, and waits as connectAssistant does.
@@ -63,6 +68,11 @@ func dialAssistant(t *testing.T, h *Hub, url string, schedule bool, opts ...func
 }
 
 func dialAssistantWithStore(t *testing.T, h *Hub, url string, schedule bool, store assistant.Store, opts ...func(*assistant.BusOptions)) *testAssistant {
+	t.Helper()
+	return dialAssistantWithModulesOff(t, h, url, schedule, store, nil, opts...)
+}
+
+func dialAssistantWithModulesOff(t *testing.T, h *Hub, url string, schedule bool, store assistant.Store, modulesOff []string, opts ...func(*assistant.BusOptions)) *testAssistant {
 	t.Helper()
 	tok, err := h.createBusToken(context.Background(), assistantwire.AssistantID, "助手")
 	if err != nil {
@@ -95,7 +105,7 @@ func dialAssistantWithStore(t *testing.T, h *Hub, url string, schedule bool, sto
 		}
 		s, _ := h.store.(assistant.Store)
 		return s
-	}, KB: testKBOf(h), AgentDirs: testAgentDirsOf(h)}) // the knowledge base and hidden folders a test gave it
+	}, KB: testKBOf(h), AgentDirs: testAgentDirsOf(h), ModulesOff: modulesOff}) // the knowledge base and hidden folders a test gave it
 	if d, ok := testAgentDirs.Load(h); ok {
 		d := d.(*hubAgentDirs)
 		d.mu.Lock()

@@ -5,6 +5,14 @@ import type { HubRepository } from './HubRepository';
 import { ResourceRow, Wire } from './Wire';
 import { SessionHeaderPermissions } from './SessionHeaderPermissions';
 import { modelIDProblem } from './ModelID';
+import type { SpeedOption } from '../core/ModelSpeed';
+import {
+  buildServiceTierPayload,
+  currentServiceTier as readCurrentServiceTier,
+  parseServiceTiers,
+  speedOptionsForSession,
+  speedUnavailableReason
+} from '../core/ModelSpeed';
 
 type Fields = Record<string,Object>;
 const claudeEfforts:string[]=['auto','low','medium','high','xhigh','max'];
@@ -23,7 +31,8 @@ function liveRow(client:ClientModel):ResourceRow|undefined {
   const selected=client.selected, manager=client.profile.manager, group=client.profile.id;
   if (!client.connected || !client.canCompose() || !['session','conversation'].includes(selected.kind) ||
     selected.manager && selected.manager!==manager || selected.group && selected.group!==group) return undefined;
-  return client.sessions.find((s:ResourceRow) => s.manager===manager && (!s.group || s.group===group) && s.machine===selected.machine &&
+  const pool = (client.sessions || []).concat(client.conversations || []);
+  return pool.find((s:ResourceRow) => s.manager===manager && (!s.group || s.group===group) && s.machine===selected.machine &&
     (s.session || s.id)===(selected.session || selected.id));
 }
 function claude(data:Fields):boolean { const agent=Wire.text(data,'agent');return (!agent || agent==='claude') && Wire.text(data,'launcher')!=='codex'; }
@@ -71,7 +80,7 @@ export class SessionComposerModes {
   clear():void { this.sequence++; this.key=''; this.owner=undefined; this.repo=undefined; this.catalog=[]; this.loading=false; this.saving=false; this.error=''; this.pending=''; this.locked=false; }
   visible(client:ClientModel):boolean {
     const row=liveRow(client); if (!row) return false;
-    const d=row.data(); return !!(Wire.text(d,'model') || Wire.text(d,'effort')) && !Wire.bool(d,'deleted');
+    const d=row.data(); return !!(Wire.text(d,'model') || Wire.text(d,'effort') || parseServiceTiers(d).length > 0) && !Wire.bool(d,'deleted');
   }
   data(client:ClientModel):Fields { return liveRow(client)?.data() || {}; }
   currentModel(client:ClientModel):string { return Wire.text(this.data(client),'model'); }
@@ -82,6 +91,9 @@ export class SessionComposerModes {
   currentEffort(client:ClientModel):string { return Wire.text(this.data(client),'effort'); }
   pendingEffort(client:ClientModel):string { return Wire.text(this.data(client),'pending_effort') || this.pending; }
   efforts(client:ClientModel):string[] { return effortValues(this.data(client)); }
+  speedOptions(client:ClientModel):SpeedOption[] { return speedOptionsForSession(this.data(client)); }
+  currentServiceTier(client:ClientModel):string { return readCurrentServiceTier(this.data(client)); }
+  speedUnavailable(client:ClientModel):string { return speedUnavailableReason(this.data(client)); }
   modeValues(client:ClientModel):string[] {
     const d=this.data(client);
     const listed=Wire.strings(d,'modes');
@@ -130,6 +142,8 @@ export class SessionComposerModes {
     const path=modePath(actual);
     if (!ownOp && client.operationBlocked(path) || this.repo?.mutations?.blocked().some((r:MutationRecord) => r.path===path && r.id!==ownOp)) return false;
     if (field==='effort') return this.efforts(client).includes(value) && (value!==this.currentEffort(client) || !!this.pendingEffort(client));
+    if (field==='service_tier') return speedOptionsForSession(actual.data()).some((opt:SpeedOption) => opt.id===value) &&
+      !speedUnavailableReason(actual.data()) && readCurrentServiceTier(actual.data())!==value;
     if (field==='header_permission') return new SessionHeaderPermissions(actual).permits(value);
     if (field==='permission_mode') return this.modeValues(client).includes(value) && Wire.text(actual.data(),'permission_mode')!==value;
     if (field==='custom_model') return this.allowsTypedModel(client) && validComposerModelID(value) && this.currentModel(client)!==value && this.chosenModel(client)!==value;
@@ -138,18 +152,23 @@ export class SessionComposerModes {
   async change(client:ClientModel,field:string,value:string,showing:()=>boolean):Promise<boolean> {
     const row=this.current(client), repo=this.repo;
     if (!row || !repo || this.saving || !showing() || !this.allowed(client,field,value)) return false;
-    const seq=this.sequence, op=util.generateRandomUUID(), path=modePath(row), body=Wire.payload([field==='custom_model' ? 'model' : field==='header_permission' ? 'permission_mode' : field],[value]);
+    const seq=this.sequence, op=util.generateRandomUUID(), path=modePath(row);
+    const body = field==='service_tier'
+      ? buildServiceTierPayload(value)
+      : Wire.payload([field==='custom_model' ? 'model' : field==='header_permission' ? 'permission_mode' : field],[value]);
     if (field==='effort') body['queue_effort']=true;
     this.saving=true; this.error='';
     const admit=():boolean => this.sequence===seq && showing() && this.allowed(client,field,value,op);
     try {
       const result=await repo.call(path,'POST',body,op,admit);
       if (!this.current(client) || this.sequence!==seq) return false;
-      this.pending=Wire.text(result,'pending_effort'); await client.refresh();
+      if (field!=='service_tier') this.pending=Wire.text(result,'pending_effort');
+      await client.refresh();
       return !!this.current(client) && this.sequence===seq;
     } catch (e) {
       if (this.current(client) && this.sequence===seq) {
-        const err=e as Object as Record<string,Object>; this.error=Wire.bool(err,'resultUnknown') ? 'result_unknown' : Wire.number(err,'status')===403 ? 'permission_denied' : 'failed';
+        const err=e as Object as Record<string,Object>, userMessage=Wire.text(err,'userMessage');
+        this.error=userMessage || (Wire.bool(err,'resultUnknown') ? 'result_unknown' : Wire.number(err,'status')===403 ? 'permission_denied' : 'failed');
       }
       return false;
     } finally { if (this.current(client) && seq===this.sequence) this.saving=false; }

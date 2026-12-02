@@ -160,6 +160,17 @@ test("/dl/*.gz serves a range so a cut download resumes", async () => {
   r = await worker.fetch(new Request("https://site.example/dl/x.gz", { headers: { range: "bytes=-3" } }), env);
   assert.equal(await r.text(), "789");
   assert.equal(r.headers.get("content-range"), "bytes 7-9/10");
+  r = await worker.fetch(new Request("https://site.example/dl/x.gz", { headers: { range: "bytes=5-99" } }), env);
+  assert.equal(r.status, 206);
+  assert.equal(await r.text(), "56789");
+  assert.equal(r.headers.get("content-range"), "bytes 5-9/10");
+  assert.equal(r.headers.get("content-length"), "5");
+  for (const header of ["bytes=10-", "bytes=20-30", "bytes=-0"]) {
+    r = await worker.fetch(new Request("https://site.example/dl/x.gz", { headers: { range: header } }), env);
+    assert.equal(r.status, 416, header);
+    assert.equal(r.headers.get("content-range"), "bytes */10", header);
+    assert.equal(await r.text(), "", header);
+  }
 });
 
 test("/dl/*.gz answers 304 when the client has it", async () => {
@@ -343,6 +354,26 @@ test("a failed catalog cache read still tries the official upstream", async () =
   assert.equal(unavailable.status, 503);
   assert.equal(unavailable.headers.get("cache-control"), "no-store");
   assert.equal(calls.length, 2);
+});
+
+test("a failed catalog cache write still serves the fresh upstream catalog", async () => {
+  edge();
+  globalThis.caches.default.put = async () => { throw new Error("cache write unavailable"); };
+  const calls = upstream(() => Response.json(index([entry("github", "GitHub")])));
+
+  const direct = await worker.fetch(new Request("https://site.example/extensions/catalog.json"), { ASSETS: assets }, {});
+  assert.equal(direct.status, 200);
+  assert.deepEqual((await direct.json()).extensions.map((e) => e.id), ["github"]);
+  assert.equal(calls.length, 1);
+
+  let waited;
+  const queued = await worker.fetch(
+    new Request("https://site.example/extensions/catalog.json"),
+    { ASSETS: assets },
+    { waitUntil(p) { waited = p; } },
+  );
+  assert.equal(queued.status, 200);
+  await waited;
 });
 
 test("catalog replacements and icons refresh after expiry without a site deployment", async () => {

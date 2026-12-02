@@ -67,7 +67,7 @@ func TestRepoGateReferenceOnlyDoesNotBlock(t *testing.T) {
 			IsTarget:  false,
 		},
 	}
-	want := &repoGate{
+	want := &assistantwire.RepoGate{
 		State:          repoGateReferenceOnly,
 		TargetCount:    0,
 		ReadyCount:     0,
@@ -111,7 +111,7 @@ func TestRepoGateIgnoresFailingReferenceReposWhenTargetsReady(t *testing.T) {
 			IsTarget:  false,
 		},
 	}
-	want := &repoGate{
+	want := &assistantwire.RepoGate{
 		State:          repoGateReady,
 		TargetCount:    2,
 		ReadyCount:     2,
@@ -167,7 +167,7 @@ func TestRepoGateWeakestLinkPriorityOrder(t *testing.T) {
 	cases := []struct {
 		name         string
 		repos        []repoGateRepo
-		wantState    string
+		wantState    assistantwire.TodoRepoGateState
 		wantRepo     string
 		wantPR       string
 		wantReason   string
@@ -270,13 +270,13 @@ func TestRepoGateWeakestLinkPriorityOrder(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := aggregateRepoGate(tc.repos)
-			want := &repoGate{
+			want := &assistantwire.RepoGate{
 				State:          tc.wantState,
 				TargetCount:    tc.wantTarget,
 				ReadyCount:     tc.wantReady,
 				ReferenceCount: tc.wantRefCount,
 				BlockingRepo:   tc.wantRepo,
-				BlockingPR:     tc.wantPR,
+				BlockingPr:     tc.wantPR,
 				Reason:         tc.wantReason,
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -315,13 +315,13 @@ func TestRepoGateDeterministicTieBreakingAcrossOrders(t *testing.T) {
 		},
 	}
 
-	want := &repoGate{
+	want := &assistantwire.RepoGate{
 		State:          repoGateBlockedCI,
 		TargetCount:    3,
 		ReadyCount:     1,
 		ReferenceCount: 0,
 		BlockingRepo:   "org/a-service",
-		BlockingPR:     "https://github.com/org/a-service/pull/2",
+		BlockingPr:     "https://github.com/org/a-service/pull/2",
 		Reason:         "ci_failed",
 	}
 
@@ -353,7 +353,7 @@ func TestTodosV2RepoGateTracksDeliveryAcrossTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		pr       *TodoPRStatus
-		want     string
+		want     assistantwire.TodoRepoGateState
 		blocking bool
 		ready    int
 	}{
@@ -378,7 +378,7 @@ func TestTodosV2RepoGateTracksDeliveryAcrossTargets(t *testing.T) {
 			if tc.blocking {
 				wantRepo, wantPR = "org/web", webPR
 			}
-			if gate.BlockingRepo != wantRepo || gate.BlockingPR != wantPR || (repoGateProjection(gate) != nil) != tc.blocking {
+			if gate.BlockingRepo != wantRepo || gate.BlockingPr != wantPR || (repoGateProjection(gate) != nil) != tc.blocking {
 				t.Fatalf("repo gate = %+v, want blocker %q %q", gate, wantRepo, wantPR)
 			}
 		})
@@ -418,7 +418,7 @@ func TestTodosV2MergedPrerequisiteUsesTargetDeliveryBindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	assert := func(wantGate string, wantMerged bool) {
+	assert := func(wantGate assistantwire.TodoRepoGateState, wantMerged bool) {
 		t.Helper()
 		current := todoNow(s, pre.ID)
 		if gate := projectRepoGate(current, bound); gate == nil || gate.State != wantGate {

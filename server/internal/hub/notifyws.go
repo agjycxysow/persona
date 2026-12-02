@@ -76,6 +76,9 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 		if recordingID != "" {
 			p["recording_id"] = recordingID
 		}
+		if policy.link != "" {
+			p["link"] = policy.link // the page it opens (#19126); an app that does not know it opens what it did
+		}
 		if policy.cardID != "" {
 			// card_id: the app keeps the push until the hub's withdrawal names it (an app from before reads only
 			// interaction_id, and clears it when its card list next comes without it).
@@ -237,9 +240,10 @@ func (h *Hub) notifyInteractionAt(owner string, ix proto.Interaction, machine st
 }
 
 // notifyInteractionHinted is notifyInteractionAt with what an attention mode reads of the card (push_attention.go): its
-// depth (assistantwire.DepthDeep for a plan or a long review) and the track it comes from ("" for none). Returns the
-// held reason when suppressed.
-func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machine string, linkCovered bool, level, key, depth, track string) string {
+// depth (assistantwire.DepthDeep for a plan or a long review) and the track it comes from ("" for none). It returns
+// where the card's push went: the devices it was handed to (push routes and ws_notify connections), the ones that could
+// take it, the offline ones that keep it, or the reason it was held.
+func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machine string, linkCovered bool, level, key, depth, track string) pushOutcome {
 	switch level {
 	case assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2:
 	default:
@@ -249,7 +253,7 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 		key = "ix:" + ix.ID
 	}
 	if !h.push.claimTodoPushCard(key, ix.ID) {
-		return interceptReasonDedup
+		return pushOutcome{held: interceptReasonDedup}
 	}
 	build := func(l i18n.Lang) map[string]any { return interactionPayloadAt(l, ix, machine, level) }
 	summary := ix.Summary
@@ -261,14 +265,18 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 			"interaction_id": ix.ID, "kind": ix.Kind, "summary": summary})
 	}
 	wants := pushWants{Kind: "input"}
-	var heldReason string
+	var (
+		selected, reachable int
+		heldReason          string
+		ws                  wsReach
+	)
 	if ix.Kind == proto.IxElicitation {
 		// Only what can show an MCP form or link: the phones that registered for one (#2433; a tap opens the card,
 		// the push has no buttons) and the connections that declared it.
 		policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, title: summary, depth: depth, track: track}
-		heldReason = h.push.sendCard(owner, policy, build, ix.ID, wants.fn(), wants.quiet(), takesElicitation)
+		selected, reachable, heldReason = h.push.sendCard(owner, policy, build, ix.ID, wants.fn(), wants.quiet(), takesElicitation)
 		if heldReason == "" {
-			h.notifyWSFrom(owner, "interaction", build, wants.fn(), wants.quiet(), "elicitation")
+			ws = h.notifyWSFrom(owner, "interaction", build, wants.fn(), wants.quiet(), "elicitation")
 		}
 	} else {
 		// A card owner's Persona Link summary rings for: "Phone Muted" holds it back while one of owner's Persona Link
@@ -276,12 +284,12 @@ func (h *Hub) notifyInteractionHinted(owner string, ix proto.Interaction, machin
 		// follows in sendCard and notifyWSFrom.
 		fn := alertWanted(wants.fn(), linkCovered && h.linkDesktopOnline(owner))
 		policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, title: summary, depth: depth, track: track}
-		heldReason = h.push.sendCard(owner, policy, build, ix.ID, fn, wants.quiet(), nil)
+		selected, reachable, heldReason = h.push.sendCard(owner, policy, build, ix.ID, fn, wants.quiet(), nil)
 		if heldReason == "" {
-			h.notifyWSFrom(owner, "interaction", build, fn, wants.quiet())
+			ws = h.notifyWSFrom(owner, "interaction", build, fn, wants.quiet())
 		}
 	}
-	return heldReason
+	return pushOutcome{devices: selected + ws.selected, reachable: reachable + ws.reachable, kept: ws.kept, held: heldReason}
 }
 
 // notifyWSFrom projects a push onto the opt-in WebSocket notification event, written in each connection's language
@@ -415,6 +423,9 @@ func notifyMessage(kind string, payload map[string]any) map[string]any {
 	}
 	if id, ok := payload["recording_id"]; ok { // a meeting's minutes (notifyDoneUnder)
 		msg["recording_id"] = id
+	}
+	if link, ok := payload["link"]; ok { // the page the push opens (notifyDoneUnder)
+		msg["link"] = link
 	}
 	return msg
 }

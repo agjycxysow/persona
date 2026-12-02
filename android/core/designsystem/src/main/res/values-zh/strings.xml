@@ -275,6 +275,8 @@
     <string name="designsystem_model_none_detail">换个名称或 ID 试试。</string>
     <string name="designsystem_model_use">使用「%1$s」</string>
     <string name="designsystem_model_use_detail">列表里没有，按这个 ID 保存</string>
+    <string name="designsystem_model_invalid_id">请填模型 ID，不能包含空格或特殊标点。</string>
+    <string name="designsystem_model_suggestion_detail">改用这个模型 ID？</string>
     <string name="designsystem_selected">已选</string>
     <string name="designsystem_greeting_summary">%1$s，%2$s</string>
     <string name="designsystem_greeting_morning">早上好</string>

@@ -70,4 +70,30 @@
     <string name="assistant_proactive_inbox_every_note">Every run adds a row to your Inbox, so you can follow up. Tapping it opens that chat.</string>
     <string name="assistant_proactive_inbox_worthy_mark">Inbox: if worth a look</string>
     <string name="assistant_proactive_inbox_every_mark">Inbox: every time</string>
+    <string name="assistant_proactive_repeat_cron">Cron</string>
+    <string name="assistant_proactive_cron_frequency_daily">Every day</string>
+    <string name="assistant_proactive_cron_frequency_weekdays">Weekdays</string>
+    <string name="assistant_proactive_cron_frequency_weekly">Weekly</string>
+    <string name="assistant_proactive_cron_frequency_monthly">Monthly</string>
+    <string name="assistant_proactive_cron_frequency_custom">Custom</string>
+    <string name="assistant_proactive_cron_which_days">Days of week</string>
+    <string name="assistant_proactive_cron_month_day">Day of month</string>
+    <string name="assistant_proactive_cron_month_day_label">Day %1$d</string>
+    <string name="assistant_proactive_cron_monthly_hint">Days 29–31 are skipped in months that do not have them.</string>
+    <string name="assistant_proactive_cron_summary_daily">Every day at %1$s</string>
+    <string name="assistant_proactive_cron_summary_weekdays">Every weekday at %1$s</string>
+    <string name="assistant_proactive_cron_summary_weekly">Every %1$s at %2$s</string>
+    <string name="assistant_proactive_cron_summary_monthly">On day %1$d of every month at %2$s</string>
+    <string name="assistant_proactive_cron_rule_text">%1$s · %2$s</string>
+    <string name="assistant_proactive_cron_custom_hint">Custom rule. This Cron expression stays unchanged unless you edit it or choose a structured repeat above.</string>
+    <string name="assistant_proactive_cron_label">Cron expression</string>
+    <string name="assistant_proactive_cron_syntax_hint">5 fields (minute hour day month weekday) or @hourly, @daily, @weekly, @monthly, @yearly.</string>
+    <string name="assistant_proactive_cron_note">Uses the time zone from assistant settings. When both day of month and day of week are set, a day matching either runs.</string>
+    <string name="assistant_proactive_cron_example_work_hours">Every 30 min in work hours</string>
+    <string name="assistant_proactive_cron_example_weekdays">Weekdays 09:00</string>
+    <string name="assistant_proactive_cron_example_monthly">1st of month 10:00</string>
+    <string name="assistant_proactive_cron_error_empty">Enter a Cron expression</string>
+    <string name="assistant_proactive_cron_error_fields">Use 5 fields: minute, hour, day of month, month, and day of week.</string>
+    <string name="assistant_proactive_cron_error_alias">Use @hourly, @daily, @weekly, @monthly, or @yearly (not @every).</string>
+    <string name="assistant_proactive_cron_error_zone">Omit TZ= / CRON_TZ=; schedules use the time zone from assistant settings.</string>
 </resources>

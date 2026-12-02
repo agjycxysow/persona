@@ -175,24 +175,35 @@ const CodeNoGateway = "no_gateway"
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
+	"GET /api/v1/model-config/health",
+	"PUT /api/v1/model-config/purpose-fallbacks",
 	"GET /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/model-config/providers/{id}/models",
 	"PATCH /api/v1/model-config/purposes/{id}",
 	"PUT /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/execution/channels", // the four dimensions' channels and matrix (execution_routes.go)
+	"GET /api/v1/execution/extension-channels",
 	"PUT /api/v1/execution/channels/{name}",
 	"DELETE /api/v1/execution/channels/{name}",
 	"POST /api/v1/execution/channels/rollback",
-	"POST /api/v1/execution/channels/{name}/rotate-key", // read a channel key's reference again (execution_channel_credentials.go)
+	"POST /api/v1/execution/channels/{name}/adopt-extension",  // activate or adopt an extension-backed live channel
+	"POST /api/v1/execution/channels/{name}/detach-extension", // convert an extension-backed channel to manual management
+	"POST /api/v1/execution/channels/{name}/refresh-models",   // explicit bounded model discovery (execution_discover.go)
+	"POST /api/v1/execution/channels/{name}/rotate-key",       // read a channel key's reference again (execution_channel_credentials.go)
+	"POST /api/v1/execution/channels/{name}/sync-extension",   // sync an extension-backed live channel now
 	"GET /api/v1/execution/catalog",
+	"GET /api/v1/execution/health",
+	"POST /api/v1/execution/health/check",
+	"GET /api/v1/execution/discovered", // auto-scanned external tools and opt-in status (execution_discovered.go)
+	"PUT /api/v1/execution/discovered",
 	"POST /api/v1/execution/validate",
-	"GET /api/v1/execution/pools", // execution pools across machines (execution_pools_routes.go)
+	"GET /api/v1/execution/pools", // execution pools across machines (internal/modules/execution-pools)
 	"GET /api/v1/execution/pools/{id}",
 	"PUT /api/v1/execution/pools/{id}",
 	"DELETE /api/v1/execution/pools/{id}",
 	"POST /api/v1/execution/pools/rollback",
 	"POST /api/v1/execution/pools/resolve",
-	"GET /api/v1/execution/topology", // network device topology zones and project placement rules (execution_topology.go)
+	"GET /api/v1/execution/topology", // network device topology zones and project placement rules (internal/modules/execution-pools)
 	"PUT /api/v1/execution/topology",
 	"GET /api/v1/assistant/conversations/{id}/model/last-good", // a conversation's last known good execution (execution_lastgood.go)
 	"POST /api/v1/assistant/conversations/{id}/model/restore",

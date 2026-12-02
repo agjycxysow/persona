@@ -4,9 +4,18 @@ import Foundation
 // where. The views draw entries, not to-dos: a to-do due at a moment or on a day is one source; the phone's calendar
 // events can be another later (an entry with an end), and nothing here needs to change for it.
 
-/// What the calendar shows: a day, a week or a month.
+/// What the calendar shows: a day, a week (on a phone a few days, `TodoCalendar.compactDays`), a month or a year.
 nonisolated enum TodoCalendarMode: String, CaseIterable, Sendable {
-    case day, week, month
+    case day, week, month, year
+
+    /// The level above (#18857, the system Calendar's Back): a day's and a week's month, a month's year; none above a year.
+    var up: TodoCalendarMode? {
+        switch self {
+        case .day, .week: .month
+        case .month: .year
+        case .year: nil
+        }
+    }
 }
 
 /// One thing on the calendar.
@@ -14,6 +23,8 @@ nonisolated struct CalendarEntry: Identifiable, Sendable, Equatable {
     /// Where it comes from, and what tapping it opens.
     nonisolated enum Source: Sendable, Equatable, Hashable {
         case todo(String)
+        /// One of the phone's calendar events (#18857): read on the device, shown, never changed.
+        case event(String)
     }
 
     var source: Source
@@ -31,12 +42,28 @@ nonisolated struct CalendarEntry: Identifiable, Sendable, Equatable {
     var highPriority: Bool
     /// A reminder still to be pushed (the list's bell).
     var reminding: Bool
+    /// An event's calendar: its color and its name (nil for a to-do).
+    var tint: CalendarTint? = nil
+    var calendarName: String? = nil
 
     var id: String {
         switch source {
         case .todo(let id): "todo:" + id
+        case .event(let id): "event:" + id
         }
     }
+
+    var isEvent: Bool {
+        if case .event = source { return true }
+        return false
+    }
+}
+
+/// A calendar's color as its sRGB components (an event's, #18857), kept as plain values so the entries stay Sendable.
+nonisolated struct CalendarTint: Sendable, Equatable, Hashable {
+    var red: Double
+    var green: Double
+    var blue: Double
 }
 
 /// Where a to-do dragged on the calendar lands (#2045): due at a moment (`at`), or all day on `day` (its start)
@@ -118,8 +145,12 @@ nonisolated enum TodoCalendar {
         calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
     }
 
-    /// The days a mode shows around `anchor`: the day; its week; the weeks its month touches, whole.
-    static func days(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar) -> [Date] {
+    /// The days a phone's week shows from its anchor (#18857, the system Calendar's Multi-Day): two, wide enough to read.
+    static let compactDays = 2
+
+    /// The days a mode shows around `anchor`: the day; its week (`compact`, a phone's: `compactDays` from the anchor);
+    /// the weeks its month touches, whole; a year's months' first days.
+    static func days(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar, compact: Bool = false) -> [Date] {
         let day = calendar.startOfDay(for: anchor)
         func run(from start: Date, count: Int) -> [Date] {
             (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
@@ -128,7 +159,10 @@ nonisolated enum TodoCalendar {
         case .day:
             return [day]
         case .week:
-            return run(from: startOfWeek(day, calendar: calendar), count: 7)
+            return compact ? run(from: day, count: compactDays) : run(from: startOfWeek(day, calendar: calendar), count: 7)
+        case .year:
+            guard let year = calendar.dateInterval(of: .year, for: day) else { return [day] }
+            return (0..<12).compactMap { calendar.date(byAdding: .month, value: $0, to: year.start) }
         case .month:
             guard let month = calendar.dateInterval(of: .month, for: day) else { return [day] }
             let first = startOfWeek(month.start, calendar: calendar)
@@ -139,27 +173,66 @@ nonisolated enum TodoCalendar {
         }
     }
 
-    /// From the start of the first day shown to the end of the last.
-    static func range(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar) -> DateInterval {
-        let shown = days(mode, anchor: anchor, calendar: calendar)
+    /// From the start of the first day shown to the end of the last; a year's, the year.
+    static func range(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar, compact: Bool = false) -> DateInterval {
+        if mode == .year, let year = calendar.dateInterval(of: .year, for: anchor) { return year }
+        let shown = days(mode, anchor: anchor, calendar: calendar, compact: compact)
         let start = shown.first ?? calendar.startOfDay(for: anchor)
         let end = shown.last.flatMap { calendar.date(byAdding: .day, value: 1, to: $0) } ?? start
         return DateInterval(start: start, end: end)
     }
 
-    /// The anchor a page later (`by` 1) or earlier (-1): a day, a week or a month.
-    static func step(_ anchor: Date, mode: TodoCalendarMode, by n: Int, calendar: Calendar) -> Date {
+    /// The anchor a page later (`by` 1) or earlier (-1): a day, a week (a phone's few days, a day), a month or a year.
+    static func step(_ anchor: Date, mode: TodoCalendarMode, by n: Int, calendar: Calendar, compact: Bool = false) -> Date {
         let unit: Calendar.Component = switch mode {
         case .day: .day
-        case .week: .weekOfYear
+        case .week: compact ? .day : .weekOfYear
         case .month: .month
+        case .year: .year
         }
         return calendar.date(byAdding: unit, value: n, to: anchor) ?? anchor
     }
 
     /// A day's entries in the order they are drawn: all-day first, then by time; at one time open before done, then by title.
     static func on(_ day: Date, _ entries: [CalendarEntry], calendar: Calendar) -> [CalendarEntry] {
-        entries.filter { calendar.isDate($0.start, inSameDayAs: day) }.sorted(by: drawOrder)
+        let start = calendar.startOfDay(for: day)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(24 * 60 * 60)
+        return entries.filter { e in
+            // an event is on every day it covers (a trip of three days, a meeting past midnight); a to-do on its own
+            guard let finish = e.end, finish > e.start else { return calendar.isDate(e.start, inSameDayAs: day) }
+            return e.start < end && finish > start
+        }
+        .sorted(by: drawOrder)
+    }
+
+    /// A day's timed events side by side where they overlap (#18857, as the system Calendar draws them): each with its
+    /// lane and how many lanes its group of overlapping events has. An event shorter than `minutes` takes that much
+    /// room, as it is drawn.
+    static func eventLanes(_ events: [CalendarEntry], minutes: Double) -> [(entry: CalendarEntry, lane: Int, lanes: Int)] {
+        let sorted = events.sorted { $0.start != $1.start ? $0.start < $1.start : ($0.end ?? $0.start) > ($1.end ?? $1.start) }
+        func finish(_ e: CalendarEntry) -> Date { max(e.end ?? e.start, e.start.addingTimeInterval(minutes * 60)) }
+        var out: [(entry: CalendarEntry, lane: Int, lanes: Int)] = []
+        var group: [(entry: CalendarEntry, lane: Int)] = []
+        var ends: [Date] = []
+        var groupEnd = Date.distantPast
+        func close() {
+            out += group.map { ($0.entry, $0.lane, max(ends.count, 1)) }
+            group = []
+            ends = []
+        }
+        for e in sorted {
+            if e.start >= groupEnd { close() }
+            if let free = ends.firstIndex(where: { $0 <= e.start }) {
+                ends[free] = finish(e)
+                group.append((e, free))
+            } else {
+                ends.append(finish(e))
+                group.append((e, ends.count - 1))
+            }
+            groupEnd = max(groupEnd, finish(e))
+        }
+        close()
+        return out
     }
 
     static func drawOrder(_ a: CalendarEntry, _ b: CalendarEntry) -> Bool {
@@ -177,16 +250,9 @@ nonisolated enum TodoCalendar {
         date.timeIntervalSince(calendar.startOfDay(for: day)) / 60
     }
 
-    /// An entry placed on a day's axis: in lane `lane` of `lanes` side by side.
-    nonisolated struct Placed: Sendable, Equatable, Identifiable {
-        var entry: CalendarEntry
-        var lane: Int
-        var lanes: Int
-        var id: String { entry.id }
-    }
-
-    /// The timed entries of one day whose blocks overlap, grouped: a block is `minutes` long from its start (a to-do's
-    /// is a fixed height), or until its end when that is later.
+    /// The timed entries of one day whose rows overlap, grouped: a row is `minutes` long from its start (a to-do's is
+    /// `Theme.CalendarGrid.rowMinutes`), or until its end when that is later. The axis draws a group of one as its row
+    /// and a larger one folded into its first entry's row, which says how many more (#18857).
     static func clusters(_ timed: [CalendarEntry], minutes: Double) -> [[CalendarEntry]] {
         var out: [[CalendarEntry]] = []
         var group: [CalendarEntry] = []
@@ -203,52 +269,60 @@ nonisolated enum TodoCalendar {
         return out
     }
 
-    /// Side by side where blocks overlap: each entry in the first lane free at its start, every entry of a cluster
-    /// as narrow as the cluster's lanes need.
-    static func lanes(_ timed: [CalendarEntry], minutes: Double) -> [Placed] {
-        clusters(timed, minutes: minutes).flatMap { group -> [Placed] in
-            var ends: [Date] = []
-            let laned = group.map { e -> (CalendarEntry, Int) in
-                let lane = ends.firstIndex { $0 <= e.start } ?? ends.count
-                if lane == ends.count { ends.append(.distantPast) }
-                ends[lane] = blockEnd(e, minutes: minutes)
-                return (e, lane)
-            }
-            return laned.map { Placed(entry: $0.0, lane: $0.1, lanes: ends.count) }
-        }
-    }
-
     static func blockEnd(_ e: CalendarEntry, minutes: Double) -> Date {
         max(e.end ?? e.start, e.start.addingTimeInterval(minutes * 60))
     }
 
-    /// The moment a tap `minutes` into `day` means: snapped down to `snap` minutes, within the day.
+    /// The moment a finger held `minutes` into `day` means (#18857, a new to-do there): snapped down to `snap` minutes,
+    /// within the day.
     static func slot(day: Date, minutes: Double, snap: Int, calendar: Calendar) -> Date {
         let clamped = min(max(minutes, 0), 24 * 60 - Double(snap))
         let snapped = (clamped / Double(snap)).rounded(.down) * Double(snap)
         return calendar.startOfDay(for: day).addingTimeInterval(snapped * 60)
     }
 
-    /// Where the axis first scrolls to on the days shown: the earlier of an hour and a half before now (when today is
-    /// shown) and an hour before their first timed entry, so the morning's to-dos are in sight; the morning without either.
+    /// Where the axis first scrolls to on the days shown (#18857): with today among them, two hours before now, so the
+    /// moment sits in the upper third of the axis as the system Calendar opens it; else an hour before their first timed
+    /// entry, so the morning's to-dos are in sight; the morning without either.
     static func firstHour(days: [Date], timed: [CalendarEntry], now: Date, calendar: Calendar) -> Int {
-        var hours: [Int] = []
         if days.contains(where: { calendar.isDate($0, inSameDayAs: now) }) {
-            let back = now.addingTimeInterval(-90 * 60)
-            hours.append(calendar.isDate(back, inSameDayAs: now) ? calendar.component(.hour, from: back) : 0)
+            let back = now.addingTimeInterval(-2 * 60 * 60)
+            return calendar.isDate(back, inSameDayAs: now) ? calendar.component(.hour, from: back) : 0
         }
         let shown = timed.filter { e in days.contains { calendar.isDate(e.start, inSameDayAs: $0) } }
         if let first = shown.map(\.start).min() {
-            hours.append(max(0, calendar.component(.hour, from: first) - 1))
+            return max(0, calendar.component(.hour, from: first) - 1)
         }
-        return hours.min() ?? morning
+        return morning
     }
 
     /// Where a day without anything on it starts.
     static let morning = 8
 
-    /// Minutes either side of the moment where an hour's label gives way to the now line's.
+    /// Minutes either side of the moment where an hour's label gives way to the now line's, at the default hour's height.
     static let nowLabelRoom = 15
+
+    // MARK: The axis's zoom (#18857)
+
+    /// An hour's height on the axis: the text size's `base` times the zoom it was pinched to, between `least` and `most`
+    /// (or `base`, when the text alone makes an hour taller than `most`).
+    static func zoomedHour(_ base: Double, zoom: Double, least: Double, most: Double) -> Double {
+        let factor = zoom.isFinite && zoom > 0 ? zoom : 1
+        return min(max(base * factor, least), max(most, base))
+    }
+
+    /// The room under 24:00 on the axis (#18857): a line's height (`rowMinutes` at an hour's height `hour`) and a
+    /// margin, so a to-do due as late as 23:59, whose line runs past the day's end, is in sight whole once the axis is
+    /// scrolled to its end.
+    static func axisTail(hour: Double, rowMinutes: Double, margin: Double) -> Double {
+        hour * rowMinutes / 60 + margin
+    }
+
+    /// Where the axis is scrolled while it is pinched: the moment `minutes` that was between the fingers stays `y` below
+    /// the top of the part in sight at an hour's height `hour`, within the day's height past that part (`visible`).
+    static func pinchedScroll(minutes: Double, y: Double, hour: Double, visible: Double) -> Double {
+        min(max(minutes / 60 * hour - y, 0), max(hour * 24 - visible, 0))
+    }
 
     // MARK: The month
 
@@ -327,21 +401,43 @@ nonisolated enum TodoCalendar {
     // MARK: Words
 
     /// The period's heading: "Mon, Nov 9" · "Nov 9 – 15" · "November 2026", as the locale writes them.
-    static func title(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar, locale: Locale) -> String {
+    static func title(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar, locale: Locale, compact: Bool = false) -> String {
         var style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
         switch mode {
         case .day:
             style = style.month(.abbreviated).day().weekday(.abbreviated)
             return anchor.formatted(style)
         case .week:
-            let shown = days(.week, anchor: anchor, calendar: calendar)
+            let shown = days(.week, anchor: anchor, calendar: calendar, compact: compact)
             guard let first = shown.first, let last = shown.last else { return "" }
             let interval = Date.IntervalFormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
             return (first..<last).formatted(interval.month(.abbreviated).day())
         case .month:
             style = style.year().month(.wide)
             return anchor.formatted(style)
+        case .year:
+            return anchor.formatted(style.year())
         }
+    }
+
+    /// The name of the level above, on its Back (#18857, as the system Calendar's "‹ November", "‹ 2026"): a day's or a
+    /// week's month, a month's year; nil above a year.
+    static func upTitle(_ mode: TodoCalendarMode, anchor: Date, calendar: Calendar, locale: Locale) -> String? {
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        switch mode.up {
+        case .month?: return anchor.formatted(style.month(.wide))
+        case .year?: return anchor.formatted(style.year())
+        default: return nil
+        }
+    }
+
+    /// A month as a small grid of the year (#18857): how many empty places come before its 1st (the week starting on the
+    /// calendar's first weekday), and its days.
+    static func monthGrid(_ month: Date, calendar: Calendar) -> (lead: Int, days: [Date]) {
+        guard let interval = calendar.dateInterval(of: .month, for: month) else { return (0, []) }
+        let count = calendar.dateComponents([.day], from: interval.start, to: interval.end).day ?? 0
+        let lead = (calendar.component(.weekday, from: interval.start) - calendar.firstWeekday + 7) % 7
+        return (lead, (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: interval.start) })
     }
 
     /// The weekdays' short names in the order the weeks start, as a column's header: "Mon" (`narrow`: "M"), in the

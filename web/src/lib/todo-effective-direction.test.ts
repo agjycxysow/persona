@@ -1,3 +1,4 @@
+import { conversationID, todoID } from "./ids-wire";
 import { describe, expect, it } from "vitest";
 import { createEffectiveDirectionResolver, resolveEffectiveDirection } from "./todo-effective-direction";
 import type { Todo, TodoBoardProjection } from "./todos";
@@ -12,6 +13,9 @@ const makeTodo = (id: string, patch: Partial<Todo> = {}): Todo => ({
 });
 
 const emptyBoardCounts = {
+  can_wait: 0,
+  todo: 0,
+  cancelled: 0,
   needs_you: 0,
   in_progress: 0,
   pending_review: 0,
@@ -27,10 +31,10 @@ describe("todo-effective-direction (#16939)", () => {
       status_groups: [],
       direction_groups: [
         {
-          direction_id: "dir-platform",
+          direction_id: conversationID("dir-platform"),
           label: "Board Platform",
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["t1"],
+          todo_ids: [todoID("t1")],
         },
       ],
       sidebar_tree: [],
@@ -107,16 +111,16 @@ describe("todo-effective-direction (#16939)", () => {
       status_groups: [],
       direction_groups: [
         {
-          direction_id: "dir-infra",
+          direction_id: conversationID("dir-infra"),
           label: "Infrastructure",
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["t-in-board"],
+          todo_ids: [todoID("t-in-board")],
         },
         {
-          direction_id: "",
+          direction_id: conversationID(""),
           label: "Secretary",
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["t-ungrouped"],
+          todo_ids: [todoID("t-ungrouped")],
         },
       ],
       sidebar_tree: [],
@@ -186,15 +190,15 @@ describe("todo-effective-direction (#16939)", () => {
       status_groups: [],
       direction_groups: [
         {
-          direction_id: "dir-platform",
+          direction_id: conversationID("dir-platform"),
           label: "Platform",
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["p1"],
+          todo_ids: [todoID("p1")],
         },
         {
-          direction_id: "",
+          direction_id: conversationID(""),
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["c1"],
+          todo_ids: [todoID("c1")],
         },
       ],
       sidebar_tree: [],

@@ -202,6 +202,16 @@ struct PlanCard: View {
                 .buttonStyle(.plain)
             }
             if let title = grantTitle { PlanScheduleGrant(title: title, choices: picked) }
+            if let overlap = store.planOverlaps[plan.id] {
+                NoticeBanner(text: overlap.message, tone: .danger, lineLimit: nil) {
+                    if overlap.hasTarget {
+                        Button(String(localized: "Open Task")) { store.openPlanOverlap(overlap) }
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityIdentifier("plan.overlap.open")
+                    }
+                }
+                .accessibilityIdentifier("plan.overlap")
+            }
             if !actionsPinned { PlanActions(plan: plan, choices: picked) }
         }
         .card(padding: Theme.Space.l)
@@ -504,8 +514,11 @@ struct FeedLine: View {
         case .routed:
             // Persona's own message to the task's agent is never the user's bubble (#1542). The new conversation layout
             // (#1666): "Persona → @task" folded in Persona's box, the user's own "Me → @task" in the user's box.
+            // Hub-relayed answers to decision/conclusion/acceptance cards render as a compact expandable capsule (#19825).
             if item.sentByPersona {
                 if layout.on { RoutedExchange(item: item, taskTitle: taskTitle, layout: layout) } else { AgentSentLine(item: item, taskTitle: taskTitle) }
+            } else if item.relayedAnswer {
+                AnsweredLine(item: item, taskTitle: taskTitle)
             } else if layout.on {
                 UserRoutedExchange(item: item, taskTitle: taskTitle)
             } else {
@@ -560,8 +573,10 @@ struct FeedLine: View {
     }
 }
 
-/// A card of a task's agent the user dealt with, kept as a line「✓ 任务 · 回答」. Tap it for every question with its
-/// answer in full (#1231), selectable, and again to fold it; the task's name opens the task.
+/// A card of a task's agent the user dealt with (`answered`), or a hub-relayed decision/conclusion/acceptance answer
+/// (`routed` with `relay: "answer"`, #19825), kept as a line "✓ task · answer". Tap it for the full details (every
+/// question with its answer for `answered`, or the full relayed prompt text for `routed`), selectable, and again to
+/// fold it; the task's name opens the task.
 struct AnsweredLine: View {
     var item: FeedItem
     var taskTitle: String
@@ -573,8 +588,18 @@ struct AnsweredLine: View {
     private var store: TasksStore { .shared }
     private var pinKey: String { "answered-" + item.id }
 
+    private var displayItems: [AnsweredItem] {
+        guard item.relayedAnswer else { return item.answeredItems }
+        return item.relayedAnswerDetail.map { [AnsweredItem(question: "", answer: $0)] } ?? []
+    }
+
+    private var displaySummary: String {
+        let raw = item.relayedAnswer ? item.relayedAnswerSummary : item.answer
+        return raw ?? String(localized: "Answered")
+    }
+
     var body: some View {
-        let items = item.answeredItems
+        let items = displayItems
         VStack(alignment: .leading, spacing: 0) {
             header(expandable: !items.isEmpty)
             if open {
@@ -618,7 +643,7 @@ struct AnsweredLine: View {
                 } else {
                     Text(taskTitle).lineLimit(1)
                 }
-                Text("· \(item.answer ?? String(localized: "Answered"))").lineLimit(1)
+                Text("· \(displaySummary)").lineLimit(1)
             }
             if expandable {
                 ThemedIcon(Theme.Icon.disclosure)
@@ -635,7 +660,7 @@ struct AnsweredLine: View {
         .contentShape(.rect)
         .onTapGesture { if expandable { toggle() } }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("answered-line")
+        .accessibilityIdentifier(item.relayedAnswer ? "relayed-answer-line" : "answered-line")
         .accessibilityValue(expandable ? (open ? String(localized: "Expanded") : String(localized: "Collapsed [Assistant Sidebar e64447]")) : "")
         .accessibilityAction(named: open ? String(localized: "Collapse") : String(localized: "Expand")) { if expandable { toggle() } }
         .accessibilityAction(named: "Open Task") { if let id = item.ref, store.todos[id] != nil { store.detailTask = id } }

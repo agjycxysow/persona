@@ -73,24 +73,31 @@ func TestInboxItemsStopsOnError(t *testing.T) {
 	}
 }
 
-// InboxItems hands each row over from the driver's buffer, copying none: a read of 200 rows allocates no more than
-// the query itself (6 times; collecting the rows as [][]byte took 616).
-func TestInboxItemsAllocationBudget(t *testing.T) {
+// InboxItems closes pgx.Rows and returns its pool connection before invoking each (#18578),
+// so a callback that re-enters the same MaxConns=1 pool cannot deadlock.
+func TestInboxItemsReleasesConnectionBeforeCallback(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	now := time.Now()
-	if err := d.PutInboxItems(ctx, inboxRows(200, now)); err != nil {
+	if err := d.PutInboxItems(ctx, inboxRows(10, now)); err != nil {
 		t.Fatal(err)
 	}
-	var rows int
-	read := func() {
-		rows = 0
-		if err := d.InboxItems(ctx, now.Add(-time.Hour), func([]byte) error { rows++; return nil }); err != nil {
-			t.Fatal(err)
-		}
+	one, err := Open(ctx, os.Getenv("PERSONA_TEST_DATABASE_URL"), AllSets, WithMaxConns(1), WithStrictReentrant())
+	if err != nil {
+		t.Fatal(err)
 	}
-	read() // the statement is prepared and cached on the first read
-	if n := testing.AllocsPerRun(20, read); n > 6 || rows != 200 {
-		t.Fatalf("a read of %d rows allocates %v times, want at most 6", rows, n)
+	defer one.Close()
+
+	seen := 0
+	err = one.InboxItems(ctx, now.Add(-time.Hour), func([]byte) error {
+		seen++
+		var ok int
+		if err := one.QueryRow(ctx, `SELECT 1`).Scan(&ok); err != nil || ok != 1 {
+			return fmt.Errorf("re-entrant query inside InboxItems callback failed: ok=%d err=%v", ok, err)
+		}
+		return nil
+	})
+	if err != nil || seen != 10 {
+		t.Fatalf("InboxItems = %v after %d rows, want nil and 10 rows", err, seen)
 	}
 }
 

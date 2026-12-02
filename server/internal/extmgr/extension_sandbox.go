@@ -287,6 +287,7 @@ func (ps *extensions) forgetSandbox(ctx context.Context, id string) {
 		}
 	}
 	ps.forgetOwnerHosts(ctx, id)
+	ps.forgetEventGrants(ctx, id)
 }
 
 // saveSandboxes writes the owner's choices as they are now. The copy is taken after the previous write, under the
@@ -421,7 +422,7 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 			}
 		}
 		plan := sandbox.Plan{ID: id, Command: command, Args: args, Pkg: pkg, Data: data, Run: run, Tools: tools,
-			MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, Scope: sup.Scope, Env: os.Environ()}
+			MemoryMB: limits.MemoryMB, CPUPercent: limits.CPUPercent, OOMScoreAdj: s.OOMScoreAdj, Scope: sup.Scope, Env: os.Environ()}
 		if runtime.GOOS == "darwin" {
 			plan.ProxyURL = proxyURL
 			name, a, env := sandbox.Darwin(plan)

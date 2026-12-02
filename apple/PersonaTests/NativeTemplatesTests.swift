@@ -3,7 +3,7 @@ import PersonaWire
 @testable import Persona
 
 @MainActor final class NativeTemplatesTests: XCTestCase {
-    private let link = "https://hub.example/settings?tab=general&template=eyJwZXJzb25hX3RlbXBsYXRlIjoxLCJpZCI6ImZsb2NrLWNvbnNvbGUiLCJuYW1lIjp7ImVuIjoiQWdlbnQgY29uc29sZSIsInpoLUhhbnMiOiJBZ2VudCDmjqfliLblj7AifSwiYnJvd3NlciI6eyJwaG9uZV9uYXYiOiJ0YWJzIiwibWFpbl9jaGF0IjoicGxhaW4iLCJhZ2VudHNfdmlldyI6ImFjdGl2ZSIsInNldHRpbmdzX3ZpZXciOiJzaG9ydCIsInNpZGViYXJfdmlldyI6ImFnZW50cyJ9fQ"
+    private let link = "https://hub.example/settings?tab=general&template=eyJwZXJzb25hX3RlbXBsYXRlIjoxLCJpZCI6ImV4YW1wbGUtY29uc29sZSIsIm5hbWUiOnsiZW4iOiJBZ2VudCBjb25zb2xlIiwiemgtSGFucyI6IkFnZW50IOaOp-WItuWPsCJ9LCJicm93c2VyIjp7InBob25lX25hdiI6InRhYnMiLCJtYWluX2NoYXQiOiJwbGFpbiIsImFnZW50c192aWV3IjoiYWN0aXZlIiwic2V0dGluZ3NfdmlldyI6InNob3J0Iiwic2lkZWJhcl92aWV3IjoiYWdlbnRzIn19"
 
     func testSharedLinkParsesAndAppliesOnThisDevice() throws {
         let template = try PersonaTemplate.parse(link)

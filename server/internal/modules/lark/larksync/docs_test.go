@@ -719,12 +719,108 @@ func TestLinkedCloudDocsDownloadRateLimitAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Errors) != 1 || res.Errors[0].Kind != larksyncwire.ErrKindScope || res.Errors[0].Resource != "links:sheet" {
-		t.Fatalf("errors = %+v, want links:sheet scope error", res.Errors)
+	if len(res.Errors) != 1 || !isScopeGap(res.Errors[0]) || res.Errors[0].Resource != scopeGapResource+"sheet" {
+		t.Fatalf("errors = %+v, want a sheet scope gap", res.Errors)
 	}
 	md, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"boxRetry1")
 	if !ok || md.Body != "after retry" || dlCalls.Load() != 2 {
 		t.Fatalf("boxRetry1 = %+v (calls %d)", md, dlCalls.Load())
+	}
+}
+
+// sheetsScopeRefused is the platform's answer to a sheets read without a sheets scope (code 99991679).
+const sheetsScopeRefused = "scope Unauthorized. You do not have permission to perform the requested operation on the resource. " +
+	"Please request user re-authorization and try again. required one of these privileges under the user identity: " +
+	"[sheets:spreadsheet, drive:drive, sheets:spreadsheet:readonly]"
+
+// A Drive walk refused the sheets scope passes sheets over instead of failing Drive: every other document still
+// counts and the cursors move, no other sheet is asked for that run, the refused sheet waits in the pending-link
+// queue and the run reports one sheet scope gap. Once the authorization changes the sheet is read from the queue.
+func TestDriveSheetScopeSkipsOnlySheets(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	p := newDocPlatform(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierDocs)
+	b.AuthorizedAt = testNow.Add(-time.Hour)
+	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	idx := newMemIndex()
+	edited := secs(testNow.Add(-10 * time.Minute))
+	p.handle("/open-apis/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("folder_token") != "" {
+			t.Errorf("folder %q", r.URL.Query().Get("folder_token"))
+		}
+		// shtT comes after the refused shtS: it must not be asked for (the fake fails any path without a handler).
+		writeData(w, map[string]any{"files": []any{
+			map[string]any{"token": "shtS", "name": "Numbers", "type": "sheet", "url": "https://tenant.feishu.cn/sheets/shtS", "modified_time": edited},
+			map[string]any{"token": "doxA", "name": "Plan", "type": "docx", "url": "https://tenant.feishu.cn/docx/doxA", "modified_time": edited},
+			map[string]any{"token": "shtT", "name": "More numbers", "type": "sheet", "url": "https://tenant.feishu.cn/sheets/shtT", "modified_time": edited},
+			map[string]any{"token": "cutB", "name": "Base", "type": "shortcut", "modified_time": edited,
+				"shortcut_info": map[string]string{"target_type": "bitable", "target_token": "bscB"}},
+		}})
+	})
+	var sheetsAllowed atomic.Bool
+	p.handle("/open-apis/sheets/v3/spreadsheets/shtS/sheets/query", func(w http.ResponseWriter, _ *http.Request) {
+		if !sheetsAllowed.Load() {
+			writeCode(w, http.StatusBadRequest, 99991679, sheetsScopeRefused)
+			return
+		}
+		writeData(w, map[string]any{"sheets": []any{map[string]any{"sheet_id": "s1", "title": "Q1", "resource_type": "sheet"}}})
+	})
+
+	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Partial || len(res.Errors) != 1 || !isScopeGap(res.Errors[0]) || res.Errors[0].Resource != scopeGapResource+"sheet" ||
+		!strings.Contains(res.Errors[0].Detail, "sheets:spreadsheet:readonly") {
+		t.Fatalf("partial %v errors %+v, want only a sheet scope gap naming the sheets scope", res.Partial, res.Errors)
+	}
+	for _, key := range []string{"doxA", "bscB", "doxM"} {
+		if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+key); !ok || d.Body == "" {
+			t.Errorf("%s = %+v (found %v), want read despite the refused sheet", key, d, ok)
+		}
+	}
+	for _, key := range []string{"shtS", "shtT"} {
+		if d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+key); ok {
+			t.Errorf("%s handed over without its content: %+v", key, d)
+		}
+	}
+	if n := p.count("/open-apis/sheets/v3/spreadsheets/shtS/sheets/query"); n != 1 {
+		t.Errorf("refused sheet asked %d times, want once", n)
+	}
+	if res.Cursors["drive"] != edited || res.Cursors["drive:full"] != "1" {
+		t.Errorf("cursors = %v, want the Drive walk complete", res.Cursors)
+	}
+	q := parsePendingLinksState(res.Cursors[larksyncwire.PendingLinksCursor])
+	queued := map[string]pendingLink{}
+	for _, it := range q.Items {
+		queued[it.Token] = it
+	}
+	for _, tok := range []string{"shtS", "shtT"} {
+		if it := queued[tok]; it.Status != linkStatusScopeMissing || it.ObjType != "sheet" || it.Title == "" || it.RetryAfter == 0 {
+			t.Errorf("%s queued as %+v, want scope_missing with its title and a retry time", tok, it)
+		}
+	}
+
+	// The owner adds the sheets scope: the next run reads both sheets from the queue and reports no gap.
+	clk.advance(10 * time.Minute)
+	sheetsAllowed.Store(true)
+	p.data("/open-apis/sheets/v3/spreadsheets/shtT/sheets/query", map[string]any{"sheets": []any{}})
+	b.AuthorizedAt = clk.now()
+	b.GrantedScopes = larksyncwire.ScopesFor(larksyncwire.TierDocs)
+	cursors := mergeTestCursors(nil, res.Cursors)
+	res2, err := s.Run(t.Context(), b, staticToken("tok"), cursors, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Errors) != 0 {
+		t.Fatalf("after the scope was added: errors %+v", res2.Errors)
+	}
+	if d, ok := docByKey(res2.Docs, larksyncwire.KeyDoc+"shtS"); !ok || !strings.Contains(d.Body, "| Jan | 10 |") {
+		t.Fatalf("shtS after the scope was added = %+v (found %v)", d, ok)
+	}
+	if q := parsePendingLinksState(mergeTestCursors(cursors, res2.Cursors)[larksyncwire.PendingLinksCursor]); len(q.Items) != 0 {
+		t.Fatalf("queue after recovery = %+v, want empty", q.Items)
 	}
 }
 
@@ -786,5 +882,186 @@ func TestIMIncrementalModeSkipsDriveAndWikiAndFollowsLinks(t *testing.T) {
 	resDocs, err := s.Run(t.Context(), bDocs, staticToken("tok"), nil, newMemIndex())
 	if err != nil || len(resDocs.Messages) != 0 || len(resDocs.Docs) != 0 {
 		t.Fatalf("docs_standard ModeIM = %+v, %v", resDocs, err)
+	}
+}
+
+func TestSkipWikiSpace(t *testing.T) {
+	cases := []struct {
+		name  string
+		space apiWikiSpace
+		want  bool
+	}{
+		{name: "public team space", space: apiWikiSpace{SpaceID: "sp1", SpaceType: "team", Visibility: "public"}, want: true},
+		{name: "public team space case and whitespace", space: apiWikiSpace{SpaceID: "sp2", SpaceType: " TEAM ", Visibility: " Public "}, want: true},
+		{name: "private team space", space: apiWikiSpace{SpaceID: "sp3", SpaceType: "team", Visibility: "private"}, want: false},
+		{name: "personal space public", space: apiWikiSpace{SpaceID: "sp4", SpaceType: "person", Visibility: "public"}, want: false},
+		{name: "personal space private", space: apiWikiSpace{SpaceID: "sp5", SpaceType: "person", Visibility: "private"}, want: false},
+		{name: "personal space omitted visibility", space: apiWikiSpace{SpaceID: "sp6", SpaceType: "person"}, want: false},
+		{name: "my_library public", space: apiWikiSpace{SpaceID: "sp7", SpaceType: "my_library", Visibility: "public"}, want: false},
+		{name: "my_library private", space: apiWikiSpace{SpaceID: "sp8", SpaceType: "my_library", Visibility: "private"}, want: false},
+		{name: "omitted space_type with public visibility", space: apiWikiSpace{SpaceID: "sp9", Visibility: "public"}, want: false},
+		{name: "team space with omitted visibility", space: apiWikiSpace{SpaceID: "sp10", SpaceType: "team"}, want: false},
+		{name: "legacy fixture with omitted fields", space: apiWikiSpace{SpaceID: "sp11"}, want: false},
+	}
+	for _, tc := range cases {
+		if got := skipWikiSpace(tc.space); got != tc.want {
+			t.Errorf("%s (%+v): skipWikiSpace = %v, want %v", tc.name, tc.space, got, tc.want)
+		}
+	}
+}
+
+// readWiki skips full-tree walks of tenant-wide public team spaces (space_type=="team" && visibility=="public") across
+// paginated space listings without touching their nodes or cursors, while still walking private team, personal,
+// my_library, and omitted-field spaces, and still syncing public wiki pages explicitly linked in messages via
+// readLinkedDocs.
+func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	f := newFakeOpen(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(f, "primary~a1", larksyncwire.TierFull)
+	idx := newMemIndex()
+
+	edited := secs(testNow.Add(-15 * time.Minute))
+	f.data("/open-apis/im/v1/chats", map[string]any{"items": []any{
+		map[string]any{"chat_id": "oc_1", "name": "Team", "chat_mode": "group"},
+	}})
+	f.data("/open-apis/im/v1/messages", map[string]any{"items": []any{
+		textMsg("om_1", "oc_1", "ou_peer", "Please read https://tenant.feishu.cn/wiki/wikPubLinked", testNow.Add(-10*time.Minute)),
+	}})
+	emptySearch(f)
+	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{}})
+
+	// Three pages of wiki spaces, including a middle page with ONLY skipped public team spaces to verify pagination
+	// continues to subsequent pages. Public team spaces intentionally have NO /nodes handlers registered on fakeOpen,
+	// so any attempt to walk them fails the test immediately.
+	f.handle("/open-apis/wiki/v2/spaces", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page_token") {
+		case "":
+			writeData(w, map[string]any{
+				"has_more":   true,
+				"page_token": "p2",
+				"items": []any{
+					map[string]any{"space_id": "sp_pub1", "name": "Company Handbook", "space_type": "team", "visibility": "public"},
+					map[string]any{"space_id": "sp_pub_case", "name": "Shared Engineering Wiki", "space_type": "TEAM", "visibility": "Public"},
+					map[string]any{"space_id": "sp_priv", "name": "Project Private", "space_type": "team", "visibility": "private"},
+				},
+			})
+		case "p2":
+			writeData(w, map[string]any{
+				"has_more":   true,
+				"page_token": "p3",
+				"items": []any{
+					map[string]any{"space_id": "sp_pub2", "name": "Regional Benefits", "space_type": "team", "visibility": "public"},
+				},
+			})
+		case "p3":
+			writeData(w, map[string]any{
+				"has_more": false,
+				"items": []any{
+					map[string]any{"space_id": "sp_person", "name": "Personal Notes", "space_type": "person", "visibility": "public"},
+					map[string]any{"space_id": "sp_mylib", "name": "My Library", "space_type": "my_library", "visibility": "private"},
+					map[string]any{"space_id": "sp_legacy", "name": "Legacy Space"},
+					map[string]any{"space_id": "sp_team_novis", "name": "Team Without Visibility", "space_type": "team"},
+					map[string]any{"space_id": "sp_pub_notype", "name": "Public Without Type", "visibility": "public"},
+				},
+			})
+		default:
+			t.Errorf("unexpected wiki spaces page_token %q", r.URL.Query().Get("page_token"))
+		}
+	})
+
+	keptSpaces := []struct {
+		spaceID, nodeToken, docToken, title, body string
+	}{
+		{"sp_priv", "wikPriv", "doxPriv", "Private Team Doc", "private team body"},
+		{"sp_person", "wikPerson", "doxPerson", "Personal Doc", "personal body"},
+		{"sp_mylib", "wikMyLib", "doxMyLib", "My Library Doc", "my library body"},
+		{"sp_legacy", "wikLegacy", "doxLegacy", "Legacy Doc", "legacy body"},
+		{"sp_team_novis", "wikTeamNoVis", "doxTeamNoVis", "Team No Vis Doc", "team no vis body"},
+		{"sp_pub_notype", "wikPubNoType", "doxPubNoType", "Pub No Type Doc", "pub no type body"},
+	}
+	registerDocx := func(id, title, body string) {
+		f.data("/open-apis/docx/v1/documents/"+id, map[string]any{"document": map[string]any{"revision_id": 1, "title": title}})
+		f.data("/open-apis/docx/v1/documents/"+id+"/blocks", map[string]any{"items": []any{
+			map[string]any{"block_id": id, "block_type": 1, "children": []string{"p1"}},
+			map[string]any{"block_id": "p1", "parent_id": id, "block_type": 2, "text": map[string]any{"elements": []any{
+				map[string]any{"text_run": map[string]any{"content": body}},
+			}}},
+		}})
+	}
+	for _, ks := range keptSpaces {
+		ks := ks
+		f.data("/open-apis/wiki/v2/spaces/"+ks.spaceID+"/nodes", map[string]any{"items": []any{
+			map[string]any{"node_token": ks.nodeToken, "obj_token": ks.docToken, "obj_type": "docx", "title": ks.title, "obj_edit_time": edited},
+		}})
+		registerDocx(ks.docToken, ks.title, ks.body)
+	}
+
+	// Explicitly linked page belonging to the skipped public team space sp_pub1.
+	f.handle("/open-apis/wiki/v2/spaces/get_node", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("token"); got != "wikPubLinked" {
+			t.Errorf("get_node token = %q, want wikPubLinked", got)
+		}
+		writeData(w, map[string]any{"node": map[string]any{
+			"space_id":      "sp_pub1",
+			"node_token":    "wikPubLinked",
+			"obj_token":     "doxPubLinked",
+			"obj_type":      "docx",
+			"title":         "Linked Public Wiki Page",
+			"obj_edit_time": edited,
+		}})
+	})
+	registerDocx("doxPubLinked", "Linked Public Wiki Page", "linked public wiki body")
+
+	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors) != 0 || res.Partial {
+		t.Fatalf("errors %+v partial %v", res.Errors, res.Partial)
+	}
+	if got := f.count("/open-apis/wiki/v2/spaces"); got != 3 {
+		t.Errorf("wiki spaces listed %d times, want 3 pages", got)
+	}
+
+	for _, skipped := range []string{"sp_pub1", "sp_pub_case", "sp_pub2"} {
+		if f.count("/open-apis/wiki/v2/spaces/"+skipped+"/nodes") != 0 {
+			t.Errorf("skipped public team space %s had /nodes called", skipped)
+		}
+		if _, ok := res.Cursors["wiki:"+skipped]; ok {
+			t.Errorf("skipped public team space %s unexpectedly wrote cursor", skipped)
+		}
+		if _, ok := res.Cursors["wiki:"+skipped+fullSuffix]; ok {
+			t.Errorf("skipped public team space %s unexpectedly wrote :full cursor", skipped)
+		}
+	}
+
+	for _, ks := range keptSpaces {
+		d, ok := docByKey(res.Docs, larksyncwire.KeyDoc+ks.docToken)
+		if !ok || d.Body != ks.body || !slices.Equal(d.Aliases, []string{ks.nodeToken}) || !slices.Equal(entries(d.Sources), []string{b.Key + "/wiki"}) {
+			t.Errorf("%s doc = %+v (ok=%v)", ks.spaceID, d, ok)
+		}
+		if res.Cursors["wiki:"+ks.spaceID] != edited || res.Cursors["wiki:"+ks.spaceID+fullSuffix] != "1" {
+			t.Errorf("%s cursors = (%q, %q), want (%q, \"1\")", ks.spaceID, res.Cursors["wiki:"+ks.spaceID], res.Cursors["wiki:"+ks.spaceID+fullSuffix], edited)
+		}
+	}
+
+	linked, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"doxPubLinked")
+	if !ok || linked.Body != "linked public wiki body" || !slices.Equal(linked.Aliases, []string{"wikPubLinked"}) || !slices.Equal(entries(linked.Sources), []string{b.Key + "/message_link"}) {
+		t.Fatalf("explicitly linked public wiki doc = %+v (ok=%v)", linked, ok)
+	}
+
+	// Second run with persisted cursors: public team spaces remain skipped and unchanged docs are not re-emitted.
+	res2, err := s.Run(t.Context(), b, staticToken("tok"), res.Cursors, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res2.Errors) != 0 || res2.Partial || len(res2.Docs) != 0 {
+		t.Fatalf("second run = errors %+v partial %v docs %+v", res2.Errors, res2.Partial, res2.Docs)
+	}
+	for _, skipped := range []string{"sp_pub1", "sp_pub_case", "sp_pub2"} {
+		if _, ok := res2.Cursors["wiki:"+skipped]; ok {
+			t.Errorf("second run wrote cursor for skipped space %s", skipped)
+		}
 	}
 }

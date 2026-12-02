@@ -133,6 +133,37 @@
           "description": "Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting."
         }
       }
+    },
+    "TodoRepositoryID": {
+      "description": "A bound repository ID, or the canonical host and path of an unbound repository.",
+      "type": "string",
+      "x-id": "TodoRepositoryID"
+    },
+    "TodoBlockerID": {
+      "description": "One persisted blocker edge.",
+      "type": "string",
+      "x-id": "TodoBlockerID"
+    },
+    "TodoWaitTargetKind": {
+      "description": "The identity selected for the primary wait.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["pull_request", "todo", "blocker", "external_target"]
+    },
+    "TodoPrimaryWait": {
+      "description": "The manager-selected wait with its exact identity. The canonical repo_key and pr_number distinguish equal pull request numbers in different repositories.",
+      "type": "object",
+      "x-embed": true,
+      "allOf": [{"$ref": "#/$defs/TodoWait"}],
+      "required": ["target_kind"],
+      "properties": {
+        "target_kind": {"$ref": "#/$defs/TodoWaitTargetKind"},
+        "repo_id": {"$ref": "#/$defs/TodoRepositoryID"},
+        "repo_key": {"type": "string"},
+        "pr_number": {"type": "integer", "minimum": 1},
+        "todo_id": {"type": "string", "x-id": "TodoID"},
+        "blocker_id": {"$ref": "#/$defs/TodoBlockerID"}
+      }
     }
   }
 }

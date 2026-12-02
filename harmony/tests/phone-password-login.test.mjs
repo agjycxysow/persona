@@ -50,12 +50,15 @@ function visit(login, address = 'example.test:1943', alive = () => true) {
   let opened;
   const page = new Promise(resolve => { opened = resolve; });
   const completed = login.authorize(address, 'My phone', async uri => { opened(new URL(uri)); }, alive);
+  // Teardown can cancel a visit before a failed test reaches its result assertion.
+  completed.catch(() => {});
   return { page, completed };
 }
 
-test('the system browser carries only the nonce and proof challenge and exchanges once on the original HTTPS hub', async () => {
+test('the system browser carries only the nonce and proof challenge and exchanges once on the original HTTPS hub', async (t) => {
   calls.length = 0;
   const login = new PhonePasswordLogin();
+  t.after(() => login.cancel());
   const flow = visit(login), page = await flow.page, fields = new URLSearchParams(page.hash.slice(1));
   assert.equal(page.origin, 'https://example.test:1943');
   assert.equal(page.pathname, '/login/device');
@@ -83,9 +86,11 @@ test('the system browser carries only the nonce and proof challenge and exchange
   assert.equal(createHash('sha256').update(calls[0].body.verifier).digest('base64url'), fields.get('challenge'));
 });
 
-test('a closed or replaced browser flow cannot authenticate the current sheet', async () => {
+test('a closed or replaced browser flow cannot authenticate the current sheet', async (t) => {
   calls.length = 0;
-  const login = new PhonePasswordLogin(), old = visit(login), first = await old.page;
+  const login = new PhonePasswordLogin();
+  t.after(() => login.cancel());
+  const old = visit(login), first = await old.page;
   const failed = assert.rejects(old.completed, /request_updated/);
   const fresh = visit(login), second = await fresh.page;
   await failed;
@@ -99,8 +104,9 @@ test('a closed or replaced browser flow cannot authenticate the current sheet', 
   assert.deepEqual(calls, []);
 });
 
-test('only a plain HTTPS hub origin can open the browser and the original sheet must still own the exchange', async () => {
+test('only a plain HTTPS hub origin can open the browser and the original sheet must still own the exchange', async (t) => {
   const login = new PhonePasswordLogin();
+  t.after(() => login.cancel());
   for (const address of ['http://example.test', 'https://u:p@example.test', 'https://example.test/path', 'https://example.test/?a=b', 'https://example.test/#x']) {
     await assert.rejects(login.authorize(address, 'Phone', () => assert.fail('opened'), () => true), /phone_password_address/);
   }

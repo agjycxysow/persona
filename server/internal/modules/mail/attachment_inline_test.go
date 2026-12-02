@@ -78,6 +78,18 @@ func inlineCases() []inlineCase {
 		attachments: []inlineFile{{"résumé.pdf", "application/pdf", "pdf"},
 			{"", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"},
 			{"archive.zip", "application/zip", "zip"}},
+	}, {
+		name: "inline file with semicolon in quoted filename",
+		parts: []string{body("Quoted semicolon."),
+			"Content-Type: application/pdf\r\nContent-Disposition: inline; filename=\";report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ="},
+		text:        "Quoted semicolon.",
+		attachments: []inlineFile{{";report.pdf", "application/pdf", "%PDF-1.4"}},
+	}, {
+		name: "unnamed inline files with quoted semicolon params or empty rfc 2231 stay body",
+		parts: []string{body("Still body."),
+			"Content-Type: application/pdf; description=\"v1; name=ignored.pdf\"\r\nContent-Disposition: inline; note=\"x; filename=ignored.pdf\"\r\n\r\nunnamed1",
+			"Content-Type: application/pdf\r\nContent-Disposition: inline; filename*=UTF-8''\r\n\r\nunnamed2"},
+		text: "Still body.",
 	}}
 }
 
@@ -91,7 +103,7 @@ func checkInlineFiles(t *testing.T, c inlineCase, msg *MailMessage) {
 	}
 	for i, want := range c.attachments {
 		a := msg.Attachments[i]
-		if !strings.HasPrefix(a.ID, strconv.Itoa(i+1)+"-") || a.Mime != want.mime || a.Size != int64(len(want.data)) ||
+		if !strings.HasPrefix(a.ID.String(), strconv.Itoa(i+1)+"-") || a.Mime != want.mime || a.Size != int64(len(want.data)) ||
 			(want.filename != "" && a.Filename != want.filename) {
 			t.Errorf("attachment %d = %+v, want %+v", i+1, a, want)
 		}
@@ -133,6 +145,8 @@ func TestBodyStructureInlineNamedFiles(t *testing.T) {
 		{"attachment with unparsed parameters", part("text/csv", nil, "attachment; filename==?UTF-8?B?w6TDtsO8LmNzdg==?=", nil), true},
 		{"inline pdf without a name", part("application/pdf", nil, "inline", nil), false},
 		{"inline pdf with an empty name", part("application/pdf", map[string]string{"name": ""}, "inline", map[string]string{"filename": ""}), false},
+		{"inline pdf with empty rfc 2231 filename", part("application/pdf", nil, "inline", map[string]string{"filename*": "UTF-8''"}), false},
+		{"inline pdf with empty rfc 2047 filename", part("application/pdf", nil, "inline", map[string]string{"filename": "=?UTF-8?B??="}), false},
 		{"inline image", part("image/png", nil, "inline", map[string]string{"filename": "inline.png"}), false},
 		{"inline text", part("text/plain", nil, "inline", map[string]string{"filename": "notes.txt"}), false},
 		{"unmarked named text", part("text/plain", map[string]string{"name": "notes.txt"}, "", nil), false},
@@ -169,14 +183,14 @@ func TestInlineNamedFilesListReadAndDownload(t *testing.T) {
 			path := "/api/v1/mail/messages/acc_test/" + itoa(uid) + "/attachments/"
 			for i, a := range msg.Attachments {
 				response := httptest.NewRecorder()
-				service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID, nil))
+				service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID.String(), nil))
 				if response.Code != http.StatusOK || response.Body.String() != c.attachments[i].data ||
-					response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID+`"` {
-					t.Fatalf("download %s: %d %q %v", a.ID, response.Code, response.Body.String(), response.Header())
+					response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID.String()+`"` {
+					t.Fatalf("download %s: %d %q %v", a.ID.String(), response.Code, response.Body.String(), response.Header())
 				}
-				metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID, MaxSavedAttachment)
+				metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), MaxSavedAttachment)
 				if err != nil || string(data) != c.attachments[i].data || metadata != a {
-					t.Fatalf("save handoff %s: %+v %q %v", a.ID, metadata, data, err)
+					t.Fatalf("save handoff %s: %+v %q %v", a.ID.String(), metadata, data, err)
 				}
 			}
 		})

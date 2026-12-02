@@ -337,19 +337,22 @@ class ManagersShotsTest {
         row.assertIsOn().assertIsNotEnabled()
     }
 
-    /** Managers stays in the Hub group after Connection, opens its page, and is absent in demo mode. */
+    /** Managers is consolidated under Advanced (aligned with Web ADVANCED_HUB_TABS), opens its page, and is absent in demo mode. */
     @Test fun theSettingsRowOpensTheManagers() {
         var opened: SettingsPage? = null
         var services by mutableStateOf(settingsServices(FakeManagers()))
+        var page by mutableStateOf("settings")
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
-                Box(Modifier.width(400.dp).height(2050.dp)) { SettingsScreen(services, onOpen = { opened = it }) }
+                Box(Modifier.width(400.dp).height(2050.dp)) { SettingsScreen(services, initialPage = page, onOpen = { opened = it }) }
             }
         }
         rule.waitForIdle()
-        val row = rule.onNode(hasText("助手") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        val connection = rule.onNode(hasText("连接") and hasClickAction()).fetchSemanticsNode().boundsInRoot
-        assertTrue(connection.bottom <= row.top)
+        rule.onAllNodesWithText("助手").assertCountEquals(0)
+        rule.onNode(hasText("高级") and hasClickAction()).performClick()
+        assertEquals(SettingsPage.Advanced, opened)
+        page = "advanced"
+        rule.waitForIdle()
         rule.onNode(hasText("助手") and hasClickAction()).performClick()
         assertEquals(SettingsPage.Managers, opened)
         services = services.copy(demo = true)

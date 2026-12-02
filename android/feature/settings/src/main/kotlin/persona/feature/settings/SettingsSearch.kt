@@ -14,7 +14,22 @@ internal fun settingsFormerEntryAliases(resources: Resources, page: SettingsPage
         SettingsPage.About -> listOf(R.string.settings_section_about, R.string.settings_about_persona, R.string.settings_update_check,
             R.string.settings_developing_title, R.string.settings_developing_export)
         SettingsPage.Diagnostics -> listOf(R.string.settings_diag_title, R.string.settings_hub_address, R.string.settings_row_pairing)
+        SettingsPage.Integrations -> listOf(
+            R.string.settings_src_channels_title, R.string.settings_section_connectors, R.string.settings_inbox_sources,
+            R.string.settings_section_extensions, R.string.settings_ext_market, R.string.settings_row_mail,
+            R.string.settings_phone_data_title, R.string.settings_sent_title, R.string.settings_row_lark,
+        )
         SettingsPage.Connectors -> listOf(R.string.settings_row_mail, R.string.settings_phone_data_title, R.string.settings_sent_title, R.string.settings_row_lark)
+        SettingsPage.General -> listOf(R.string.settings_language_title, R.string.settings_sidebar_pages_title,
+            R.string.settings_translation_title, R.string.settings_home_about, R.string.settings_about_persona, R.string.settings_update_check)
+        SettingsPage.Advanced -> listOf(R.string.settings_managers_title, R.string.settings_devices_title)
+        SettingsPage.Labs -> listOf(
+            R.string.settings_update_v7_native_title,
+            R.string.settings_labs_integrations_v2_title,
+            R.string.settings_labs_todos_v2_title,
+            R.string.settings_labs_timeline_highlights_title,
+            R.string.settings_labs_agents_highlights_title,
+        )
         else -> emptyList()
     }
     return names.joinToString(" ") { resources.getString(it) }

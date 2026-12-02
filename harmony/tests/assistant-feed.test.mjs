@@ -668,6 +668,20 @@ test('a missing listed session never qualifies as continued or as a manual conti
   assert.equal(feed.canContinueReceipt(interrupted.id, missingSessionTodo.id), false);
 });
 
+test('an interrupted receipt honors work card deferral when offering Continue', async () => {
+  const todo = receiptTodo({agents: [{machine_id: 'machine-receipt', session_id: 'session-receipt'}]});
+  const interrupted = receipt('receipt-deferred-work', todo.id, 'interrupted', 'pending');
+  for (const [work, canContinue] of [[{deferred: true}, false], [{deferred: false}, true], [{}, true]]) {
+    const session = listedSession({turn_error: 'overloaded', work: {phase: 'blocked', on: 'user', ...work}});
+    const {feed} = await opened(async (call) => {
+      if (call.path.includes('/feed')) return feedPage([interrupted]);
+      if (call.path.startsWith('/api/v1/todos')) return {todos: [todo]};
+      return {};
+    }, {sessions: [session]});
+    assert.equal(feed.canContinueReceipt(interrupted.id, todo.id), canContinue, `work.deferred = ${work.deferred}`);
+  }
+});
+
 test('an unrecognized recovery acknowledgment blocks another write while reconciling authoritative cards', async () => {
  for(const action of ['retry','continue'])for(const mismatch of ['missing','id','origin','manager']){
   const task=receiptTodo(action==='retry'?{done_at:timestamp,start_error:'Launcher unavailable'}:{agents:[{machine_id:'machine-receipt',session_id:'session-receipt'}]});
@@ -850,4 +864,32 @@ test('the task dock includes linked work from this supervising conversation even
   assert.equal(feed.openTodo('local-task').title,'Owned work');
   assert.equal(feed.openTodo('other-chat'),undefined);
   assert.equal(feed.openTodo('other-manager'),undefined);
+});
+
+test('starting a plan refused with plan_overlap preserves the localized message and existing to-do id', async () => {
+  const existingTodo = { id: 'todo_existing_1', title: 'Fix parser edge cases', origin: conversationId, manager: managerId, created_at: timestamp };
+  const plan = { id: 'plan_overlap', conversation: conversationId, state: 'open', tasks: [{ title: 'Follow up', machine: 'm1', cwd: '/app' }] };
+  const overlapMsg = 'This work is already covered by “Fix parser edge cases”.';
+  const { feed } = await opened(async (call) => {
+    if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: plan.id, body: { plan } }], { [plan.id]: plan });
+    if (call.path.startsWith('/api/v1/todos')) return { todos: [existingTodo] };
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start') && call.method === 'POST') {
+      throw Object.assign(new Error('plan_overlap'), {
+        status: 409,
+        code: 'plan_overlap',
+        userMessage: overlapMsg,
+        todoId: existingTodo.id,
+        todoTitle: existingTodo.title,
+        todoUrl: 'https://hub.example.com/todos/' + existingTodo.id,
+      });
+    }
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id)) return { plan };
+    if (call.path.startsWith('/api/v1/task-plans')) return { plans: [plan] };
+    return {};
+  });
+  assert.equal(await feed.startPlan(plan.id, false, undefined, JSON.stringify(plan)), false);
+  assert.equal(feed.planActionError(plan.id), 'plan_overlap');
+  assert.equal(feed.planActionMessage(plan.id), overlapMsg);
+  assert.equal(feed.planActionTodoId(plan.id), existingTodo.id);
+  assert.equal(feed.openTodo(feed.planActionTodoId(plan.id))?.id, existingTodo.id);
 });

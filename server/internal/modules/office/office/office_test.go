@@ -524,3 +524,85 @@ func TestFormulaArgumentsTypedOrReferenced(t *testing.T) {
 		}
 	}
 }
+
+func makeZip(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestCheckOOXMLEdges(t *testing.T) {
+	docxBytes := makeZip(t, map[string]string{
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+			`<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>` +
+			`<w:r><w:instrText>HYPERLINK "https://example.com"</w:instrText></w:r>` +
+			`<w:r><w:t>Clean</w:t><w:tab/><w:t>Title</w:t></w:r>` +
+			`<w:del><w:r><w:delText>removed</w:delText></w:r></w:del>` +
+			`</w:p>` +
+			`<w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>` +
+			`<w:r><w:t>Before </w:t></w:r>` +
+			`<w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>` +
+			`<w:r><w:t>After</w:t></w:r>` +
+			`</w:p>` +
+			`</w:body></w:document>`,
+	})
+	docInfo := check(t, docxBytes, ".docx")
+	if fmt.Sprint(docInfo["headings"]) != "[Clean Title]" {
+		t.Errorf("docx headings = %v, want [Clean Title]", docInfo["headings"])
+	}
+	if docInfo["list_items"] != 0.0 || docInfo["paragraphs"] != 1.0 {
+		t.Errorf("docx list_items=%v paragraphs=%v, want 0 and 1", docInfo["list_items"], docInfo["paragraphs"])
+	}
+	// "Clean Title" (11) + "Before After" (12) + "Box" (3) = 26 visible runes (no HYPERLINK or delText).
+	if chars, _ := docInfo["characters"].(float64); chars > 30 {
+		t.Errorf("docx characters = %v, leaked instrText/delText", chars)
+	}
+
+	xlsxBytes := makeZip(t, map[string]string{
+		"xl/workbook.xml": `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+			`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+			`<sheets><sheet name="OutOfOrder" r:id="rId1"/><sheet name="ImplicitRefs" r:id="rId2"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Target="worksheets\sheet1.xml"/>` +
+			`<Relationship Id="rId2" Target="/xl//worksheets/sheet2.xml"/>` +
+			`</Relationships>`,
+		"xl/sharedStrings.xml": `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+			`<si><t>Alpha</t></si><si><t>Gamma</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+			`<row r="1">` +
+			`<c r="C1" t="s"><v>1</v></c>` +
+			`<c r="$A$1" t="s"><v>0</v></c>` +
+			`<c r="B1" t="s"><v>99</v></c>` +
+			`</row></sheetData></worksheet>`,
+		"xl/worksheets/sheet2.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+			`<row><c t="inlineStr"><is><t>Col1</t></is></c><c><v>42</v></c></row>` +
+			`<row><c><v>7</v></c></row>` +
+			`</sheetData></worksheet>`,
+	})
+	xlsInfo := check(t, xlsxBytes, ".xlsx")
+	sheets, _ := xlsInfo["sheets"].([]any)
+	if len(sheets) != 2 {
+		t.Fatalf("xlsx sheets = %v", xlsInfo)
+	}
+	s1 := sheets[0].(map[string]any)
+	if fmt.Sprint(s1["first_row"]) != "[Alpha  Gamma]" || s1["range"] != "A1:C1" {
+		t.Errorf("sheet1 = %v, want first_row=[Alpha \"\" Gamma] and range=A1:C1", s1)
+	}
+	s2 := sheets[1].(map[string]any)
+	if fmt.Sprint(s2["first_row"]) != "[Col1 42]" || s2["range"] != "A1:B2" {
+		t.Errorf("sheet2 = %v, want first_row=[Col1 42] and range=A1:B2", s2)
+	}
+}

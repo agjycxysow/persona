@@ -82,6 +82,7 @@ async function fixture() {
   };
   sdk = state;
   const platform = new NativeRecording();
+  test.after(() => platform.stopPlayback());
   await platform.initialize({filesDir: '/private'});
   return {platform, entry, state, renderer, events};
 }

@@ -6,15 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import persona.core.contracts.AskOption
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.TodoOrphaned
 import persona.core.domain.zhAny
 
 class DecisionTest {
-    private val two = listOf(AskOption("Release now", "Everyone gets 2.4 today"), AskOption("Wait for the fix"))
-    private fun ask(outcome: String? = "decide", options: List<AskOption>? = two, whyOwner: String? = null, default: String? = null,
+    private val two = listOf(TodoDecisionOption(label = "Release now", leadsTo = "Everyone gets 2.4 today"), TodoDecisionOption(label = "Wait for the fix"))
+    private fun ask(outcome: String? = "decide", options: List<TodoDecisionOption>? = two, whyOwner: String? = null, default: String? = null,
         deadline: String? = null, responses: List<String>? = null, question: String? = null) =
         TodoAsk(outcome, "Needs your decision", "Release now", "2026-11-10T08:00:00Z", question = question, whyOwner = whyOwner,
             options = options, deadline = deadline, default = default, responses = responses)
@@ -22,12 +22,12 @@ class DecisionTest {
     @Test fun onlyADecisionWithTwoLabelledOptionsIsAnsweredOnItsRow() {
         assertEquals(two, ask().decisionOptions)
         assertTrue(ask(options = null).decisionOptions.isEmpty()) // an older hub
-        assertTrue(ask(options = listOf(AskOption("Release now"))).decisionOptions.isEmpty())
-        assertTrue(ask(options = listOf(AskOption("Release now"), AskOption(" "))).decisionOptions.isEmpty())
+        assertTrue(ask(options = listOf(TodoDecisionOption(label = "Release now"))).decisionOptions.isEmpty())
+        assertTrue(ask(options = listOf(TodoDecisionOption(label = "Release now"), TodoDecisionOption(label = " "))).decisionOptions.isEmpty())
         assertTrue(ask(outcome = "done").decisionOptions.isEmpty())
         assertTrue(ask(outcome = null).decisionOptions.isEmpty())
         // an unlabelled option is left out, the order kept: the recommended one stays first
-        assertEquals(two, ask(options = listOf(two[0], AskOption(""), two[1])).decisionOptions)
+        assertEquals(two, ask(options = listOf(two[0], TodoDecisionOption(label = ""), two[1])).decisionOptions)
     }
 
     @Test fun theFixedAnswersAreTheOnesTheHubTakesInOneOrder() {

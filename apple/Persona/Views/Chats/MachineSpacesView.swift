@@ -47,7 +47,7 @@ struct MachineSpacesView: View {
             if groups.isEmpty {
                 Section {
                     EmptyStateView(symbol: machine?.symbol ?? Theme.Icon.machine, title: String(localized: "No agents running [Machine Spaces View e5db75]"),
-                                   message: machine?.online == false ? String(localized: "This machine is offline.") : String(localized: "Start Claude, Codex, or TRAE CLI in herdr on this machine and it shows up here."))
+                                   message: machine?.online == false ? String(localized: "This machine is offline.") : Self.startHint(machine))
                 }
                 .listRowBackground(Color.clear)
             }
@@ -62,6 +62,12 @@ struct MachineSpacesView: View {
                 NavigationLink(value: MachineDetailRoute(ref)) { Label("Machine Details", systemImage: Theme.Icon.info) }
             }
         }
+    }
+
+    /// Where to start an Agent so it shows here: the computer's own engine, by name (#17056: herdr, Orca…).
+    static func startHint(_ machine: Machine?) -> String {
+        let engine = machine?.startEngineName ?? MachineEngine.herdr.name
+        return String(localized: "Start Claude, Codex, or TRAE CLI in \(engine) on this machine and it shows up here.")
     }
 
     private func summary(_ m: Machine, sessions: [Session], spaces: Int) -> some View {

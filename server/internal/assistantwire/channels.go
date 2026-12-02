@@ -376,6 +376,9 @@ const FeishuFromRead = "read"
 type FeishuAction struct {
 	Event  json.RawMessage `json:"event"`
 	Action string          `json:"action,omitempty"`
+	// VerifiedOwnerButton is set by the bot manager for an individual accept action after it checks
+	// the official connection, paired owner and allowed chat. The callback event cannot supply it.
+	VerifiedOwnerButton bool `json:"verified_owner_button,omitempty"`
 }
 
 // ClarificationProof is the bound question returned when a one-time proof is
@@ -458,6 +461,10 @@ type FeishuFeatures struct {
 	// ReadGroupDirect: a /read's answer goes straight into the group under the owner's message. Off: it goes to the
 	// owner's private chat first, and into the group only when the owner presses its button (#14437).
 	ReadGroupDirect bool `json:"read_group_direct"`
+	// AgentDone: ordinary background-agent completions (not failed, blocked, or awaiting reply) are also pushed to
+	// the Feishu bot DM (coalesced into a digest card). Off by default: pushes still deliver notify_user, reminders,
+	// failed/blocked/needs-reply agent cards, and scheduled mirrors without flooding the chat with routine completions.
+	AgentDone bool `json:"agent_done"`
 }
 
 // FeishuStatus is feishu.status's answer.

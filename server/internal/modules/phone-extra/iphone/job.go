@@ -108,7 +108,7 @@ func (m *Manager) startJob(kind, udid string, run func(context.Context, func(ste
 		switch {
 		case err == nil:
 			job.State, job.Step = JobDone, ""
-		case errors.Is(err, context.Canceled):
+		case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
 			job.State = JobCancelled
 		default:
 			job.State, job.Error, job.Code = JobFailed, err.Error(), Code(err)

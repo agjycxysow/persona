@@ -2,6 +2,7 @@ package persona.core.contracts.api
 
 import persona.core.contracts.ProtocolCompatibility
 
+import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.HubScope
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +66,8 @@ interface MessageTransport {
     suspend fun send(request: MessageRequest): MessageTransportResult
     /** Shared by transports/decorators after confirmed success, including a first message's returned session. */
     suspend fun onAccepted(session: SessionKey, reply: JsonObject?) = Unit
+    /** Shared by transports/decorators when the hub keeps or holds a message (`delivered == "later"`). */
+    suspend fun onUndelivered(session: SessionKey, kept: HeldAgentMessage) = Unit
     /** Read authoritative evidence even before readyToSend is released. Null means unresolved. */
     suspend fun reconcile(request: MessageRequest, createdAt: Long, allowTextMatch: Boolean = true): MessageEvidence? = null
 }

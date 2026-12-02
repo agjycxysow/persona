@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// The answers to suggested rules (#5802; docs/assistant/unified-entry.md "A rule after the same answer three times"):
 /// Always and Not Now on the line under a plan card, a to-do's decision or a question a supervisor passed up. What each
@@ -27,16 +28,16 @@ import SwiftUI
 
     /// What the line under a card shows.
     enum Line: Equatable, Sendable {
-        case offered(RuleSuggestion)
+        case offered(TodoDecisionRuleSuggestion)
         /// A request is out: another tap does nothing.
-        case sending(RuleSuggestion, Answer)
+        case sending(TodoDecisionRuleSuggestion, Answer)
         /// Always was taken: what was made and where it is listed and removed.
         case made(String)
     }
 
     /// What Always made on a card: the words, and the suggestion they answer.
     struct Made: Equatable, Sendable {
-        var suggestion: String
+        var suggestion: TodoDecisionRuleSuggestionID
         var text: String
     }
 
@@ -51,13 +52,14 @@ import SwiftUI
     private(set) var settled: [String: Date] = [:]
     /// What Always made, by group and card, and the suggestion it answered.
     private(set) var made: [String: Made] = [:]
-    /// What Always would create, worded once per suggestion (`RuleSuggestion.createsText`), not on every redraw.
-    @ObservationIgnored private var details: [RuleSuggestion: String] = [:]
+    /// What Always would create, worded once per suggestion (`TodoDecisionRuleSuggestion.createsText`), not on every
+    /// redraw.
+    @ObservationIgnored private var details: [TodoDecisionRuleSuggestion: String] = [:]
     @ObservationIgnored private let api: (String) -> APIClient?
     @ObservationIgnored private let failed: (String) -> Void
     /// After an answer or a stale suggestion (its id): the hub's copies changed, so the app's copies drop it and what
     /// the card was read from is read again.
-    @ObservationIgnored private let changed: (Card, String) -> Void
+    @ObservationIgnored private let changed: (Card, TodoDecisionRuleSuggestionID) -> Void
     /// The manager a to-do's requests name (`TodoStore.named`) and a conversation's (`AppModel.feedManager`).
     @ObservationIgnored private let named: (String) -> String?
     @ObservationIgnored private let feedManager: (String, String) -> String?
@@ -65,7 +67,7 @@ import SwiftUI
 
     init(api: @escaping (String) -> APIClient? = { AppModel.shared.api($0) },
          failed: @escaping (String) -> Void = { AppModel.shared.toast = Toast($0, style: .error) },
-         changed: @escaping (Card, String) -> Void = { RuleSuggestions.reread($0, answered: $1) },
+         changed: @escaping (Card, TodoDecisionRuleSuggestionID) -> Void = { RuleSuggestions.reread($0, answered: $1) },
          named: @escaping (String) -> String? = { TodoStore.shared.named($0) },
          feedManager: @escaping (String, String) -> String? = { AppModel.shared.feedManager(of: $0, group: $1) },
          now: @escaping () -> Date = { .now }) {
@@ -81,7 +83,7 @@ import SwiftUI
     /// again without the line, but it sends no event for a plan, and a feed read only asks for what came since the
     /// newest item: the plans the app holds would keep their copy, and the line would come back once `quietFor` is
     /// over. So the store drops the answered suggestion from its plans itself (`TasksStore.ruleSuggestionSettled`).
-    static func reread(_ card: Card, answered suggestion: String, tasks: TasksStore = .shared) {
+    static func reread(_ card: Card, answered suggestion: TodoDecisionRuleSuggestionID, tasks: TasksStore = .shared) {
         tasks.ruleSuggestionSettled(suggestion)
         switch card {
         case .plan(_, let conversation): tasks.load(conversation)
@@ -90,12 +92,14 @@ import SwiftUI
         }
     }
 
-    private static func key(_ suggestion: RuleSuggestion, _ group: String) -> String { group + "|" + suggestion.id }
+    private static func key(_ suggestion: TodoDecisionRuleSuggestion, _ group: String) -> String {
+        group + "|" + suggestion.id.rawValue
+    }
     private static func key(_ card: Card, _ group: String) -> String { group + "|" + card.key }
 
     /// The line under `card`: what Always made there, else the suggestion it carries while it is still to answer.
     /// Nil: nothing is drawn (no suggestion, one this build can't describe, or one answered already).
-    func line(_ suggestion: RuleSuggestion?, card: Card, group: String) -> Line? {
+    func line(_ suggestion: TodoDecisionRuleSuggestion?, card: Card, group: String) -> Line? {
         let result = made[Self.key(card, group)]
         guard let suggestion, suggestion.offered else { return result.map { Line.made($0.text) } }
         let key = Self.key(suggestion, group)
@@ -115,7 +119,7 @@ import SwiftUI
     }
 
     /// The scope and what Always creates, in words.
-    func detail(_ suggestion: RuleSuggestion) -> String {
+    func detail(_ suggestion: TodoDecisionRuleSuggestion) -> String {
         if let known = details[suggestion] { return known }
         if details.count >= 32 { details.removeAll() }
         let text = suggestion.createsText
@@ -124,12 +128,12 @@ import SwiftUI
     }
 
     /// Always: the hub counts again and makes the rule only if the answers still earn it.
-    func always(_ suggestion: RuleSuggestion, card: Card, group: String) async {
+    func always(_ suggestion: TodoDecisionRuleSuggestion, card: Card, group: String) async {
         await send(.always, suggestion, card: card, group: group)
     }
 
     /// Not Now: quiet for this kind and scope for 30 days.
-    func notNow(_ suggestion: RuleSuggestion, card: Card, group: String) async {
+    func notNow(_ suggestion: TodoDecisionRuleSuggestion, card: Card, group: String) async {
         await send(.notNow, suggestion, card: card, group: group)
     }
 
@@ -141,7 +145,7 @@ import SwiftUI
         }
     }
 
-    private func send(_ answer: Answer, _ suggestion: RuleSuggestion, card: Card, group: String) async {
+    private func send(_ answer: Answer, _ suggestion: TodoDecisionRuleSuggestion, card: Card, group: String) async {
         let key = Self.key(suggestion, group)
         guard suggestion.offered, sending[key] == nil, !quiet(key) else { return }
         guard let api = api(group)?.manager(manager(of: card, group: group)) else {
@@ -169,7 +173,7 @@ import SwiftUI
         }
     }
 
-    private func settle(_ key: String, _ card: Card, _ suggestion: String) {
+    private func settle(_ key: String, _ card: Card, _ suggestion: TodoDecisionRuleSuggestionID) {
         let at = now()
         settled = settled.filter { at.timeIntervalSince($0.value) < Self.quietFor }
         settled[key] = at
@@ -180,7 +184,7 @@ import SwiftUI
 /// The quiet line under a card that carries a suggested rule: what the hub noticed, what Always would create and for
 /// what, Always and Not Now; after Always, what was made and where it is listed and removed. Nothing without a suggestion.
 struct RuleSuggestionLine: View {
-    var suggestion: RuleSuggestion?
+    var suggestion: TodoDecisionRuleSuggestion?
     var card: RuleSuggestions.Card
     var group: String
     /// Under a card's own surface: inset to its content's edge.
@@ -198,7 +202,7 @@ struct RuleSuggestionLine: View {
         }
     }
 
-    private func offer(_ rule: RuleSuggestion, sending: RuleSuggestions.Answer?) -> RuleSuggestionOffer {
+    private func offer(_ rule: TodoDecisionRuleSuggestion, sending: RuleSuggestions.Answer?) -> RuleSuggestionOffer {
         RuleSuggestionOffer(rule: rule, detail: model.detail(rule), sending: sending) { which in send(which, rule) }
     }
 
@@ -210,7 +214,7 @@ struct RuleSuggestionLine: View {
             .onDisappear { height?.wrappedValue = 0 }
     }
 
-    private func send(_ which: RuleSuggestions.Answer, _ rule: RuleSuggestion) {
+    private func send(_ which: RuleSuggestions.Answer, _ rule: TodoDecisionRuleSuggestion) {
         Task {
             switch which {
             case .always: await model.always(rule, card: card, group: group)
@@ -222,7 +226,7 @@ struct RuleSuggestionLine: View {
 
 /// The suggestion still to answer.
 private struct RuleSuggestionOffer: View {
-    var rule: RuleSuggestion
+    var rule: TodoDecisionRuleSuggestion
     var detail: String
     var sending: RuleSuggestions.Answer?
     var answer: (RuleSuggestions.Answer) -> Void

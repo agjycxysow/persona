@@ -152,7 +152,7 @@ struct UsageProjectsSection: View {
                 Text(g == .development ? String(localized: "Development [Token Project]", comment: "Token usage by project: git repositories")
                      : String(localized: "Non-development", comment: "Token usage by project: folders, the home folder and the assistant, not in a git repository"))
                 Spacer(minLength: Theme.Space.s)
-                Text("\(TokenFormat.short(sum)) · \(TokenProjectText.share(Double(sum) / all))").monospacedDigit()
+                Text("\(TokenFormat.count(sum)) · \(TokenProjectText.share(Double(sum) / all))").monospacedDigit()
             }
             .font(Theme.Font.sectionHeader).foregroundStyle(.secondary).lineLimit(1)
             .padding(.top, Theme.Space.xs)
@@ -191,7 +191,7 @@ struct UsageProjectNumbers: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
-            Text(TokenFormat.short(tokens))
+            Text(TokenFormat.count(tokens))
             Text(TokenProjectText.share(share))
         }
         .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
@@ -388,7 +388,7 @@ struct UsageProjectPage: View {
                 }
             }
             .font(Theme.Font.secondary).foregroundStyle(.secondary).lineLimit(1)
-            Text(TokenFormat.short(b.total.total)).font(Theme.Font.display.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(TokenFormat.count(b.total.total)).font(Theme.Font.display.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
             HStack(alignment: .top, spacing: Theme.Space.m) {
                 stat(String(localized: "Share [Token Project]", comment: "Token usage by project: the project's part of every project's tokens"), TokenProjectText.share(b.share))
                 stat(String(localized: "Requests [Token Project]", comment: "Token usage by project: how many model replies"), b.total.requests.formatted())
@@ -432,7 +432,7 @@ struct UsageProjectPage: View {
             let shown = touchedHour ?? pickedHour ?? largest
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 chartLine(shown.flatMap { h in d.hours.first { $0.hour == h } }.map {
-                    String(localized: "\(String(localized: "Today")) \(TokenCalendarText.hour($0.hour)) · \(TokenFormat.short($0.tokens.total)) tokens")
+                    String(localized: "\(String(localized: "Today")) \(TokenCalendarText.hour($0.hour)) · \(TokenFormat.count($0.tokens.total)) tokens")
                 })
                 Chart(d.hours) { h in
                     BarMark(x: .value("Hour", h.hour), y: .value("Tokens", h.tokens.total))
@@ -450,7 +450,7 @@ struct UsageProjectPage: View {
             let shown = touchedDay ?? pickedDay ?? largest
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 chartLine(shown.flatMap { s in list.first { $0.date == s } }.map {
-                    String(localized: "\(TokenCalendarText.day($0.date)) · \(TokenFormat.short($0.tokens.total)) tokens")
+                    String(localized: "\(TokenCalendarText.day($0.date)) · \(TokenFormat.count($0.tokens.total)) tokens")
                 })
                 Chart(list) { day in
                     BarMark(x: .value("Day", day.date), y: .value("Tokens", day.tokens.total))
@@ -489,7 +489,7 @@ struct UsageProjectPage: View {
                             .accessibilityLabel(pl.worktree ? String(localized: "Linked Worktree", comment: "Token usage by project: a git worktree that is not the main checkout") : "")
                         Text(pl.place).font(Theme.Font.secondary)
                         Spacer(minLength: Theme.Space.s)
-                        Text(TokenFormat.short(pl.tokens.total)).font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(TokenFormat.count(pl.tokens.total)).font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Text(pl.machineName.isEmpty ? String(localized: "Removed Computer") : pl.machineName)
                         .font(Theme.Font.label).foregroundStyle(.secondary)
@@ -510,7 +510,7 @@ struct UsageProjectPage: View {
                 GridRow {
                     name(part).font(Theme.Font.body).lineLimit(1).layoutPriority(1)
                     MeterBar(fraction: Double(part.tokens.total) / top, color: Theme.accent)
-                    Text(TokenFormat.short(part.tokens.total))
+                    Text(TokenFormat.count(part.tokens.total))
                         .font(Theme.Font.secondary.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                         .gridColumnAlignment(.trailing)
                 }

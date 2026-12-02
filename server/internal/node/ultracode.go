@@ -606,7 +606,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		n.mu.Unlock()
 		return false, nil
 	}
-	if err := n.checkPane(ctx, pane, "claude", ""); err != nil {
+	if err := n.checkPaneFor(ctx, pane, "claude", sendOpts{}); err != nil {
 		wait(ultracodeWaitNote(err))
 		return false, nil
 	}

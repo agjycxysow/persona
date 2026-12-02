@@ -4,15 +4,19 @@ import Foundation
 
 /// How the native client signs in to a Mac's Screen Sharing (RFBClient): the security types it speaks, and the one
 /// piece of crypto each needs. macOS offers Apple Remote Desktop's (30) to an account and password; the mock's own
-/// Screen Sharing offers VeNCrypt's Plain (19 then 256), which the tests use; None (1) needs nothing.
+/// Screen Sharing offers VeNCrypt's Plain (19 then 256), which the tests use; a Linux desktop's VNC server usually asks
+/// VNC Authentication (2: a password only, #18142); None (1) needs nothing.
 nonisolated enum RFBAuth {
     static let none: UInt8 = 1
+    static let vncAuth: UInt8 = 2
     static let veNCrypt: UInt8 = 19
     static let ard: UInt8 = 30
     static let plain: UInt32 = 256
 
     /// What this client can do, in the order it takes them when the server offers several.
-    static let preferred: [UInt8] = [ard, veNCrypt, none]
+    /// VNC Authentication (2) comes after the Mac's and VeNCrypt's, so a Mac that offers several still signs in as before;
+    /// it is what a Linux desktop's VNC server (TigerVNC, x11vnc…) asks by default (#18142).
+    static let preferred: [UInt8] = [ard, veNCrypt, vncAuth, none]
 
     enum Failure: Error, Equatable { case crypto }
 
@@ -62,6 +66,30 @@ nonisolated enum RFBAuth {
         private var values: [[UInt8]] = [[], []]
         func set(_ i: Int, _ v: [UInt8]) { lock.withLock { values[i] = v } }
         func get(_ i: Int) -> [UInt8] { lock.withLock { values[i] } }
+    }
+
+    /// VNC Authentication's answer (security type 2): the server's 16-byte challenge encrypted with DES (ECB) under the
+    /// password's first 8 bytes, NUL-padded, each byte's bits reversed (RFB's own convention). Only the password counts.
+    static func vncResponse(challenge: [UInt8], password: String) throws -> [UInt8] {
+        guard challenge.count == 16 else { throw Failure.crypto }
+        var key = [UInt8](repeating: 0, count: kCCKeySizeDES)
+        for (i, b) in password.utf8.prefix(kCCKeySizeDES).enumerated() { key[i] = reversedBits(b) }
+        var out = [UInt8](repeating: 0, count: challenge.count + kCCBlockSizeDES)
+        var moved = 0
+        let status = CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmDES), CCOptions(kCCOptionECBMode),
+                             key, key.count, nil, challenge, challenge.count, &out, out.count, &moved)
+        guard status == kCCSuccess, moved == challenge.count else { throw Failure.crypto }
+        return Array(out[0..<moved])
+    }
+
+    /// b with its bit order reversed (0x01 → 0x80).
+    static func reversedBits(_ b: UInt8) -> UInt8 {
+        var b = b, r: UInt8 = 0
+        for _ in 0..<8 {
+            r = (r << 1) | (b & 1)
+            b >>= 1
+        }
+        return r
     }
 
     /// VeNCrypt's Plain: the lengths, then the account and password as they are.

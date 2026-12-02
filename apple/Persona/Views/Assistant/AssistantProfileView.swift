@@ -662,7 +662,8 @@ struct AssistantProfileView: View {
         // The switch shows once the hub says it has the setting (#1731): a hub updated since the app read it, too.
         let held = model.assistantConfig
         if held?.mainTasksQuiet == nil || held?.mainBackgroundFolded == nil || held?.foldRoutineRelayReplies == nil || held?.mainSupervisesOwnTasks == nil || held?.recentTaskChats == nil ||
-            held?.ownerReplyApproval == nil || held?.persistentOwnerActionCards == nil || held?.ownerReplyApprovalPhrases == nil {
+            held?.ownerReplyApproval == nil || held?.persistentOwnerActionCards == nil || held?.ownerReplyApprovalPhrases == nil ||
+            held?.orchestrationPolicy == nil {
             await model.refreshAssistant()
         }
         tasks = await r

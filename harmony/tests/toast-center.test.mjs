@@ -17,8 +17,9 @@ registerHooks({
 
 const { ToastCenter } = await import('../entry/src/main/ets/models/ToastCenter.ets');
 
-test('ToastCenter manages typed toasts, replaces active toast cleanly, and supports explicit dismiss', () => {
+test('ToastCenter manages typed toasts, replaces active toast cleanly, and supports explicit dismiss', (t) => {
   const center = new ToastCenter();
+  t.after(() => center.dismiss());
   assert.equal(center.current, undefined);
 
   center.success('Copied');

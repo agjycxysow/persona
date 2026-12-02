@@ -55,9 +55,9 @@ import PersonaWire
         let hour = PromptCache(expiresAt: "2026-11-29T10:00:00Z", ttl: .oneHour, rewriteTokens: 300_000)
         let priced = PromptCacheText.line(hour, extra: 2.34)
         #expect(priced.hasPrefix(PromptCacheText.lead(.oneHour)))
-        #expect(priced.contains(Compaction.tokens(300_000)) && priced.contains("$2.34") && !priced.contains(".0"))
+        #expect(priced.contains(TokenFormat.count(300_000)) && priced.contains("$2.34") && !priced.contains(".0"))
         let tokensOnly = PromptCacheText.line(hour, extra: nil)
-        #expect(tokensOnly.contains(Compaction.tokens(300_000)) && !tokensOnly.contains("$"))
+        #expect(tokensOnly.contains(TokenFormat.count(300_000)) && !tokensOnly.contains("$"))
         #expect(PromptCacheText.lead(.fiveMinutes) != PromptCacheText.lead(.oneHour))
         #expect(PromptCacheText.lead(.unknown("one_day")) == PromptCacheText.lead(.unreported))
     }

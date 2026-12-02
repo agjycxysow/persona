@@ -57,11 +57,13 @@ type ModelProvider struct {
 	Models          []proto.ProviderModel   `json:"models,omitempty"`
 	ModelAliases    map[string]string       `json:"model_aliases,omitempty"`
 	Status          string                  `json:"status,omitempty"`
-	// Internal provenance for model.run and assistant compatibility checks (never serialized).
+	// Internal provenance for model.run, assistant, and inbox compatibility checks (never serialized).
 	builtinCompanion         bool
 	modelRunMachines         []string
 	assistantMachines        []string
 	assistantCheckedMachines []string
+	inboxMachines            []string
+	guestMachines            []string
 }
 
 type ModelChoice = assistantwire.ModelChoice
@@ -78,26 +80,31 @@ type ModelPurpose struct {
 	Name       string     `json:"name"`
 	// Description is what the use is for, in a sentence in the request's language (#5086): wording only, it names no
 	// model and changes no binding. Built-in uses have one; a scheduled task's own, an extension's and a plugin's do not.
-	Description   string       `json:"description,omitempty"`
-	Group         string       `json:"group"`
-	Kind          string       `json:"kind"`
-	Launch        string       `json:"launch,omitempty"` // derived from the purpose, never stored or edited
-	Parent        string       `json:"parent,omitempty"`
-	MachineID     string       `json:"machine_id,omitempty"`
-	Override      ModelBinding `json:"override"`
-	Effective     ModelBinding `json:"effective"`
-	Revision      int64        `json:"revision"`
-	InheritedFrom string       `json:"inherited_from,omitempty"`
-	Status        string       `json:"status,omitempty"`
-	Limit         *ai.Pause    `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
-	Fields        []string     `json:"fields"`
-	ProviderIDs   []string     `json:"provider_ids"`
-	ConfigDirs    []string     `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
+	Description          string              `json:"description,omitempty"`
+	Group                string              `json:"group"`
+	Kind                 string              `json:"kind"`
+	Launch               string              `json:"launch,omitempty"` // derived from the purpose, never stored or edited
+	Parent               string              `json:"parent,omitempty"`
+	MachineID            string              `json:"machine_id,omitempty"`
+	Override             ModelBinding        `json:"override"`
+	Effective            ModelBinding        `json:"effective"`
+	EffectiveResolved    *ResolvedBinding    `json:"effective_resolved,omitempty"`
+	EffectivePermission  *ResolvedPermission `json:"effective_permission,omitempty"`
+	Revision             int64               `json:"revision"`
+	InheritedFrom        string              `json:"inherited_from,omitempty"`
+	Status               string              `json:"status,omitempty"`
+	ProviderIncompatible bool                `json:"provider_incompatible,omitempty"`
+	Limit                *ai.Pause           `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
+	Fields               []string            `json:"fields"`
+	ProviderIDs          []string            `json:"provider_ids"`
+	ConfigDirs           []string            `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
 	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
 	// user keeps, switches off or replaces them (model_candidates.go).
 	Candidates *ModelCandidates `json:"candidates,omitempty"`
 	// Usage is what the purpose's calls of the last 7 days added up to (model_usage.go); the list only, none without calls.
 	Usage *db.ModelUsage `json:"usage,omitempty"`
+	// Circuit is the live sliding-window error-rate health of an API purpose (purpose_circuit.go), omitted when untouched.
+	Circuit *assistantwire.PurposeModelHealth `json:"circuit,omitempty"`
 }
 
 // launch is the purpose's execution form, independent of its provider.
@@ -287,17 +294,20 @@ type modelsState struct {
 	secret *secretkey.Box // secret.key; a key made for this run only in tests
 	quotas quotaCache     // the launchers' quota, kept a minute (models_quota.go)
 
-	cacheMu  sync.Mutex
-	cacheAt  map[string]time.Time
-	have     map[string]map[string]bool   // machine \x00 launcher → its models (ids and what aliases resolve to)
-	declared map[string][]string          // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
-	aliases  map[string]map[string]string // machine \x00 launcher → alias id → its resolved id
-	defaults map[string]string            // machine \x00 launcher → its default model's resolved or own id
-	rowsAt   map[string]time.Time         // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
-	rows     map[string][]proto.AgentModel
+	cacheMu         sync.Mutex
+	cacheAt         map[string]time.Time
+	have            map[string]map[string]bool   // machine \x00 launcher → its models (ids and what aliases resolve to)
+	declared        map[string][]string          // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
+	aliases         map[string]map[string]string // machine \x00 launcher → alias id → its resolved id
+	defaults        map[string]string            // machine \x00 launcher → its default model's resolved or own id
+	rowsAt          map[string]time.Time         // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	rows            map[string][]proto.AgentModel
+	localDefaultsAt map[string]time.Time // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
+	localDefaults   map[string]*proto.LocalCLIDefault
 
-	customMu    sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
-	requestedMu sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
+	customMu     sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
+	requestedMu  sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
+	discoveredMu sync.Mutex // serializes first-boot grandfathering and updates of execution.discovered_opt_in
 
 	zshrcMu           sync.Mutex
 	zshrcWrite        sync.Mutex // serialize source-scoped snapshot persistence without holding the reader lock
@@ -461,7 +471,7 @@ func (s *Service) voicePlugins(ctx context.Context) []assistantwire.VoicePlugin 
 
 // viewAgent is the CLI a launcher runs, its name telling when it says none.
 func viewAgent(v LauncherView) string {
-	if v.Agent == "" && slices.Contains([]string{"codex", "traex", "agy", "omp"}, v.Name) {
+	if v.Agent == "" && slices.Contains([]string{"codex", "traex", "agy", "omp", "pi", "cursor"}, v.Name) {
 		return v.Name
 	}
 	return v.Agent
@@ -509,7 +519,7 @@ func (s *Service) modelProviders(ctx context.Context) []ModelProvider {
 				}
 			}
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelAliases: aliases, builtinCompanion: v.builtinCompanion, modelRunMachines: v.modelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines})
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelAliases: aliases, builtinCompanion: v.builtinCompanion, modelRunMachines: v.modelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

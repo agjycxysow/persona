@@ -46,6 +46,10 @@ internal class ClipboardImages(internal val clipboard: ClipboardManager?) {
     private var changes = 0
     private var handled: String? = null
 
+    /** Whether the clipboard currently holds a picture, even if its chip was already dismissed. */
+    val hasImage: Boolean
+        get() = runCatching { clipboard?.primaryClipDescription }.getOrNull()?.let(::holdsImage) == true
+
     private fun current(): String? = runCatching { clipboard?.primaryClipDescription }.getOrNull()
         ?.takeIf(::holdsImage)?.let { "${it.timestamp}/$changes" }
 
@@ -115,7 +119,8 @@ internal fun pastedImages(context: Context, clip: ClipData, limit: Int,
 
 /**
  * Paste over the focused composer while the clipboard holds a picture (iOS `PasteImageChip`, as Signal and Telegram offer):
- * one tap attaches it as a photo, ✕ ("Don't paste") puts it away. The text field itself only pastes text.
+ * one tap attaches it as a photo, ✕ ("Don't paste") puts it away. Hardware Ctrl+V / Meta+V pastes the picture directly;
+ * otherwise the text field pastes text.
  */
 @Composable
 internal fun PasteImageChip(onPaste: () -> Unit, onDismiss: () -> Unit) {

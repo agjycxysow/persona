@@ -156,7 +156,7 @@ test('StandingAuth parses grants, formats paths/sources, and filters revoking/re
   assert.deepEqual(remaining.map((g) => g.id), ['b']);
 });
 
-test('AssistantSearch merges remote hits over local matches, clips UTF-16 snippets, debounces, and falls back on 404', async () => {
+test('AssistantSearch merges remote hits over local matches, clips UTF-16 snippets, debounces, and falls back on 404', async (t) => {
   const known = [
     { id: 'c1', session_id: 'c1', machine_id: 'm1', title: 'Alpha', last_text: 'local hit', updated_at: '2026-11-27T08:00:00Z' },
     { id: 'c2', session_id: 'c2', machine_id: 'm1', title: 'Beta', last_text: 'other', updated_at: '2026-11-27T09:00:00Z' },
@@ -213,6 +213,7 @@ test('AssistantSearch merges remote hits over local matches, clips UTF-16 snippe
   assert.deepEqual(agents.map((a) => a.id), ['a1']);
 
   const debouncer = new AssistantSearchDebouncer(15);
+  t.after(() => debouncer.cancel());
   let calls = 0;
   let lastResult = null;
   debouncer.schedule({

@@ -492,3 +492,439 @@ private final class FakeKeychain: @unchecked Sendable {
             })
     }
 }
+
+/// Pairing through a member hub when the center is unreachable (#19592): `via` parsing, `/api/v1/health` identity
+/// rules, token exchange and `hello.hub_id` verification, cold-start member persistence via `PairedHub.mesh`,
+/// center recovery, and strict preservation of legacy links without `via` or without `hub`.
+struct PairingViaTests {
+    private static func ip(_ parts: Int...) -> String { parts.map(String.init).joined(separator: ".") }
+
+    private static func q(_ raw: String) -> String {
+        raw.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+    }
+
+    private static func makePairLink(url: String, token: String = "jp_pair", hub: String? = nil,
+                                     alt: [String] = [], via: [String] = []) -> String {
+        var parts = ["url=" + q(url), "token=" + q(token)]
+        if let hub { parts.append("hub=" + q(hub)) }
+        for a in alt { parts.append("alt=" + q(a)) }
+        for v in via { parts.append("via=" + q(v)) }
+        return "persona://pair?" + parts.joined(separator: "&")
+    }
+
+    @MainActor private func freshModel() throws -> (AppModel, [HubRegistryBox]) {
+        let box = HubRegistryBox()
+        let model = AppModel(
+            stateFolder: FileManager.default.temporaryDirectory.appending(path: "pair-via-" + UUID().uuidString),
+            readHubRegistry: { .registry(HubRegistry()) }
+        )
+        model.linkHooksForTests = (transport: try #require(FakeHub().client.transport), socket: { SyncSocket() })
+        model.saveRegistryForTests = { box.saved.append($0) }
+        return (model, [box])
+    }
+
+    @Test func pairingLinkParsesViaAltLimitsAndSchemePolicy() throws {
+        let lanHTTP = "http://\(Self.ip(192, 168, 1, 25)):18660"
+        let manyVia = (1...12).map { "https://m\($0).example.com" }
+        let raw = Self.makePairLink(
+            url: "https://center.example.com",
+            token: "jp_tok",
+            hub: "hub-center",
+            alt: ["https://center.example.com/", "https://center-alt.example.com:443", lanHTTP],
+            via: [
+                "https://center.example.com",       // duplicates primary url
+                "https://center-alt.example.com",   // duplicates alt
+                "http://member.example.com",        // plain http non-loopback: rejected
+                lanHTTP,                            // plain http private LAN: rejected
+                "https://user:pass@m0.example.com", // userinfo: rejected
+                "https://m0.example.com?x=1",       // query: rejected
+                "https://m0.example.com#frag",      // fragment: rejected
+                "ftp://m0.example.com",             // wrong scheme: rejected
+                "http://127.0.0.1:18762",           // loopback http: DEBUG only
+                "http://localhost:18763",           // loopback http: DEBUG only
+                "http://[::1]:18764"                // loopback http: DEBUG only
+            ] + manyVia + ["https://M1.EXAMPLE.COM:443/"] // duplicate of m1
+        )
+
+        // Release policy: `via` accepts ONLY https (loopback http rejected), capped at 8.
+        let release = try #require(PairingLink(link: raw, allowDebugLoopbackHTTP: false))
+        #expect(release.hubID == "hub-center")
+        #expect(release.usesViaPairing)
+        #expect(release.alt.map(\.absoluteString) == ["https://center-alt.example.com:443", lanHTTP])
+        #expect(release.via.count == PairingLink.maxViaCandidates)
+        #expect(release.via.map(\.absoluteString) == (1...8).map { "https://m\($0).example.com" })
+
+        // DEBUG policy: loopback http is allowed in `via`, non-loopback http still rejected, still capped at 8.
+        let debug = try #require(PairingLink(link: raw, allowDebugLoopbackHTTP: true))
+        #expect(debug.via.count == PairingLink.maxViaCandidates)
+        #expect(debug.via.prefix(3).map(\.absoluteString) == ["http://127.0.0.1:18762", "http://localhost:18763", "http://[::1]:18764"])
+        #expect(debug.via.dropFirst(3).map(\.absoluteString) == (1...5).map { "https://m\($0).example.com" })
+
+        // Candidates rank center (url, alt) ahead of via members, all expecting hub_id or center.hub_id.
+        let candidates = release.pairingCandidates()
+        #expect(candidates.first?.center == true && candidates.first?.address == 0)
+        #expect(candidates[1].center == true && candidates[1].address == 1)
+        #expect(candidates[3].center == false && candidates[3].address == 0)
+        #expect(candidates.allSatisfy { $0.hubID == "hub-center" && $0.allowCenter })
+
+        // Legacy links: missing `via` or missing `hub` never enter `via` pairing.
+        let noVia = try #require(PairingLink(link: Self.makePairLink(url: "https://center.example.com", hub: "hub-center", alt: ["https://alt.example.com"])))
+        #expect(!noVia.usesViaPairing)
+        let noHub = try #require(PairingLink(link: Self.makePairLink(url: "https://center.example.com", via: ["https://m1.example.com"])))
+        #expect(!noHub.usesViaPairing)
+        let loopbackOnlyInRelease = try #require(PairingLink(
+            link: Self.makePairLink(url: "http://127.0.0.1:18761", hub: "hub-center", via: ["http://127.0.0.1:18762"]),
+            allowDebugLoopbackHTTP: false
+        ))
+        #expect(loopbackOnlyInRelease.via.isEmpty && !loopbackOnlyInRelease.usesViaPairing)
+    }
+
+    @Test func pairCodeDecodesOptionalViaArray() throws {
+        let withVia = #"{"token":"jp_1","expires_at":"2026-12-01T00:00:00Z","pair_url":"persona://pair?url=https%3A%2F%2Fc.example.com&token=jp_1","via":["https://m1.example.com","https://m2.example.com"]}"#
+        let decodedWith = try JSON.decoder.decode(APIClient.PairCode.self, from: Data(withVia.utf8))
+        #expect(decodedWith.via == ["https://m1.example.com", "https://m2.example.com"])
+
+        let withoutVia = #"{"token":"jp_2","expires_at":"2026-12-01T00:00:00Z","pair_url":"persona://pair?url=https%3A%2F%2Fc.example.com&token=jp_2"}"#
+        let decodedWithout = try JSON.decoder.decode(APIClient.PairCode.self, from: Data(withoutVia.utf8))
+        #expect(decodedWithout.via == nil)
+
+        let memberHealth = #"{"hub_id":"hub-member","hub_name":"成员","center":{"hub_id":"hub-center"}}"#
+        let identity = try JSON.decoder.decode(APIClient.Identity.self, from: Data(memberHealth.utf8))
+        #expect(identity.hubID == "hub-member" && identity.center?.hubID == "hub-center")
+    }
+
+    @Test func healthOutcomeAcceptsMatchingHubOrCenterAndRejectsMismatch() {
+        let centerJSON = Data(#"{"ok":true,"hub_id":"hub-center","hub_name":"中心"}"#.utf8)
+        let memberJSON = Data(#"{"ok":true,"hub_id":"hub-member","hub_name":"成员","center":{"hub_id":"hub-center"}}"#.utf8)
+        let otherMemberJSON = Data(#"{"ok":true,"hub_id":"hub-member","center":{"hub_id":"hub-other"}}"#.utf8)
+        let otherStandaloneJSON = Data(#"{"ok":true,"hub_id":"hub-other"}"#.utf8)
+        let bareJSON = Data(#"{"ok":true}"#.utf8)
+        let sickJSON = Data(#"{"ok":false,"hub_id":"hub-center"}"#.utf8)
+
+        let direct = HubRoute.healthOutcome(status: 200, data: centerJSON, expectedHubID: "hub-center", allowCenter: true)
+        #expect(direct.outcome == .answers && direct.identity?.hubID == "hub-center" && direct.identity?.centerHubID == nil)
+
+        let viaMember = HubRoute.healthOutcome(status: 200, data: memberJSON, expectedHubID: "hub-center", allowCenter: true)
+        #expect(viaMember.outcome == .answers && viaMember.identity?.hubID == "hub-member" && viaMember.identity?.centerHubID == "hub-center")
+
+        // Client-added address probes keep allowCenter == false: a member hub is not accepted there.
+        let addedAddrRejectsMember = HubRoute.healthOutcome(status: 200, data: memberJSON, expectedHubID: "hub-center", allowCenter: false)
+        #expect(addedAddrRejectsMember.outcome == .notYourHub)
+
+        // Neither hub_id nor center.hub_id matches -> .notYourHub.
+        #expect(HubRoute.healthOutcome(status: 200, data: otherMemberJSON, expectedHubID: "hub-center", allowCenter: true).outcome == .notYourHub)
+        #expect(HubRoute.healthOutcome(status: 200, data: otherStandaloneJSON, expectedHubID: "hub-center", allowCenter: true).outcome == .notYourHub)
+        // Missing both ids, ok:false, or non-200 -> .unreachable.
+        #expect(HubRoute.healthOutcome(status: 200, data: bareJSON, expectedHubID: "hub-center", allowCenter: true).outcome == .unreachable)
+        #expect(HubRoute.healthOutcome(status: 200, data: sickJSON, expectedHubID: "hub-center", allowCenter: true).outcome == .unreachable)
+        #expect(HubRoute.healthOutcome(status: 503, data: centerJSON, expectedHubID: "hub-center", allowCenter: true).outcome == .unreachable)
+    }
+
+    @MainActor @Test func pairThroughMemberOnlyExchangesTokenVerifiesHelloAndPersistsColdStartRoute() async throws {
+        let (model, boxes) = try freshModel()
+        let savedBox = boxes[0]
+        let centerURL = "https://center.example.com"
+        let memberURL = "https://member.example.com"
+        let link = try #require(PairingLink(link: Self.makePairLink(url: centerURL, token: "jp_center_once", hub: "hub-center", via: [memberURL])))
+
+        let centerHub = FakeHub(url: centerURL)
+        let memberHub = FakeHub(url: memberURL)
+        memberHub.on("POST", "/api/v1/auth/tokens", json: #"{"id":"dev_c1","token":"jd_center_1","role":"full","name":"Phone"}"#)
+        memberHub.on("GET", "/api/v1/machines", json: #"{"machines":[{"id":"mac","name":"中心 MacBook","kind":"ssh","online":true}]}"#)
+
+        let tokenURLs = StringLog()
+        let helloTokens = StringLog()
+        model.pairingInspectForTests = { candidate in
+            if candidate.url.absoluteString == memberURL {
+                return (.answers, .init(hubID: "hub-member", hubName: "成员", centerHubID: "hub-center"))
+            }
+            return (.unreachable, nil)
+        }
+        model.pairingClientForTests = { config in
+            tokenURLs.add("\(config.url.absoluteString)|\(config.token)")
+            var c = config.url.absoluteString == memberURL ? memberHub.client : centerHub.client
+            c.config = config
+            return c
+        }
+        model.pairingHelloForTests = { config in
+            helloTokens.add("\(config.url.absoluteString)|\(config.token)")
+            return HubHello(
+                hubID: "hub-center",
+                hubName: "中心",
+                mesh: [
+                    MeshHub(hubID: "hub-center", name: "中心", online: true, isSelf: true, endpoints: [centerURL], center: true),
+                    MeshHub(hubID: "hub-member", name: "成员", online: true, isSelf: false, endpoints: [memberURL], center: false)
+                ]
+            )
+        }
+
+        try await model.pair(link)
+
+        // Token exchange and machines went ONLY to the member, never to the unreachable center.
+        #expect(centerHub.requests.isEmpty)
+        #expect(memberHub.sent("POST", "/api/v1/auth/tokens").count == 1)
+        #expect(memberHub.sent("GET", "/api/v1/machines").count == 1)
+        #expect(tokenURLs.items == ["\(memberURL)|jp_center_once", "\(memberURL)|jd_center_1"])
+        #expect(helloTokens.items == ["\(memberURL)|jd_center_1"])
+
+        // Saved pairing holds the center's URL + center-issued credential + member in mesh.
+        #expect(savedBox.saved.count == 1)
+        let paired = try #require(model.registry.hubs.first)
+        #expect(paired.config.url.absoluteString == centerURL)
+        #expect(paired.config.token == "jd_center_1")
+        #expect(paired.deviceID == "dev_c1")
+        #expect(paired.hubID == "hub-center")
+        #expect(paired.hubName == "中心")
+        #expect(model.machines.map(\.name) == ["中心 MacBook"])
+
+        // Cold-start round-trip through HubStore keeps member candidate; routing prefers center, falls back to member,
+        // and recovers to center when center answers again.
+        let kc = FakeKeychain()
+        #expect(HubStore.save(model.registry, known: true, kc.access))
+        guard case .registry(let reloaded) = HubStore.read(kc.access) else { Issue.record("cold-start read failed"); return }
+        let candidates = HubRoute.candidates(reloaded, group: "")
+        #expect(candidates.map(\.url.absoluteString) == [centerURL, memberURL])
+        #expect(candidates.map(\.center) == [true, false])
+        #expect(candidates.allSatisfy { $0.config.token == "jd_center_1" })
+        let whileCenterDown = await HubRoute.pick(candidates) { $0.url.absoluteString == memberURL }
+        #expect(whileCenterDown?.url.absoluteString == memberURL)
+        let afterCenterRecovers = await HubRoute.pick(candidates) { c in
+            if c.url.absoluteString == centerURL { try? await Task.sleep(for: .milliseconds(50)) }
+            return true
+        }
+        #expect(afterCenterRecovers?.url.absoluteString == centerURL)
+    }
+
+    @Test func meshWithMemberFallbackPreservesMemberWhenHelloMeshOmitsIt() throws {
+        let centerURL = "https://center.example.com"
+        let memberURL = URL(string: "https://member-proxy.example.com")!
+        // Even if hello.mesh is nil or lacks the via URL, meshWithMember records center + winning member URL.
+        let built = HubRoute.meshWithMember(nil, centerID: "hub-center", centerName: "中心",
+                                            memberID: "hub-member", memberName: "成员", memberURL: memberURL)
+        let paired = PairedHub(config: ServerConfig(url: URL(string: centerURL)!, token: "jd_1"),
+                               hubID: "hub-center", hubName: "中心", mesh: built)
+        let candidates = HubRoute.candidates(HubRegistry(hubs: [paired]), group: "")
+        #expect(candidates.map(\.url.absoluteString) == [centerURL, memberURL.absoluteString])
+        #expect(candidates.map(\.center) == [true, false])
+    }
+
+    @MainActor @Test func pairViaPrefersCenterWhenBothCenterAndMemberAnswer() async throws {
+        let (model, _) = try freshModel()
+        let centerURL = "https://center.example.com"
+        let memberURL = "https://member.example.com"
+        let link = try #require(PairingLink(link: Self.makePairLink(url: centerURL, token: "jp_both", hub: "hub-center", via: [memberURL])))
+
+        let centerHub = FakeHub(url: centerURL)
+        let memberHub = FakeHub(url: memberURL)
+        centerHub.on("POST", "/api/v1/auth/tokens", json: #"{"id":"dev_direct","token":"jd_direct","role":"full","name":"Phone"}"#)
+        centerHub.on("GET", "/api/v1/machines", json: #"{"machines":[]}"#)
+
+        model.pairingInspectForTests = { candidate in
+            if candidate.url.absoluteString == centerURL {
+                try? await Task.sleep(for: .milliseconds(50))
+                return (.answers, .init(hubID: "hub-center", hubName: "中心", centerHubID: nil))
+            }
+            return (.answers, .init(hubID: "hub-member", hubName: "成员", centerHubID: "hub-center"))
+        }
+        model.pairingClientForTests = { config in
+            var c = config.url.absoluteString == centerURL ? centerHub.client : memberHub.client
+            c.config = config
+            return c
+        }
+        model.pairingHelloForTests = { _ in HubHello(hubID: "hub-center", hubName: "中心") }
+
+        try await model.pair(link)
+
+        #expect(centerHub.sent("POST", "/api/v1/auth/tokens").count == 1)
+        #expect(memberHub.requests.isEmpty)
+        #expect(model.registry.hubs.first?.config.url.absoluteString == centerURL)
+        #expect(model.registry.hubs.first?.config.token == "jd_direct")
+    }
+
+    @MainActor @Test func pairViaRejectsWrongHealthIdentityWithoutSendingTokenOrSaving() async throws {
+        let (model, boxes) = try freshModel()
+        let savedBox = boxes[0]
+        let centerURL = "https://center.example.com"
+        let memberURL = "https://stranger.example.com"
+        let link = try #require(PairingLink(link: Self.makePairLink(url: centerURL, token: "jp_secret", hub: "hub-center", via: [memberURL])))
+
+        let clientCalls = Counter()
+        let helloCalls = Counter()
+        model.pairingInspectForTests = { candidate in
+            if candidate.url.absoluteString == memberURL {
+                // Neither hub_id nor center.hub_id matches "hub-center".
+                return HubRoute.healthOutcome(
+                    status: 200,
+                    data: Data(#"{"ok":true,"hub_id":"hub-stranger","center":{"hub_id":"hub-other"}}"#.utf8),
+                    expectedHubID: candidate.hubID,
+                    allowCenter: candidate.allowCenter
+                )
+            }
+            return (.unreachable, nil)
+        }
+        model.pairingClientForTests = { config in
+            clientCalls.bump()
+            return APIClient(config: config)
+        }
+        model.pairingHelloForTests = { _ in
+            helloCalls.bump()
+            return HubHello(hubID: "hub-center")
+        }
+
+        await #expect(throws: PairProbeError(outcome: .notYourHub)) {
+            try await model.pair(link)
+        }
+        #expect(clientCalls.count == 0)
+        #expect(helloCalls.count == 0)
+        #expect(savedBox.saved.isEmpty)
+        #expect(model.registry.hubs.isEmpty)
+    }
+
+    @MainActor @Test(arguments: ["hub-impostor", nil] as [String?])
+    func pairViaRejectsMismatchedHelloHubIDWithoutSaving(helloHubID: String?) async throws {
+        let (model, boxes) = try freshModel()
+        let savedBox = boxes[0]
+        let centerURL = "https://center.example.com"
+        let memberURL = "https://member.example.com"
+        let link = try #require(PairingLink(link: Self.makePairLink(url: centerURL, token: "jp_hello_check", hub: "hub-center", via: [memberURL])))
+
+        let memberHub = FakeHub(url: memberURL)
+        memberHub.on("POST", "/api/v1/auth/tokens", json: #"{"id":"dev_bad","token":"jd_bad","role":"full","name":"Phone"}"#)
+        memberHub.on("GET", "/api/v1/machines", json: #"{"machines":[]}"#)
+
+        model.pairingInspectForTests = { candidate in
+            candidate.url.absoluteString == memberURL
+                ? (.answers, .init(hubID: "hub-member", hubName: "成员", centerHubID: "hub-center"))
+                : (.unreachable, nil)
+        }
+        model.pairingClientForTests = { config in
+            var c = memberHub.client
+            c.config = config
+            return c
+        }
+        model.pairingHelloForTests = { _ in HubHello(hubID: helloHubID, hubName: "Impostor") }
+
+        await #expect(throws: PairProbeError(outcome: .notYourHub)) {
+            try await model.pair(link)
+        }
+        #expect(memberHub.sent("GET", "/api/v1/machines").isEmpty)
+        #expect(savedBox.saved.isEmpty)
+        #expect(model.registry.hubs.isEmpty)
+        #expect(model.tradedTokens.isEmpty)
+    }
+
+    @MainActor @Test func pairViaDuplicateScanKeepsExistingDeviceToken() async throws {
+        let (model, _) = try freshModel()
+        let centerURL = "https://center.example.com"
+        let memberURL = "https://member.example.com"
+        var existing = PairedHub(config: ServerConfig(url: URL(string: centerURL)!, token: "jd_existing"),
+                                 hubID: "hub-center", hubName: "中心", deviceID: "dev_existing")
+        existing.tradedPairing = DeviceCredentialTrade.fingerprint("jp_dup")
+        model.registry = HubRegistry(hubs: [existing])
+
+        let link = try #require(PairingLink(link: Self.makePairLink(url: centerURL, token: "jp_dup", hub: "hub-center", via: [memberURL])))
+        let memberHub = FakeHub(url: memberURL)
+        memberHub.on("GET", "/api/v1/machines", json: #"{"machines":[]}"#)
+        model.pairingInspectForTests = { candidate in
+            candidate.url.absoluteString == memberURL
+                ? (.answers, .init(hubID: "hub-member", hubName: "成员", centerHubID: "hub-center"))
+                : (.unreachable, nil)
+        }
+        model.pairingClientForTests = { config in
+            var c = memberHub.client
+            c.config = config
+            return c
+        }
+        model.pairingHelloForTests = { _ in HubHello(hubID: "hub-center", hubName: "中心") }
+
+        try await model.pair(link)
+        #expect(memberHub.sent("POST", "/api/v1/auth/tokens").isEmpty)
+        #expect(model.registry.hubs.count == 1)
+        #expect(model.registry.hubs[0].config.token == "jd_existing")
+        #expect(model.registry.hubs[0].deviceID == "dev_existing")
+    }
+
+    @MainActor @Test func legacyLinksWithoutViaOrWithoutHubStayOnExistingPath() async throws {
+        let legacyLinks = [
+            Self.makePairLink(url: "https://hub.example.com", token: "jp_plain"),
+            Self.makePairLink(url: "https://hub.example.com", token: "jp_hub_only", hub: "hub-center", alt: ["https://alt.example.com"]),
+            Self.makePairLink(url: "https://hub.example.com", token: "jp_via_no_hub", via: ["https://member.example.com"])
+        ]
+        for raw in legacyLinks {
+            let (model, _) = try freshModel()
+            let link = try #require(PairingLink(link: raw))
+            #expect(!link.usesViaPairing)
+
+            let probeCalls = Counter()
+            let helloCalls = Counter()
+            let hub = FakeHub(url: "https://hub.example.com")
+            hub.on("GET", "/api/v1/machines", json: #"{"machines":[]}"#)
+            hub.on("GET", "/api/v1/health", json: #"{"ok":true,"hub_id":"hub-legacy","hub_name":"旧 hub"}"#)
+            model.pairingInspectForTests = { _ in probeCalls.bump(); return (.unreachable, nil) }
+            model.pairingHelloForTests = { _ in helloCalls.bump(); return HubHello(hubID: "wrong") }
+            model.pairingClientForTests = { config in
+                var c = hub.client
+                c.config = config
+                return c
+            }
+
+            try await model.pair(link)
+            #expect(probeCalls.count == 0, "legacy link must not run via/alt probes: \(raw)")
+            #expect(helloCalls.count == 0, "legacy link must not run via hello gate: \(raw)")
+            #expect(hub.sent("GET", "/api/v1/machines").count == 1)
+            #expect(hub.sent("GET", "/api/v1/health").count == 1)
+            #expect(model.registry.hubs.first?.config.url.absoluteString == "https://hub.example.com")
+            #expect(model.registry.hubs.first?.hubID == "hub-legacy")
+        }
+    }
+
+    @MainActor @Test func connectedViaMemberKeepsRouteAndAskPreferredDetectsCenterRecovery() async throws {
+        let (model, _) = try freshModel()
+        let centerURL = URL(string: "https://center.example.com")!
+        let memberURL = URL(string: "https://member.example.com")!
+        let paired = PairedHub(
+            config: ServerConfig(url: centerURL, token: "jd_1"),
+            group: "",
+            hubID: "hub-center",
+            hubName: "中心",
+            deviceID: "dev_1",
+            mesh: HubRoute.meshWithMember(nil, centerID: "hub-center", centerName: "中心",
+                                          memberID: "hub-member", memberName: "成员", memberURL: memberURL)
+        )
+        model.registry = HubRegistry(hubs: [paired])
+        model.buildLinks()
+        let link = try #require(model.link(""))
+        link.live.adoptRoute(ServerConfig(url: memberURL, token: "jd_1"))
+
+        // While connected on the member, the group knows it is behind the center.
+        #expect(model.onMember(""))
+
+        // A hello carrying the center's updated name (even if hello.mesh lacks memberURL) refreshes the name and keeps memberURL.
+        model.learned(
+            HubHello(hubID: "hub-center", hubName: "新中心",
+                     mesh: [MeshHub(hubID: "hub-center", name: "新中心", online: true, center: true)]),
+            group: ""
+        )
+        #expect(model.registry.hubs[0].hubName == "新中心")
+        #expect(HubRoute.candidates(model.registry, group: "").map(\.url) == [centerURL, memberURL])
+
+        // When center answers again, askPreferred reports true so watchCenter/recheckRoutes switch back.
+        let centerDown = await model.askPreferred("", [HubRoute.candidates(model.registry, group: "")[0]]) { _ in .unreachable }
+        #expect(!centerDown)
+        let centerUp = await model.askPreferred("", [HubRoute.candidates(model.registry, group: "")[0]]) { c in
+            c.url == centerURL ? .answers : .unreachable
+        }
+        #expect(centerUp)
+    }
+}
+
+private final class HubRegistryBox: @unchecked Sendable {
+    var saved: [HubRegistry] = []
+}
+
+private final class StringLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _items: [String] = []
+    var items: [String] { lock.withLock { _items } }
+    func add(_ value: String) { lock.withLock { _items.append(value) } }
+}

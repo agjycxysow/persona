@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { todoID } from "../lib/ids-wire";
 // "By to-do" (#6458): the to-dos and the group of agents on no to-do are one kind of row at the top level, each a sticky
 // group heading with its chevron, mark, title, count and state; the group's explanation is behind its ⓘ and is what it
 // says when open and empty; the rows that fold groups select no text. Agents opened by hand in a terminal are in the
-// same group, their rows ending with the Terminal source mark (#6591).
+// same group (#6591); a terminal source is no longer marked on every row (it ends in its time), a Lark group keeps its mark.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,10 +103,17 @@ describe("By to-do's rows (#6458)", () => {
     expect(row("recent").textContent).toMatch(/1 个 Agent未运行$/);
   });
 
-  it("puts the agents opened in a terminal in the same group, each row ending with the Terminal source mark (#6591)", () => {
+  it("puts the agents opened in a terminal in the same group (#6591), the terminal's row ending in its time, not a source mark", () => {
     show(<TodoTreeView tree={buildTodoTree(sessions, machines, todos, { spaces: [], sessions: [] }, Date.now())} activeKey="" {...stable} />);
-    const marks = [...branch("todo:none").querySelectorAll("[data-tree-branch-list] [data-source]")].map((el) => [el.getAttribute("data-source"), el.getAttribute("aria-label")]);
-    expect(marks).toEqual([["feishu", "飞书群"], ["terminal", "在标签页中"]]);
+    const list = branch("todo:none").querySelector<HTMLElement>("[data-tree-branch-list]")!;
+    const hand = list.querySelector<HTMLAnchorElement>('a[href="/s/m1/hand"]')!;
+    expect(list.querySelector('a[href="/s/m1/loose"]')).not.toBeNull();
+    expect(hand).not.toBeNull();
+    // only the Lark group keeps its mark; a terminal (most rows) is no longer marked
+    const marks = [...list.querySelectorAll("[data-source]")].map((el) => [el.getAttribute("data-source"), el.getAttribute("aria-label")]);
+    expect(marks).toEqual([["feishu", "飞书群"]]);
+    expect(hand.lastElementChild?.tagName).toBe("TIME");
+    expect(hand.lastElementChild?.getAttribute("dateTime")).toBe(at);
   });
 
   it("folds the group by default, except when it holds an agent that needs you", () => {
@@ -170,10 +178,10 @@ describe("By to-do's rows (#6458)", () => {
       status_groups: [],
       direction_groups: [],
       sidebar_tree: [
-        { todo_id: "sub_urgent", section: "needs_you", item_type: "task", folded_count: 0, needs_you_count: 1, active_count: 0 },
-        { todo_id: "goal_a", section: "in_progress", item_type: "task", child_ids: ["sub_b"], surfaced_child_ids: ["sub_urgent"], folded_count: 1, needs_you_count: 0, active_count: 2 },
+        { todo_id: todoID("sub_urgent"), section: "needs_you", item_type: "task", folded_count: 0, needs_you_count: 1, active_count: 0 },
+        { todo_id: todoID("goal_a"), section: "in_progress", item_type: "task", child_ids: [todoID("sub_b")], surfaced_child_ids: [todoID("sub_urgent")], folded_count: 1, needs_you_count: 0, active_count: 2 },
       ],
-      counts: { needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
     };
     const tree = consumeBoardSidebarTree(goalSessions, machines, goalTodos, board, { spaces: [], sessions: [] }, Date.now(), { keepEmpty: true });
     show(<TodoTreeView tree={tree} activeKey="" {...stable} />);

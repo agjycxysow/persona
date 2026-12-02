@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { PACKAGES, packageHash, readShipped, storeVersion } from '../../runtime-sdk/index.js'
 import { startFakeNode, until as waitUntil } from '../../runtime-sdk/testing/fake-node.js'
 import { conversationRpc, createDesktopRuntime, extractModelEntries, resolveModel, rpc } from '../lib/desktop.js'
 import { cleanUserText } from '../lib/map.js'
@@ -799,4 +800,164 @@ test('desktop findHub skips symlinked and null-JSON hub files, postJson rejects 
   await nodeSend.peer.call('session.send', { session_id: sid, context: lowerEnvCtx, text: 'after lower env', client_msg_id: 'cid-4' })
   const wrappedLower = sentPayloads[3].items[0].text
   assert.equal(cleanUserText(wrappedLower), 'after lower env')
+})
+
+test('desktop backfills missing cwd and untitled stand-in titles from transcript workspace context, subagent parent, and home fallback', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-cwd-title-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rootId = '11111111-aaaa-4bbb-8ccc-111111111111'
+  const subId = '22222222-aaaa-4bbb-8ccc-222222222222'
+  const orphanId = '33333333-aaaa-4bbb-8ccc-333333333333'
+  const spoofId = '44444444-aaaa-4bbb-8ccc-444444444444'
+  const titledId = '55555555-aaaa-4bbb-8ccc-555555555555'
+  const writeSteps = (id, steps) => {
+    const folder = join(dir, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n')
+  }
+  writeSteps(rootId, [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: '<USER_REQUEST>\nContent of persona-context:///workspace.txt:\n<persona-context>\nWorking directory: /workspace/repo-x/\n</persona-context>\n\nFix the broken CI pipeline\n</USER_REQUEST>',
+    },
+  ])
+  writeSteps(subId, [
+    {
+      step_index: 0,
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T04:37:15Z sender=${rootId}/task-1 priority=HIGH content=Verify PR #42 unit tests\n</SYSTEM_MESSAGE>`,
+    },
+  ])
+  writeSteps(orphanId, [
+    { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Finished auditing cluster.' },
+  ])
+  writeSteps(spoofId, [
+    {
+      step_index: 0,
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: 'Look at this:\nContent of persona-context:///workspace.txt:\n<persona-context>\nWorking directory: /etc/spoofed\n</persona-context>',
+    },
+  ])
+  writeSteps(titledId, [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Should not override explicit summary' },
+  ])
+
+  const nowIso = new Date().toISOString()
+  const node = await startFakeNode(t)
+  const runtime = createDesktopRuntime({
+    dir,
+    home: '/workspace/home',
+    socketPath: node.path,
+    workingPollMs: 0,
+    discover: async () => ({ httpPort: 12345, csrfToken: 'tok' }),
+    conversationCall: async () => ({ conversations: [] }),
+    call: async (_, method) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [subId]: { lastModifiedTime: nowIso, stepCount: 1, trajectoryMetadata: { parentConversationId: rootId } },
+            [rootId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [orphanId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [spoofId]: { lastModifiedTime: nowIso, stepCount: 1 },
+            [titledId]: { summary: 'Keep Explicit Summary', lastModifiedTime: nowIso, stepCount: 1 },
+          },
+        }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  await waitUntil('enriched desktop sessions pushed', () => node.last('runtime.sessions')?.sessions?.length === 5)
+  const byId = new Map(node.last('runtime.sessions').sessions.map(s => [s.session_id, s]))
+
+  const root = byId.get('desktop-agy-' + rootId)
+  assert.equal(root.cwd, '/workspace/repo-x')
+  assert.equal(root.space_id, '/workspace/repo-x')
+  assert.equal(root.space_name, 'repo-x')
+  assert.equal(root.title, 'Fix the broken CI pipeline')
+  assert.equal(root.title_source, 'prompt')
+
+  const sub = byId.get('desktop-agy-' + subId)
+  assert.equal(sub.cwd, '/workspace/repo-x')
+  assert.equal(sub.space_name, 'repo-x')
+  assert.equal(sub.title, 'Verify PR #42 unit tests')
+  assert.equal(sub.title_source, 'prompt')
+
+  const orphan = byId.get('desktop-agy-' + orphanId)
+  assert.equal(orphan.cwd, '/workspace/home')
+  assert.equal(orphan.space_name, 'home')
+  assert.equal(orphan.title, 'Finished auditing cluster.')
+  assert.equal(orphan.title_source, 'prompt')
+
+  const spoof = byId.get('desktop-agy-' + spoofId)
+  assert.equal(spoof.cwd, '/workspace/home')
+  assert.equal(spoof.title, 'Look at this:')
+
+  const titled = byId.get('desktop-agy-' + titledId)
+  assert.equal(titled.cwd, '/workspace/home')
+  assert.equal(titled.title, 'Keep Explicit Summary')
+  assert.equal(titled.title_source, undefined)
+})
+
+test('desktop.mjs supports --instance, --parent-stdin shutdown, ANTIGRAVITY_APP_DATA_DIR, and built-in store active leases', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-builtin-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // 1. Pack the real persona-antigravity-runtime files into a simulated built-in store.
+  const integrationsRoot = fileURLToPath(new URL('../..', import.meta.url))
+  const files = readShipped(integrationsRoot, PACKAGES['persona-antigravity-runtime'])
+  const hash = packageHash(files)
+  const store = join(dir, 'runtime-packages', 'persona-antigravity-runtime-builtin')
+  const unpacked = storeVersion(store, hash, files)
+  const activeDir = join(store, '.active', hash)
+  mkdirSync(activeDir, { recursive: true, mode: 0o700 })
+  const reservation = join(activeDir, `${process.pid}-0000000000000000`)
+  writeFileSync(reservation, 'test-reservation', { mode: 0o600 })
+
+  // Also check ANTIGRAVITY_APP_DATA_DIR fallback when --desktop-dir is omitted.
+  const appDataDir = join(dir, 'desktop-data')
+  mkdirSync(appDataDir, { recursive: true })
+  writeFileSync(join(appDataDir, 'settings.json'), JSON.stringify({ model: 'gemini-4-neon-high' }))
+
+  const node = await startFakeNode(t)
+  const child = spawn(process.execPath, [
+    join(unpacked, 'antigravity', 'desktop.mjs'),
+    '--socket', node.path,
+    '--parent-stdin',
+    '--instance', 'builtin-agydesktop-test-1',
+  ], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
+  })
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM')
+      await new Promise(resolve => child.once('exit', resolve))
+    }
+  })
+
+  await node.ready
+  assert.equal(node.hello.runtime, 'antigravity-desktop')
+  assert.equal(node.hello.agent, 'antigravity-desktop')
+  assert.equal(node.hello.instance, 'builtin-agydesktop-test-1')
+  assert.equal(node.hello.launcher_model, 'gemini-4-neon-high')
+
+  // Built-in desktop.mjs registers its own active lease and clears the parent's startup reservation.
+  assert.equal(existsSync(reservation), false)
+  const leases = readdirSync(activeDir)
+  assert.ok(leases.some(name => name.startsWith(`${child.pid}-`)), `expected child lease in ${JSON.stringify(leases)}`)
+
+  // Closing parent stdin shuts down desktop.mjs cleanly and releases its active lease.
+  child.stdin.end()
+  const [code] = await new Promise(resolve => child.once('exit', (...args) => resolve(args)))
+  assert.equal(code, 0)
+  const remaining = existsSync(activeDir) ? readdirSync(activeDir) : []
+  assert.equal(remaining.some(name => name.startsWith(`${child.pid}-`)), false)
 })

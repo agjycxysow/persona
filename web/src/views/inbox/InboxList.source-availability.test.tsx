@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// #17399: an unavailable source with no retained items leaves no chip or empty-state mention; archives and old hubs stay visible.
+// #17399: an unavailable source with no retained items leaves no filter choice or empty-state mention; archives and old hubs
+// stay visible. The choices are the Source and Kind menus' (R1 / B, 2026-12).
 import { registerTestMailbox } from "../../test/mailbox-fixture";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -48,7 +49,8 @@ vi.mock("../../lib/inbox-sources", async (original) => ({
 import { connectModuleHub, resetModulesForTest } from "../../core/module-host";
 import { forgetModuleSwitches } from "../../core/module-switch";
 import { initI18n } from "../../i18n";
-import { KIND_FILTERS, resetInboxForTests } from "../../lib/inbox";
+import { resetInboxForTests } from "../../lib/inbox";
+import { KIND_FILTERS } from "../../lib/inbox-page";
 import { resetMailForTests } from "../../lib/mail";
 import { resetManagerChoice, settleRosterDefault } from "../../lib/manager-choice";
 import { reset, getState } from "../../lib/store";
@@ -58,13 +60,19 @@ let host: HTMLDivElement;
 let root: Root;
 const listeners = new Set<() => void>();
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
-const larkChip = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Lark");
 // KIND_FILTERS labels are captured when the module loads (the zh-Hans test setup), so use that same label.
 const mailKindLabel = KIND_FILTERS.find((k) => k.key === "mail")?.label ?? "Mail";
-const mailChip = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === mailKindLabel);
-const agentChip = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Agent");
 const hint = () => host.querySelector("[data-inbox-empty-hint]")?.textContent;
-const sourceKindDivider = () => host.querySelector("[data-source-kind-divider]");
+const sourceMenu = () => host.querySelector<HTMLButtonElement>('[data-filter-menu="source"]');
+const kindMenu = () => host.querySelector<HTMLButtonElement>('[data-filter-menu="kind"]');
+/** The choices a filter's menu offers, read with the menu open, which closes again. */
+async function options(button: HTMLButtonElement | null): Promise<string[]> {
+  if (!button) return [];
+  await act(async () => button.click());
+  const labels = [...document.querySelectorAll('[role="menuitemradio"]')].map((el) => el.textContent?.trim() ?? "");
+  await act(async () => button.click());
+  return labels;
+}
 
 beforeEach(async () => {
   await initI18n("en");
@@ -151,13 +159,15 @@ describe("Inbox source availability", () => {
     hub.features = features;
     hub.stored = stored;
     await show();
-    expect(Boolean(larkChip())).toBe(chip);
-    // #17814: the Mail kind chip follows the same offered/retained decision.
-    expect(Boolean(mailChip())).toBe(mailChipShown);
-    // The other kind chips stay: hiding Mail never removes the whole kind row.
-    expect(agentChip()).toBeTruthy();
-    // No source chip precedes the kind filters in these fixtures, so a divider must not dangle before @Me.
-    expect(Boolean(sourceKindDivider())).toBe(chip);
+    const sources = await options(sourceMenu());
+    const kinds = await options(kindMenu());
+    expect(sources.includes("Lark")).toBe(chip);
+    // #17814: the Mail kind follows the same offered/retained decision.
+    expect(kinds.includes(mailKindLabel)).toBe(mailChipShown);
+    // The other kinds stay: hiding Mail never removes the Kind menu.
+    expect(kinds).toContain("Agent");
+    // No mail account or connector in these fixtures: without Lark there is no source to choose, so no Source menu.
+    expect(Boolean(sourceMenu())).toBe(chip);
     expect(hint()).toBe(words);
   });
 
@@ -165,8 +175,10 @@ describe("Inbox source availability", () => {
     localStorage.setItem("inbox.kind", "mail");
     hub.stored = { lark: false, mail: false };
     await show();
-    expect(mailChip()).toBeUndefined();
-    expect(sourceKindDivider()).toBeNull();
+    expect(await options(kindMenu())).not.toContain(mailKindLabel);
+    expect(kindMenu()?.textContent?.trim()).toBe("All types");
+    expect(kindMenu()?.hasAttribute("data-on")).toBe(false);
+    expect(sourceMenu()).toBeNull();
     expect(localStorage.getItem("inbox.kind")).toBeNull();
     expect(host.querySelector("[data-inbox-filtered-empty]")).toBeNull();
     expect(hint()).toBe("New items will show up here.");
@@ -176,7 +188,9 @@ describe("Inbox source availability", () => {
     localStorage.setItem("inbox.kind", "mail");
     hub.stored = undefined;
     await show();
-    expect(mailChip()).toBeTruthy();
+    expect(await options(kindMenu())).toContain(mailKindLabel);
+    expect(kindMenu()?.textContent?.trim()).toBe(mailKindLabel);
+    expect(kindMenu()?.dataset.on).toBe("true");
     expect(localStorage.getItem("inbox.kind")).toBe("mail");
   });
 
@@ -184,8 +198,8 @@ describe("Inbox source availability", () => {
     localStorage.setItem("inbox.source", "feishu");
     hub.stored = { lark: false, mail: false };
     await show();
-    expect(larkChip()).toBeUndefined();
-    expect(sourceKindDivider()).toBeNull();
+    // no Lark to choose and nothing left chosen: no Source menu, and no filter on that nobody can see
+    expect(sourceMenu()).toBeNull();
     expect(localStorage.getItem("inbox.source")).toBeNull();
     expect(host.querySelector("[data-inbox-filtered-empty]")).toBeNull();
     expect(hint()).toBe("New items will show up here.");

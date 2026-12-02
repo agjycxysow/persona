@@ -5,6 +5,8 @@
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initI18n, t } from "../i18n";
+import { codexDefaultModels } from "../lib/launcher-model-binding.fixture";
 import type { LauncherModels } from "../lib/launcher-models";
 import { ModelPicker, type ModelList } from "./ModelPicker";
 
@@ -21,12 +23,12 @@ let root: Root;
 const picked = vi.fn();
 const forgot = vi.fn();
 
-function Picker({ models, initial = "" }: { models: ModelList; initial?: string }) {
+function Picker({ models, initial = "", defaultLabel }: { models: ModelList; initial?: string; defaultLabel?: string }) {
   const [model, setModel] = useState(initial);
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   return (
-    <ModelPicker models={models} model={model} open query={query} onQuery={setQuery} search={search} custom typing
+    <ModelPicker models={models} model={model} defaultLabel={defaultLabel} open query={query} onQuery={setQuery} search={search} custom typing
       onToggle={() => {}} onPick={(id) => { picked(id); setModel(id); }} onReload={() => {}} onForget={forgot} failedNote="没读到" />
   );
 }
@@ -49,9 +51,10 @@ beforeEach(() => {
   forgot.mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   host.remove();
+  await initI18n("zh-Hans");
 });
 
 describe("New agent: a typed model ID (#1644)", () => {
@@ -86,8 +89,64 @@ describe("New agent: a typed model ID (#1644)", () => {
     const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索模型"]')!;
     type(search, "a;b");
     expect(host.querySelector('[data-testid="model-picker-problem"]')!.textContent).toContain("「;」");
+    expect(host.querySelector('[data-testid="model-picker-suggestion"]')).toBeNull();
+    type(search, "GPT-6.2 Sol");
+    const sug = host.querySelector<HTMLButtonElement>('[data-testid="model-picker-suggestion"]')!;
+    expect(sug.textContent).toContain("gpt-6.2-sol");
+    act(() => sug.click());
+    expect(picked).toHaveBeenCalledWith("gpt-6.2-sol");
     type(search, "acme/coder-9");
     expect(button("使用「acme/coder-9」")).toBeTruthy();
+  });
+
+  it("Enter selects the exact concrete default ID and the Default row still clears it", () => {
+    act(() => root.render(<Picker models={{ status: "ready", list: codexDefaultModels() }} defaultLabel="跟随启动器默认" />));
+    const trigger = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    const rows = () => [...host.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    expect(trigger().textContent).toContain("跟随启动器默认");
+    expect(trigger().textContent).toContain("gpt-6.2-sol");
+    expect(rows()[0].textContent).toContain("跟随启动器默认");
+    expect(rows()[0].querySelector("[data-current-default-badge]")).toBeNull();
+    expect(rows()[1].textContent).toContain("GPT-6.2 Sol");
+    expect(rows()[1].querySelector("[data-current-default-badge]")?.textContent).toBe(t("ui-modelpicker.current_default"));
+    expect(rows()[2].querySelector("[data-current-default-badge]")).toBeNull();
+
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索模型"]')!;
+    type(search, "启动器");
+    expect(rows()[0].textContent).toContain("跟随启动器默认");
+
+    type(search, "gpt-6.2-sol");
+    enter(search);
+    expect(picked).toHaveBeenLastCalledWith("gpt-6.2-sol");
+    expect(trigger().textContent).toContain("GPT-6.2 Sol");
+    expect(trigger().textContent).not.toContain("跟随启动器默认");
+
+    const follow = host.querySelector<HTMLButtonElement>('[role="option"]:first-child')!;
+    expect(follow.getAttribute("aria-selected")).toBe("false");
+    act(() => follow.click());
+    expect(picked).toHaveBeenLastCalledWith("");
+    expect(trigger().textContent).toContain("跟随启动器默认");
+  });
+
+  it.each([
+    ["en", "Current default"],
+    ["zh-Hans", "当前默认"],
+    ["ja", "現在のデフォルト"],
+  ])("localizes the current default badge in %s and omits it on custom or placeholder rows", async (lang, badge) => {
+    await initI18n(lang);
+    const catalog: LauncherModels = {
+      agent: "codex",
+      models: [
+        { id: "default", name: "Default", default: true },
+        ...codexDefaultModels().models,
+        { id: "vendor/custom", name: "vendor/custom", default: true, custom: true },
+      ],
+    };
+    act(() => root.render(<Picker models={{ status: "ready", list: catalog }} defaultLabel={t("settings-modelconfiguration.follow_launcher_default")} />));
+    const badges = [...host.querySelectorAll("[data-current-default-badge]")];
+    expect(badges).toHaveLength(1);
+    expect(badges[0].textContent).toBe(badge);
+    expect(badges[0].closest('[role="option"]')?.textContent).toContain("GPT-6.2 Sol");
   });
 
   it("offers Enter model ID… when the list is empty or couldn't be read", () => {
@@ -111,7 +170,7 @@ it("folds catalog effort variants, finds them by concrete ID, and accepts an unl
   const trigger = () => host.querySelector("button[aria-expanded]")!.textContent;
   const options = () => [...host.querySelectorAll('[role="option"]')].map((row) => row.textContent);
   expect(trigger()).toBe("Gemini 4 Neongemini-4-neon-xhigh");
-  expect(options().filter((row) => row?.includes("Gemini 4 Neon"))).toEqual(["Gemini 4 Neongemini-4-neon"]);
+  expect(options().filter((row) => row?.includes("Gemini 4 Neon"))).toEqual([`Gemini 4 Neongemini-4-neon${t("ui-modelpicker.current_default")}`]);
   expect(options().some((row) => row?.includes("Gemini 4 Flash (Low)"))).toBe(true);
 
   const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索模型"]')!;

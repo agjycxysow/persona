@@ -8,7 +8,9 @@ registerHooks({
  resolve(specifier,context,next){
   if(context.parentURL?.endsWith('/EntryAbility.ets')){
    if(specifier==='../core/WireCompatibility')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+   if(specifier==='../core/ContinuationState')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../core/XiaoYiRoutes')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
+   if(specifier==='../core/NativeShortcuts')return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
    if(specifier==='../models/Wire')return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
    return {url:'ability-test:'+specifier,shortCircuit:true};
   }
@@ -19,10 +21,16 @@ registerHooks({
    export const phoneTextSize={attach(){},refresh(scale){s.fontScale=scale;},detach(){}};
    export const phonePasswordLogin={receive(uri){if(!s.expectPasswordReturn || uri!==s.expectPasswordReturn)return false;s.receivedPasswordReturn=uri;return true;}};
    export const AbilityConstant={},ConfigurationConstant={ColorMode:{COLOR_MODE_LIGHT:1,COLOR_MODE_DARK:2,COLOR_MODE_NOT_SET:0}},Want={},common={};
-   export class UIAbility {context={config:{fontSizeScale:1},resourceManager:{},getApplicationContext:()=>({setColorMode(){}})}}
+   export const rpc={};
+   export class UIAbility {context={config:{fontSizeScale:1},resourceManager:{},getApplicationContext:()=>({setColorMode(){}})};callee={on(m,cb){s.callees=s.callees||{};s.callees[m]=cb;},off(m){if(s.callees)delete s.callees[m];}};}
    export const window={};export const Strings={bind(){},refresh(){}};
    export const XiaoYiRuntimeContext={bind(){s.contextBound=(s.contextBound||0)+1;}};
    export const IntentSuggestionsService={async clearAll(){s.suggestionsCleared=(s.suggestionsCleared||0)+1;},scheduleStatusShare(ctx,p,w){s.scheduledSuggestions=s.scheduledSuggestions||[];s.scheduledSuggestions.push({ctx,p,w});},resetSchedule(){s.suggestionsScheduleReset=(s.suggestionsScheduleReset||0)+1;}};
+   export const clearShortcutsOnForget=async()=>{};export const syncShortcutsOnStatus=()=>{};
+   export const nativeHandPreference={async attach(){},detach(){},onBackground(){},onForeground(){}};
+   export const nativeReadAloud={async shutdown(){s.readAloudShutdowns=(s.readAloudShutdowns||0)+1;}};
+   export const nativeHarmonyShare={suspend(){s.harmonyShareSuspended=(s.harmonyShareSuspended||0)+1;},resume(){s.harmonyShareResumed=(s.harmonyShareResumed||0)+1;},unregisterAll(){s.harmonyShareUnregistered=(s.harmonyShareUnregistered||0)+1;}};
+   export const refreshWidgetFromModelNow=async()=>{s.widgetRefreshes=(s.widgetRefreshes||0)+1;};
    export const ShareReceiver={isShareWant(w){return w?.action==='ohos.want.action.sendData';},async parseWant(w){const t=w?.parameters?.text||'';return t?{hasContent:true,title:'',text:t,url:'',draftText:t,route:{dest:'share',profile:'',manager:'',machine:'',session:'',autoStart:false,text:t,title:'',url:''}}:{hasContent:false,title:'',text:'',url:'',draftText:''};}};
    export const nativeMeetingServices={async initialize(){s.meetingRefreshes=(s.meetingRefreshes||0)+1},setRecordingEvent(){},
      receive(parameters){if(parameters.personaMeetingType==='persona.meeting.reminder' && parameters.occurrence)s.meetingOpens=(s.meetingOpens||0)+1}};
@@ -34,8 +42,8 @@ registerHooks({
    export const deviceLook={async initialize(){},async bind(owner){if(owner===undefined)s.lookUnbinds++;}};
    export const nativeEnvironment={update(){},bindWindow(){},unbindWindow(){}};
    export const AgentViewCore={fallback:null};export function nativeAgentViews(input){return input;}
-   export const ClientModel={registerForgetHook(fn){s.forgetHook=fn;},registerStatusHook(fn){s.statusHook=fn;}};
-   export const client={get ready(){return s.ready;},set ready(value){s.ready=value;},appearance:0,get language(){return s.language;},announceLanguage(){s.localeAnnouncements++;},error:'',initialize:()=>s.init,activateForeground(){s.activated++;},async foregrounded(){s.foregrounded++;},async background(){s.background++;},async shutdown(){s.background++;},async openNotification(target){s.notifications.push(target);},openXiaoYiRoute(route){s.xiaoYiRoutes.push(route);}};
+   export const ClientModel={registerForgetHook(fn){s.forgetHooks=s.forgetHooks||[];s.forgetHooks.push(fn);s.forgetHook=async(id,ctx)=>{for(const h of s.forgetHooks)await h(id,ctx);};},registerStatusHook(fn){s.statusHooks=s.statusHooks||[];s.statusHooks.push(fn);s.statusHook=(p,w,ctx)=>{for(const h of s.statusHooks)h(p,w,ctx);};}};
+   export const client={get ready(){return s.ready;},set ready(value){s.ready=value;},appearance:0,get language(){return s.language;},announceLanguage(){s.localeAnnouncements++;},error:'',initialize:()=>s.init,activateForeground(){s.activated++;},async foregrounded(){s.foregrounded++;},async background(){s.background++;},async shutdown(){s.background++;},async openNotification(target){s.notifications.push(target);},openXiaoYiRoute(route){s.xiaoYiRoutes.push(route);},queueContinuation(){}};
   `};
   if(url.endsWith('.ets')||url.endsWith('.ts'))return {format:'module',shortCircuit:true,source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8').replace(/@ObservedV2\s*/g,'').replace(/@Trace\s+/g,''))};
   return next(url,context);
@@ -43,7 +51,7 @@ registerHooks({
 });
 const {default:EntryAbility}=await import('../entry/src/main/ets/entryability/EntryAbility.ets');
 const turn=()=>new Promise(resolve=>setTimeout(resolve,0));
-function reset(){Object.assign(state,{ready:true,foregrounded:0,background:0,activated:0,recordingStops:0,dictationStops:0,lookUnbinds:0,localeAnnouncements:0,language:'default',notifications:[],xiaoYiRoutes:[],scheduledSuggestions:[],suggestionsScheduleReset:0,query:Promise.resolve(),init:Promise.resolve()});}
+function reset(){Object.assign(state,{ready:true,foregrounded:0,background:0,activated:0,recordingStops:0,dictationStops:0,lookUnbinds:0,localeAnnouncements:0,language:'default',notifications:[],xiaoYiRoutes:[],scheduledSuggestions:[],suggestionsScheduleReset:0,harmonyShareSuspended:0,harmonyShareResumed:0,harmonyShareUnregistered:0,forgetHooks:[],statusHooks:[],query:Promise.resolve(),init:Promise.resolve()});}
 test('a foreground permission query cannot reopen a connection after background or destroy',async()=>{
  for(const stop of ['onBackground','onDestroy']){
   reset();let release;state.query=new Promise(resolve=>release=resolve);const ability=new EntryAbility();ability.onForeground();ability[stop]();release();await turn();
@@ -145,4 +153,18 @@ test('EntryAbility registers XiaoYi forget/status hooks onCreate and resets sugg
  assert.deepEqual(state.scheduledSuggestions, [{ ctx, p: 2, w: 1 }]);
  ability.onDestroy();
  assert.equal(state.suggestionsScheduleReset, 1);
+ assert.equal(state.harmonyShareUnregistered, 1);
+});
+
+test('EntryAbility suspends HarmonyShare onBackground, resumes onForeground, and unregisters onDestroy', () => {
+ reset();
+ const ability = new EntryAbility();
+ ability.onCreate({}, {});
+ ability.onBackground();
+ assert.equal(state.harmonyShareSuspended, 1);
+ assert.equal(state.harmonyShareUnregistered, 0);
+ ability.onForeground();
+ assert.equal(state.harmonyShareResumed, 1);
+ ability.onDestroy();
+ assert.equal(state.harmonyShareUnregistered, 1);
 });

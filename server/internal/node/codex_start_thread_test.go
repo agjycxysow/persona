@@ -16,15 +16,130 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func testCodexControlSocket(t *testing.T) (home, socket string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix control socket fixture")
+	}
+	// Keep the Unix socket address under sockaddr_un's platform limit.
+	home, err := os.MkdirTemp("/tmp", "cxs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	dir := filepath.Join(home, "app-server-control")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return home, filepath.Join(dir, "app-server-control.sock")
+}
+
+func listenCodexControlSocket(t *testing.T, socket string) *net.UnixListener {
+	t.Helper()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return listener
+}
+
+func TestCodexDaemonNeedsStart(t *testing.T) {
+	_, socket := testCodexControlSocket(t)
+	if !codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a missing socket needs a daemon start")
+	}
+	listener := listenCodexControlSocket(t, socket)
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a listening socket does not need a daemon start")
+	}
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if codexDaemonNeedsStart(ctx, socket) {
+		t.Fatal("a canceled dial is not a refused connection")
+	}
+	if err := os.Chmod(socket, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a non-private socket must not trigger a daemon start")
+	}
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, socket, "not a socket")
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("a regular file must not trigger a daemon start")
+	}
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(filepath.Dir(socket), "foreign.sock"), socket); err != nil {
+		t.Fatal(err)
+	}
+	if codexDaemonNeedsStart(t.Context(), socket) {
+		t.Fatal("an unrecognized dangling alias must not trigger a daemon start")
+	}
+}
+
+func TestCodexStartEffortDelegatesStaleSocketToDaemonStart(t *testing.T) {
+	home, socket := testCodexControlSocket(t)
+	listener := listenCodexControlSocket(t, socket)
+	listener.SetUnlinkOnClose(false)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := testNode(t)
+	n.codices = newCodexRegistry()
+	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
+	exe := writeExecutable(t, filepath.Join(home, "codex"), `#!/bin/sh
+printf '%s\n' "$@" > "$CODEX_HOME/start-args"
+exit 1
+`)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if remote := n.startEffortRemote(ctx, home, "", exe, home, nil); remote != nil {
+		t.Fatal("a failed daemon start must leave the terminal fallback available")
+	}
+	args, err := os.ReadFile(filepath.Join(home, "start-args"))
+	if err != nil || string(args) != "app-server\ndaemon\nstart\n" {
+		t.Fatalf("expected daemon start, got %q (%v)", args, err)
+	}
+	if after, err := os.Lstat(socket); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the node changed the stale socket instead of delegating it to Codex: %v", err)
+	}
+}
+
 func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix control socket fixture")
 	}
+	gitDir := mkdir(t, filepath.Join(t.TempDir(), "repo", ".git"))
+	extraDir := mkdir(t, filepath.Join(t.TempDir(), "extra root"))
+	workspaceWrite := func(roots ...string) map[string]any {
+		return map[string]any{"type": "workspaceWrite", "writableRoots": roots}
+	}
+	fullAccess := map[string]any{"type": "dangerFullAccess"}
 	for _, tc := range []struct {
 		name, prompt, initialEffort                    string
 		legacy, refuse                                 bool
 		rejectAfterCreation, ignoreUpdate, wrongReadID bool
 		lazy, cannotPersist, paneFails, unsupported    bool
+		flags, addDirs                                 []string
+		sandbox                                        string
+		sandboxReply                                   any
 	}{
 		{name: "settings update", prompt: "first task", initialEffort: "low"},
 		{name: "empty thread", initialEffort: "low"},
@@ -38,6 +153,44 @@ func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 		{name: "cannot persist", prompt: "work", initialEffort: "high", lazy: true, cannotPersist: true, refuse: true},
 		{name: "resume exits", prompt: "work", initialEffort: "high", lazy: true, paneFails: true},
 		{name: "unsupported effort", prompt: "work", unsupported: true},
+		{
+			name: "worktree split flag", prompt: "work", initialEffort: "low",
+			flags:   []string{"--sandbox", "workspace-write", "--add-dir", gitDir},
+			addDirs: []string{gitDir}, sandbox: "workspace-write", sandboxReply: workspaceWrite(gitDir),
+		},
+		{
+			name: "worktree inline flag with inherited sandbox", prompt: "work", initialEffort: "low",
+			flags: []string{"--add-dir=" + extraDir}, addDirs: []string{extraDir},
+			sandboxReply: workspaceWrite(extraDir),
+		},
+		{
+			name: "worktree multiple roots", prompt: "work", initialEffort: "low",
+			flags:   []string{"--add-dir", gitDir, "--sandbox=workspace-write", "--add-dir=" + extraDir},
+			addDirs: []string{gitDir, extraDir}, sandbox: "workspace-write", sandboxReply: workspaceWrite(extraDir, gitDir),
+		},
+		{
+			name: "worktree full access without a writable roots reply", prompt: "work", initialEffort: "low",
+			flags: []string{"--add-dir", gitDir, "--yolo"}, addDirs: []string{gitDir},
+			sandbox: "danger-full-access", sandboxReply: fullAccess,
+		},
+		{
+			name: "worktree app server misses one root", prompt: "work", initialEffort: "low", refuse: true,
+			flags:   []string{"--add-dir", gitDir, "--add-dir=" + extraDir, "-s", "workspace-write"},
+			addDirs: []string{gitDir, extraDir}, sandbox: "workspace-write", sandboxReply: workspaceWrite(gitDir),
+		},
+		{
+			name: "worktree app server reports broader sandbox", prompt: "work", initialEffort: "low", refuse: true,
+			flags: []string{"--sandbox", "workspace-write", "--add-dir", gitDir}, addDirs: []string{gitDir},
+			sandbox: "workspace-write", sandboxReply: fullAccess,
+		},
+		{
+			name: "worktree app server does not report a sandbox", prompt: "work", initialEffort: "low", refuse: true,
+			flags: []string{"--add-dir", gitDir}, addDirs: []string{gitDir},
+		},
+		{
+			name: "worktree app server reports an invalid sandbox", prompt: "work", initialEffort: "low", refuse: true,
+			flags: []string{"--add-dir", gitDir}, addDirs: []string{gitDir}, sandboxReply: "workspace-write",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, _, _ := codexStartHerdr(t, 0)
@@ -115,7 +268,11 @@ func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 				if tc.lazy {
 					thread["path"], thread["historyMode"] = path, "paginated"
 				}
-				return map[string]any{"thread": thread, "reasoningEffort": tc.initialEffort, "model": "example"}, true
+				reply := map[string]any{"thread": thread, "reasoningEffort": tc.initialEffort, "model": "example"}
+				if tc.sandboxReply != nil {
+					reply["sandbox"] = tc.sandboxReply
+				}
+				return reply, true
 			}
 			if tc.legacy {
 				rf.reject, rf.rejectCode = "thread/settings/update", -32601
@@ -125,7 +282,7 @@ func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 			t.Cleanup(func() { server.Close() })
 			endpoint := "unix://" + filepath.Join(canonicalCodexHome(n.codexHome(), n.home), "app-server-control", "app-server-control.sock")
 			remote := connectFixtureEndpoint(t, n, n.codexHome(), "local", endpoint)
-			withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
+			withCodexLaunchers(t, map[string][]string{"codex": append([]string{"codex"}, tc.flags...)})
 			f.after(func(c herdrCall) {
 				if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
 					f.setScreen("w1:p2", cxReady)
@@ -140,6 +297,25 @@ func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 			f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", remoteRaw, proto.StatusDone, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
 			began := time.Now()
 			result, err := request(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "codex", "prompt": tc.prompt, "effort": "high", "model": "example", "codex_effort_fallback": proto.CodexFallbackNotify})
+			if len(tc.addDirs) != 0 {
+				starts := rf.sent("thread/start")
+				if len(starts) != 1 {
+					t.Fatalf("worktree did not reach thread/start: %v", err)
+				}
+				wantRoots := []any{cwd}
+				for _, dir := range tc.addDirs {
+					wantRoots = append(wantRoots, dir)
+				}
+				roots, _ := starts[0]["runtimeWorkspaceRoots"].([]any)
+				sandbox, _ := starts[0]["sandbox"].(string)
+				config, _ := starts[0]["config"].(map[string]any)
+				if !slices.Equal(roots, wantRoots) || sandbox != tc.sandbox || config["model_reasoning_effort"] != "high" {
+					t.Fatalf("worktree start used wrong roots, sandbox, or effort: %v", starts[0])
+				}
+				if tc.refuse && rf.count("thread/settings/update") != 0 {
+					t.Fatal("updated the thread before confirming its sandbox")
+				}
+			}
 			if tc.unsupported {
 				if err == nil || !strings.Contains(err.Error(), `does not support effort "high"`) || rf.count("thread/start") != 0 || len(f.trace("tab.create")) != 0 {
 					t.Fatalf("unsupported effort reached startup: %v", err)
@@ -214,7 +390,10 @@ func TestCodexStartsWithEffortOnSharedDaemon(t *testing.T) {
 }
 
 func TestCodexEffortFallbackWaitsForTaskCard(t *testing.T) {
-	withCodexLaunchers(t, map[string][]string{"cx": {"codex", "--profile", "custom"}})
+	gitDir := mkdir(t, filepath.Join(t.TempDir(), "repo", ".git"))
+	extraDir := mkdir(t, filepath.Join(t.TempDir(), "extra root"))
+	argv := []string{"codex", "--profile", "custom", "--add-dir", gitDir, "--add-dir=" + extraDir}
+	withCodexLaunchers(t, map[string][]string{"cx": argv})
 	n, f, cwd, _ := codexStartHerdr(t, 0)
 	p := map[string]any{"cwd": cwd, "launcher": "cx", "effort": "high", "prompt": "first", "codex_effort_fallback": proto.CodexFallbackNotify}
 	if _, err := request(t, n, "session.start", p); rpcCode(err) != proto.CodeCodexEffortTerminal || len(f.trace("tab.create", "pane.send_input")) != 0 {
@@ -225,7 +404,7 @@ func TestCodexEffortFallbackWaitsForTaskCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := decodeSessions(t, []any{result["session"]})[0]; s.CodexRoute != codexRouteTerminal || !slices.Equal(ran, []string{"codex", "--profile", "custom", "-c", "model_reasoning_effort=high"}) {
+	if s := decodeSessions(t, []any{result["session"]})[0]; s.CodexRoute != codexRouteTerminal || !slices.Equal(ran, append(argv, "-c", "model_reasoning_effort=high")) {
 		t.Fatalf("fallback %s %v", s.CodexRoute, ran)
 	}
 }
@@ -356,5 +535,27 @@ func TestCodexWebStartEffortOnSharedDaemon(t *testing.T) {
 				t.Fatalf("live updates %v", updates)
 			}
 		})
+	}
+}
+
+// Legacy hubs can send the UI placeholder before this node chooses the shared-daemon route.
+func TestCodexStartParamsDefaultPlaceholder(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"codex"}, ""},
+		{[]string{"codex", "--model", "default"}, ""},
+		{[]string{"codex", "--model=default"}, ""},
+		{[]string{"codex", "-m", "default"}, ""},
+		{[]string{"codex", "--model", "configured-model"}, "configured-model"},
+	} {
+		for _, model := range []string{"", "default"} {
+			params, _ := codexStartParams(tc.argv, "/workspace", modelExecution{Model: model, Effort: "high"})
+			got, _ := params["model"].(string)
+			if params == nil || got != tc.want {
+				t.Fatalf("shared-daemon model: argv=%v model=%q params=%v", tc.argv, model, params)
+			}
+		}
 	}
 }

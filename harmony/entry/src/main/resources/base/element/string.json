@@ -10855,6 +10855,1082 @@
     {
       "name": "connector_status_starting",
       "value": "Starting"
+    },
+    {
+      "name": "edit_as_new",
+      "value": "Edit as new"
+    },
+    {
+      "name": "rewind_to_here",
+      "value": "Rewind to here"
+    },
+    {
+      "name": "rewind_assistant_consequence",
+      "value": "Only the conversation returns to this point. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_message_placeholder",
+      "value": "Edit message"
+    },
+    {
+      "name": "edit_notice_agent_single",
+      "value": "Sending replaces this message and saves the previous version in history. Code files on your computer are not restored."
+    },
+    {
+      "name": "edit_notice_agent_turns",
+      "value": "Sending replaces this message and folds {count} later turns into history. Code files on your computer are not restored."
+    },
+    {
+      "name": "edit_notice_assistant_single",
+      "value": "Sending replaces this message and saves the previous version in history. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_notice_assistant_turns",
+      "value": "Sending replaces this message and folds {count} later turns into history. Tasks, messages, or settings already sent will not be automatically undone."
+    },
+    {
+      "name": "edit_notice_hidden_turns",
+      "value": "Includes {count} folded background updates."
+    },
+    {
+      "name": "edit_updating",
+      "value": "Updating…"
+    },
+    {
+      "name": "edit_retry_send",
+      "value": "Retry send"
+    },
+    {
+      "name": "edit_branch_changed_notice",
+      "value": "The conversation changed while you were editing. Review before sending."
+    },
+    {
+      "name": "edit_review_again",
+      "value": "Review again"
+    },
+    {
+      "name": "branch_viewing_banner",
+      "value": "Viewing version {current}/{total} · Read-only"
+    },
+    {
+      "name": "branch_return_current",
+      "value": "Return to current ({current}/{total})"
+    },
+    {
+      "name": "branch_return_current_short",
+      "value": "Return to current"
+    },
+    {
+      "name": "branch_composer_readonly",
+      "value": "Return to the current version to keep chatting"
+    },
+    {
+      "name": "branch_rewound_tail",
+      "value": "{count} rewound history · View"
+    },
+    {
+      "name": "branch_version_a11y",
+      "value": "Edited message, version {current} of {total}"
+    },
+    {
+      "name": "branch_prev_version",
+      "value": "Previous version"
+    },
+    {
+      "name": "branch_next_version",
+      "value": "Next version"
+    },
+    {
+      "name": "branch_partial_notice",
+      "value": "Showing the start and end of a long historical branch."
+    },
+    {
+      "name": "branch_unavailable",
+      "value": "Historical version is unavailable on this server"
+    },
+    {
+      "name": "session_revision_before_compact",
+      "value": "Messages before earlier conversation summarization cannot be rewound"
+    },
+    {
+      "name": "session_revision_retired_segment",
+      "value": "Messages from before switching computers or models cannot be rewound"
+    },
+    {
+      "name": "session_revision_switching",
+      "value": "Wait for the conversation switch to finish"
+    },
+    {
+      "name": "session_revision_queued",
+      "value": "Wait for queued messages to send first"
+    },
+    {
+      "name": "session_revision_images_unsupported",
+      "value": "Editing messages with images in place is not supported here"
+    },
+    {
+      "name": "rewind_block_archived",
+      "value": "Unarchive this conversation first"
+    },
+    {
+      "name": "rewind_block_guest",
+      "value": "Guest conversations cannot be rewound"
+    },
+    {
+      "name": "connector_thread_open",
+      "value": "Open Thread"
+    },
+    {
+      "name": "connector_thread_title",
+      "value": "Thread"
+    },
+    {
+      "name": "connector_thread_show_earlier",
+      "value": "Show Earlier Messages"
+    },
+    {
+      "name": "connector_thread_quote_reply",
+      "value": "Quote Reply"
+    },
+    {
+      "name": "connector_thread_quoting",
+      "value": "Quoting {name}"
+    },
+    {
+      "name": "connector_thread_cancel_quote",
+      "value": "Cancel Reply"
+    },
+    {
+      "name": "connector_thread_reply_placeholder",
+      "value": "Reply in thread…"
+    },
+    {
+      "name": "connector_thread_comment_placeholder",
+      "value": "Comment on thread…"
+    },
+    {
+      "name": "connector_thread_edited",
+      "value": "Edited"
+    },
+    {
+      "name": "connector_thread_open_github",
+      "value": "Open in GitHub"
+    },
+    {
+      "name": "connector_thread_description",
+      "value": "Description"
+    },
+    {
+      "name": "connector_thread_no_description",
+      "value": "No description"
+    },
+    {
+      "name": "connector_thread_state_open",
+      "value": "Open"
+    },
+    {
+      "name": "connector_thread_state_merged",
+      "value": "Merged"
+    },
+    {
+      "name": "connector_thread_state_closed",
+      "value": "Closed"
+    },
+    {
+      "name": "connector_thread_state_draft",
+      "value": "Draft"
+    },
+    {
+      "name": "connector_thread_group",
+      "value": "{source} group"
+    },
+    {
+      "name": "connector_thread_group_members",
+      "value": "{source} group · {count} members"
+    },
+    {
+      "name": "connector_thread_channel",
+      "value": "{source} channel"
+    },
+    {
+      "name": "connector_thread_channel_members",
+      "value": "{source} channel · {count} subscribers"
+    },
+    {
+      "name": "connector_thread_unavailable",
+      "value": "This item has no conversation thread to load."
+    },
+    {
+      "name": "connector_thread_reply_failed",
+      "value": "Could not send reply"
+    },
+    {
+      "name": "connector_thread_checks",
+      "value": "{count} checks"
+    },
+    {
+      "name": "connector_thread_review_approved",
+      "value": "approved"
+    },
+    {
+      "name": "connector_thread_review_changes_requested",
+      "value": "requested changes"
+    },
+    {
+      "name": "connector_thread_review_dismissed",
+      "value": "review dismissed"
+    },
+    {
+      "name": "connector_thread_review_reviewed",
+      "value": "reviewed"
+    },
+    {
+      "name": "session_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "session_speed_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "session_speed_standard_detail",
+      "value": "Default inference speed and standard quota"
+    },
+    {
+      "name": "session_speed_fast",
+      "value": "Fast"
+    },
+    {
+      "name": "session_speed_fast_detail",
+      "value": "Uses more quota"
+    },
+    {
+      "name": "session_speed_applies_next_turn",
+      "value": "Applies next turn"
+    },
+    {
+      "name": "session_speed_changing",
+      "value": "Changing Speed…"
+    },
+    {
+      "name": "session_starting",
+      "value": "Starting"
+    },
+    {
+      "name": "session_view_only",
+      "value": "This session is view-only"
+    },
+    {
+      "name": "file_info",
+      "value": "Info"
+    },
+    {
+      "name": "file_info_folder",
+      "value": "Folder"
+    },
+    {
+      "name": "file_info_broken_link",
+      "value": "Broken Link"
+    },
+    {
+      "name": "file_info_symlink_to",
+      "value": "Link to {kind}"
+    },
+    {
+      "name": "file_info_size",
+      "value": "Size"
+    },
+    {
+      "name": "file_info_contents",
+      "value": "Contents"
+    },
+    {
+      "name": "file_info_items_count",
+      "value": "{count} items"
+    },
+    {
+      "name": "file_info_items_more",
+      "value": "More than {count} items"
+    },
+    {
+      "name": "file_info_created",
+      "value": "Created"
+    },
+    {
+      "name": "file_info_modified",
+      "value": "Modified"
+    },
+    {
+      "name": "file_info_ctime",
+      "value": "Attributes Changed"
+    },
+    {
+      "name": "file_info_link_section",
+      "value": "Link"
+    },
+    {
+      "name": "file_info_link_says",
+      "value": "Link Says"
+    },
+    {
+      "name": "file_info_link_real",
+      "value": "Real Location"
+    },
+    {
+      "name": "file_info_link_missing",
+      "value": "What it points to is not there"
+    },
+    {
+      "name": "file_info_go_real",
+      "value": "Go to Real Location"
+    },
+    {
+      "name": "file_info_missing",
+      "value": "It is not there anymore, or it cannot be read right now."
+    },
+    {
+      "name": "file_info_path_copied",
+      "value": "Path copied"
+    },
+    {
+      "name": "file_permissions",
+      "value": "Permissions"
+    },
+    {
+      "name": "file_perm_who",
+      "value": "Who Can Do What"
+    },
+    {
+      "name": "file_perm_code",
+      "value": "Permission Code"
+    },
+    {
+      "name": "file_perm_change",
+      "value": "Change Permissions…"
+    },
+    {
+      "name": "file_perm_owner",
+      "value": "Owner"
+    },
+    {
+      "name": "file_perm_group",
+      "value": "Group"
+    },
+    {
+      "name": "file_perm_others",
+      "value": "Everyone else"
+    },
+    {
+      "name": "file_perm_col_read",
+      "value": "Read"
+    },
+    {
+      "name": "file_perm_col_write",
+      "value": "Write"
+    },
+    {
+      "name": "file_perm_col_run",
+      "value": "Run"
+    },
+    {
+      "name": "file_perm_run_hint",
+      "value": "Run lets a script run; for a folder, it lets people open it."
+    },
+    {
+      "name": "file_perm_before",
+      "value": "Before"
+    },
+    {
+      "name": "file_perm_confirm_title",
+      "value": "Change permissions of {name}?"
+    },
+    {
+      "name": "file_perm_confirm_action",
+      "value": "Change"
+    },
+    {
+      "name": "file_perm_changed_toast",
+      "value": "Permissions changed"
+    },
+    {
+      "name": "file_perm_access_7",
+      "value": "Read, Write & Run"
+    },
+    {
+      "name": "file_perm_access_6",
+      "value": "Read & Write"
+    },
+    {
+      "name": "file_perm_access_5",
+      "value": "Read & Run"
+    },
+    {
+      "name": "file_perm_access_4",
+      "value": "Read Only"
+    },
+    {
+      "name": "file_perm_access_3",
+      "value": "Write & Run"
+    },
+    {
+      "name": "file_perm_access_2",
+      "value": "Write Only"
+    },
+    {
+      "name": "file_perm_access_1",
+      "value": "Run Only"
+    },
+    {
+      "name": "file_perm_access_0",
+      "value": "No Access"
+    },
+    {
+      "name": "export_mode_markdown",
+      "value": "Markdown"
+    },
+    {
+      "name": "export_mode_card",
+      "value": "Image Card"
+    },
+    {
+      "name": "export_card_theme_light",
+      "value": "Light"
+    },
+    {
+      "name": "export_card_theme_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "export_card_save_share",
+      "value": "Save / Share Image"
+    },
+    {
+      "name": "export_card_saved_fallback",
+      "value": "Image preview saved locally; share sheet unavailable here"
+    },
+    {
+      "name": "export_card_snapshot_fallback",
+      "value": "Snapshot unavailable in this environment; copied Markdown instead"
+    },
+    {
+      "name": "export_card_omitted_notice",
+      "value": "Showing latest {count} messages on card"
+    },
+    {
+      "name": "widget_card_display_name",
+      "value": "Persona Fleet"
+    },
+    {
+      "name": "widget_card_description",
+      "value": "Needs You, active agents, open to-dos, and token usage."
+    },
+    {
+      "name": "widget_fleet_pulse",
+      "value": "Fleet Pulse"
+    },
+    {
+      "name": "widget_needs_you",
+      "value": "Needs You"
+    },
+    {
+      "name": "widget_working",
+      "value": "Working"
+    },
+    {
+      "name": "widget_unread",
+      "value": "Unread"
+    },
+    {
+      "name": "widget_all_caught_up",
+      "value": "All caught up"
+    },
+    {
+      "name": "widget_today_tokens",
+      "value": "Today Tokens"
+    },
+    {
+      "name": "widget_open_todos",
+      "value": "Open To-Dos"
+    },
+    {
+      "name": "widget_refresh",
+      "value": "Refresh widget"
+    },
+    {
+      "name": "widget_demo_badge",
+      "value": "Demo"
+    },
+    {
+      "name": "composer_drop_added",
+      "value": "Added dropped content"
+    },
+    {
+      "name": "composer_drop_rejected",
+      "value": "Unsupported dropped item"
+    },
+    {
+      "name": "health_kit_sync_title",
+      "value": "Huawei Health Sync"
+    },
+    {
+      "name": "health_kit_sync_toggle",
+      "value": "Sync with Huawei Health"
+    },
+    {
+      "name": "health_kit_sync_now",
+      "value": "Sync now"
+    },
+    {
+      "name": "health_kit_sync_desc",
+      "value": "Opt-in on-device sync for daily steps, calories, and workouts."
+    },
+    {
+      "name": "health_kit_sync_status_unavailable",
+      "value": "Unavailable on this device"
+    },
+    {
+      "name": "health_kit_sync_status_unauthorized",
+      "value": "Permission required"
+    },
+    {
+      "name": "health_kit_sync_status_ready",
+      "value": "Ready"
+    },
+    {
+      "name": "health_kit_sync_status_syncing",
+      "value": "Syncing…"
+    },
+    {
+      "name": "health_kit_sync_status_error",
+      "value": "Sync failed"
+    },
+    {
+      "name": "health_kit_sync_summary",
+      "value": "{steps} steps · {calories} kcal"
+    },
+    {
+      "name": "chat_menu_group_workspace",
+      "value": "Workspace"
+    },
+    {
+      "name": "chat_menu_group_controls",
+      "value": "Controls"
+    },
+    {
+      "name": "chat_menu_group_chat",
+      "value": "Chat"
+    },
+    {
+      "name": "directions_count_needs_you_one",
+      "value": "1 needs you"
+    },
+    {
+      "name": "push_intercepts_count_held",
+      "value": "{count} held"
+    },
+    {
+      "name": "starred_count_subtitle",
+      "value": "{count} starred"
+    },
+    {
+      "name": "talk_capsule_switch_keyboard",
+      "value": "Switch to Keyboard"
+    },
+    {
+      "name": "talk_capsule_switch_hold",
+      "value": "Switch to Hold to Talk"
+    },
+    {
+      "name": "talk_capsule_hold",
+      "value": "Hold to Transcribe"
+    },
+    {
+      "name": "talk_capsule_hold_queue",
+      "value": "Hold to Add Note"
+    },
+    {
+      "name": "talk_capsule_hold_hint",
+      "value": "Hold to speak"
+    },
+    {
+      "name": "talk_capsule_speak_now",
+      "value": "Speak now…"
+    },
+    {
+      "name": "talk_capsule_transcribing",
+      "value": "Transcribing…"
+    },
+    {
+      "name": "talk_capsule_slide_cancel",
+      "value": "Slide up to cancel"
+    },
+    {
+      "name": "talk_capsule_release_cancel",
+      "value": "Release to Cancel"
+    },
+    {
+      "name": "talk_capsule_slide_edit",
+      "value": "Slide right to edit"
+    },
+    {
+      "name": "talk_capsule_release_edit",
+      "value": "Release to Edit"
+    },
+    {
+      "name": "talk_capsule_release_send",
+      "value": "Release to Send"
+    },
+    {
+      "name": "talk_capsule_release_queue",
+      "value": "Release to Queue"
+    },
+    {
+      "name": "talk_capsule_demo_unavailable",
+      "value": "Speech recognition is unavailable in local demo mode."
+    },
+    {
+      "name": "topics_title",
+      "value": "What we talked about"
+    },
+    {
+      "name": "topics_badge_needs_action",
+      "value": "{count} topics need action"
+    },
+    {
+      "name": "topics_needs_action",
+      "value": "Needs action"
+    },
+    {
+      "name": "topics_handed_off",
+      "value": "Handed off"
+    },
+    {
+      "name": "topics_resolved",
+      "value": "Resolved"
+    },
+    {
+      "name": "topics_other",
+      "value": "Other"
+    },
+    {
+      "name": "topics_fresh",
+      "value": "Recorded topics are up to date"
+    },
+    {
+      "name": "topics_stale",
+      "value": "New content is waiting to be organized"
+    },
+    {
+      "name": "topics_incomplete",
+      "value": "This review is incomplete"
+    },
+    {
+      "name": "topics_error",
+      "value": "The last organization attempt failed"
+    },
+    {
+      "name": "topics_unknown",
+      "value": "Review status is unknown"
+    },
+    {
+      "name": "topics_unavailable",
+      "value": "Conversation review is unavailable"
+    },
+    {
+      "name": "topics_pending_delivery",
+      "value": "Waiting for delivery"
+    },
+    {
+      "name": "topics_todo_unknown",
+      "value": "To-do status unknown"
+    },
+    {
+      "name": "topics_todo_unavailable",
+      "value": "To-do unavailable"
+    },
+    {
+      "name": "topics_todo_failed_start",
+      "value": "Start failed"
+    },
+    {
+      "name": "topics_todo_canceled",
+      "value": "Canceled"
+    },
+    {
+      "name": "topics_view_message",
+      "value": "View message"
+    },
+    {
+      "name": "topics_open_todo",
+      "value": "Open to-do"
+    },
+    {
+      "name": "topics_reopen",
+      "value": "Reopen"
+    },
+    {
+      "name": "topics_mark_resolved",
+      "value": "Mark Resolved"
+    },
+    {
+      "name": "topics_delete_title",
+      "value": "Delete topic?"
+    },
+    {
+      "name": "topics_add_title",
+      "value": "Add Missed Topic"
+    },
+    {
+      "name": "topics_add_placeholder",
+      "value": "What was discussed or still needs action?"
+    },
+    {
+      "name": "topics_resolve_title",
+      "value": "Mark Topic Resolved"
+    },
+    {
+      "name": "topics_outcome_placeholder",
+      "value": "One-line outcome (e.g. done or decided not to do)"
+    },
+    {
+      "name": "topics_outcome_completed",
+      "value": "Completed"
+    },
+    {
+      "name": "topics_outcome_declined",
+      "value": "Decided not to proceed"
+    },
+    {
+      "name": "conversation_topics_conflict",
+      "value": "This review changed elsewhere. Refreshing latest version."
+    },
+    {
+      "name": "needs_time_minutes_ago",
+      "value": "{n} min ago"
+    },
+    {
+      "name": "needs_time_hours_ago",
+      "value": "{n} h ago"
+    },
+    {
+      "name": "needs_time_asked",
+      "value": "Asked {when}"
+    },
+    {
+      "name": "needs_time_due",
+      "value": "due {time}"
+    },
+    {
+      "name": "needs_time_left_under_min",
+      "value": "<1 min left"
+    },
+    {
+      "name": "needs_time_left_span",
+      "value": "{span} left"
+    },
+    {
+      "name": "needs_time_just_overdue",
+      "value": "just past due"
+    },
+    {
+      "name": "needs_time_overdue_span",
+      "value": "overdue by {span}"
+    },
+    {
+      "name": "needs_time_still_waiting",
+      "value": "still waiting"
+    },
+    {
+      "name": "needs_time_unit_minutes",
+      "value": "{n} min"
+    },
+    {
+      "name": "needs_time_unit_hours",
+      "value": "{n} h"
+    },
+    {
+      "name": "needs_time_unit_days",
+      "value": "{n} d"
+    },
+    {
+      "name": "inbox_try_again",
+      "value": "Try Again"
+    },
+    {
+      "name": "agents_keep_seen_unread",
+      "value": "Keep read Unread rows in place"
+    },
+    {
+      "name": "agents_keep_seen_unread_hint",
+      "value": "Rows opened from Unread stay visible as seen across navigation until refreshed or cleared."
+    },
+    {
+      "name": "agents_clear_seen",
+      "value": "Clear seen ({count})"
+    },
+    {
+      "name": "close_space_menu",
+      "value": "Close Space…"
+    },
+    {
+      "name": "close_space_title",
+      "value": "Close “{name}”?"
+    },
+    {
+      "name": "close_space_workspace",
+      "value": "Workspace"
+    },
+    {
+      "name": "close_space_workspace_closes",
+      "value": "Its terminal workspace closes, and the shells in it stop. The folder, its files and the branch stay."
+    },
+    {
+      "name": "close_space_workspace_stays",
+      "value": "Its workspace stays open."
+    },
+    {
+      "name": "close_space_dirty",
+      "value": "{count} files have uncommitted changes. They stay in the folder."
+    },
+    {
+      "name": "close_space_footer",
+      "value": "Closed Agents move to Archived Agents. You can undo for 10 minutes; after that, restore them there one by one."
+    },
+    {
+      "name": "close_space_blocked",
+      "value": "An Agent here is busy. Wait for it to finish or stop it, then close the space."
+    },
+    {
+      "name": "close_space_confirm",
+      "value": "Close Space"
+    },
+    {
+      "name": "close_space_done",
+      "value": "Space closed"
+    },
+    {
+      "name": "close_space_undone",
+      "value": "Restored {count} Agents"
+    },
+    {
+      "name": "close_space_undone_partly",
+      "value": "Some Agents could not be restored. Restore them from Archived Agents."
+    },
+    {
+      "name": "close_space_agent_closes",
+      "value": "Closes"
+    },
+    {
+      "name": "close_space_agent_archives",
+      "value": "Not running: moves to Archived"
+    },
+    {
+      "name": "close_space_agent_gone",
+      "value": "Already gone"
+    },
+    {
+      "name": "close_space_agent_stays",
+      "value": "Stays open"
+    },
+    {
+      "name": "close_space_too_old",
+      "value": "This hub cannot close spaces yet. Update it first."
+    },
+    {
+      "name": "chat_unread_separator",
+      "value": "New messages"
+    },
+    {
+      "name": "chat_turn_prev",
+      "value": "Previous user turn"
+    },
+    {
+      "name": "chat_turn_next",
+      "value": "Next user turn"
+    },
+    {
+      "name": "session_tools_control_fitted",
+      "value": "Phone {cols}×{rows}"
+    },
+    {
+      "name": "session_tools_control_taken_back",
+      "value": "Control was taken back by the host."
+    },
+    {
+      "name": "terminal_taken_back",
+      "value": "Control was taken back by the host."
+    },
+    {
+      "name": "topics_empty",
+      "value": "No topics yet."
+    },
+    {
+      "name": "space_changed",
+      "value": "This space changed before closing. Refresh and try again."
+    },
+    {
+      "name": "inbox_retry_stale",
+      "value": "This inbox item was updated meanwhile."
+    },
+    {
+      "name": "inbox_retry_disabled",
+      "value": "Assistant handling is disabled in settings or policy."
+    },
+    {
+      "name": "inbox_reply_policy_blocked",
+      "value": "Reply policy blocked automatic retry for this item."
+    },
+    {
+      "name": "shortcut_ask_persona",
+      "value": "Ask Persona"
+    },
+    {
+      "name": "shortcut_pending_approvals",
+      "value": "Pending Approvals"
+    },
+    {
+      "name": "shortcut_quick_search",
+      "value": "Quick Search"
+    },
+    {
+      "name": "shortcut_voice_recording",
+      "value": "Voice Recording"
+    },
+    {
+      "name": "create_todo",
+      "value": "Create To-do"
+    },
+    {
+      "name": "todo_created_toast",
+      "value": "To-do created"
+    },
+    {
+      "name": "read_aloud",
+      "value": "Read Aloud"
+    },
+    {
+      "name": "read_aloud_stop",
+      "value": "Stop Reading"
+    },
+    {
+      "name": "read_aloud_unavailable",
+      "value": "On-device speech engine is unavailable on this device."
+    },
+    {
+      "name": "harmony_share_empty",
+      "value": "No shareable content on this screen yet."
+    },
+    {
+      "name": "harmony_share_demo_blocked",
+      "value": "Demo mode content cannot be shared externally."
+    },
+    {
+      "name": "harmony_share_select_space",
+      "value": "Open a Space first to share it."
+    },
+    {
+      "name": "image_inspector_title",
+      "value": "Image Inspector"
+    },
+    {
+      "name": "image_inspector_ocr",
+      "value": "Extract Text"
+    },
+    {
+      "name": "image_inspector_no_text",
+      "value": "No readable text detected in this image."
+    },
+    {
+      "name": "vision_ocr_extract",
+      "value": "Extract Text (OCR)"
+    },
+    {
+      "name": "vision_scan_document",
+      "value": "Scan Document / Table"
+    },
+    {
+      "name": "vision_unavailable",
+      "value": "Vision recognition is unavailable on this device."
+    },
+    {
+      "name": "vision_ocr_inserted",
+      "value": "Extracted text added to draft"
+    },
+    {
+      "name": "phone_look_hand_title",
+      "value": "One-Handed Reach"
+    },
+    {
+      "name": "phone_look_hand_note",
+      "value": "Moves edge scrubber, jump button, and audio minibar to your active hand."
+    },
+    {
+      "name": "phone_look_hand_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "phone_look_hand_left",
+      "value": "Left"
+    },
+    {
+      "name": "phone_look_hand_right",
+      "value": "Right"
+    },
+    {
+      "name": "xiaoyi_section_widget",
+      "value": "Home Screen Widget"
+    },
+    {
+      "name": "xiaoyi_pin_widget_action",
+      "value": "Pin Fleet Pulse Widget"
+    },
+    {
+      "name": "xiaoyi_pin_widget_note",
+      "value": "Pin live agent counts and open to-dos directly to your home screen."
+    },
+    {
+      "name": "xiaoyi_pin_widget_added",
+      "value": "Widget pinned to home screen"
+    },
+    {
+      "name": "agents_hide_agent_introduced_unread",
+      "value": "Quiet Agent-introduced sessions"
+    },
+    {
+      "name": "agents_hide_agent_introduced_unread_hint",
+      "value": "Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices."
+    },
+    {
+      "name": "agents_agent_introduced_unread_hidden",
+      "value": "{count} agent-introduced hidden"
+    },
+    {
+      "name": "agents_agent_introduced_unread_shown",
+      "value": "Showing {count} agent-introduced"
+    },
+    {
+      "name": "agents_agent_introduced_unread_show",
+      "value": "Show"
+    },
+    {
+      "name": "agents_agent_introduced_unread_hide",
+      "value": "Hide"
+    },
+    {
+      "name": "agents_agent_introduced_unread_hint",
+      "value": "{count} unread sessions were started by Agents."
+    },
+    {
+      "name": "agents_agent_introduced_unread_enable",
+      "value": "Quiet in Unread"
+    },
+    {
+      "name": "agents_agent_introduced_unread_dismiss",
+      "value": "Dismiss tip"
+    },
+    {
+      "name": "agents_agent_introduced_unread_hint_one",
+      "value": "1 unread session was started by an Agent."
     }
   ]
 }

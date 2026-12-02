@@ -29,10 +29,13 @@ export function AgentsDisplayRow() {
     {value?.sort_by_activity !== undefined && <Row label={t("settings.sort_by_activity")} hint={t("settings.sort_by_activity_hint")} wrapHint anchor="agents-sort-by-activity">
       <Switch on={value.sort_by_activity} disabled={saving} onChange={(on) => void saveAgentsDisplay({ sort_by_activity: on })} label={t("settings.sort_by_activity")} />
     </Row>}
-    {value?.show_filter !== undefined && <Row label={t("settings.show_agents_filter")} hint={t("settings.show_agents_filter_hint")} wrapHint anchor="agents-show-filter">
-      <Switch on={value.show_filter} disabled={saving} onChange={(on) => void saveAgentsDisplay({ show_filter: on })} label={t("settings.show_agents_filter")} />
+    {value?.keep_seen_unread !== undefined && <Row label={t("settings.keep_seen_unread")} hint={t("settings.keep_seen_unread_hint")} wrapHint anchor="agents-keep-seen-unread">
+      <Switch on={value.keep_seen_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ keep_seen_unread: on })} label={t("settings.keep_seen_unread")} />
     </Row>}
-    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
+    {value?.hide_agent_introduced_unread !== undefined && <Row label={t("settings.hide_agent_introduced_unread")} hint={t("settings.hide_agent_introduced_unread_hint")} wrapHint anchor="quiet-agent-introduced-unread">
+      <Switch on={value.hide_agent_introduced_unread} disabled={saving} onChange={(on) => void saveAgentsDisplay({ hide_agent_introduced_unread: on })} label={t("settings.hide_agent_introduced_unread")} />
+    </Row>}
+    {saving && <SettingsHint><span role="status">{change && "use_herdr_tab_name" in change ? t("settings.herdr_tab_name_saving") : change && "hide_agent_introduced_unread" in change ? t("settings.hide_agent_introduced_unread_saving") : change && "botmux_owner_union_id" in change ? t("settings.botmux_owner_saving") : change && "keep_seen_unread" in change ? t("settings.keep_seen_unread_saving") : t("settings.botmux_saving")}</span></SettingsHint>}
     {error !== undefined && <RowFailed text={errorText(error)} retry={t("app.retry")} onRetry={() => void retryAgentsDisplay()} />}
   </>;
 }

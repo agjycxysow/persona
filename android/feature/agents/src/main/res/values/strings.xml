@@ -333,6 +333,8 @@
     <string name="agents_new_preset_left_out">This preset won’t be applied in full:</string>
     <string name="agents_new_opens_orca_chat">Opens as %1$s: this computer starts new Agents as Orca chats.</string>
     <string name="agents_new_opens_orca_chat_own">Opens as %1$s, with Orca\'s own model: this computer starts new Agents as Orca chats.</string>
+    <string name="agents_new_host_dropped">%1$s can’t run in %2$s, so its default is used.</string>
+    <string name="agents_new_error_host_launchers">Couldn’t read the launchers of %1$s. Try again.</string>
     <string name="agents_new_preset_left_out_model">Model “%1$s” can’t be used here; the launcher’s model will run.</string>
     <string name="agents_new_preset_left_out_effort">Thinking effort “%1$s” can’t be used here; the launcher’s or model’s own effort will run.</string>
     <!-- The agent type of Paseo's providers other than Claude Code and Codex, each listed by its own name under it (#8143). -->
@@ -603,6 +605,7 @@
     <string name="agents_menu_sort">Sort: %1$s</string>
     <string name="agents_sort_state">Status first</string>
     <string name="agents_sort_updated">Recently updated</string>
+    <string name="agents_sort_structural">Fixed order</string>
     <string name="agents_empty_search_title">Nothing found for “%1$s”</string>
     <string name="agents_empty_search_hint">Spaces, tabs, and session titles and contents are all searched. Try another word.</string>
     <string name="agents_empty_first_title">Start your first coding session</string>
@@ -832,4 +835,33 @@
     <string name="agents_worktree_branch_pattern">The branch name has a sequence Git doesn\'t allow</string>
     <string name="agents_worktree_branch_edges">The branch name can\'t start or end that way</string>
     <string name="agents_worktree_branch_parts">No part of a branch name can start with . or end with .lock</string>
+    <string name="agents_orch_section">Orchestrator</string>
+    <string name="agents_orch_planner">Planner model</string>
+    <string name="agents_orch_executor">Executor model</string>
+    <string name="agents_orch_planner_short">Planner</string>
+    <string name="agents_orch_executor_short">Executor</string>
+    <string name="agents_orch_role_effort">Thinking depth</string>
+    <string name="agents_orch_hint">Choose which models handle planning and execution for this Orchestrator model. Selecting a model with multiple reasoning variants lets you pick its thinking depth.</string>
+    <string name="agents_orch_follow_default">Follow default</string>
+    <string name="agents_orch_follow_resolved">Follow default (%1$s)</string>
+    <string name="agents_orch_custom_action">Custom model ID…</string>
+    <string name="agents_orch_custom_placeholder">Model ID (optional)</string>
+    <string name="agents_orch_err_recursive">Planner and Executor cannot use an Orchestrator model.</string>
+    <string name="agents_orch_err_model_id">Orchestrator role model ID is invalid.</string>
+    <plurals name="agents_agent_introduced_unread_hidden">
+        <item quantity="one">%d agent-introduced hidden</item>
+        <item quantity="other">%d agent-introduced hidden</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_shown">
+        <item quantity="one">Showing %d agent-introduced</item>
+        <item quantity="other">Showing %d agent-introduced</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_hint">
+        <item quantity="one">%d unread session was started by an Agent.</item>
+        <item quantity="other">%d unread sessions were started by Agents.</item>
+    </plurals>
+    <string name="agents_agent_introduced_unread_show">Show</string>
+    <string name="agents_agent_introduced_unread_hide">Hide</string>
+    <string name="agents_agent_introduced_unread_enable">Quiet in Unread</string>
+    <string name="agents_agent_introduced_unread_dismiss">Dismiss tip</string>
 </resources>

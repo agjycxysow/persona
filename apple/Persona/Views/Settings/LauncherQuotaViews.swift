@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// Settings › Model › a launcher › Quota (docs/integrations/launchers.md「Quota」): what its key may still spend at its gateway, as a quota plugin
 /// read it (titled with the gateway name the hub sends) —
@@ -184,21 +185,11 @@ enum QuotaText {
         d.timeIntervalSinceNow <= 0 ? String(localized: "Reset") : String(localized: "Resets \(d.formatted(.dateTime.month().day().hour().minute()))")
     }
 
-    /// 「1.2 万」, 「3.4 亿」 (Chinese); other languages: 12K, 340M.
+    /// A quota row's counts, tokens and the requests and credits beside them, in the token format (12K, 340M) in every
+    /// language, so a line never mixes ten-thousands with K (docs/design/DESIGN_SYSTEM.md "Token counts").
     static func count(_ v: Double) -> String {
-        func short(_ x: Double) -> String {
-            let s = String(format: "%.1f", x)
-            return s.hasSuffix(".0") ? String(s.dropLast(2)) : s
-        }
-        // 「万」 / 「亿」 grouping is Chinese; other UI languages use the locale's compact notation (12K, 「1.2万」).
-        if Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == false, abs(v) >= 1e4 {
-            return v.formatted(.number.precision(.fractionLength(0...1)).notation(.compactName))
-        }
-        switch abs(v) {
-        case 1e8...: return short(v / 1e8) + " 亿" // i18n-ignore: Chinese-only path
-        case 1e4...: return short(v / 1e4) + " 万" // i18n-ignore: Chinese-only path
-        default: return String(format: "%.0f", v)
-        }
+        guard v.isFinite, abs(v) < 9e18 else { return "—" }
+        return TokenFormat.count(Int64(v.rounded()))
     }
 
     static func money(_ v: Double) -> String { v >= 100 ? String(format: "%.0f", v) : String(format: "%.2f", v) }

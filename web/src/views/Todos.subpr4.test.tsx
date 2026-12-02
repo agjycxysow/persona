@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { todoBlockerID } from "../lib/todo-wait-wire";
+import { conversationID, todoID } from "../lib/ids-wire";
 // Integration tests for #18345 Sub-PR 4/4: left-list parity & metadata search, keyboard triage & row menu,
 // collapsible SharedBlockersStrip, 640-1279px responsive guardrails & cross-view alignment, and WAI-ARIA.
 import { act } from "react";
@@ -178,7 +180,7 @@ describe("Sub-PR 4/4: Left list fixes, parity & metadata search (#18345)", () =>
       effective_direction_id: "dir_api",
       effective_direction_name: "API Platform",
       repo_gate: { state: "checks_pending", target_count: 1, ready_count: 0, reference_count: 0, blocking_repo: "nwverse/persona-core" },
-      active_blockers: [{ id: "b1", kind: "external_pr", target_ref: "staging-gate", target_title: "Staging Release Gate", state: "active" }],
+      active_blockers: [{ id: todoBlockerID("b1"), kind: "external_pr", target_ref: "staging-gate", target_title: "Staging Release Gate", state: "active" }],
       view: { phase: "waiting", section: "waiting", reason: "parked", rank: 0 } as unknown as Todo["view"],
     });
     const doneItem = makeTodo("t_done", "Old archive task", {
@@ -189,12 +191,12 @@ describe("Sub-PR 4/4: Left list fixes, parity & metadata search (#18345)", () =>
 
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "waiting", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_parked_pr" }] },
-        { key: "done", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_done" }] },
+        { key: "waiting", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_parked_pr") }] },
+        { key: "done", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_done") }] },
       ],
       direction_groups: [],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 1, someday: 0, done: 1, open_total: 1 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 0, pending_review: 0, waiting: 1, someday: 0, done: 1, open_total: 1 },
     };
 
     seed({ todos: [parkedPr, doneItem], todoBoard: board });
@@ -267,20 +269,20 @@ describe("Sub-PR 4/4: Left list fixes, parity & metadata search (#18345)", () =>
     });
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_low" }] },
-        { key: "todo", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_high" }] },
-        { key: "pending_review", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_just_done" }] },
+        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_low") }] },
+        { key: "todo", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_high") }] },
+        { key: "pending_review", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_just_done") }] },
       ],
       direction_groups: [
         {
-          direction_id: "dir_a",
+          direction_id: conversationID("dir_a"),
           label: "Core",
           counts: { needs_you: 1, in_progress: 0, pending_review: 1, waiting: 0, done: 2, total: 5 },
-          todo_ids: ["t_low", "t_high", "t_just_done"],
+          todo_ids: [todoID("t_low"), todoID("t_high"), todoID("t_just_done")],
         },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 1, in_progress: 0, pending_review: 1, waiting: 0, someday: 0, done: 2, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 0, pending_review: 1, waiting: 0, someday: 0, done: 2, open_total: 3 },
     };
 
     seed({ todos: [lowNeedsYou, highPersonal, justDone], todoBoard: board });

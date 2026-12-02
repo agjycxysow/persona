@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -30,6 +31,7 @@ registerHooks({
 });
 
 const { AdminManager, AdminWorkspace } = await import('../entry/src/main/ets/models/AdminWorkspace.ets');
+const createAdminWorkspace = testFixture(AdminWorkspace, workspace => workspace.hide());
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { HttpFailure } = await import('persona-admin:transport');
 
@@ -109,14 +111,14 @@ test('the assistant Recent setting changes only its supported Hub field and reta
     return server;
   }}});
   const applied=[];env.root.acceptSidebarConfig=data=>applied.push(data.recent_task_chats);
-  const workspace=new AdminWorkspace();await workspace.open(env.root,'assistant',true);
+  const workspace=createAdminWorkspace();await workspace.open(env.root,'assistant',true);
   workspace.setForm('notes','My unsaved note');
   const ticket=workspace.capture('/api/v1/assistant');
   assert.equal(await workspace.setRecentTaskChats(ticket,true),true);
   assert.deepEqual(env.shared.calls.filter(call=>call.method==='PUT').map(call=>call.body),[{recent_task_chats:true}]);
   assert.equal(workspace.formText('notes'),'My unsaved note');assert.equal(workspace.draftDirty,true);assert.deepEqual(applied,[true]);
   workspace.hide();assert.equal(await workspace.setRecentTaskChats(ticket,false),false);
-  const legacy=fixture(),old=new AdminWorkspace();await old.open(legacy.root,'assistant',true);
+  const legacy=fixture(),old=createAdminWorkspace();await old.open(legacy.root,'assistant',true);
   assert.equal(await old.setRecentTaskChats(old.capture('/api/v1/assistant'),true),false);
   assert.deepEqual(legacy.shared.calls.filter(call=>call.method==='PUT'),[]);
 });
@@ -129,7 +131,7 @@ test('All Chats and Assistant Profile share the acknowledged Hub preference, eve
     return {...store};
   }}});
   const echoes=[];env.root.acceptSidebarConfig=data=>echoes.push(data.recent_task_chats);
-  const menu=new AdminWorkspace(),path='/api/v1/assistant';
+  const menu=createAdminWorkspace(),path='/api/v1/assistant';
   await menu.open(env.root,'conversation_options',true);
   assert.equal(menu.showsConversationOptions(env.root),true);
   const ticket=menu.capture(path),writing=menu.setRecentTaskChats(ticket,true);
@@ -137,7 +139,7 @@ test('All Chats and Assistant Profile share the acknowledged Hub preference, eve
   assert.equal(await menu.setRecentTaskChats(ticket,false),false);
   menu.hide(); assert.equal(menu.showsConversationOptions(env.root),false);
   gate.resolve();assert.equal(await writing,true);assert.deepEqual(echoes,[true]);
-  const profile=new AdminWorkspace();await profile.open(env.root,'assistant',true);
+  const profile=createAdminWorkspace();await profile.open(env.root,'assistant',true);
   assert.equal(profile.assistantData.recent_task_chats,true);
   assert.equal(await profile.setRecentTaskChats(profile.capture(path),false),true);
   await menu.open(env.root,'conversation_options',true);assert.equal(menu.assistantData.recent_task_chats,false);
@@ -150,7 +152,7 @@ test('All Chats reverts a refused switch and will not write from an old menu, un
     if (call.method==='PUT') {await gate.promise;throw Error('forbidden');}
     return {recent_task_chats:false};
   }}});
-  const menu=new AdminWorkspace(),path='/api/v1/assistant';
+  const menu=createAdminWorkspace(),path='/api/v1/assistant';
   await menu.open(env.root,'conversation_options',true);
   const ticket=menu.capture(path);const write=menu.setRecentTaskChats(ticket,true);
   assert.equal(menu.assistantData.recent_task_chats,true);gate.resolve();assert.equal(await write,false);
@@ -170,7 +172,7 @@ test('All Chats reverts a refused switch and will not write from an old menu, un
 });
 
 test('assistant profile writes use the documented path and changed fields only', async () => {
-  const env = fixture(), workspace = new AdminWorkspace();
+  const env = fixture(), workspace = createAdminWorkspace();
   await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'A newer note');
   assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), true);
@@ -181,7 +183,7 @@ test('assistant profile writes use the documented path and changed fields only',
 });
 
 test('hidden and changed-generation snapshots cannot start a write', async () => {
-  const env = fixture(), workspace = new AdminWorkspace();
+  const env = fixture(), workspace = createAdminWorkspace();
   await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'unsaved');
   const hidden = workspace.capture('/api/v1/assistant');
@@ -197,7 +199,7 @@ test('hidden and changed-generation snapshots cannot start a write', async () =>
 });
 
 test('profile, manager scope, and selected-machine changes revoke stale write snapshots', async () => {
-  const scopeEnv = fixture(), scopeWorkspace = new AdminWorkspace();
+  const scopeEnv = fixture(), scopeWorkspace = createAdminWorkspace();
   await scopeWorkspace.open(scopeEnv.root, 'assistant', true);
   scopeWorkspace.setForm('notes', 'stale scope draft');
   const staleScope = scopeWorkspace.capture('/api/v1/assistant');
@@ -205,7 +207,7 @@ test('profile, manager scope, and selected-machine changes revoke stale write sn
   assert.equal(await scopeWorkspace.saveAssistant(staleScope), false);
   assert.equal(scopeEnv.shared.calls.some((call) => call.method !== 'GET'), false);
 
-  const profileEnv = fixture(), profileWorkspace = new AdminWorkspace();
+  const profileEnv = fixture(), profileWorkspace = createAdminWorkspace();
   await profileWorkspace.open(profileEnv.root, 'assistant', true);
   profileWorkspace.setForm('notes', 'stale profile draft');
   const staleProfile = profileWorkspace.capture('/api/v1/assistant');
@@ -214,7 +216,7 @@ test('profile, manager scope, and selected-machine changes revoke stale write sn
   assert.equal(profileEnv.shared.calls.some((call) => call.method !== 'GET'), false);
 
   const machineA = machine('machine-a'), machineB = machine('machine-b');
-  const machineEnv = fixture({ machines: [machineA, machineB] }), machineWorkspace = new AdminWorkspace();
+  const machineEnv = fixture({ machines: [machineA, machineB] }), machineWorkspace = createAdminWorkspace();
   await machineWorkspace.open(machineEnv.root, 'engine', true);
   const staleMachine = machineWorkspace.capture('/api/v1/machines/machine-a/engine');
   machineWorkspace.selectMachine('machine-b');
@@ -226,7 +228,7 @@ test('unknown writes stay blocked and are never replayed automatically', async (
   const env = fixture({ root: { onCall: async (call) => {
     if (call.method === 'PUT' && call.path === '/api/v1/assistant') throw new HttpFailure(0, 'result_unknown', true);
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'uncertain');
   const snapshot = workspace.capture('/api/v1/assistant');
@@ -240,7 +242,7 @@ test('engine writes use the selected machine manager and exact host-set payload'
   const row = machine('node-a', 'other', { engine: 'herdr', engine_hosts: ['herdr'], engine_default: 'herdr',
     engines: [{ id: 'herdr', name: 'herdr', available: true }, { id: 'orca', name: 'Orca', available: true }] });
   const env = fixture({ machines: [row], children: { other: { machineList: [row.data()] } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'engine', true);
   workspace.selectEngineHost('orca', true);
   workspace.selectEngineDefault('orca');
@@ -256,7 +258,7 @@ test('an acknowledged manager deletion remains done when the refresh fails', asy
   const env = fixture({ root: { onCall: async (call, shared) => {
     if (call.method === 'DELETE' && call.path === '/api/v1/managers/work') { shared.failRosterAfterDelete = true; return { ok: true }; }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'managers', true);
   const snapshot = workspace.capture('/api/v1/managers/work');
   assert.equal(await workspace.deleteManager(snapshot, 'work'), true);
@@ -275,7 +277,7 @@ test('resource refreshes cannot retarget an open confirmation', async () => {
     if (call.method === 'GET' && call.path === '/api/v1/assistant/memory') return { files };
     if (call.method === 'GET' && call.path === '/api/v1/managers') return { default: 'work', managers: roster };
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'memory', true);
   const memoryConfirmation = workspace.capture('/api/v1/assistant/memory/first.md');
   files = [{ name: 'next.md', content: 'next' }];
@@ -312,7 +314,7 @@ test('launcher edits preserve unedited configuration and use the supported wire 
     if (call.method === 'GET' && call.path === '/api/v1/launchers/provider') return { launcher: provider };
     if (call.method === 'PUT' && call.path === '/api/v1/launchers/provider') return { launcher: { name: 'provider' } };
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'launchers', true);
   workspace.beginLauncher(false);
   workspace.setForm('display_name', 'Renamed for people');
@@ -337,7 +339,7 @@ test('launcher edits preserve unedited configuration and use the supported wire 
       return { launcher: { name: 'new-provider' } };
     }
   } } });
-  const newWorkspace = new AdminWorkspace();
+  const newWorkspace = createAdminWorkspace();
   await newWorkspace.open(newEnv.root, 'launchers', true);
   newWorkspace.beginLauncher(true);
   newWorkspace.setForm('name', 'new-provider');
@@ -359,7 +361,7 @@ test('launcher ACK preserves a newer form draft and replacement key', async () =
     } };
     if (call.method === 'PUT' && call.path === '/api/v1/launchers/provider') { writeStarted.resolve(); return writeGate.promise; }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'launchers', true);
   workspace.beginLauncher(false);
   workspace.setForm('display_name', 'Submitted name');
@@ -395,7 +397,7 @@ test('replacement refreshes and stale writes release only their own busy state',
       return { machines: [machineA.data(), machineB.data()] };
     }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   const initialOpen = workspace.open(env.root, 'engine', true);
   await firstStarted.promise;
   workspace.selectMachine('machine-b');
@@ -420,7 +422,7 @@ test('replacement refreshes and stale writes release only their own busy state',
     if (call.method === 'GET' && call.path === '/api/v1/launchers/second') return { launcher: { name: 'second', display_name: 'Second', kind: 'launcher', agent: 'claude', model: 'm' } };
     if (call.method === 'PUT' && call.path === '/api/v1/launchers/first') { writeStarted.resolve(); return writeGate.promise; }
   } } });
-  const launcherWorkspace = new AdminWorkspace();
+  const launcherWorkspace = createAdminWorkspace();
   await launcherWorkspace.open(launcherEnv.root, 'launchers', true);
   launcherWorkspace.beginLauncher(false);
   launcherWorkspace.setForm('display_name', 'First update');
@@ -449,7 +451,7 @@ test('reopening after reconnect refreshes the current generation and fences late
       return { machine_id: 'machine-a', launcher: 'claude', timezone: 'UTC', notes: 'current ACK' };
     }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'old generation draft');
   const oldSnapshot = workspace.capture('/api/v1/assistant');
@@ -481,7 +483,7 @@ test('launcher import previews are bound to the machine that produced them', asy
     if (call.method === 'GET' && call.path === '/api/v1/launchers') return { launchers: [] };
     if (call.method === 'GET' && call.path === '/api/v1/launchers/import?machine=machine-a') return { providers: [{ name: 'provider-a', has_key: true }] };
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'launchers', true);
   const path = '/api/v1/launchers/import?machine=machine-a';
   await workspace.loadImporter(workspace.capture(path), 'machine-a');
@@ -496,7 +498,7 @@ test('launcher import previews are bound to the machine that produced them', asy
 });
 
 test('Hub update status uses state enums and busy session objects', () => {
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   workspace.hubUpdate = { state: 'downloading', busy: [
     { machine_id: 'node-a', machine: 'Studio Mac', session_id: 'opaque', title: 'Design review' },
     { machine_id: 'node-b', machine: 'Build host', session_id: '', title: '' }
@@ -514,7 +516,7 @@ test('Hub update status uses state enums and busy session objects', () => {
 });
 
 test('manager install commands decode the API object and expose only available choices', () => {
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   workspace.installCode = { commands: {
     service: 'curl -fsSL https://hub.example/i/123 | sh', join: 'personad manager join https://hub.example 123 --install', docker: ''
   } };
@@ -533,7 +535,7 @@ test('empty ordinary-memory lists can create validated Markdown files through th
       return { ok: true };
     }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'memory', true);
   assert.equal(workspace.memoryRows.length, 0);
 
@@ -567,7 +569,7 @@ test('manager removal permits offline pending identities and honors server-owned
       return { ok: true };
     }
   } } });
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'managers', true);
   const offline = workspace.managers.find((manager) => manager.id === 'offline');
   const builtin = workspace.managers.find((manager) => manager.id === 'work');
@@ -594,7 +596,7 @@ test('a pre-save read cannot overwrite an acknowledged assistant update', async 
     if (call.path === '/api/v1/assistant' && call.method === 'GET' && delay) { started.resolve(); return gate.promise; }
     if (call.path === '/api/v1/assistant' && call.method === 'PUT') return { notes: call.body.notes, timezone: 'Asia/Shanghai' };
   } } });
-  const workspace = new AdminWorkspace(); await workspace.open(env.root, 'assistant', true);
+  const workspace = createAdminWorkspace(); await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'New saved notes'); delay = true;
   const read = workspace.refresh(); await started.promise;
   assert.equal(await workspace.saveAssistant(workspace.capture('/api/v1/assistant')), true);
@@ -610,7 +612,7 @@ test('creation ACK rebases newer launcher edits onto the acknowledged provider',
     if (call.path === '/api/v1/launchers/new-provider' && call.method === 'PUT') return { launcher: { name: 'new-provider' } };
     if (call.path === '/api/v1/launchers' && call.method === 'GET') return { launchers: [{ name: 'new-provider', kind: 'launcher' }] };
   } } });
-  const workspace = new AdminWorkspace(); await workspace.open(env.root, 'launchers', true);
+  const workspace = createAdminWorkspace(); await workspace.open(env.root, 'launchers', true);
   workspace.beginLauncher(true); workspace.setForm('name', 'new-provider');
   workspace.setForm('base_url', 'https://gateway.example'); workspace.setForm('model', 'model');
   const save = workspace.saveLauncher(workspace.capture('/api/v1/launchers')); await started.promise;
@@ -635,7 +637,7 @@ test('assistant ACK updates the baseline while preserving an undo typed during s
       return { notes: call.body.notes };
     }
   } } });
-  const workspace = new AdminWorkspace(); await workspace.open(env.root, 'assistant', true);
+  const workspace = createAdminWorkspace(); await workspace.open(env.root, 'assistant', true);
   workspace.setForm('notes', 'B'); const save = workspace.saveAssistant(workspace.capture('/api/v1/assistant'));
   await started.promise; workspace.setForm('notes', 'A'); gate.resolve({ notes: 'B' }); await save;
   assert.equal(workspace.assistantData.notes, 'B'); assert.equal(workspace.formText('notes'), 'A'); assert.equal(workspace.draftDirty, true);
@@ -666,7 +668,7 @@ test('assistant Next-Message Suggestions switch writes directly via AdminWorkspa
   const synced = [];
   env.root.syncNextSuggestions = (data) => synced.push(data.next_suggestions);
 
-  const workspace = new AdminWorkspace();
+  const workspace = createAdminWorkspace();
   await workspace.open(env.root, 'assistant', true);
   assert.deepEqual(synced, [false]);
   workspace.setForm('notes', 'Unsaved draft');
@@ -682,7 +684,7 @@ test('assistant Next-Message Suggestions switch writes directly via AdminWorkspa
   assert.equal(workspace.assistantData.next_suggestions, true);
 
   const legacy = fixture();
-  const old = new AdminWorkspace();
+  const old = createAdminWorkspace();
   await old.open(legacy.root, 'assistant', true);
   assert.equal(await old.setNextSuggestions(old.capture('/api/v1/assistant'), true), false);
   assert.deepEqual(legacy.shared.calls.filter((c) => c.method === 'PUT'), []);

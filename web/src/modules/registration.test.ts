@@ -46,6 +46,26 @@ describe("registering the list", () => {
     await expect(loadModule("messages")).rejects.toThrow(/mailbox/);
   });
 
+  it("validates modelsPages and newAgentSlots registrations and implementations", async () => {
+    resetModulesForTest();
+    expect(() => registerModule(module("bad-core-page", { modelsPages: [{ key: "connections", label: () => "x", hint: () => "y" }] }))).toThrow(/core page/);
+    expect(() => registerModule(module("bad-slot", { newAgentSlots: ["unknown.slot" as never] }))).toThrow(/New Agent slot/);
+    registerModule(module("first-pools", { modelsPages: [{ key: "pools", before: "connections", label: () => "Pools", hint: () => "h" }], newAgentSlots: ["advanced.options"] }));
+    expect(() => registerModule(module("second-pools", { modelsPages: [{ key: "pools", label: () => "Pools", hint: () => "h" }] }))).toThrow(/first-pools/);
+    await expect(loadModule("first-pools")).rejects.toThrow(/Models page "pools".*New Agent slot "advanced\.options"/);
+  });
+
+  it("includes execution-pools gated on module.execution-pools", () => {
+    resetModulesForTest();
+    registerModules();
+    const ep = registeredModules().find((d) => d.id === "execution-pools");
+    expect(ep).toBeDefined();
+    expect(ep?.feature).toBe("module.execution-pools");
+    expect(ep?.modelsPages?.map((p) => p.key)).toEqual(["pools"]);
+    expect(ep?.settingsRows).toEqual(["models.computers"]);
+    expect(ep?.newAgentSlots).toEqual(["advanced.options"]);
+  });
+
   it("registers each module once, however often it runs", () => {
     resetModulesForTest();
     registerModules();

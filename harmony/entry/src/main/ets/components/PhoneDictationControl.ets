@@ -4,6 +4,7 @@ import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
 import { ButtonStyles } from '../design/Controls';
 import { NativeDictation, DictationListener } from '../platform/NativeDictation';
+import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct PhoneDictationControl {
@@ -123,6 +124,7 @@ export struct PhoneDictationControl {
     Button({type: ButtonType.Circle}) {
       SymbolGlyph($r('sys.symbol.mic')).fontSize(String(this.symbolSize) + 'vp')
         .fontWeight(FontWeight.Medium).fontColor([this.ink])
+        .symbolEffect(new PulseSymbolEffect(), !nativeEnvironment.reduceMotion && this.shown && this.phase === 'listening')
         // The two native microphone outlines have the same height. The iPhone outline is 7% narrower.
         .scale({ x: this.resting && !this.shown ? 0.93 : 1, y: 1 })
     }

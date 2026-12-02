@@ -21,6 +21,7 @@ import { AgentDirectoryRowContent } from './AgentDirectoryRowContent';
 import { deviceLook } from '../models/DeviceLook';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 import { compactTreeInset, deduplicateAgentPlace } from '../core/FoldPosture';
+import { fastTextHash } from '../core/StreamMarkdown';
 import { Motion } from '../design/Motion';
 import { Haptics } from '../platform/Haptics';
 
@@ -44,6 +45,7 @@ export struct ProjectsPage {
   @Param adjacentItem: string = '';
   @Param topContentInset: number = 0;
   @Event onSearchMode: (active:boolean) => void = () => {};
+  @Param dismissSearchRevision: number = 0;
   @Event isMuted: (row:ResourceRow) => boolean = () => false;
   @BuilderParam agentActions?:(row:ResourceRow,spaceName:string)=>void;
   @Local searchMode: boolean = false;
@@ -63,6 +65,8 @@ export struct ProjectsPage {
   @Local private spaceDecisions: AgentDecisionQueue = new AgentDecisionQueue();
   private stopSpaceEvents: (() => void) | undefined;
   private spaceReadTimer: number = -1;
+  private searchFocusTimer: number = -1;
+  private mounted: boolean = false;
   @Local private searchCards:AgentDecisionSnapshot[] = [];
   private searchOwners:ClientModel[] = [];
   private stopSearchEvents:(() => void)[] = [];
@@ -103,7 +107,9 @@ export struct ProjectsPage {
   }
   @Monitor('catalog.loading') finishedRefresh(): void { if (!this.catalog.loading) { this.refreshing = false; this.refreshSpaceDecisions(); } }
   @Monitor('model.profile') ownerChanged(): void { this.releaseSearchGroups(); this.retireSearchEvents(); clearTimeout(this.spaceReadTimer); this.spaceDecisions.clear(); this.editor.close(); this.editorShown = false; this.restoredRoute = ''; this.quick = ''; this.searchMode = false; this.onSearchMode(false); }
+  @Monitor('dismissSearchRevision') dismissSearchRequested(): void { this.setSearchMode(false); }
   aboutToAppear(): void {
+    this.mounted = true;
     if (this.page === 'project_tree') {
       this.stopSpaceEvents = this.model.observeEvents((_payload:string, type:string) => {
         if (['interaction','interactions','interaction_resolved'].includes(type)) this.refreshSpaceDecisions();
@@ -115,6 +121,8 @@ export struct ProjectsPage {
     }
   }
   aboutToDisappear(): void {
+    this.mounted = false;
+    if (this.searchFocusTimer !== -1) { clearTimeout(this.searchFocusTimer); this.searchFocusTimer = -1; }
     this.releaseSearchGroups(); this.retireSearchEvents(); clearTimeout(this.spaceReadTimer); this.stopSpaceEvents?.(); this.spaceDecisions.clear();
     this.createdChange = undefined; this.editor.close(); if (this.searchMode) this.onSearchMode(false);
   }
@@ -539,7 +547,12 @@ export struct ProjectsPage {
       }.height(40).layoutWeight(1).padding({left:12,right:12}).backgroundColor(Colors.surface)
         .accessibilityText(tr('project_search')).onClick(() => {
           this.setSearchMode(true);
-          setTimeout(() => { if (this.searchMode) this.getUIContext().getFocusController().requestFocus('projects.search'); },65);
+          if (this.searchFocusTimer !== -1) clearTimeout(this.searchFocusTimer);
+          this.searchFocusTimer = setTimeout(() => {
+            this.searchFocusTimer = -1;
+            if (!this.mounted || !this.searchMode) return;
+            try { this.getUIContext().getFocusController().requestFocus('projects.search'); } catch (_) {}
+          }, 65);
         }).id('projects.search')
       if (this.hosts.length > 1 || this.catalog.browser.machine) this.machineFilter()
     }.width('100%').padding({bottom:8})
@@ -1017,7 +1030,7 @@ export struct ProjectsPage {
         GridRow({columns:this.narrowOutline() ? 1 : 2,gutter:{x:12,y:12}}) {
           ForEach(this.detailSessions,(line:ProjectLine) => {
             this.spaceCard(line.agent!,line.paneName,line.starter,this.target)
-          },(line:ProjectLine) => JSON.stringify([line.key,line.agent?.row.raw,line.agent?.state,line.paneName,line.starter]))
+          },(line:ProjectLine) => line.key + ':' + fastTextHash(line.agent?.row.raw || '') + ':' + (line.agent?.state || '') + ':' + (line.agent?.stateLabel || '') + ':' + String(line.agent?.rank || 0) + ':' + (line.agent?.tab || '') + ':' + (line.agent?.runtime || '') + ':' + (line.agent?.model || '') + ':' + (line.agent?.preview || '') + ':' + line.paneName + ':' + line.starter + ':' + (line.agent ? this.pendingDescription(line.agent!) : ''))
           if (this.catalog.tree(this.target)?.canStart) GridCol({span:1}) {
             Column({space:8}) {
               SymbolGlyph(Symbols.plus).fontSize('22vp').fontColor([Colors.link])
@@ -1033,7 +1046,7 @@ export struct ProjectsPage {
         ListItemGroup() {
           ForEach(this.detailTree!.children, (child: ProjectWorktree) => {
             ListItem() { this.detailRow(child.title, child.branch || child.cwd, Symbols.folder, Colors.link, 'projects.worktree', () => this.chooseTree(child.key)) }
-          }, (child: ProjectWorktree) => JSON.stringify([child.key,child.title,child.branch,child.cwd]))
+          }, (child: ProjectWorktree) => child.key + ':' + child.title + ':' + child.branch + ':' + child.cwd)
         }.divider({strokeWidth:0.5,color:Colors.divider,startMargin:56})
           .backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius).clip(true)
           .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(nativeEnvironment.dark), radius: PhoneStyle.cardRadius })

@@ -4,9 +4,87 @@ import { SUPERVISE_PURPOSE } from "./background-supervisor";
 import { api, enc } from "./api";
 import { MANAGER_HEADER } from "./manager-choice";
 import type { CandidateUpdate } from "./model-candidates";
-import { modelSummary, providerAgent, providerName, RUNTIMES, runtimeLabel, type ModelBinding, type ModelConfigurationBody, type ModelDraft, type ModelProvider, type ModelPurpose, type ModelPurposeBody } from "./model-config";
-import { listedModeOption, PERMISSION_MODES, type ModeOption } from "./session-actions";
+import type { LocalCLIDefault, OrchestratorConfig } from "./launcher-models";
+import { modelPurpose, modelSummary, providerAgent, providerName, RUNTIMES, runtimeLabel, type ModelBinding, type ModelConfigurationBody, type ModelDraft, type ModelProvider, type ModelPurpose, type ModelPurposeBody, type ResolvedBinding } from "./model-config";
+import { effortTitle, listedModeOption, PERMISSION_MODES, type ModeOption } from "./session-actions";
 import type { Machine } from "./types";
+import { formatOrchestratorSummary, isOrchestratorModelId, normalizeOrchestratorConfig } from "./orchestrator-models";
+
+export type JumpTarget =
+  | { kind: "purpose"; id: string }
+  | { kind: "agent"; tab: string }
+  | { kind: "providers" };
+
+export function parseJumpTarget(target?: string): JumpTarget | null {
+  if (!target) return null;
+  if (target === "providers") return { kind: "providers" };
+  if (target.startsWith("purpose:") && target.length > "purpose:".length) {
+    return { kind: "purpose", id: target.slice("purpose:".length) };
+  }
+  if (target.startsWith("agent:") && target.length > "agent:".length) {
+    return { kind: "agent", tab: target.slice("agent:".length) };
+  }
+  return null;
+}
+
+export function resolvedModelDisplay(resolved?: Pick<ResolvedBinding, "model" | "model_name">): string {
+  const model = resolved?.model?.trim() ?? "";
+  const name = resolved?.model_name?.trim() ?? "";
+  if (name && model && name !== model) return `${name} (${model})`;
+  return name || model;
+}
+
+export function resolvedBindingDisplay(
+  resolved?: ResolvedBinding,
+  effortLabel?: (effort: string) => string,
+): string {
+  if (!resolved) return "";
+  const model = resolvedModelDisplay(resolved);
+  const orch = formatOrchestratorSummary(resolved.orchestrator, [], {
+    planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+    executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+  });
+  const effort = !isOrchestratorModelId(resolved.model) && resolved.effort?.trim()
+    ? (effortLabel ? effortLabel(resolved.effort.trim()) : resolved.effort.trim())
+    : "";
+  return [model, orch, effort].filter(Boolean).join(" · ");
+}
+
+export function resolvedFollowLabel(
+  baseLabel: string,
+  resolved?: ResolvedBinding,
+  effortLabel?: (effort: string) => string,
+): string {
+  const detail = resolvedBindingDisplay(resolved, effortLabel);
+  return detail ? `${baseLabel} (${detail})` : baseLabel;
+}
+
+export function resolvedProviderDisplay(resolved?: ResolvedBinding, providers?: ModelProvider[]): string {
+  if (!resolved) return "";
+  return resolved.provider_name || (resolved.provider ? providerName(resolved.provider, providers) ?? resolved.provider : "");
+}
+
+export function resolvedPurposeRowSummary(
+  p: ModelPurpose,
+  providers?: ModelProvider[],
+  effortLabel?: (effort: string) => string,
+): string {
+  const er = p.effective_resolved;
+  if (!er) return modelSummary(p, providers);
+  const prov = resolvedProviderDisplay(er, providers) || providerName(p.effective?.provider, providers);
+  const detail = resolvedBindingDisplay(er, effortLabel);
+  const summary = [prov, detail].filter(Boolean).join(" · ");
+  return summary || modelSummary(p, providers);
+}
+
+export function resolvedEffortFallback(
+  inheritedEffort: string | undefined,
+  resolved?: ResolvedBinding,
+  localDefault?: LocalCLIDefault,
+): string | undefined {
+  const candidate = inheritedEffort || resolved?.effort || localDefault?.effort;
+  return candidate?.trim() || undefined;
+}
 
 /** Older hubs omit launch; keep their known launcher purposes readable without using inheritance-group names. */
 export function purposeLaunch(p: ModelPurpose): ModelPurpose["launch"] {
@@ -196,12 +274,11 @@ export function draftFor(p: ModelPurpose): ModelDraft {
   const draft: ModelDraft = {
     provider: p.override?.provider ?? "",
     model: p.override?.model ?? "",
-    effort: p.override?.effort ?? "",
+    effort: isOrchestratorModelId(p.override?.model) ? "" : (p.override?.effort ?? ""),
+    orchestrator: normalizeOrchestratorConfig(p.override?.orchestrator),
     runtime,
   };
-  if (p.kind === "launcher" && (supportsField(p, "permission_mode") || p.override?.permission_mode)) {
-    draft.permission_mode = p.override?.permission_mode ?? "";
-  }
+  // Permission choices live in Safety & approvals. A model draft never carries them into a model save.
   // Asked without the agent on purpose: seeded whatever the purpose runs on, so an editor opened on one without profiles
   // (Codex), which hides the choice, keeps the saved one for Claude Code and for its save (#4633).
   if (configDirChoices(p).length) draft.config_dir = p.override?.config_dir || p.effective?.config_dir || "private";
@@ -210,12 +287,10 @@ export function draftFor(p: ModelPurpose): ModelDraft {
 
 export function chooseProvider(draft: ModelDraft, provider: string): ModelDraft {
   if (draft.provider === provider) return draft;
-  const next: ModelDraft = { ...draft, provider, model: "", effort: "" };
-  if ("permission_mode" in draft) next.permission_mode = "";
-  return next;
+  return { ...draft, provider, model: "", effort: "", orchestrator: undefined };
 }
 
-export function supportsField(p: ModelPurpose, field: Exclude<keyof ModelDraft, "runtime" | "config_dir">): boolean {
+export function supportsField(p: ModelPurpose, field: Exclude<keyof ModelDraft, "runtime" | "config_dir" | "orchestrator">): boolean {
   return (p.fields ?? ["provider", "model"]).includes(field);
 }
 
@@ -226,8 +301,9 @@ export function agentsOverride(p: ModelPurpose): boolean {
 }
 
 /** The binding says something of its own: the row says **Separately configured**. */
+/** A model override, independent of the permission choice managed under Safety & approvals. */
 export function overridden(b: ModelBinding): boolean {
-  return !!(b.provider || b.model || b.effort || b.permission_mode);
+  return !!(b.provider || b.model || b.effort || normalizeOrchestratorConfig(b.orchestrator));
 }
 
 /** A use with a record of its own under a category, told by its own data, whatever group this page lists it in and
@@ -266,34 +342,53 @@ export function effortOffered(p: ModelPurpose, chosen: ModelProvider | undefined
   return field && (followsAgents || chat || takesEffortProvider(chosen));
 }
 
-/** What Save sends: the revision and each field the purpose takes, explicit `null` for an empty one. `effort` says
- *  whether effort is among them, by default when the hub lists it; the editor passes `effortOffered` too. */
-export function modelPatch(p: ModelPurpose, draft: ModelDraft, effort = supportsField(p, "effort"), permissionMode = supportsField(p, "permission_mode")): Record<string, string | number | null> {
-  const patch: Record<string, string | number | null> = { revision: p.revision };
+/** What Save sends: the revision and each model field the purpose takes, explicit `null` for an empty one. Permission
+ *  choices are never edited here. The hub clears them on a provider change, so that one case repeats the existing
+ *  explicit value in the same patch to keep it unchanged. */
+export function modelPatch(p: ModelPurpose, draft: ModelDraft, effort = supportsField(p, "effort")): Record<string, string | number | null | OrchestratorConfig> {
+  const patch: Record<string, string | number | null | OrchestratorConfig> = { revision: p.revision };
   for (const field of ["provider", "model", "effort"] as const) {
     if (field === "effort" ? effort : supportsField(p, field)) patch[field] = draft[field].trim() || null;
   }
-  if (p.kind === "launcher" && (permissionMode || (supportsField(p, "permission_mode") && p.override?.permission_mode))) {
-    patch.permission_mode = (draft.permission_mode ?? "").trim() || null;
+  const effectiveModel = draft.model.trim() || (!draft.provider.trim() ? p.effective?.model ?? "" : "");
+  const isOrch = isOrchestratorModelId(effectiveModel);
+  if (isOrch && supportsField(p, "effort")) {
+    patch.effort = null;
+  }
+  const normOrch = isOrch ? normalizeOrchestratorConfig(draft.orchestrator) : undefined;
+  if (normOrch) {
+    patch.orchestrator = normOrch;
+  } else if (normalizeOrchestratorConfig(p.override?.orchestrator)) {
+    patch.orchestrator = null;
+  }
+  if (p.kind === "launcher" && p.id === "inbox.agent" && p.override?.permission_mode === "plan") {
+    // Legacy Inbox Plan predates the current safe-default rule. Keep origin's normalization on every model write.
+    patch.permission_mode = null;
+  } else if (p.kind === "launcher" && "provider" in patch && p.override?.permission_mode) {
+    const nextProvider = patch.provider ?? "";
+    if (typeof nextProvider === "string" && nextProvider !== (p.override.provider ?? "")) {
+      // patchModel on the hub clears permission_mode as soon as provider changes; this field in the same write wins
+      // over that legacy cleanup and leaves the user's existing explicit choice untouched.
+      patch.permission_mode = p.override.permission_mode;
+    }
   }
   if (runtimeChoices(p).length && draft.runtime) patch.runtime = draft.runtime;
   if (configDirChoices(p).length && draft.config_dir) patch.config_dir = draft.config_dir;
   return patch;
 }
 
-/** What the editor's reset sends (Inherit, Follow Agents, Follow <the category>): the revision, `null` for each field
- *  the purpose takes, and the runtime and the main chat's profile it keeps (#4633). A use with a record of its own
- *  (`ownRecord`) goes back to following its category with explicit nulls for all fields, whatever fields the provider
- *  in effect takes now (#7980), so an effort or permission mode saved on an earlier provider goes too. */
-export function resetPatch(p: ModelPurpose, runtime = "", configDir?: string): Record<string, string | number | null> {
-  const patch = modelPatch(p, { provider: "", model: "", effort: "", permission_mode: "", runtime, config_dir: configDir });
+/** What the model editor's reset sends (Inherit, Follow Agents, Follow <the category>): the revision, `null` for each
+ *  model field the purpose takes, and the runtime and main chat profile it keeps. Permission mode is never reset here.
+ *  A use with a record of its own goes back to following its category's model with explicit nulls for every model field. */
+export function resetPatch(p: ModelPurpose, runtime = "", configDir?: string): Record<string, string | number | null | OrchestratorConfig> {
+  const patch = modelPatch(p, { provider: "", model: "", effort: "", orchestrator: undefined, runtime, config_dir: configDir });
   if (!ownRecord(p)) return patch;
-  const cleared: Record<string, string | number | null> = { ...patch, provider: null, model: null, effort: null };
-  if (p.kind === "launcher" && supportsField(p, "permission_mode")) cleared.permission_mode = null;
+  const cleared: Record<string, string | number | null | OrchestratorConfig> = { ...patch, provider: null, model: null, effort: null };
+  if (normalizeOrchestratorConfig(p.override?.orchestrator)) cleared.orchestrator = null;
   return cleared;
 }
 
-export function saveModelPurpose(p: ModelPurpose, patch: Record<string, string | number | null | CandidateUpdate>, manager?: string): Promise<ModelPurposeBody> {
+export function saveModelPurpose(p: ModelPurpose, patch: Record<string, string | number | null | OrchestratorConfig | CandidateUpdate>, manager?: string): Promise<ModelPurposeBody> {
   return api(`/model-config/purposes/${enc(p.id)}`, { method: "PATCH", json: patch, headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
 }
 
@@ -302,4 +397,105 @@ export function providersFor(p: ModelPurpose, providers: ModelProvider[]): Model
     p.provider_ids ? p.provider_ids.includes(provider.id) : provider.kind === p.kind,
   );
   return candidates.filter((provider) => !provider.hidden || provider.id === p.override?.provider || provider.id === p.effective?.provider);
+}
+
+export function hasChildOverride(p: ModelPurpose): boolean {
+  return Boolean(p.parent) && (!Array.isArray(p.fields) || p.fields.length > 0) && overridden(p.override ?? {});
+}
+
+export function pinnedChildOverrides(purposes: ModelPurpose[]): ModelPurpose[] {
+  return purposes.filter(hasChildOverride);
+}
+
+export interface EffectiveOverviewEntry {
+  slot: "main_chat" | "coding" | "assistant_default" | "background";
+  purpose?: ModelPurpose;
+  resolvedText: string;
+  originLabel?: string;
+  pinned: boolean;
+}
+
+export function effectiveOverviewItems(
+  purposes: ModelPurpose[],
+  providers: ModelProvider[],
+  effortLabel?: (effort: string) => string,
+): EffectiveOverviewEntry[] {
+  const byId = new Map(purposes.map((p) => [p.id, p]));
+  const assistant = byId.get("assistant");
+  const mainChat = byId.get("assistant.main") ?? assistant;
+  const coding = byId.get("agent.new");
+  const assistantDefault = assistant && mainChat?.id !== assistant.id ? assistant : undefined;
+  const background = byId.get("kb") ?? byId.get("inbox.triage");
+
+  const makeEntry = (
+    slot: EffectiveOverviewEntry["slot"],
+    purpose: ModelPurpose | undefined,
+  ): EffectiveOverviewEntry => ({
+    slot,
+    purpose,
+    resolvedText: purpose ? resolvedPurposeRowSummary(purpose, providers, effortLabel) : "",
+    originLabel: purpose?.effective_resolved?.origin_label || undefined,
+    pinned: purpose ? hasChildOverride(purpose) : false,
+  });
+
+  return [
+    makeEntry("main_chat", mainChat),
+    makeEntry("coding", coding),
+    ...(assistantDefault ? [makeEntry("assistant_default", assistantDefault)] : []),
+    makeEntry("background", background),
+  ];
+}
+
+export interface FollowTargetInfo {
+  targetName: string;
+  targetSummary: string;
+  profileName?: string;
+}
+
+export function followTargetInfo(
+  p: ModelPurpose,
+  purposes: ModelPurpose[],
+  providers: ModelProvider[],
+  activeProfileName?: string,
+  effortLabel: (effort: string) => string = effortTitle,
+): FollowTargetInfo | null {
+  if (!p.parent) return null;
+  const parent = purposes.find((c) => c.id === p.parent);
+  const targetName = p.parent === "assistant"
+    ? t("settings-modelconfiguration.overview_assistant_default")
+    : p.parent === "agent.new"
+      ? t("settings-modelconfiguration.overview_coding")
+      : (parent?.name || p.parent);
+  const targetSummary = parent ? resolvedPurposeRowSummary(parent, providers, effortLabel) : "";
+  return {
+    targetName,
+    targetSummary,
+    profileName: activeProfileName?.trim() || undefined,
+  };
+}
+
+export function clearPurposeOverride(p: ModelPurpose, manager?: string): Promise<ModelPurposeBody> {
+  return saveModelPurpose(
+    p,
+    resetPatch(p, p.override?.runtime || p.effective?.runtime || "", p.override?.config_dir || p.effective?.config_dir),
+    manager,
+  );
+}
+
+export async function restorePurposeOverride(
+  p: ModelPurpose,
+  previousOverride: ModelBinding,
+  manager?: string,
+): Promise<ModelPurposeBody> {
+  const latest = await modelPurpose(p.id, manager);
+  const current = latest.purpose;
+  const draft: ModelDraft = {
+    provider: previousOverride.provider ?? "",
+    model: previousOverride.model ?? "",
+    effort: isOrchestratorModelId(previousOverride.model) ? "" : (previousOverride.effort ?? ""),
+    orchestrator: normalizeOrchestratorConfig(previousOverride.orchestrator),
+    runtime: current.override?.runtime || current.effective?.runtime || "",
+    config_dir: current.override?.config_dir || current.effective?.config_dir,
+  };
+  return saveModelPurpose(current, modelPatch(current, draft), manager);
 }

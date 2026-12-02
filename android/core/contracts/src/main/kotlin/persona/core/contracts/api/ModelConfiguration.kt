@@ -93,6 +93,7 @@ data class ProviderModels(
     val models: List<AgentModel> = emptyList(),
     val locked: String? = null,
     val machine: String = "",
+    @SerialName("local_default") val localDefault: LocalCLIDefault? = null,
 )
 
 /** The hub predates unified model configuration (its routes answer 404 without an error body). */
@@ -107,6 +108,52 @@ sealed interface ModelPurposeSave {
     data object Conflict : ModelPurposeSave
 }
 
+@Serializable
+data class OrchestratorSpec(
+    @SerialName("default_planner") val defaultPlanner: String? = null,
+    @SerialName("default_executor") val defaultExecutor: String? = null,
+)
+
+@Serializable
+data class OrchestratorConfig(
+    @SerialName("planner") val planner: String? = null,
+    @SerialName("executor") val executor: String? = null,
+) {
+    val isEmpty: Boolean
+        get() = planner.isNullOrBlank() && executor.isNullOrBlank()
+
+    fun normalized(): OrchestratorConfig? {
+        val p = planner?.trim()?.takeIf { it.isNotEmpty() }
+        val e = executor?.trim()?.takeIf { it.isNotEmpty() }
+        return if (p == null && e == null) null else OrchestratorConfig(planner = p, executor = e)
+    }
+
+    fun toJson(): JsonObject = buildJsonObject {
+        planner?.trim()?.takeIf { it.isNotEmpty() }?.let { put("planner", it) }
+        executor?.trim()?.takeIf { it.isNotEmpty() }?.let { put("executor", it) }
+    }
+}
+
+@KeepGeneratedSerializer
+@Serializable(with = ResolvedBindingSerializer::class)
+data class ResolvedBinding(
+    @SerialName("provider") val provider: String? = null,
+    @SerialName("provider_name") val providerName: String? = null,
+    @SerialName("model") val model: String? = null,
+    @SerialName("model_name") val modelName: String? = null,
+    @SerialName("effort") val effort: String? = null,
+    @SerialName("origin_kind") val originKind: String? = null,
+    @SerialName("origin_label") val originLabel: String? = null,
+    @SerialName("origin_file") val originFile: String? = null,
+    @SerialName("jump_target") val jumpTarget: String? = null,
+    @SerialName("warning") val warning: String? = null,
+    @SerialName("warning_target") val warningTarget: String? = null,
+    @SerialName("ignored_model") val ignoredModel: String? = null,
+    @SerialName("suggested_model") val suggestedModel: String? = null,
+    @SerialName("model_efforts") val modelEfforts: List<String> = emptyList(),
+    @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
+)
+
 @KeepGeneratedSerializer
 @Serializable(with = ModelBindingSerializer::class)
 data class ModelBinding(
@@ -114,6 +161,7 @@ data class ModelBinding(
     @SerialName("model") val model: String? = null,
     @SerialName("effort") val effort: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
+    @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
 )
 
 @KeepGeneratedSerializer
@@ -162,6 +210,7 @@ data class ModelPurpose(
     @SerialName("provider_ids") val providerIds: List<String>? = null,
     /** Candidate chains for an extension's own purpose. Older hubs omit this field. */
     val candidates: ModelCandidates? = null,
+    @SerialName("effective_resolved") val effectiveResolved: ResolvedBinding? = null,
 ) {
     val displayName: String get() = name.ifBlank { id }
 
@@ -206,9 +255,10 @@ data class ModelPurposeDetail(
 data class ModelConfigurationDraft(
     val provider: String = "", val model: String = "", val effort: String = "", val clearsRuntime: Boolean = false,
     val candidates: CandidateDraft? = null, val permissionMode: String = "",
+    val orchestrator: OrchestratorConfig? = null,
 ) {
     fun choosingProvider(id: String): ModelConfigurationDraft =
-        if (id == provider) this else copy(provider = id, model = "", effort = "", permissionMode = "", clearsRuntime = false)
+        if (id == provider) this else copy(provider = id, model = "", effort = "", permissionMode = "", orchestrator = null, clearsRuntime = false)
 
     /** The PATCH body: the revision, and only the fields [purpose] takes; blank ones go as null (restore inheritance). */
     fun patch(purpose: ModelPurpose): JsonObject = buildJsonObject {
@@ -216,16 +266,26 @@ data class ModelConfigurationDraft(
         val change = candidates?.change(purpose)
         if (change != null) put("candidates", change)
         val binding = purpose.override
+        val normalizedOrch = orchestrator?.normalized()
+        val existingOrch = binding.orchestrator?.normalized()
         val bindingChanged = provider.trim() != binding.provider.orEmpty() ||
             model.trim() != binding.model.orEmpty() ||
             effort.trim() != binding.effort.orEmpty() ||
-            permissionMode.trim() != binding.permissionMode.orEmpty()
+            permissionMode.trim() != binding.permissionMode.orEmpty() ||
+            normalizedOrch != existingOrch
         if (change == null || clearsRuntime || bindingChanged) {
             for ((key, value) in listOf("provider" to provider, "model" to model, "effort" to effort)) {
                 if (purpose.supports(key)) put(key, value.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull)
             }
             if (purpose.kind == "launcher" && purpose.supports("permission_mode")) {
                 put("permission_mode", permissionMode.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull)
+            }
+            if (purpose.kind == "launcher" && (purpose.supports("model") || purpose.supports("orchestrator") || existingOrch != null)) {
+                if (normalizedOrch != null) {
+                    put("orchestrator", normalizedOrch.toJson())
+                } else if (existingOrch != null) {
+                    put("orchestrator", JsonNull)
+                }
             }
         }
         if (clearsRuntime && purpose.supports("runtime")) put("runtime", JsonNull)
@@ -239,10 +299,12 @@ data class ModelConfigurationDraft(
             purpose.override.provider.orEmpty(), purpose.override.model.orEmpty(), purpose.override.effort.orEmpty(),
             candidates = purpose.extensionCandidates()?.draft(),
             permissionMode = purpose.override.permissionMode.orEmpty(),
+            orchestrator = purpose.override.orchestrator?.normalized(),
         )
     }
 }
 
+object ResolvedBindingSerializer : WireSerializer<ResolvedBinding>(ResolvedBinding.generatedSerializer())
 object ModelBindingSerializer : WireSerializer<ModelBinding>(ModelBinding.generatedSerializer())
 object ModelProviderSerializer : WireSerializer<ModelProvider>(ModelProvider.generatedSerializer())
 object ModelPurposeSerializer : WireSerializer<ModelPurpose>(ModelPurpose.generatedSerializer())

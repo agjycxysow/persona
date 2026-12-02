@@ -294,7 +294,7 @@ nonisolated enum FleetText {
 
     static func more(_ n: Int) -> String { interfaceText("+\(n) [Fleet State 9ec1cc]") }
 
-    /// 980 / 1.2k / 12k / 4.2M / 42M: numbers that fit beside the camera.
+    /// 980 / 1.2k / 12k / 4.2M / 42M: request counts that fit beside the camera (token counts are `TokenFormat.count`).
     static func short(_ n: Int) -> String {
         func scaled(_ v: Double, _ unit: String) -> String {
             v < 10 ? String(format: "%.1f", v).replacingOccurrences(of: ".0", with: "") + unit : "\(Int(v.rounded()))" + unit
@@ -314,8 +314,8 @@ nonisolated enum FleetText {
     /// The words for a number on the expanded island / lock screen.
     static func stat(_ cell: IslandCell) -> String? {
         switch cell {
-        case let .tpm(n): interfaceText(LocalizedStringResource("\(short(n))/min", comment: "Tokens per minute"))
-        case let .tokens(n): interfaceText(LocalizedStringResource("\(short(n)) today", comment: "Tokens today"))
+        case let .tpm(n): interfaceText(LocalizedStringResource("\(TokenFormat.count(n))/min", comment: "Tokens per minute"))
+        case let .tokens(n): interfaceText(LocalizedStringResource("\(TokenFormat.count(n)) today", comment: "Tokens today"))
         case let .requests(n): interfaceText(LocalizedStringResource("\(short(n)) reqs today", comment: "Requests today"))
         case let .assistant(on): on ? interfaceText("Assistant replying") : interfaceText("Assistant idle")
         // Load per core, as Machines writes it ("Load 1.4 per core"); a chosen machine's name stands for "Load".

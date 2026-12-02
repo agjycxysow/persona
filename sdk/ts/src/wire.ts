@@ -405,6 +405,7 @@ export interface Contributes {
   quota?: QuotaItem[];
   usage?: UsageItem[];
   providers?: ProviderItem[];
+  model_channels?: ModelChannelItem[];
   api?: APIItem[];
   assistant?: AssistantItem[];
   mcp_servers?: MCPServerItem[];
@@ -429,6 +430,7 @@ export interface Contributes {
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
+  web_shells?: WebShellItem[];
   cloud_hosts?: CloudHostItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
@@ -448,6 +450,30 @@ export interface SkillItem {
   /** The directory, relative to the package (or to the data directory with source data). */
   dir: string;
   source?: ContentSource;
+}
+
+/**
+ * Identifies one web_shells contribution within its extension.
+ */
+export type WebShellID = string & { readonly __brand: "WebShellID" };
+/** A WebShellID from its raw string. */
+export function webShellID(raw: string): WebShellID {
+  return raw as WebShellID;
+}
+
+/**
+ * A static Web/Desktop frontend bundle (docs "Web shells", #15396): a package directory containing index.html and
+ * static assets, served on the hub origin only when the user explicitly selects it, with a guaranteed ?shell=builtin
+ * fallback.
+ */
+export interface WebShellItem {
+  id: WebShellID;
+  /** Display name shown in Settings › Appearance. */
+  name: string;
+  /** Short summary of the layout or workflow this shell provides. */
+  description?: string;
+  /** Directory inside the package containing index.html and static assets. */
+  dir: string;
 }
 
 /**
@@ -981,6 +1007,64 @@ export interface ProviderModel {
   name?: string;
 }
 
+/**
+ * Identifies one model channel contribution within its extension.
+ */
+export type ModelChannelContributionID = string & { readonly __brand: "ModelChannelContributionID" };
+/** A ModelChannelContributionID from its raw string. */
+export function modelChannelContributionID(raw: string): ModelChannelContributionID {
+  return raw as ModelChannelContributionID;
+}
+
+export type ModelChannelProtocol = "anthropic_messages" | "openai_responses" | "openai_chat" | "gemini_native" | (string & {});
+export const MODEL_CHANNEL_PROTOCOLS = ["anthropic_messages", "openai_responses", "openai_chat", "gemini_native"] as const;
+
+export type ModelChannelCredentialMode = "hub_managed" | "none" | (string & {});
+export const MODEL_CHANNEL_CREDENTIAL_MODES = ["hub_managed", "none"] as const;
+
+export type ModelChannelAuthMode = "api_key" | "bearer" | (string & {});
+export const MODEL_CHANNEL_AUTH_MODES = ["api_key", "bearer"] as const;
+
+/**
+ * Credential slot metadata for a model channel. Never carries secret values.
+ */
+export interface ModelChannelCredential {
+  mode: ModelChannelCredentialMode;
+  required?: boolean;
+  auth?: ModelChannelAuthMode;
+  allow_reference?: boolean;
+  key_hint?: string;
+}
+
+/**
+ * One static protocol endpoint declared in the manifest for a non-dynamic model channel.
+ */
+export interface ModelChannelStaticEndpoint {
+  protocol: ModelChannelProtocol;
+  base_url?: string;
+  api?: boolean;
+}
+
+/**
+ * A live model channel backed by an extension. Metadata stays synced with the hub while credentials remain sealed on
+ * the hub.
+ */
+export interface ModelChannelItem {
+  id: ModelChannelContributionID;
+  name: string;
+  description?: string;
+  dynamic?: boolean;
+  default_channel_name?: string;
+  protocols: ModelChannelProtocol[];
+  supports_direct_api?: boolean;
+  base_url?: string;
+  endpoints?: ModelChannelStaticEndpoint[];
+  models?: ProviderModel[];
+  credential?: ModelChannelCredential;
+  config_keys?: string[];
+  adopt_launchers?: string[];
+}
+
 export interface APIItem {
   id: string;
   prefix: string;
@@ -1363,6 +1447,11 @@ export interface UIParams {
   state: string;
   action?: string;
   values?: Record<string, string>;
+  /**
+   * ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets
+   * the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
+   */
+  owner_ui_token?: string;
   placement: Placement;
   size: Size;
   ui_version: number;
@@ -4288,13 +4377,15 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * What a connector declares (ConnectorItem.capabilities): the hub calls only the methods of declared ones. fallback
  * has no method: every inbox thing promises extra.rule_tier. recall is the program's word that it can take back what
  * it sent: the hub calls recall.can / recall.do after the user agreed, or legacy connector.recall for a program
- * without those methods, and the install preview says so. history (needs archive) is history.chats and
- * archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable read-only sources
- * and calls their short tool names. An extension's connector with one this hub does not know loses only that
- * capability.
+ * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
+ * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
+ * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
+ * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
+ * only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -4500,6 +4591,11 @@ export interface ConnectorCallParams {
    */
   categories?: string[];
   /**
+   * The calling assistant conversation's canonical logical id; absent when not known or not an assistant
+   * conversation.
+   */
+  conversation_id?: ConnectorConversationID;
+  /**
    * The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
    * the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
    * exclusively by the hub from verified credentials.
@@ -4603,6 +4699,11 @@ export interface ConnectorDoParams {
    */
   categories?: string[];
   /**
+   * The calling assistant conversation's canonical logical id; absent when not known or not an assistant
+   * conversation.
+   */
+  conversation_id?: ConnectorConversationID;
+  /**
    * The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
    * the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
    * exclusively by the hub from verified credentials.
@@ -4697,6 +4798,170 @@ export const CONNECTOR_RECALL_OUTCOMES = ["done", "already_recalled", "not_recal
 export interface ConnectorRecallDoResult {
   status: ConnectorRecallOutcome;
   error?: string;
+}
+
+/**
+ * Whether an outbound sender option delivers as a bot or as the owner's own user account.
+ */
+export type ConnectorOutboundIdentity = "bot" | "user";
+export const CONNECTOR_OUTBOUND_IDENTITIES: readonly ConnectorOutboundIdentity[] = ["bot", "user"];
+
+/** A ConnectorOutboundIdentity this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundIdentity {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundIdentity: one this app knows, or UnknownConnectorOutboundIdentity with the raw value. */
+export function parseConnectorOutboundIdentity(raw: string): ConnectorOutboundIdentity | UnknownConnectorOutboundIdentity {
+  const known = CONNECTOR_OUTBOUND_IDENTITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundIdentity = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Which conversation window an outbound sender option delivers into: a group chat, the owner's 1:1 direct chat with
+ * the recipient, a separate 1:1 chat between a bot and the recipient, or unknown.
+ */
+export type ConnectorOutboundChatScope = "group" | "owner_dm" | "bot_dm" | "unknown";
+export const CONNECTOR_OUTBOUND_CHAT_SCOPES: readonly ConnectorOutboundChatScope[] = ["group", "owner_dm", "bot_dm", "unknown"];
+
+/** A ConnectorOutboundChatScope this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundChatScope {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundChatScope: one this app knows, or UnknownConnectorOutboundChatScope with the raw value. */
+export function parseConnectorOutboundChatScope(raw: string): ConnectorOutboundChatScope | UnknownConnectorOutboundChatScope {
+  const known = CONNECTOR_OUTBOUND_CHAT_SCOPES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundChatScope = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * outbound.send's outcome. Only sent and already_delivered confirm delivery. unknown means the request may have taken
+ * effect and is never treated as success or refusal.
+ */
+export type ConnectorOutboundOutcome = "sent" | "already_delivered" | "refused" | "unavailable" | "unknown";
+export const CONNECTOR_OUTBOUND_OUTCOMES: readonly ConnectorOutboundOutcome[] = ["sent", "already_delivered", "refused", "unavailable", "unknown"];
+
+/** A ConnectorOutboundOutcome this app does not know, kept as it came. */
+export interface UnknownConnectorOutboundOutcome {
+  unknown: string;
+}
+
+/** A raw ConnectorOutboundOutcome: one this app knows, or UnknownConnectorOutboundOutcome with the raw value. */
+export function parseConnectorOutboundOutcome(raw: string): ConnectorOutboundOutcome | UnknownConnectorOutboundOutcome {
+  const known = CONNECTOR_OUTBOUND_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorOutboundOutcome = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One validated @mention reference carried alongside outbound message text.
+ */
+export interface ConnectorOutboundMention {
+  ref: string;
+  name?: string;
+}
+
+/**
+ * outbound.prepare's read-only preflight before showing an outbound approval card or sender picker. Must never send a
+ * message or mutate remote state.
+ */
+export interface ConnectorOutboundPrepareParams {
+  contribution: string;
+  channel: string;
+  target: string;
+  text: string;
+  mentions?: ConnectorOutboundMention[];
+  /**
+   * Optional source message reference being replied to, so connectors can report quote-reply or thread-reply
+   * compatibility.
+   */
+  reply_to?: string;
+  /**
+   * Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+   * disable their options rather than posting a top-level message.
+   */
+  reply_in_thread?: boolean;
+  /**
+   * Optional originating account hint for multi-account connectors so options can be ordered or defaulted accurately.
+   */
+  source_account?: string;
+}
+
+/**
+ * One sender option offered by a connector for an outbound approval card.
+ */
+export interface ConnectorOutboundOption {
+  option_key: string;
+  label: string;
+  detail?: string;
+  identity: ConnectorOutboundIdentity;
+  chat_scope?: ConnectorOutboundChatScope;
+  resolved_target?: string;
+  resolved_name?: string;
+  disabled?: boolean;
+  unavailable_reason?: string;
+  hint?: string;
+}
+
+/**
+ * outbound.prepare's answer. supported false tells the hub this connector does not handle the channel and should be
+ * skipped silently.
+ */
+export interface ConnectorOutboundPrepareResult {
+  supported: boolean;
+  options?: ConnectorOutboundOption[];
+  /**
+   * Optional canonical conversation target resolved from a connector-private target alias, allowing the hub to
+   * re-probe peer connectors in a second prepare phase.
+   */
+  canonical_target?: string;
+}
+
+/**
+ * outbound.send delivers one message after explicit owner approval on the chosen sender option. request_key is stable
+ * across retries of the same approval; the connector must deduplicate concurrent calls and replay a confirmed
+ * delivery without sending twice.
+ */
+export interface ConnectorOutboundSendParams {
+  contribution: string;
+  request_key: string;
+  option_key: string;
+  channel: string;
+  target: string;
+  resolved_target?: string;
+  text: string;
+  mentions?: ConnectorOutboundMention[];
+  /** Optional source message reference being replied to. */
+  reply_to?: string;
+  /**
+   * Whether the reply must stay inside the original thread or topic. Connectors that cannot address reply_to must
+   * refuse rather than posting a top-level message.
+   */
+  reply_in_thread?: boolean;
+}
+
+/**
+ * outbound.send's result. Only sent and already_delivered confirm delivery; an empty or unrecognized outcome is
+ * treated as unknown by the hub.
+ */
+export interface ConnectorOutboundSendResult {
+  outcome: ConnectorOutboundOutcome;
+  message_ref?: string;
+  recall_action?: string;
+  target?: Record<string, string>;
+  reason?: string;
 }
 
 /**
@@ -4889,6 +5154,11 @@ export interface ConnectorInboxThing {
   /** ConnectorTier, or empty for the model. */
   tier?: string;
   why?: string;
+  /**
+   * The selected card names the current user in a responsibility role. The built-in Lark source uses it to override
+   * sender mutes only; chat mutes and an already handled state still apply.
+   */
+  owner_assigned?: boolean;
   /** The user's own triage rules for this source or account; when set the model gets them instead of the hub's. */
   rules?: string;
   /** ConnectorDone: ends the open item. */
@@ -5026,6 +5296,15 @@ export type ConnectorMentionUserID = string & { readonly __brand: "ConnectorMent
 /** A ConnectorMentionUserID from its raw string. */
 export function connectorMentionUserID(raw: string): ConnectorMentionUserID {
   return raw as ConnectorMentionUserID;
+}
+
+/**
+ * Canonical logical id of the calling assistant conversation.
+ */
+export type ConnectorConversationID = string & { readonly __brand: "ConnectorConversationID" };
+/** A ConnectorConversationID from its raw string. */
+export function connectorConversationID(raw: string): ConnectorConversationID {
+  return raw as ConnectorConversationID;
 }
 
 /**
@@ -5359,6 +5638,19 @@ export interface ConnectorKBItem {
   body_hash?: string;
   /** The item's text (a document as Markdown, a meeting's transcript), bounded by the source. */
   content?: string;
+  /** The document's summary, as kb.get shows it. */
+  summary?: string;
+  /**
+   * The document's information category, a lowercase slug (a value that is not one is left out). health, finance,
+   * relationships, emotion and legal_id make it sensitive.
+   */
+  category?: string;
+  /** The document carries sensitive information: reads follow sensitive-information gating. */
+  sensitive?: boolean;
+  /** When the content last changed at the source (kb.recent's by_modified). */
+  modified_at?: string;
+  /** The store's: who owns a controlled document (kb.put_doc). A connector's is ignored. */
+  writer?: ConnectorKBDocWriter;
   /** Every place the content was read from. */
   sources?: ConnectorKBSourceRef[];
   importance?: string;
@@ -5392,6 +5684,15 @@ export interface ConnectorKBProvenance {
   by: string;
   at: string;
   evidence?: ConnectorKBEvidence[];
+}
+
+/**
+ * Who owns a controlled knowledge-base document and the digest of its last write (kb.put_doc).
+ */
+export interface ConnectorKBDocWriter {
+  by: string;
+  sum: string;
+  at: string;
 }
 
 export interface ConnectorKBEvidence {
@@ -6030,6 +6331,19 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  /**
+   * When the entity was last modified on disk (for recordings: meta.updated, advancing when minutes or summary are
+   * rewritten; for controlled docs: last write time). Absent when unset or from an older hub.
+   */
+  modified_at?: string;
+  /** Entity revision counter when present (recordings and documents). */
+  revision?: number;
+  /** Recording minutes version counter; absent on non-recordings or recordings without minutes. */
+  minutes_version?: number;
+  /** Controlled document category (for example health or finance); absent on other kinds or uncategorized items. */
+  category?: string;
+  /** True when a controlled document is gated as sensitive information. */
+  sensitive?: boolean;
   /** A project's short / long · status, a chat's dm / group… */
   extra?: string;
   /** A chat's source (lark, mail, wechat, github…); a document's, meeting's or event's connector (#8872). */
@@ -6055,7 +6369,9 @@ export interface KBEntry {
 
 /**
  * kb.recent (kb.read): what came in from every source in [since, until), newest first, across kinds: one feed for a
- * curation pass. Read a chat's text with kb.day, anything else with kb.get.
+ * curation pass. Read a chat's text with kb.day, anything else with kb.get. With by_modified true, filtering and
+ * descending ordering use modified_at (falling back to updated) so redone historical minutes or updated periodic
+ * documents are discovered incrementally.
  */
 export interface KBRecentParams {
   /** An RFC 3339 time. */
@@ -6067,6 +6383,8 @@ export interface KBRecentParams {
   /** 0 is 50. */
   limit?: number;
   offset?: number;
+  /** When true, filter and sort by modified_at (falling back to updated) instead of updated. */
+  by_modified?: boolean;
 }
 
 export interface KBRecentResult {
@@ -6666,6 +6984,58 @@ export interface KBPutRecordingResult {
 }
 
 /**
+ * A controlled document's stable ASCII slug (1-120 bytes, [a-zA-Z0-9._-], starting and ending with alphanumeric,
+ * without '..').
+ */
+export type KBDocID = string & { readonly __brand: "KBDocID" };
+/** A KBDocID from its raw string. */
+export function kBDocID(raw: string): KBDocID {
+  return raw as KBDocID;
+}
+
+/**
+ * kb.put_doc (kb.write): create or idempotently update the extension's own controlled document under docs/<id>.json
+ * (for periodic health/finance summaries and structured notes). Only the owning writer may update it
+ * (permission_denied otherwise). Sensitive categories (health, finance, relationships, emotion, legal_id)
+ * automatically mark sensitive=true and follow sensitive-information gating on read.
+ */
+export interface KBPutDocParams {
+  /** Stable traversal-safe slug identifying the document. */
+  id: KBDocID;
+  title: string;
+  /** Short summary exposed on list/detail views. */
+  summary?: string;
+  /** Document body (Markdown or plain text, at most 512 KiB). */
+  body: string;
+  /** Optional lowercase slug (for example health or finance). Known sensitive categories force sensitive=true. */
+  category?: string;
+  tags?: string[];
+  /** Marks the document sensitive; forced true for sensitive categories. */
+  sensitive?: boolean;
+  /** Optional RFC 3339 period/event timestamp; defaults to now on create and is preserved on update when omitted. */
+  at?: string;
+  /** Slugs of existing projects to link. */
+  projects?: string[];
+  /** Optional optimistic concurrency guard (0 requires creation; mismatch returns conflict). */
+  expected_revision?: number;
+}
+
+export interface KBPutDocResult {
+  id: KBDocID;
+  /** 1 when created, incremented on each content/metadata change. */
+  revision: number;
+  created?: boolean;
+  /** The normalized payload matched the last write; nothing was written. */
+  unchanged?: boolean;
+  /** Effective sensitive state stored on the document. */
+  sensitive?: boolean;
+  /** Normalized category stored on the document. */
+  category?: string;
+  /** Last modification timestamp. */
+  modified_at?: string;
+}
+
+/**
  * kb.owner takes nothing.
  */
 export interface KBOwnerParams {
@@ -7011,18 +7381,150 @@ export interface ModelRefusal {
   usage: ModelUsage;
 }
 
+export interface ModelChannelDescribeParams {
+  contribution: ModelChannelContributionID;
+  channel?: string;
+  known_etag?: string;
+}
+
+export type ModelChannelSpecState = "ready" | "unconfigured" | "unchanged";
+export const MODEL_CHANNEL_SPEC_STATES: readonly ModelChannelSpecState[] = ["ready", "unconfigured", "unchanged"];
+
+/** A ModelChannelSpecState this app does not know, kept as it came. */
+export interface UnknownModelChannelSpecState {
+  unknown: string;
+}
+
+/** A raw ModelChannelSpecState: one this app knows, or UnknownModelChannelSpecState with the raw value. */
+export function parseModelChannelSpecState(raw: string): ModelChannelSpecState | UnknownModelChannelSpecState {
+  const known = MODEL_CHANNEL_SPEC_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownModelChannelSpecState = { unknown: raw };
+  return unknown;
+}
+
+export interface ModelChannelEndpointSpec {
+  protocol: ModelChannelProtocol;
+  base_url?: string;
+  api?: boolean;
+}
+
+export type ModelChannelDiscoverRefresh = "manual" | "save" | (string & {});
+export const MODEL_CHANNEL_DISCOVER_REFRESHS = ["manual", "save"] as const;
+
+export interface ModelChannelDiscoverSpec {
+  path: string;
+  protocol?: ModelChannelProtocol;
+  refresh?: ModelChannelDiscoverRefresh;
+}
+
+export type ModelChannelPolicyMode = "fixed" | "passthrough" | (string & {});
+export const MODEL_CHANNEL_POLICY_MODES = ["fixed", "passthrough"] as const;
+
+export interface ModelChannelPolicySpec {
+  mode: ModelChannelPolicyMode;
+  discover?: ModelChannelDiscoverSpec;
+}
+
+export type ModelChannelEdgeTier = "native" | "bridged_stable" | "bridged_experimental" | (string & {});
+export const MODEL_CHANNEL_EDGE_TIERS = ["native", "bridged_stable", "bridged_experimental"] as const;
+
+export type ModelChannelEffortVia = "param" | "model_suffix" | "none" | (string & {});
+export const MODEL_CHANNEL_EFFORT_VIAS = ["param", "model_suffix", "none"] as const;
+
+export interface ModelChannelEdgeSpec {
+  protocol: ModelChannelProtocol;
+  tier: ModelChannelEdgeTier;
+  wire_model?: string;
+  effort_via?: ModelChannelEffortVia;
+  warnings?: string[];
+}
+
+export interface ModelChannelModelCaps {
+  tools?: boolean;
+  thinking?: boolean;
+  thinking_text?: boolean;
+  images?: boolean;
+}
+
+export interface ModelChannelEffortWire {
+  via: ModelChannelEffortVia;
+  map?: Record<string, string>;
+}
+
+export interface ModelChannelModelSpec {
+  canonical: string;
+  name?: string;
+  efforts?: string[];
+  default_effort?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  family?: string;
+  caps?: ModelChannelModelCaps;
+  effort_wire?: ModelChannelEffortWire;
+  quota_pool?: string;
+  edges?: ModelChannelEdgeSpec[];
+}
+
+export type ModelChannelQuotaProvider = "claude" | "codex" | "antigravity" | "auto" | (string & {});
+export const MODEL_CHANNEL_QUOTA_PROVIDERS = ["claude", "codex", "antigravity", "auto"] as const;
+
+export interface ModelChannelQuotaSpec {
+  source: string;
+  provider: ModelChannelQuotaProvider;
+}
+
+export type ModelChannelAliasAPI = "messages" | "responses" | "chat" | (string & {});
+export const MODEL_CHANNEL_ALIAS_APIS = ["messages", "responses", "chat"] as const;
+
+export interface ModelChannelDefaultAlias {
+  runtime?: string;
+  api?: ModelChannelAliasAPI;
+  name: string;
+  model?: string;
+  effort?: string;
+  small_model?: string;
+  compact_window?: number;
+  args?: string[];
+}
+
+/**
+ * Live channel metadata returned by model_channel.describe. Never carries API keys or secret headers.
+ */
+export interface ModelChannelSpec {
+  state: ModelChannelSpecState;
+  etag?: string;
+  display_name?: string;
+  base_url?: string;
+  auth?: ModelChannelAuthMode;
+  endpoints?: ModelChannelEndpointSpec[];
+  model_policy?: ModelChannelPolicySpec;
+  models?: ModelChannelModelSpec[];
+  quota?: ModelChannelQuotaSpec;
+  default_aliases?: ModelChannelDefaultAlias[];
+}
+
+export interface ModelChannelChangedEvent {
+  contribution?: ModelChannelContributionID;
+  reason?: string;
+}
+
 /**
  * error.code of the assistant calls besides permission_denied (data {scope: "assistant.read"}, or
  * "assistant.memory.read" for assistant.memory, or "assistant.entries.read" for assistant.entries.list, or
  * "assistant.events" for assistant.event): invalid_params; not_found (assistant.messages: no such conversation in the
- * assistant's own space); assistant_offline (the manager is away: try again); machine_offline (the assistant's
- * computer is not connected or not set up: try again); assistant.event only: no_main_conversation (the user has no
- * main conversation: nothing was started or changed, do not retry until they have one); rate_limited (data
- * {retry_after} in seconds: too many events from this extension); queue_full (this extension already has the most
- * events waiting behind a running turn: try again later).
+ * assistant's own space; assistant.event: explicit conversation_id does not match an active owner assistant
+ * conversation); assistant_offline (the manager is away: try again); machine_offline (the assistant's computer is not
+ * connected or not set up: try again); assistant.event only: no_main_conversation (the user has no main conversation:
+ * nothing was started or changed, do not retry until they have one); rate_limited (data {retry_after} in seconds: too
+ * many events from this extension); queue_full (this extension already has the most events waiting behind a running
+ * turn: try again later). Managed rulebook writes only: conflict (data {current_head_id, existing_id}: read again and
+ * retry against the current head).
  */
-export type AssistantErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "machine_offline" | "no_main_conversation" | "rate_limited" | "queue_full" | (string & {});
-export const ASSISTANT_ERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full"] as const;
+export type AssistantErrorCode = "invalid_params" | "not_found" | "assistant_offline" | "machine_offline" | "no_main_conversation" | "rate_limited" | "queue_full" | "conflict" | (string & {});
+export const ASSISTANT_ERROR_CODES = ["invalid_params", "not_found", "assistant_offline", "machine_offline", "no_main_conversation", "rate_limited", "queue_full", "conflict"] as const;
 
 /**
  * assistant.conversations (assistant.read): the conversations last active at or after since, newest first.
@@ -7154,6 +7656,8 @@ export interface AssistantEntrySource {
   card_id?: string;
   file?: string;
   line?: number;
+  /** The extension whose app screen the owner wrote the entry on (a managed rulebook's owner write). */
+  ui?: string;
 }
 
 export interface AssistantEntryScope {
@@ -7197,6 +7701,7 @@ export interface AssistantLedgerEntry {
   ext_id?: string;
   origin_space: string;
   category: string[];
+  rule?: AssistantEntryRule;
 }
 
 export interface AssistantEntriesParams {
@@ -7216,10 +7721,136 @@ export interface AssistantEntriesResult {
   has_more: boolean;
 }
 
+/**
+ * The structured part of a managed rulebook entry (type rule). Its rulebook is mirrored as the tag rulebook:<slug>.
+ */
+export interface AssistantEntryRule {
+  rulebook: string;
+  /** The rule's stable key: ^[a-z0-9][a-z0-9._-]{1,79}$; one active entry per key in a rulebook. */
+  key: string;
+  group: string;
+  priority?: number;
+  compact_text?: string;
+  /** A date, YYYY-MM-DD. */
+  review_by?: string;
+  until_condition?: string;
+  supersede_note?: string;
+  provenance_note?: string;
+}
+
+/**
+ * The scope a rulebook's entries are written with.
+ */
+export interface AssistantRulebookScope {
+  executor?: string;
+  machine?: string[];
+  project?: string[];
+  personal?: boolean;
+}
+
+/**
+ * Who reads the rulebook: conversation roles (main, leader, leader:<slug>), a project, and whether its snapshot is
+ * put in their context.
+ */
+export interface AssistantRulebookAudience {
+  roles?: string[];
+  project?: string;
+  inject_snapshot?: boolean;
+}
+
+/**
+ * Who may write it: conversation roles (main, leader, leader:<slug>) and the owner on the extension's app screen.
+ */
+export interface AssistantRulebookWriters {
+  roles?: string[];
+  app_ui?: boolean;
+}
+
+/**
+ * An optional read-only copy on one computer, named by slug only (never a path).
+ */
+export interface AssistantRulebookMaterialize {
+  enabled?: boolean;
+  machine_id?: string;
+  target_slug?: string;
+}
+
+/**
+ * One managed rulebook the owner set up (assistant.rulebooks).
+ */
+export interface AssistantRulebookConfig {
+  slug: string;
+  title: string;
+  description?: string;
+  groups?: string[];
+  max_lines?: number;
+  max_bytes?: number;
+  snapshot_max_bytes?: number;
+  scope?: AssistantRulebookScope;
+  audience?: AssistantRulebookAudience;
+  writers?: AssistantRulebookWriters;
+  header_notice?: string;
+  materialize?: AssistantRulebookMaterialize;
+}
+
+/**
+ * assistant.rulebooks.list (assistant.entries.read): no parameters.
+ */
+export interface AssistantRulebooksListParams {
+}
+
+export interface AssistantRulebooksListResult {
+  rulebooks: AssistantRulebookConfig[];
+}
+
+/**
+ * assistant.entries.write (assistant.entries.write): one type rule entry of a registered rulebook. replace_ids are
+ * active entries of the same rulebook it merges (each gets a superseded record); expected_head_id must still be the
+ * newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true.
+ */
+export interface AssistantEntriesWriteParams {
+  entry: AssistantLedgerEntry;
+  owner_ui_token?: string;
+  caller_session?: string;
+  replace_ids?: string[];
+  expected_head_id?: string;
+  idempotency_key?: string;
+}
+
+export interface AssistantEntriesWriteResult {
+  entry: AssistantLedgerEntry;
+  id: string;
+  head_id: string;
+  replaced_ids?: string[];
+  deduplicated?: boolean;
+}
+
+/**
+ * assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active rule of a
+ * registered rulebook, with a reason.
+ */
+export interface AssistantEntriesWithdrawParams {
+  id: string;
+  status: string;
+  reason: string;
+  owner_ui_token?: string;
+  caller_session?: string;
+  expected_head_id?: string;
+  idempotency_key?: string;
+}
+
+export interface AssistantEntriesWithdrawResult {
+  entry: AssistantLedgerEntry;
+  id: string;
+  head_id: string;
+}
+
 export interface AssistantEntriesChangedEvent {
   id: string;
   record_id: string;
-  status: "wrong";
+  status: string;
+  /** The managed rulebook of the changed entry; absent for any other entry. */
+  rulebook?: string;
 }
 
 /**
@@ -7236,10 +7867,10 @@ export const ASSISTANT_EVENT_SEVERITIES = ["info", "warning", "critical"] as con
 export type AssistantEventState = string;
 
 /**
- * assistant.event (assistant.events): one event for the assistant's main conversation. The assistant gets it as
- * something an extension observed, never as the user's words, and decides what to tell the user. An event with the
- * same key as one of this extension's still waiting behind a running turn replaces it, unless replace is false.
- * Lengths are in characters.
+ * assistant.event (assistant.events): one event for the assistant's main conversation, or an explicit active owner
+ * assistant conversation when conversation_id is set. The assistant gets it as something an extension observed, never
+ * as the user's words, and decides what to tell the user. An event with the same key as one of this extension's still
+ * waiting behind a running turn replaces it, unless replace is false. Lengths are in characters.
  */
 export interface AssistantEventParams {
   /**
@@ -7257,6 +7888,17 @@ export interface AssistantEventParams {
   state?: AssistantEventState;
   /** false keeps an earlier event with the same key as its own message instead of replacing it. Absent is true. */
   replace?: boolean;
+  /** Optional target assistant conversation id. Absent delivers to the main conversation. */
+  conversation_id?: AssistantConversationID;
+}
+
+/**
+ * Canonical logical id of an assistant conversation targeted by assistant.event.
+ */
+export type AssistantConversationID = string & { readonly __brand: "AssistantConversationID" };
+/** A AssistantConversationID from its raw string. */
+export function assistantConversationID(raw: string): AssistantConversationID {
+  return raw as AssistantConversationID;
 }
 
 /**
@@ -9178,6 +9820,8 @@ export const CALLS: Record<string, Call> = {
   "connector.recall": { from: "hub", params: "ConnectorRecallParams", result: "ConnectorRecallResult" },
   "connector.recall.can": { from: "hub", params: "ConnectorRecallCanParams", result: "ConnectorRecallCanResult" },
   "connector.recall.do": { from: "hub", params: "ConnectorRecallDoParams", result: "ConnectorRecallDoResult" },
+  "connector.outbound.prepare": { from: "hub", params: "ConnectorOutboundPrepareParams", result: "ConnectorOutboundPrepareResult" },
+  "connector.outbound.send": { from: "hub", params: "ConnectorOutboundSendParams", result: "ConnectorOutboundSendResult" },
   "connector.thread.page": { from: "hub", params: "ConnectorThreadParams", result: "ConnectorThreadPage" },
   "connector.thread.media": { from: "hub", params: "ConnectorMediaParams", result: "ConnectorMedia" },
   "connector.inbox.collect": { from: "hub", params: "ConnectorParams", result: "ConnectorCollectResult" },
@@ -9226,6 +9870,7 @@ export const CALLS: Record<string, Call> = {
   "kb.import_checkpoint": { from: "program", params: "KBImportCheckpointParams", result: "KBImportCheckpointResult" },
   "kb.sent_markers": { from: "program", params: "KBSentMarkersParams", result: "KBSentMarkersResult" },
   "kb.put_recording": { from: "program", params: "KBPutRecordingParams", result: "KBPutRecordingResult" },
+  "kb.put_doc": { from: "program", params: "KBPutDocParams", result: "KBPutDocResult" },
   "event.kb.changed": { from: "hub", params: "KBChangedEvent", event: true },
   "event.kb.forgotten": { from: "hub", params: "KBForgottenEvent", event: true },
   "event.todo.changed": { from: "hub", params: "TodoChangedEvent", event: true },
@@ -9233,10 +9878,15 @@ export const CALLS: Record<string, Call> = {
   "event.leader.changed": { from: "hub", params: "LeaderChangedEvent", event: true },
   "event.leader.report": { from: "hub", params: "LeaderReportEvent", event: true },
   "model.complete": { from: "program", params: "ModelCompleteParams", result: "ModelCompleteResult" },
+  "model_channel.describe": { from: "hub", params: "ModelChannelDescribeParams", result: "ModelChannelSpec" },
+  "model_channel.changed": { from: "program", params: "ModelChannelChangedEvent", event: true },
   "assistant.conversations": { from: "program", params: "AssistantConversationsParams", result: "AssistantConversationsResult" },
   "assistant.messages": { from: "program", params: "AssistantMessagesParams", result: "AssistantMessagesResult" },
   "assistant.memory": { from: "program", params: "AssistantMemoryParams", result: "AssistantMemoryResult" },
   "assistant.entries.list": { from: "program", params: "AssistantEntriesParams", result: "AssistantEntriesResult" },
+  "assistant.rulebooks.list": { from: "program", params: "AssistantRulebooksListParams", result: "AssistantRulebooksListResult" },
+  "assistant.entries.write": { from: "program", params: "AssistantEntriesWriteParams", result: "AssistantEntriesWriteResult" },
+  "assistant.entries.withdraw": { from: "program", params: "AssistantEntriesWithdrawParams", result: "AssistantEntriesWithdrawResult" },
   "assistant.event": { from: "program", params: "AssistantEventParams", result: "AssistantEventResult" },
   "assistant.gate_rules": { from: "hub", params: "AssistantGateRulesParams", result: "AssistantGateRulesResult" },
   "event.assistant.entries.changed": { from: "hub", params: "AssistantEntriesChangedEvent", event: true },

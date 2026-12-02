@@ -30,8 +30,9 @@ const (
 	maxOptionDescBudget  = 800   // runes of all option descriptions of one question
 	maxDialogRunes       = 2000  // runes of a screen dialog's detail and question
 	maxDialogOptions     = 8     // option buttons of a screen dialog
-	maxScreenRunes       = 2500  // runes of the terminal screen kept
-	maxScreenLineRunes   = 300   // runes per terminal line
+	maxScreenRunes       = 2500  // runes of the terminal screen kept in its folded raw panel
+	maxScreenBytes       = 6000  // JSON bytes the laid-out screen may take before it is shrunk (it shares the card)
+	minScreenBytes       = 64    // below this the screen is not what makes the card too big: safeCard's fallback is used
 	maxPermissionReason  = 1000  // runes of a permission's reason
 	maxPlanRunes         = 5000  // runes of a plan shown on its card (clipPlan)
 	maxAnsweredQuestions = 3     // questions shown on an answered card
@@ -55,17 +56,10 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 		return v
 	}
 	open := openPage(v)
-	// The "more" menu every card ends its row of actions with: dismissing it where it can be, and its conversation.
-	menu := func(dismiss bool) botcard.Button {
-		var items []botcard.MenuItem
-		if dismiss {
-			items = append(items, botcard.MenuItem{Label: i18n.T(l, "assistant-feishu_cards.dismiss"), Value: map[string]any{"dismiss": "1"}})
-		}
-		if label, web := v.OpenLabel, v.OpenURL; web != "" {
-			items = append(items, botcard.MenuItem{Label: label, URL: web, PC: botcard.SidebarURL(web)})
-		}
-		return botcard.Overflow(val(nil), items...)
-	}
+	// Callback-only "more" menu for dismissing a question card. Open-conversation links are always rendered as real
+	// open_url buttons (PageBtn), never inside a callback Overflow menu.
+	dismissMenu := botcard.Overflow(val(nil),
+		botcard.MenuItem{Label: i18n.T(l, "assistant-feishu_cards.dismiss"), Value: map[string]any{"dismiss": "1"}})
 	switch ix.Kind {
 	case proto.IxQuestion:
 		c := ixCard(l, v, "assistant-feishu_cards.tag_question", i18n.T(l, "assistant-feishu_cards.question_summary", i18n.Args{"question": firstQuestion(ix)}))
@@ -81,12 +75,13 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 				}
 				bs = append(bs, botcard.Btn(clip(o.Label, 30), style, val(map[string]any{"q": "0", "v": o.Label})))
 			}
-			c.Buttons(append(bs, menu(true))...)
+			c.Buttons(append(bs, dismissMenu)...)
 			c.Form("other", []any{botcard.Input("text", "", i18n.T(l, "assistant-feishu_cards.or_write_answer"), false)},
 				botcard.Submit(i18n.T(l, "assistant-feishu_cards.answer"), submit, "q_submit", val(map[string]any{"q": "0", "free": "1"})))
 			if len(q.Options) > 0 {
 				c.Note(i18n.T(l, "assistant-feishu_cards.answer_by_text"))
 			}
+			c.AppendToLinks(open)
 			return safeCard(l, c, open)
 		} else if len(ix.Questions) > maxFormQuestions {
 			// The submit handler needs an answer to every question, so a form clipped to the first few could never be
@@ -95,7 +90,7 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 			if open != nil {
 				open["type"] = botcard.Primary
 			}
-			return safeCard(l, c.Buttons(open, menu(true)), open)
+			return safeCard(l, c.Buttons(open, dismissMenu), open)
 		} else {
 			var fields []any
 			for i, q := range ix.Questions {
@@ -119,7 +114,7 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 				c.Note(i18n.T(l, "assistant-feishu_cards.answer_by_text"))
 			}
 		}
-		return safeCard(l, c.Buttons(menu(true)), open)
+		return safeCard(l, c.Buttons(open, dismissMenu), open)
 	case proto.IxPlan:
 		c := ixCard(l, v, "assistant-feishu_cards.tag_plan", i18n.T(l, "assistant-feishu_cards.plan_summary"))
 		c.Markdown(botcard.CardMarkdown(clipPlan(ix.Plan, i18n.T(l, "assistant-feishu_cards.plan_clipped"))))
@@ -128,10 +123,10 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 			botcard.Confirm(botcard.Btn(i18n.T(l, "assistant-feishu_cards.approve_run"), botcard.Primary, val(map[string]any{"approve": "1", "mode": "bypassPermissions"})),
 				i18n.T(l, "assistant-feishu_cards.confirm_run_title"), i18n.T(l, "assistant-feishu_cards.confirm_run_text")),
 			botcard.Btn(i18n.T(l, "assistant-feishu_cards.approve_edits"), botcard.Default, val(map[string]any{"approve": "1", "mode": "acceptEdits"})),
-			menu(false),
 		)
 		c.Form("reject", []any{botcard.Input("feedback", "", i18n.T(l, "assistant-feishu_cards.feedback_placeholder"), true)},
 			botcard.Submit(i18n.T(l, "assistant-feishu_cards.send_back"), botcard.Danger, "plan_reject", val(map[string]any{"approve": "0"})))
+		c.AppendToLinks(open)
 		return safeCard(l, c, open)
 	case proto.IxPermission:
 		c := ixCard(l, v, "assistant-feishu_cards.tag_permission", i18n.T(l, "assistant-feishu_cards.permission_summary", i18n.Args{"tool": v.Tool}))
@@ -185,7 +180,9 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 			bs = append(bs, botcard.Confirm(botcard.Btn(clip(label, 20), botcard.Default, val(map[string]any{"allow": "1", "always": "1"})),
 				i18n.T(l, "assistant-feishu_cards.confirm_always_title"), i18n.T(l, "assistant-feishu_cards.confirm_always_text")))
 		}
-		return safeCard(l, c.Buttons(append(bs, menu(false))...), open)
+		c.Buttons(bs...)
+		c.AppendToLinks(open)
+		return safeCard(l, c, open)
 	case proto.IxScreen:
 		summary := i18n.T(l, "assistant-feishu_cards.screen_summary")
 		if v.Terminal {
@@ -211,40 +208,23 @@ func interactionCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView)
 				}
 				bs = append(bs, botcard.Btn(clip(o.Label, 30), botcard.Default, val(map[string]any{"opt": o.Key})))
 			}
-			c.Buttons(append(bs, menu(false))...)
-		} else {
-			screen := ix.Screen
-			lines := strings.Split(screen, "\n")
-			if len(lines) > 20 {
-				lines = lines[len(lines)-20:]
+			c.Buttons(bs...)
+			if !ix.Secret {
+				c.Form("type", []any{botcard.Input("text", "", i18n.T(l, "assistant-feishu_cards.type_placeholder"), false)},
+					botcard.Submit(i18n.T(l, "assistant-feishu_cards.send"), botcard.Primary, "screen_text", val(map[string]any{"typed": "1"})))
+			} else {
+				c.Note(i18n.T(l, "assistant-feishu_cards.secret_in_app"))
 			}
-			for i, line := range lines {
-				if r := []rune(line); len(r) > maxScreenLineRunes {
-					lines[i] = string(r[:maxScreenLineRunes]) + "…"
-				}
-			}
-			screen = strings.Join(lines, "\n")
-			if r := []rune(screen); len(r) > maxScreenRunes {
-				screen = "…\n" + string(r[len(r)-maxScreenRunes:])
-			}
-			c.Markdown("```\n" + strings.ReplaceAll(screen, "```", "'''") + "\n```")
-			c.Buttons(
-				botcard.Btn(i18n.T(l, "assistant-feishu_cards.enter"), botcard.Default, val(map[string]any{"keys": "enter"})),
-				botcard.Btn("Esc", botcard.Default, val(map[string]any{"keys": "esc"})),
-				botcard.Btn("1", botcard.Default, val(map[string]any{"keys": "1"})),
-				botcard.Btn("2", botcard.Default, val(map[string]any{"keys": "2"})),
-				menu(false),
-			)
+			c.AppendToLinks(open)
+			return safeCard(l, c, open)
 		}
-		if !ix.Secret {
-			c.Form("type", []any{botcard.Input("text", "", i18n.T(l, "assistant-feishu_cards.type_placeholder"), false)},
-				botcard.Submit(i18n.T(l, "assistant-feishu_cards.send"), botcard.Primary, "screen_text", val(map[string]any{"typed": "1"})))
-		} else {
-			c.Note(i18n.T(l, "assistant-feishu_cards.secret_in_app"))
-		}
-		return safeCard(l, c, open)
+		// The screen laid out for the card (screen.Reflow): a TUI wraps its rows at the pane's width and the card is
+		// another, so the paragraphs are joined back and the card wraps them. It shares the card with the raw screen
+		// in a folded panel, a button row and a form, so the card is built again with a smaller screen until it fits —
+		// the answer controls must never be dropped by safeCard because the screen was long.
+		return screenCard(l, ix, c, open, val)
 	case proto.IxElicitation:
-		return safeCard(l, elicitationCard(l, ix, v, open, menu(false)), open)
+		return safeCard(l, elicitationCard(l, ix, v, open), open)
 	}
 	return safeCard(l, botcard.NewCard(where, botcard.Grey, "").Subtitle(secondary).Buttons(open), open)
 }
@@ -260,6 +240,71 @@ func clipPlan(plan, note string) string {
 		head = string(r[:maxPlanRunes])
 	}
 	return head + note
+}
+
+// screenCard is the screen card, laid out and measured: the header and summary of c, its buttons, the screen and the
+// raw panel, and the typed-answer form. The screen with the rest of the card has no size the caller can know ahead
+// (a URL in a button, a long agent name), so it is laid out again with a smaller budget until the whole card fits;
+// below minScreenBytes the card is what safeCard makes of it, and the screen is not what took the room.
+func screenCard(l i18n.Lang, ix proto.Interaction, header *botcard.Card, open botcard.Button, val func(map[string]any) map[string]any) *botcard.Card {
+	rawLimit := 2500 // screen.RawScreen // the folded panel shrinks too: a screen of control runes costs 6 bytes a rune in JSON
+	for budget := maxScreenBytes; ; budget /= 2 {
+		c := rebuildCard(header)
+		c.Buttons(
+			botcard.Btn(i18n.T(l, "assistant-feishu_cards.enter"), botcard.Default, val(map[string]any{"keys": "enter"})),
+			botcard.Btn("Esc", botcard.Default, val(map[string]any{"keys": "esc"})),
+			botcard.Btn("1", botcard.Default, val(map[string]any{"keys": "1"})),
+			botcard.Btn("2", botcard.Default, val(map[string]any{"keys": "2"})),
+		)
+		md, kept := screenMarkdown(ix.Screen, budget)
+		if kept && md != "" {
+			md = i18n.T(l, "assistant-feishu_cards.clipped") + "\n\n" + md
+		}
+		c.Markdown(md)
+		c.Collapsible(i18n.T(l, "assistant-feishu_cards.screen_raw"), rawPanel(ix.Screen, rawLimit))
+		if !ix.Secret {
+			c.Form("type", []any{botcard.Input("text", "", i18n.T(l, "assistant-feishu_cards.type_placeholder"), false)},
+				botcard.Submit(i18n.T(l, "assistant-feishu_cards.send"), botcard.Primary, "screen_text", val(map[string]any{"typed": "1"})))
+		} else {
+			c.Note(i18n.T(l, "assistant-feishu_cards.secret_in_app"))
+		}
+		c.AppendToLinks(open)
+		if len(c.JSON()) <= maxCardJSONBytes {
+			return safeCard(l, c, open)
+		}
+		if budget <= minScreenBytes {
+			// The screen is not what took the room (a button's URL, a long name): one last try with the raw panel cut
+			// to a few lines, then whatever safeCard makes of it.
+			if rawLimit > 120 {
+				rawLimit = 120
+				continue
+			}
+			return safeCard(l, c, open)
+		}
+		rawLimit /= 2
+	}
+}
+
+// rawPanel is the whole screen in the folded panel, its tail limited to the last limit runes, fenced; the screen's
+// own backticks cannot end the fence.
+func rawPanel(text string, limit int) string {
+	r := []rune(text)
+	if limit > 0 && len(r) > limit {
+		text = "…\n" + string(r[len(r)-limit:])
+	}
+	return "```\n" + strings.ReplaceAll(text, "```", "'''") + "\n```"
+}
+
+// rebuildCard is a fresh card carrying header's header, summary and any subtitle, but none of its elements: the
+// screen card is built again at a smaller budget without appending to the one it replaces.
+func rebuildCard(header *botcard.Card) *botcard.Card {
+	c := botcard.NewCard("", "", "")
+	if header.Header != nil {
+		h := *header.Header
+		c.Header = &h
+	}
+	c.Config = header.Config // the summary the chat list shows
+	return c
 }
 
 // safeCard returns c, or, when it would still be too big for Feishu after the clipping above, a short card that sends
@@ -300,7 +345,7 @@ var elicitationURLRe = lazyre.New(`(?i)^https?://[^/\\?#@]`)
 
 // elicitationCard is an MCP server asking to authorize (a link) or to fill in a form: what it asks on the card, its
 // link as a button; a form is filled in the app (its values may be secrets), so only its fields' names are shown.
-func elicitationCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView, open, menu botcard.Button) *botcard.Card {
+func elicitationCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView, open botcard.Button) *botcard.Card {
 	var msg, link, host string
 	var fields []string
 	if e := ix.Elicitation; e != nil {
@@ -332,7 +377,7 @@ func elicitationCard(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView,
 		c.Note(i18n.T(l, "assistant-feishu_cards.elicitation_confirm_in_app"))
 		authorize := botcard.LinkBtn(i18n.T(l, "assistant-feishu_cards.elicitation_open"), link)
 		authorize["type"] = botcard.Primary
-		return c.Buttons(authorize, menu)
+		return c.Buttons(authorize, open)
 	}
 	if len(fields) > 0 {
 		c.Note(i18n.T(l, "assistant-feishu_cards.elicitation_fields", i18n.Args{"fields": clip(strings.Join(fields, "、"), 200)}))
@@ -450,12 +495,17 @@ func answeredCardOf(l i18n.Lang, ix proto.Interaction, v assistantwire.AskView, 
 }
 
 // openPage is the button that opens the conversation's page; nil (Card.Buttons leaves it out) when the hub has no
-// http(s) address for it.
+// valid whitespace-free http(s) address with a non-empty hostname.
 func openPage(v assistantwire.AskView) botcard.Button {
-	if v.OpenURL == "" {
+	label, raw := strings.TrimSpace(v.OpenLabel), v.OpenURL
+	if label == "" || raw == "" || strings.ContainsAny(raw, " \t\r\n") {
 		return nil
 	}
-	return botcard.PageBtn(v.OpenLabel, v.OpenURL)
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil
+	}
+	return botcard.PageBtn(label, raw)
 }
 
 func ixWhere(v assistantwire.AskView) string {

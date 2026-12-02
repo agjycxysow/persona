@@ -16,6 +16,8 @@ import { WorkingArcSpinner } from './StatusMotionMarks';
 export struct FloatingToastOverlay {
   @Param reconnecting: boolean = false;
   @Param topOffset: number = 12;
+  @Param dockedBottom: boolean = false;
+  @Param bottomOffset: number = 16;
   @Local private toasts: ToastCenter = toastCenter;
   @Local private env: NativeEnvironment = nativeEnvironment;
 
@@ -62,6 +64,7 @@ export struct FloatingToastOverlay {
             Button(this.toasts.current.actionTitle, { type: ButtonType.Capsule })
               .height(30)
               .padding({ left: 11, right: 11 })
+              .responseRegion({ x: 0, y: -7, width: '100%', height: Tokens.controlBar })
               .fontSize(Tokens.typeCaption)
               .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
               .fontWeight(FontWeight.Bold)
@@ -84,7 +87,7 @@ export struct FloatingToastOverlay {
         .border({ width: PhoneStyle.surfaceEdgeWidth(0.75), color: PhoneStyle.floatingBorder(this.env.dark), radius: Tokens.radiusCapsule })
         .shadow(PhoneStyle.heroElevation(this.env.dark))
         .onClick(() => this.toasts.dismiss())
-        .transition(Motion.slideFade(this.env.reduceMotion, -16))
+        .transition(Motion.slideFade(this.env.reduceMotion, this.dockedBottom ? 16 : -16))
         .id('floating.toast')
       } else if (this.reconnecting) {
         Row({ space: Tokens.spaceS }) {
@@ -103,12 +106,14 @@ export struct FloatingToastOverlay {
         .border({ width: PhoneStyle.surfaceEdgeWidth(0.75), color: PhoneStyle.floatingBorder(this.env.dark), radius: Tokens.radiusCapsule })
         .shadow(PhoneStyle.heroElevation(this.env.dark))
         .hitTestBehavior(HitTestMode.None)
-        .transition(Motion.slideFade(this.env.reduceMotion, -14))
+        .transition(Motion.slideFade(this.env.reduceMotion, this.dockedBottom ? 14 : -14))
         .id('floating.connection')
       }
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: this.topOffset })
+    .padding(this.dockedBottom
+      ? { left: 20, right: 20, bottom: this.bottomOffset }
+      : { left: 20, right: 20, top: this.topOffset })
     .alignItems(HorizontalAlign.Center)
     .hitTestBehavior(HitTestMode.Transparent)
   }

@@ -100,7 +100,7 @@ class ShellPanesTest {
 
     @Test fun settingsPagesTheListMarksOpenBesideIt() {
         // Settings › Assistant and a provider from Settings › Providers: the list's rows compare with these keys.
-        listOf(AssistantSettingsRoute, ModelProviderRoute("example")).forEach { key ->
+        listOf(AssistantSettingsRoute, SavedPromptsRoute, ModelProviderRoute("example")).forEach { key ->
             assertEquals(key.toString(), key, detailOf(listOf(SettingsRoute, key)))
         }
     }
@@ -147,5 +147,16 @@ class ShellPanesTest {
         listOf<NavKey>(AssistantRoute, AgentsRoute, SettingsRoute, MachinesRoute, TodoDetailRoute("todo")).forEach { route ->
             assertFalse(route.toString(), isInboxDestination(route))
         }
+    }
+
+    @Test fun inboxToastDockFollowsOnlyTheVisibleList() {
+        assertTrue(inboxListVisible(hostShown = true, detailOpen = false, twoPanes = false, listHidden = false))
+        assertFalse(inboxListVisible(hostShown = false, detailOpen = false, twoPanes = false, listHidden = false))
+        assertFalse(inboxListVisible(hostShown = true, detailOpen = true, twoPanes = false, listHidden = true))
+        assertTrue("the list remains the dock beside an item", inboxListVisible(
+            hostShown = true, detailOpen = true, twoPanes = true, listHidden = false))
+        assertFalse(inboxListVisible(hostShown = true, detailOpen = true, twoPanes = true, listHidden = true))
+        assertFalse("a settings sheet owns the foreground", inboxListVisible(
+            hostShown = true, detailOpen = false, twoPanes = false, listHidden = false, settingsOpen = true))
     }
 }

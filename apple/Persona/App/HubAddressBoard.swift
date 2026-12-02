@@ -145,7 +145,7 @@ final class HubAddressBoard {
     }
 }
 
-extension HubOutcome {
+nonisolated extension HubOutcome {
     /// The word Connection Details shows for the outcome (#11390): one per outcome, the same set the tally writes
     /// (docs/operations/developing-persona.md). The address the socket is on shows In Use instead, as on Settings › hub
     /// › Addresses.
@@ -158,4 +158,8 @@ extension HubOutcome {
         case .unknown: String(localized: "Unknown [Hub Address]")
         }
     }
+}
+
+nonisolated extension PairProbeError: LocalizedError {
+    var errorDescription: String? { outcome.title }
 }

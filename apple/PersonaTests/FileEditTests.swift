@@ -110,4 +110,16 @@ struct FileEditTests {
         #expect(sent.map { $0["path"] as? String } == ["/w/a 2.txt", "/w/a 3.txt"])
         #expect(sent.allSatisfy { $0["create"] as? Bool == true })
     }
+
+    @Test func saveFailurePrefersHubUserMessageOverGeneric502() async {
+        let um = "Studio 未能完成这次操作。请检查 Studio 上的 Agent 或终端状态，再重试。"
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/machines/m1/files/write") { _ in
+            throw APIError(status: 502, message: "Request failed",
+                           fields: ["code": "internal", "machine_name": "Studio", "user_message": um],
+                           requestID: "r-file-1")
+        }
+        let edit = editModel(hub)
+        #expect(await edit.save("x\n") == .failed("\(um)（HTTP 502，请求 r-file-1）"))
+    }
 }

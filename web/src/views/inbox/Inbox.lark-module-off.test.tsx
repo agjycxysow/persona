@@ -424,10 +424,12 @@ describe("InboxDetail and DraftDialog write gate", () => {
     const larkcliNoDraft = larkcliDraftItem({ agent: undefined });
     await act(async () => root.render(<LarkWriteGate><InboxDetail item={larkcliNoDraft} loaded /></LarkWriteGate>));
     await flush();
-    expect(findButton(host, t("inbox-inboxdetail.ai_draft"))).toBeNull();
+    expect(host.querySelector('[data-handoff-chip="draft"]')).toBeNull();
     expect(host.querySelector("[data-testid='connector-history']")).not.toBeNull();
-    const extBtn = findButton(host, t("inbox-inboxdetail.open_in_feishu"));
-    expect(extBtn).not.toBeNull();
+    // the source's own app is in the item's ⋯ (the quick actions, 2026-12)
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click());
+    const extBtn = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("inbox-inboxdetail.open_in_feishu")));
+    expect(extBtn).toBeTruthy();
     await act(async () => extBtn!.click());
     expect(openSpy).toHaveBeenCalledExactlyOnceWith(larkcliNoDraft.connector!.open_url, "_blank", "noopener,noreferrer");
     expect(replyCalls()).toHaveLength(0);

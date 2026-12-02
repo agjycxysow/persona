@@ -63,6 +63,9 @@ class AppUpdateShotsTest {
             }
         }
         rule.waitForIdle()
+        val general = rule.activity.getString(R.string.settings_home_general)
+        rule.onNode(hasScrollAction()).performScrollToNode(hasText(general))
+        rule.onNodeWithText(general).performClick()
         val about = rule.activity.getString(R.string.settings_home_about)
         rule.onNode(hasScrollAction()).performScrollToNode(hasText(about))
         rule.onNodeWithText(about).performClick()

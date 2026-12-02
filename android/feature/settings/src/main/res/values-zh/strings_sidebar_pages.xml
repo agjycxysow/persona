@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_sidebar_pages_title">整理侧边栏</string>
+    <string name="settings_sidebar_pages_detail">调整排序、分组与收起至「更多」的页面</string>
+    <string name="settings_sidebar_pages_search_aliases">侧边栏 页面 更多 分组 排序 整理 导航</string>
+    <string name="settings_sidebar_pages_default_group">页面</string>
+    <string name="settings_sidebar_pages_reset">恢复默认</string>
+    <string name="settings_sidebar_pages_reset_done">侧边栏已恢复默认</string>
+    <string name="settings_sidebar_pages_in_list">显示在侧边栏</string>
+    <string name="settings_sidebar_pages_in_more">位于「更多」中</string>
+    <string name="settings_sidebar_pages_move_up">上移「%1$s」</string>
+    <string name="settings_sidebar_pages_move_down">下移「%1$s」</string>
+    <string name="settings_sidebar_pages_page_group">调整「%1$s」所属分组</string>
+    <string name="settings_sidebar_pages_move_to_group_title">将「%1$s」移至</string>
+    <string name="settings_sidebar_pages_new_group">新建分组</string>
+    <string name="settings_sidebar_pages_new_group_title">新建侧边栏分组</string>
+    <string name="settings_sidebar_pages_rename_group">重命名「%1$s」</string>
+    <string name="settings_sidebar_pages_rename_group_title">重命名分组</string>
+    <string name="settings_sidebar_pages_rename_blank_hint">留空将恢复默认名称。</string>
+    <string name="settings_sidebar_pages_remove_group">移除「%1$s」</string>
+    <string name="settings_sidebar_pages_group_removed">已移除「%1$s」，其中的页面已恢复至原位置。</string>
+    <string name="settings_sidebar_pages_undo">撤销</string>
+    <string name="settings_sidebar_pages_group_name">分组名称</string>
+    <string name="settings_sidebar_pages_group_empty">暂无页面，可通过页面的分组按钮将页面移入此处。</string>
+    <string name="settings_sidebar_pages_save">保存</string>
+    <string name="settings_sidebar_pages_footer">使用箭头调整页面顺序，通过开关控制页面显示在侧边栏或收起至「更多」，也可按分组整理。日常页面默认显示在侧边栏，其余页面默认归入「更多」；带分组的扩展页面默认最多显示 %1$d 个，其余均可在此按需开启。</string>
+    <string name="settings_sidebar_pages_synced_footer">此排列会自动同步到你的所有设备。</string>
+    <string name="settings_sidebar_pages_local_only">仅保存在本机。更新 Hub 后可跨设备同步。</string>
+    <string name="settings_sidebar_pages_readonly_title">只读设备</string>
+    <string name="settings_sidebar_pages_readonly_detail">当前设备没有修改共享侧边栏设置的权限。</string>
+    <string name="settings_sidebar_pages_readonly_footer">只有拥有完整权限的设备才能修改共享侧边栏设置。</string>
+    <string name="settings_sidebar_pages_sync_error">暂时无法保存到 Hub，改动已先保存在本机。</string>
+    <string name="settings_sidebar_pages_retry">重试</string>
+    <string name="settings_sidebar_pages_unavailable_title">暂无法整理侧边栏</string>
+    <string name="settings_sidebar_pages_unavailable_detail">连接 Hub 后即可跨设备整理侧边栏页面。</string>
+</resources>

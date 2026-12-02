@@ -275,6 +275,8 @@
     <string name="designsystem_model_none_detail">別の名前またはIDで試してください。</string>
     <string name="designsystem_model_use">「%1$s」を使用</string>
     <string name="designsystem_model_use_detail">一覧にないため、このIDで保存します</string>
+    <string name="designsystem_model_invalid_id">モデル ID を入力してください（空白や記号は使えません）。</string>
+    <string name="designsystem_model_suggestion_detail">このモデル ID を使いますか？</string>
     <string name="designsystem_selected">選択済み</string>
     <string name="designsystem_greeting_summary">%1$s。%2$s</string>
     <string name="designsystem_greeting_morning">おはようございます</string>

@@ -23,7 +23,6 @@ func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) 
 	st := todoTestDB(t)
 	s, _ := newQuietServiceOn(t, st)
 	ctx := t.Context()
-	setBlockersTodosV2Flag(t, s, true, false)
 	const pr = "https://github.com/example/repo/pull/61"
 	upstream := newMergeTrainTask(t, s, "Upstream PR", pr)
 	waiter, err := s.createTodo(ctx, "Wait for upstream", "", "conv1", "")
@@ -178,6 +177,10 @@ func TestPRStatusReadsForgeBlockers(t *testing.T) {
 			if count := pullReads.Load(); count != 1 {
 				t.Fatalf("read pull request %d times, want once", count)
 			}
+			if (got.currentHeadReviewed != nil) != (tc.want.State == "open") {
+				t.Fatalf("current-head review observation missing or not applicable: %+v", got)
+			}
+			got.currentHeadReviewed = nil
 			if err != nil || got != tc.want {
 				t.Fatalf("PR status = %+v, %v; want %+v", got, err, tc.want)
 			}

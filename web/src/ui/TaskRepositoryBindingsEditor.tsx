@@ -1,6 +1,6 @@
 // Repositories and their Issue/PR links: the to-do detail shows them as rows (the Agent keeps this store), and editing
 // opens a dialog. The store is metadata only: nothing here creates folders or moves a task's stage.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRepositoryRequestContext as useRequestContext } from "../lib/use-repository-request-context";
 import { t } from "../i18n";
 import { ApiError, errorText } from "../lib/api";
@@ -190,7 +190,7 @@ function RepositoryDraftRow({ row, entry, saved, pending, duplicateAlias, onChan
           onRemove={() => onChange({ links: links.filter((_, i) => i !== index) })} /> : null;
       })}
     </div>
-    <div className="py-2 pr-4 pl-10"><AddLink identity={identity} links={links} saved={saved?.links} pending={pending} unavailable={source?.unavailable} onAdd={(link) => onChange({ links: [...links, link] })} /></div>
+    {identity.provider !== "reference" && <div className="py-2 pr-4 pl-10"><AddLink identity={identity} links={links} saved={saved?.links} pending={pending} unavailable={source?.unavailable} onAdd={(link) => onChange({ links: [...links, link] })} /></div>}
     {source?.unavailable && <SourceNote name={source.name} />}
     {!!saved?.catalog_state && saved.catalog_state !== "current" && <p role="status" data-repository-note className="py-2 pr-4 pl-10 text-submeta leading-snug text-ink-3">
       {t(saved.catalog_state === "removed" ? "task-repositories.catalog_removed" : saved.catalog_state === "identity_changed" ? "task-repositories.identity_changed" : "task-repositories.unlisted")}
@@ -332,6 +332,9 @@ type TodoRepositoryBindingsProps = {
   hideRepoGateBanner?: boolean;
   compactEmpty?: boolean;
   hideWhenEmpty?: boolean;
+  /** While nothing is linked, no section: what to draw instead, given Add repository's action (the classic to-do page's
+   *  "+" chip); nothing until the store has answered. A failed read or a hub without the route draws the section. */
+  emptyAs?: (add: () => void) => ReactNode;
 };
 
 function hasNewPRLinkTitle(previous: Map<string, PRFacts>, current: Map<string, PRFacts>, saved?: TaskRepositorySet) {
@@ -348,7 +351,7 @@ function hasNewPRLinkTitle(previous: Map<string, PRFacts>, current: Map<string, 
 export function TodoRepositoryBindings(props: TodoRepositoryBindingsProps) {
   return <TodoRepositoryBindingsSession key={`${props.owner}:${props.manager}:${props.todoId}`} {...props} />;
 }
-function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [], prStatus, otherPRs, version, todosV2, repoGate, hideRepoGateBanner, compactEmpty = false, hideWhenEmpty = false }: TodoRepositoryBindingsProps) {
+function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [], prStatus, otherPRs, version, todosV2, repoGate, hideRepoGateBanner, compactEmpty = false, hideWhenEmpty = false, emptyAs }: TodoRepositoryBindingsProps) {
   const prByURL = useMemo(() => {
     const facts = new Map<string, PRFacts>();
     if (prStatus) facts.set(normalizedPR(prStatus.url), prStatus);
@@ -461,7 +464,7 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     const load = startRead(versionAtStart);
     let opened = false;
     try {
-      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context), load.promise]);
+      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context, true), load.promise]);
       if (!context.isCurrent() || !latest) return;
       // A version change while this load was pending is newer than what it answered: keep it for the close refresh.
       pendingRefresh.current = versionNow.current !== versionAtStart;
@@ -487,7 +490,7 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     inFlight.current = undefined;
     const load = startRead(versionAtStart);
     try {
-      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context), load.promise]);
+      const [nextCatalog, latest] = await Promise.all([loadRepositoryCatalog(context, true), load.promise]);
       if (!context.isCurrent() || !latest) return;
       pendingRefresh.current = versionNow.current !== versionAtStart;
       setCatalog(nextCatalog); setSaved(latest); setDraft(repositoryDraft(latest.repositories));
@@ -742,7 +745,25 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
     );
   };
   const compactEmptyView = compactEmpty && !unsupported && !error && (!saved || repositories.length === 0);
-  return <section className={compactEmptyView ? "mt-4" : "mt-6"} data-todo-repositories>
+  const editorDialog = <Dialog open={editing} onClose={() => { if (!busy) setEditing(false); }} title={t("task-repositories.manage")} width={480}
+    footer={<>
+      <Button disabled={busy} onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
+      <Button tone="primary" busy={busy} disabled={!catalog || !dirty || !validRepositoryDraft(cleanDraft, identities, saved?.repositories)} onClick={() => void save()}>{t("common.save")}</Button>
+    </>}>
+    <p className="mb-4 text-submeta leading-relaxed text-ink-3">{t("task-repositories.hint")}</p>
+    {catalog && <TaskRepositoryBindingsEditor catalog={catalog} value={draft} snapshots={saved?.repositories} pending={busy} onChange={setDraft} />}
+    {!validRepositoryDraft(cleanDraft, identities, saved?.repositories) && <p role="alert" className="mt-3 text-submeta text-red">{t(duplicateLinks ? "task-repositories.duplicate_link" : "task-repositories.save_invalid")}</p>}
+    {busy && !catalog && <Loading />}
+    {error && <div className="mt-3 space-y-2">
+      <p role="alert" className="text-submeta text-red">{error}</p>
+      <Button tone="quiet" disabled={busy} onClick={() => void reloadForEdit()}>{t("task-repositories.reload")}</Button>
+    </div>}
+  </Dialog>;
+  // The dialog stays in one place whichever is drawn: a failed save turning the chip into the section keeps it open.
+  if (emptyAs && !unsupported && !error && (!saved || repositories.length === 0)) {
+    return <>{saved && emptyAs(() => void openEditor())}{editorDialog}</>;
+  }
+  return <><section className={compactEmptyView ? "mt-4" : "mt-6"} data-todo-repositories>
     {compactEmptyView ? (
       <div
         data-testid="todo-repo-compact-empty"
@@ -800,21 +821,7 @@ function TodoRepositoryBindingsSession({ manager, owner, todoId, legacyPRs = [],
           </>}
       </Group>
     )}
-    <Dialog open={editing} onClose={() => { if (!busy) setEditing(false); }} title={t("task-repositories.manage")} width={480}
-      footer={<>
-        <Button disabled={busy} onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
-        <Button tone="primary" busy={busy} disabled={!catalog || !dirty || !validRepositoryDraft(cleanDraft, identities, saved?.repositories)} onClick={() => void save()}>{t("common.save")}</Button>
-      </>}>
-      <p className="mb-4 text-submeta leading-relaxed text-ink-3">{t("task-repositories.hint")}</p>
-      {catalog && <TaskRepositoryBindingsEditor catalog={catalog} value={draft} snapshots={saved?.repositories} pending={busy} onChange={setDraft} />}
-      {!validRepositoryDraft(cleanDraft, identities, saved?.repositories) && <p role="alert" className="mt-3 text-submeta text-red">{t(duplicateLinks ? "task-repositories.duplicate_link" : "task-repositories.save_invalid")}</p>}
-      {busy && !catalog && <Loading />}
-      {error && <div className="mt-3 space-y-2">
-        <p role="alert" className="text-submeta text-red">{error}</p>
-        <Button tone="quiet" disabled={busy} onClick={() => void reloadForEdit()}>{t("task-repositories.reload")}</Button>
-      </div>}
-    </Dialog>
-  </section>;
+  </section>{editorDialog}</>;
 }
 
 /** Creation remains one POST: the parent sends this optional controlled draft. */
@@ -830,7 +837,7 @@ export function NewTodoRepositoryBindings({ context, value, onChange, pending, o
     if (busy || !context.isCurrent()) return;
     setBusy(true); setError("");
     try {
-      const result = await loadRepositoryCatalog(context);
+      const result = await loadRepositoryCatalog(context, true);
       if (context.isCurrent()) { setCatalog(result); onCatalog?.(result); }
     } catch { if (context.isCurrent()) setError(t("task-repositories.failed")); }
     finally { if (context.isCurrent()) setBusy(false); }

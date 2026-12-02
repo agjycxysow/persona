@@ -77,6 +77,9 @@ internal fun ChatPageOverlays(
     backgroundFiles: SessionFiles?,
     imageLimits: ImageLimits = persona.core.designsystem.LocalHubImageLimits.current.forAgent(session?.agent),
     canUploadPhotos: Boolean = true,
+    eligibilityOf: ((MessageTarget) -> persona.core.domain.rewind.RewindEligibility?)? = null,
+    onEditTarget: ((MessageTarget) -> Unit)? = null,
+    viewingHistory: Boolean = false,
 ) {
     pushedDetail?.let { open ->
         val host = taskHost ?: return@let
@@ -109,7 +112,8 @@ internal fun ChatPageOverlays(
     sheetPlan.value?.takeIf { planSheet.value }?.let { PlanSheet(it, onDismiss = { planSheet.value = false }) }
     ChatMessageActions(key, session, machine, renderStyle, repository, readOnly, composer, messageMenu,
         quoteTarget = quoteTarget, onContext = onContext, onNotice = onNotice, onFork = onFork, rewindMenu = rewindMenu,
-        onDelete = onDelete, imageLimits = imageLimits)
+        onDelete = onDelete, imageLimits = imageLimits, eligibilityOf = eligibilityOf, onEditTarget = onEditTarget,
+        viewingHistory = viewingHistory)
     val context = LocalContext.current
     val resources = LocalResources.current
     viewer.value?.let { request ->
@@ -122,4 +126,23 @@ internal fun ChatPageOverlays(
             photoLimitReached = !composerCanAddPhoto(composer.attachments, imageLimits, canSpill = canSpill),
             imageLimits = imageLimits)
     }
+}
+
+@Composable
+internal fun ChatRouteAttachmentDialog(
+    promptState: MutableState<TaskRouteAttachmentPrompt?>,
+    taskHost: AssistantTaskHost?,
+    res: android.content.res.Resources,
+) {
+    val prompt = promptState.value ?: return
+    persona.core.designsystem.JDialog(
+        onDismiss = { promptState.value = null },
+        title = res.getString(R.string.chat_tasks_route_attachment_title, prompt.title),
+        text = res.getString(R.string.chat_tasks_route_attachment_body),
+        confirm = res.getString(R.string.chat_tasks_route_attachment_persona) to prompt.sendToPersona,
+        dismiss = res.getString(R.string.chat_tasks_route_attachment_task) to {
+            promptState.value = null
+            openTaskChatOrDetail(taskHost, prompt.todoId)
+        },
+    )
 }

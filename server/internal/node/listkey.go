@@ -49,7 +49,8 @@ func listKeySized(list []proto.Session, size int) string {
 		if h := s.Hierarchy; h != nil { // the node's of it: when it began, the parent a blocked runtime child asks for
 			w.b.WriteString("lineage:")
 			w.quote(h.AskingParentSessionID, '/')
-			w.int(unixOf(&h.StartedAt), '\n')
+			w.int(unixOf(&h.StartedAt), '/')
+			w.str(strconv.FormatBool(h.AgentIntroduced), '\n')
 		}
 		if a := s.Aliases(); len(a) > 0 { // the ids its conversation went by, which the manager finds it by (agyaliases.go)
 			w.b.WriteString("aliases:")
@@ -153,14 +154,14 @@ func listKeySized(list []proto.Session, size int) string {
 		w.str(s.CodexRoute, '/')
 		w.str(s.CodexRouteNote, '\n')
 		for _, t := range s.Background {
-			w.str(t.ID, ',')
+			w.str(string(t.ID), ',')
 		}
 		w.str(strconv.FormatBool(s.BackgroundWaiting), ',')
 		w.str(strconv.FormatUint(uint64(s.BackgroundStalledSince), 10), '\n') // a stall that begins or ends changes the row; its time is fixed while it lasts
 		for _, t := range s.BackgroundEnded() {
 			w.b.WriteString("ended:")
-			w.str(t.ID, '/')
-			w.str(t.Status, '/')
+			w.str(string(t.ID), '/')
+			w.str(string(t.Status), '/')
 			w.int(unixOf(t.EndedAt), '\n')
 		}
 		// Workflow journals advance without changing the main transcript's rev, and so do its agents: each one's
@@ -169,15 +170,15 @@ func listKeySized(list []proto.Session, size int) string {
 		// a retried agent replaces its earlier attempt without changing any count (#2323).
 		for _, run := range s.Workflows {
 			w.b.WriteString("workflow:")
-			w.str(run.TaskID, '/')
-			w.str(run.Status, '/')
-			w.quote(run.Phase, '/')
+			w.str(run.TaskID.String(), '/')
+			w.str(string(run.Status), '/')
+			w.quote(run.Phase.String(), '/')
 			w.int(int64(run.AgentsDone), '/')
 			w.int(int64(run.AgentsStarted), '/')
 			w.int(int64(run.AgentsRunning), '/')
 			w.int(int64(run.AgentsFailed), '\n')
 			for _, a := range run.Agents {
-				w.str(a.ID, '/')
+				w.str(a.ID.String(), '/')
 				if a.LatestTool != nil {
 					w.b.WriteString(a.LatestTool.Name)
 				}
@@ -206,7 +207,16 @@ func listKeySized(list []proto.Session, size int) string {
 			w.b.WriteString("plan:")
 			w.int(int64(p.Done), '/')
 			w.int(int64(p.Total), '/')
-			w.quote(p.Current, '\n')
+			if len(p.Items) == 0 {
+				w.quote(p.Current, '\n')
+			} else {
+				w.quote(p.Current, '/')
+				for _, it := range p.Items {
+					w.str(string(it.Status), ':')
+					w.quote(it.Text, ',')
+				}
+				w.b.WriteByte('\n')
+			}
 		}
 		// A subagent's new call shows at once (its card says what it does now, #5602); the list goes out at most once a
 		// second, with the poll. Its model and tokens ride along (#5030).
@@ -285,6 +295,9 @@ func (w *keyWriter) caps(c *proto.SessionCapabilities) {
 	}
 	if c.RewindCode != nil {
 		w.b.WriteString(" rewind_code=" + strconv.FormatBool(*c.RewindCode))
+	}
+	if c.EditInPlace {
+		w.b.WriteString(" edit_in_place=true")
 	}
 	if c.PluginInput {
 		w.b.WriteString(" plugin_input=true")

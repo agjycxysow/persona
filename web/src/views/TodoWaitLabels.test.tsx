@@ -88,10 +88,12 @@ describe("a waiting to-do's row (#11090)", () => {
 
   it("its page says the same in its state pill", () => {
     seed({ todos: [todo("held", "bg", { delivery: { state: "merged", unblock: "user" } }), todo("pr", "ci", { delivery: { state: "pr", unblock: "other" } })], todosLoaded: true, sessions: { m1: sessions }, interactions: [] });
+    // the state under the page's title, in its tone's color (D-6)
     const pill = (id: string) => {
-      const html = renderToStaticMarkup(<TodosView selectedId={id} />);
-      const m = /<span class="(inline-flex h-5\.5[^"]*)">(?:<[^>]*>)*?(?:<\/[^>]*>)*([^<]+)<\/span>/.exec(html);
-      return m ? { className: m[1]!, label: m[2]! } : null;
+      const page = document.createElement("div");
+      page.innerHTML = renderToStaticMarkup(<TodosView selectedId={id} />);
+      const label = page.querySelector("[data-testid=todo-detail-status]");
+      return label ? { className: label.parentElement!.className, label: label.textContent! } : null;
     };
     expect(pill("held")).toEqual({ className: expect.stringContaining("text-attention"), label: t("lib-state-labels.waits_owner") });
     expect(pill("pr")).toEqual({ className: expect.stringContaining("text-ink-2"), label: t("lib-state-labels.waits_delivery") });

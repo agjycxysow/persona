@@ -88,9 +88,9 @@ func (e *engine) PhotoAdd(rawID string, u PhotoUpload, queue bool) (Photo, bool,
 	if err := checkPhoto(u); err != nil {
 		return Photo{}, false, err
 	}
-	p, created, err := e.photoAdd(r.ID, u, queue, time.Now())
+	p, created, err := e.photoAdd(string(r.ID), u, queue, time.Now())
 	if created {
-		e.meetingChanged(r.ID, []string{PartPhotos})
+		e.meetingChanged(string(r.ID), []string{PartPhotos})
 	}
 	return p, created, err
 }
@@ -175,11 +175,11 @@ func (e *engine) Photos(rawID string) ([]Photo, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	b, err := e.Store.readPhotos(r.ID)
+	b, err := e.Store.readPhotos(string(r.ID))
 	if err != nil {
 		return nil, 0, err
 	}
-	cited := e.Store.citedPhotos(r.ID)
+	cited := e.Store.citedPhotos(string(r.ID))
 	out := make([]Photo, 0, len(b.Photos))
 	for _, p := range b.Photos {
 		out = append(out, p.Photo(cited))
@@ -231,9 +231,9 @@ func (e *engine) PhotoDelete(rawID string, n int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	deleted, err := e.photoDelete(r.ID, n)
+	deleted, err := e.photoDelete(string(r.ID), n)
 	if deleted {
-		e.meetingChanged(r.ID, []string{PartPhotos})
+		e.meetingChanged(string(r.ID), []string{PartPhotos})
 	}
 	return deleted, err
 }
@@ -326,13 +326,13 @@ func (e *engine) photoUncite(r *Recording, n int, listed bool) error {
 	}
 	st := e.Store
 	cited := false
-	m, err := st.ReadMinutes(r.ID)
+	m, err := st.ReadMinutes(string(r.ID))
 	switch {
 	case err == nil && minutesPhotos(m)[n]:
 		dropPhotos(m, func(p int) bool { return p == n })
 		m.Version = max(m.Version, r.MinutesVersion) + 1
 		m.Markdown = e.renderMinutes(m, r.StartedAt, st.Zone(), meetingSpeakersOf(r.Conv))
-		if wrote, err := st.putMinutes(r.ID, m); err != nil {
+		if wrote, err := st.putMinutes(string(r.ID), m); err != nil {
 			return err
 		} else if !wrote {
 			return ErrNotFound
@@ -341,9 +341,9 @@ func (e *engine) photoUncite(r *Recording, n int, listed bool) error {
 	case err == nil:
 		// A repeat (the photo listed still, or not): the delete it repeats may have stopped after minutes.json, before
 		// minutes.md or meta.json. Finish them from minutes.json, which no longer cites the photo.
-		md, _ := os.ReadFile(st.path(KindRecording, r.ID, "minutes.md"))
+		md, _ := os.ReadFile(st.path(KindRecording, string(r.ID), "minutes.md"))
 		if string(md) != strings.TrimSpace(m.Markdown)+"\n" || r.MinutesVersion < m.Version {
-			if wrote, err := st.putMinutes(r.ID, m); err != nil {
+			if wrote, err := st.putMinutes(string(r.ID), m); err != nil {
 				return err
 			} else if !wrote {
 				return ErrNotFound
@@ -357,11 +357,16 @@ func (e *engine) photoUncite(r *Recording, n int, listed bool) error {
 	if !e.photosRemake(r) && !cited {
 		return nil
 	}
-	if err := st.putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+	if cited {
+		if now := e.now().UTC(); r.Complete && now.After(r.Updated) {
+			r.Updated = now
+		}
+	}
+	if err := st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 		return err
 	}
 	if cited {
-		st.notify(KindRecording, r.ID, "summary")
+		st.notify(KindRecording, string(r.ID), "summary")
 	}
 	return nil
 }
@@ -372,7 +377,7 @@ func (e *engine) photosRemakeMinutes(r *Recording) error {
 	if !e.photosRemake(r) {
 		return nil
 	}
-	return e.Store.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return e.Store.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
 // photosRemake has recording r's minutes made again after a photo was added or deleted (remakeQuiet); whether r
@@ -398,7 +403,7 @@ func (e *engine) remakeQuiet(r *Recording) bool {
 			r.MinutesQuiet = r.MinutesAsks
 		}
 	case MinutesReady, MinutesFailed:
-		if !e.Store.hasMinutes(r.ID) {
+		if !e.Store.hasMinutes(string(r.ID)) {
 			return false // never written: nothing to make again
 		}
 		remakeMinutes(r)
@@ -417,9 +422,9 @@ func (e *engine) photoUpdate(rawID string, fn func(b *photoBook, r *Recording) (
 	if err != nil {
 		return err
 	}
-	rev, err := e.photoUpdateLocked(r.ID, fn)
+	rev, err := e.photoUpdateLocked(string(r.ID), fn)
 	if rev && err == nil {
-		e.meetingChanged(r.ID, []string{PartPhotos})
+		e.meetingChanged(string(r.ID), []string{PartPhotos})
 	}
 	return err
 }

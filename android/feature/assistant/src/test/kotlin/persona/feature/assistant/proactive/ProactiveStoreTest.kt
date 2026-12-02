@@ -49,7 +49,13 @@ private class FakeHub(
         failWrite?.let { throw it }
         val hub = table.firstOrNull { it.id == task.id }
         if (task.id.isNotBlank() && hub == null) throw IOException("404 no such task")
-        val saved = task.copy(id = task.id.ifBlank { "task_new${ids++}" }, createdBy = hub?.createdBy, lastRun = hub?.lastRun,
+        val effectiveRepeats = if (hub?.repeats == ScheduledTask.CRON && !task.editable().containsKey("cron")) hub.repeats else task.repeats
+        val effectiveCron = when {
+            effectiveRepeats == ScheduledTask.CRON -> task.cron ?: hub?.cron
+            else -> null
+        }
+        val saved = task.copy(id = task.id.ifBlank { "task_new${ids++}" }, repeats = effectiveRepeats, cron = effectiveCron,
+            createdBy = hub?.createdBy, lastRun = hub?.lastRun,
             lastSessionId = hub?.lastSessionId, lastStatus = hub?.lastStatus, lastError = hub?.lastError,
             runMachineId = hub?.runMachineId, runSessionId = hub?.runSessionId, machineId = hub?.machineId,
             sessionId = task.sessionId?.takeIf { it.isNotBlank() && hub?.sessionId == it },
@@ -676,5 +682,100 @@ class ProactiveTextTest {
         assertFalse(TaskDraft("巡检", "看", TaskRepeat.Interval, everyMinutes = 2).valid)
         assertEquals(TaskDraft("周报", "起草周报", TaskRepeat.Daily, null, "17:00", listOf(5), DefaultInterval, true), byPersona.draft())
         assertEquals(TaskDraft("巡检", "看看服务", TaskRepeat.Interval, parseTime(patrol.at), "09:00", emptyList(), 30, true, permissionMode = "auto"), patrol.draft())
+    }
+
+    @Test fun cronTasksAppearInRepeatingAndUpcomingNotOneOff() = runTest {
+        val cronTask = ScheduledTask(
+            id = "cron_monthly", title = "月报", prompt = "整理月报", repeats = ScheduledTask.CRON,
+            cron = "30 9 1 * *", enabled = true, nextRun = "2026-11-02T04:00:00Z",
+        )
+        val store = ProactiveStore(FakeHub(listOf(ci, cronTask, morning)), this, say)
+        store.refresh()
+        assertEquals(listOf("cron_monthly", "morning"), store.state.value.repeating!!.map { it.id })
+        assertEquals(listOf("fu_ci"), store.state.value.oneOff!!.map { it.id })
+        val items = upcoming(say, listOf(cronTask), now, zone)
+        assertEquals(1, items.size)
+        assertEquals(TaskRepeat.Cron, items.single().repeat)
+        assertEquals("每月 1 日 09:30", items.single().detail)
+    }
+
+    @Test fun complexCustomCronPreservesExpressionByteForByteWithoutMarkingDirty() = runTest {
+        val customExpr = "*/15 8-18 * * 1,3,5"
+        val customTask = ScheduledTask(
+            id = "custom_cron", title = "巡检", prompt = "检查告警", repeats = ScheduledTask.CRON,
+            cron = customExpr, enabled = true,
+        )
+        assertNull(parseCronSchedule(customExpr))
+        val opened = customTask.draft()
+        assertEquals(TaskRepeat.Cron, opened.repeat)
+        assertEquals(customExpr, opened.cron)
+        assertTrue(opened.valid)
+        assertTrue(opened.sameAs(customTask.draft()))
+
+        val hub = FakeHub(listOf(customTask))
+        val store = ProactiveStore(hub, this, say)
+        store.refresh()
+        val edited = opened.copy(title = "核心巡检", prompt = "检查核心告警")
+        assertTrue(store.save(TaskChange.Edit("custom_cron", opened, edited)).isSuccess)
+        val written = hub.writes.single()
+        assertEquals(ScheduledTask.CRON, written.repeats)
+        assertEquals(customExpr, written.cron)
+        assertNull(written.at)
+        assertNull(written.time)
+        assertTrue(written.weekdays.isEmpty())
+        assertEquals(0, written.everyMinutes)
+        assertEquals(customExpr, written.editable()["cron"].toString().trim('"'))
+    }
+
+    @Test fun switchingBetweenDailyAndCronClearsExclusiveFieldsAndLegacyCronRule() = runTest {
+        val hub = FakeHub(listOf(morning))
+        val store = ProactiveStore(hub, this, say)
+        store.refresh()
+        val fromDaily = morning.draft()
+        val toCron = fromDaily.repeating(TaskRepeat.Cron, now, zone)
+        assertEquals(DefaultCronExpression, toCron.cron)
+        assertTrue(toCron.valid)
+        assertTrue(store.save(TaskChange.Edit("morning", fromDaily, toCron)).isSuccess)
+
+        val savedCron = hub.writes.last()
+        assertEquals(ScheduledTask.CRON, savedCron.repeats)
+        assertEquals(DefaultCronExpression, savedCron.cron)
+        assertNull(savedCron.time)
+        assertTrue(savedCron.weekdays.isEmpty())
+        assertEquals(0, savedCron.everyMinutes)
+        assertNull(savedCron.at)
+
+        // Switching back from Cron to Daily must send cron = "" so the server clears keepLegacyCronRule.
+        val currentCron = store.state.value.task("morning")!!
+        val fromCron = currentCron.draft()
+        val backToDaily = fromCron.repeating(TaskRepeat.Daily, now, zone).copy(time = "08:30", weekdays = listOf(1, 3, 5))
+        assertTrue(store.save(TaskChange.Edit("morning", fromCron, backToDaily)).isSuccess)
+        val writtenDaily = hub.writes.last()
+        assertEquals(ScheduledTask.DAILY, writtenDaily.repeats)
+        assertEquals("", writtenDaily.cron)
+        assertEquals("", writtenDaily.editable()["cron"].toString().trim('"'))
+        assertEquals(ScheduledTask.DAILY, store.state.value.task("morning")!!.repeats)
+        assertNull(store.state.value.task("morning")!!.cron)
+    }
+
+    @Test fun togglingCronTaskAndLostResponseRecoveryKeepCronIntact() = runTest {
+        val cronTask = ScheduledTask(
+            id = "cron_alias", title = "每日清理", prompt = "清理缓存", repeats = ScheduledTask.CRON,
+            cron = "@daily", enabled = true,
+        )
+        val hub = FakeHub(listOf(cronTask))
+        val store = ProactiveStore(hub, this, say)
+        store.refresh()
+
+        store.toggle("cron_alias", false)
+        advanceUntilIdle()
+        assertEquals(ScheduledTask.CRON, hub.writes.last().repeats)
+        assertEquals("@daily", hub.writes.last().cron)
+        assertFalse(store.state.value.task("cron_alias")!!.enabled)
+
+        val opened = store.state.value.task("cron_alias")!!.draft()
+        hub.loseAnswer = true
+        assertTrue(store.save(TaskChange.Edit("cron_alias", opened, opened.copy(cron = "0 10 15 * *"))).isSuccess)
+        assertEquals("0 10 15 * *", store.state.value.task("cron_alias")!!.cron)
     }
 }

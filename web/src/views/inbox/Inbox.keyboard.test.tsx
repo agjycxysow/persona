@@ -244,3 +244,34 @@ describe("the opened item and its row by keyboard on a narrow page (audit item 7
     expect(document.activeElement).toBe(host.querySelector('[data-bar-choice="done"]'));
   });
 });
+
+describe("J / K and ? (the Inbox's single keys)", () => {
+  const press = (key: string, target: EventTarget = document.body, over: KeyboardEventInit = {}) =>
+    act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...over })); });
+
+  it("J opens the first row, then the next; K the one before; none while selecting", async () => {
+    press("j");
+    expect(location.pathname).toBe("/inbox/a1");
+    await render("a1");
+    press("j");
+    expect(location.pathname).toBe("/inbox/a2");
+    await render("a2");
+    press("k");
+    expect(location.pathname).toBe("/inbox/a1");
+    await render("a1");
+    // at the top K stays
+    press("k");
+    expect(location.pathname).toBe("/inbox/a1");
+    await act(async () => button("选择")!.click());
+    await flush();
+    press("j");
+    expect(location.pathname).toBe("/inbox/a1");
+  });
+
+  it("? lists the keys", async () => {
+    press("?", document.body, { shiftKey: true });
+    const list = document.querySelector("[data-inbox-keys]");
+    expect(list?.textContent).toContain("J");
+    expect(list?.textContent).toContain(t("inbox-quick.key_background"));
+  });
+});

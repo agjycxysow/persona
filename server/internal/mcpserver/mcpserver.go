@@ -347,6 +347,14 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 		var p struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
+			Meta      struct {
+				ConversationID  string `json:"conversationId"`
+				ConversationID2 string `json:"conversation_id"`
+				CascadeID       string `json:"cascadeId"`
+				CascadeID2      string `json:"cascade_id"`
+				SessionID       string `json:"sessionId"`
+				SessionID2      string `json:"session_id"`
+			} `json:"_meta"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return nil, &rpcError{Code: -32602, Message: err.Error()}
@@ -378,6 +386,15 @@ func handle(ctx context.Context, version string, req request) (any, *rpcError) {
 		// (report_to_supervisor and the todo tools need to know whose call it is: node callerTools).
 		call := map[string]any{"kind": "mcp.call", "away_ok": true, "name": p.Name, "args": p.Arguments,
 			"session_id": sessionID(), "assistant": isAssistant(), "guest": isGuest(), "pane": nodeclient.HookPane(os.Getenv)}
+		if thread := os.Getenv("CODEX_THREAD_ID"); thread != "" {
+			call["codex_thread_id"] = thread
+		}
+		for _, cid := range []string{p.Meta.ConversationID, p.Meta.ConversationID2, p.Meta.CascadeID, p.Meta.CascadeID2, p.Meta.SessionID, p.Meta.SessionID2} {
+			if cid = strings.TrimSpace(cid); cid != "" {
+				call["mcp_conversation_id"] = cid
+				break
+			}
+		}
 		if token := os.Getenv("PERSONA_A2A_TOKEN"); token != "" {
 			call["a2a_token"] = token
 		}
@@ -481,6 +498,9 @@ func listTools(ctx context.Context) (toolSnapshot, error) {
 func listToolsOnce(ctx context.Context, previous toolSnapshot) (toolSnapshot, error) {
 	req := map[string]any{"kind": "mcp.tools", "away_ok": true, "assistant": isAssistant(), "session_id": sessionID(), "guest": isGuest(),
 		"pane": nodeclient.HookPane(os.Getenv), "input": map[string]string{"revision": previous.Revision, "session": previous.Session}}
+	if thread := os.Getenv("CODEX_THREAD_ID"); thread != "" {
+		req["codex_thread_id"] = thread
+	}
 	if token := os.Getenv("PERSONA_A2A_TOKEN"); token != "" {
 		req["a2a_token"] = token
 	}

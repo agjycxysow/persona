@@ -4,7 +4,7 @@ import PersonaWire
 import Testing
 
 /// The token calendar (#9506, docs/server/machines.md "Token usage history"): the steps by rank, where each day and
-/// hour goes, the language's short numbers, and the reads against a hub in memory.
+/// hour goes, its token counts in K / M / B, and the reads against a hub in memory.
 @MainActor
 struct TokenCalendarTests {
     // MARK: Steps
@@ -84,12 +84,14 @@ struct TokenCalendarTests {
 
     // MARK: Words
 
-    @Test func shortNumbersInTheLanguage() {
-        #expect(TokenFormat.short(3_200_000_000, locale: Locale(identifier: "zh-Hans")) == "32亿")
-        #expect(TokenFormat.short(72_900_000, locale: Locale(identifier: "zh-Hans")) == "7290万")
-        #expect(TokenFormat.short(3_200_000_000, locale: Locale(identifier: "en_US")) == "3.2B")
-        #expect(TokenFormat.short(56_700_000_000, locale: Locale(identifier: "ja")) == "567億")
-        #expect(TokenFormat.short(950, locale: Locale(identifier: "en_US")) == "950")
+    /// The calendar's numbers read K / M / B in the test host's Chinese too, never in ten-thousands or hundred-millions
+    /// (docs/design/DESIGN_SYSTEM.md "Token counts", #19301).
+    @Test func tokenCountsReadKMBInChinese() {
+        let kinds = TokenCalendarText.kinds(UsageTokens(input: 3_510_000, cacheWrite: 181_000_000, cacheRead: 5_640_000_000, output: 24_600_000))
+        for want in ["3.51M", "24.6M", "181M", "5.64B"] {
+            #expect(kinds.contains(want), "\(kinds)")
+        }
+        #expect(!kinds.contains("万") && !kinds.contains("亿"), "\(kinds)")
     }
 
     // MARK: Reads

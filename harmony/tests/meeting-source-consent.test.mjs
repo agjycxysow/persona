@@ -118,10 +118,11 @@ test('inviting Persona explains where the text goes and keeps the actual audio d
   assert.equal(page.modePrivacy(false),tr('phone_record_audio_local'));
 });
 
-test('the meeting shows one identified transcript, choosing the device or hub that actually produced each line',()=>{
+test('the meeting shows one identified transcript, choosing the device or hub that actually produced each line',(t)=>{
   const methods=recording.slice(recording.indexOf('  private hasHubTranscription('),recording.indexOf('  @Builder hubTranscription('));
   const View=new Function('return '+stripTypeScriptTypes('class SourceView {'+methods+'}'))();
   const view=new View(),audio=new MeetingHubAudio();
+  t.after(() => audio.clear());
   view.model={hubAudio:audio,room:{latest:'Phone sentence'},entry:{roomRole:'listener',askedTranscription:'hub'}};
   audio.phase='live';audio.latestLine='Hub sentence';audio.caption='Temporary hub words';
   assert.equal(view.currentLine(),'Hub sentence');assert.equal(view.currentCaption(),'Temporary hub words');assert.equal(view.phoneLines(),false);

@@ -160,11 +160,17 @@ extension SlotRow {
     @MainActor private func placeLineItems(states: Bool, model: Bool, todoChip: Bool, cut: Bool) -> some View {
         HStack(spacing: Theme.Space.xs) {
             sourceLabel
+            if highlightPinned {
+                ThemedIcon(Theme.Icon.pinned)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(Theme.accent)
+                    .accessibilityLabel(String(localized: "Pinned [Personal Agent List View fb47db]"))
+            }
             placeText(states: states).lineLimit(1).fixedSize(horizontal: !cut, vertical: false)
             if model, !session.modelShortName.isEmpty {
                 Chip(text: session.modelShortName, look: .outline, compact: true)
             }
-            if let todo = session.todo {
+            if !hideTodoTag, let todo = session.todo {
                 if todoChip {
                     Chip(text: todo.title, symbol: Theme.Icon.todo, look: .outline)
                 } else {
@@ -225,12 +231,23 @@ extension SlotRow {
                 } time: {
                     timeText
                 }
-                if sideUnread?.replacesPreview != true || needsYouPill || stateWords != nil || muted || rowSource != nil {
+                if sideUnread?.replacesPreview != true || needsYouPill || stateWords != nil || highlightReason != nil || highlightPinned || muted || rowSource != nil {
                     HStack(spacing: Theme.Space.xs) {
                         if needsYouPill { needsYouChip }
-                        let detailLine = rowPreview.map { preview in
-                            titleDetail.map { "\($0) · \(preview)" } ?? preview
-                        } ?? placeString
+                        if highlightPinned {
+                            ThemedIcon(Theme.Icon.pinned)
+                                .font(Theme.Font.label)
+                                .foregroundStyle(Theme.accent)
+                                .accessibilityLabel(String(localized: "Pinned [Personal Agent List View fb47db]"))
+                        }
+                        let detailLine: String = {
+                            if let highlightReason {
+                                return rowPreview.map { "\(highlightReason) · \($0)" } ?? highlightReason
+                            }
+                            return rowPreview.map { preview in
+                                titleDetail.map { "\($0) · \(preview)" } ?? preview
+                            } ?? placeString
+                        }()
                         let words = Text(detailLine)
                         (stateWords.map { $0 + Text(verbatim: " · ") + words } ?? words)
                             .font(Theme.Font.caption)

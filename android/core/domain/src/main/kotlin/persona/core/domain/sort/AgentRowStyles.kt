@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import persona.core.contracts.AgentState
 import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
+import persona.core.contracts.api.AgentsDisplayRowStyle
 
 // How the Agents list draws its agents (iOS `AgentRowStyles.swift`, #4338 A9): one of three row styles with the agent's
 // latest words, or Compact List, one line each. One choice, kept in the two stored values iOS keeps it in: the row style,
@@ -29,17 +30,26 @@ enum class AgentRowStyle {
 enum class AgentListDisplay(
     /** The row style it keeps; Compact List keeps the one chosen before it. */
     val style: AgentRowStyle?,
+    /** Contract wire enum for `GET/PUT /api/v1/agents/display-settings` (`row_style`, #18851/#18770). */
+    val displayWire: AgentsDisplayRowStyle,
 ) {
-    Avatar(AgentRowStyle.Avatar),
-    TwoLines(AgentRowStyle.TwoLines),
-    Cards(AgentRowStyle.Cards),
+    Avatar(AgentRowStyle.Avatar, AgentsDisplayRowStyle.Avatar),
+    TwoLines(AgentRowStyle.TwoLines, AgentsDisplayRowStyle.Compact),
+    Cards(AgentRowStyle.Cards, AgentsDisplayRowStyle.Cards),
     /** One line per agent: its mark, its state, the title and the time. */
-    CompactList(null);
+    CompactList(null, AgentsDisplayRowStyle.List);
 
     companion object {
         val Default = Avatar
         /** The display the two stored values make (iOS `init(style:list:)`): Compact List while [list], else the [style]. */
         fun of(style: AgentRowStyle, list: Boolean): AgentListDisplay = if (list) CompactList else entries.first { it.style == style }
+        /** Maps a validated contract [AgentsDisplayRowStyle] value to this domain display choice. */
+        fun fromDisplayWire(value: AgentsDisplayRowStyle): AgentListDisplay = when (value) {
+            AgentsDisplayRowStyle.Avatar -> Avatar
+            AgentsDisplayRowStyle.Compact -> TwoLines
+            AgentsDisplayRowStyle.Cards -> Cards
+            AgentsDisplayRowStyle.List -> CompactList
+        }
     }
 }
 
@@ -151,5 +161,11 @@ interface AgentListDisplaySettings {
     /** Saves `use_herdr_tab_name` on the selected hub and caches the acknowledged value. */
     suspend fun setUseHerdrTabName(enabled: Boolean) {
         throw UnsupportedOperationException("Updating use_herdr_tab_name is unsupported")
+    }
+    /** Selected hub's `hide_agent_introduced_unread` setting; null while unsupported (older hub) or unread. */
+    val hideAgentIntroducedUnread: Flow<Boolean?> get() = kotlinx.coroutines.flow.flowOf(null)
+    /** Saves `hide_agent_introduced_unread` on the selected hub and caches the acknowledged value. */
+    suspend fun setHideAgentIntroducedUnread(enabled: Boolean) {
+        throw UnsupportedOperationException("Updating hide_agent_introduced_unread is unsupported")
     }
 }

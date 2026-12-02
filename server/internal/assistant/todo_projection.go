@@ -30,13 +30,15 @@ import (
 // todoProjection is a list's facts and their views, each ranked within its section; facts[i] and views[i] are the
 // list's i-th row.
 type todoProjection struct {
-	facts        []projection.Facts
-	views        []assistantwire.TodoSummary
-	waits        []*assistantwire.TodoWait
-	sections     []string
-	primaryWaits []*assistantwire.TodoPrimaryWait
-	repos        map[string][]repository.TaskRepository
-	err          error
+	facts         []projection.Facts
+	views         []assistantwire.TodoSummary
+	waits         []*assistantwire.TodoWait
+	sections      []string
+	primaryWaits  []*assistantwire.TodoPrimaryWait
+	taskGateWaits map[string]*assistantwire.CoreTaskWait
+	repos         map[string][]repository.TaskRepository
+	tasksKernel   bool
+	err           error
 }
 
 // todoProjectionOf works out the view of every to-do of list at now. list holds the rows as GET /api/v1/todos lists
@@ -51,6 +53,10 @@ func (s *Service) todoProjectionOf(ctx context.Context, list []listedTodo, now t
 // projectTodoRows is shared by list reads and view rechecks. For a subset, superseded supplies failed-start
 // relationships from the whole list that the subset might not contain.
 func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool, cfg Settings, bounded bool) todoProjection {
+	return s.projectTodoReads(ctx, list, now, superseded, cfg, bounded, true)
+}
+
+func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now time.Time, superseded map[string]bool, cfg Settings, bounded, ranked bool) todoProjection {
 	v2 := cfg.todosV2On()
 	var states map[string]assistantwire.TodoDisplayState
 	var reposByTodo map[string][]repository.TaskRepository
@@ -88,16 +94,23 @@ func (s *Service) projectTodoRows(ctx context.Context, list []listedTodo, now ti
 		}
 	}
 	b.mu.Unlock()
-	p := todoProjection{facts: facts, repos: reposByTodo,
+	p := todoProjection{facts: facts, repos: reposByTodo, tasksKernel: cfg.tasksKernelOn(),
 		views: make([]assistantwire.TodoSummary, len(list)), waits: make([]*assistantwire.TodoWait, len(list)),
 		sections: make([]string, len(list)), primaryWaits: make([]*assistantwire.TodoPrimaryWait, len(list))}
-	projection.VisitRows(facts, now, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
+	visit := projection.VisitRows
+	if !ranked {
+		visit = projection.VisitUnrankedRows
+	}
+	visit(facts, now, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
 		p.views[i], p.waits[i], p.sections[i] = view, wait, section
 		if v2 {
 			p.primaryWaits[i] = todoPrimaryWait(wait, blocker, reposByTodo[list[i].ID])
 		}
 	})
-	if v2 {
+	if p.tasksKernel && !v2 {
+		p.taskGateWaits = s.readTaskGateWaits(ctx, p)
+	}
+	if v2 && ranked {
 		for i := range p.views {
 			if p.views[i].Phase == assistantwire.TodoPhaseDone {
 				list[i].ActiveBlockers = nil
@@ -415,11 +428,11 @@ func (s *Service) resolveBlockerTodos(ctx context.Context, targets map[wireids.T
 			}
 			switch {
 			case todo.Cancelled():
-				target.Status = assistantwire.TodoBlockerTargetCancelled
+				target.Status = assistantwire.TodoBlockerTargetStatusCancelled
 			case todo.closedForGood():
-				target.Status = assistantwire.TodoBlockerTargetDone
+				target.Status = assistantwire.TodoBlockerTargetStatusDone
 			default:
-				target.Status = assistantwire.TodoBlockerTargetOpen
+				target.Status = assistantwire.TodoBlockerTargetStatusOpen
 			}
 		}
 		targets[id] = target
@@ -854,7 +867,11 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 	}
 	if a := t.Ask; a != nil {
 		f.Ask = &projection.Ask{Outcome: a.Outcome, Verdict: a.Verdict, Recommend: a.Recommend, AskedAt: a.AskedAt,
-			Risk: a.Risk, Question: a.Question, Deadline: a.Deadline, Default: a.Default, ForBriefing: a.ForBriefing}
+			Risk: a.Risk, Question: a.Question, Default: a.Default, ForBriefing: a.ForBriefing}
+		if !a.Deadline.IsZero() {
+			d := a.Deadline
+			f.Ask.Deadline = &d
+		}
 		for _, o := range a.Options {
 			f.Ask.Options = append(f.Ask.Options, assistantwire.OwnerAskOption{Label: o.Label, LeadsTo: o.LeadsTo})
 		}

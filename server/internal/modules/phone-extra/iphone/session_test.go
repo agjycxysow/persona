@@ -678,3 +678,56 @@ func TestSimulatorSessionHealthAndReconnect(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestStartPrepareCancelMarksJobCancelled(t *testing.T) {
+	m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+	var once sync.Once
+	entered := make(chan struct{})
+	p.handler = func(l *fakeLink, r request) {
+		if r.Op == opMountDDI {
+			once.Do(func() { close(entered) })
+			return // leave mount_ddi unanswered until Cancel stops the call
+		}
+		l.answer(r, `{"done":"`+r.Op+`"}`)
+	}
+	if err := m.StartPrepare(testUDID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("prepare did not send mount_ddi")
+	}
+	m.Cancel()
+	j := waitJob(t, m)
+	if j.State != JobCancelled || j.Error != "" || j.Code != "" {
+		t.Fatalf("job = %+v, want state=%s without error/code", j, JobCancelled)
+	}
+	if rec, err := m.store.Load(testUDID); err != nil || rec.AutoPrepare {
+		t.Fatalf("record = %+v, err = %v", rec, err)
+	}
+}
+
+func TestStartPrepareTimeoutReportsMountTimeout(t *testing.T) {
+	saved := prepareTimeout
+	prepareTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { prepareTimeout = saved })
+
+	m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+	p.handler = func(l *fakeLink, r request) {
+		if r.Op == opMountDDI {
+			return // time out waiting for mount_ddi
+		}
+		l.answer(r, `{"done":"`+r.Op+`"}`)
+	}
+	if err := m.StartPrepare(testUDID); err != nil {
+		t.Fatal(err)
+	}
+	j := waitJob(t, m)
+	if j.State != JobFailed || j.Code != "timeout" || j.Error != "the developer disk image didn't mount in time" {
+		t.Fatalf("job = %+v, want failed timeout message", j)
+	}
+	if rec, err := m.store.Load(testUDID); err != nil || rec.AutoPrepare {
+		t.Fatalf("record = %+v, err = %v", rec, err)
+	}
+}

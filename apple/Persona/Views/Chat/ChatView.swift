@@ -289,6 +289,8 @@ struct ChatView: View {
     /// A subagent of this session being looked at instead of the main agent (read-only, same message UI).
     @State private var viewing: Subagent?
     @State private var takeoverCoordinator = CodexTakeoverCoordinator()
+    /// In-place message editing and read-only historical branch viewing (#18238).
+    @State private var editBranches = ChatRewindEditController()
     /// This view's claim on its subscriptions and on `visibleSession` (another view of the same chat has its own).
     @State private var owner = UUID()
 
@@ -640,6 +642,7 @@ struct ChatView: View {
         .onChange(of: key) { _, _ in
             offeredNext = nil
             dock = QuestionDockState()
+            editBranches.resetForSessionSwitch()
         }
         // Leaving the conversation (another agent shown in place, the page gone, or hidden in the shell: `onTabVisibility`)
         // leaves the phone's voice chat bound to it with the bar back to it at the top, and coming back takes the bar away
@@ -913,29 +916,46 @@ struct ChatView: View {
     /// message, one work line for what the agent did after it, and the agent's last words before the next message.
     /// The chat's lines, rebuilt only when what they come from changed: the store's blocks, the running turn and
     /// which work lines are open. (Every re-render used to walk the whole history again.)
+    /// Projected active or historical branch view (#18238).
+    private var branchProjection: BranchViewProjection {
+        let activeItems = store.itemsWithBranchGroups
+        let activeFeed = style == .assistant ? ChatLines.drawnFeed(TasksStore.shared.feed(shownKey.sessionID)) : []
+        return editBranches.projection(
+            activeItems: activeItems,
+            activeFeed: activeFeed,
+            tailBranches: store.tailBranches,
+            conversationID: shownKey.sessionID
+        )
+    }
+
     private func currentLines() -> [ChatLine] {
-        let items = store.items
+        let historyActive = editBranches.viewingHistory || editBranches.activeEdit?.optimisticCutItemID != nil
+        let branchView = historyActive ? branchProjection : nil
+        let items = branchView?.visibleItems ?? store.items
         // Frozen: the items up to the snapshot (they are in transcript order); what comes after waits.
-        let cut = frozen.map { f in Self.prefixCount(items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? items.count
-        let allFeed = style == .assistant ? ChatLines.drawnFeed(TasksStore.shared.feed(shownKey.sessionID)) : []
+        let cut = branchView != nil ? items.count : (frozen.map { f in Self.prefixCount(items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? items.count)
+        let allFeed = branchView?.visibleFeed ?? (style == .assistant ? ChatLines.drawnFeed(TasksStore.shared.feed(shownKey.sessionID)) : [])
         let kids = model.childRows(shownKey)
         scratch.childRows = kids
-        let modes = shownModes(until: frozen == nil ? nil : items[..<cut].last(where: { $0.ts != nil })?.ts ?? .distantPast)
+        let modes = branchView?.viewingHistory == true ? [] : shownModes(until: frozen == nil ? nil : items[..<cut].last(where: { $0.ts != nil })?.ts ?? .distantPast)
         let childStamp = kids.map { "\($0.key.path):\($0.rev ?? 0):\($0.state.rawValue):\($0.updatedAt?.timeIntervalSince1970 ?? 0)" }.joined(separator: "|")
+        let branchStamp = "\(editBranches.selectedBranch?.branchID ?? "")|\(editBranches.activeEdit?.optimisticCutItemID ?? "")|\(branchView?.visibleItems.count ?? -1)|\(branchView?.visibleItems.last?.id ?? "")|\(store.branchOverlayVersion)"
         let key = ChatScratch.LinesKey(store: "\(shownKey.machineID)/\(shownKey.sessionID)", version: frozen == nil ? store.version : cut,
-                                       first: items.first?.id, live: frozen == nil ? liveTurnID : frozen?.live, open: openWork,
-                                       runs: openRuns, frozen: frozen, feed: ChatLines.feedKey(allFeed),
-                                       streaming: drawsLive && (frozen.map { !$0.text.isEmpty } ?? liveShown),
+                                       first: items.first?.id, live: branchView?.viewingHistory == true ? nil : (frozen == nil ? liveTurnID : frozen?.live), open: openWork,
+                                       runs: openRuns, frozen: branchView != nil ? nil : frozen, feed: ChatLines.feedKey(allFeed),
+                                       streaming: branchView?.viewingHistory == true ? false : (drawsLive && (frozen.map { !$0.text.isEmpty } ?? liveShown)),
                                        quietAgents: quietSubagents, workflowCalls: workflowCalls,
                                        day: style == .assistant ? Calendar.current.startOfDay(for: .now) : nil,
-                                       supervision: openSupervision, active: shownRoundActive, background: foldsBackground,
+                                       supervision: openSupervision, active: branchView?.viewingHistory == true ? false : shownRoundActive, background: foldsBackground,
                                        foldRoutineRelayReplies: foldRoutineRelayReplies, latestReplyNeedsAttention: latestReplyNeedsAttention,
-                                       closeout: shownCloseout != nil, children: childStamp, modes: modes.map { "\($0.kind)@\($0.at.timeIntervalSince1970)" },
+                                       closeout: branchView?.viewingHistory == true ? false : (shownCloseout != nil), children: childStamp, modes: modes.map { "\($0.kind)@\($0.at.timeIntervalSince1970)" },
                                        turnChanges: showsTurnChanges, cwd: showsTurnChanges ? (session?.cwd ?? "") : "",
-                                       botmuxMode: botmuxMode, botmuxSession: isBotmuxSession)
+                                       botmuxMode: botmuxMode, botmuxSession: isBotmuxSession, branchStamp: branchStamp)
         if scratch.linesKey == key { return scratch.lines }
         var blocks = store.blocks
-        if frozen != nil {
+        if branchView != nil {
+            blocks = ChatStore.rebuild(items, settled: nil).blocks
+        } else if frozen != nil {
             let built = ChatStore.rebuild(Array(items[..<cut]), settled: scratch.frozenSettled)
             scratch.frozenSettled = built.settled
             blocks = built.blocks
@@ -2304,6 +2324,17 @@ struct ChatView: View {
             // inset — at the wrong end once flipped. Not touching it, the list gets no safe area at all (the
             // composer below keeps it off the bottom and the keyboard).
             Color.clear.frame(height: Theme.Size.line)
+            if editBranches.viewingHistory {
+                HistoryBranchBanner(
+                    banner: branchProjection.banner,
+                    loading: editBranches.loadingBranchID != nil,
+                    error: editBranches.branchError,
+                    partial: branchProjection.activePayload?.partial == true,
+                    archivedNotice: editBranches.archivedNotice,
+                    onRetry: { editBranches.retrySelectedBranch(key: shownKey, model: model) },
+                    onReturn: { editBranches.returnToCurrent() }
+                )
+            }
             ChatRegion(name: "ChatTranscript.body") {
                 chatScroll()
                     // What reaches the footer fades out behind it, under everything drawn over the list (#3696).
@@ -2583,7 +2614,15 @@ struct ChatView: View {
         if ref.isForward { return openForwarded(ref) }
         if openContextLink(ref) { return true }
         guard ref.kind == "quote", !ref.msg.isEmpty else { return false }
-        return jumpToMessage(ref.msg, hold: hold)
+        if jumpToMessage(ref.msg, hold: hold) { return true }
+        let msgID = ref.msg
+        Task { @MainActor in
+            if await editBranches.openArchivedItemIfFound(key: shownKey, itemID: msgID, model: model) {
+                try? await Task.sleep(for: .milliseconds(120))
+                _ = jumpToMessage(msgID, hold: hold)
+            }
+        }
+        return false
     }
 
     /// Finds the pending cards' messages in the loaded chat (`CardSource`) and how View in Chat goes to one (#9392).
@@ -2762,6 +2801,10 @@ struct ChatView: View {
             }
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.vertical, Theme.Space.s)
+        } else if editBranches.viewingHistory {
+            HistoryReadOnlyComposer {
+                editBranches.returnToCurrent()
+            }
         } else {
             // No room of its own above: the list's margin at its newest end is the room over its first row (`newestGap`).
             mainFooter
@@ -3166,9 +3209,16 @@ struct ChatView: View {
                 .padding(.bottom, -Theme.Size.line)
                 .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(ChatPin.space)).minY }) { y in startPlaced(at: y) }
                 .id(Self.bottomID)
+            if !editBranches.viewingHistory, let tail = branchProjection.tailDisclosure, let firstBranch = store.tailBranches.first {
+                RewoundTailRow(count: tail.count) {
+                    editBranches.openTailBranch(firstBranch, key: shownKey, model: model)
+                }
+                .flippedBack()
+                .id("rewound-tail-disclosure")
+            }
             // A voice call's captions, the thread's last rows while it is bound here (docs/assistant/voice.md 6.2): they read the
             // call themselves; the page only asks whether one is bound.
-            if viewing == nil, let voice = model.voice, voice.isBound(to: key) {
+            if viewing == nil, !editBranches.viewingHistory, let voice = model.voice, voice.isBound(to: key) {
                 voice.threadTail(key: key, held: frozen != nil)
                     .flippedBack()
                     .id("voice-tail")
@@ -3178,13 +3228,13 @@ struct ChatView: View {
             }
             // Streamed text, the typing line and unsent messages sit at the newest end too: while you read
             // history they wait with the rest, as they were drawn then (`Frozen`).
-            if drawsLive, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
+            if !editBranches.viewingHistory, drawsLive, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
                 ChatLiveText(store: store, held: frozen?.text, hidesBotmuxSentinel: isBotmuxSession && botmuxMode == .decoded)
             }
             // Sent, and the agent not on it yet: the line the new-conversation page showed under the first message
             // (`FirstMessagePending`), where the turn's work line comes in. Without it the chat that took over showed
             // the message a line lower, then pushed it up when the turn began (#1911).
-            if frozen == nil, let phase = sendPhase, phase == .sending || liveTurnID == nil {
+            if !editBranches.viewingHistory, frozen == nil, let phase = sendPhase, phase == .sending || liveTurnID == nil {
                 TypingIndicator(text: phase.label)
                     .flippedBack()
                     .id("send-feedback")
@@ -3192,7 +3242,7 @@ struct ChatView: View {
                     .onAppear { store.traceSendFeedback(phase) }
                     .onChange(of: phase) { _, phase in store.traceSendFeedback(phase) }
                     #endif
-            } else if frozen == nil, startingTurn(pending) {
+            } else if !editBranches.viewingHistory, frozen == nil, startingTurn(pending) {
                 TypingIndicator(text: String(localized: "\(style == .assistant ? model.assistantShownName : (session?.agentLabel ?? "Claude")) is getting ready…"))
                     .flippedBack()
                     .id("starting-turn")
@@ -3201,10 +3251,11 @@ struct ChatView: View {
             // failed with messages sent after it sits before the first of them, among the lines below (#6023). While
             // history is read (`Frozen`) each stays where it was drawn when the freeze began: nothing moves under the
             // reader then (#1243).
+            let activePending = editBranches.viewingHistory ? [] : pending
             let placed = frozen.map { f in
-                ChatLines.placeFrozen(lines, pending.filter { f.pending.contains(ChatLines.frozenKey($0)) }, at: f.failedAt)
+                ChatLines.placeFrozen(lines, activePending.filter { f.pending.contains(ChatLines.frozenKey($0)) }, at: f.failedAt)
             }
-                ?? ChatLines.placeFailed(lines, pending, writtenAt: store.writtenAt)
+                ?? ChatLines.placeFailed(lines, activePending, writtenAt: store.writtenAt)
             ForEach(placed.rest.reversed()) { msg in
                 pendingBubble(msg)
                     #if os(iOS)
@@ -3212,7 +3263,7 @@ struct ChatView: View {
                     #endif
             }
             // The row carries kept messages to every device, even when the transcript has no earlier turns.
-            let kept = keptUndelivered
+            let kept = editBranches.viewingHistory ? [] : keptUndelivered
             ForEach(kept.reversed()) { m in
                 let target = m.heldForComputer ? model.heldTarget(key, m.id, row: session) : nil
                 let offer = HeldRetryOffer(target, m)
@@ -3257,7 +3308,7 @@ struct ChatView: View {
                         #endif
                 }
             }
-            switch ChatLines.placeholder(lines: lines, hasTranscript: !backgroundActivity && !rows.isEmpty,
+            switch ChatLines.placeholder(lines: lines, hasTranscript: !backgroundActivity && (!rows.isEmpty || !store.tailBranches.isEmpty || editBranches.viewingHistory),
                                          hasPending: !kept.isEmpty || !pending.isEmpty || !store.pending.isEmpty || !store.arriving.isEmpty,
                                          hasLiveText: drawsLive && !(frozen?.text ?? store.liveText).isEmpty,
                                          loadedOnce: store.loadedOnce, historyNotFound: store.historyNotFound) {
@@ -3301,7 +3352,12 @@ struct ChatView: View {
 
     /// A message sent from here, not in the transcript yet: its bubble with Retry / Discard when it failed.
     private func pendingBubble(_ msg: PendingMessage) -> some View {
-        PendingBubble(msg: msg, retry: { model.retry(key, msg) }, discard: { model.discard(key, msg) })
+        PendingBubble(
+            msg: msg,
+            sendPhase: PendingBubble.scopedSendPhase(for: msg.id, feedbackID: store.sendFeedback?.id, phase: sendPhase),
+            retry: { model.retry(key, msg) },
+            discard: { model.discard(key, msg) }
+        )
             .chatMark("chat.outbox.\(msg.state).\(msg.id.uuidString)")
             .flippedBack()
             .id(msg.id.uuidString)
@@ -3512,7 +3568,10 @@ struct ChatView: View {
         .rewindDialogs(menu: menu)
         return presented
         // New content while following: back to offset 0 (exact; nothing to estimate).
-        .onChange(of: store.resets) { _, _ in frozen = nil } // the snapshot's items are gone
+        .onChange(of: store.resets) { _, _ in
+            frozen = nil // the snapshot's items are gone
+            editBranches.noteTranscriptChanged(history: store.history, tailID: store.items.last?.id)
+        }
         .onChange(of: follow.holdsBack) { _, holds in
             ChatTrace.shared.note(shownKey, "\(holds ? "hold back" : "let go") mode=\(follow.mode) near=\(follow.near ? 1 : 0) touching=\(follow.touching ? 1 : 0)")
             if !holds {
@@ -3535,7 +3594,11 @@ struct ChatView: View {
         }
         // Following the newest as it streams in folds the chrome too (once the user has taken the list).
         // Not while a tapped header is held in place (`ChatPin`): opening a work line loads its steps.
-        .onChange(of: store.items.count) { _, _ in contentArrived(foldChrome: true) }
+        .onChange(of: store.items.count) { _, _ in
+            contentArrived(foldChrome: true)
+            editBranches.noteTranscriptChanged(history: store.history, tailID: store.items.last?.id)
+            Task { await editBranches.syncBranchOverlayIfNeeded(key: shownKey, store: store, model: model) }
+        }
         .modifier(ChatStreamFollow(store: store) { contentArrived(foldChrome: true) })
         .background { model.voice?.tailFollower(key: key) { contentArrived(foldChrome: false) } } // a voice call's captions, likewise
         // Your own message brings you to the newest — only yours (one typed on the computer, or sent by another session,
@@ -4062,6 +4125,9 @@ struct ChatView: View {
             VStack(alignment: devSession != nil ? .leading : .center, spacing: Theme.Space.xxs) {
                 HStack(spacing: Theme.Space.xs) {
                     Text(shownTitle).font(Theme.Font.heading).lineLimit(1).truncationMode(.tail)
+                    if style == .assistant || session?.assistant == true {
+                        ConversationTopicsInlineBadge(key: key)
+                    }
                     if chevron {
                         ThemedIcon(Theme.Icon.expand).font(Theme.Font.labelStrong).foregroundStyle(.secondary)
                     }
@@ -5206,13 +5272,61 @@ struct ChatView: View {
         }
         if menu.swipeQuotes != (style == .dev) { menu.swipeQuotes = style == .dev }
         // A message that led with comments puts them back over the box as cards, the words in it (iOS; the web does the same).
-        menu.edit = { [model, key] text in
+        let putIntoComposer: (String) -> Void = { [model, key] text in
             if let split = MessageComments.inBubble(text) {
                 model.composerComments[key] = split.comments
                 model.drafts[key] = [split.quote.map { $0.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") }, split.rest]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
             } else {
                 model.drafts[key] = text
+            }
+        }
+        menu.edit = putIntoComposer
+        menu.viewingHistory = { [editBranches] in editBranches.viewingHistory }
+        let eligibilityForItem: (String) -> RewindEditEligibility? = { [model, key] itemID in
+            let chatStore = model.chat(key)
+            let items = chatStore.itemsWithBranchGroups
+            guard let item = items.first(where: { $0.id == itemID }) else { return nil }
+            let localSending = chatStore.pending.contains { $0.state == .sending || $0.state == .waiting }
+                || model.rewinding.contains(key)
+            return RewindEditEligibility.evaluate(
+                session: model.session(key),
+                item: item,
+                items: items,
+                viewerRole: "full",
+                localSending: localSending
+            )
+        }
+        menu.editEligibility = eligibilityForItem
+        menu.editByID = { [model, key, editBranches] itemID, fallbackText in
+            let chatStore = model.chat(key)
+            let items = chatStore.itemsWithBranchGroups
+            guard let session = model.session(key), let item = items.first(where: { $0.id == itemID }),
+                  let eligibility = eligibilityForItem(itemID) else {
+                putIntoComposer(fallbackText)
+                return
+            }
+            if eligibility.actionLabel == .editAsNew {
+                putIntoComposer(fallbackText)
+                return
+            }
+            guard eligibility.actionLabel == .edit else { return }
+            guard eligibility.canEditInPlace else {
+                let reason = eligibility.blockReason?.localizedLabel ?? String(localized: "Not supported [Rewind Edit]")
+                Haptics.attention()
+                model.toast = Toast(String(localized: "Can't edit right now (\(reason))."))
+                return
+            }
+            if item.fullSize != nil, let api = model.api(key.group) {
+                Task { @MainActor in
+                    let full = try? await api.fullItem(key, id: item.id).text
+                    let latestItems = model.chat(key).itemsWithBranchGroups
+                    editBranches.beginEdit(key: key, item: item, items: latestItems, session: session,
+                                           store: model.chat(key), eligibility: eligibility, fullText: full)
+                }
+            } else {
+                editBranches.beginEdit(key: key, item: item, items: items, session: session,
+                                       store: chatStore, eligibility: eligibility)
             }
         }
         menu.fork = { [model, key] itemID in
@@ -5227,6 +5341,11 @@ struct ChatView: View {
         }
         menu.rewindBlock = { [model, key] in
             model.rewinding.contains(key) ? String(localized: "Rewinding") : Rewind.block(model.session(key))
+        }
+        menu.rewindItemBlock = { [model, key] itemID in
+            if model.rewinding.contains(key) { return String(localized: "Rewinding") }
+            guard let eligibility = eligibilityForItem(itemID) else { return Rewind.block(model.session(key)) }
+            return eligibility.canRewind ? "" : (eligibility.blockReason?.localizedLabel ?? Rewind.block(model.session(key)))
         }
         menu.rewindOffer = { [model, key] in Rewind.offer(model.session(key)) }
         menu.session = { [model, key] in model.session(key) }
@@ -5421,6 +5540,7 @@ struct ChatView: View {
         if viewing != nil { model.unsubscribe(shownKey, by: owner); viewing = nil }
         model.unsubscribe(key, by: owner)
         actions.pendingReviewFallback = nil
+        editBranches.resetForSessionSwitch()
         key = next
         entry = nil // a saved place not reached in the last chat is not looked for in this one
         scratch.entryPages = 0
@@ -5507,9 +5627,51 @@ struct ChatView: View {
             LoopTickRow(item: i)
         } else if let from = i.from {
             PeerMessage(item: i, from: from)
+        } else if let edit = editBranches.activeEdit, edit.itemID == i.id {
+            InPlaceEditBubble(
+                text: Binding(
+                    get: { editBranches.activeEdit?.draftText ?? edit.draftText },
+                    set: { editBranches.activeEdit?.draftText = $0 }
+                ),
+                quotes: edit.payload.quotes,
+                confirmNotice: edit.confirmNotice,
+                turnsAfter: edit.turnsAfter,
+                backgroundTurnsAfter: edit.backgroundTurnsAfter,
+                hasImages: edit.payload.hasImages,
+                branchChanged: edit.branchChanged,
+                submitting: edit.submitting,
+                error: edit.error,
+                canSubmit: edit.canSubmit,
+                onCancel: { editBranches.cancelEdit() },
+                onSubmit: {
+                    Task {
+                        await editBranches.submitEdit(
+                            model: model,
+                            items: store.itemsWithBranchGroups,
+                            currentHistory: store.history,
+                            currentTailID: store.items.last?.id
+                        )
+                    }
+                }
+            )
         } else {
             let opening = externalOpening(i)
-            UserBubble(item: i, external: opening?.source, opener: opening?.opener).equatable()
+            let switcher = branchProjection.switchers[i.id]
+            let group = switcher.flatMap { s in
+                store.itemsWithBranchGroups.first(where: { $0.branchGroup?.groupID == s.groupID })?.branchGroup
+            }
+            UserBubble(
+                item: i,
+                external: opening?.source,
+                opener: opening?.opener,
+                branchSwitcher: switcher,
+                onBranchPrev: group.map { g in
+                    { editBranches.navigateVersion(group: g, delta: -1, key: shownKey, model: model) }
+                },
+                onBranchNext: group.map { g in
+                    { editBranches.navigateVersion(group: g, delta: 1, key: shownKey, model: model) }
+                }
+            ).equatable()
         }
     }
 
@@ -5533,7 +5695,14 @@ struct ChatView: View {
         case .recap(let i): RecapCard(item: i)
         case .image(let i):
             if let p = i.image {
-                HStack { if i.role == "user" { Spacer(minLength: 60) }; Base64Image(payload: p).scaledFrame(maxWidth: Theme.Size.box240) }
+                if i.role == "user" {
+                    let row = HStack { Spacer(minLength: 60); Base64Image(payload: p).scaledFrame(maxWidth: Theme.Size.box240) }
+                    row
+                        .messageLongPress(id: i.id) { row }
+                        .messageActionBar(id: i.id, text: "", isUser: true, date: i.ts, starItem: i)
+                } else {
+                    HStack { Base64Image(payload: p).scaledFrame(maxWidth: Theme.Size.box240) }
+                }
             }
         }
     }
@@ -5654,6 +5823,22 @@ struct AttentionNote: View {
         .surface(in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.attention")
+    }
+}
+
+/// The session is live in other engine hosts too (#2576, #17056): its own host owns it, and messages go there only. The
+/// web's `ConflictNote`, the hosts by name.
+struct AlsoOpenNote: View {
+    var hosts: [String]
+
+    static func text(_ hosts: [String]) -> String {
+        let names = hosts.map(MachineEngine.displayName).formatted(.list(type: .and))
+        return String(localized: "Also open in \(names): messages go here only", comment: "A session live in two engines: the others, and that messages go to this one")
+    }
+
+    var body: some View {
+        NoticeBanner(text: Self.text(hosts), tone: .caution, lineLimit: 2)
+            .accessibilityIdentifier("chat.alsoOpen")
     }
 }
 
@@ -6313,6 +6498,11 @@ struct Composer: View, Equatable {
                     model.sendNow(key, text: "继续") // i18n-ignore
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            // Live in another engine too (docs/integrations/engines.md "Host sets"): this one owns it, as the web says.
+            if let s = session, !s.assistant, let hosts = s.alsoOpenIn {
+                AlsoOpenNote(hosts: hosts)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if isMain {
                 // The main conversation: what it still needs, or a refused send (docs/assistant/onboarding.md 4.4, 5.2).
@@ -8768,6 +8958,7 @@ final class ChatScratch {
         var cwd = ""
         var botmuxMode: BotmuxDisplayMode = .decoded
         var botmuxSession = false
+        var branchStamp = ""
     }
     /// What was sent from this chat lately: its transcript copy arriving brings you to the newest, others do not.
     var sentHere: [(id: UUID, text: String)] = []

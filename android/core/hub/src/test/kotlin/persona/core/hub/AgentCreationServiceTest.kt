@@ -308,6 +308,21 @@ class AgentCreationServiceTest {
         }
     }
 
+    /** A start in another engine of the computer's set asks for that host's list (#19313); the default's names none. */
+    @Test fun anEngineHostsListNamesTheHost() = runBlocking {
+        MockWebServer().use { server ->
+            val service = HttpAgentCreationService("hub/pairing", server.url("/").toString(), "test-token", OkHttpClient())
+            server.enqueue(MockResponse().setBody("""{"launchers":[{"name":"claude-sub","source":"paseo"}],"host":"paseo","host_runtime":true}"""))
+            assertEquals(listOf("claude-sub"), service.launcherList("computer", "paseo").launchers.map { it.name })
+            assertEquals("/api/v1/machines/computer/launchers?host=paseo", server.takeRequest().path)
+            for (none in listOf(null, "")) {
+                server.enqueue(MockResponse().setBody("""{"launchers":[{"name":"claude"}]}"""))
+                service.launcherList("computer", none)
+                assertEquals("/api/v1/machines/computer/launchers", server.takeRequest().path)
+            }
+        }
+    }
+
     /** The manager refuses a provider outside the computer's scope before anything starts: its words are the answer, no lookup. */
     @Test fun aStartRefusedForTheProvidersScopeSaysWhy() = runBlocking {
         MockWebServer().use { server ->

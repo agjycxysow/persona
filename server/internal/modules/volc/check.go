@@ -268,6 +268,8 @@ func (pl *Plugin) checkSettings(ctx context.Context, f Form, key string, client 
 		pl.board.put(print, serviceTTS, tts)
 		return wire.SettingsCheckResult{Ok: true}
 	}
+	ctx, cancel := context.WithTimeout(ctx, checkMost)
+	defer cancel()
 	var r probeResult
 	if needASR {
 		r = probe(ctx, client, cred, f, needTTS)
@@ -275,19 +277,22 @@ func (pl *Plugin) checkSettings(ctx context.Context, f Form, key string, client 
 		r.tts = true
 		r.ttsLat, r.ttsErr = probeTTS(ctx, client, cred, f.voice())
 	}
-	if needASR {
-		pl.board.record(print, serviceASR, r.asrErr, r.asrLat, sourceTest)
-	} else {
-		pl.board.put(print, serviceASR, asr)
-	}
-	if r.tts {
-		pl.board.record(print, serviceTTS, r.ttsErr, r.ttsLat, sourceTest)
-	} else if f.readAnswers() {
-		pl.board.put(print, serviceTTS, tts)
+	why := pl.failureText(pl.lang, f, r)
+	if why == "" || print == pl.board.currentPrint() {
+		if needASR {
+			pl.board.record(print, serviceASR, r.asrErr, r.asrLat, sourceTest)
+		} else {
+			pl.board.put(print, serviceASR, asr)
+		}
+		if r.tts {
+			pl.board.record(print, serviceTTS, r.ttsErr, r.ttsLat, sourceTest)
+		} else if f.readAnswers() {
+			pl.board.put(print, serviceTTS, tts)
+		}
 	}
 	pl.logf("settings check: recognition %s, synthesis %s", map[bool]string{true: outcomeOf(r.asrErr, r.asrLat), false: "not tried"}[needASR],
 		map[bool]string{true: outcomeOf(r.ttsErr, r.ttsLat), false: "not tried"}[r.tts])
-	if why := pl.failureText(pl.lang, f, r); why != "" {
+	if why != "" {
 		return wire.SettingsCheckResult{Ok: false, Error: why}
 	}
 	return wire.SettingsCheckResult{Ok: true}
@@ -413,6 +418,9 @@ func (pl *Plugin) statusAction(ctx context.Context, r *ext.UIRequest) (*wire.Act
 	l := pl.uiLang(r)
 	if r.Action != "test" || !pl.cred.set() {
 		return &wire.ActionResult{View: pl.statusView(l)}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	pl.board.mu.Lock()
 	recent := time.Since(pl.board.last) < testInterval

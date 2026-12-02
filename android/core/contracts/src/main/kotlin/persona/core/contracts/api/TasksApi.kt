@@ -10,6 +10,9 @@ import persona.core.contracts.Todo
 /** A confirmed card-scoped dismissal, retaining the token required for a lightweight Undo. */
 data class MessageDraftDismissal(val item: FeedItem, val dismissalId: String)
 
+/** [TasksApi.sessionChanges]: the revision to follow next, and every session added, changed or removed before it. */
+data class SessionChanges(val revision: String, val touched: Set<persona.core.contracts.SessionKey>)
+
 /** One bounded feed range, with its request owner captured before the first page. */
 fun interface FeedPageReader {
     suspend fun read(since: String?, cursor: String?): FeedResponse
@@ -25,6 +28,13 @@ interface TasksApi {
     suspend fun pushIntercepts(): PushInterceptsResponse = PushInterceptsResponse(emptyList())
     /** Exact metadata for a bound agent, independent of the Agents list filter and page. */
     suspend fun taskAgent(key: persona.core.contracts.SessionKey): persona.core.contracts.Session? = null
+    /**
+     * The sessions changed or gone after [since], a revision an earlier answer gave; with no [since], only the current
+     * revision. Bound agents follow `sessions_list` hints with this one changes-only read, re-reading exactly only the
+     * agents it names. Null when the hub has no bounded session list: each agent is then read again on every hint.
+     * Throws [SessionListExpired] when the hub no longer keeps [since].
+     */
+    suspend fun sessionChanges(since: String?): SessionChanges? = null
     suspend fun todos(): List<Todo>
     /** A new to-do (`POST /api/v1/todos`), due at [due] when given (`due_at` or `due_date`: the calendar's tap, #4200). */
     suspend fun createTodo(title: String, notes: String = "", due: persona.core.contracts.TodoDue? = null): Todo = error("createTodo not implemented")

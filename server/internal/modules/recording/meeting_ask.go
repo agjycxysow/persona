@@ -298,7 +298,7 @@ func (s *Recordings) askNow(e *kb.Engine, id, askID string) (recordingwire.LiveA
 // whose turn settles it, and one never sent goes again under the same id.
 func (s *Recordings) settleAsksLocked(e *kb.Engine, rec recordingwire.Recording, l *recordingwire.Live) {
 	id := rec.ID
-	running := s.asks.running[id]
+	running := s.asks.running[string(id)]
 	stale := func(a recordingwire.LiveAsk) bool { return a.State == askPending && running[a.ID] == nil }
 	if !slices.ContainsFunc(l.Asks, stale) {
 		return
@@ -306,10 +306,10 @@ func (s *Recordings) settleAsksLocked(e *kb.Engine, rec recordingwire.Recording,
 	if rec.RoomMeeting() && !e.Store.ReadOnly() {
 		for _, a := range l.Asks {
 			if stale(a) && a.Via != recordingwire.AskViaMaterial {
-				s.askRunLocked(e, id, a) // the room's: taken up again
+				s.askRunLocked(e, string(id), a) // the room's: taken up again
 			}
 		}
-		running = s.asks.running[id]
+		running = s.asks.running[string(id)]
 	}
 	settle := func(asks []recordingwire.LiveAsk) {
 		for i, a := range asks {
@@ -322,7 +322,7 @@ func (s *Recordings) settleAsksLocked(e *kb.Engine, rec recordingwire.Recording,
 	if e.Store.ReadOnly() {
 		return // shown as interrupted; written once it can be
 	}
-	if _, err := writersOf(e).LiveUpdate(id, func(l *recordingwire.Live, _ recordingwire.Recording) error { settle(l.Asks); return nil }); err != nil {
+	if _, err := writersOf(e).LiveUpdate(string(id), func(l *recordingwire.Live, _ recordingwire.Recording) error { settle(l.Asks); return nil }); err != nil {
 		s.logf("recording %s: interrupted questions: %v", id, err)
 	}
 }
@@ -346,7 +346,7 @@ func (s *Recordings) askStart(ctx context.Context, e *kb.Engine, id string, req 
 	if err != nil {
 		return a, nil, err
 	}
-	id = rec.ID
+	id = string(rec.ID)
 	s.settleAsksLocked(e, rec, &l)
 	retry := false
 	var failed recordingwire.LiveAsk

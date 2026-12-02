@@ -157,7 +157,6 @@
   "sidebar_pages_footer": "ドラッグまたは矢印で並べ替えます。ページのメニューで別のグループへ移せます。オフにしたページはサイドバー下部の「その他」に入り、そこから開けます。バッジも表示されます。拡張機能のページはサイドバーに最大{cap}つまで並び、それ以降は「その他」に入ります。常に表示したい場合はここでオンにしてください。",
   "sidebar_pages_reset": "リセット",
   "sidebar_pages_drag": "ドラッグして並べ替え",
-  "sidebar_pages_locked": "常にサイドバーに表示",
   "sidebar_pages_in_list": "サイドバーに表示",
   "sidebar_pages_in_more": "「その他」に表示",
   "sidebar_pages_up": "「{name}」を上へ",
@@ -212,7 +211,11 @@
   "botmux_owner_source": "BotMux を実行しているコンピューターの ~/.botmux/bots.json（ownerUnionId または allowedUsers）か、Feishu / Lark Open Platform で確認できます。",
   "sort_by_activity": "Agents を最近の更新順に並べる",
   "sort_by_activity_hint": "オフでは固定の順序。オンでは最新のアクティビティ順で、ポインターがサイドバーの外にあるときだけ並べ替えます。",
-  "show_agents_filter": "Agents リストにフィルターを表示",
-  "show_agents_filter_hint": "Agents リストに「フィルター」ボタンと条件を表示します。オフにすると非表示になり、適用中のフィルターも解除されます。",
-  "botmux_owner_details": "ボットの所有者としてメッセージを送る"
+  "botmux_owner_details": "ボットの所有者としてメッセージを送る",
+  "keep_seen_unread": "確認済みのエージェントを未確認に残す",
+  "keep_seen_unread_hint": "「未確認」や「完了したばかり」から開いたり確認済みにしたりしたエージェントを、ページを切り替えても消さず確認済みとしてその場に残します。再読み込み、「確認済みを片付ける」、またはフィルター再選択で片付きます。このハブのデバイス間で同期します。",
+  "keep_seen_unread_saving": "未確認リストの設定を保存中…",
+  "hide_agent_introduced_unread": "エージェント開始セッションの未読通知を抑える",
+  "hide_agent_introduced_unread_hint": "エージェント（Codex、Antigravity、Claude、Persona）が開始したセッションの完了通知を省略し、既定で「未読」から非表示にします。承認や質問、エラーはそのまま通知されます。デバイス間で同期されます。",
+  "hide_agent_introduced_unread_saving": "未読フィルター設定を保存中…"
 }

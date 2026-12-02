@@ -3,7 +3,8 @@
 // countdowns, sample age and what the sidebar in views/UsageBars.tsx shows.
 import { useSyncExternalStore } from "react";
 import { formatDate, formatRelative, t as tr } from "../i18n";
-import { api, ApiError } from "./api";
+import { api, ApiError, credentialOwner } from "./api";
+import { USAGE_ALERT_DEFAULT, usageAlertAt } from "./sidebar-usage";
 
 export interface UsageWindow {
   label: string;
@@ -44,6 +45,9 @@ export interface UsageAccount {
   local?: boolean;
   /** Present only for values read from a saved Codex session. Older hubs omit the field. */
   reading_source?: "rollout";
+  /** A local collector named this account's email or plan: the dialog asks GET /api/v1/usage/windows/details for them
+   *  (docs/server/usage-windows.md "Account details"). The values never enter this shared answer. */
+  has_account_details?: boolean;
   sources?: string[];
   /** The computers (by name) that read it (#1907); an older hub only says `local`. */
   machines?: string[];
@@ -60,8 +64,9 @@ export interface UsageAccount {
 export const SAMPLE_MAX_AGE_MS = 3 * 24 * 3600_000;
 /** From this used percentage a bar turns to the caution colour (kept for ultracode quota warnings). */
 export const WARN_PERCENT = 80;
-/** Remaining headroom thresholds (percentage points above protection reserve R): green >= 20, orange >= 5, red < 5. */
-export const REMAINING_OK_HEADROOM = 20;
+/** Remaining headroom thresholds (percentage points above protection reserve R): green from the alert level the user
+ *  chose (lib/sidebar-usage.ts, 20 by default), orange from 5, red below 5. */
+export const REMAINING_OK_HEADROOM = USAGE_ALERT_DEFAULT;
 export const REMAINING_WARN_HEADROOM = 5;
 const POLL_MS = 60_000;
 
@@ -81,14 +86,15 @@ export function protectReserve(protectPercent: number | undefined): number | nul
   return roundPct(100 - protectPercent);
 }
 
-/** Semantic tone from remaining percentage `r` and protection reserve `R` (0 when unprotected),
- *  classified by headroom `h = r - R`: green (--green) when h >= 20, orange (--orange) when 5 <= h < 20, red (--red) when h < 5. */
-export function remainingTone(remaining: number, reserve = 0): RemainingTone {
+/** Semantic tone from remaining percentage `r` and protection reserve `R` (0 when unprotected), classified by headroom
+ *  `h = r - R`: green (--green) when h >= the alert level `okAt` (the user's, 20 by default), orange (--orange) when
+ *  5 <= h < okAt, red (--red) when h < 5. A view drawing tones subscribes with useUsageAlertAt to follow a change. */
+export function remainingTone(remaining: number, reserve = 0, okAt = usageAlertAt()): RemainingTone {
   const r = Number.isFinite(remaining) ? remaining : 0;
   const R = Number.isFinite(reserve) && reserve > 0 ? reserve : 0;
   const h = roundPct(r - R);
   if (h < REMAINING_WARN_HEADROOM) return "red";
-  if (h < REMAINING_OK_HEADROOM) return "orange";
+  if (h < okAt) return "orange";
   return "green";
 }
 
@@ -494,7 +500,7 @@ export function sidebarUsageAccountNeedsAttention(a: UsageAccount): boolean {
 }
 
 /** Whether the sidebar card earns its room: an account or pinned window has left the green headroom band, or a prepaid
- *  balance is empty or unreadable. The bands are the existing remaining-quota semantics (`REMAINING_OK_HEADROOM`,
+ *  balance is empty or unreadable. The bands are the remaining-quota tones (remainingTone: the user's alert level and
  *  `REMAINING_WARN_HEADROOM`) relative to each window's protection reserve, not a second threshold. */
 export function sidebarUsageNeedsAttention(
   accounts: UsageAccount[],
@@ -563,19 +569,56 @@ function publishUsage(accounts: UsageAccount[], ready = usageReady, hidden = usa
   for (const listener of listeners) listener();
 }
 
+/** What POST /api/v1/usage/windows/refresh answers: the ordinary answer plus `details`, the same accounts as the
+ *  details route names them (docs/server/usage-windows.md "Refresh now"). */
+export interface UsageRefresh {
+  accounts: UsageAccount[];
+  hidden_providers?: string[];
+  can_refresh?: boolean;
+  details?: UsageAccount[];
+}
+
+// The poll and Refresh now share one sequence: the newest request decides, whichever kind it is.
+let sequence = 0;
+/** The hub's manager answers Refresh now: its last answer said `can_refresh` (an older one does not). */
+let refreshable = false;
+export const usageCanRefresh = () => refreshable;
+/** The Refresh now in flight, for the credential it was made with: the poll leaves the windows to it meanwhile. */
+let refreshing: { owner: string } | undefined;
+
+function take(r: UsageRefresh) {
+  refreshable = r.can_refresh === true;
+  if (listeners.size) publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders);
+}
+
+/** A Refresh now starts (lib/usage-refresh.ts, which only the usage dialog loads): the poll waits for it, its answer
+ *  counts while it is still the newest request for this credential, and `take` puts that answer in the store. */
+export function startUsageRefresh(owner: string) {
+  const mine = ++sequence;
+  const hold = { owner };
+  refreshing = hold;
+  return {
+    current: () => sequence === mine && owner === credentialOwner(),
+    take,
+    end: () => {
+      if (refreshing === hold) refreshing = undefined;
+    },
+  };
+}
+
 function pollUsage() {
   let dead = false;
-  // The tab coming back to the front can overlap the poll. Only the newest reply counts.
-  let seq = 0;
+  // The tab coming back to the front can overlap the poll or a refresh. Only the newest reply counts.
   const load = () => {
-    if (document.visibilityState !== "visible") return;
-    const mine = ++seq;
-    const current = () => !dead && mine === seq;
-    api<{ accounts?: UsageAccount[]; hidden_providers?: string[] }>("/usage/windows")
-      .then((r) => current() && publishUsage(r.accounts ?? emptyAccounts, true, r.hidden_providers?.map(canonicalUsageProvider) ?? noProviders))
+    if (document.visibilityState !== "visible" || refreshing?.owner === credentialOwner()) return;
+    const mine = ++sequence;
+    const current = () => !dead && mine === sequence;
+    api<UsageRefresh>("/usage/windows")
+      .then((r) => current() && take(r))
       .catch((e: unknown) => {
         if (!current()) return;
         const missing = e instanceof ApiError && e.status === 404;
+        if (missing) refreshable = false;
         publishUsage(missing ? emptyAccounts : usageAccounts.slice(), missing ? false : usageReady, missing ? noProviders : usageHidden);
       });
   };
@@ -597,6 +640,9 @@ function subscribeUsage(listener: () => void) {
     if (listeners.size === 0) {
       stopPolling?.();
       stopPolling = undefined;
+      sequence++;
+      refreshing = undefined;
+      refreshable = false;
       usageAccounts = emptyAccounts;
       usageHidden = noProviders;
       usageReady = false;

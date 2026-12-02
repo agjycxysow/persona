@@ -46,15 +46,18 @@ struct HealthAccessTests {
     private func withLostFlag(probe: @escaping @Sendable () -> Bool, _ body: () async -> Void) async {
         await HealthAccessTestLock.withLock {
             let flag = UserDefaults.standard.object(forKey: askedKey)
+            let savedAvailable = HealthAccess.isHealthDataAvailable
             let savedProbe = HealthAccess.askedByHealthKit
             let enabled = PhoneDataSource.health.isEnabled
             HealthAccess.resetRecoveryForTesting()
             UserDefaults.standard.removeObject(forKey: askedKey)
+            HealthAccess.isHealthDataAvailable = nil
             HealthAccess.askedByHealthKit = probe
             PhoneDataSource.health.isEnabled = true
             defer {
                 HealthAccess.resetRecoveryForTesting()
                 if let flag { UserDefaults.standard.set(flag, forKey: askedKey) } else { UserDefaults.standard.removeObject(forKey: askedKey) }
+                HealthAccess.isHealthDataAvailable = savedAvailable
                 HealthAccess.askedByHealthKit = savedProbe
                 PhoneDataSource.health.isEnabled = enabled
             }
@@ -63,7 +66,7 @@ struct HealthAccessTests {
     }
 
     @Test func healthKitsAnswerRestoresALostFlagAsync() async {
-        guard HKHealthStore.isHealthDataAvailable() else { return } // no Health on this device: .notNeeded
+        guard HKHealthStore.isHealthDataAvailable() else { return } // no Health on this device: .unavailable
         await withLostFlag(healthKitAsked: true) {
             // Directly exercise async lost-flag recovery.
             let recovered = await HealthAccess.recoverLostFlag()
@@ -159,6 +162,28 @@ struct HealthAccessTests {
             #expect(await HealthAccess.recoverLostFlag())
             PhoneDataSource.health.isEnabled = false
             #expect(!PhoneToolRegistry.enabledSpecs().contains { $0.name == "phone_health_summary" })
+        }
+    }
+
+    /// A device without HealthKit (for instance an iPad where `isHealthDataAvailable()` is false) must report
+    /// `.unavailable` (never `.notNeeded`, whose `isUsable` is true) and never announce Health/workout tools.
+    @Test func unavailableDeviceNeverOffersHealthTools() async {
+        await withLostFlag(healthKitAsked: true) {
+            HealthAccess.isHealthDataAvailable = { false }
+            UserDefaults.standard.set(true, forKey: askedKey)
+            PhoneDataSource.health.isEnabled = true
+
+            #expect(HealthAccess.cachedStatus() == .unavailable)
+            #expect(!HealthAccess.cachedStatus().isUsable)
+            #expect(!PhoneDataSource.health.offered(.unavailable))
+            #expect(!PhoneDataSource.health.isActive)
+            #expect(await HealthAccess.request() == .unavailable)
+            #expect(!(await HealthAccess.recoverLostFlag()))
+            #expect(throws: ToolFailure.self) { try HealthAccess.requireAccess() }
+
+            let names = Set(PhoneToolRegistry.enabledSpecs().map(\.name))
+            #expect(!names.contains { $0.hasPrefix("phone_health_") || $0.hasPrefix("phone_workout") })
+            #expect(names.contains("phone_device_info"))
         }
     }
 }

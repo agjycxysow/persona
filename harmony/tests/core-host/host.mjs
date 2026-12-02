@@ -5,21 +5,15 @@ import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import nodeModule from 'node:module';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { helperPath } from '../support/host-replay.mjs';
+
+export { helperPath };
 
 if (typeof nodeModule.registerHooks !== 'function' || typeof nodeModule.stripTypeScriptTypes !== 'function') {
   throw new Error('The ArkTS core tests load the generated codec with module.registerHooks and ' +
     'module.stripTypeScriptTypes, which need Node.js 22.15 or newer (23.5 or newer on the 23 line). This is ' + process.version + '.');
 }
-export const helperPath = process.env.PERSONA_CORE_HOST_REPLAY;
-if (!helperPath) {
-  throw new Error('PERSONA_CORE_HOST_REPLAY is not set. Build the helper with `cargo build --locked -p persona-core-ohos ' +
-    '--example host_replay` in native/app-core and set the variable to target/debug/examples/host_replay there.');
-}
-if (!existsSync(helperPath)) {
-  throw new Error('PERSONA_CORE_HOST_REPLAY names a file that does not exist: ' + helperPath);
-}
-
 const wireUrl = new URL('../../entry/src/main/ets/core/rustcore/Wire.ts', import.meta.url);
 export const wireSource = readFileSync(wireUrl, 'utf8');
 nodeModule.registerHooks({
@@ -162,7 +156,7 @@ export function at(label, check) {
   }
 }
 
-export class HostCore {
+class HostCore {
   #child;
   #pending = Buffer.alloc(0);
   #records = [];
@@ -319,13 +313,11 @@ export class HostCore {
   }
 }
 
-const cores = [];
 export function startCore() {
   const core = new HostCore(helperPath);
-  cores.push(core);
+  after(() => core.kill());
   return core;
 }
-after(() => { for (const core of cores) core.kill(); });
 
 export function requestObject(request) {
   switch (request.kind) {

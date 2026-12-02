@@ -9,8 +9,15 @@
     <string name="settings_sidebar">侧边栏</string>
     <string name="settings_sidebar_separate">分开</string>
     <string name="settings_sidebar_merged">合并</string>
+    <string name="settings_sidebar_auto_hint">未手动选择时会自动适配：平板与展开的折叠屏默认合并，手机默认分开。</string>
+    <string name="settings_sidebar_icons">侧栏图标</string>
+    <string name="settings_sidebar_icons_monochrome">单色</string>
+    <string name="settings_sidebar_icons_colored">彩色</string>
+    <string name="settings_sidebar_icons_hint">单色时侧栏的页面图标保持中性灰色，和以前一样；彩色时每个页面各有一种颜色。仅保存在本机。</string>
     <string name="settings_needs_you_auto_open">进入主对话时自动展开「要你处理」</string>
     <string name="settings_needs_you_auto_open_hint">进入主对话且有待处理事项时自动展开。底部数量胶囊始终保留，可随时手动展开或收起。</string>
+    <string name="settings_return_key_sends">按回车发送</string>
+    <string name="settings_return_key_sends_hint">回车直接发送，Shift + 回车换行</string>
     <string name="settings_agent_icons">Agent 图标</string>
     <string name="settings_agent_icon_backdrop_bare">无底托</string>
     <string name="settings_agent_icon_backdrop_circle">圆形底托</string>

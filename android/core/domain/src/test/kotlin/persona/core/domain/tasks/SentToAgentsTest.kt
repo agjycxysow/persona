@@ -83,4 +83,25 @@ class SentToAgentsTest {
         assertEquals("", SentToAgents.firstLine(" \n\t"))
         assertEquals("one", SentToAgents.firstLine("one\r\ntwo"))
     }
+
+    @Test fun relayedAnswerKeepsSentToAgentsAndBackgroundEventSemanticsUnchanged() {
+        val relayed = item("relayed", "routed", "t1", 100, body = buildJsonObject {
+            put("relay", JsonPrimitive("answer"))
+            put("answer", JsonPrimitive("Option B"))
+            put("text", JsonPrimitive("The user chose this option:\nOption B\n\nGo on with it."))
+        })
+        val feed = listOf(
+            item("card", "task", "t1", 0),
+            persona("handoff", "t1", 8),
+            relayed,
+            user("said", "t1", 200),
+        )
+        assertEquals(false, relayed.sentByPersona)
+        assertEquals(true, relayed.relayedAnswer)
+        assertEquals(setOf("handoff"), takenIn(feed))
+        assertEquals(listOf("card", "relayed", "said"), shown(feed))
+        assertEquals(listOf("handoff"), SentToAgents.sent(feed, "t1").map { it.id })
+        assertEquals(false, AssistantTaskCards.isBackgroundEvent(relayed, inline = false))
+        assertEquals(false, AssistantTaskCards.isBackgroundEvent(relayed, inline = true))
+    }
 }

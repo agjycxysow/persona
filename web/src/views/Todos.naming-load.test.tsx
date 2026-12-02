@@ -66,6 +66,9 @@ it("keeps the same Todo title and notes mounted and saveable after its naming im
     await edit("title", "Unsubmitted title");
     await edit("notes", "Unsubmitted notes");
     expect(writes).toEqual([]);
+    // the classic page loads its workspace naming from its "+" chip (D-6)
+    await act(async () => detail()!.querySelector<HTMLButtonElement>('[data-testid="todo-add-chip-naming"]')!.click());
+    await flush();
     await act(async () => chunk.reject(new TypeError("Failed to fetch dynamically imported module: WorkspaceNaming")));
     await flush();
     expect(detail()).toBe(mounted);

@@ -578,8 +578,10 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 				return fmt.Errorf("personad launch %s: %w", name, err)
 			}
 		}
-		if err := approveClaudeAPIKey(env); err != nil { // apikeyapproval.go: else Claude asks whether to use the key, default No
-			fmt.Fprintf(os.Stderr, "personad launch %s: could not mark the API key as approved for Claude Code: %v\n", name, err)
+		if !crossManagedProfileEnv(env, name, nodeDir) {
+			if err := approveClaudeAPIKey(env); err != nil { // apikeyapproval.go: else Claude asks whether to use the key, default No
+				fmt.Fprintf(os.Stderr, "personad launch %s: could not mark the API key as approved for Claude Code: %v\n", name, err)
+			}
 		}
 	} else {
 		// What the launcher sets replaces the shell's: with both, the agent would read the shell's (the first).
@@ -633,6 +635,7 @@ func Launch(ctx context.Context, name string, args []string, ticket string) erro
 		}
 		argv, env = codexModelSource(argv, env, cwd, home)
 	}
+	env = withOpGuardEnv(env, nodeDir)
 	exe, argv, env, _ = launchExec(agent, exe, argv, env)
 	if agent == "codex" {
 		if err := codexStartCommandLine(argv); err != nil {
@@ -659,7 +662,21 @@ func LaunchWithSecrets(ctx context.Context, ticket string, argv []string) error 
 		return errors.New("personad launch " + argv[0] + ": " + err.Error())
 	}
 	env := append(withoutEnv(os.Environ(), envNames(secrets)), secrets...)
+	env = withOpGuardEnv(env, filepath.Dir(nodeclient.SocketPath()))
 	return osproc.Exec(exe, argv, env)
+}
+
+// crossManagedProfileEnv reports whether CLAUDE_CONFIG_DIR points to another launcher's private Persona profile
+// (<nodeDir>/profiles/<other> with other != launcher), so Launch must not mutate that profile's .claude.json.
+func crossManagedProfileEnv(env []string, launcher, nodeDir string) bool {
+	dir := strings.TrimSpace(envValue(env, "CLAUDE_CONFIG_DIR"))
+	if dir == "" || nodeDir == "" || launcher == "" {
+		return false
+	}
+	profilesRoot := filepath.Join(nodeDir, "profiles")
+	cleanDir := filepath.Clean(dir)
+	owner := filepath.Base(cleanDir)
+	return owner != launcher && sameScopePath(cleanDir, filepath.Join(profilesRoot, owner))
 }
 
 // withProviderToolSearch is clear (what `personad launch` drops from the shell) with ENABLE_TOOL_SEARCH added when env,

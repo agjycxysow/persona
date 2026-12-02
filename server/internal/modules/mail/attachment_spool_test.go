@@ -26,7 +26,7 @@ func TestSaveAttachmentBoundsSpoolAndKeepsIMAPSynchronized(t *testing.T) {
 	}
 	a := msg.Attachments[0]
 	for _, limit := range []int64{0, 64, int64(len(body))} {
-		file, got, err := service.attachment(ctx, "acc_test", uid, "INBOX", a.ID, limit)
+		file, got, err := service.attachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), limit)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,13 +38,13 @@ func TestSaveAttachmentBoundsSpoolAndKeepsIMAPSynchronized(t *testing.T) {
 			t.Fatalf("limit %d: stat %v, read %v, metadata %+v", limit, statErr, readErr, got)
 		}
 	}
-	if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID, 64); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
+	if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), 64); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
 		t.Fatalf("oversized save: %d bytes, %v", len(data), err)
 	}
 	if _, _, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", "1-"+strings.Repeat("0", 64), 64); err == nil || errors.Is(err, ErrAttachmentTooLarge) {
 		t.Fatalf("wrong identity must still be checked: %v", err)
 	}
-	got, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID, int64(len(body)))
+	got, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), int64(len(body)))
 	if err != nil || got != a || string(data) != body {
 		t.Fatalf("exact limit: %+v, %d bytes, %v", got, len(data), err)
 	}

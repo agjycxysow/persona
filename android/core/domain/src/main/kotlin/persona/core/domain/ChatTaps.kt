@@ -72,13 +72,22 @@ data class ChatTaps(
 
 /**
  * The messages sent from here still drawn as bubbles in [session]'s chat: those whose copy is not among the
- * transcript's [items] (an item with the message's id, or one the hub tagged with it).
+ * transcript's [items] (an item with the message's id, or one the hub tagged with it) and not already represented in
+ * the session's [queued] follow-up list.
  */
-fun chatBubbles(outbox: List<OutboxMessage>, session: SessionKey, items: List<Item>): List<OutboxMessage> =
-    outbox.filter { message ->
+@JvmOverloads
+fun chatBubbles(
+    outbox: List<OutboxMessage>,
+    session: SessionKey,
+    items: List<Item>,
+    queued: List<String> = emptyList(),
+): List<OutboxMessage> {
+    val pending = outbox.filter { message ->
         message.session == session &&
             items.none { item -> item.id == message.clientMessageId || MessageEcho.tag(item) == message.clientMessageId }
     }
+    return dedupeQueuedOutbox(pending, queued)
+}
 
 /**
  * Kept messages to draw from the session row, without duplicating a transcript line or a local bubble still drawn for
@@ -90,6 +99,7 @@ fun shownUndelivered(session: Session?, items: List<Item>, drawn: List<OutboxMes
     val landed = items.filter(MessageEcho::candidate).flatMap { item ->
         listOfNotNull(MessageEcho.tag(item), item.id)
     }
-    val skip = (landed + drawn.map { it.clientMessageId }).mapTo(mutableSetOf()) { it.lowercase() }
+    val skip = (landed + drawn.flatMap { listOfNotNull(it.clientMessageId, it.opId) })
+        .mapTo(mutableSetOf()) { it.lowercase() }
     return kept.filter { it.id.lowercase() !in skip }
 }

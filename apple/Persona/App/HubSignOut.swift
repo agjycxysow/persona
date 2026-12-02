@@ -94,7 +94,7 @@ extension AppModel {
         forget(self)
         guard !missed.isEmpty else { return }
         let names = ListFormatter.localizedString(byJoining: missed.map(\.displayName))
-        toast = Toast(String(localized: "Couldn't sign out of \(names). Revoke this device in Settings › Devices on another device."),
+        toast = Toast(String(localized: "Couldn't sign out of \(names). Revoke this device in Devices settings on another device (under Advanced › Devices & Pairing on Apple, or Advanced on Web)."),
                       style: .error)
     }
 

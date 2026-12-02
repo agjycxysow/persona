@@ -66,19 +66,23 @@ registerTestMailbox();
 
 describe("收件箱：列表不会横向滚动", () => {
   // overflow-y alone made the list scroll sideways whenever something inside was wider than the 380px column, cutting
-  // off every card (#3262): the scroller clips x, and a source's long name truncates in its chip instead of widening it.
-  it("clips the x axis on its scroller, and a chip's long name truncates", async () => {
+  // off every card (#3262): the scroller clips x, and a source's long name truncates in its filter's button instead of
+  // widening it.
+  it("clips the x axis on its scroller, and a source's long name truncates in its button", async () => {
     fail = false;
     mailAccounts = [{ id: "a1", email: "a-very-long-mailbox-name-for-the-office@example.com" }];
+    localStorage.setItem("inbox.source", "a1");
     act(() => root.render(<InboxList />));
     await flush();
     const scroller = host.querySelector(".overflow-x-clip");
     expect(scroller).not.toBeNull();
     expect(scroller?.className).toContain("overflow-y-auto");
-    const chip = host.querySelector("button[aria-pressed]");
-    expect(chip?.className).toContain("text-ellipsis");
-    expect(chip?.className).toContain("min-w-0");
-    expect(chip?.className).toContain("max-w-full");
+    const button = host.querySelector<HTMLElement>('[data-filter-menu="source"]')!;
+    expect(button.textContent?.trim()).toBe("a-very-long-mailbox-name-for-the-office");
+    expect(button.className).toContain("min-w-0");
+    expect(button.querySelector("span.truncate")?.textContent).toBe("a-very-long-mailbox-name-for-the-office");
+    expect(button.parentElement?.className).toContain("min-w-0");
+    localStorage.removeItem("inbox.source");
   });
 });
 

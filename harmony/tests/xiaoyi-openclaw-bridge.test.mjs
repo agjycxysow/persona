@@ -89,6 +89,7 @@ function createMockWsServer({ dropAfterInit = false } = {}) {
         if (existing) return Promise.resolve(existing);
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('Timed out waiting for WS message')), timeoutMs);
+          test.after(() => clearTimeout(timer));
           this.waiters.push({
             predicate,
             resolve: (msg) => { clearTimeout(timer); resolve(msg); }
@@ -158,6 +159,7 @@ function createMockWsServer({ dropAfterInit = false } = {}) {
     server,
     connections,
     async listen() {
+      test.after(() => this.close());
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       return `ws://127.0.0.1:${server.address().port}/openclaw/v1/ws/link`;
     },
@@ -278,6 +280,7 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
     setHoldWorking(v) { holdWorking = v; },
     resetMessageSent() { messageSent = false; },
     async listen() {
+      test.after(() => this.close());
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       return `http://127.0.0.1:${server.address().port}`;
     },
@@ -565,6 +568,7 @@ test('OpenClawBridge completes dual-server WebSocket round-trip via Rfc6455WebSo
 
   const silentLogger = { info() {}, warn() {}, error() {} };
   const bridge = new OpenClawBridge(cfg, { logger: silentLogger });
+  test.after(() => bridge.stop());
   bridge.start();
 
   try {
@@ -764,6 +768,7 @@ test('runPreflightCheck validates Hub + live WS stay-open handshake, catches pos
     heartbeatMs: 5000,
     askTimeoutMs: 2000
   }, { logger: silentLogger, stableConnectionMs: 120 });
+  test.after(() => flakyBridge.stop());
   flakyBridge.start();
   try {
     const firstConn = await flakyServer.waitForConnections(1);

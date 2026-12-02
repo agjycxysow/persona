@@ -1,3 +1,5 @@
 {
-  "pi_too": "pi 也可使用"
+  "pi_too": "pi 也可使用",
+  "follow_launcher": "跟随启动器默认",
+  "follow_agents": "跟随 Agents 设置"
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// The assistant and hub a pending provider import belongs to; roster refreshes do not change this identity.
 struct ProviderImportOwner: Hashable {
@@ -923,8 +924,8 @@ struct LauncherDetailSections: View {
             }
             if detail.contextWindow != nil || detail.compactWindow != nil || detail.effort != nil || detail.timeoutMS != nil {
                 Section {
-                    if let w = detail.contextWindow, w > 0 { LabeledContent("Context Window", value: String(localized: "\(LauncherDetail.tokens(w)) tokens")) }
-                    if let c = detail.compactWindow, c > 0 { LabeledContent("Auto-Compact Window", value: String(localized: "\(LauncherDetail.tokens(c)) tokens")) }
+                    if let w = detail.contextWindow, w > 0 { LabeledContent("Context Window", value: String(localized: "\(TokenFormat.count(w)) tokens")) }
+                    if let c = detail.compactWindow, c > 0 { LabeledContent("Auto-Compact Window", value: String(localized: "\(TokenFormat.count(c)) tokens")) }
                     if let e = detail.effort, !e.isEmpty { LabeledContent("Thinking Effort", value: e) }
                     if let t = detail.timeoutMS, t > 0 { LabeledContent("Request Timeout", value: t >= 60_000 ? String(localized: "\(t / 60_000) min [Task Views 135d12]") : String(localized: "\(t / 1000) s")) }
                 } header: { title("Context") }

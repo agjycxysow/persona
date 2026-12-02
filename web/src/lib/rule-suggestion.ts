@@ -6,6 +6,7 @@
 // requests; the view is views/assistant/RuleSuggestionLine.tsx.
 import { t } from "../i18n";
 import { api, ApiError, credentialOwner, enc } from "./api";
+import { TODO_DECISION_SUGGESTION_KINDS, type TodoDecisionSuggestionKind } from "./todo-board-wire";
 
 /** What a suggested rule would cover; empty for `delegate`, whose setting is not per directory. */
 export interface RuleScope {
@@ -20,7 +21,7 @@ export interface RuleScope {
   quote?: string;
 }
 
-export type RuleKind = "plan_start" | "standing_authorization" | "delegate";
+export type RuleKind = TodoDecisionSuggestionKind;
 
 /** The line a card carries. `text` is the hub's sentence, in the request's language. */
 export interface RuleSuggestion {
@@ -48,7 +49,7 @@ export interface RuleCard {
   headers?: Record<string, string>;
 }
 
-const KINDS: readonly string[] = ["plan_start", "standing_authorization", "delegate"];
+const KINDS: readonly string[] = TODO_DECISION_SUGGESTION_KINDS;
 
 /** The suggestion when it is one this page can say everything about: an id to answer, the hub's sentence and a kind
  *  whose rule it knows. Anything else (no field, a kind from a newer hub) draws nothing, and the card is as before. */

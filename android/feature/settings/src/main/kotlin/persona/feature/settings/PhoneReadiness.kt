@@ -21,6 +21,24 @@ internal data class ReadyItem(val id: String, val title: String, val detail: Str
 internal val appDetails = SettingsTarget(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri = true)
 internal val notificationSettings = SettingsTarget(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
 
+/** Essential upfront phone checks (Notifications, channels, local network) vs secondary background/vendor checks. */
+internal fun isPrimaryReadinessItem(item: ReadyItem): Boolean =
+    item.id == "notifications" || item.id.startsWith("channel") || item.id == "local-network"
+
+/**
+ * Splits readiness items so initial onboarding prioritizes Notifications while deferring battery/background/vendor
+ * guidance behind progressive disclosure; Notifications-only and Background-settings views keep their full scopes.
+ */
+internal fun partitionReadinessItems(
+    items: List<ReadyItem>,
+    notificationsOnly: Boolean,
+    backgroundOnly: Boolean,
+): Pair<List<ReadyItem>, List<ReadyItem>> = when {
+    notificationsOnly -> items.filter { it.id == "notifications" || it.id.startsWith("channel") } to emptyList()
+    backgroundOnly -> items to emptyList()
+    else -> items.partition(::isPrimaryReadinessItem)
+}
+
 /**
  * The phone's system, worked out once per system build (#4041). [PhoneReadiness.system] starts up to six `getprop`
  * processes one after another, and the connection asks for it while the app's process starts, with the main thread

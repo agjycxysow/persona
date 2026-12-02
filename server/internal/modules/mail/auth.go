@@ -26,7 +26,7 @@ func (s *Service) oauthToken(ctx context.Context, a *MailAccount) (string, error
 	if a.Auth != AuthOAuth2 {
 		return "", nil
 	}
-	return s.accessToken(ctx, a.ID, a.OAuth)
+	return s.accessToken(ctx, a.ID.String(), a.OAuth)
 }
 
 // loginIMAP authenticates an IMAP client with the account's credentials (token for OAuth accounts).

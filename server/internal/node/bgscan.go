@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,9 @@ var bgMarkers = [][]byte{[]byte("ScheduleWakeup"), []byte("Next wakeup scheduled
 	[]byte(`"name":"Workflow"`), []byte("Workflow launched in background"), []byte(`"name":"Monitor"`), []byte("Monitor started")}
 
 func (n *Node) backgroundTasks(path string) (tasks []proto.BackgroundTask, loop *proto.LoopInfo, goal *proto.GoalInfo, pending bool) {
+	if strings.HasSuffix(path, ".zst") {
+		return nil, nil, nil, false
+	}
 	n.mu.Lock()
 	sc := n.bgScans[path]
 	if sc == nil {
@@ -159,8 +163,7 @@ func (n *Node) bgPlan(path string) *proto.PlanInfo {
 	if sc.pending || sc.meta.Plan == nil {
 		return nil
 	}
-	p := *sc.meta.Plan
-	return &p
+	return sc.meta.Plan.Clone()
 }
 
 // bgReaders are scanBackground's 256 KiB buffers: every session list scans each growing transcript, and a fresh

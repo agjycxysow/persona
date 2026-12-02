@@ -35,7 +35,7 @@ type DayStart func(now time.Time) time.Time
 // Day is the day p names, each of its lines marked as sent by the user when the store's ledger says so. st is the
 // assistant's store: one without the ledger gives the day as it is, SentOrigin "unavailable".
 func Day(ctx context.Context, st any, dayStart DayStart, e *kb.Engine, p assistantwire.KBDayParams) (assistantwire.KBDayResult, error) {
-	messages, prev, next, identity, err := e.DayWithIdentity(p.ID, p.Day)
+	messages, prev, next, identity, err := e.DayWithIdentity(p.ID.String(), p.Day)
 	out := assistantwire.KBDayResult{Day: p.Day, Messages: messages, Prev: prev, Next: next, SentOrigin: "unavailable"}
 	if out.Messages == nil {
 		out.Messages = []kb.DayMessage{}
@@ -64,7 +64,7 @@ func Day(ctx context.Context, st any, dayStart DayStart, e *kb.Engine, p assista
 	// mark a line on each of two separately requested day pages.
 	for _, d := range []time.Time{day.AddDate(0, 0, -1), day.AddDate(0, 0, 1)} {
 		date := d.Format("2006-01-02")
-		ms, _, _, ids, err := e.DayWithIdentity(p.ID, date)
+		ms, _, _, ids, err := e.DayWithIdentity(p.ID.String(), date)
 		if errors.Is(err, kb.ErrNotFound) {
 			continue
 		}

@@ -681,7 +681,7 @@ func (e *engine) AttendingRecordings() []Recording {
 		if !r.Attending() {
 			continue
 		}
-		if l, err := e.Store.readLive(r.ID); err == nil && l.EndFed {
+		if l, err := e.Store.readLive(string(r.ID)); err == nil && l.EndFed {
 			continue
 		}
 		out = append(out, *r)

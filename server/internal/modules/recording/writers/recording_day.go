@@ -294,7 +294,7 @@ func (e *engine) AppendRecording(rawID string, a RecordingAppend) (RecordingAppe
 	}
 	now := e.now()
 	if r.Trimmed() || pastRetention(r.StartedAt, now, e.RecordingDays()) {
-		out.Status = RecordingExpired
+		out.Status = string(RecordingExpired)
 		return out, nil
 	}
 	switch {
@@ -356,7 +356,7 @@ func (e *engine) AppendRecording(rawID string, a RecordingAppend) (RecordingAppe
 	r.Revision = max(r.Revision, a.Revision)
 	r.Next += len(fresh)
 	if after, _ := json.Marshal(r); len(fresh) == 0 && string(before) == string(after) {
-		out.Status = RecordingStored // a retry of what is stored already
+		out.Status = string(RecordingStored) // a retry of what is stored already
 		return out, nil
 	}
 	all := append(segs, add...)
@@ -374,7 +374,7 @@ func (e *engine) AppendRecording(rawID string, a RecordingAppend) (RecordingAppe
 	if err := st.commitRecording(r, all); err != nil {
 		return out, err
 	}
-	out.Status, out.Revision, out.Next, out.Complete = RecordingStored, r.Revision, r.Next, r.Complete
+	out.Status, out.Revision, out.Next, out.Complete = string(RecordingStored), r.Revision, r.Next, r.Complete
 	hour := func(sec float64) time.Time { return hourStart(r.StartedAt.Add(seconds(sec)), zone) }
 	out.Wake = r.Complete && !wasComplete || hour(coverageTo(r)).After(hour(oldTo))
 	for _, sg := range add {
@@ -392,7 +392,7 @@ func (e *engine) AppendRecording(rawID string, a RecordingAppend) (RecordingAppe
 // read), refused when they cannot be read, do not parse, or are not as many as r says it holds: an append must never
 // commit its own batch as the whole day.
 func (s *store) daySegments(r *Recording) ([]RecordingSegment, error) {
-	raw, err := s.recordingRead(r.ID, "segments.json")
+	raw, err := s.recordingRead(string(r.ID), "segments.json")
 	if err != nil {
 		return nil, fmt.Errorf("recording %s: segments: %w", r.ID, err)
 	}

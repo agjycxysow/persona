@@ -114,6 +114,14 @@ class WireCompatibilityTest {
         assertNull(legacyError.delivered)
         assertNull(legacyError.retryable)
         assertNull(legacyError.dialog)
+        assertNull(legacyError.userMessage)
+        assertNull(legacyError.machineName)
+        val explainedError = JsonCodec.decodeFromString<ErrorBody>("""{"error":"failed","code":"internal","machine_name":"Studio","user_message":"Studio couldn't complete this request."}""")
+        assertEquals("Studio", explainedError.machineName)
+        assertEquals("Studio couldn't complete this request.", explainedError.userMessage)
+        val malformedExplained = JsonCodec.decodeFromString<ErrorBody>("""{"error":"failed","code":"internal","machine_name":123,"user_message":false}""")
+        assertNull(malformedExplained.machineName)
+        assertNull(malformedExplained.userMessage)
         assertThrows(SerializationException::class.java) { val _ = JsonCodec.decodeFromString<Session>("""{"session_id":false}""") }
     }
 

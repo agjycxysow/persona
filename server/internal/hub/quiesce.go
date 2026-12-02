@@ -197,6 +197,20 @@ func (g *assistantGate) unregister() (paused bool) {
 	return g.paused
 }
 
+// restartIfRunning signals the running child assistant process to stop gracefully so
+// superviseAssistant restarts it. Returns false when paused or not running (#18578 PR-3).
+func (g *assistantGate) restartIfRunning() bool {
+	g.mu.Lock()
+	cancel := g.cancel
+	canRestart := g.running && !g.paused && cancel != nil
+	g.mu.Unlock()
+	if !canRestart {
+		return false
+	}
+	cancel()
+	return true
+}
+
 // pause stops the running child and keeps it stopped until resume.
 func (g *assistantGate) pause(ctx context.Context) error {
 	g.mu.Lock()

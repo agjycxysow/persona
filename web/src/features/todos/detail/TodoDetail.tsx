@@ -21,20 +21,22 @@ import type { EffectiveDirection } from "../../../lib/todo-effective-direction";
 import { eligibleParentTargets, type ReorganizeDirectionOption, type TodoReorganizeRequest } from "../../../lib/todo-reorganize";
 import { repoCountOf } from "../../../lib/todo-slim-row";
 import { stepsWords } from "../../../lib/todo-steps";
-import { boundThread } from "../../../lib/todo-thread";
-import { openMergePRs, triage } from "../../../lib/todo-triage";
+import { boundThread, todoThreadsOn } from "../../../lib/todo-thread";
+import { openMergePRs, triage, type TriageSection } from "../../../lib/todo-triage";
 import { todoLook, waitOf } from "../../../lib/todo-wait-reason";
 import {
   addTodoExternalPRBlocker,
   cancelTodoBlocker,
   isAutoDone,
   isCancelled,
+  isOverdue,
   makeSessionLookup,
   responsibleOf,
   shownStatus,
   taskNow,
   todoAgentState,
   todoStatus,
+  TODO_STATUS_INFO,
   todoSupervisorLabel,
   unlinkAgentFromTodo,
   unlinkSpaceFromTodo,
@@ -60,11 +62,13 @@ import { TodoAskPanel } from "../../../views/TodoAsk";
 import { prLink, TodoStageBar } from "../../../views/TodoStageBar";
 import { useTodoField } from "../../../views/use-todo-field";
 import { ExternalSourcesEntry } from "../../external-sources/ExternalSourcesEntry";
+import { boardRowStatus } from "../board-row-status";
 import { repoGatePRLook } from "../repo-gate";
 import { TodoCausalTraceSection } from "../TodoCausalTraceSection";
 
 import { askText, ownerCard } from "../ask-text";
 import { RAW_TODO_ID_RE, validateExternalPRUrl } from "./blocker-links";
+import { ADD_CHIP_ORDER, DetailAddChip } from "./DetailAddChip";
 import { DecisionsSection } from "./DecisionsSection";
 import { HeldForBriefing } from "./HeldForBriefing";
 import { TodoDetailActions } from "./TodoDetailActions";
@@ -79,6 +83,7 @@ import { TodoPlanEditor } from "./TodoPlanEditor";
 const TaskBriefPanel = lazy(() => import("../../../views/assistant/TaskBrief").then((m) => ({ default: m.TaskBriefPanel })));
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNaming));
 const TaskBriefHistory = lazy(() => import("../../../views/assistant/TaskBrief").then((m) => ({ default: m.TaskBriefHistory })));
+const TodoTimeline = lazy(() => import("../../../views/todos/TodoTimelineLazy").then((m) => ({ default: m.TodoTimeline })));
 // the question a failed start's tab stopped on, answered on its page (#10365): only for such a failure
 const ShellQuestion = lazy(() => import("../../../views/ShellQuestionCard"));
 export function TodoDetail({
@@ -98,6 +103,7 @@ export function TodoDetail({
   onOpenTodo,
   onDeleteClick,
   todosV2,
+  section,
   allTodos = [],
   parentTodo,
   childTodos = [],
@@ -127,6 +133,7 @@ export function TodoDetail({
   onOpenTodo: (id: string) => void;
   onDeleteClick: () => void;
   todosV2?: boolean;
+  section?: TriageSection;
   allTodos?: readonly Todo[];
   parentTodo?: Todo;
   childTodos?: readonly Todo[];
@@ -196,6 +203,12 @@ export function TodoDetail({
   const [prBlockerBusy, setPrBlockerBusy] = useState(false);
   const [cancellingBlockerId, setCancellingBlockerId] = useState<string | null>(null);
   const [answeredAskKey, setAnsweredAskKey] = useState<string | null>(null);
+  // The classic page's row of "+" chips (D-6): where its empty sections go, and the two it opens on a click.
+  const [chipRow, setChipRow] = useState<HTMLDivElement | null>(null);
+  const [topicOpen, setTopicOpen] = useState(false);
+  const [namingOpen, setNamingOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const threadsOn = useStore((s) => todoThreadsOn(s.features));
   const currentAskKey = todo.ask?.asked_at ? `${todo.id}/${todo.ask.asked_at}` : null;
   const askAnswered = Boolean(currentAskKey && answeredAskKey === currentAskKey);
 
@@ -301,7 +314,7 @@ export function TodoDetail({
     if (unseeing) return;
     setUnseeing(true);
     try {
-      const updated = await unseeTodo(todo.id);
+      const updated = await unseeTodo(todo.id, todo.manager);
       onUnseen?.(todo.id);
       if (updated) {
         putTodo({ ...updated, seen_at: updated.seen_at ?? null });
@@ -349,8 +362,8 @@ export function TodoDetail({
   }, [childTodos]);
   const doneChildCount = doneChildren.length;
   const workGoalActions = useMemo(
-    () => (isWorkGoalV2 ? resolveWorkGoalActions(todo, lookup) : undefined),
-    [isWorkGoalV2, todo, lookup],
+    () => (isWorkGoalV2 ? resolveWorkGoalActions(todo, lookup, childTodos) : undefined),
+    [isWorkGoalV2, todo, lookup, childTodos],
   );
 
   const hasLiveAgent = (mid: string, spaceName: string) => {
@@ -402,9 +415,11 @@ export function TodoDetail({
   const retrying = useFeed((s) => Boolean(s.busy[retryKey(todo.id)]));
   const retry = (launcher?: string) =>
     (launcher ? retryOnLauncher(todo, launcher) : retryTask(todo)).catch((e) => toast(t("todos.action_failed", { error: errorText(e) }), "error"));
-  const status = todoStatus(todo, lookup);
+  const projectedStatus = boardRowStatus(todo, section);
+  const status = projectedStatus ?? todoStatus(todo, lookup);
   // its state word and tone; a waiting one's say what it waits on, attention only on the owner (#11090)
-  const look = todoLook(todo, status, waitOf(todo, status, lookup), undefined, undefined, todosV2 ? repoGatePRLook : undefined);
+  const waitRow = todosV2 && todo.primary_wait ? { ...todo, wait: todo.primary_wait } : todo;
+  const look = todoLook(waitRow, status, waitOf(waitRow, status, lookup), projectedStatus, undefined, todosV2 ? repoGatePRLook : undefined);
   const statusLabel = todoSupervisorLabel(todo, status, lookup) ?? look.label;
   // its steps as the hub counts them (#11858), as its row says them
   const steps = stepsWords(todo, status);
@@ -420,7 +435,17 @@ export function TodoDetail({
     attention: "bg-field text-attention",
   }[look.tone];
 
-  const shown = shownStatus(todo, status);
+  const shown = projectedStatus ?? shownStatus(todo, status);
+  // the classic page names its state under the title unless it is the plain "Not started", in its tone's color (D-6)
+  const stateShown = !(shown === "not_started" && (steps?.label ?? statusLabel) === TODO_STATUS_INFO.not_started.label);
+  const stateText = {
+    red: "text-red",
+    green: "text-green",
+    amber: status === "needs_you" ? "text-attention" : "text-orange",
+    idle: "text-ink-2",
+    off: "text-ink-3",
+    attention: "text-attention",
+  }[look.tone];
   const dotState =
     shown === "needs_you" || shown === "interrupted"
       ? "needs_you"
@@ -439,6 +464,8 @@ export function TodoDetail({
     [allTodos],
   );
   const hasLinkedAgents = activeAgents.length > 0 || releasedAgents.length > 0;
+  // Agents: on v1 a chip while none was ever linked (D-6): Hand to agent while it is open, else the section that says why not
+  const agentsShown = todosV2 === true ? !isPersonalV2 || activeAgents.length > 0 : hasLinkedAgents || agentsOpen;
   const completeLabel = todo.kind === "concern" ? t("todos.report_concern_action") : t("todos.complete");
   const hasChildSummary = Boolean(todo.child_summary && todo.child_summary.total > 0);
   const hasOwnershipData =
@@ -790,23 +817,68 @@ export function TodoDetail({
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-3">
-          <input
-            type="text"
-            value={title.value}
-            aria-label={t("todos.title_label")}
-            aria-busy={title.saving}
-            onChange={(e) => title.edit(e.target.value)}
-            onBlur={title.save}
-            onKeyDown={(e) => {
-              if (composing(e.nativeEvent)) return;
-              if (e.key === "Enter") {
-                e.currentTarget.blur();
-              }
-            }}
-            placeholder={t("todos.title_placeholder")}
-            className="min-w-0 flex-1 bg-transparent text-[22px] font-bold text-ink outline-none transition-colors focus:border-b focus:border-accent"
-          />
+        // the classic page's title (D-6): its completion ring as the list row's, then the title with when it was made
+        // under it, the state only when it is not the plain "Not started"
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            data-testid="todo-detail-done"
+            aria-label={open ? completeLabel : t("todos.reopen_todo")}
+            title={open ? (todo.kind === "concern" ? completeLabel : t("todos.mark_done_tip")) : t("todos.reopen_todo")}
+            onClick={() => onToggleDone(open)}
+            className={cx(
+              "touch-hit mt-1 flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent",
+              !open
+                ? "border-accent-ink bg-accent-ink text-surface"
+                : isOverdue(todo)
+                  ? "border-red text-transparent hover:text-red"
+                  : "border-line-strong text-transparent hover:border-accent-ink hover:text-accent-ink",
+            )}
+          >
+            <Icon name="check" size={12} stroke={2.6} />
+          </button>
+          <div className="min-w-0 flex-1">
+            <input
+              type="text"
+              value={title.value}
+              aria-label={t("todos.title_label")}
+              aria-busy={title.saving}
+              onChange={(e) => title.edit(e.target.value)}
+              onBlur={title.save}
+              onKeyDown={(e) => {
+                if (composing(e.nativeEvent)) return;
+                if (e.key === "Enter") {
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder={t("todos.title_placeholder")}
+              className="w-full bg-transparent text-[22px] font-bold text-ink outline-none transition-colors focus:border-b focus:border-accent"
+            />
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-label text-ink-3" data-testid="todo-detail-meta">
+              {stateShown && (
+                <>
+                  <span className={cx("inline-flex items-center gap-1.5 font-medium", stateText)}>
+                    <StatusMark state={dotState} size="sm" />
+                    <span data-testid="todo-detail-status">{steps?.label ?? statusLabel}</span>
+                  </span>
+                  {steps?.tail && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span data-testid="todo-detail-steps-next">{steps.tail}</span>
+                    </>
+                  )}
+                  {steps?.after && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span data-testid="todo-detail-steps">{steps.after}</span>
+                    </>
+                  )}
+                  <span aria-hidden>·</span>
+                </>
+              )}
+              <span>{t("todos.created_at", { time: clock(todo.created_at) })}</span>
+            </div>
+          </div>
           <IconButton icon="more" label={t("todos.more_options")} onClick={menu.open} active={Boolean(menu.anchor)} />
           {menu.anchor && (
             <Menu
@@ -827,8 +899,8 @@ export function TodoDetail({
         </div>
       )}
 
-      {/* Meta Line */}
-      {todosV2 === true ? (
+      {/* Meta Line (the classic page's is under its title) */}
+      {todosV2 === true && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-meta text-ink-2" data-testid="todo-detail-meta">
           {v2MetaItems.flatMap((node, index) =>
             index === 0 ? [node] : [<span key={`meta-sep-${index}`} className="text-ink-3" aria-hidden>·</span>, node],
@@ -892,43 +964,6 @@ export function TodoDetail({
               {t("todos.active_blocker_add_pr")}
             </Button>
           )}
-        </div>
-      ) : (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2.5 text-[12.5px] text-ink-2">
-          <span className={cx("inline-flex h-5.5 items-center gap-1.5 rounded-md px-2 text-[12px] font-semibold", toneClass)}>
-            <StatusMark state={dotState} size="sm" />
-            <span data-testid="todo-detail-status">{steps?.label ?? statusLabel}</span>
-          </span>
-          {steps?.tail && (
-            <>
-              <span className="text-ink-3">·</span>
-              <span data-testid="todo-detail-steps-next">{steps.tail}</span>
-            </>
-          )}
-          <span className="text-ink-3">·</span>
-          <span>{t("todos.agent_count", { count: activeAgents.length })}</span>
-          {responsible && (
-            <>
-              <span className="text-ink-3">·</span>
-              <span
-                data-testid="todo-detail-responsible"
-                data-kind={responsible.kind}
-                title={t("todos.responsible_label", { name: responsible.name })}
-                className="inline-flex min-w-0 items-center gap-1 text-ink-2"
-              >
-                <Icon name={responsible.kind === "person" ? "person" : "terminal"} size={12} stroke={2} className="shrink-0 text-ink-3" />
-                <span className="truncate">{responsible.name}</span>
-              </span>
-            </>
-          )}
-          {steps?.after && (
-            <>
-              <span className="text-ink-3">·</span>
-              <span data-testid="todo-detail-steps">{steps.after}</span>
-            </>
-          )}
-          <span className="text-ink-3">·</span>
-          <span>{t("todos.created_at", { time: clock(todo.created_at) })}</span>
         </div>
       )}
       {isCancelled(todo) && cancellationReason(todo) && (
@@ -1001,6 +1036,11 @@ export function TodoDetail({
         </Suspense>
       )}
       <LatestReport todo={todo} />
+      {/* Local boundary so the timeline's on-demand chunk never suspends the route-level page fallback while the
+          detail is already open. */}
+      <Suspense fallback={null}>
+        <TodoTimeline todoId={todo.id} manager={todo.manager} updatedAt={todo.updated_at} />
+      </Suspense>
 
       {/* Code task stages from the hub. Its PR link is not drawn again here: the repository links below are the one
           place a task's issues and PRs are shown (legacy ones included). */}
@@ -1013,7 +1053,11 @@ export function TodoDetail({
 
       <TodoImages todo={todo} owner={owner} />
 
-      {/* External sources & Repository bindings: full on v1, compact-when-empty on v2 work goals, hidden unless non-empty on v2 personal */}
+      {/* The classic page's empty sections: one row of "+" chips, each section drawing its own here (D-6) */}
+      {todosV2 !== true && <div ref={setChipRow} data-testid="todo-detail-add-chips" className="mt-4 flex flex-wrap gap-1.5 empty:hidden" />}
+
+      {/* External sources & Repository bindings: a "+" chip each while empty on v1, compact-when-empty on v2 work goals,
+          hidden unless non-empty on v2 personal */}
       <ExternalSourcesEntry
         manager={todo.manager ?? defaultManager()}
         kind="todo"
@@ -1021,6 +1065,9 @@ export function TodoDetail({
         title={todo.title}
         compactEmpty={isWorkGoalV2}
         hideWhenEmpty={isPersonalV2 && !hasPersonalRepoHistory}
+        emptyAs={todosV2 !== true ? (add) => (
+          <DetailAddChip row={chipRow} order={ADD_CHIP_ORDER.source} label={t("todos.detail_add_source")} hint={t("external-sources.add_binding")} onClick={add} testId="todo-add-chip-source" />
+        ) : undefined}
       >
         <TodoRepositoryBindings
           key={`${owner}:${todo.manager ?? defaultManager()}:${todo.id}`}
@@ -1036,6 +1083,9 @@ export function TodoDetail({
           hideRepoGateBanner={todosV2 === true}
           compactEmpty={isWorkGoalV2}
           hideWhenEmpty={isPersonalV2 && !hasPersonalRepoHistory}
+          emptyAs={todosV2 !== true ? (add) => (
+            <DetailAddChip row={chipRow} order={ADD_CHIP_ORDER.repo} label={t("todos.detail_add_repo")} hint={t("task-repositories.agent_hint")} onClick={add} testId="todo-add-chip-repo" />
+          ) : undefined}
         />
       </ExternalSourcesEntry>
       <TodoDetailHierarchy
@@ -1055,21 +1105,35 @@ export function TodoDetail({
         onToggleSubtaskDone={onToggleSubtaskDone}
         onOpenTodo={onOpenTodo}
       />
-      {todosV2 !== true && (
+      {/* Workspace naming, an advanced setting: its chip loads and opens it */}
+      {todosV2 !== true && (namingOpen ? (
         <PageBoundary page="workspace-naming">
           <Suspense fallback={<Loading />}>
-            <WorkspaceNaming manager={todo.manager ?? defaultManager()} owner={owner} todoId={todo.id} />
+            <WorkspaceNaming manager={todo.manager ?? defaultManager()} owner={owner} todoId={todo.id} defaultOpen />
           </Suspense>
         </PageBoundary>
-      )}
+      ) : (
+        <DetailAddChip row={chipRow} order={ADD_CHIP_ORDER.naming} label={t("workspace-naming.title")} hint={t("workspace-naming.scope")} onClick={() => setNamingOpen(true)} testId="todo-add-chip-naming" />
+      ))}
 
       {todosV2 !== true && (
         <>
           <ResponsibleSection todo={todo} machines={machines} />
 
-          <ThreadSection todo={todo} />
+          {/* A topic is bound from a chat (/todo), not here: unbound, its chip opens the section that says how */}
+          {boundThread(todo) || topicOpen || !threadsOn ? (
+            <ThreadSection todo={todo} />
+          ) : (
+            <DetailAddChip row={chipRow} order={ADD_CHIP_ORDER.topic} label={t("todos.thread_section")} hint={t("todos.thread_empty")} onClick={() => setTopicOpen(true)} testId="todo-add-chip-topic" />
+          )}
 
-          <DecisionsSection todo={todo} lookup={lookup} />
+          <DecisionsSection
+            todo={todo}
+            lookup={lookup}
+            emptyAs={(add) => (
+              <DetailAddChip row={chipRow} order={ADD_CHIP_ORDER.decision} label={t("todos.detail_add_decision")} hint={t("todos.decisions_empty")} onClick={add} testId="todo-add-chip-decision" />
+            )}
+          />
         </>
       )}
 
@@ -1112,8 +1176,20 @@ export function TodoDetail({
         </div>
       )}
 
-      {/* Current Agents: omitted on v2 personal todos when 0; no flex-1 blank void under todos_v2 */}
-      {(!isPersonalV2 || activeAgents.length > 0) && (
+      {todosV2 !== true && !agentsShown && (
+        <DetailAddChip
+          row={chipRow}
+          order={ADD_CHIP_ORDER.agent}
+          label={t("todos.detail_chip_agent")}
+          hint={open ? (responsible ? t("todos.no_agents_responsible", { name: responsible.name }) : t("todos.no_agents")) : t("todos.no_agents_done")}
+          onClick={open ? onOpenHandover : () => setAgentsOpen(true)}
+          testId="todo-add-chip-agent"
+        />
+      )}
+
+      {/* Current Agents: omitted on v2 personal todos when 0, and on v1 while none was linked (its chip above);
+          no flex-1 blank void under todos_v2 */}
+      {agentsShown && (
         <div className={todosV2 === true ? "mt-6" : "mt-6 flex-1"} data-testid="todo-current-agents">
           <div className="mb-2 text-[11.5px] font-medium tracking-[0.04em] text-ink-3">
             {t("todos.agents_section", { count: activeAgents.length })}
@@ -1362,6 +1438,9 @@ export function TodoDetail({
           )}
         </section>
       )}
+
+      {/* v1 without an Agents section: the action bar still sits at the page's foot */}
+      {todosV2 !== true && !agentsShown && <div className="flex-1" />}
 
       {/* Legacy Bottom Action Bar (removed under todos_v2 where actions live in the sticky top bar) */}
       {todosV2 !== true && (

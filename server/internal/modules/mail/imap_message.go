@@ -102,7 +102,7 @@ func messageFrom(a *MailAccount, mailbox string, m *imapclient.FetchMessageBuffe
 	}
 	if m.Envelope != nil {
 		sum.Subject = m.Envelope.Subject
-		sum.MessageID = m.Envelope.MessageID
+		sum.MessageID = MailMessageID(m.Envelope.MessageID)
 		sum.From = firstAddress(m.Envelope.From)
 		for _, addr := range m.Envelope.To {
 			if e := addr.Addr(); e != "" {
@@ -146,7 +146,7 @@ func parseMessage(raw []byte, msg *MailMessage) {
 		// The envelope's Message-ID comes from the same strict parser, so it is empty for an id without '@'.
 		if msg.MessageID == "" {
 			if ids := msgIDs(h, "Message-Id"); len(ids) > 0 {
-				msg.MessageID = ids[0]
+				msg.MessageID = MailMessageID(ids[0])
 			}
 		}
 		if ids := msgIDs(h, "In-Reply-To"); len(ids) > 0 {

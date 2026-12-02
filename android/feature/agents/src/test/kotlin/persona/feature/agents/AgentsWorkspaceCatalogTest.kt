@@ -2,6 +2,7 @@ package persona.feature.agents
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -74,6 +75,24 @@ class AgentsWorkspaceCatalogTest {
         service.complete = true
         catalog.refresh(service, listOf("computer" to true), orcaOnly = listOf("laptop" to true))
         assertTrue(catalog.orcaRows.value.isEmpty())
+    }
+
+    /** #19323: the list reads the repository rows and the worktrees pinned in Orca, kept on an unreachable computer. */
+    @Test fun theListReadsTheWorktreesPinnedInOrca() = runTest {
+        val pinned = AgentWorkspace(machineId = "laptop", source = "orca", sourceId = "repo::/code/web", title = "web", cwd = "/code/web", pinOrder = 1)
+        val plain = pinned.copy(sourceId = "repo::/code/app", cwd = "/code/app", pinOrder = null)
+        val service = PaseoCatalogTestService().apply { rows = listOf(workspace(), pinned, plain) }
+        val catalog = AgentsWorkspaceCatalog()
+        catalog.refresh(service, listOf("computer" to true), orcaOnly = listOf("laptop" to true))
+        assertEquals(listOf("paseo"), catalog.rows.value.map { it.source })
+        assertEquals(listOf("workspace", pinned.sourceId), catalog.listed.first().map { it.sourceId })
+        service.failure = IllegalStateException("offline")
+        catalog.refresh(service, listOf("computer" to false), orcaOnly = listOf("laptop" to false))
+        assertEquals(listOf("workspace", pinned.sourceId), catalog.listed.first().map { it.sourceId })
+        service.failure = null
+        service.rows = listOf(workspace(), pinned.copy(pinOrder = null), plain)
+        catalog.refresh(service, listOf("computer" to true), orcaOnly = listOf("laptop" to true))
+        assertEquals(listOf("workspace"), catalog.listed.first().map { it.sourceId })
     }
 
     @Test fun partialReadsRetainOnlyTheFailingSourcesRows() = runTest {

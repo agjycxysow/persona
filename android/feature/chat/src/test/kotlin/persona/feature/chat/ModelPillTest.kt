@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertContentDescriptionContains
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -148,6 +149,38 @@ class ModelPillTest {
         assertEquals("Extra", content.effort)
         assertTrue(content.ultracode)
         assertEquals("Select model. Current: Opus 5.5, thinking effort: Very high", spoken)
+    }
+
+    /** A Persona chat's pill names the runtime: the same model on Antigravity and on Claude Code reads differently. */
+    @Test fun aPersonaPillNamesTheRuntimeInWordsAndSpeech() {
+        val agy = persona.core.domain.models.PillView(persona.core.domain.models.PillSetup("agy", "Antigravity CLI", "Opus 5.5", "high"))
+        val claude = persona.core.domain.models.PillView(persona.core.domain.models.PillSetup("claude", "Claude Code", "Opus 5.5", "high"))
+        val (onAgy, agySpoken) = pillContent(agy, null, ultracode = false, res, runtime = true)
+        val (onClaude, claudeSpoken) = pillContent(claude, null, ultracode = false, res, runtime = true)
+        assertEquals("Antigravity CLI", onAgy.runtime)
+        assertEquals("Claude Code", onClaude.runtime)
+        assertEquals(AgentMarkKind.Antigravity, onAgy.engine?.kind)
+        assertEquals(AgentMarkKind.Claude, onClaude.engine?.kind)
+        assertEquals("Select model. Current: Claude Code · Opus 5.5, thinking effort: High", claudeSpoken)
+        assertTrue(agySpoken, agySpoken.contains("Antigravity CLI · Opus 5.5"))
+        // An Agent chat's pill keeps its words: its engine is the chat's own.
+        val (agent, agentSpoken) = pillContent(claude, null, ultracode = false, res)
+        assertNull(agent.runtime)
+        assertEquals("Select model. Current: Opus 5.5, thinking effort: High", agentSpoken)
+        // A requested switch is drawn at once as the target runtime, waiting.
+        val (waiting, _) = pillContent(agy, claude.setup, ultracode = false, res, runtime = true)
+        assertTrue(waiting.pending)
+        assertEquals("Claude Code", waiting.runtime)
+    }
+
+    @Test fun theCompactPersonaPillShowsTheRuntimeName() {
+        val claude = persona.core.domain.models.PillView(persona.core.domain.models.PillSetup("claude", "Claude Code", "Opus 5.5", "high"))
+        val (content, spoken) = pillContent(claude, null, ultracode = false, res, runtime = true)
+        rule.setContent {
+            persona.core.designsystem.JModelPill(content, spoken, {}, androidx.compose.ui.Modifier.testTag("pill"),
+                width = ModelPillWidth.AgentComposer)
+        }
+        rule.onNodeWithTag("pill").assertContentDescriptionContains("Claude Code · Opus 5.5", substring = true)
     }
 
     /** #8143: a Paseo provider is named and marked as itself on the pill and in the panel's words, never as "paseo". */

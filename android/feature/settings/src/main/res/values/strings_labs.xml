@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_labs_intro">Try features that are still being finished, or switch between the stable way of doing something and a new one. If something doesn\'t work well, come back here and choose the default.</string>
+    <string name="settings_labs_scope_note">Each item below explains where it applies and how to switch back without losing data.</string>
+    <string name="settings_labs_section_assistant">%1$s\'s trials</string>
+    <string name="settings_labs_section_device">This device</string>
+    <string name="settings_labs_assistant_scope_caption">Synced to the selected assistant across your devices. Changes are reversible without losing data.</string>
+    <string name="settings_labs_device_scope_caption">Applies to this device only. Turn off anytime to switch back.</string>
+    <string name="settings_labs_integrations_v2_title">Unified Integrations &amp; Extensions</string>
+    <string name="settings_labs_integrations_v2_subtitle">On by default. Manage connectors, channels, inbox sources, and extensions in one place. Turn off anytime to restore the four separate entries.</string>
+    <string name="settings_labs_todos_v2_title">New To-dos &amp; Tasks</string>
+    <string name="settings_labs_todos_v2_subtitle">On by default. Uses the unified to-do and task workflow for this assistant. Turn off anytime to return to the previous version and keep your data.</string>
+    <string name="settings_labs_timeline_highlights_title">Highlight important turns in chat timeline</string>
+    <string name="settings_labs_timeline_highlights_subtitle">Off by default. Highlights turns needing your input, errors, stars, confirmations, and deliverables. Turn off anytime without affecting history.</string>
+    <string name="settings_labs_agents_highlights_title">Agents Highlights tab</string>
+    <string name="settings_labs_agents_highlights_subtitle">Off by default. Adds a Highlights tab to the Agents list ranked by what needs you, recent activity, pins, and active work. Turn off anytime to hide it.</string>
+    <string name="settings_labs_unsupported">Update this assistant to change this setting.</string>
+    <string name="settings_labs_saved">Saved. Changes apply to this assistant immediately.</string>
+    <string name="settings_labs_conflict">This setting changed on another device. Showing the latest value from the hub.</string>
+    <string name="settings_labs_save_failed">Couldn\'t save this setting. Please try again.</string>
+    <string name="settings_labs_save_unconfirmed">The assistant didn\'t confirm the change. Refreshed to the latest hub state.</string>
+    <string name="settings_labs_load_failed">Couldn\'t load assistant trials.</string>
+    <string name="settings_labs_retry">Try again</string>
+    <string name="settings_labs_demo_notice">Assistant trials are read-only in Demo mode. Connect to a Hub to change them.</string>
+    <string name="settings_labs_assistant_offline">%1$s is offline. Reconnect this assistant to view or change its trials.</string>
+</resources>

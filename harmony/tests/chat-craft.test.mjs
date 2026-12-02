@@ -105,13 +105,16 @@ test('chat components remove raw Image(Symbols.more) and apply flagship HarmonyO
   assert.ok(markdown.includes('PhoneStyle.cardBorder'));
   assert.doesNotMatch(markdown, /#2EFFFFFF/);
 
-  // Conversation MessageSurface aligns with iOS ChatBox.persona (#F0F0F3 / #2A2A2E) and borderless/shadowless Glass bubbles.
+  // Conversation MessageSurface aligns with iOS ChatBox.persona (#F0F0F3 / #2A2A2E via Colors.messageSurfaceOwn) and borderless/shadowless Glass bubbles.
   const surface = conversation.slice(conversation.indexOf('struct MessageSurface'), conversation.indexOf('struct ChatSendStatus'));
   assert.doesNotMatch(surface, /Colors\.control/);
-  assert.ok(surface.includes('#2A2A2E'));
-  assert.ok(surface.includes('#F0F0F3'));
+  assert.ok(surface.includes('Colors.messageSurfaceOwn'));
   assert.ok(surface.includes('PhoneStyle.cardBorder'));
   assert.ok(surface.includes('PhoneStyle.cardElevation'));
+  const baseColors = readFileSync(new URL('../entry/src/main/resources/base/element/color.json', import.meta.url), 'utf8');
+  const darkColors = readFileSync(new URL('../entry/src/main/resources/dark/element/color.json', import.meta.url), 'utf8');
+  assert.match(baseColors, /"persona_message_surface_own"[\s\S]{0,60}"#F0F0F3"/);
+  assert.match(darkColors, /"persona_message_surface_own"[\s\S]{0,60}"#2A2A2E"/);
 
   // Floating composer and glass controls use PhoneStyle floating elevation/border and COMPONENT_THICK blur; demo leading control uses +.
   const composerBlock = conversation.slice(conversation.indexOf('private composerSurface('), conversation.indexOf('@Builder taskDock('));

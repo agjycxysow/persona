@@ -5,7 +5,8 @@ import SwiftUI
 /// names at once: a link must only ever open a page, so pairing waits for the user's Connect. The prompt names the hub's
 /// address as the link gives it, and says when that hub is already paired.
 nonisolated struct PairConfirmation: Identifiable, Equatable, Sendable {
-    let config: ServerConfig
+    let link: PairingLink
+    var config: ServerConfig { link.config }
     /// The hub's address as the link gives it: its host, and its port when it is not the scheme's own.
     let host: String
     /// This address is paired already: connecting again refreshes the pairing, nothing new is added.
@@ -13,9 +14,22 @@ nonisolated struct PairConfirmation: Identifiable, Equatable, Sendable {
     var id: URL { config.url }
 
     init(_ config: ServerConfig, paired: [ServerConfig]) {
-        self.config = config
-        host = Self.address(config.url)
-        alreadyPaired = paired.contains { $0.url == config.url }
+        self.init(PairingLink(config: config), paired: paired)
+    }
+
+    init(_ link: PairingLink, paired: [ServerConfig]) {
+        self.link = link
+        host = Self.address(link.config.url)
+        alreadyPaired = paired.contains { $0.url == link.config.url }
+    }
+
+    init(_ link: PairingLink, paired: [PairedHub]) {
+        self.link = link
+        host = Self.address(link.config.url)
+        alreadyPaired = paired.contains { hub in
+            if let want = link.hubID, !want.isEmpty, let had = hub.hubID, !had.isEmpty { return had == want }
+            return hub.config.url == link.config.url
+        }
     }
 
     /// `host[:port]`, an IPv6 host in brackets; the whole link when it has no host.
@@ -59,15 +73,23 @@ extension View {
 extension AppModel {
     /// A pairing link from outside the app: asks first (`PairConfirmation`), pairs on Connect.
     func askToPair(_ config: ServerConfig) {
-        pairToConfirm = PairConfirmation(config, paired: registry.hubs.map(\.config))
+        askToPair(PairingLink(config: config))
+    }
+
+    func askToPair(_ link: PairingLink) {
+        pairToConfirm = PairConfirmation(link, paired: registry.hubs)
     }
 
     /// Pairs with the hub a confirmed link names, saying how it went: connected, an expired code, or why it failed.
     func pairFromLink(_ cfg: ServerConfig) {
+        pairFromLink(PairingLink(config: cfg))
+    }
+
+    func pairFromLink(_ link: PairingLink) {
         Task {
             do {
-                try await pair(cfg)
-                let host = cfg.url.host() ?? String(localized: "Server")
+                try await pair(link)
+                let host = link.config.url.host() ?? String(localized: "Server")
                 toast = Toast(String(localized: "Connected to \(host)"), style: .success)
             } catch {
                 // An expired code says so (showPairing); anything else is said too, not through `show`, which keeps

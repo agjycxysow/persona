@@ -182,6 +182,7 @@ func (s *Service) toolOwnerActionPrepare(ctx context.Context, machine, self stri
 				return "", err
 			}
 			draft.Display = prepared.display
+			draft.DisplayDigest = prepared.digest
 			if prepared.revision != nil {
 				expected := *prepared.revision
 				draft.Revision = &expected
@@ -549,6 +550,9 @@ func (s *Service) reconcileOwnerProposalClaim(ix proto.Interaction, p *pending, 
 // occurrence. Admission excludes a replacement while the captured card is
 // claimed and the book decides; projection then uses its own occurrence fence.
 func (s *Service) resolveOwnerProposalAt(ctx context.Context, ix proto.Interaction, r proto.Resolution, proof ownerReplyProof, expected *interactionExpectation) error {
+	if r.SelectedSender != "" {
+		return errInvalidSenderSelection
+	}
 	if !ownerActionProposal(ix) || r.Allow == nil || r.Always || r.EditedText != "" || len(r.Values) > 0 {
 		return errOwnerActionProof
 	}

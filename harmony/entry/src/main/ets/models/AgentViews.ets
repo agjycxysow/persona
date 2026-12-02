@@ -68,9 +68,12 @@ export function agentViews(rows: ResourceRow[], cards: AgentViewCard[] | undefin
     data['machine_id'] = row.machine; data['session_id'] = row.session || row.id;
     return data;
   });
+  const mutes: Record<string, Object> = {
+    'sessions': rows.filter((row: ResourceRow): boolean => muted(row)).map(rowKey)
+  };
   const input: Record<string, Object> = {
     'sessions': sessions, 'interactions': cards || [], 'alone': cards === undefined, 'quiet': Array.from(quiet),
-    'mutes': { 'sessions': rows.filter((row: ResourceRow): boolean => muted(row)).map(rowKey) }
+    'mutes': mutes
   };
   const result = JSON.parse(fallback(JSON.stringify(input))) as Record<string, Object>;
   const byId = new Map<string, AgentView>();

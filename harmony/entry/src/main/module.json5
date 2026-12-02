@@ -20,6 +20,7 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "continuable": true,
         "supportWindowMode": [
           "fullscreen",
           "split",
@@ -70,7 +71,13 @@
             ]
           }
         ],
-        "orientation": "auto_rotation_unspecified"
+        "orientation": "auto_rotation_unspecified",
+        "metadata": [
+          {
+            "name": "ohos.ability.shortcuts",
+            "resource": "$profile:shortcuts_config"
+          }
+        ]
       }
     ],
     "extensionAbilities": [
@@ -93,6 +100,19 @@
         "type": "agentUI",
         "description": "$string:EntryAbility_desc",
         "exported": true
+      },
+      {
+        "name": "PersonaFormAbility",
+        "srcEntry": "./ets/formability/PersonaFormAbility.ets",
+        "type": "form",
+        "description": "$string:widget_card_description",
+        "exported": true,
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
       }
     ],
     "skillProfiles": [
@@ -127,6 +147,12 @@
       },
       {
         "name": "ohos.permission.VIBRATE"
+      },
+      {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
+      },
+      {
+        "name": "ohos.permission.DETECT_GESTURE"
       },
       {
         "name": "ohos.permission.CAMERA",

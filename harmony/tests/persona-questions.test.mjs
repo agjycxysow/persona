@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync, existsSync } from 'node:fs';
+import { stopClientTimers, testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -13,7 +14,7 @@ registerHooks({
       return {url:new URL('../core/Markdown.ts',context.parentURL).href,shortCircuit:true};
     if (specifier === '@kit.ArkTS') return { url: 'persona-question-test:arkts', shortCircuit: true };
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './Wire', './AgentAttention', './InteractionDecision', './ChatDraftStore', '../core/Domain', '../core/HubModules', '../core/NextSuggestions', '../core/XiaoYiActions'].includes(specifier)) {
+      if (['../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './Wire', './AgentAttention', './InteractionDecision', './ChatDraftStore', '../core/Domain', '../core/HubModules', '../core/NextSuggestions', '../core/RewindEdit', '../core/XiaoYiActions'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
       }
@@ -70,6 +71,11 @@ registerHooks({
         export function projectToolTurn(){return {};}
         export class TranscriptReducer { items=[]; restore(){} }
         export const common={};
+        export function decodeContinuationState(){return undefined;}
+        export async function clearWidgetSnapshot(){}
+        export function scheduleWidgetSnapshotSync(){}
+        export const conversationTopicsStore = { forgetHub(){}, invalidate(){}, reconnect(){} };
+        export function parseReplyTokenUsage(){ return undefined; }
       `
     };
     if (url.endsWith('.ets')) return {
@@ -81,6 +87,7 @@ registerHooks({
 });
 
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
+const createClient = testFixture(ClientModel, stopClientTimers);
 const { Decision, HubProfile, ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 
 function interaction(id, kind, toolName, options = {}) {
@@ -100,7 +107,7 @@ function deferred() {
 }
 
 function fixture(kind = 'conversation') {
-  const model = new ClientModel();
+  const model = createClient();
   model.profile = new HubProfile('synthetic-hub');
   model.profile.manager = 'personal';
   model.selected = new ResourceRow('chat-one', 'Chat', kind);

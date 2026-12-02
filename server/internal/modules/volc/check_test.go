@@ -279,3 +279,74 @@ func mustRead(t *testing.T, dir string) []byte {
 	}
 	return b
 }
+
+func TestCheckSettingsPreservesActiveBoardAndSpeakBodyValidation(t *testing.T) {
+	fast(t)
+	fv := fake(t)
+	dir := t.TempDir()
+
+	// Seed a working configuration on disk for "good-key".
+	active := testPlugin(t, Form{}, "good-key")
+	active.board.load(dir, fingerprint(active.cred, active.form))
+	if r := active.checkSettings(context.Background(), Form{}, "good-key", active.client); !r.Ok {
+		t.Fatalf("initial checkSettings: %+v", r)
+	}
+
+	// 1a. A rejected replacement key in settings.check must not overwrite active status.json.
+	fv.Set(func(s *volctest.Script) {
+		s.RefuseASR, s.RefuseBody = 401, `{"code":45000010,"message":"invalid api key"}`
+		s.TTSStatus, s.TTSBody = 401, `{"code":45000010,"message":"invalid api key"}`
+	})
+	if r := active.checkSettings(context.Background(), Form{}, "wrong-key", active.client); r.Ok {
+		t.Fatalf("expected wrong-key checkSettings to fail: %+v", r)
+	}
+	reloaded := testPlugin(t, Form{}, "good-key")
+	reloaded.board.load(dir, fingerprint(reloaded.cred, reloaded.form))
+	if asr, tts := reloaded.board.get(); asr == nil || !asr.OK || tts == nil || !tts.OK {
+		t.Fatalf("rejected key check wiped active status.json: asr=%+v tts=%+v", asr, tts)
+	}
+
+	// 1b. A rejected voice change on the same key must also preserve active status.json.
+	fv.Set(func(s *volctest.Script) {
+		s.RefuseASR, s.TTSStatus = 0, 0
+		s.TTSLineCode, s.TTSLineMessage = 45000000, "speaker permission denied"
+	})
+	if r := active.checkSettings(context.Background(), Form{Voice: Voices[2]}, "good-key", active.client); r.Ok {
+		t.Fatalf("expected disallowed voice checkSettings to fail: %+v", r)
+	}
+	reloaded2 := testPlugin(t, Form{}, "good-key")
+	reloaded2.board.load(dir, fingerprint(reloaded2.cred, reloaded2.form))
+	if asr, tts := reloaded2.board.get(); asr == nil || !asr.OK || tts == nil || !tts.OK {
+		t.Fatalf("rejected voice check wiped active status.json: asr=%+v tts=%+v", asr, tts)
+	}
+	fv.Set(func(s *volctest.Script) { s.TTSLineCode, s.TTSLineMessage = 0, "" })
+
+	// 2. An already-cancelled statusAction request must not consume the testInterval cooldown.
+	fresh := testPlugin(t, Form{}, "good-key")
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	uiReq := &ext.UIRequest{UIParams: wire.UIParams{Contribution: StatusPage, Action: "test", Locale: "en"}}
+	before := fv.Count()
+	_, _ = fresh.statusAction(cancelledCtx, uiReq)
+	if fv.Count() != before {
+		t.Fatalf("cancelled statusAction probed upstream: got %d, want %d", fv.Count(), before)
+	}
+	if _, err := fresh.statusAction(context.Background(), uiReq); err != nil {
+		t.Fatalf("follow-up statusAction error: %v", err)
+	}
+	if fv.Count() != before+1 {
+		t.Fatalf("cancelled statusAction burned testInterval cooldown: sessions=%d, want %d", fv.Count(), before+1)
+	}
+
+	// 3. serveSpeak: >64 KiB -> 413 payload_too_large; trailing JSON -> 400 bad_request; optional model field -> 200.
+	oversized := `{"text":"hello","lang":"` + strings.Repeat("a", 65<<10) + `"}`
+	if res := speak(t, fresh, oversized, "full"); res.StatusCode != http.StatusRequestEntityTooLarge || errCode(t, res) != "payload_too_large" {
+		t.Fatalf("oversized speak: status=%d", res.StatusCode)
+	}
+	if res := speak(t, fresh, `{"text":"hello"}{"text":"extra"}`, "full"); res.StatusCode != http.StatusBadRequest || errCode(t, res) != "bad_request" {
+		t.Fatalf("trailing JSON speak: status=%d", res.StatusCode)
+	}
+	if res := speak(t, fresh, `{"text":"hello","model":"openai/gpt-realtime"}`, "full"); res.StatusCode != http.StatusOK {
+		t.Fatalf("optional model field speak: status=%d", res.StatusCode)
+	}
+}

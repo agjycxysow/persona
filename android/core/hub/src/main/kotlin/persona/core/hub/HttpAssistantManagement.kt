@@ -440,6 +440,80 @@ class HttpAssistantManagement private constructor(
         return JsonCodec.decodeFromJsonElement(answer.getValue("usage"))
     }
 
+    override suspend fun conversationTopics(session: SessionKey): persona.core.contracts.ConversationTopicsRead {
+        require(session.sessionId.isNotBlank()) { "session id is required" }
+        return try {
+            JsonCodec.decodeFromJsonElement(assistant("GET", "conversations", session.sessionId, "topics"))
+        } catch (failure: HubFailure) {
+            val code = failure.code
+            if (failure.status == 503 || (failure.status == 404 && code.isNullOrBlank())) {
+                persona.core.contracts.ConversationTopicsRead(
+                    capability = persona.core.contracts.ConversationTopicsCapability.Unavailable,
+                )
+            } else if (!code.isNullOrBlank()) {
+                throw AssistantRefused(code, failure.message)
+            } else {
+                throw failure
+            }
+        }
+    }
+
+    override suspend fun refreshConversationTopics(session: SessionKey) {
+        require(session.sessionId.isNotBlank()) { "session id is required" }
+        try {
+            assistant("POST", "conversations", session.sessionId, "topics", "refresh", body = buildJsonObject { })
+        } catch (failure: HubFailure) {
+            val code = failure.code
+            if (!code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
+            throw failure
+        }
+    }
+
+    override suspend fun addConversationTopic(
+        session: SessionKey,
+        input: persona.core.contracts.ConversationTopicAddInput,
+    ): persona.core.contracts.ConversationTopicsRead {
+        require(session.sessionId.isNotBlank()) { "session id is required" }
+        val payload = buildJsonObject {
+            put("expected_version", input.expectedVersion)
+            put("title", input.title)
+            put("status", input.status.raw)
+            input.resolution?.takeIf(String::isNotBlank)?.let { put("resolution", it) }
+        }
+        return try {
+            JsonCodec.decodeFromJsonElement(assistant("POST", "conversations", session.sessionId, "topics", "items", body = payload))
+        } catch (failure: HubFailure) {
+            val code = failure.code
+            if (!code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
+            throw failure
+        }
+    }
+
+    override suspend fun patchConversationTopic(
+        session: SessionKey,
+        itemId: String,
+        input: persona.core.contracts.ConversationTopicPatchInput,
+    ): persona.core.contracts.ConversationTopicsRead {
+        require(session.sessionId.isNotBlank()) { "session id is required" }
+        require(itemId.isNotBlank()) { "topic id is required" }
+        val payload = buildJsonObject {
+            put("expected_version", input.expectedVersion)
+            input.title?.let { put("title", it) }
+            input.status?.let { put("status", it.raw) }
+            input.resolution?.let { put("resolution", it) }
+            input.deleted?.let { put("deleted", it) }
+        }
+        return try {
+            JsonCodec.decodeFromJsonElement(
+                assistant("PATCH", "conversations", session.sessionId, "topics", "items", itemId, body = payload),
+            )
+        } catch (failure: HubFailure) {
+            val code = failure.code
+            if (!code.isNullOrBlank()) throw AssistantRefused(code, failure.message)
+            throw failure
+        }
+    }
+
     companion object {
         internal const val MODEL_PICK_TIMEOUT_SECONDS = 40L
     }

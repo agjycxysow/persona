@@ -54,7 +54,7 @@ def features():
     base = ["error_codes", "client_hello", "heartbeat", "app_ping", "client_msg_id", "send_refusals",
             "screen_dialog", "resumable_interactions", "secret_prompts", "request_id", "file_upload", "upload_attachment",
             "tls", "endpoints", "connectors", "lark_attachments", "file_stream", "file_thumb", "git_blob", "task_push", "task_inbox",
-            "machine_rename"] + ([] if os.environ.get("MOCK_MANAGERS") == "0" else ["sessions_manager"]) + (["git_write"] if os.environ.get("MOCK_GIT_WRITE") and os.environ.get("MOCK_GIT_WRITE_FEATURE") != "0" else []) + (["git_review"] if os.environ.get("MOCK_REVIEW") else []) + (["session_review"] if os.environ.get("MOCK_AGENT_REVIEW") else []) + (["terminal_stream"] if TERMINAL_STREAM else []) + (
+            "machine_rename"] + ([] if os.environ.get("MOCK_TOKENS") == "none" else ["usage_day"]) + ["kb_stats", "sessions_space_order"] + ([] if os.environ.get("MOCK_MANAGERS") == "0" else ["sessions_manager"]) + (["git_write"] if os.environ.get("MOCK_GIT_WRITE") and os.environ.get("MOCK_GIT_WRITE_FEATURE") != "0" else []) + (["git_review"] if os.environ.get("MOCK_REVIEW") else []) + (["session_review"] if os.environ.get("MOCK_AGENT_REVIEW") else []) + (["terminal_stream"] if TERMINAL_STREAM else []) + (
                 ["terminal_control", "terminal_scroll", "terminal_click", "terminal_mouse"] if TERMINAL_CONTROL else []) + (
                 ["terminal_panes", "pane_new_space"] if os.environ.get("MOCK_TERMINAL_PANES") else []) + (["herdr_client"] + ([] if os.environ.get("MOCK_TERMINAL_FULL_NOFOCUS") else ["herdr_focus"]) if TERMINAL_FULL else []) + (
                 ["assistant_compact", "assistant_main_new", "assistant_main_clear"] if os.environ.get("MOCK_MAIN_ACTIONS") == "1" else []) + (
@@ -63,6 +63,8 @@ def features():
                 (["sessions_list", "sessions_lookup"] + (["sessions_hierarchy"] if NET["hierarchy"] else []) + ["sessions_todo", "sessions_quick_filters", "sessions_just_finished", "sessions_agents_only"]) if os.environ.get("MOCK_SESSIONS_LIST") == "1" else []) + (
                 ["sessions_catalog"] if CATALOG else []) + (
                 ["sessions_side_fold"] if SIDE_FOLD else []) + (
+                # `session_side` (MOCK_SIDE_CHAT=0) is added by guard_switches_mock.py's domain feature with the same
+                # SIDE_FOLD condition; the switch itself moved out under the mock switch freeze (#12737, #19405).
                 mock_preview.features() if globals().get("preview_route") else (["preview"] if os.environ.get("MOCK_PREVIEW") else [])) + (
                 ["task_cron"] if os.environ.get("MOCK_CRON") == "1" else []) + (
                 [] if os.environ.get("MOCK_TODO_SEEN") == "off" else ["todo_seen"]) + (
@@ -1367,6 +1369,9 @@ if os.environ.get("MOCK_QUIET"):
         SESSIONS.append(sess("macbook", "e4f6a8c0-0000-4000-8000-%012d" % (i + 1), title, "/Users/me/code/news",
                              "idle", "idle", "news-dev", 9, slot, i + 1, minutes, last, seen_at=ago(minutes=60 * 24)))
 
+# MOCK_LOOSE=1 (#19119) moved to scripts/mock/guard_switches_mock.py: its Mac Studio "course" space and the three
+# Agents outside any terminal workspace are appended to SESSIONS when the domain registers, after these fixtures.
+
 # MOCK_AGENTS=<n> (n > 1, #5766): the same list n times over (n=3: ~400 agents in 15 spaces), for the cost of a very long list.
 if os.environ.get("MOCK_AGENTS"):
     n = 0
@@ -1759,9 +1764,10 @@ if os.environ.get("MOCK_TERMINAL_ONLY") == "1":
     SESSIONS.append(sess("macbook", TERMINAL_ONLY, "kiro-demo", "/Users/me/code/kiro-demo", "idle", "idle", "kiro-demo", 8, "kiro", 1, 1,
                          "", agent="kiro", launcher="kiro", read_only_reason="Persona 还不能读 kiro 的对话：手机上只能看终端、按键盘"))  # i18n-ignore
 
-# MOCK_OMP=1 (docs/integrations/omp.md): every computer lists the omp launcher, which takes no model, mode, effort or
-# ultracode (omp's own config decides) and starts with its first message, as the node does (control.go): a start that
-# is async or sets any of those is refused (omp_options), else it answers with omp's session, the first message in it.
+# MOCK_OMP=1 (docs/integrations/omp.md): every computer lists the omp launcher, which takes no mode, effort or ultracode
+# (omp's own config decides; a model picked for it goes, #11964) and starts with its first message, as the node does
+# (control.go): a start that is async or sets any of those is refused (omp_options), else it answers with omp's session,
+# the first message in it.
 MOCK_OMP = os.environ.get("MOCK_OMP") == "1"
 OMP_LAUNCHER = {"name": "omp", "model": "", "agent": "omp", "agent_type": "omp"}
 
@@ -1872,6 +1878,7 @@ if os.environ.get("MOCK_OVERVIEW_DENSE"):
 # adds a side session of the side chat that has stopped, and the /btw question's card. With the hub's side folding
 # (`sessions_side_fold`, on unless MOCK_SIDE_FOLD=0, which is the older hub that the Agents list nests them for) the
 # three fold into the review's chat: its Side sessions button and panel (fold_hierarchy).
+# It also lists `session_side` (off with MOCK_SIDE_CHAT=0): "Ask on the side…" on any Agent chat makes a side folded under it (#19005).
 SIDE_BTW = "a1f3c2d4-0000-4000-8000-0000000059a1"
 SIDE_CHAT = "a1f3c2d4-0000-4000-8000-0000000059a2"
 SIDE_STOPPED = "a1f3c2d4-0000-4000-8000-0000000059a3"
@@ -2785,6 +2792,8 @@ ASSISTANT_CONFIG = {"machine_id": "server", "launcher": "claude", "timezone": "A
                     "task_lessons": False,
                     # Memory dreaming (#18472), off by default.
                     "memory_dreaming": False,
+                    # Task orchestration policy: guided (default) or model_led.
+                    "orchestration_policy": "guided",
                     # The manager's next-message suggestions (#4644), off by default; MOCK_NEXT_SUGGESTIONS=1 starts on.
                     "next_suggestions": os.environ.get("MOCK_NEXT_SUGGESTIONS") == "1",
                     # Claude chats in interactive Claude Code (#10058), off by default; MOCK_CLAUDE_INTERACTIVE=on starts on,
@@ -2842,8 +2851,10 @@ def assistant_state(space="", archived=False):
         out["machine_handoffs"] = True
     if not os.environ.get("MOCK_LEGACY_HUB"):
         out.update(dictation_transcription_mode=cfg["dictation_transcription_mode"], dictation_transcription_extension=cfg["dictation_transcription_extension"], dictation_transcription_ready=True)
+        out["work_guide"] = MANAGER_WORK_GUIDES.get(MANAGERS["default"], WORK_GUIDE_DEFAULT)
+        out["todos_v2"] = MANAGER_TODOS_V2.get(MANAGERS["default"], TODOS_V2_DEFAULT)
         out["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(MANAGERS["default"], INTEGRATIONS_V2_DEFAULT)
-        out.update(work_guide=MANAGER_WORK_GUIDES.get(MANAGERS["default"], False), agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], memory_dreaming=cfg["memory_dreaming"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
+        out.update(agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], memory_dreaming=cfg["memory_dreaming"], orchestration_policy=cfg["orchestration_policy"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
                    idle_close_hours=cfg["idle_close_hours"], kb_topics=cfg["kb_topics"],
                    main_supervises_own_tasks=cfg["main_supervises_own_tasks"], next_suggestions=cfg["next_suggestions"],
                    auto_supervision_mode=cfg["auto_supervision_mode"], auto_supervision_messages=cfg["auto_supervision_mode"] != "off",
@@ -3298,6 +3309,9 @@ if os.environ.get("MOCK_TODO_BADGE") == "1":
                     agents=[_badge_agent(2, "设置页深色配色", "在核对深色模式下的对比度。")]),
         _badge_todo("tb_errand", "给家里的 NAS 换硬盘", 90),
     ]
+
+# MOCK_TODO_FOLLOW=1 (Overview's To follow up, #19554): the eight follow-up rows moved to
+# scripts/mock/everyday_screens_mock.py, which extends TODOS_INIT/TODOS at domain load with the same rows and words.
 
 # MOCK_TODO_STEPS=1 (#11858, docs/web/web.md "A to-do's steps"): only these to-dos, each with the `view` a hub with the
 # To-dos view sends, as far as the row's steps go (`view.steps`). A goal whose three steps are all closed with nothing
@@ -4903,10 +4917,13 @@ def assistant_for_manager(h):
                                                            "meeting_transcription_default", "meeting_glossary", "meeting_transcription_extension", "meeting_transcription_ready",
                                                            "dictation_transcription_mode", "dictation_transcription_extension", "dictation_transcription_ready")}
     if "work_guide" in st:
-        st["work_guide"] = MANAGER_WORK_GUIDES.get(mid, False)
+        st["work_guide"] = MANAGER_WORK_GUIDES.get(mid, WORK_GUIDE_DEFAULT)
+        st["todos_v2"] = MANAGER_TODOS_V2.get(mid, TODOS_V2_DEFAULT)
         st["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(mid, INTEGRATIONS_V2_DEFAULT)
     if "memory_dreaming" in st:
         st["memory_dreaming"] = MANAGER_MEMORY_DREAMING.get(mid, False)
+    if "orchestration_policy" in st:
+        st["orchestration_policy"] = MANAGER_ORCHESTRATION_POLICY.get(mid, "guided")
     return (dict(st, manager=mid, conversations=[], tasks=[], notes=notes, notes_effective=notes), 200)
 
 
@@ -4914,7 +4931,8 @@ def update_labs(h, body):
     if os.environ.get("MOCK_LEGACY_HUB"):
         return None
     labs = [(key, state, default) for key, state, default in (
-        ("work_guide", MANAGER_WORK_GUIDES, False),
+        ("work_guide", MANAGER_WORK_GUIDES, WORK_GUIDE_DEFAULT),
+        ("todos_v2", MANAGER_TODOS_V2, TODOS_V2_DEFAULT),
         ("integrations_v2", MANAGER_INTEGRATIONS_V2, INTEGRATIONS_V2_DEFAULT),
     ) if body.get(key) is not None]
     if labs:
@@ -4950,11 +4968,33 @@ def other_manager(h):
 
 # Each other manager's own 说明 (设置 › 助手 with its X-Persona-Manager): a whole assistant has its own.
 MANAGER_WORK_GUIDES = {}
+WORK_GUIDE_DEFAULT = True
+MANAGER_TODOS_V2 = {}
+TODOS_V2_DEFAULT = True
 MANAGER_INTEGRATIONS_V2 = {}
 INTEGRATIONS_V2_DEFAULT = True
 MANAGER_LABS_LOCK = threading.Lock()
 MANAGER_NOTES = {"m-3fa21c": "这是「工作」管理者：只管工作电脑上的事和工作邮箱。"}
 MANAGER_MEMORY_DREAMING = {}
+MANAGER_ORCHESTRATION_POLICY = {}
+
+
+def validate_orchestration_policy_put(h, body):
+    """Matches hub explicitSettingsTarget, role, and enum validation for orchestration_policy."""
+    if "orchestration_policy" not in body:
+        return None
+    val = body["orchestration_policy"]
+    if type(val) is not str or val not in ("guided", "model_led"):
+        return ({"error": "Task orchestration policy must be guided or model_led.", "code": "bad_request"}, 400)
+    header = h.headers.get("X-Persona-Manager")
+    query = (parse_qs(urlparse(h.path).query).get("manager") or [None])[0]
+    if not (header or query):
+        return ({"error": "Name the assistant this setting is for.", "code": "manager_required"}, 400)
+    if header and query and header != query:
+        return ({"code": "bad_request"}, 400)
+    if is_read_only(h):
+        return ({"error": "only devices with full credentials can do this", "code": "forbidden"}, 403)
+    return None
 
 
 def validate_memory_dreaming_put(h, body):
@@ -13001,10 +13041,52 @@ def inbox_done_days(query):
 
 def inbox_for(query):
     """The list as the hub gives it: connectors' items only with ?sources=all."""
-    if MOCK_INBOX_SHOWCASE:
+    if MOCK_INBOX_SHOWCASE:  # the shared showcase as written (spec/fixtures), nothing added
         return copy.deepcopy(INBOX)
     all_sources = (query.get("sources") or [""])[0] == "all"
-    return [dict({k: v for k, v in x.items() if k != "context"}, version=inbox_version(x)) for x in INBOX if all_sources or "connector" not in x]
+    return [inbox_offers(dict({k: v for k, v in x.items() if k != "context"}, version=inbox_version(x))) for x in INBOX if all_sources or "connector" not in x]
+
+
+# What an item offers (#19151, docs/protocol/protocol.md "Item offers"; assistant/inboxoffer): can_reply / can_draft on every
+# listed item, and on its page (GET /api/v1/inbox/{id}) `handoff`: the one-tap asks in the request's language and the three
+# Agents that changed last and can take it (live, on a computer that is online), with how many more. A rough copy of the
+# manager's rules. MOCK_INBOX_OFFERS=old: a manager from before them, which sends none of these. The environment read moved
+# to scripts/mock/everyday_screens_mock.py (#19554, freeze #12737); that domain sets this global at registration.
+INBOX_OFFERS_OLD = False
+HANDOFF_PRESET_WORDS = {  # server/internal/i18n/locales/*/assistant-inbox_handoff.json
+    "zh-Hans": [("summarize", "总结并建议回复", "总结一下，告诉我要做什么，给出建议的回复"), ("background", "查背景", "查清楚背景再告诉我"),
+                ("handle", "帮我处理", "直接帮我处理，回复前先问我")],
+    "en": [("summarize", "Summarize & suggest reply", "Summarize it, tell me what to do, and suggest a reply"),
+           ("background", "Look into it", "Look into the background, then tell me"), ("handle", "Handle it", "Handle it for me, but ask before replying")],
+    "ja": [("summarize", "要約して返信案", "要約して、やるべきことと返信案を教えてください"), ("background", "背景を調べる", "背景を調べてから教えてください"),
+           ("handle", "代わりに対応", "代わりに対応してください。返信前に確認してください")],
+}
+
+
+def inbox_offers(x):
+    """can_reply: a way back to its source; can_draft: that, open, and no suggested reply waiting."""
+    if INBOX_OFFERS_OLD or not isinstance(x, dict): return x
+    c, s = x.get("connector") or {}, x.get("suggestion") or {}
+    reply = bool(x.get("lark") or x.get("mail") or x.get("doc") or x.get("moment") or c.get("can_reply"))
+    waiting = s.get("kind") == "reply" and not s.get("handback")
+    return dict(x, can_reply=reply, can_draft=reply and not x.get("done_at") and not waiting)
+
+
+def inbox_handoff_offers(lang):
+    agents = [r for r in all_sessions() if not r.get("assistant") and not r.get("archived") and machine_online(r["machine_id"])
+              and r.get("status") != "offline" and r.get("state") != "offline"]
+    agents.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    names = {m["id"]: m.get("name") or m["id"] for m in MACHINES}
+    targets = [{"machine_id": r["machine_id"], "session_id": r["session_id"], "title": r.get("title") or os.path.basename((r.get("cwd") or "").rstrip("/")),
+                "machine": names.get(r["machine_id"], r["machine_id"]), "active_at": r.get("updated_at") or ago()} for r in agents[:3]]
+    return {"presets": [{"id": i, "title": title, "ask": ask} for i, title, ask in HANDOFF_PRESET_WORDS[lang]],
+            "targets": targets, "more": max(0, len(agents) - 3)}
+
+
+def inbox_page(x, lang):
+    """GET /api/v1/inbox/{id}: the item with its offers and, from a manager that sends them, its hand-off."""
+    out = inbox_offers(x)
+    return out if INBOX_OFFERS_OLD else dict(out, handoff=inbox_handoff_offers(lang))
 
 
 # New items waiting for triage (GET /api/v1/inbox `triage`, #1773; the hub's inbox_admit.go). Unset: no `triage` at all,
@@ -14110,14 +14192,18 @@ def inbox_suggestion(iid, body):
     if x.get("done_at"): return {"error": "这件事已经处理了", "code": "inbox_item_done"}, 409
     s, action = x.get("suggestion"), body.get("action")
     if action not in ("confirm", "reject", "instruct"): return {"error": "action 不对", "code": "bad_request"}, 400
-    if not s or body.get("version") != s.get("version"):
+    # Say something / Try again on an event with no suggestion (#6611): version 0, as the hub takes it
+    # (assistant/inbox_suggestion_any_test.go); every other mismatch is stale
+    loose = action == "instruct" and not s and body.get("version") == 0
+    if not loose and (not s or body.get("version") != s.get("version")):
         return {"error": "建议已更新", "code": "suggestion_stale", "item": x}, 409
     if action == "instruct" and not (body.get("text") or "").strip(): return {"error": "要说一句话", "code": "bad_request"}, 400
     SENT.append(dict(body, inbox=iid))
     x.pop("suggestion", None)
     x.pop("agent", None)
     # a hand-off conversation's suggestion leaves the item's processing state alone (assistant/inbox_handoff.go)
-    h = {} if s.get("conversation") else x.setdefault("handling", {"owner": "manager"})
+    h = {} if s and s.get("conversation") else x.setdefault("handling", {"owner": "manager"})
+    if loose: h.pop("error", None)
     if action == "reject":
         _chain_add(x, "rejected", "你驳回了")
         h.update(state="looking", since=ago()); x["status"] = "working"
@@ -14150,6 +14236,27 @@ def inbox_suggestion(iid, body):
             _chain_add(x, "done", "你标了已处理")
             x["done_at"], x["done_by"] = ago(), "user"
     x["updated_at"] = ago()
+    return x, 200
+
+
+# POST /api/v1/inbox/{id}/retry (MOCK_INBOX_EVENTS; docs/assistant/inbox.md "Retry failed handling"), as the hub's: an
+# open item whose handling failed goes back to looking with "请 AI 分身再试一次" in its chain; any other is 409
+# inbox_retry_stale with the item as it is. Each request is kept at /mock/inbox_retry. The pre-route 404 variant
+# (MOCK_INBOX_RETRY=old) moved to scripts/mock/guard_switches_mock.py, whose route answers first.
+INBOX_RETRIES = []
+
+
+def inbox_retry(iid):
+    x = next((x for x in INBOX if x["id"] == iid), None)
+    if x is None: return {"error": "收件箱里没有这一条", "code": "not_found"}, 404
+    INBOX_RETRIES.append({"id": iid})
+    h = x.get("handling") or {}
+    if x.get("done_at") or h.get("state") != "failed" or x.get("suggestion"):
+        return {"error": "这件事已经不需要重试", "code": "inbox_retry_stale", "item": x}, 409
+    _chain_add(x, "instructed", "请 AI 分身再试一次", via="user", detail=h.get("error") or "")
+    h.pop("error", None)
+    h.update(state="looking", since=ago())
+    x["status"], x["updated_at"] = "working", ago()
     return x, 200
 
 
@@ -19548,7 +19655,8 @@ def paged_sessions(query):
             return {"error": "no such manager: %r" % named, "code": "no_manager"}, 404
         rows = [s for s in rows if s.get("manager") == named]
     if os.environ.get("MOCK_SESSIONS_LIST") != "1" or not (set(query) - {"manager", "include_hidden"}):
-        return {"sessions": rows}, 200
+        # the spaces' order (#19150) is asked for on its own too, by a client that lists the whole list
+        return ({"sessions": rows, "space_order": mock_space_order(all_sessions())} if query.get("with_space_order", [""])[0] == "1" else {"sessions": rows}), 200
     # The exact lookup (one session_id with its machine_id) answers a directory-hidden row too, as the hub's
     # (sessionlist Options.ID); every other read leaves hidden rows out unless include_hidden=1.
     exact = len(query.get("session_id", [])) == 1 and bool(query.get("machine_id", [""])[0])
@@ -19687,7 +19795,29 @@ def paged_sessions(query):
     result["added"] = [LIST_TUPLE(s) for s in selected if LIST_TUPLE(s) in created]
     if more:
         result["next_cursor"] = revision + ":" + str(offset + limit)
+    if query.get("with_space_order", [""])[0] == "1":  # the spaces' order (#19150), over every row, not the page
+        result["space_order"] = mock_space_order(all_sessions())
     return result, 200
+
+
+def mock_space_order(sessions):
+    """The Agents list's space order by the iPhone's rule (docs/protocol/agent-states.md "Space order"): a space by its most
+    urgent live Agent (needs you, unread, working, the rest; waiting in the background is the rest), then the newest."""
+    def level(s):
+        st = s.get("state")
+        return 0 if st == "needs_you" else 1 if st == "unread" else 2 if st == "working" and not s.get("background_waiting") else 3
+    spaces = {}
+    for s in sessions:
+        if s.get("state") == "offline" or s.get("assistant"):
+            continue
+        key = (s.get("machine_id", ""), s.get("space_id") or s.get("workspace_id") or "")
+        when = (s.get("state_since") if s.get("state") == "working" else None) or s.get("updated_at") or ""
+        got = spaces.setdefault(key, [9, ""])
+        got[0], got[1] = min(got[0], level(s)), max(got[1], when)
+    ordered = sorted(spaces.items(), key=lambda kv: kv[0][1])
+    ordered = sorted(ordered, key=lambda kv: kv[1][1], reverse=True)
+    ordered = sorted(ordered, key=lambda kv: kv[1][0])
+    return [{"machine_id": m, "id": i} for (m, i), _ in ordered]
 
 
 def find_items(sid):
@@ -25011,7 +25141,19 @@ def legacy_engine(hosts, default):
     return default or "herdr"
 
 
+# A start in Paseo (#19313): GET /api/v1/machines/{mid}/launchers?host=paseo answers Paseo's providers alone, as the hub's
+# host_runtime list does, after MOCK_HOST_LAUNCHERS_SECONDS (New Agent's list waits meanwhile); any other host the computer's own.
+PASEO_HOST_LAUNCHERS = [
+    {"name": "claude-sub", "display_name": "Claude Sub", "model": "opus", "source": "paseo"},
+    {"name": "codex-cpa", "display_name": "Codex CPA", "model": "gpt-5.5", "source": "paseo", "agent": "codex", "prompt_optional": True},
+    {"name": "grok", "display_name": "Grok", "model": "Grok 4", "source": "paseo", "agent": "paseo", "agent_type": "paseo",
+     "permission_modes": ["default", "bypassPermissions"]},
+]
+
 if ENGINE_SETS:
+    LAUNCHER_MODELS.setdefault("claude-sub", LAUNCHER_MODELS["claude"])
+    LAUNCHER_MODELS.setdefault("codex-cpa", LAUNCHER_MODELS["codex"])
+    LAUNCHER_MODELS.setdefault("grok", {"agent": "paseo", "models": [{"id": "grok-4", "name": "Grok 4", "default": True, "efforts": ["low", "high"]}]})
     for _m in MACHINES:
         _m["engine_hosts"], _m["engine_default"] = {"macbook": (["herdr", "herdr-core"], "herdr"),
                                                      "studio": (["herdr", "orca"], "herdr")}.get(_m["id"], (["herdr"], "herdr"))
@@ -27599,6 +27741,19 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/usage/projects/detail":
             detail = usage_project_detail(q.get("key", [""])[0])
             return self.send_json({"usage": detail} if detail else {"error": "no such project"}, 200 if detail else 404)
+        if p == "/api/v1/usage/day":  # one day by computer and model (#19084): yesterday unless ?date=, out of the days above
+            days = usage_history_days(30)["days"]
+            want = q.get("date", [""])[0] or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+            day = next((d for d in days if d["date"] == want), {"date": want})
+            counts = {k: int(day.get(k, 0)) for k in ("in", "cache_write", "cache_read", "out", "req")}
+            split = lambda share: {k: int(v * share) for k, v in counts.items()}
+            return self.send_json({"usage": {"date": want, "zone": "Asia/Shanghai", "stored": True, "total": counts,
+                                             "machines": [{"key": "studio", "name": "Mac Studio", "tokens": split(.62)}, {"key": "server", "name": "服务器", "tokens": split(.38)}],
+                                             "models": [{"key": "claude-opus-5-5", "tokens": split(.71)}, {"key": "gpt-5.5", "tokens": split(.24)}, {"key": "claude-haiku-5-5", "tokens": split(.05)}]}})
+        if p == "/api/v1/kb/stats":  # the knowledge base's size (#19084)
+            return self.send_json({"entries": {"projects": 12, "topics": 4, "chats": 230, "people": 85, "docs": 40, "meetings": 18, "events": 9, "recordings": 6, "total": 404},
+                                   "disk": {"bytes": 734003200, "index_bytes": 155189248, "measured_at": datetime.now(timezone.utc).isoformat()},
+                                   "search_index": {"ready": True, "updated_at": (datetime.now(timezone.utc) - timedelta(minutes=42)).isoformat()}})
         if p == "/api/v1/usage/days":  # the token calendar's days (#9480, #9506); MOCK_TOKENS=empty has no usage
             return self.send_json({"usage": usage_history_days(int(q.get("days", ["140"])[0]))})
         if p == "/api/v1/usage/hours":
@@ -27868,6 +28023,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/mock/inbox_drafts": return self.send_json({"drafts": INBOX_DRAFTS})
         if p == "/mock/inbox_bulk": return self.send_json({"requests": INBOX_BULK})
         if p == "/mock/inbox_actions": return self.send_json({"requests": INBOX_ACTIONS})
+        if p == "/mock/inbox_retry": return self.send_json({"requests": INBOX_RETRIES})
         if p in ("/mock/inbox_done_hold", "/mock/inbox_done_release"):  # Done's group pages held / let go (#6661)
             if p.endswith("hold"): INBOX_DONE_GATE.clear()
             else: INBOX_DONE_GATE.set()
@@ -28133,7 +28289,7 @@ class H(BaseHTTPRequestHandler):
                 x = next((x for x in INBOX if x["id"] == iid), None)
                 if x is not None: return self.send_json(x)
             for x in INBOX + INBOX_HISTORY:  # an item done long ago: the history's (#2200)
-                if x["id"] == iid: return self.send_json(dict(x, context=x.get("context") or x["preview"]))
+                if x["id"] == iid: return self.send_json(inbox_page(dict(x, context=x.get("context") or x["preview"]), cron_lang(self.headers.get("Accept-Language"))))
         if p.startswith("/api/v1/mail/messages/") and p.count("/") == 6:  # …/{aid}/{uid}
             uid = int(p.rsplit("/", 1)[1]) if p.rsplit("/", 1)[1].isdigit() else -1
             if uid in MAIL_MESSAGES: return self.send_json({"message": MAIL_MESSAGES[uid]})
@@ -28289,6 +28445,9 @@ class H(BaseHTTPRequestHandler):
         if text_lookup_mock.route(self, "GET", p, q, b"", broadcast): return
         if p.startswith("/api/v1/machines/") and p.endswith("/launchers"):
             mid = p.split("/")[4]
+            # The ?host=paseo answer with its MOCK_HOST_LAUNCHERS_SECONDS wait moved to
+            # guard_switches_mock.py's domain route (#19313, #19405); it answers first under the same
+            # ENGINE_SETS + host=paseo condition. The branch below is the built-in machine list.
             return self.send_json(with_own_service_unavailable({"launchers": machine_launchers(mid)}, mid, self.headers.get("Accept-Language")))
         if p.startswith("/api/v1/machines/") and p.endswith("/claude-settings"):
             return self.send_json({"settings": CLAUDE_SETTINGS.setdefault(p.split("/")[4], _claude_settings())})
@@ -29719,6 +29878,8 @@ class H(BaseHTTPRequestHandler):
         if p.startswith("/api/v1/inbox/") and p.endswith("/handoff") and self.command == "POST":  # Hand to AI, main chat
             return self.send_json(*inbox_handoff(unquote(p[len("/api/v1/inbox/"):-len("/handoff")]), json.loads(self.last_body or b"{}"),
                                                  self.headers.get("X-Persona-Manager") or ""))
+        if p.startswith("/api/v1/inbox/") and p.endswith("/retry") and self.command == "POST":  # "Try again" on failed handling
+            return self.send_json(*inbox_retry(unquote(p[len("/api/v1/inbox/"):-len("/retry")])))
         if p.startswith("/api/v1/inbox/") and p.endswith("/suggestion") and self.command == "POST":  # "Confirm" / "Reject" / "Say something"
             return self.send_json(*inbox_suggestion(unquote(p[len("/api/v1/inbox/"):-len("/suggestion")]), json.loads(self.last_body or b"{}")))
         if p.startswith("/api/v1/inbox/") and p.endswith("/draft"):  # AI draft reply
@@ -29825,8 +29986,26 @@ class H(BaseHTTPRequestHandler):
             if is_read_only(self): return self.send_json({"error": "只读角色不能分支"}, 403)
             mid, sid = p.split("/")[4:6]
             s = next((s for s in SESSIONS if s["machine_id"] == mid and s["session_id"] == sid), None)
+            body = json.loads(self.last_body or b"{}")
+            if body.get("side"):
+                # "Ask on the side…" (#19005, docs/protocol/protocol.md "Side chats"): a side chat of any Agent session, folded
+                # under it (parent_agent_id), its first message the question behind the side note, answering at once.
+                if "session_side" not in features(): return self.send_json({"error": "node too old", "code": "side_unsupported"}, 409)
+                if s is None or s.get("assistant"): return self.send_json({"error": "Side chats are for Agent sessions", "code": "side_unsupported"}, 400)
+                text = (body.get("text") or "").strip()
+                if not text: return self.send_json({"error": "Write the question", "code": "side_text_required"}, 400)
+                new = str(uuid.uuid4())
+                title = {"zh-Hans": "分支会话", "ja": "子セッション"}.get(body.get("lang"), "Side chat")
+                ITEMS[new] = [it("user", "text", 0,
+                               text='<persona-context kind="context" title="%s">This is a side chat the user opened beside another session of theirs.</persona-context>\n\n%s' % (title, text))]
+                side = dict(s, session_id=new, title=text[:40], status="working", state="working", pane_id=None, tab_id=None, slot_id=None, slot_name=None,
+                            pending_interactions=0, rev=1, updated_at=ago(minutes=0), parent_agent_id=s.get("folded_under") or sid, can_fork=False)
+                side.pop("folded_under", None)
+                SESSIONS.insert(0, side)
+                push_machine(mid)
+                return self.send_json({"session_id": new})
             if s is None or not s.get("can_fork"): return self.send_json({"error": "这个会话不能分支", "code": "fork_unsupported"}, 400)
-            at = json.loads(self.last_body or b"{}").get("at_item_id", "")
+            at = body.get("at_item_id", "")
             new = str(uuid.uuid4())
             items = ITEMS.get(sid, [])
             cut = next((i for i, x in enumerate(items) if x.get("id") == at), None) if at else len(items) - 1
@@ -29945,10 +30124,13 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.last_body or b"{}")
             if error := update_labs(self, body): return self.send_json(*error)
             if error := validate_memory_dreaming_put(self, body): return self.send_json(*error)
+            if error := validate_orchestration_policy_put(self, body): return self.send_json(*error)
             mid = other[0]["manager"]
             if body.get("notes") is not None: MANAGER_NOTES[mid] = body["notes"]
             if body.get("memory_dreaming") is not None and not os.environ.get("MOCK_LEGACY_HUB"):
                 MANAGER_MEMORY_DREAMING[mid] = body["memory_dreaming"]
+            if body.get("orchestration_policy") is not None and not os.environ.get("MOCK_LEGACY_HUB"):
+                MANAGER_ORCHESTRATION_POLICY[mid] = body["orchestration_policy"]
             return self.send_json(assistant_for_manager(self)[0])
         if p == "/api/v1/assistant" and self.command == "PUT":  # Settings › Assistant: only the fields sent change
             body = json.loads(self.last_body or b"{}")
@@ -29991,6 +30173,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "Name the assistant this setting is for.", "code": "manager_required"}, 400)
             if error := validate_memory_dreaming_put(self, body):
                 return self.send_json(*error)
+            if error := validate_orchestration_policy_put(self, body):
+                return self.send_json(*error)
             for key, (low, high) in (("agent_auto_naming_max", (1, 1000)), ("agent_auto_naming_interval_hours", (0, 8760))):
                 if key in body and (type(body[key]) is not int or not low <= body[key] <= high):
                     return self.send_json({"error": "%s must be %d–%d" % (key, low, high)}, 400)
@@ -30022,6 +30206,8 @@ class H(BaseHTTPRequestHandler):
                 ASSISTANT_CONFIG["task_lessons"] = body["task_lessons"]
             if isinstance(body.get("memory_dreaming"), bool) and not os.environ.get("MOCK_LEGACY_HUB"):
                 ASSISTANT_CONFIG["memory_dreaming"] = body["memory_dreaming"]
+            if body.get("orchestration_policy") in ("guided", "model_led") and not os.environ.get("MOCK_LEGACY_HUB"):
+                ASSISTANT_CONFIG["orchestration_policy"] = body["orchestration_policy"]
             if isinstance(body.get("inbox_signals"), bool):
                 ASSISTANT_CONFIG["inbox_signals"] = body["inbox_signals"]
             if body.get("auto_supervision_mode") in ("all", "outcomes", "off"):
@@ -30150,7 +30336,7 @@ class H(BaseHTTPRequestHandler):
                 push_machine(w["machine_id"])
                 return self.send_json({"session": decorated_session(w)})
             omp = MOCK_OMP and body.get("launcher") == "omp"
-            if omp and (body.get("async") or any(body.get(k) for k in ("model", "permission_mode", "effort", "ultracode"))):
+            if omp and (body.get("async") or any(body.get(k) for k in ("permission_mode", "effort", "ultracode"))):
                 return self.send_json({"error": "omp 的模型和思考强度由 omp 自己的配置决定，这次没有启动。", "code": "omp_options"}, 400)
             n = len(STARTED)
             START_IDS[0] += 1
@@ -33874,6 +34060,11 @@ def agent_archive_busy(s):
                 or s.get("background") or any(x.get("running") for x in s.get("subagents") or []))
 
 
+# Close a space (#19146 hub, #19202 app; docs/protocol/protocol.md "Close a space") moved to
+# scripts/mock/guard_switches_mock.py: POST /api/v1/machines/{mid}/spaces/close with its preview/confirm/undo
+# plans and the MOCK_SPACE_DIRTY count, registered as a domain route that gates on AGENT_ARCHIVES.
+
+
 def agent_archives_route(h, p, body):
     if not AGENT_ARCHIVES: return False
     if p == "/api/v1/sessions/archived" and h.command == "GET":
@@ -33945,6 +34136,7 @@ def features():
 
 MOCK_HELP.append("MOCK_AGENT_ARCHIVES=1|archive  Agent 归档：features 带 agent_session_archives 和 agent_session_archive_close（archive：只有归档，像旧管理器）；"
                  "先有两个已归档的 Agent；忙的 Agent 回 409 agent_busy；?close=1 关闭开着的 Claude Agent。MOCK_ARCHIVE_CLOSE=refuse|offline：电脑没关它")
+# MOCK_SPACE_DIRTY=<n> and MOCK_LOOSE=1 help lines moved with their blocks to guard_switches_mock.py (DOMAINS help).
 MOCK_HELP.append("MOCK_CLOSEOUT=1  Four stopped agents on the server that ended their turn with a closeout (#3612): done with merged and deployed confirmed by the hub; "
                  "done saying merged where the hub found it is not; blocked on someone, nothing checked; not done, its reply only the block. Each last reply carries the raw block. "
                  "With MOCK_WORKFLOWS=1 the blocked one also runs a background workflow (the header with both sections)")

@@ -313,7 +313,7 @@ func TestSendOverSMTP(t *testing.T) {
 	a.SMTPPort = port
 	a.SMTPSecurity = "none"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 
 	err := s.Send(ctx, SendRequest{
@@ -415,7 +415,7 @@ func TestSendAuthFailure(t *testing.T) {
 	a.SMTPSecurity = "none"
 	a.Password = "wrong"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 
 	err := s.Send(context.Background(), SendRequest{
@@ -465,7 +465,7 @@ func TestSMTPImplicitTLS(t *testing.T) {
 	a.SMTPPort = port
 	a.SMTPSecurity = "tls"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 
 	// The self-signed certificate is not trusted, so the expected outcome is a
@@ -529,7 +529,7 @@ func useFakeSMTP(t *testing.T, s *Service, srv *testIMAP, fs *fakeSMTPServer) {
 	a.SMTPPort = port
 	a.SMTPSecurity = "none"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 }
 

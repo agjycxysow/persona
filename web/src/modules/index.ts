@@ -3,6 +3,7 @@
 // feature flag) whose code is a dynamic import(), so importing this list loads no module's code and none of its strings.
 // App.tsx imports it once, before the first route is read. Adding a module: docs/web/web.md "Adding a module".
 import { registerModule, registeredModules, type ModuleDescriptor } from "../core/module-host";
+import { executionPools } from "./execution-pools/module";
 import { health } from "./health/module";
 import { lark } from "./lark/module";
 import { mail } from "./mail/module";
@@ -10,8 +11,9 @@ import { office } from "./office/module";
 import { recording } from "./recording/module";
 import { STANDALONE_MODULES } from "./standalone";
 import { voice } from "./voice/module";
+import { weeklyReview } from "./weekly-review/module";
 
-export const MODULES: readonly ModuleDescriptor[] = [health, voice, recording, lark, office, mail, ...STANDALONE_MODULES];
+export const MODULES: readonly ModuleDescriptor[] = [health, voice, recording, lark, office, mail, weeklyReview, executionPools, ...STANDALONE_MODULES];
 
 /**
  * Registers each module once (a second call, a hot reload or a test importing the list again, is a no-op). This runs

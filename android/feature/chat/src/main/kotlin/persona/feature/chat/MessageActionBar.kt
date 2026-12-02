@@ -239,14 +239,18 @@ internal fun ReplyActionFooter(
     }
 }
 
-/** Right-aligned compact quick action row under a sent user bubble (#5411). */
+/** Right-aligned compact quick action row under a sent user bubble (#5411, #18238). */
 @Composable
 internal fun UserBubbleActionBar(
     target: MessageTarget,
     menu: MessageMenuState,
 ) {
-    val actions = remember(target, menu.quote != null, menu.edit != null) {
-        userQuickActions(target, canQuote = menu.quote != null, canEdit = menu.edit != null)
+    val eligibility = menu.editEligibility?.invoke(target)
+    val canEdit = eligibility?.showEditAction ?: (menu.edit != null)
+    val editEnabled = eligibility?.let { it.canEditInPlace || it.isEditAsNew } ?: true
+    val editAsNew = eligibility?.isEditAsNew == true
+    val actions = remember(target, menu.quote != null, canEdit) {
+        userQuickActions(target, canQuote = menu.quote != null, canEdit = canEdit)
     }
     if (actions.isEmpty()) return
     DisableSelection {
@@ -257,6 +261,8 @@ internal fun UserBubbleActionBar(
                 menu = menu,
                 subtle = true,
                 tagPrefix = "user-action-${target.id}",
+                editEnabled = editEnabled,
+                editAsNew = editAsNew,
                 modifier = Modifier.testTag("user-action-bar-${target.id}"),
             )
         }
@@ -270,6 +276,8 @@ private fun QuickActionRow(
     menu: MessageMenuState,
     subtle: Boolean,
     tagPrefix: String,
+    editEnabled: Boolean = true,
+    editAsNew: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val copy = rememberCopy()
@@ -288,14 +296,20 @@ private fun QuickActionRow(
         for (action in actions) {
             val isCopied = action == QuickAction.Copy && copied
             val icon = quickActionIcon(action, isCopied)
-            val label = stringResource(quickActionLabel(action, isCopied))
+            val label = stringResource(quickActionLabel(action, isCopied, editAsNew = editAsNew))
+            val actionEnabled = action != QuickAction.Edit || editEnabled
             val tint = if (isCopied) PersonaTheme.palette.positive else PersonaTheme.palette.ink3
-            val iconAlpha = if (subtle && !isCopied) USER_ACTION_BAR_ALPHA else 1f
+            val iconAlpha = when {
+                !actionEnabled -> 0.35f
+                subtle && !isCopied -> USER_ACTION_BAR_ALPHA
+                else -> 1f
+            }
             QuickActionIconButton(
                 icon = icon,
                 label = label,
                 tint = tint,
                 alpha = iconAlpha,
+                enabled = actionEnabled,
                 tag = "$tagPrefix-${action.name.lowercase()}",
                 onClick = {
                     when (action) {
@@ -304,7 +318,7 @@ private fun QuickActionRow(
                             copiedTick++
                         }
                         QuickAction.Quote -> menu.quote?.invoke(target)
-                        QuickAction.Edit -> menu.edit?.invoke(target.editText)
+                        QuickAction.Edit -> menu.editTarget?.invoke(target) ?: menu.edit?.invoke(target.editText)
                         QuickAction.Fork -> menu.fork?.invoke(target.id)
                         QuickAction.More -> menu.open(target)
                     }
@@ -321,6 +335,7 @@ private fun QuickActionIconButton(
     tint: androidx.compose.ui.graphics.Color,
     alpha: Float,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -333,6 +348,7 @@ private fun QuickActionIconButton(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
+                enabled = enabled,
                 role = Role.Button,
                 onClickLabel = label,
                 onClick = onClick,
@@ -368,10 +384,10 @@ private fun quickActionIcon(action: QuickAction, copied: Boolean): PhIcon = when
     QuickAction.More -> PersonaIcons.more
 }
 
-private fun quickActionLabel(action: QuickAction, copied: Boolean): Int = when (action) {
+private fun quickActionLabel(action: QuickAction, copied: Boolean, editAsNew: Boolean = false): Int = when (action) {
     QuickAction.Copy -> if (copied) R.string.chat_menu_copied else R.string.chat_menu_copy
     QuickAction.Quote -> R.string.chat_menu_quote
-    QuickAction.Edit -> R.string.chat_menu_edit
+    QuickAction.Edit -> if (editAsNew) R.string.chat_menu_edit_as_new else R.string.chat_menu_edit
     QuickAction.Fork -> R.string.chat_menu_fork
     QuickAction.More -> R.string.chat_menu_more_actions
 }

@@ -620,7 +620,7 @@ class HttpModelConfigurationTest {
         assertEquals(400, (runCatching { models.saveProfile("performance", input) }.exceptionOrNull() as HubFailure).status)
         server.takeRequest()
 
-        // Capture live configuration sends minimal { revision, name, description?, capture: true }.
+        // Capture live configuration sends minimal { revision, name, description?, capture: true, pin_resolved: true }.
         server.enqueue(MockResponse().setBody(profilesJson.replace("\"revision\": 4", "\"revision\": 6")))
         val captureInput = ModelProfileSaveInput.capture(revision = 5, name = "Performance", description = "Strong models")
         val captured = models.saveProfile("performance", captureInput)
@@ -630,11 +630,12 @@ class HttpModelConfigurationTest {
         assertEquals("PUT", captureReq.method)
         assertEquals("/api/v1/model-profiles/performance", captureReq.path)
         val captureBody = JsonCodec.parseToJsonElement(captureReq.body.readUtf8()).jsonObject
-        assertEquals(setOf("revision", "name", "description", "capture"), captureBody.keys)
+        assertEquals(setOf("revision", "name", "description", "capture", "pin_resolved"), captureBody.keys)
         assertEquals(5L, captureBody["revision"]?.jsonPrimitive?.long)
         assertEquals("Performance", captureBody["name"]?.jsonPrimitive?.content)
         assertEquals("Strong models", captureBody["description"]?.jsonPrimitive?.content)
         assertEquals(true, captureBody["capture"]?.jsonPrimitive?.boolean)
+        assertEquals(true, captureBody["pin_resolved"]?.jsonPrimitive?.boolean)
         Unit
     }
 }

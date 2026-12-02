@@ -18,11 +18,13 @@ import { Colors } from '../design/Colors';
 import { Motion } from '../design/Motion';
 import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { Tokens } from '../design/Tokens';
-import { tr } from '../design/Strings';
+import { tr, trError } from '../design/Strings';
 import { Haptics } from '../platform/Haptics';
 import { workspaceGridColumns, workspaceGridGutter, workspaceHorizontalPadding } from '../core/WorkspaceGrid';
 import { isHubPageHidden } from '../core/HubModules';
 import { InboxKBChatLink, parseInboxKBChat } from '../core/KBChatInbox';
+import { ConnectorThreadSheet } from './ConnectorThreadSheet';
+import { PersonaStatusPill } from '../design/NormalizedPrimitives';
 
 const MAX_IMAGE_PIXELS: number = 40000000;
 const MAX_IMAGE_EDGE: number = 8192;
@@ -255,10 +257,12 @@ export struct InboxWorkspacePage {
   private rowBindingScope: string = '';
   @Local detailOpen: boolean = false;
   @Local sheetOpen: boolean = false;
+  @Local connectorThreadOpen: boolean = false;
   @Local activeSheet: string = '';
   @Local handoffText: string = '';
   @Local pickerBusy: boolean = false;
   @Local mediaBusy: boolean = false;
+  @Local refreshing: boolean = false;
   @Local error: string = '';
   private active: boolean = false;
   private pendingHandoff: boolean = false;
@@ -280,7 +284,7 @@ export struct InboxWorkspacePage {
     });
   }
 
-  aboutToDisappear(): void { this.active = false; this.stopEvents?.(); this.stopEvents = undefined; this.workspace.close(); }
+  aboutToDisappear(): void { this.active = false; this.connectorThreadOpen = false; this.stopEvents?.(); this.stopEvents = undefined; this.workspace.close(); }
 
   @Monitor('model.connected') connectionChanged(): void {
     if (!this.active) return;
@@ -290,6 +294,7 @@ export struct InboxWorkspacePage {
 
   @Monitor('model.profile') profileChanged(): void {
     if (!this.active) return;
+    this.connectorThreadOpen = false;
     this.syncItemRows();
     this.workspace.close().then(() => {
       if (this.active) this.workspace.open(this.model, this.row).then(() => this.syncItemRows());
@@ -381,6 +386,50 @@ export struct InboxWorkspacePage {
     return !this.workspace.isHandled(row) && (Wire.bool(data, 'urgent') || inboxTier(data) === 'action');
   }
   private async refreshList(): Promise<void> { await this.workspace.refresh(); }
+  private openHandoffForRow(row: ResourceRow): void {
+    if (row.kind !== 'inbox') { this.openRow(row); return; }
+    const copy = ResourceRow.from(row.data(), row.kind);
+    copy.id = row.id; copy.title = row.title; copy.group = row.group; copy.manager = row.manager;
+    copy.machine = row.machine; copy.session = row.session; copy.path = row.path;
+    const data = copy.data();
+    data['open_handoff'] = true;
+    copy.raw = JSON.stringify(data);
+    this.onOpen(copy);
+  }
+  @Builder inboxSwipeStart(row: ResourceRow) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: Tokens.spaceXs }) {
+        SymbolGlyph(this.workspace.isHandled(row) ? $r('sys.symbol.arrow_counterclockwise') : Symbols.check)
+          .fontSize('18vp').fontColor([Color.White])
+        Text(tr(this.workspace.isHandled(row) ? 'reopen' : 'done'))
+          .fontSize(Tokens.typeCaption).fontWeight(FontWeight.Medium).fontColor(Color.White)
+      }.padding({ left: Tokens.spaceL, right: Tokens.spaceL }).height('100%').alignItems(VerticalAlign.Center)
+    }
+    .backgroundColor(Colors.swipePositiveBg)
+    .height('100%')
+    .constraintSize({ minWidth: 76 })
+    .borderRadius(PhoneStyle.cardRadius)
+    .onClick(() => {
+      Haptics.success();
+      this.workspace.processInboxRow(row).catch(() => undefined);
+    })
+  }
+  @Builder inboxSwipeEnd(row: ResourceRow) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: Tokens.spaceXs }) {
+        SymbolGlyph($r('sys.symbol.paperplane')).fontSize('18vp').fontColor([Colors.onAction])
+        Text(tr('inbox_handoff_title')).fontSize(Tokens.typeCaption).fontWeight(FontWeight.Medium).fontColor(Colors.onAction)
+      }.padding({ left: Tokens.spaceL, right: Tokens.spaceL }).height('100%').alignItems(VerticalAlign.Center)
+    }
+    .backgroundColor(Colors.action)
+    .height('100%')
+    .constraintSize({ minWidth: 88 })
+    .borderRadius(PhoneStyle.cardRadius)
+    .onClick(() => {
+      Haptics.tap();
+      this.openHandoffForRow(row);
+    })
+  }
   private openMailCompose(): void {
     if (!this.model.mailModuleAllowed()) return;
     this.activeSheet = 'mail'; this.sheetOpen = true; this.workspace.openMailCompose();
@@ -828,7 +877,8 @@ export struct InboxWorkspacePage {
       }.width('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),top:8})
       Column() { this.sourceBar() }.width('100%').margin({top:5})
       if (this.workspace.error) Text(tr(this.workspace.error)).fontSize(Tokens.meta).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor($r('app.color.persona_danger')).padding({ left: this.inboxSidePadding(), right: this.inboxSidePadding() })
-      if (this.workspace.loading) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
+      if (this.workspace.loading && !this.refreshing) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
+      Refresh({ refreshing: $$this.refreshing }) {
       List({ space: 10 }) {
         ForEach(this.sections,(section:BoundInboxSection) => {
           if (!section.sourceGroup || this.groupOpen(section.tier)) ListItemGroup({header:() => this.sectionHeading(section), space: 8}) {
@@ -856,7 +906,27 @@ export struct InboxWorkspacePage {
               .padding({left:14,right:14,top:12,bottom:12}).backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
               .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(this.environment.dark),radius:PhoneStyle.cardRadius})
               .shadow(PhoneStyle.cardElevation(this.environment.dark))
-          }.onClick(() => this.openRow(binding.value)).accessibilityGroup(true).id('inbox.' + inboxLineKey(binding.value))
+          }.swipeAction(binding.value.kind === 'inbox' && this.model.connected && this.workspace.canWrite() ? {
+            start: {
+              builder: () => this.inboxSwipeStart(binding.value),
+              actionAreaDistance: 56,
+              onEnterActionArea: () => Haptics.selection(),
+              onAction: () => {
+                Haptics.success();
+                this.workspace.processInboxRow(binding.value).catch(() => undefined);
+              }
+            },
+            end: {
+              builder: () => this.inboxSwipeEnd(binding.value),
+              actionAreaDistance: 56,
+              onEnterActionArea: () => Haptics.selection(),
+              onAction: () => {
+                Haptics.tap();
+                this.openHandoffForRow(binding.value);
+              }
+            },
+            edgeEffect: SwipeEdgeEffect.Spring
+          } : undefined).onClick(() => this.openRow(binding.value)).accessibilityGroup(true).id('inbox.' + inboxLineKey(binding.value))
         }, (binding: BoundRow<ResourceRow>) => binding.key)
             }
           }
@@ -870,8 +940,12 @@ export struct InboxWorkspacePage {
         if (!this.itemRowBindings.length && !this.workspace.loading) ListItemGroup() {
           ListItem() { Text(tr(this.workspace.search.trim() ? 'no_results' : 'flow_inbox_section_empty')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary).padding(Tokens.page).width('100%') }
         }
-      }.lanes(this.inboxColumns(), workspaceGridGutter(this.inboxColumns()))
-        .layoutWeight(1).width('100%').margin({top:12}).padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),bottom:Tokens.inset})
+      }.cachedCount(5).lanes(this.inboxColumns(), workspaceGridGutter(this.inboxColumns()))
+        .width('100%').height('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),bottom:Tokens.inset})
+      }.layoutWeight(1).width('100%').margin({top:12}).onRefreshing(() => {
+        this.refreshing = true;
+        this.refreshList().finally(() => { this.refreshing = false; });
+      })
       Row() { this.inboxSearch(true) }.width('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),top:3,bottom:8})
     }.width('100%').height('100%').backgroundColor(Colors.grouped)
       .onAreaChange((_old: Area, area: Area) => { const w = Number(area.width); if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w; })
@@ -975,8 +1049,75 @@ export struct InboxWorkspacePage {
           ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: Wire.text(entry, 'text', Wire.text(entry, 'kind')),
             secondaryText: [Wire.text(entry, 'detail'), Wire.text(entry, 'at')].filter((value: string) => !!value).join(' · ') || undefined }) })
         }, (entry: Record<string, Object>) => Wire.text(entry, 'id'))
-        if (Object.keys(this.handling()).length) ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: tr('inbox_handling_' + Wire.text(this.handling(), 'state')),
-          secondaryText: [Wire.text(this.handling(), 'owner'), Wire.text(this.handling(), 'error')].filter((value: string) => !!value).join(' · ') || undefined }) })
+        if (Object.keys(this.handling()).length) {
+          Column({ space: Tokens.spaceS }) {
+            Row({ space: Tokens.spaceS }) {
+              Column({ space: Tokens.spaceXxs }) {
+                Text(tr('inbox_handling_' + Wire.text(this.handling(), 'state')))
+                  .fontSize(Tokens.typeSecondary)
+                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Wire.text(this.handling(), 'state') === 'failed' ? Colors.danger : Colors.ink)
+                if ([Wire.text(this.handling(), 'owner'), Wire.text(this.handling(), 'error')].filter((value: string) => !!value).join(' · ')) {
+                  Text([Wire.text(this.handling(), 'owner'), Wire.text(this.handling(), 'error')].filter((value: string) => !!value).join(' · '))
+                    .fontSize(Tokens.typeCaption)
+                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                    .fontColor(Colors.secondary)
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.workspace.canRetryHandling()) {
+                Button({ type: ButtonType.Capsule }) {
+                  Row({ space: Tokens.spaceXs }) {
+                    if (this.workspace.retryBusy) {
+                      LoadingProgress().width(14).height(14).color(Colors.link)
+                    } else {
+                      SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize('14vp').fontColor([Colors.link])
+                    }
+                    Text(tr('inbox_try_again'))
+                      .fontSize(Tokens.typeCaption)
+                      .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Colors.link)
+                      .maxLines(1)
+                  }
+                }
+                .height(Tokens.controlBar)
+                .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+                .backgroundColor(Colors.selection)
+                .enabled(!this.workspace.retryBusy && this.workspace.canWrite())
+                .onClick(() => {
+                  Haptics.tap();
+                  void this.workspace.retryInboxItem();
+                })
+                .id('inbox.handling.retry')
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.workspace.retryNotice) {
+              Text(trError(this.workspace.retryNotice))
+                .fontSize(Tokens.typeCaption)
+                .fontColor(Colors.working)
+                .width('100%')
+                .id('inbox.handling.retry_notice')
+            }
+            if (this.workspace.retryError) {
+              Text(trError(this.workspace.retryError))
+                .fontSize(Tokens.typeCaption)
+                .fontColor(Colors.danger)
+                .width('100%')
+                .id('inbox.handling.retry_error')
+            }
+          }
+          .width('100%')
+          .padding(Tokens.spaceM)
+          .backgroundColor(Colors.surface)
+          .borderRadius(Tokens.radiusCard)
+        }
         if (Object.keys(this.suggestion()).length) {
           ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: tr('inbox_suggestion_' + Wire.text(this.suggestion(), 'kind')),
             secondaryText: Wire.text(this.suggestion(), 'note') || undefined }) })
@@ -1131,11 +1272,41 @@ export struct InboxWorkspacePage {
   @Builder connectorContent() {
     if (Object.keys(this.connector()).length) {
       Column({ space: Tokens.gap }) {
-        if (Wire.text(this.connector(), 'label')) Text(Wire.text(this.connector(), 'label')).fontSize(Tokens.title).width('100%')
-        if (Wire.text(this.connector(), 'reply_to')) Text(tr('inbox_reply_to') + ': ' + Wire.text(this.connector(), 'reply_to')).fontSize(Tokens.meta).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor($r('sys.color.font_secondary')).width('100%')
-        if (Wire.text(this.connector(), 'url')) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('open')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('open', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('open')).bindTips(tr('open')).onClick(() => this.onLink(Wire.text(this.connector(), 'url')))
+        if (Wire.text(this.connector(), 'label')) {
+          PersonaStatusPill({ tone: 'needs', label: Wire.text(this.connector(), 'label') })
+        }
+        if (Wire.text(this.connector(), 'reply_to')) Text(tr('inbox_reply_to') + ': ' + Wire.text(this.connector(), 'reply_to')).fontSize(Tokens.meta).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.secondary).width('100%')
+        Row({ space: Tokens.gap }) {
+          if (Wire.text(this.connector(), 'thread')) {
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: Tokens.spaceXs }) {
+                SymbolGlyph(Symbols.persona).fontSize(Tokens.interfaceFontVp(15, this.environment.fontScale)).fontColor([Colors.onAction])
+                Text(tr('connector_thread_open')).fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary)).fontWeight(FontWeight.Medium).fontColor(Colors.onAction)
+              }
+            }
+            .height(Tokens.controlBar)
+            .padding({ left: Tokens.spaceL, right: Tokens.spaceL })
+            .backgroundColor(Colors.action)
+            .onClick(() => {
+              Haptics.tap();
+              this.connectorThreadOpen = true;
+            })
+            .id('inbox.connector.open_thread')
+          }
+          if (Wire.text(this.connector(), 'url')) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('open')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('open', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('open')).bindTips(tr('open')).onClick(() => this.onLink(Wire.text(this.connector(), 'url')))
+        }
+        .alignItems(VerticalAlign.Center)
       }.width('100%').alignItems(HorizontalAlign.Start)
     }
+  }
+
+  @Builder connectorThreadSheet() {
+    ConnectorThreadSheet({
+      workspace: this.workspace,
+      sourceTitle: Wire.text(this.workspace.detail, 'account_name', this.sourceLabel(Wire.text(this.workspace.detail, 'source', Wire.text(this.workspace.selected.data(), 'source')))),
+      onLink: (address: string) => this.onLink(address),
+      onClose: () => { this.connectorThreadOpen = false; }
+    })
   }
 
   private conversationSendKey(): string {
@@ -1269,5 +1440,12 @@ export struct InboxWorkspacePage {
       else this.inboxList()
     }.width('100%').height('100%')
       .bindSheet($$this.sheetOpen, this.sheetContent(), { title: { title: tr(this.activeSheet === 'mail' ? 'mail_compose' : 'inbox_handoff_title') }, height: SheetSize.LARGE, showClose: true })
+      .bindSheet($$this.connectorThreadOpen, this.connectorThreadSheet(), {
+        height: SheetSize.LARGE,
+        showClose: false,
+        dragBar: true,
+        keyboardAvoidMode: SheetKeyboardAvoidMode.RESIZE_ONLY,
+        backgroundColor: Colors.sheetBackground
+      })
   }
 }

@@ -66,9 +66,9 @@ export struct SessionSpaceTabs {
     return Colors.ink;
   }
   private fill(tab:SessionSpaceTab):ResourceColor {
-    if (tab.state === 'needs_you' || tab.state === 'blocked') return nativeEnvironment.dark ? '#44318AFF' : '#22318AFF';
-    if (tab.state === 'working') return nativeEnvironment.dark ? '#49F49B37' : '#24F49B37';
-    if (tab.state === 'unread' || tab.state === 'done') return nativeEnvironment.dark ? '#4148B78C' : '#2248B78C';
+    if (tab.state === 'needs_you' || tab.state === 'blocked') return Colors.spaceTabNeedsBorder;
+    if (tab.state === 'working') return Colors.spaceTabWorkingBorder;
+    if (tab.state === 'unread' || tab.state === 'done') return Colors.spaceTabUnreadBorder;
     return Colors.control;
   }
   @Builder chip(tab:SessionSpaceTab,spaceKey:string,from:string) {
@@ -126,12 +126,12 @@ export struct SessionSpaceTabs {
     }.width('100%').height('100%').backgroundColor(Colors.surface).padding({top:12}).id('session.siblings.picker')
   }
   build() {
-    if (this.space.tabs.length || this.space.key || this.permission.visible) Row({space:12}) {
+    if (this.space.tabs.length > 0) Row({space:12}) {
       if (this.space.tabs.length) {
         List({space:6,scroller:this.scroller}) {
           ForEach(this.space.tabs,(tab:SessionSpaceTab) => {
             ListItem() { this.chip(tab,this.space.key,this.space.current) }
-          },(tab:SessionSpaceTab) => JSON.stringify([this.space.key,this.space.current,tab.id,tab.label,tab.row.title,tab.state,tab.starter]))
+          },(tab:SessionSpaceTab) => this.space.key + ':' + this.space.current + ':' + tab.id + ':' + tab.label + ':' + tab.row.title + ':' + tab.state + ':' + tab.starter)
         }.listDirection(Axis.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None).layoutWeight(1)
           .height(44).onAreaChange(() => this.centerCurrent()).id('session.siblings')
         Button({type:ButtonType.Capsule}) {

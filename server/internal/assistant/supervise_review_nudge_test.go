@@ -14,6 +14,7 @@ import (
 
 func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
+	setTodosV2Enabled(t, s, false)
 	quietDigest(s)
 	holdDigest(s)
 	ctx := context.Background()
@@ -35,7 +36,7 @@ func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 		return p.byID()[todo.ID], p.counts()
 	}
 
-	// todos_v2 == false (default): no review_nudge even past 2h, and legacy projection stays just_finished.
+	// With todos_v2 off there is no review_nudge, and the legacy projection stays just_finished.
 	legacyView, legacyCounts := projectAt(since.Add(3 * time.Hour))
 	if legacyView.Section != assistantwire.TodoListSectionJustFinished || legacyCounts.NeedsYou != 0 {
 		t.Fatalf("legacy projection = %+v counts=%+v", legacyView, legacyCounts)
@@ -87,7 +88,7 @@ func TestSupervisePendingReviewNudgeTodosV2(t *testing.T) {
 
 	// > 24h: forced escalation into needs_you, and no further review_nudge.
 	v25h, c25h := projectAt(since.Add(25 * time.Hour))
-	if v25h.Section != assistantwire.TodoListSectionNeedsYou || c25h.Sections[assistantwire.TodoListSectionNeedsYou] != 1 {
+	if v25h.Section != assistantwire.TodoListSectionNeedsYou || c25h.Sections.Of(assistantwire.TodoListSectionNeedsYou) != 1 {
 		t.Fatalf("todos_v2 >24h: view=%+v counts=%+v, want needs_you", v25h, c25h)
 	}
 	s.superviseWatch(ctx, since.Add(25*time.Hour))

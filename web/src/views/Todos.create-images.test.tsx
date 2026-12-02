@@ -150,7 +150,7 @@ beforeEach(async () => {
       return {};
     }
     if (path === "/todos") return { todos: [existing] };
-    if (path === "/assistant/repositories") return { manager: "assistant", catalog_revision: 1, repositories: [{ id: "web", provider: "github", instance_url: "https://github.com", path: "example/web", canonical_url: "https://github.com/example/web", name: "Web app", verified_at: "2026-01-01T00:00:00Z" }] };
+    if (path === "/assistant/repositories?include_references=true") return { manager: "assistant", catalog_revision: 1, repositories: [{ id: "web", provider: "github", instance_url: "https://github.com", path: "example/web", canonical_url: "https://github.com/example/web", name: "Web app", verified_at: "2026-01-01T00:00:00Z" }] };
     if (path.endsWith("/launchers")) return { launchers: [] };
     if (path.endsWith("/decisions")) return { decisions: [] };
     return {};

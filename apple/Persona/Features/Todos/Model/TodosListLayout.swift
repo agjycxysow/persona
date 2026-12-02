@@ -228,7 +228,9 @@ nonisolated enum TodosListLayout {
 
     /// A row's identity in the list: its manager and its id, unique in a merged list (and the list's tie-breakers after
     /// the rank, `TodoFiling.ordered`).
-    static func key(_ row: TodoFiled) -> String { (row.manager ?? "") + "/" + row.id }
+    static func key(_ row: TodoFiled) -> String { key(manager: row.manager, id: row.id) }
+    /// A to-do's key from its manager and id: the calendar's tick finds its row by it (#18857).
+    static func key(manager: String?, id: String) -> String { (manager ?? "") + "/" + id }
 
     /// The sections below Needs you, in the list's order: the ones Group by Project files under their projects'
     /// headings. Needs you heads the list and Someday and Done today fold after the last card, so no project heading

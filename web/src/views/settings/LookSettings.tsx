@@ -5,15 +5,17 @@ import { useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { Button, cx } from "../../ui/atoms";
 import { pageToken } from "../../ui/extension-theme";
+import { setTone, TONES, toneToken, useTone, type Scheme, type Tone } from "../../ui/tone";
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { Icon } from "../../ui/icons";
 import {
   ACCENT_PRESETS, accentTokens, PRESET_COLORS, setAccentChoice, setGlassTranslucency, setSurfaceStyle, setTextSize,
   SURFACE_STYLES, TEXT_SIZES, useAccentChoice, useGlassTranslucency, usePersonaAccent, useSurfaceStyle, useTextSize,
-  type AccentChoice, type SurfaceStyle, type TextSize,
+  type AccentChoice, type Pair, type SurfaceStyle, type TextSize,
 } from "../../ui/look";
 import { RECENT_COUNTS, setRecentCount, useRecentCount } from "../../lib/sidebar-recent";
-import { setSidebarUsageShown, useSidebarUsageShown } from "../../lib/sidebar-usage";
+import { USAGE_ALERT_MAX, USAGE_ALERT_MIN, useSidebarUsageMode, useUsageAlertAt, type SidebarUsageMode } from "../../lib/sidebar-usage";
+import { setSidebarUsageMode, setUsageAlertAt, SIDEBAR_USAGE_MODES, USAGE_ALERT_STEP } from "../../lib/sidebar-usage-settings";
 import { setSidebarIconMode, SIDEBAR_ICON_MODES, useSidebarIconMode, type SidebarIconMode } from "../../lib/sidebar-icons";
 import {
   AGENT_ICON_BACKDROPS,
@@ -24,8 +26,21 @@ import {
   type AgentIconBackdrop,
 } from "../../lib/agent-avatar-style";
 import { PHONE_NAV_MODES, setPhoneNavMode, usePhoneNavMode, type PhoneNavMode } from "../../lib/phone-nav";
+import {
+  setTurnLoadingIcon,
+  setTurnLoadingSurface,
+  TURN_LOADING_ICONS,
+  TURN_LOADING_SURFACES,
+  useTurnLoadingIcon,
+  useTurnLoadingSurface,
+  type TurnLoadingIcon,
+  type TurnLoadingSurface,
+} from "../../lib/turn-loading-style";
+import { TurnStatusCapsuleBody as TurnStatusCapsule, TurnStatusLeading } from "../chat/TurnStatusCapsuleBody";
+import { setConversationTopicsBarShown, useConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
+import { SegmentedTrack } from "../../ui/Segmented";
 import { Slider } from "../../ui/Slider";
 import { Row, Switch } from "./SettingsParts";
 import { FONT_FALLBACKS, FONT_PRESETS, FONT_SERIF, fontFamily, quoteFont, setBrowserFonts, useFontSettings, validFontFamily, type FontChoice, type FontKind, type FontPreference } from "../../ui/font-preference";
@@ -39,29 +54,31 @@ function subscribeScheme(l: () => void) {
 }
 const darkNow = () => document.documentElement.classList.contains("dark");
 
+/** The accent a theme color gives a scheme in one of its tones: the same contrast floor as accentTokens; "Default"'s is styles.css's own. */
+function accentIn(c: AccentChoice, personaAccent: Pair | null, scheme: Scheme, tone: Tone): string {
+  const pair = c === "default" ? null : c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
+  return pair ? accentTokens(pair, undefined, { [scheme]: tone })[scheme]["--accent"] : pageToken("accent", scheme, tone);
+}
+
 /**
  * "Theme color": "Default" (the page's own blue), "Match avatar" when the persona brings colors (or it is the choice already, so it stays in
- * sight), then the five fixed colors, each a disc of its accent with where it comes from under its name.
+ * sight), then the fixed colors, each a disc of its accent with where it comes from under its name.
  */
 export function ThemeColorPicker() {
   const choice = useAccentChoice();
+  const tones = { light: useTone("light"), dark: useTone("dark") };
   const personaAccent = usePersonaAccent();
   const persona = usePersona();
   const extension = useActiveExtensionTheme();
   const scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
   const options: AccentChoice[] = ["default", ...(personaAccent || choice === "persona" ? (["persona"] as const) : []), ...ACCENT_PRESETS];
-  // The disc is the color the page gets: the same contrast floor as accentTokens; "Default"'s is styles.css's own.
-  const disc = (c: AccentChoice): string => {
-    if (c === "default") return pageToken("accent", scheme);
-    const pair = c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
-    return pair ? accentTokens(pair)[scheme]["--accent"] : pageToken("accent", scheme);
-  };
+  const disc = (c: AccentChoice) => accentIn(c, personaAccent, scheme, tones[scheme]);
   const sub = (c: AccentChoice) => (c === "persona" ? (personaAccent ? persona.name : t("ui-look.persona_none")) : t(`ui-look.${c}_sub`));
   return (
     <div className="px-4 py-3" data-settings-row="theme-color">
       <div className="text-[13px] text-ink">{t("ui-look.accent")}</div>
       <div className="mt-0.5 text-[11.5px] text-ink-3">{t("ui-look.accent_hint")}</div>
-      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-7">
+      <div role="radiogroup" aria-label={t("ui-look.accent")} className="mt-3 grid grid-cols-4 gap-x-1 gap-y-3 sm:grid-cols-5">
         {options.map((c) => {
           const selected = c === choice;
           const color = disc(c);
@@ -272,6 +289,111 @@ export function PhoneNavRow() {
   );
 }
 
+/**
+ * "Tone" (#19395): the light and the dark palette, each picked on its own, both always shown in the same place so the
+ * row never moves when the scheme changes; the one the page uses now says so (with System, the system decides which).
+ * Each choice is a small window in that tone: its shell, its main card and a line of its text.
+ */
+export function ToneRow() {
+  const now: Scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
+  return (
+    <div className="px-4 py-3" data-settings-row="tone">
+      <div className="text-meta text-ink">{t("ui-look.tone")}</div>
+      <div className="mt-0.5 text-submeta text-ink-3">{t("ui-look.tone_hint")}</div>
+      {(["light", "dark"] as const).map((scheme) => <TonePicker key={scheme} scheme={scheme} inUse={scheme === now} />)}
+    </div>
+  );
+}
+
+function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
+  const value = useTone(scheme);
+  const choice = useAccentChoice();
+  const personaAccent = usePersonaAccent();
+  const label = t(`ui-look.tone_${scheme}_label`);
+  return (
+    <div className="mt-3" data-tone-scheme={scheme}>
+      <div className="flex items-center gap-1.5 text-label text-ink-2">
+        <Icon name={scheme === "light" ? "sun" : "moon"} size={13} />
+        <span>{t(`ui-look.tone_${scheme}`)}</span>
+        {inUse && <span className="rounded-full bg-hover px-1.5 text-submeta leading-[18px] text-ink-2">{t("ui-look.tone_in_use")}</span>}
+      </div>
+      <div role="radiogroup" aria-label={label} className="mt-2 grid grid-cols-3 gap-x-2.5 gap-y-3 sm:grid-cols-5">
+        {TONES.map((v) => {
+          const selected = v === value;
+          return (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={t("ui-look.tone_option", { scheme: label, name: t(`ui-look.tone_${v}`) })}
+              onClick={() => !selected && setTone(scheme, v)}
+              className="group flex min-w-0 flex-col gap-1.5 rounded-[12px] text-left"
+            >
+              <TonePreview scheme={scheme} tone={v} accent={accentIn(choice, personaAccent, scheme, v)} selected={selected} />
+              <span className={cx("max-w-full truncate px-0.5 text-label", selected ? "font-medium text-ink" : "text-ink-2 group-hover:text-ink")}>{t(`ui-look.tone_${v}`)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A tone drawn as a small Persona window (4:3), in that tone's own colors and the theme color it would get: the sidebar
+ * with its open row, the main card with a reply, a code block, my bubble and the composer. Its colors are data (the
+ * choice itself), like the theme color's discs, so they are inline.
+ */
+function TonePreview({ scheme, tone, accent, selected }: { scheme: Scheme; tone: Tone; accent: string; selected: boolean }) {
+  const c = (role: string) => toneToken(scheme, tone, role);
+  const bar = (background: string, width: string, opacity = 1) => <span className="block rounded-full" style={{ height: 3, background, width, opacity }} />;
+  return (
+    <span
+      aria-hidden
+      className={cx(
+        "relative flex w-full overflow-hidden transition-transform duration-150",
+        !selected && "group-hover:-translate-y-px",
+      )}
+      style={{
+        aspectRatio: "4 / 3",
+        gap: "5%",
+        padding: "5%",
+        borderRadius: 10,
+        background: c("canvas"),
+        boxShadow: selected ? `0 0 0 2px var(--page), 0 0 0 3.5px ${accent}` : `0 0 0 1px ${c("line-strong")}`,
+      }}
+    >
+      {/* sidebar: the open row, then quieter ones */}
+      <span className="flex flex-col" style={{ width: "27%", gap: "9%", paddingTop: "6%" }}>
+        <span className="flex items-center" style={{ gap: "10%", borderRadius: 3, padding: "9% 8%", background: c("hover-2") }}>
+          <span className="shrink-0 rounded-full" style={{ width: 4, height: 4, background: accent }} />
+          {bar(c("ink"), "70%")}
+        </span>
+        {["80%", "60%", "72%"].map((w) => <span key={w} style={{ paddingInline: "8%" }}>{bar(c("ink-3"), w, 0.7)}</span>)}
+      </span>
+      {/* main card */}
+      <span className="flex min-w-0 flex-1 flex-col" style={{ gap: "6%", borderRadius: 6, padding: "7%", background: c("page"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+        {bar(c("ink"), "86%")}
+        {bar(c("ink-2"), "64%")}
+        <span className="flex flex-col" style={{ gap: 3, borderRadius: 3, padding: "5% 6%", background: c("inset"), boxShadow: `0 0 0 1px ${c("line")}` }}>
+          {bar(accent, "38%", 0.9)}
+          {bar(c("ink-3"), "58%")}
+        </span>
+        <span className="ml-auto shrink-0" style={{ height: "11%", width: "52%", borderRadius: 4, background: `color-mix(in srgb, ${accent} ${scheme === "light" ? 16 : 28}%, ${c("surface")})` }} />
+        <span className="mt-auto flex shrink-0 items-center justify-end" style={{ height: "15%", borderRadius: 5, paddingInline: "4%", background: c("surface"), boxShadow: `0 0 0 1px ${c("line-strong")}` }}>
+          <span className="aspect-square rounded-full" style={{ height: "55%", background: accent }} />
+        </span>
+      </span>
+      {selected && (
+        <span className="absolute flex items-center justify-center rounded-full text-white shadow-hairline" style={{ bottom: "6%", left: "6%", width: 18, height: 18, background: accent }}>
+          <Icon name="check" size={11} stroke={3} />
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** "Window style" (#16607): Default (opaque surfaces) or Liquid Glass (translucent frosted material + macOS vibrancy). */
 export function SurfaceStyleRow() {
   const style = useSurfaceStyle();
@@ -304,13 +426,35 @@ export function SurfaceStyleRow() {
   );
 }
 
-/** "Launcher quota in the sidebar": the usage card under the sidebar, on by default. */
+/** "Launcher quota in the sidebar": when the usage card under the sidebar shows (by default while a quota is low), and
+ *  the alert level that makes a quota low. */
 export function SidebarUsageRow() {
-  const on = useSidebarUsageShown();
+  const mode = useSidebarUsageMode();
+  const alertAt = useUsageAlertAt();
+  const label = (v: SidebarUsageMode) =>
+    v === "off" ? t("ui-look.sidebar_usage_off") : v === "always" ? t("ui-look.sidebar_usage_always") : t("ui-look.sidebar_usage_attention");
   return (
-    <Row label={t("ui-look.sidebar_usage")} hint={t("ui-look.sidebar_usage_hint")} wrapHint anchor="sidebar-usage">
-      <Switch on={on} onChange={setSidebarUsageShown} label={t("ui-look.sidebar_usage")} />
-    </Row>
+    <>
+      <Row label={t("ui-look.sidebar_usage")} hint={t("ui-look.sidebar_usage_hint")} wrapHint stackOnNarrow anchor="sidebar-usage">
+        <Segmented<SidebarUsageMode> label={t("ui-look.sidebar_usage")} value={mode} options={SIDEBAR_USAGE_MODES.map((v) => ({ v, label: label(v) }))} onChange={setSidebarUsageMode} />
+      </Row>
+      <Row label={t("ui-look.sidebar_usage_alert")} hint={t("ui-look.sidebar_usage_alert_hint")} wrapHint stackOnNarrow anchor="sidebar-usage-alert">
+        <div className="flex items-center gap-3">
+          <Slider
+            value={alertAt}
+            min={USAGE_ALERT_MIN}
+            max={USAGE_ALERT_MAX}
+            step={USAGE_ALERT_STEP}
+            label={t("ui-look.sidebar_usage_alert")}
+            valueText={t("ui-look.sidebar_usage_alert_value", { percent: alertAt })}
+            onInput={setUsageAlertAt}
+            onCommit={() => undefined /* stored as it moves: a late commit would undo another tab's newer choice */}
+            className="w-36 sm:w-44"
+          />
+          <span className="w-9 text-right text-label font-medium tabular-nums text-ink-2">{alertAt}%</span>
+        </div>
+      </Row>
+    </>
   );
 }
 
@@ -332,5 +476,161 @@ export function AgentIconStyleRows() {
         <Switch on={badgeShown} onChange={setAgentEngineBadgeShown} label={t("ui-look.agent_engine_badge")} />
       </Row>
     </>
+  );
+}
+
+function TurnLoadingTileGlyph({ choice }: { choice: TurnLoadingIcon }) {
+  if (choice === "auto") {
+    return (
+      <span className="relative inline-flex items-center justify-center">
+        <TurnStatusLeading mode="assistant" phase="working" icon="persona" />
+        <span className="absolute -right-1.5 -bottom-1 flex size-3.5 items-center justify-center rounded-full bg-surface shadow-hairline">
+          <span className="inline-flex" style={{ transform: "scale(0.75)" }}>
+            <TurnStatusLeading mode="agents" phase="working" icon="arc" />
+          </span>
+        </span>
+      </span>
+    );
+  }
+  return <TurnStatusLeading mode={choice === "persona" ? "assistant" : "agents"} phase="working" icon={choice} />;
+}
+
+function TurnLoadingPreview({ icon, surface }: { icon: TurnLoadingIcon; surface: TurnLoadingSurface }) {
+  return (
+    <div className="mx-4 mb-3.5 rounded-card border border-line bg-inset/70 px-3.5 py-3" data-turn-loading-preview>
+      <div className="text-submeta font-medium text-ink-3">{t("ui-look.turn_loading_preview")}</div>
+      <div aria-hidden="true" className="mt-2.5 space-y-2.5">
+        <div className="flex min-w-0 flex-col items-start gap-1.5">
+          <span className="text-submeta text-ink-3">{t("ui-look.turn_loading_preview_assistant")}</span>
+          <TurnStatusCapsule
+            mode="assistant"
+            phase="working"
+            tone="warm"
+            iconOverride={icon}
+            surfaceOverride={surface}
+            label={t("ui-look.turn_loading_preview_assistant_action")}
+            meta={<span className="turn-capsule-line h-[1lh] shrink-0 font-mono text-label text-tool-ink tabular-nums">18s</span>}
+            metaDivider
+            metaOpen
+            disclosure={<Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink" />}
+            opens
+          />
+        </div>
+        <div className="flex min-w-0 flex-col items-start gap-1.5">
+          <span className="text-submeta text-ink-3">{t("ui-look.turn_loading_preview_agents")}</span>
+          <TurnStatusCapsule
+            mode="agents"
+            phase="working"
+            tone="warm"
+            iconOverride={icon}
+            surfaceOverride={surface}
+            label={t("ui-look.turn_loading_preview_agent_action")}
+            disclosure={<Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink" />}
+            opens
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Status loading icon and capsule background pickers under Settings › Appearance (#turn-loading). */
+export function TurnLoadingStyleRows() {
+  const icon = useTurnLoadingIcon();
+  const surface = useTurnLoadingSurface();
+
+  return (
+    <>
+      <div className="px-4 py-3" id="turn-loading-icon" data-settings-row="turn-loading-icon">
+        <div className="text-meta text-ink">{t("ui-look.turn_loading_icon")}</div>
+        <div className="mt-0.5 text-submeta text-ink-3">{t("ui-look.turn_loading_icon_hint")}</div>
+        <div role="radiogroup" aria-label={t("ui-look.turn_loading_icon")} className="mt-3 grid grid-cols-3 gap-2 md:grid-cols-6">
+          {TURN_LOADING_ICONS.map((choice, i) => {
+            const selected = choice === icon;
+            const label = t(`ui-look.turn_loading_icon_${choice}`);
+            return (
+              <button
+                key={choice}
+                type="button"
+                role="radio"
+                tabIndex={selected ? 0 : -1}
+                aria-checked={selected}
+                aria-label={label}
+                onClick={() => !selected && setTurnLoadingIcon(choice)}
+                onKeyDown={(e) => {
+                  const n = TURN_LOADING_ICONS.length;
+                  const k = e.key;
+                  const next = k === "ArrowRight" || k === "ArrowDown" ? (i + 1) % n : k === "ArrowLeft" || k === "ArrowUp" ? (i - 1 + n) % n : k === "Home" ? 0 : k === "End" ? n - 1 : -1;
+                  if (next < 0) return;
+                  e.preventDefault();
+                  setTurnLoadingIcon(TURN_LOADING_ICONS[next]);
+                  e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                }}
+                className={cx(
+                  "flex min-h-11 min-w-11 flex-col items-center justify-start gap-1.5 rounded-card px-2 py-2.5 transition-colors",
+                  selected
+                    ? "bg-accent-tint text-accent-ink shadow-[inset_0_0_0_1.5px_var(--accent)]"
+                    : "bg-inset/70 text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
+                )}
+              >
+                <span className="flex size-8 items-center justify-center rounded-full bg-surface shadow-hairline">
+                  <TurnLoadingTileGlyph choice={choice} />
+                </span>
+                <span className={cx("max-w-full text-center text-label leading-tight break-words", selected ? "font-medium" : "")}>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <Row label={t("ui-look.turn_loading_surface")} hint={t("ui-look.turn_loading_surface_hint")} wrapHint stackOnNarrow anchor="turn-loading-surface">
+        <SegmentedTrack role="radiogroup" label={t("ui-look.turn_loading_surface")} className="flex flex-wrap gap-0.5 rounded-control p-0.5" thumbClassName="rounded-[7px]">
+          {TURN_LOADING_SURFACES.map((v, i) => {
+            const selected = v === surface;
+            return (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                tabIndex={selected ? 0 : -1}
+                aria-checked={selected}
+                data-selected={selected}
+                onClick={() => setTurnLoadingSurface(v)}
+                onKeyDown={(e) => {
+                  const n = TURN_LOADING_SURFACES.length;
+                  const k = e.key;
+                  const next = k === "ArrowRight" || k === "ArrowDown" ? (i + 1) % n : k === "ArrowLeft" || k === "ArrowUp" ? (i - 1 + n) % n : k === "Home" ? 0 : k === "End" ? n - 1 : -1;
+                  if (next < 0) return;
+                  e.preventDefault();
+                  setTurnLoadingSurface(TURN_LOADING_SURFACES[next]);
+                  e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                }}
+                className={cx(
+                  "relative z-[1] flex min-h-7 flex-auto items-center justify-center rounded-[7px] px-3 text-label whitespace-nowrap transition-colors duration-150 pointer-coarse:min-h-11",
+                  selected ? "font-medium text-ink" : "text-ink-3 hover:text-ink-2",
+                )}
+              >
+                {t(`ui-look.turn_loading_surface_${v}`)}
+              </button>
+            );
+          })}
+        </SegmentedTrack>
+      </Row>
+      <TurnLoadingPreview icon={icon} surface={surface} />
+    </>
+  );
+}
+
+/** "Top conversation topics bar": browser-local switch (default on) controlling the top ConversationTopicsBar in chats. */
+export function ConversationTopicsBarRow() {
+  const shown = useConversationTopicsBarShown();
+  return (
+    <Row
+      label={t("ui-look.conversation_topics_bar")}
+      hint={t("ui-look.conversation_topics_bar_hint")}
+      wrapHint
+      anchor="conversation-topics-bar"
+    >
+      <Switch on={shown} onChange={setConversationTopicsBarShown} label={t("ui-look.conversation_topics_bar")} />
+    </Row>
   );
 }

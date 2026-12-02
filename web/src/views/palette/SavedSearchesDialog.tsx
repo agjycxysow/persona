@@ -1,6 +1,5 @@
 import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
-import { useShowFilter } from "../../lib/agents-display";
 import { fromDefaultManager } from "../../lib/manager-choice";
 import { onHubEvent } from "../../lib/store";
 import { SavedAgentSearchesModel, savedSearchProblem, SAVED_SEARCH_LIMIT, SAVED_SEARCH_NAME_MAX, type SavedAgentSearch, type SavedAgentSearchesSnapshot } from "../../lib/saved-agent-searches";
@@ -186,8 +185,7 @@ export function FilterAgentsList({ query, onFilter, show }: { query: string; onF
 }
 
 function DefaultFilterAgentsList({ query, onFilter }: { query: string; onFilter: () => void }) {
-  // the list's Filter is a Settings switch (Agents): off, there is nothing for the words to narrow
-  return useShowFilter() ? <FilterAgentsListButton query={query} onFilter={onFilter} /> : null;
+  return <FilterAgentsListButton query={query} onFilter={onFilter} />;
 }
 
 function FilterAgentsListButton({ query, onFilter }: { query: string; onFilter: () => void }) {

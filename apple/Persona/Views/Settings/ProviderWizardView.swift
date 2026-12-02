@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// Where the provider sheet starts.
 enum ProviderWizardStep: String, Hashable, Identifiable {
@@ -1034,7 +1035,7 @@ struct CheckRow<Content: View>: View {
 enum ProviderModelText {
     static func detail(_ m: ProviderModel) -> String {
         var parts = [m.id]
-        if let w = m.contextWindow, w > 0 { parts.append(LauncherDetail.tokens(w)) }
+        if let w = m.contextWindow, w > 0 { parts.append(TokenFormat.count(w)) }
         if let e = m.efforts, !e.isEmpty {
             let range = e.count > 1 ? "\(e.first!)–\(e.last!)" : e[0]
             parts.append(String(localized: "Thinking \(range) [Chat View feba04]"))

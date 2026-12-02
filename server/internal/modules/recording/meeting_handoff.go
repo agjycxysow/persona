@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Handing a meeting to an Agent after it (#8852, docs/assistant/meeting-minutes.md "Handing a meeting to an Agent"):
@@ -104,7 +105,7 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 		writeMeetingError(w, err)
 		return
 	}
-	minutes := writersOf(e).HasMinutes(rec.ID)
+	minutes := writersOf(e).HasMinutes(string(rec.ID))
 	transcript := in.Transcript && rec.Chars > 0 && !rec.Trimmed()
 	switch {
 	case meetingRunning(rec, m, time.Now()):
@@ -116,13 +117,14 @@ func (s *Recordings) handoffRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), handoffSendWait)
 	defer cancel()
-	h := recordingwire.MeetingHandoff{ID: rand.Text(), At: time.Now().UTC(), MachineID: in.MachineID, SessionID: in.SessionID,
+	h := recordingwire.MeetingHandoff{ID: recordingwire.MeetingHandoffID(rand.Text()), At: time.Now().UTC(),
+		MachineID: wireids.MachineID(in.MachineID), SessionID: wireids.SessionID(in.SessionID),
 		Title: in.Title, Transcript: transcript, State: recordingwire.HandoffSent}
 	h.Problem = s.handoffSend(ctx, e, rec, recordingwire.SessionRef{MachineID: in.MachineID, SessionID: in.SessionID}, in.Text, transcript)
 	if h.Problem != "" {
 		h.State = recordingwire.HandoffFailed
 	}
-	if _, err := writersOf(e).MeetingUpdate(rec.ID, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+	if _, err := writersOf(e).MeetingUpdate(string(rec.ID), func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
 		m.AddHandoff(h)
 		return nil
 	}); err != nil {
@@ -147,7 +149,7 @@ func (s *Recordings) handoffSend(ctx context.Context, e *kb.Engine, rec recordin
 	// attendeeBusy is a batch's word: a message of the owner's goes to a busy Agent as any other does.
 	msg := s.handoffText(ctx, e, rec, text, transcript)
 	if err := s.call(ctx, t.ref.MachineID, DeviceSessionSend, map[string]any{"session_id": t.ref.SessionID, "text": msg}, nil); err != nil {
-		s.logf("meeting %s: hand off to %s: %v", short(rec.ID), short(t.ref.SessionID), err)
+		s.logf("meeting %s: hand off to %s: %v", short(string(rec.ID)), short(t.ref.SessionID), err)
 		return handoffSendFailed
 	}
 	return ""
@@ -161,12 +163,12 @@ func (s *Recordings) handoffText(ctx context.Context, e *kb.Engine, rec recordin
 	if rec.Calendar != nil {
 		d.Calendar = oneLine(rec.Calendar.Title)
 	}
-	if mins, err := e.Store.ReadMinutes(rec.ID); err == nil {
+	if mins, err := e.Store.ReadMinutes(string(rec.ID)); err == nil {
 		d.Minutes = strings.TrimSpace(mins.Markdown)
 	}
 	if transcript {
 		var lines []string
-		for _, sg := range recordingwire.MeetingLines(e.Store.RecordingSegments(rec.ID)) { // Persona's echo is not the meeting's
+		for _, sg := range recordingwire.MeetingLines(e.Store.RecordingSegments(string(rec.ID))) { // Persona's echo is not the meeting's
 			lines = append(lines, "["+meetingClock(sg.Start)+"] "+oneLine(sg.Text))
 		}
 		d.Transcript, d.Cut = cutMiddle(strings.Join(lines, "\n"), handoffTranscriptRunes)

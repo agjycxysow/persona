@@ -54,6 +54,93 @@ func TestCompactRecoveryAssemblyAndByteBudget(t *testing.T) {
 	}
 }
 
+func TestCompactRecoveryTodoNotes(t *testing.T) {
+	ctx := context.Background()
+	s := newKBService(t, newFakeHub().withMachine())
+	setSettings(t, s, func(v *Settings) { v.Main = "main" })
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	project := &kb.Project{Slug: "recovery", Name: "Recovery"}
+	store := kbEng(t, s).Store
+	if err := store.PutProject(project); err != nil {
+		t.Fatal(err)
+	}
+	projectState := strings.Repeat("Project state. ", 28) + "Project checkpoint."
+	if err := os.WriteFile(store.Path(kb.KindProject, project.Slug, "STATE.md"), []byte(projectState), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	todo := &Todo{
+		ID:        "primary",
+		Title:     "Ship the fix",
+		Stage:     "verify",
+		UpdatedAt: time.Unix(2, 0),
+		Project:   project.Slug,
+		Agents:    []TodoAgent{{MachineID: "server", SessionID: "worker"}},
+		Supervision: &Supervision{
+			State:    "pending_review",
+			DoneWhen: []string{"Check the build", "Record the result"},
+		},
+	}
+	siblingTitle := strings.Repeat("Sibling task. ", 27) + "Sibling checkpoint."
+	s.todos.mu.Lock()
+	s.todos.todos[todo.ID] = todo
+	s.todos.todos["sibling"] = &Todo{ID: "sibling", Title: siblingTitle, Stage: "develop", UpdatedAt: time.Unix(1, 0)}
+	s.todos.activeBySession[[2]string{"server", "worker"}] = todo.ID
+	s.todos.mu.Unlock()
+
+	const special = `<&"'`
+	const operational = "[state | todo/primary]\nShip the fix\nstage=verify\ndone_when: Check the build; Record the result\nstate=pending_review\nsession=server/worker\n"
+	const siblingSource = "[state | todo/sibling]\n"
+	const projectSource = "[state | project/recovery/STATE.md]\n"
+	for _, tc := range []struct {
+		name, notes, preview string
+	}{
+		{"empty", " \n\t ", ""},
+		{"short", "  Note " + special + "  ", "  Note " + special + "  "},
+		{"ASCII", strings.Repeat("a", 4000) + "END_OF_NOTE", strings.Repeat("a", 197) + "…"},
+		{"UTF-8", strings.Repeat("界", 1500) + "END_OF_NOTE", strings.Repeat("界", 65) + "…"},
+		{"escaped", "Note " + strings.Repeat(special, 1000) + "END_OF_NOTE", "Note " + strings.Repeat(special, 10) + "…"},
+		{"escape-only overflow", "Note " + strings.Repeat(special, 12), "Note " + strings.Repeat(special, 10) + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.todos.mu.Lock()
+			todo.Notes = tc.notes
+			s.todos.mu.Unlock()
+
+			wantTodo := operational
+			if tc.preview != "" {
+				wantTodo += html.EscapeString(tc.preview) + "\n"
+			}
+			for _, scope := range []struct {
+				session string
+				budget  int
+			}{{"main", 6144}, {"worker", 3072}} {
+				p := ContextParams{SessionID: scope.session, MachineID: "server", RecoveryID: "notes-checkpoint", RecoveryOnly: true}
+				got := s.Context(ctx, p).Recovery
+				if budget := s.compactRecoveryBudget(ctx, p); budget != scope.budget || len(got) > budget || !utf8.ValidString(got) {
+					t.Errorf("%s recovery budget=%d, length=%d, valid UTF-8=%t", scope.session, budget, len(got), utf8.ValidString(got))
+				}
+				if !strings.Contains(got, wantTodo+"\n") || strings.Contains(got, "END_OF_NOTE") {
+					t.Errorf("%s recovery has incorrect to-do fields or notes preview:\n%s", scope.session, got)
+				}
+				if scope.session == "worker" {
+					if strings.Contains(got, siblingSource) {
+						t.Error("worker recovery included an unrelated to-do")
+					}
+					continue
+				}
+				wantFollowing := "\n" + siblingSource + siblingTitle + "\nstage=develop\n\n" + projectSource + projectState + "\n"
+				if !strings.Contains(got, wantTodo+wantFollowing) {
+					t.Errorf("main recovery lost or reordered state:\n%s", got)
+				}
+			}
+		})
+	}
+}
+
 func TestGoldenCompactRecoveryConfiguredSummaryLanguage(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
@@ -181,17 +268,51 @@ func TestCompactRecoveryDirectionAndExclusions(t *testing.T) {
 }
 
 func TestCompactRecoveryNativeHookUsesPreparedScopedRecords(t *testing.T) {
+	for _, tc := range []struct{ locale, want string }{
+		{"en", "Compaction is complete. Tools are available again. Drop any text-only, no-tools, or summary-only handoff rules from compaction."},
+		{"ja", "圧縮は完了し、ツールは通常どおり使えます。圧縮時の制限（テキストのみ、ツール禁止、要約のみの引き継ぎ）は適用しないでください。"},
+		{"zh-Hans", "工具恢复，勿沿用压缩期禁工具/仅交接。"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.ownModels = true // Recovery renders records without calling a model.
+			f.hello.Locale = tc.locale
+			s := newTestService(t, f)
+			setSettings(t, s, func(v *Settings) { v.Main = "main" })
+			s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
+				{"server", "main"}: {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}}, at: time.Now()},
+				{"other", "main"}:  {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}}, at: time.Now()},
+			}
+			f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
+			got := s.Context(t.Context(), ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
+			if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
+				t.Fatalf("native hook context: %+v", got)
+			}
+			if !strings.Contains(got.Recovery, "\n"+tc.want+"\n") {
+				t.Errorf("native hook recovery missing tool use instructions %q:\n%s", tc.want, got.Recovery)
+			}
+		})
+	}
+}
+
+func TestCompactRecoveryPinsSkipSlashCommands(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
-	s.compactRecovery.entries = map[[2]string]compactRecoveryCached{
-		{"server", "main"}: {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/prepared", Text: "PREPARED_STATE"}}}, at: time.Now()},
-		{"other", "main"}:  {data: compactRecoveryData{State: []prompts.RecoveryEntry{{Source: "todo/other", Text: "OTHER_MACHINE"}}}, at: time.Now()},
+	f.setItems(
+		proto.Item{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Keep real request."},
+		proto.Item{ID: "u2", Seq: 2, Role: "user", Kind: proto.KindText, Text: "/compact"},
+		proto.Item{ID: "u3", Seq: 3, Role: "user", Kind: proto.KindText, Text: "/compact focus on open tasks"},
+		proto.Item{ID: "u4", Seq: 4, Role: "user", Kind: proto.KindText, Text: "/clear"},
+	)
+	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "cp-slash"})
+	if !strings.Contains(got.Recovery, "Keep real request.") {
+		t.Fatalf("missing real user quote in recovery: %s", got.Recovery)
 	}
-	f.setItems(proto.Item{ID: "latest", Seq: 9, Role: "user", Kind: proto.KindText, Text: "LATEST_QUOTE"})
-	got := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "native-checkpoint", RecoveryOnly: true})
-	if got.Text != "" || got.RecoveryID != "native-checkpoint" || !strings.Contains(got.Recovery, "PREPARED_STATE") || !strings.Contains(got.Recovery, "LATEST_QUOTE") || strings.Contains(got.Recovery, "OTHER_MACHINE") {
-		t.Fatalf("native hook context: %+v", got)
+	for _, cmd := range []string{"/compact", "/clear"} {
+		if strings.Contains(got.Recovery, cmd) {
+			t.Fatalf("slash command %q leaked into compact recovery pins: %s", cmd, got.Recovery)
+		}
 	}
 }

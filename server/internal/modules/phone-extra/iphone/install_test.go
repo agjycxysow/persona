@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -131,5 +133,86 @@ func TestDDIPresent(t *testing.T) {
 	}
 	if !DDIPresent() {
 		t.Fatal("a folder with the manifest")
+	}
+}
+
+func TestStartInstallHexValidationUppercaseAndUnpackLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the build is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("PERSONA_HOME", home)
+	t.Setenv(BridgeEnv, "")
+	t.Setenv("PATH", t.TempDir())
+
+	gz, src := releaseBuild(t, "persona-iphone-bridge 9.9.9 (wire 1)")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/dl/bridge.gz":
+			_, _ = w.Write(gz)
+		case "/dl/oversized.gz":
+			var buf bytes.Buffer
+			zw := gzip.NewWriter(&buf)
+			_, _ = zw.Write(bytes.Repeat([]byte("A"), 600))
+			_ = zw.Close()
+			_, _ = w.Write(buf.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	m := New(filepath.Join(home, "iphone"))
+	t.Cleanup(m.Close)
+	m.logf = t.Logf
+
+	nonHex := strings.Repeat("g", 64)
+	if err := m.StartInstall(InstallSource{URLs: []string{srv.URL + "/dl/bridge.gz"}, Size: src.Size, SHA256: nonHex, BinarySHA256: src.BinarySHA256}); Code(err) != "bad_request" {
+		t.Fatalf("non-hex sha256: got %v, want bad_request", err)
+	}
+	if err := m.StartInstall(InstallSource{URLs: []string{srv.URL + "/dl/bridge.gz"}, Size: src.Size, SHA256: src.SHA256, BinarySHA256: nonHex}); Code(err) != "bad_request" {
+		t.Fatalf("non-hex binary_sha256: got %v, want bad_request", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("invalid hex digests triggered %d downloads", hits.Load())
+	}
+
+	upper := InstallSource{
+		URLs:         []string{srv.URL + "/dl/bridge.gz", srv.URL + "/dl/bridge.gz"},
+		Size:         src.Size,
+		SHA256:       strings.ToUpper(src.SHA256),
+		BinarySHA256: strings.ToUpper(src.BinarySHA256),
+	}
+	if err := m.StartInstall(upper); err != nil {
+		t.Fatal(err)
+	}
+	if j := waitJob(t, m); j.State != JobDone || hits.Load() != 1 {
+		t.Fatalf("uppercase sha256 job = %+v, hits = %d", j, hits.Load())
+	}
+
+	savedMax := installMax
+	installMax = 128
+	t.Cleanup(func() { installMax = savedMax })
+
+	var bombBuf bytes.Buffer
+	zw := gzip.NewWriter(&bombBuf)
+	bigBody := bytes.Repeat([]byte("A"), 600)
+	_, _ = zw.Write(bigBody)
+	_ = zw.Close()
+	outerSum := sha256.Sum256(bombBuf.Bytes())
+	innerSum := sha256.Sum256(bigBody)
+	oversized := InstallSource{
+		URLs:         []string{srv.URL + "/dl/oversized.gz"},
+		Size:         int64(bombBuf.Len()),
+		SHA256:       hex.EncodeToString(outerSum[:]),
+		BinarySHA256: hex.EncodeToString(innerSum[:]),
+	}
+	if err := m.StartInstall(oversized); err != nil {
+		t.Fatal(err)
+	}
+	if j := waitJob(t, m); j.State != JobFailed || j.Code != CodeChecksumMismatch || !strings.Contains(j.Error, "couldn't unpack") {
+		t.Fatalf("oversized unpack job = %+v, want checksum_mismatch unpack error", j)
 	}
 }

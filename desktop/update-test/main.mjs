@@ -38,9 +38,14 @@ autoUpdater.on("error", error => record({ event: "error", message: String(error?
 // The same path as the tray's Quit: the downloaded update installs on the way out.
 const quitSoon = () => setTimeout(() => { record({ event: "quit" }); app.quit(); }, 3000);
 autoUpdater.on("update-downloaded", info => {
-  record({ event: "downloaded", version: info.version, file: info.downloadedFile });
+  record({ event: "downloaded", version: info.version, file: info.downloadedFile,
+    autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit, quitHandlerAdded: autoUpdater.quitHandlerAdded });
   if (process.platform !== "darwin") quitSoon();
 });
+for (const event of ["before-quit", "will-quit", "quit"]) {
+  app.on(event, () => record({ event, autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit,
+    quitHandlerAdded: autoUpdater.quitHandlerAdded, quitAndInstallCalled: autoUpdater.quitAndInstallCalled }));
+}
 // On macOS electron-updater's event only means the file was handed to Squirrel.Mac. Squirrel's own event says it
 // accepted the file; a refusal arrives through the error event above, and then nothing is installed.
 if (process.platform === "darwin") {
@@ -48,13 +53,3 @@ if (process.platform === "darwin") {
 }
 
 await import("../dist/main.js");
-
-// The product ships no Linux package, so its updater stays off there. Checking from here lets a Linux computer
-// exercise the same feed, download, checksum and install-on-quit path through the packaged AppImage.
-if (process.platform === "linux") {
-  void app.whenReady().then(() => {
-    autoUpdater.autoDownload = true;
-    autoUpdater.autoInstallOnAppQuit = true;
-    return autoUpdater.checkForUpdates();
-  }).catch(error => record({ event: "error", message: String(error?.message ?? error).slice(0, 2000) }));
-}

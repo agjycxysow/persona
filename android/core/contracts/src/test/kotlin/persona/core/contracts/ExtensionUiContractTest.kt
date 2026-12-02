@@ -132,4 +132,19 @@ class ExtensionUiContractTest {
         assertTrue(hubSigned.verified && !hubSigned.failed)
         assertTrue(json.decodeFromString(ExtensionMarket.serializer(), """{"id":"m","signature":{"state":"key_changed"}}""").signature!!.failed)
     }
+
+    @Test fun navPageIconColorDecodesAndDefaultsNull() {
+        val strict = Json { ignoreUnknownKeys = false }
+        val colored = strict.decodeFromString(
+            ExtensionUiPlace.serializer(),
+            """{"extension":"example-garden","extension_name":"Example Garden","id":"garden","title":"Garden","placement":"nav_page","icon":"calendar","icon_color":"green"}""",
+        )
+        assertEquals("green", colored.iconColor)
+
+        val plain = strict.decodeFromString(
+            ExtensionUiPlace.serializer(),
+            """{"extension":"example-notes","id":"notes","title":"Notes","placement":"nav_page","icon":"list"}""",
+        )
+        assertNull(plain.iconColor)
+    }
 }

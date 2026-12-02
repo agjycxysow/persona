@@ -20,6 +20,14 @@ import persona.core.contracts.api.AlwaysGrant
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.parseTime
 import persona.core.designsystem.*
+import persona.core.navigation.MessageJumps
+import persona.feature.chat.ConversationTopicsActions
+import persona.feature.chat.ConversationTopicsBlock
+import persona.feature.chat.ConversationTopicsController
+import persona.feature.chat.ConversationTopicsEntryButton
+import persona.feature.chat.ConversationTopicsUiState
+import persona.feature.chat.rememberConversationTopicsController
+import persona.feature.chat.toBadge
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
@@ -78,17 +86,56 @@ internal class AlwaysGrantsModel(private val api: AssistantManagement, private v
     }
 }
 
-/** "Session info" of the conversation on the Persona tab: its id, and what it was always allowed with a revoke each. */
+/** Remembers the active assistant conversation's Conversation Topics controller outside AssistantScreen's Compose budget. */
 @Composable
-internal fun AssistantSessionInfoSheet(session: SessionKey, management: AssistantManagement, onDismiss: () -> Unit) {
+internal fun assistantTopicsController(
+    session: SessionKey?,
+    demo: Boolean,
+    management: AssistantManagement?,
+): ConversationTopicsController? = rememberConversationTopicsController(
+    session = session,
+    isAssistant = !demo && session != null,
+    api = management,
+    connection = LocalAssistantHost.current?.connection,
+    features = LocalHubFeatures.current,
+)
+
+/** Outer top-bar entry button for Conversation Topics on the Persona tab; zero presence when empty or unavailable. */
+@Composable
+internal fun AssistantTopicsTopBarAction(
+    controller: ConversationTopicsController?,
+    onOpen: () -> Unit,
+) {
+    val state = controller?.state?.collectAsStateWithLifecycle()?.value ?: ConversationTopicsUiState.Hidden
+    ConversationTopicsEntryButton(state.toBadge(), onClick = onOpen)
+}
+
+/** "Session info" of the conversation on the Persona tab: Conversation Topics at the top, session id, and always-allowed grants. */
+@Composable
+internal fun AssistantSessionInfoSheet(
+    session: SessionKey,
+    management: AssistantManagement,
+    topicsController: ConversationTopicsController? = null,
+    onOpenTodo: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
     val res = LocalResources.current
     val model = remember(session, management) { AlwaysGrantsModel(management, session, res) }
     val state by model.state.collectAsStateWithLifecycle()
+    val topicsState = topicsController?.state?.collectAsStateWithLifecycle()?.value ?: ConversationTopicsUiState.Hidden
+    val topicsActions = topicsController?.actions() ?: ConversationTopicsActions()
     val scope = rememberCoroutineScope()
     var confirming by remember(session) { mutableStateOf<AlwaysGrant?>(null) }
     LaunchedEffect(model) { model.load() }
     JSheet(onDismiss, title = stringResource(R.string.assistant_info_session), scrollable = true) {
         Column(Modifier.testTag("session-info")) {
+            ConversationTopicsBlock(
+                state = topicsState,
+                actions = topicsActions,
+                onJumpToMessage = { itemId -> MessageJumps.request(session.machineId, session.sessionId, itemId) },
+                onOpenTodo = onOpenTodo,
+                onDismissSheet = onDismiss,
+            )
             Text(stringResource(R.string.assistant_info_session_text, session.sessionId), style = PersonaTheme.type.callout,
                 color = PersonaTheme.palette.ink2)
             if (!state.unavailable) AlwaysGrantsSection(state, onRetry = { scope.launch { model.load() } }, onRevoke = { confirming = it })

@@ -7,7 +7,7 @@ import { BASE, stripBase } from "./base";
 import { decodeURIComponentSafe } from "./uri";
 import { moduleExtensionAt, moduleKBKindAt, modulePath, moduleRouteAt } from "../core/module-host";
 import { healthReadOnlyRoute } from "./health-archive";
-import { resetSeenVisit } from "./seen-rows";
+import { resetSeenVisitOnNavigation } from "./seen-rows";
 
 // Persona's main conversation is the front door (like the app, which opens on the assistant): `/` and `/persona` open it, `/persona/<id>` is
 // one conversation, `/persona/new` starts a one-off one, and "Overview" lives at `/overview`. `/extension/<id>/<ui>` is an extension's page
@@ -50,6 +50,7 @@ export type Route =
   // First-class Messages surface: aggregates enabled `contributes.messaging` sources, AI assistants, and coding Agents.
   | { name: "messages"; path: string[] }
   | { name: "starred" }
+  | { name: "notifications" }
   | { name: "routines" }
   | { name: "kb"; kind?: string; id?: string }
   | { name: "machines" }
@@ -70,7 +71,7 @@ export type Route =
   | { name: "compare"; id: string }
   // view=calendar: the to-dos' calendar (#2029), its mode and the day it shows ("YYYY-MM-DD"); view=board: the read-only
   // progress board (#12713). Either view keeps the open to-do beside it.
-  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board"; mode?: "day" | "week" | "month"; date?: string }
+  | { name: "todos"; id?: string; direction?: string; manager?: string; view?: "list" | "calendar" | "board"; mode?: "day" | "week" | "month" | "year"; date?: string }
   | { name: "extension"; extension: string; ui: string; state?: string }
   // the source subscription pages (#2041), their first state in ?state=
   | { name: "subscriptions" }
@@ -138,6 +139,7 @@ export function parse(path: string, search = ""): Route {
   }
   if (p[0] === "messages") return { name: "messages", path: p.slice(1) };
   if (p[0] === "starred" && p.length === 1) return { name: "starred" };
+  if (p[0] === "notifications" && p.length === 1) return { name: "notifications" };
   if (p[0] === "routines") return { name: "routines" };
   // An entry of a kind only a feature module draws is unknown while that module is off. Existing recordings are the
   // exception: their data and Core read-only detail stay available.
@@ -184,7 +186,7 @@ export function parse(path: string, search = ""): Route {
       return {
         ...r,
         view: "calendar",
-        ...(mode === "day" || mode === "week" || mode === "month" ? { mode } : {}),
+        ...(mode === "day" || mode === "week" || mode === "month" || mode === "year" ? { mode } : {}),
         ...(date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? { date } : {}),
       };
     }
@@ -251,6 +253,8 @@ export function routePath(r: Route): string {
       return r.path.length ? `/messages/${r.path.map(encodeURIComponent).join("/")}` : "/messages";
     case "starred":
       return "/starred";
+    case "notifications":
+      return "/notifications";
     case "routines":
       return "/routines";
     case "kb":
@@ -337,7 +341,7 @@ function routeChanged() {
   const page = visitPage();
   if (page !== lastVisitPage) {
     lastVisitPage = page;
-    resetSeenVisit(true);
+    resetSeenVisitOnNavigation();
   }
   revision++;
   listeners.forEach((l) => l());

@@ -352,3 +352,61 @@ esac
 		t.Fatalf("retry with an orphan join = %+v, %v", page, err)
 	}
 }
+
+func TestRetractedSearchReplyAndJoinDateCursor(t *testing.T) {
+	r := multiChatFixture(t)
+	ctx := context.Background()
+	modifyMultiChatFixture(t, r, `
+UPDATE message SET date_retracted = date + 1000, text = 'retracted secret phrase' WHERE ROWID = 3;
+UPDATE chat_message_join SET message_date = 0;
+`)
+
+	hits, err := r.Search(ctx, "retracted secret", 10, fixtureSince, KeepAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("retracted message matched Search: %+v", hits)
+	}
+
+	conv := convID("person:+15550100")
+	full, err := r.Messages(ctx, conv, 50, "", KeepContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range full.Messages {
+		if m.ID == "5" && m.ReplyTo != "" {
+			t.Errorf("Messages ReplyTo leaked retracted text: %q", m.ReplyTo)
+		}
+	}
+	changes, err := r.Changes(ctx, "", 100, fixtureSince, KeepContacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range changes.Batches {
+		for _, m := range b.Messages {
+			if m.ID == "5" && m.ReplyTo != "" {
+				t.Errorf("Changes ReplyTo leaked retracted text: %q", m.ReplyTo)
+			}
+		}
+	}
+
+	var paged []string
+	before := ""
+	for range 10 {
+		p, err := r.Messages(ctx, conv, 3, before, KeepContacts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Messages within each page are oldest first; prepend older pages to reconstruct chronological order.
+		paged = append(messageIDs(p.Messages), paged...)
+		if !p.More {
+			break
+		}
+		before = p.Before
+	}
+	want := []string{"1", "2", "3", "5", "6", "7", "8", "9"}
+	if !reflect.DeepEqual(paged, want) {
+		t.Errorf("paged IDs with message_date=0 = %v, want %v", paged, want)
+	}
+}

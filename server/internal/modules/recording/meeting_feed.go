@@ -109,12 +109,12 @@ func (s *Recordings) attendResume(e *kb.Engine) {
 		return
 	}
 	for _, r := range writersOf(e).AttendingRecordings() {
-		s.meetingKick(r.ID)
+		s.meetingKick(string(r.ID))
 	}
 	for _, r := range writersOf(e).RoomMeetings() { // a room to start, settle, end or feed (meeting_room.go)
 		switch r.Conv.Room.State {
 		case recordingwire.RoomStarting, recordingwire.RoomReady, recordingwire.RoomUnavailable:
-			s.meetingKick(r.ID)
+			s.meetingKick(string(r.ID))
 		}
 	}
 }
@@ -451,7 +451,7 @@ func (s *Recordings) feedSend(ctx context.Context, t attendeeTarget, r recording
 	var marked time.Time
 	if !b.room { // a room's every turn is a side exchange already (meeting_turns.go): no mark to lift
 		var err error
-		if marked, err = s.meetingTurnSent(t.ref.MachineID, t.ref.SessionID, r.ID, t.persona); err != nil {
+		if marked, err = s.meetingTurnSent(t.ref.MachineID, t.ref.SessionID, string(r.ID), t.persona); err != nil {
 			return time.Time{}, err
 		}
 	}

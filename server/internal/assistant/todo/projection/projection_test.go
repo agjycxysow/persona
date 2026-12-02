@@ -87,7 +87,7 @@ func TestClosedParentKeepsItsStepsApart(t *testing.T) {
 		v.Steps == nil || v.Steps.Total != 1 || v.Steps.Done != 0 || len(v.Asks) != 0 {
 		t.Fatalf("closed parent: %+v", v)
 	}
-	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections["just_finished"] != 1 {
+	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections.Of(assistantwire.TodoListSectionJustFinished) != 1 {
 		t.Fatalf("a closed parent's asking step counts %+v", c)
 	}
 
@@ -100,7 +100,7 @@ func TestClosedParentKeepsItsStepsApart(t *testing.T) {
 		v.Asks[0].ID != "step:todo_s/run:m1/s1@"+hours(-1).Format(time.RFC3339Nano) {
 		t.Fatalf("open parent: %+v (line %+v)", v, v.Line)
 	}
-	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections["needs_you"] != 1 {
+	if c := Counts(list, views); c.NeedsYou != 1 || c.Open != 1 || c.Sections.Of(assistantwire.TodoListSectionNeedsYou) != 1 {
 		t.Fatalf("an open parent and its asking step count %+v", c)
 	}
 }
@@ -175,7 +175,7 @@ func TestOwnerDecidesWithoutAReview(t *testing.T) {
 	f := Facts{ID: "todo_r", CreatedAt: hours(-5), UpdatedAt: hours(-5), Agents: []Agent{},
 		Supervision: &Supervision{State: reviewNeedsUser, UpdatedAt: hours(-1)}}
 	if v := View(f, testNow); v.Reason != assistantwire.TodoReasonOwnerDecides || v.Line == nil ||
-		v.Line.Key != assistantwire.TodoLineKeyDecision || v.Line.Args != nil || !v.Since.IsZero() {
+		!v.Line.HasKey(assistantwire.TodoLineKeyDecision) || v.Line.Args != nil || !v.Since.IsZero() {
 		t.Fatalf("%+v", v)
 	}
 }
@@ -316,5 +316,88 @@ func TestRunAskKindAndRiskFromItsCard(t *testing.T) {
 		if v := View(f, testNow); len(v.Asks) != 1 || v.Asks[0].Risk != want {
 			t.Errorf("a decision listed %q: %+v", listed, v.Asks)
 		}
+	}
+}
+
+func TestDeferredWorkCardDoesNotKeepTodoInterrupted(t *testing.T) {
+	baseSession := func(deferred bool) proto.Session {
+		return proto.Session{
+			MachineID:     "m4",
+			SessionID:     "s1",
+			State:         proto.StateIdle,
+			StateSince:    hours(-2),
+			UpdatedAt:     hours(-2),
+			TurnError:     "There's an issue with the selected model (provider/missing-model).",
+			TurnErrorCode: proto.TurnErrorModelRoute,
+			Work: &proto.WorkState{
+				Phase:    proto.WorkBlocked,
+				On:       proto.WaitUser,
+				Deferred: deferred,
+			},
+		}
+	}
+
+	activeErr := Facts{
+		ID:        "todo_err",
+		Title:     "Broken model active",
+		CreatedAt: hours(-3),
+		UpdatedAt: hours(-2),
+		Origin:    "conv_main",
+		Agents:    []Agent{{MachineID: "m4", SessionID: "s1", Title: "Broken run"}},
+		Sessions:  []proto.Session{baseSession(false)},
+	}
+	if v := View(activeErr, testNow); v.Section != assistantwire.TodoListSectionNeedsYou || v.Reason != assistantwire.TodoReasonInterrupted {
+		t.Fatalf("non-deferred broken model view = %+v, want needs_you/interrupted", v)
+	}
+
+	deferredErr := activeErr
+	deferredErr.Sessions = []proto.Session{baseSession(true)}
+	for _, turnAt := range []time.Time{{}, hours(-2)} {
+		deferredErr.Sessions[0].Work.TurnAt = turnAt
+		if v := View(deferredErr, testNow); v.Phase == assistantwire.TodoPhaseNeedsYou || v.Section == assistantwire.TodoListSectionNeedsYou ||
+			v.Reason == assistantwire.TodoReasonInterrupted || v.Reason == assistantwire.TodoReasonStoppedUnfinished {
+			t.Errorf("deferred broken model with turn_at %v still needs attention: %+v", turnAt, v)
+		}
+	}
+}
+
+func TestDeferredStopSupersedesOlderUnfinishedStop(t *testing.T) {
+	f := closeoutFacts(proto.CloseoutNotDone)
+	deferredAt := f.CreatedAt.Add(time.Hour)
+	f.Agents = append(f.Agents, Agent{MachineID: "box", SessionID: "newer", LinkedAt: &deferredAt})
+	f.Sessions = append(f.Sessions, proto.Session{
+		MachineID: "box", SessionID: "newer", State: proto.StateIdle,
+		Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, TurnAt: deferredAt, Deferred: true},
+	})
+	if v := View(f, deferredAt.Add(2*time.Hour)); v.Phase == assistantwire.TodoPhaseNeedsYou || v.Reason == assistantwire.TodoReasonStoppedUnfinished {
+		t.Fatalf("the newer deferred stop should supersede the older unfinished stop: %+v", v)
+	}
+}
+
+func TestStoppedFollowupTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		on        string
+		deferred  bool
+		wantTimer bool
+	}{
+		{name: "unfinished stop", on: proto.WaitUser, wantTimer: true},
+		{name: "deferred work card", on: proto.WaitUser, deferred: true},
+		{name: "waiting on an agent", on: proto.WaitAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := closeoutFacts(proto.CloseoutBlocked)
+			s := &f.Sessions[0]
+			s.State = proto.StateIdle
+			s.Work.Phase, s.Work.On, s.Work.Deferred = proto.WorkBlocked, tc.on, tc.deferred
+			now := s.Work.TurnAt.Add(10 * time.Minute)
+			followupAt := s.Work.TurnAt.Add(stoppedFollowupAfter + time.Nanosecond)
+			if got := slices.ContainsFunc(moments(&f, now), followupAt.Equal); got != tc.wantTimer {
+				t.Errorf("moments includes stopped follow-up at %v: got %t, want %t", followupAt, got, tc.wantTimer)
+			}
+			if got := View(f, now).NextChangeAt; got.Equal(followupAt) != tc.wantTimer {
+				t.Errorf("next_change_at = %v; want stopped follow-up at %v: %t", got, followupAt, tc.wantTimer)
+			}
+		})
 	}
 }

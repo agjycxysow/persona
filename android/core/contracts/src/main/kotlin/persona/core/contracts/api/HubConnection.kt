@@ -1,6 +1,7 @@
 package persona.core.contracts.api
 
 import persona.core.contracts.Hello
+import persona.core.contracts.generated.CountsView
 import persona.core.contracts.ServerEvent
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,12 @@ interface HubConnection {
 
     /** Current identity-checked socket hello; null immediately on loss/reconnect, even during the UI's Online grace. */
     val currentHello: StateFlow<SocketHello?> get() = noCurrentHello
+
+    /**
+     * Latest canonical counts views relayed before a subscriber attached to [events] (docs/protocol/counts.md),
+     * keyed by manager id. Empty for connections that do not retain them or before any arrive.
+     */
+    val latestCountsViews: Map<String, CountsView> get() = emptyMap()
 
     fun reconnect()
 

@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
@@ -28,9 +29,10 @@ func TestTodosV2SettingsBroadcastOnlyAfterEffectiveChanges(t *testing.T) {
 		code  int
 		event bool
 	}{
-		{`{"todos_v2":false,"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
-		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
 		{`{"todos_v2":false,"expected_todos_v2":false}`, http.StatusConflict, false},
+		{`{"todos_v2":false,"expected_todos_v2":true}`, http.StatusOK, true},
+		{`{"todos_v2_fold_children":true,"todos_v2_can_wait_sla_hours":48}`, http.StatusOK, false},
+		{`{"todos_v2":true,"expected_todos_v2":false}`, http.StatusOK, true},
 		{`{"todos_v2_pending_review_sla_hours":12,"todos_v2_can_wait_sla_hours":72}`, http.StatusOK, true},
 		{`{"todos_v2_auto_seen":"off","todos_v2_fold_children":false}`, http.StatusOK, true},
 		{`{"todos_v2_quiet_hours":"22:00-08:00"}`, http.StatusOK, true},
@@ -371,6 +373,7 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 	ctx := context.Background()
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 
 	getGroups := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/todos/decisions/groups", nil)
@@ -489,7 +492,7 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/todos/decisions/groups: status=%d body=%s, want 200", w.Code, w.Body.String())
 	}
-	var got decisionGroupsResponse
+	var got assistantwire.TodoDecisionGroupsResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode groups: %v", err)
 	}
@@ -503,24 +506,24 @@ func TestTodosV2AttentionDecisionGroups(t *testing.T) {
 	// First group must be the 3-item shared_blocker group.
 	g0 := got.Groups[0]
 	if g0.CauseKind != "shared_blocker" || g0.Count != 3 || g0.URL != sharedBlockerURL ||
-		!slices.Equal(g0.TodoIDs, []string{"t_blk_1", "t_blk_2", "t_blk_3"}) {
+		!slices.Equal(g0.TodoIds, []wireids.TodoID{"t_blk_1", "t_blk_2", "t_blk_3"}) {
 		t.Fatalf("groups[0] = %+v, want shared_blocker count=3", g0)
 	}
 
 	// Next three groups have count=2, sorted by key asc: cause:..., parent:..., pr:...
-	if got.Groups[1].CauseKind != "shared_cause" || !slices.Equal(got.Groups[1].TodoIDs, []string{"t_fb_1", "t_fb_2"}) {
+	if got.Groups[1].CauseKind != "shared_cause" || !slices.Equal(got.Groups[1].TodoIds, []wireids.TodoID{"t_fb_1", "t_fb_2"}) {
 		t.Fatalf("groups[1] = %+v, want shared_cause [t_fb_1 t_fb_2]", got.Groups[1])
 	}
 	if got.Groups[2].CauseKind != "shared_parent" || got.Groups[2].Label != "Ship v2 release" ||
-		!slices.Equal(got.Groups[2].TodoIDs, []string{"t_par_1", "t_par_2"}) {
+		!slices.Equal(got.Groups[2].TodoIds, []wireids.TodoID{"t_par_1", "t_par_2"}) {
 		t.Fatalf("groups[2] = %+v, want shared_parent Ship v2 release [t_par_1 t_par_2]", got.Groups[2])
 	}
 	if got.Groups[3].CauseKind != "shared_pr" || got.Groups[3].URL != sharedPR ||
-		!slices.Equal(got.Groups[3].TodoIDs, []string{"t_pr_1", "t_pr_2"}) {
+		!slices.Equal(got.Groups[3].TodoIds, []wireids.TodoID{"t_pr_1", "t_pr_2"}) {
 		t.Fatalf("groups[3] = %+v, want shared_pr [t_pr_1 t_pr_2]", got.Groups[3])
 	}
 	if got.Groups[4].CauseKind != "singleton" || got.Groups[4].Count != 1 ||
-		!slices.Equal(got.Groups[4].TodoIDs, []string{"t_solo"}) {
+		!slices.Equal(got.Groups[4].TodoIds, []wireids.TodoID{"t_solo"}) {
 		t.Fatalf("groups[4] = %+v, want singleton [t_solo]", got.Groups[4])
 	}
 }

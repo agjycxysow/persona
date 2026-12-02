@@ -131,6 +131,9 @@ func (ps *extensions) detail(ctx context.Context, p *extension.Extension) Extens
 		}
 		d.PackOn = ps.packMembersOn(p)
 	}
+	if implied := ps.impliedEvents(p); len(implied) > 0 { // revocable: DELETE …/-/implied-events (event_scope_grants.go)
+		d.Permissions = append(d.Permissions, extension.ImpliedEventsLine(l, implied))
+	}
 	if d.Permissions == nil {
 		d.Permissions = []extension.PermissionLine{}
 	}
@@ -317,6 +320,7 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 		}
 	}
 	h.authRoutes(api, full)
+	h.eventGrantRoutes(api, full)
 	h.assistantDataRoutes(api, full)
 	// Installing, upgrading and removing run or delete code on this machine: the master token over loopback only.
 	owner := func(f http.HandlerFunc) http.HandlerFunc {
@@ -367,6 +371,13 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			return
 		}
 		writeExtensionJSON(w, r, detailOut(r, ps().switched(r.Context(), p.Record.ID, warnings)))
+	}))
+	api.HandleFunc("POST /api/v1/extensions/{id}/-/restart", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
+		if err := ps().restart(r.Context(), p, actor(r)); err != nil {
+			writeExtensionResponseError(w, r, http.StatusConflict, "disabled", err)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, ps().detail(r.Context(), ps().reg.Snapshot(p.Record.ID))))
 	}))
 	api.HandleFunc("PUT /api/v1/extensions/{id}/-/config", full(func(w http.ResponseWriter, r *http.Request, p *extension.Extension) {
 		var in struct {

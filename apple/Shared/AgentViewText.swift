@@ -100,9 +100,9 @@ nonisolated extension AgentView {
 }
 
 /// The five phases as the Agents list's By Status sections go, in rank order (docs/protocol/agent-states.md "Rank"):
-/// needs you, error, working, done, idle. A phase this app does not know goes with idle.
+/// error, needs you, done, working, idle (#19617). A phase this app does not know goes with idle.
 nonisolated enum AgentPhaseSection: Int, CaseIterable, Sendable {
-    case needsYou, error, working, done, idle
+    case error, needsYou, done, working, idle
 
     init(_ phase: AgentPhase) {
         switch phase {

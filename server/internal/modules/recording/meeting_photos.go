@@ -115,8 +115,8 @@ func (s *Recordings) photoAddRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		s.meetingKick(rec.ID) // into the room, once it is ready
-		s.kbWake()            // minutes already written are made again
+		s.meetingKick(string(rec.ID)) // into the room, once it is ready
+		s.kbWake()                    // minutes already written are made again
 	}
 	apierr.WriteJSON(w, map[string]any{"photo": p})
 }

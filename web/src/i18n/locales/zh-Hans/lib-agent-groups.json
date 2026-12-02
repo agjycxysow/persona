@@ -1,9 +1,11 @@
 {
+  "by_highlights": "推荐",
   "by_machine": "按机器",
   "by_repo": "按仓库",
   "by_project": "按项目",
   "by_state": "按状态",
   "by_todo": "按待办",
+  "seg_highlights": "推荐",
   "seg_todo": "待办",
   "seg_machine": "机器",
   "seg_repo": "仓库",

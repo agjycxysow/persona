@@ -64,7 +64,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     var forBriefing: Bool?
     /// A standing rule the hub suggests on this decision (#4929, #5802): the owner gave this go-ahead for this
     /// directory three times. A hub from before sends none.
-    var suggestion: RuleSuggestion?
+    var suggestion: TodoDecisionRuleSuggestion?
 
     enum CodingKeys: String, CodingKey {
         case outcome, verdict, recommend, question, options, background, deadline, responses, response, suggestion
@@ -75,7 +75,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     init(outcome: String? = nil, verdict: String? = nil, recommend: String? = nil, askedAt: String,
          question: String? = nil, whyOwner: String? = nil, options: [Option]? = nil, costOfWaiting: String? = nil,
          background: String? = nil, deadline: String? = nil, defaultAction: String? = nil, responses: [String]? = nil,
-         response: String? = nil, forBriefing: Bool? = nil, suggestion: RuleSuggestion? = nil) {
+         response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil) {
         self.outcome = outcome
         self.verdict = verdict
         self.recommend = recommend
@@ -110,7 +110,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         responses = try? c.decodeIfPresent([String].self, forKey: .responses)
         response = try? c.decodeIfPresent(String.self, forKey: .response)
         forBriefing = (try? c.decodeIfPresent(Bool.self, forKey: .forBriefing)) ?? nil
-        suggestion = (try? c.decodeIfPresent(RuleSuggestion.self, forKey: .suggestion)) ?? nil
+        suggestion = (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil
     }
 
     /// Held for the next briefing and not pushed.

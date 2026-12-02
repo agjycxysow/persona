@@ -3,7 +3,7 @@
 // OverviewArrange): as it always was without an arrangement; a hidden card neither drawn nor asked for; a full-row card
 // across the row and a lone half one still half (web audit item 76); and arranging it: earlier / later, drag and drop,
 // width, hide and show, Reset with Undo, Done, without asking a drawn card again; Overview's own sections among the
-// cards, moved, hidden where that is safe, kept where they are by default unless moved; a row's heading counts the
+// cards, moved, hidden (every one of them can be), kept where they are by default unless moved; a row's heading counts the
 // cards shown, and arranging opens the rows when folded.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -44,7 +44,6 @@ import { t } from "../../i18n";
 import { feedCacheScope, scopedKey } from "../../lib/feed-cache";
 import { loadPages } from "../../lib/lazy-page";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
-import { stateName } from "../../lib/state-labels";
 import { adoptOverview, getOverviewPrefs, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewRevision, SECTIONS, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { Toasts } from "../../ui/atoms";
 import { OverviewBody, type OverviewSections } from "../OverviewBody";
@@ -90,7 +89,12 @@ afterEach(() => {
 
 // Overview's own sections as Home hands them over, each drawn as a mark of its own while it has rows (`empty`: the
 // ones that have none now); their names while arranging are the editor's, Home's headings' words
-const TITLES = { needs_you: stateName("needs_you"), working: stateName("working"), computers: t("home.computers") };
+const TITLES: Record<SectionId, string> = {
+  computers: t("overview-morning.computers"),
+  tokens: t("overview-morning.tokens"),
+  knowledge: t("overview-morning.knowledge"),
+  persona: t("overview-morning.persona"),
+};
 let empty: SectionId[] = [];
 const sections = () => Object.fromEntries(SECTIONS.map((id) => [id, !empty.includes(id) && <div data-home-section={id} />])) as OverviewSections;
 const body = (editing: boolean, extra: { start?: React.ReactNode; after?: Partial<Record<SectionId, React.ReactNode>> } = {}) => (
@@ -185,7 +189,7 @@ describe("arranging them", () => {
     // the first card goes on past the sections above it (#10905; the cards last by default, #11147): the first of those
     // is the end, and the last card
     expect(byLabel(t("extensions-overviewarrange.earlier", { name: "Usage today" }))).toHaveProperty("disabled", false);
-    expect(byLabel(t("extensions-overviewarrange.earlier", { name: TITLES.needs_you }))).toHaveProperty("disabled", true);
+    expect(byLabel(t("extensions-overviewarrange.earlier", { name: TITLES.computers }))).toHaveProperty("disabled", true);
     expect(byLabel(t("extensions-overviewarrange.later", { name: "Needs me" }))).toHaveProperty("disabled", true);
     press(byLabel(t("extensions-overviewarrange.later", { name: "Usage today" })));
     expect(saved.at(-1)?.map((e) => ("id" in e ? e.id : e.section))).toEqual(["left", "today", "needs"]);
@@ -383,19 +387,19 @@ describe("Overview's own sections (#10905)", () => {
     );
   const bar = (id: SectionId) => host.querySelector<HTMLElement>(`[data-overview-section="${id}"]`)!;
   const cardsThenSections = (o: OverviewEntry[]) => o.map((e) => ("id" in e ? e.id : e.section));
-  const OTHER_SECTIONS: OverviewEntry[] = SECTIONS.filter((x) => x !== "in_progress").map((x) => ({ section: x }));
-  // In progress first, then the other sections and the cards as they were: the user's target arrangement
-  const IN_PROGRESS_FIRST: OverviewEntry[] = [{ section: "in_progress" }, ...OTHER_SECTIONS, ...CARDS.map((c) => ({ extension: c.extension, id: c.id }))];
+  const OTHER_SECTIONS: OverviewEntry[] = SECTIONS.filter((x) => x !== "knowledge").map((x) => ({ section: x }));
+  // Knowledge first, then the other sections and the cards as they were: the user's target arrangement
+  const KNOWLEDGE_FIRST: OverviewEntry[] = [{ section: "knowledge" }, ...OTHER_SECTIONS, ...CARDS.map((c) => ({ extension: c.extension, id: c.id }))];
 
-  it("without an arrangement: the sections in their order, then the cards (#11147); Loading where the sections begin, the quiet card after Unread", () => {
-    act(() => root.render(body(false, { start: <i data-mark="loading" />, after: { unread: <i data-mark="quiet" /> } })));
-    expect(drawnOrder()).toEqual(["mark:loading", ...SECTIONS.slice(0, 5), "mark:quiet", "computers", ...CARD_KEYS]);
+  it("without an arrangement: the sections in their order, then the cards (#11147); Loading where the sections begin, what comes after Knowledge after it", () => {
+    act(() => root.render(body(false, { start: <i data-mark="loading" />, after: { knowledge: <i data-mark="quiet" /> } })));
+    expect(drawnOrder()).toEqual(["mark:loading", ...SECTIONS.slice(0, 3), "mark:quiet", "persona", ...CARD_KEYS]);
   });
 
-  it("In progress moved first (here, or on another device): right under the greeting, above Needs you, the rest as they were", () => {
-    arrange(IN_PROGRESS_FIRST);
+  it("Knowledge moved first (here, or on another device): right under the greeting, above Computers, the rest as they were", () => {
+    arrange(KNOWLEDGE_FIRST);
     act(() => root.render(body(false, { start: <i data-mark="loading" /> })));
-    expect(drawnOrder()).toEqual(["mark:loading", "in_progress", "needs_you", "waiting_on_computer", "working", "unread", "computers", ...CARD_KEYS]);
+    expect(drawnOrder()).toEqual(["mark:loading", "knowledge", "computers", "tokens", "persona", ...CARD_KEYS]);
     // the cards are still one row
     expect(host.querySelectorAll("section")).toHaveLength(1);
   });
@@ -407,16 +411,19 @@ describe("Overview's own sections (#10905)", () => {
     expect(drawnOrder()).toEqual([...CARD_KEYS, "mark:loading", ...SECTIONS]);
   });
 
-  it("a hidden section is not drawn, the card after Unread still is; Needs you and Stuck are drawn whatever the list says", () => {
-    arrange(SECTIONS.map((x) => (x === "in_progress" || x === "working" ? { section: x } : { section: x, hidden: true })));
-    act(() => root.render(body(false, { after: { unread: <i data-mark="quiet" /> } })));
-    expect(drawnOrder()).toEqual(["needs_you", "waiting_on_computer", "in_progress", "working", "mark:quiet", ...CARD_KEYS]);
+  it("a hidden section is not drawn, what comes after Knowledge still is; every section can be hidden", () => {
+    arrange(SECTIONS.map((x) => (x === "tokens" ? { section: x } : { section: x, hidden: true })));
+    act(() => root.render(body(false, { after: { knowledge: <i data-mark="quiet" /> } })));
+    expect(drawnOrder()).toEqual(["tokens", "mark:quiet", ...CARD_KEYS]);
+    act(() => arrange(SECTIONS.map((x) => ({ section: x, hidden: true }))));
+    act(() => root.render(body(false)));
+    expect(drawnOrder()).toEqual(CARD_KEYS);
   });
 
   it("a section between cards splits them into two rows, each laid out on its own, each with its heading; they fold as one", () => {
-    arrange([{ extension: "example-gateway", id: "today" }, { section: "in_progress" }, { extension: "example-quota", id: "left" }, { extension: "example-today", id: "needs" }, ...OTHER_SECTIONS]);
+    arrange([{ extension: "example-gateway", id: "today" }, { section: "knowledge" }, { extension: "example-quota", id: "left" }, { extension: "example-today", id: "needs" }, ...OTHER_SECTIONS]);
     draw();
-    expect(drawnOrder().slice(0, 4)).toEqual(["example-gateway/today", "in_progress", "example-quota/left", "example-today/needs"]);
+    expect(drawnOrder().slice(0, 4)).toEqual(["example-gateway/today", "knowledge", "example-quota/left", "example-today/needs"]);
     const rows = [...host.querySelectorAll("section")];
     expect(rows).toHaveLength(2);
     // a lone half card keeps item 76's rule; the two after the section go two a row
@@ -431,68 +438,67 @@ describe("Overview's own sections (#10905)", () => {
     expect(order()).toEqual(["example-gateway/today", "example-quota/left", "example-today/needs"]);
   });
 
-  it("arranging: each section is a bar in its place, even with no rows now; Needs you and Stuck have no switch and say they are always shown", () => {
-    empty = ["needs_you", "working"];
+  it("arranging: each section is a bar in its place, even with no rows now; every one has its switch, none is only moved", () => {
+    empty = ["computers", "tokens"];
     draw(true);
     expect(drawnOrder()).toEqual([...SECTIONS.map((x) => `bar:${x}`), ...CARD_KEYS]);
-    expect(bar("working").textContent).toContain(TITLES.working);
-    // a switch the user can reach: the fixed ones keep only an unseen stand-in, so the arrows line up
+    for (const x of SECTIONS) expect(bar(x).textContent).toContain(TITLES[x]);
+    // a switch the user can reach on every bar, and no unseen stand-in for one, nor "always shown"
     const reachable = (id: SectionId) => [...bar(id).querySelectorAll("[role=switch]")].filter((x) => !x.closest("[aria-hidden]"));
-    for (const fixed of ["needs_you", "waiting_on_computer"] as const) {
-      expect(reachable(fixed)).toEqual([]);
-      expect(bar(fixed).querySelector("[aria-hidden] [role=switch]")?.closest(".invisible")).not.toBeNull();
-      expect(bar(fixed).textContent).toContain(t("extensions-overviewarrange.always_shown"));
+    for (const x of SECTIONS) {
+      expect(reachable(x)).toHaveLength(1);
+      expect(bar(x).querySelector("[aria-hidden] [role=switch]")).toBeNull();
+      expect(bar(x).textContent).not.toContain(t("extensions-overviewarrange.always_shown"));
     }
-    for (const x of ["in_progress", "working", "unread", "computers"] as const) expect(reachable(x)).toHaveLength(1);
     // the first section's earlier and the last card's later are the ends
-    expect(byLabel(t("extensions-overviewarrange.earlier", { name: TITLES.needs_you }))).toHaveProperty("disabled", true);
+    expect(byLabel(t("extensions-overviewarrange.earlier", { name: TITLES.computers }))).toHaveProperty("disabled", true);
     expect(byLabel(t("extensions-overviewarrange.earlier", { name: "Usage today" }))).toHaveProperty("disabled", false);
     expect(byLabel(t("extensions-overviewarrange.later", { name: "Needs me" }))).toHaveProperty("disabled", true);
   });
 
-  it("In progress dropped on Needs you takes its place, first; the list then names every section, and Done keeps it there", () => {
+  it("Knowledge dropped on Computers takes its place, first; the list then names every section, and Done keeps it there", () => {
     draw(true);
     const drag = (type: string, el: HTMLElement) => {
       const e = new Event(type, { bubbles: true, cancelable: true });
       Object.defineProperty(e, "dataTransfer", { value: { setData() {}, effectAllowed: "", dropEffect: "" } });
       act(() => void el.dispatchEvent(e));
     };
-    expect(bar("in_progress").draggable).toBe(true);
-    drag("dragstart", bar("in_progress"));
-    drag("dragover", bar("needs_you"));
-    expect(bar("needs_you").dataset.drag).toBe("over");
-    drag("drop", bar("needs_you"));
-    drag("dragend", bar("in_progress"));
+    expect(bar("knowledge").draggable).toBe(true);
+    drag("dragstart", bar("knowledge"));
+    drag("dragover", bar("computers"));
+    expect(bar("computers").dataset.drag).toBe("over");
+    drag("drop", bar("computers"));
+    drag("dragend", bar("knowledge"));
     expect(host.querySelector("[data-drag]")).toBeNull();
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toEqual(IN_PROGRESS_FIRST);
-    expect(drawnOrder()[0]).toBe("bar:in_progress");
+    expect(saved[0]).toEqual(KNOWLEDGE_FIRST);
+    expect(drawnOrder()[0]).toBe("bar:knowledge");
     // the cards stayed drawn: nothing of them is asked again
     expect(hub.mounts).toHaveLength(3);
     press(byText(t("extensions-overviewarrange.done")));
-    expect(drawnOrder().slice(0, 2)).toEqual(["in_progress", "needs_you"]);
+    expect(drawnOrder().slice(0, 2)).toEqual(["knowledge", "computers"]);
     expect(hub.mounts).toHaveLength(3);
   });
 
   it("a card moves on past the sections with its arrows, and a section past the cards", () => {
     draw(true);
     press(byLabel(t("extensions-overviewarrange.earlier", { name: "Usage today" })));
-    expect(cardsThenSections(saved.at(-1)!)).toEqual(["needs_you", "waiting_on_computer", "in_progress", "working", "unread", "today", "computers", "left", "needs"]);
-    press(byLabel(t("extensions-overviewarrange.later", { name: TITLES.computers })));
-    expect(cardsThenSections(saved.at(-1)!).slice(-3)).toEqual(["left", "computers", "needs"]);
+    expect(cardsThenSections(saved.at(-1)!)).toEqual(["computers", "tokens", "knowledge", "today", "persona", "left", "needs"]);
+    press(byLabel(t("extensions-overviewarrange.later", { name: TITLES.persona })));
+    expect(cardsThenSections(saved.at(-1)!).slice(-3)).toEqual(["left", "persona", "needs"]);
   });
 
   it("hides a section (its bar an outline) and shows it again; after Done it is not drawn", () => {
     draw(true);
-    press(byLabel(t("extensions-overviewarrange.show", { name: TITLES.working })));
-    expect(saved.at(-1)?.find((e) => "section" in e && e.section === "working")).toEqual({ section: "working", hidden: true });
-    expect(bar("working").className).toContain("shadow-hairline");
-    expect(bar("working").textContent).toContain(t("extensions-overviewarrange.section_hidden"));
+    press(byLabel(t("extensions-overviewarrange.show", { name: TITLES.tokens })));
+    expect(saved.at(-1)?.find((e) => "section" in e && e.section === "tokens")).toEqual({ section: "tokens", hidden: true });
+    expect(bar("tokens").className).toContain("shadow-hairline");
+    expect(bar("tokens").textContent).toContain(t("extensions-overviewarrange.section_hidden"));
     press(byText(t("extensions-overviewarrange.done")));
-    expect(drawnOrder()).not.toContain("working");
+    expect(drawnOrder()).not.toContain("tokens");
     draw(true);
-    press(byLabel(t("extensions-overviewarrange.show", { name: TITLES.working })));
-    expect(saved.at(-1)?.find((e) => "section" in e && e.section === "working")).toEqual({ section: "working" });
+    press(byLabel(t("extensions-overviewarrange.show", { name: TITLES.tokens })));
+    expect(saved.at(-1)?.find((e) => "section" in e && e.section === "tokens")).toEqual({ section: "tokens" });
   });
 
   it("moving only cards, with the sections where they are by default, writes only cards (a manager of #9745 keeps it)", () => {
@@ -502,22 +508,22 @@ describe("Overview's own sections (#10905)", () => {
   });
 
   it("a section this web does not have (a newer web's) stays where it was when this one changes the arrangement", () => {
-    arrange([{ section: "later_section" }, ...IN_PROGRESS_FIRST]);
+    arrange([{ section: "later_section" }, ...KNOWLEDGE_FIRST]);
     draw(true);
     expect(drawnOrder()).not.toContain("bar:later_section");
     press(byLabel(t("extensions-overviewarrange.later", { name: "Usage today" })));
-    expect(cardsThenSections(saved.at(-1)!)).toEqual(["later_section", "in_progress", "needs_you", "waiting_on_computer", "working", "unread", "computers", "left", "today", "needs"]);
+    expect(cardsThenSections(saved.at(-1)!)).toEqual(["later_section", "knowledge", "computers", "tokens", "persona", "left", "today", "needs"]);
   });
 
   it("Reset puts the sections back too, and Undo the arrangement", () => {
-    arrange(IN_PROGRESS_FIRST);
+    arrange(KNOWLEDGE_FIRST);
     draw(true);
     press(byText(t("extensions-overviewarrange.reset")));
     expect(saved.at(-1)).toEqual([]);
     expect(drawnOrder()).toEqual([...SECTIONS.map((x) => `bar:${x}`), ...CARD_KEYS]);
     press(byText(t("extensions-overviewarrange.undo")));
-    expect(saved.at(-1)).toEqual(IN_PROGRESS_FIRST);
-    expect(drawnOrder()[0]).toBe("bar:in_progress");
+    expect(saved.at(-1)).toEqual(KNOWLEDGE_FIRST);
+    expect(drawnOrder()[0]).toBe("bar:knowledge");
   });
 });
 

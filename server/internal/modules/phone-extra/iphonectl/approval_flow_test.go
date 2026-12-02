@@ -179,6 +179,14 @@ func TestWhatTheOwnerIsShown(t *testing.T) {
 		if resp.NeedsApproval || !strings.HasPrefix(r.Steps[0].Detail, "refused:") || h.f.count("tap") != 0 {
 			t.Fatalf("%s", resp.Text)
 		}
+		resp, r = h.do(`{"steps":[{"action":"terminate","app":"` + selfApp.BundleID + `"}]}`)
+		if !strings.HasPrefix(r.Steps[0].Detail, "refused:") || h.f.count("terminate_app") != 0 {
+			t.Fatalf("%s", resp.Text)
+		}
+		resp, r = h.do(`{"steps":[{"action":"terminate","app":"`+selfApp.BundleID+`"}]}`, withConfirm)
+		if resp.NeedsApproval || !strings.HasPrefix(r.Steps[0].Detail, "refused:") || h.f.count("terminate_app") != 0 {
+			t.Fatalf("%s", resp.Text)
+		}
 	})
 }
 

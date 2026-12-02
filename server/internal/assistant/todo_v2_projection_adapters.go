@@ -12,18 +12,8 @@ import (
 //     so direction_tree, leader_reports, and tasks_snapshot share one source of truth when todos_v2=true;
 //   - compute read-only direct-child rollup summaries for parent goals without ever auto-closing parents.
 
-// todoChildSummary is a read-only rollup of direct children (child.PartOf == parent.ID) attached to
-// parent listedTodo rows under todos_v2=true.
-type todoChildSummary struct {
-	Total    int `json:"total"`
-	Open     int `json:"open"`
-	NeedsYou int `json:"needs_you"`
-	Working  int `json:"working"`
-	Done     int `json:"done"`
-}
-
 // projectionViewCountsAsOpen reports whether a projected view is open (matching projection.Counts.Open
-// and todoBoardProjection.Counts.OpenTotal: neither done nor someday).
+// and assistantwire.TodoBoardProjection.Counts.OpenTotal: neither done nor someday).
 func projectionViewCountsAsOpen(v assistantwire.TodoSummary) bool {
 	return !projectionViewIsClosed(v) && v.Section != assistantwire.TodoListSectionSomeday
 }
@@ -88,7 +78,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 		// explicitly waiting on a named condition rather than stopped unfinished.
 		return at(triageWorking, ruleAgentRunning)
 	case v.Section == assistantwire.TodoListSectionJustFinished:
-		if v.Line != nil && v.Line.Key == assistantwire.TodoLineKeyAccepted {
+		if v.Line.HasKey(assistantwire.TodoLineKeyAccepted) {
 			return at(triageJustDone, ruleAccepted)
 		}
 		return at(triageJustDone, ruleFinishedUnseen)
@@ -96,7 +86,7 @@ func todoTriageFromProjectionView(t listedTodo, v assistantwire.TodoSummary, loo
 		return at(triageShelved, ruleStale)
 	default:
 		if v.Reason == assistantwire.TodoReasonFinishedSeen {
-			if v.Line != nil && v.Line.Key == assistantwire.TodoLineKeyAccepted {
+			if v.Line.HasKey(assistantwire.TodoLineKeyAccepted) {
 				return at(triageDone, ruleAccepted)
 			}
 			return at(triageDone, ruleSeen)
@@ -115,7 +105,7 @@ func populateTodoChildSummaries(list []listedTodo, views []assistantwire.TodoSum
 	if len(list) == 0 || len(views) == 0 {
 		return
 	}
-	byParent := make(map[string]*todoChildSummary)
+	byParent := make(map[string]*assistantwire.TodoChildSummary)
 	for i := range list {
 		if i >= len(views) {
 			break
@@ -126,7 +116,7 @@ func populateTodoChildSummaries(list []listedTodo, views []assistantwire.TodoSum
 		}
 		sum := byParent[parentID]
 		if sum == nil {
-			sum = &todoChildSummary{}
+			sum = &assistantwire.TodoChildSummary{}
 			byParent[parentID] = sum
 		}
 		sum.Total++

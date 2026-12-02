@@ -116,8 +116,9 @@ import PersonaWire
         #expect(TerminalsLoad.newRequest().count == 8)
     }
 
-    /// #6996: a plain terminal's row renames its tab on herdr and Tern, as the web's node menu does; an Agent's row (its
-    /// own Rename Agent…), a stopped Agent's leftover and another engine's terminal don't offer it.
+    /// #6996: a plain terminal's row renames its tab on an engine that renames tabs (herdr, Orca, Tern; the node's
+    /// `abilities`, #17056), as the web's node menu does; an Agent's row (its own Rename Agent…) and a stopped Agent's
+    /// leftover don't offer it.
     @Test func plainTerminalsRenameTheirTab() {
         let list = panes("""
         {"hosts":[{"kind":"herdr","tabs":[{"id":"w1:t1","workspace_id":"w1","label":"agent-1"},{"id":"w1:t2","workspace_id":"w1","label":"shell"}],
@@ -137,8 +138,14 @@ import PersonaWire
         #expect(targets[2] == nil, "a stopped Agent's leftover is titled by that Agent")
         #expect(targets[3] == nil, "a pane that names no tab")
         #expect(targets[4]?.name == "logs" && targets[4]?.host == "tern")
-        #expect(targets[5] == nil, "Orca is not asked")
-        #expect(TabRename.canRename(host: ""), "a node that does not say runs herdr")
+        #expect(targets[5]?.name == "build" && targets[5]?.host == "orca", "Orca renames its tabs (#17056)")
+        #expect(TabRename.canRename(host: "", in: list), "a node that does not say runs herdr")
+        // A node that says its host does not rename is believed (an older Orca's).
+        let refused = panes("""
+        {"hosts":[{"kind":"orca","abilities":{"rename":false,"close_pane":true},"tabs":[{"id":"o1","workspace_id":"y","label":"build"}],
+          "panes":[{"pane":"o1p","tab_id":"o1","workspace_id":"y"}]}]}
+        """)
+        #expect(TerminalsList.rows(refused).map { TabRename.target($0, in: refused, on: mac) } == [nil])
 
         let t = targets[1]!
         #expect(TabRename.body(t, name: "  dev   server ") == ["tab_id": "w1:t2", "label": "dev server", "kind": "herdr"])

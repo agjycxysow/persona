@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -61,7 +60,7 @@ func (s *Service) ListMessages(ctx context.Context, opts ListOptions) (*ListResu
 	}
 
 	if opts.AccountID != "" {
-		a, err := s.account(opts.AccountID)
+		a, err := s.account(opts.AccountID.String())
 		if err != nil {
 			return nil, err
 		}
@@ -268,16 +267,26 @@ func (s *Service) listOne(ctx context.Context, a *MailAccount, mailbox string, l
 	if query != "" {
 		op = "search " + mailbox
 	}
-	var out *ListResult
-	// What a try's search found, for a retry on a new login: a server that ends the connection right after it answers
-	// a search (seen with QQ Mail) would end the retry's too if it searched again, so the retry only fetches, as long
-	// as the mailbox's UIDs still mean the same messages (UIDVALIDITY).
+	// Resume the page on a new login as long as UIDVALIDITY agrees. Repeating the search can lose the connection
+	// again (seen with QQ Mail), and refetching completed batches wastes time on slow servers.
 	var (
-		found    *uidSearch
-		validity uint32
+		res       *ListResult
+		uids      []imap.UID
+		nextBatch int
 	)
+	options := imap.FetchOptions{
+		UID:           true,
+		Envelope:      true,
+		Flags:         true,
+		InternalDate:  true,
+		RFC822Size:    true,
+		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+		BodySection: []*imap.FetchItemBodySection{
+			{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"Content-Type", "Content-Transfer-Encoding"}, Peek: true},
+			{Specifier: imap.PartSpecifierText, Partial: &imap.SectionPartial{Offset: 0, Size: snippetBytes}, Peek: true},
+		},
+	}
 	err := s.withConnAt(ctx, a, op, func(c *imapclient.Client, deadline time.Time) error {
-		out = nil
 		// When the operation began, connecting included (a cold login to a slow server takes seconds), and not again
 		// on a retry: the page's time counts from here. A sooner context deadline makes it earlier, which is safe.
 		started := deadline.Add(-networkTimeout)
@@ -285,53 +294,45 @@ func (s *Service) listOne(ctx context.Context, a *MailAccount, mailbox string, l
 		if err != nil {
 			return failedAt("select "+mailbox, err)
 		}
-		if found == nil || validity != sel.UIDValidity {
-			f, err := s.searchUIDs(ctx, c, a, mailbox, beforeUID, query, limit+1, started)
+		if res == nil || res.UIDValidity != sel.UIDValidity {
+			found, err := s.searchUIDs(ctx, c, a, mailbox, beforeUID, query, limit+1, started)
 			if err != nil {
 				return failedAt("search", err)
 			}
-			found, validity = &f, sel.UIDValidity
-		}
-		uids := slices.Clone(found.uids) // sorted newest first below: the kept search stays ascending
-		res := &ListResult{Messages: []MailSummary{}, HeadersOnly: found.headersOnly, UIDValidity: sel.UIDValidity}
-		switch {
-		case len(uids) > limit:
-			uids = uids[len(uids)-limit:]
-			res.HasMore, res.NextBeforeUID = true, uint32(uids[0])
-		case found.scannedTo > 0:
-			// A local search ran out of its page's budget: carry on below the last message it looked at.
-			res.HasMore, res.NextBeforeUID = true, uint32(found.scannedTo)
-		}
-		if len(uids) == 0 {
-			out = res
-			return nil
+			uids, nextBatch = found.uids, 0
+			res = &ListResult{Messages: []MailSummary{}, HeadersOnly: found.headersOnly, UIDValidity: sel.UIDValidity}
+			switch {
+			case len(uids) > limit:
+				uids = uids[len(uids)-limit:]
+				res.HasMore, res.NextBeforeUID = true, uint32(uids[0])
+			case found.scannedTo > 0:
+				// A local search ran out of its page's budget: carry on below the last message it looked at.
+				res.HasMore, res.NextBeforeUID = true, uint32(found.scannedTo)
+			}
+			sort.Slice(uids, func(i, j int) bool { return uids[i] > uids[j] })
 		}
 
 		// Newest first, a batch at a time: a slow server (NetEase 163 takes seconds for a batch of old mail) could
 		// otherwise run the page past its deadline. Once little time is left the page ends here and the rest comes
 		// with the next one.
 		fetch := s.pageFetchLimits()
-		sort.Slice(uids, func(i, j int) bool { return uids[i] > uids[j] })
-		for i := 0; i < len(uids); i += fetch.batch {
-			if i > 0 && time.Now().After(deadline.Add(-fetch.reserve)) {
+		for i := nextBatch; i < len(uids); i += fetch.batch {
+			// The first batch on a connection is new work or the retry of an already started batch.
+			if i > nextBatch && time.Now().After(deadline.Add(-fetch.reserve)) {
 				res.HasMore, res.NextBeforeUID = true, uint32(uids[i-1])
 				break
 			}
 			var set imap.UIDSet
 			set.AddNum(uids[i:min(i+fetch.batch, len(uids))]...)
-			msgs, err := c.Fetch(set, &imap.FetchOptions{
-				UID:           true,
-				Envelope:      true,
-				Flags:         true,
-				InternalDate:  true,
-				RFC822Size:    true,
-				BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-				BodySection: []*imap.FetchItemBodySection{
-					{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"Content-Type", "Content-Transfer-Encoding"}, Peek: true},
-					{Specifier: imap.PartSpecifierText, Partial: &imap.SectionPartial{Offset: 0, Size: snippetBytes}, Peek: true},
-				},
-			}).Collect()
+			msgs, err := c.Fetch(set, &options).Collect()
 			if err != nil {
+				nextBatch = i
+				if options.BodyStructure != nil && ended(c) && bodyStructureDecodeError(err) {
+					// Omit optional attachment metadata for this batch and the rest of this page. Attachment detection
+					// needs part metadata. Opening the message still reads the full MIME tree.
+					options.BodyStructure = nil
+					return &reconnectForFallback{failedAt("fetch", err)}
+				}
 				return failedAt("fetch", err)
 			}
 			for _, m := range msgs {
@@ -341,13 +342,21 @@ func (s *Service) listOne(ctx context.Context, a *MailAccount, mailbox string, l
 		sort.SliceStable(res.Messages, func(i, j int) bool {
 			return res.Messages[i].UID > res.Messages[j].UID
 		})
-		out = res
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return res, nil
+}
+
+// go-imap flattens decoder errors to text. A BODYSTRUCTURE error inside readBody is often labeled with a body-type
+// context, but a bad opening token or trailing syntax can have only the response-data and imapwire contexts.
+// A socket failure mid-structure shares the body-type context without the syntax error.
+func bodyStructureDecodeError(err error) bool {
+	detail, ok := strings.CutPrefix(err.Error(), "in response-data: ")
+	return ok && (strings.HasPrefix(detail, "imapwire: ") || strings.HasPrefix(detail, "in body-type-") &&
+		(strings.Contains(detail, ": imapwire: ") || strings.Contains(detail, ": in body-fld-param: ")))
 }
 
 // summaryFrom converts one fetched message into a summary row.
@@ -362,7 +371,7 @@ func (s *Service) summaryFrom(a *MailAccount, mailbox string, m *imapclient.Fetc
 	}
 	if m.Envelope != nil {
 		sum.Subject = m.Envelope.Subject
-		sum.MessageID = m.Envelope.MessageID
+		sum.MessageID = MailMessageID(m.Envelope.MessageID)
 		sum.From = firstAddress(m.Envelope.From)
 		for _, addr := range m.Envelope.To {
 			if e := addr.Addr(); e != "" {
@@ -442,11 +451,9 @@ func bodyStructureHasAttachments(bs imap.BodyStructure) bool {
 // hasNamedParam reports whether BODYSTRUCTURE parameters carry a non-empty key in any form: servers may pass the
 // RFC 2231 key*= and key*0= forms through undecoded.
 func hasNamedParam(params map[string]string, key string) bool {
-	for name, v := range params {
-		name = strings.ToLower(name)
-		if v != "" && (name == key || strings.HasPrefix(name, key+"*")) {
-			return true
-		}
+	if len(params) == 0 {
+		return false
 	}
-	return false
+	resolved, _ := mapParams(params)
+	return resolved[key] != ""
 }

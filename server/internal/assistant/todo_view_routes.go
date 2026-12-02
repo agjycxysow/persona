@@ -28,15 +28,10 @@ import (
 // blockers and board projection, and the cursor for closed rows beyond the bounded default window.
 type todosList struct {
 	assistantwire.TodoReadMetadata
-	CountRevision  string                            `json:"count_revision,omitempty"`
-	Todos          []listedTodo                      `json:"todos"`
-	Counts         assistantwire.TodoCounts          `json:"counts"`
-	SharedBlockers []assistantwire.TodoSharedBlocker `json:"shared_blockers,omitempty"`
-	Board          *todoBoardProjection              `json:"board,omitempty"`
-	// ClosedNextCursor and ClosedHasMore let a client ask the existing paginated read for closed rows older than the
-	// default window. They are absent when the whole closed list is already in Todos.
-	ClosedNextCursor string `json:"closed_next_cursor,omitempty"`
-	ClosedHasMore    bool   `json:"closed_has_more,omitempty"`
+	assistantwire.TodoBoardRead
+	assistantwire.TodoClosedWindow
+	Todos  []listedTodo             `json:"todos"`
+	Counts assistantwire.TodoCounts `json:"counts"`
 	// Partial: an extension's list left out a to-do it cannot be told about yet (todoUntold), which is not one that
 	// was deleted: read the list again later (#12216). Never on a device's list.
 	Partial bool `json:"partial,omitempty"`
@@ -56,6 +51,10 @@ func (s *Service) listedTodosOf(ctx context.Context, briefs bool, ids map[string
 }
 
 func (s *Service) collectTodoRows(ctx context.Context, briefs bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
+	return s.collectTodoReadRows(ctx, briefs, true, ids, loc)
+}
+
+func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
@@ -86,6 +85,9 @@ func (s *Service) collectTodoRows(ctx context.Context, briefs bool, ids map[stri
 	plans := make(map[string]*TaskPlan)
 	for i := range list {
 		piece := &list[i]
+		if resultReports {
+			piece.ResultReport = s.taskResultReport(ctx, piece.Todo)
+		}
 		if piece.PartOf != "" {
 			if root, ok := s.todoNow(piece.PartOf); ok && root.RequireAcceptedAfter {
 				task := PlanTask{TodoID: piece.ID, RequestGate: root.ID}
@@ -151,6 +153,7 @@ func applyTodoProjection(list []listedTodo, p todoProjection) {
 		list[i].Wait = p.waits[i]
 		list[i].stateSection = p.sections[i]
 		list[i].PrimaryWait = p.primaryWaits[i]
+		list[i].taskGateWait = p.taskGateWaits[list[i].ID]
 	}
 }
 

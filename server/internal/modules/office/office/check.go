@@ -56,10 +56,17 @@ func checkDocx(files map[string]*zip.File) (map[string]any, error) {
 		return nil, err
 	}
 	defer done()
+	type docxPara struct {
+		style    string
+		numbered bool
+		depth    int
+		inBox    bool
+		text     strings.Builder
+	}
 	var headings []string
+	var stack []*docxPara
 	paras, items, tables, pictures, chars := 0, 0, 0, 0, 0
-	var text strings.Builder
-	style, inPara, numbered, depth := "", false, false, 0
+	inT, depth, boxDepth := false, 0, 0
 	for {
 		tok, err := d.Token()
 		if errors.Is(err, io.EOF) {
@@ -72,41 +79,66 @@ func checkDocx(files map[string]*zip.File) (map[string]any, error) {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "tbl":
-				if depth == 0 {
+				if depth == 0 && boxDepth == 0 {
 					tables++
 				}
 				depth++
+			case "txbxContent":
+				boxDepth++
 			case "p":
-				inPara, style, numbered = true, "", false
-				text.Reset()
+				stack = append(stack, &docxPara{depth: depth, inBox: boxDepth > 0})
 			case "pStyle":
-				style = attr(t, "val")
-			case "numPr":
-				numbered = true
+				if len(stack) > 0 {
+					stack[len(stack)-1].style = attr(t, "val")
+				}
+			case "numId":
+				if len(stack) > 0 {
+					v := attr(t, "val")
+					stack[len(stack)-1].numbered = v != "" && v != "0"
+				}
+			case "t":
+				inT = true
+			case "tab", "br", "cr":
+				if len(stack) > 0 {
+					stack[len(stack)-1].text.WriteByte(' ')
+				}
 			case "drawing", "pict":
 				pictures++
 			}
 		case xml.CharData:
-			if inPara {
-				text.Write(t)
+			if inT && len(stack) > 0 {
+				stack[len(stack)-1].text.Write(t)
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
+			case "t":
+				inT = false
 			case "tbl":
-				depth--
+				if depth > 0 {
+					depth--
+				}
+			case "txbxContent":
+				if boxDepth > 0 {
+					boxDepth--
+				}
 			case "p":
-				inPara = false
-				s := strings.TrimSpace(text.String())
-				chars += len([]rune(s))
-				if s == "" {
+				inT = false
+				if len(stack) == 0 {
 					continue
 				}
-				switch l := strings.ToLower(style); {
+				cur := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				s := strings.TrimSpace(cur.text.String())
+				chars += len([]rune(s))
+				if s == "" || cur.inBox {
+					continue
+				}
+				switch l := strings.ToLower(cur.style); {
 				case strings.HasPrefix(l, "heading") || l == "title":
 					headings = append(headings, s)
-				case numbered:
+				case cur.numbered:
 					items++
-				case depth == 0:
+				case cur.depth == 0:
 					paras++
 				}
 			}
@@ -116,7 +148,7 @@ func checkDocx(files map[string]*zip.File) (map[string]any, error) {
 		"tables": tables, "pictures": pictures, "characters": chars}, nil
 }
 
-var refRE = lazyre.New(`^([A-Z]+)(\d+)$`)
+var refRE = lazyre.New(`^\$?([A-Z]+)\$?(\d+)$`)
 
 func checkXlsx(files map[string]*zip.File) (map[string]any, error) {
 	type sheet struct {
@@ -155,7 +187,7 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 		return nil, err
 	}
 	defer done()
-	cells, formulas, maxCol, maxRow := 0, 0, 0, 0
+	cells, formulas, maxCol, maxRow, curRow, curCol := 0, 0, 0, 0, 0, 0
 	var first []string
 	var ref, typ string
 	var val, inline strings.Builder
@@ -171,8 +203,16 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "row":
+				if r := atoi(attr(t, "r")); r > 0 {
+					curRow = r
+				} else {
+					curRow++
+				}
+				curCol = 0
 			case "c":
 				ref, typ, rPh = attr(t, "r"), attr(t, "t"), 0
+				curCol++
 				val.Reset()
 				inline.Reset()
 			case "f":
@@ -203,11 +243,20 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 				in = ""
 			case "c":
 				cells++
-				m := refRE.FindStringSubmatch(ref)
-				if m == nil {
+				col, row := curCol, curRow
+				if ref != "" {
+					m := refRE.FindStringSubmatch(ref)
+					if m == nil {
+						continue
+					}
+					col, row = colNumber(m[1]), atoi(m[2])
+					curCol = col
+				} else if row <= 0 {
+					row = 1
+				}
+				if col <= 0 || row <= 0 {
 					continue
 				}
-				col, row := colNumber(m[1]), atoi(m[2])
 				maxCol, maxRow = max(maxCol, col), max(maxRow, row)
 				if row == 1 {
 					s := val.String()
@@ -215,14 +264,16 @@ func checkSheet(files map[string]*zip.File, name string, shared []string) (map[s
 					case "s":
 						if i := atoi(s); i >= 0 && i < len(shared) {
 							s = shared[i]
+						} else {
+							s = ""
 						}
 					case "inlineStr":
 						s = inline.String()
 					}
-					for len(first) < col-1 {
+					for len(first) < col {
 						first = append(first, "")
 					}
-					first = append(first, s)
+					first[col-1] = s
 				}
 			}
 		}
@@ -395,8 +446,9 @@ func decode(files map[string]*zip.File, name string, v any) error {
 func relTargets(files map[string]*zip.File, name, dir string) (map[string]string, error) {
 	var rs struct {
 		Rels []struct {
-			ID     string `xml:"Id,attr"`
-			Target string `xml:"Target,attr"`
+			ID         string `xml:"Id,attr"`
+			Target     string `xml:"Target,attr"`
+			TargetMode string `xml:"TargetMode,attr"`
 		} `xml:"Relationship"`
 	}
 	if err := decode(files, name, &rs); err != nil {
@@ -404,11 +456,14 @@ func relTargets(files map[string]*zip.File, name, dir string) (map[string]string
 	}
 	out := map[string]string{}
 	for _, r := range rs.Rels {
-		t := r.Target
+		if strings.EqualFold(r.TargetMode, "External") {
+			continue
+		}
+		t := strings.ReplaceAll(r.Target, "\\", "/")
 		if strings.HasPrefix(t, "/") {
-			t = strings.TrimPrefix(t, "/")
+			t = strings.TrimPrefix(path.Clean(t), "/")
 		} else {
-			t = path.Join(dir, t)
+			t = path.Clean(path.Join(dir, t))
 		}
 		out[r.ID] = t
 	}

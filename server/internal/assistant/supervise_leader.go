@@ -264,12 +264,15 @@ func (s *Service) rehomeQueuedSupervision(ctx context.Context, old string, ids m
 // keep their special target; unmarked legacy tasks retain their compatibility policy. Task
 // leaders' Agent-supervised workers are handled by leaderRoute before this function.
 func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal) string {
+	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+		return g.To
+	}
 	if t, ok := s.todoNow(g.Todo); ok && t.isConcern() && (g.Kind == sigParentCloseout || g.Kind == sigPRMerged) {
 		return cfg.Main
 	}
 	// Explicit escalations keep their destination; needs_user alone is not an escalation.
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil && t.Supervision.assigned() &&
-		g.Kind != sigAsk && g.Kind != sigEscalated &&
+		g.Kind != sigAsk && g.Kind != sigEscalated && g.Kind != sigStuckEscalated &&
 		!(g.Kind == sigDecide && g.Unreachable && g.Recipient != "" && g.To == cfg.Main) {
 		return s.effectiveSupervisor(ctx, cfg, t)
 	}
@@ -295,7 +298,7 @@ func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal)
 		return g.To
 	}
 	switch g.Kind {
-	case sigEscalated, sigStarted, sigLeaderStuck:
+	case sigEscalated, sigStarted, sigLeaderStuck, sigStuckEscalated:
 		return cfg.Main
 	}
 	if t, ok := s.todoNow(g.Todo); ok && t.Supervision != nil {
@@ -332,6 +335,12 @@ func (s *Service) runtimeSupervisorFallback(ctx context.Context, cfg Settings) s
 // digestConversation resolves the notification recipient for immediate delivery and queue drains.
 // Outside directions have no conversation. Main receives their signals without taking ownership of the task.
 func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superviseSignal, to string) string {
+	if (g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {
+		if s.sideDigestWaits(ctx, cfg, g.To) {
+			return ""
+		}
+		return g.To
+	}
 	if t, ok := s.todoNow(g.Todo); ok && t.isConcern() && (g.Kind == sigParentCloseout || g.Kind == sigPRMerged) {
 		return cfg.Main
 	}
@@ -453,9 +462,14 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 	// The approval compares the whole list the card was raised against with the current one, not the card's text
 	// (#11392): the card clips both lists to 120 characters, three ids and a bit, so with four or more leaders the
 	// owner's pin or unpin after them left the text as it was, and approving wrote the card's list over it.
-	return &ownChange{applyChecksProposal: true, cardText: func(l i18n.Lang) string {
-		return i18n.T(l, "assistant-settings_tool.change_leaders", i18n.Args{"before": shown(l, before), "after": shown(l, list)})
-	},
+	beforeLines, afterLines := strings.Join(before, "\n"), strings.Join(list, "\n")
+	return &ownChange{
+		applyChecksProposal: true,
+		preview:             &settingChangePreview{before: beforeLines, after: afterLines},
+		proposalDigest:      settingProposalDigest("assistant.leaders", "set", beforeLines, afterLines),
+		cardText: func(l i18n.Lang) string {
+			return i18n.T(l, "assistant-settings_tool.change_leaders", i18n.Args{"before": shown(l, before), "after": shown(l, list)})
+		},
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.leaderList(ctx, s.settings(ctx), in); err != nil {
 				return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)

@@ -33,6 +33,9 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 	if !editedAnswerAllowed(p.ix, r) {
 		return errInvalidEditedAnswer
 	}
+	if err := validateSenderSelection(p.ix, r); err != nil {
+		return err
+	}
 	for _, f := range p.ix.Fields {
 		if r.Allow != nil && *r.Allow && !f.Optional && strings.TrimSpace(r.Values[f.Key]) == "" {
 			return i18n.Err("hub-hub.fill_in", i18n.Args{"field": f.Label})
@@ -42,6 +45,10 @@ func (s *Service) resolvePreparedAnswerAt(ctx context.Context, p *pending, r pro
 	r = honest(p.ix, r)
 
 	s.fleet.mu.Lock()
+	if p.handedToOwner && r.AnsweredBy == proto.AnsweredByAssistant {
+		s.fleet.mu.Unlock()
+		return errCardHandedToOwner
+	}
 	if !expected.matches(p.ix) {
 		s.fleet.mu.Unlock()
 		return fmt.Errorf("interaction %s is %w", p.ix.ID, errNotPending)

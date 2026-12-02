@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.annotation.StringRes
 import android.content.res.Resources
 import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.*
@@ -172,8 +173,14 @@ object SessionModes {
         else -> R.string.chat_modes_auto_unavailable
     }
 
-    /** Whether the chat page shows a dismissible banner because `Auto` degraded into Full access (#17279). */
-    fun autoDegradedBannerShown(session: Session): Boolean = autoModeDegraded(session) && session.permissionMode == BYPASS
+    /**
+     * Whether the chat page shows a dismissible banner because `Auto` actually degraded into Full access (#17279).
+     * True when the server/node explicitly flagged [Session.autoDegraded] (surviving background starts, reconnects,
+     * and app restarts) or when the client observed a live `auto` -> `bypassPermissions` transition ([degradedFromAuto]).
+     * Sessions that start natively in or explicitly choose `bypassPermissions` keep both false and never show the banner.
+     */
+    fun autoDegradedBannerShown(session: Session, degradedFromAuto: Boolean = false): Boolean =
+        (session.autoDegraded || degradedFromAuto) && autoModeDegraded(session) && session.permissionMode == BYPASS
 
     /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
     fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
@@ -595,18 +602,42 @@ private fun ModeSheetSpeed(session: Session, editable: Boolean, onPick: (String)
     }
 }
 
-/** Dismissible notice above the composer when the runtime/server degraded Auto mode to Full access (#17279). */
+/**
+ * Dismissible notice above the composer when the runtime/server actually degraded Auto mode to Full access (#17279).
+ * Dismissal is persisted per [Session.key] on this device so switching chats, page recreation, or app restart keeps
+ * the notice hidden.
+ */
 @Composable
-internal fun AutoModeDegradedNote(session: Session, modifier: Modifier = Modifier) {
-    var dismissed by remember(session.key, session.permissionMode) { mutableStateOf(false) }
-    if (dismissed || !SessionModes.autoDegradedBannerShown(session)) return
+internal fun AutoModeDegradedNote(
+    session: Session,
+    modifier: Modifier = Modifier,
+    degradedFromAuto: Boolean = false,
+) {
+    val context = LocalContext.current
+    val store = remember(context) { AutoDegradedDismissStore(context) }
+    var dismissed by remember(session.key) { mutableStateOf(store.isDismissed(session.key)) }
+    var lastMode by remember(session.key) { mutableStateOf(session.permissionMode) }
+    var observedDegradation by remember(session.key) { mutableStateOf(false) }
+    LaunchedEffect(session.key, session.permissionMode, session.capabilities?.permissionModes) {
+        if (lastMode == "auto" && session.permissionMode == SessionModes.BYPASS && SessionModes.autoModeDegraded(session)) {
+            observedDegradation = true
+        } else if (session.permissionMode != SessionModes.BYPASS) {
+            observedDegradation = false
+        }
+        lastMode = session.permissionMode
+    }
+    val degraded = degradedFromAuto || observedDegradation
+    if (dismissed || !SessionModes.autoDegradedBannerShown(session, degradedFromAuto = degraded)) return
     val inset = modifier.padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xs)
     JInlineStatus(
         stringResource(R.string.chat_modes_auto_degraded_bypass),
         inset.testTag("chat-auto-degraded-note"),
         tone = InlineTone.Caution,
         action = {
-            JIconButton(PersonaIcons.close, stringResource(R.string.chat_modes_auto_degraded_dismiss), { dismissed = true })
+            JIconButton(PersonaIcons.close, stringResource(R.string.chat_modes_auto_degraded_dismiss), {
+                store.dismiss(session.key)
+                dismissed = true
+            })
         },
     )
 }

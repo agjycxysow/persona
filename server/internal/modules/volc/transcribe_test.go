@@ -1,6 +1,7 @@
 package volc
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -737,6 +739,104 @@ func TestFrames(t *testing.T) {
 	}
 	if b := clientFrame(msgFullClient, 1, []byte(`{}`)); b[1] != msgFullClient<<4|flagPosSeq || b[2] != serJSON<<4|compGzip || b[7] != 1 {
 		t.Errorf("request frame header %x", b[:8])
+	}
+	zErr := gzipBytes([]byte("quota exceeded"))
+	errRaw := []byte{0x11, 0xf0, 0x11, 0, 0x02, 0xae, 0xa5, 0x40, byte(len(zErr) >> 24), byte(len(zErr) >> 16), byte(len(zErr) >> 8), byte(len(zErr))}
+	errRaw = append(errRaw, zErr...)
+	f, err = parseServerFrame(errRaw)
+	if err != nil || f.msgType != msgError || f.code != 45000000 || string(f.payload) != "quota exceeded" {
+		t.Errorf("gzipped error frame = %+v, %v", f, err)
+	}
+	if _, err := parseServerFrame([]byte{0x11, 0x92, 0x12, 0, 0, 0, 0, 2, '{', '}'}); err == nil {
+		t.Error("unknown compression accepted")
+	}
+}
+
+func TestFinishingSessionClosedBeforeFinalResult(t *testing.T) {
+	fast(t)
+	var sessions atomic.Int32
+	var dropFirst atomic.Bool
+	dropFirst.Store(true)
+
+	serverResult := func(seq int32, last bool, payload []byte) []byte {
+		var b bytes.Buffer
+		flags := byte(flagPosSeq)
+		if last {
+			flags, seq = flagNegSeq, -seq
+		}
+		z := gzipBytes(payload)
+		b.Write([]byte{0x11, msgFullServer<<4 | flags, serJSON<<4 | compGzip, 0})
+		_ = binary.Write(&b, binary.BigEndian, seq)
+		_ = binary.Write(&b, binary.BigEndian, uint32(len(z)))
+		b.Write(z)
+		return b.Bytes()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		ctx := r.Context()
+		n := sessions.Add(1)
+		if _, _, err := c.Read(ctx); err != nil {
+			return
+		}
+		_ = c.Write(ctx, websocket.MessageBinary, serverResult(1, false, []byte(`{"result":{"text":""}}`)))
+		for seq := int32(2); ; seq++ {
+			_, raw, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			if len(raw) >= 8 && int32(binary.BigEndian.Uint32(raw[4:8])) < 0 {
+				if dropFirst.CompareAndSwap(true, false) {
+					_ = c.Close(websocket.StatusInternalError, "upstream restart")
+					return
+				}
+				_ = c.Write(ctx, websocket.MessageBinary, serverResult(seq, true, []byte(fmt.Sprintf(`{"audio_info":{"duration":1000},"result":{"text":"session-%d"}}`, n))))
+				_ = c.Close(websocket.StatusNormalClosure, "")
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	oldASR := asrBase
+	asrBase = "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v3/sauc/"
+	t.Cleanup(func() { asrBase = oldASR })
+
+	// Replay: closing the socket after the finish packet but before the final result retries the window instead of silently emitting done with 0 windows.
+	m := dialJob(t, testPlugin(t, Form{}, "k"))
+	m.send(extwire.TranscriptionFrame{Type: extwire.TFStart, Mode: "replay", Speed: 1000, At: extwire.F(0.0)})
+	m.until(extwire.TFReady)
+	m.audio(volctest.PCM(line(1, 1.0, 0.2)))
+	m.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
+	got, _ := m.until(extwire.TFDone)
+	var windows int
+	for _, f := range got {
+		if f.Type == extwire.TFWindow {
+			windows++
+		}
+	}
+	if windows != 1 || !slices.Equal(texts(got), []string{"session-2"}) {
+		t.Errorf("replay frames = %s (sessions=%d)", frameList(got), sessions.Load())
+	}
+
+	// Live: closing the socket while finishing without a final result reports session_dropped.
+	dropFirst.Store(true)
+	m2 := dialJob(t, testPlugin(t, Form{}, "k"))
+	m2.send(extwire.TranscriptionFrame{Type: extwire.TFStart, Mode: "live", At: extwire.F(0.0)})
+	m2.until(extwire.TFReady)
+	m2.audio(volctest.PCM(line(1, 1.0, 0.2)))
+	m2.send(extwire.TranscriptionFrame{Type: extwire.TFEnd})
+	liveGot, _ := m2.until(extwire.TFDone)
+	var warned bool
+	for _, f := range liveGot {
+		warned = warned || (f.Type == extwire.TFWarning && f.Code == extwire.TWSessionDropped)
+	}
+	if !warned {
+		t.Errorf("live frames missing session_dropped warning: %s", frameList(liveGot))
 	}
 }
 

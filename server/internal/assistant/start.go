@@ -85,7 +85,7 @@ func (s *Service) claudeMD(ctx context.Context, here string, larkCLI bool) strin
 
 func (s *Service) assistantPrompt(ctx context.Context, here string, larkCLI bool, settings Settings) prompts.AssistantClaudeMD {
 	hello := s.hello(ctx)
-	d := prompts.AssistantClaudeMD{Owner: strings.TrimSpace(hello.Owner), Notes: s.notes(ctx), ExtraDirs: s.kbExtraDirs(ctx),
+	d := prompts.AssistantClaudeMD{ModelLed: settings.modelLedOn(), Owner: strings.TrimSpace(hello.Owner), Notes: s.notes(ctx), ExtraDirs: s.kbExtraDirs(ctx),
 		KnowledgeDir: s.kb.dir, LarkCLI: larkCLI, Language: answerLanguage(hello.Locale),
 		BackgroundSupervisor: s.backgroundOn(settings), UrgentCall: s.urgentPrompt(ctx)}
 	for _, tool := range s.phoneTools(ctx) {
@@ -375,6 +375,10 @@ func (s *Service) refreshInstructions(ctx context.Context) {
 // startOn starts a new conversation on machine: the directory prepared, the model configuration of p.Purpose ("" is
 // the main chat's) applied, then the node's assistant.send (headless: no herdr tab, streamed tokens, any launcher per message).
 func (s *Service) startOn(ctx context.Context, machine string, p StartParams, main bool) (proto.Session, error) {
+	p, err := s.projectConversationStart(ctx, machine, p)
+	if err != nil {
+		return proto.Session{}, refusePick(http.StatusBadRequest, err)
+	}
 	if proto.IsExternalLauncher(p.Launcher) {
 		scope, ok := ctx.Value(externalPickKey{}).(externalPickScope)
 		if !main || p.GuestTools != nil || p.Space != "" || p.Purpose != "" || !ok ||
@@ -402,7 +406,6 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		p.PermissionMode = explicitPermission
 	}
 	var cwd string
-	var err error
 	if p.Space != "" {
 		// The space owns its directory, instructions and the node's outbound gate classification.
 		// Even a task's already-resolved cwd cannot replace the space's preparation.
@@ -438,6 +441,12 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	if p.ServiceTier != "" {
 		params["service_tier"] = p.ServiceTier // acknowledged on a new native thread before its first turn
 	}
+	if !p.Orchestrator.Empty() {
+		if err := p.Orchestrator.Validate(); err != nil {
+			return proto.Session{}, err
+		}
+		params["orchestrator"] = p.Orchestrator.Normalized()
+	}
 	if p.ConfigDir != "" {
 		params["config_dir"] = p.ConfigDir
 	}
@@ -459,7 +468,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 			purpose = purposeMain
 		}
 	}
-	if purpose == purposeAgent && p.Origin == OriginInbox {
+	if p.Origin == OriginInbox {
 		ctx = context.WithValue(ctx, inboxAssistantFitKey{}, true)
 	}
 	if p.Launcher != "" && !p.RequireLauncher {
@@ -475,7 +484,7 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		if err := s.finishModel(ctx, purpose, params, *p.TaskModel); err != nil {
 			return proto.Session{}, err
 		}
-	} else if err := s.applyModel(ctx, purpose, params); err != nil {
+	} else if err := s.applyModelBinding(ctx, purpose, params, p.Runtime != "" || p.Channel != ""); err != nil {
 		return proto.Session{}, err
 	}
 	if params["launch"] != "headless" {
@@ -576,7 +585,21 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		s.humanSent.noteForReply(sess.SessionID, firstReplySendID, p.Text)
 	}
 	sess.Effort, _ = params["effort"].(string)
+	if sess.Effort == "" {
+		if turn, ok := params["exec"].(proto.ExecTurn); ok && turn.WireEffort == "" && turn.Spec.Effort != "" {
+			sess.Effort = turn.Spec.Effort
+		}
+	}
 	sess.Model, _ = params["model"].(string) // what it was started with ("": the launcher's default)
+	if (p.Runtime != "" || p.Channel != "") && p.Purpose == "" && p.GuestTools == nil {
+		// An explicit route remains this conversation's choice, including a new Space conversation.
+		pick := modelPick{MachineID: machine, Launcher: used, Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort, At: time.Now().UTC()}
+		if err := s.setModelPick(ctx, sess.SessionID, &pick); err != nil {
+			s.logf("[%s] %s: keep the execution route it started on: %v", machine, short(sess.SessionID), err)
+		} else {
+			sess.ModelPick = pick.wire()
+		}
+	}
 	if startup := ctx.Value(supervisionStartup{}); startup != nil && sess.SessionID != "" {
 		if role, ok := startup.(supervisionrole.Role); ok {
 			// The node has accepted both the compact policy and this id. Record that exact baseline before any follow-up
@@ -775,12 +798,14 @@ type mainHandoff struct {
 	Until     time.Time `json:"until"`
 	// For: the new main conversation it waits in, started without a message (Android starts it empty, then sends).
 	// A cleared external choice reserves this ID before its start, so retries cannot create another conversation.
-	For          string `json:"for,omitempty"`
-	FromLauncher string `json:"from_launcher,omitempty"`
-	FromModel    string `json:"from_model,omitempty"`
-	Summary      string `json:"summary,omitempty"`
-	Partial      bool   `json:"partial,omitempty"`
-	Recent       []struct {
+	For             string                     `json:"for,omitempty"`
+	FromLauncher    string                     `json:"from_launcher,omitempty"`
+	FromModel       string                     `json:"from_model,omitempty"`
+	Summary         string                     `json:"summary,omitempty"`
+	SummarySource   proto.HandoffSummarySource `json:"summary_source,omitempty"`
+	SummaryFallback string                     `json:"summary_fallback,omitempty"`
+	Partial         bool                       `json:"partial,omitempty"`
+	Recent          []struct {
 		Role string `json:"role"`
 		Text string `json:"text"`
 	} `json:"recent,omitempty"`
@@ -848,7 +873,7 @@ func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Ses
 	p.Origin, p.OriginRef, p.OpenedBy = OriginUser, "", "" // the main conversation is the user's, whatever channel opened it
 	// A cleared main conversation's pick, unless this start names its own launcher or model.
 	carried := handoff.Pick
-	if carried != nil && (p.Launcher != "" || p.Model != "") {
+	if carried != nil && (p.Launcher != "" || p.Model != "" || strings.TrimSpace(p.Runtime) != "" || strings.TrimSpace(p.Channel) != "") {
 		carried = nil
 	}
 	if carried != nil && p.ServiceTier != "" && p.Launcher == "" && p.Model == "" {
@@ -1171,14 +1196,17 @@ func requestOpener(r *http.Request) string {
 func (s *Service) startRoutes() {
 	s.handle("POST /api/v1/assistant/conversations", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Prompt         string        `json:"prompt"`
-			Images         []proto.Image `json:"images"`
-			Launcher       string        `json:"launcher"`
-			Model          string        `json:"model"` // the first message's model (#5033): a model id, typed or listed
-			PermissionMode string        `json:"permission_mode"`
-			Effort         string        `json:"effort"`
-			ServiceTier    string        `json:"service_tier"` // native Codex speed for the first turn, independent of effort
-			Main           bool          `json:"main"`         // becomes the main conversation
+			Prompt         string                    `json:"prompt"`
+			Images         []proto.Image             `json:"images"`
+			Launcher       string                    `json:"launcher"`
+			Runtime        string                    `json:"runtime"`
+			Channel        string                    `json:"channel"`
+			Model          string                    `json:"model"` // the first message's model (#5033): a model id, typed or listed
+			PermissionMode string                    `json:"permission_mode"`
+			Effort         string                    `json:"effort"`
+			ServiceTier    string                    `json:"service_tier"` // native Codex speed for the first turn, independent of effort
+			Orchestrator   *proto.OrchestratorConfig `json:"orchestrator"`
+			Main           bool                      `json:"main"` // becomes the main conversation
 			// Purpose is the model purpose it runs under ("assistant" when empty; a plugin's /agent asks for its own);
 			// MachineID one of the hub's machines instead of the assistant's (docs/protocol/protocol.md "REST (App → hub)").
 			Purpose   string `json:"purpose"`
@@ -1224,6 +1252,10 @@ func (s *Service) startRoutes() {
 			apierr.Write(w, http.StatusBadRequest, checkModelID(in.Model))
 			return
 		}
+		if err := in.Orchestrator.Validate(); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
 		if in.Space != "" && in.Main {
 			apierr.Write(w, http.StatusBadRequest, errors.New("a space has no main conversation"))
 			return
@@ -1259,8 +1291,8 @@ func (s *Service) startRoutes() {
 		}
 		// The main conversation is the assistant's, on its machine.
 		ctx, note := withLauncherNote(ctx)
-		sess, err := s.Start(ctx, StartParams{Text: in.Prompt, Images: in.Images, Launcher: in.Launcher, Model: in.Model, PermissionMode: in.PermissionMode,
-			Effort: in.Effort, ServiceTier: in.ServiceTier, Purpose: in.Purpose, MachineID: in.MachineID, Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref,
+		sess, err := s.Start(ctx, StartParams{Text: in.Prompt, Images: in.Images, Launcher: in.Launcher, Runtime: in.Runtime, Channel: in.Channel, Model: in.Model, PermissionMode: in.PermissionMode,
+			Effort: in.Effort, ServiceTier: in.ServiceTier, Orchestrator: in.Orchestrator, Purpose: in.Purpose, MachineID: in.MachineID, Main: in.Main, Space: in.Space, Origin: origin, OriginRef: ref,
 			OpenedBy: requestOpener(r), GuestTools: guestTools,
 			Human:          own && in.Via == "" && (assistantwire.HumanStartOf(r.Context()) || assistantwire.ReplyInputOf(r.Context())),
 			OriginDeviceID: wireids.DeviceID(originDevice)})
@@ -1285,8 +1317,8 @@ func (s *Service) startRoutes() {
 				s.logf("project review: record first assistant input: %v", err)
 			}
 		}
-		if in.Purpose == "" && in.Guest == nil && in.Main {
-			// Only the main conversation keeps its start as a per-conversation pick (#6911).
+		if in.Purpose == "" && in.Guest == nil && in.Main && strings.TrimSpace(in.Runtime) == "" && strings.TrimSpace(in.Channel) == "" {
+			// Legacy launcher-only starts keep a per-conversation pick only for the main conversation (#6911).
 			s.keepStartPick(ctx, &sess, in.Launcher, in.Model, in.Effort, in.Main)
 		}
 		if in.ReportTasks && !in.Main {
@@ -1320,7 +1352,7 @@ func (s *Service) startRoutes() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Minute) // a process may have to start first
 		defer cancel()
-		if err := s.call(ctx, in.MachineID, DeviceAssistantCompact, map[string]any{"session_id": r.PathValue("id")}, nil); err != nil {
+		if err := s.call(ctx, in.MachineID, DeviceAssistantCompact, map[string]any{"session_id": r.PathValue("id"), "lang": s.requestLang(r)}, nil); err != nil {
 			apierr.Call(w, err)
 			return
 		}
@@ -1408,6 +1440,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 	if id, _ := p.Params["client_msg_id"].(string); id != "" {
 		s.availOwnerSent(p.MachineID, p.SessionID, id, time.Now()) // a replay opens no reply wait (availability.go)
 	}
+	s.noteMainAutoCompactInput(p.MachineID, p.SessionID)
 	text, said := p.Params["text"].(string)
 	if said {
 		p.Params["text"] = prompts.ProtectUserMessage(text)
@@ -1546,7 +1579,7 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	if s.isGuest(ctx, p.MachineID, p.SessionID) {
 		// A guest conversation keeps what it started on: no launcher, model or mode picked for a message (the node
 		// refuses a change too, node/assistant_guest.go).
-		for _, k := range []string{"launcher", "model", "effort", "model_fingerprint", "proc_fingerprint", "permission_mode"} {
+		for _, k := range []string{"launcher", "model", "effort", "orchestrator", "model_fingerprint", "proc_fingerprint", "permission_mode"} {
 			delete(params, k)
 		}
 		return params, own, nil

@@ -243,9 +243,10 @@ private struct BarPart: ViewModifier {
 /// thread every frame; measured 2026-11-13.) The meter is read on the ticks, so a louder voice never invalidates a view
 /// (`DictationMeter`). Paused (transcribing) it holds still, dimmed. Reduce Motion: no slide, the row breathing with the
 /// current level in place.
-private struct DictationWaveView: View {
+struct DictationWaveView: View {
     let meter: DictationMeter
     var listening: Bool
+    var id = "dictation-bar-wave"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.buiTheme) private var theme
     @State private var wave = WaveBox()
@@ -282,7 +283,7 @@ private struct DictationWaveView: View {
                 quiet.disablesAnimations = true
                 withTransaction(quiet) { start = .now }
             }
-            .accessibilityIdentifier("dictation-bar-wave")
+            .accessibilityIdentifier(id)
     }
 
     /// The strip as of `date`'s sample (nil: as it is), one pitch wider than the wave so the newest waits past its edge.

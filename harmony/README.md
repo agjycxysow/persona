@@ -12,10 +12,10 @@ devecocli run --skip-build --device '<device serial>'
 
 The checked-in bundle identity is a development example. Production signing and the registered application identity come from the maintainer's private configuration; no credentials or signing material belong in this directory. Local toolchain configuration, signing files, OHPM installations and build outputs are ignored.
 
-Portable model and protocol tests require Node.js 24 or newer:
+Run the host tests from `harmony/` with Node.js 24+, Python 3 and the pinned Rust toolchain. The CI command builds the replay helper and runs the host, core replay and domain suites. The domain suite can also run on its own.
 
 ```sh
-node --test tests/*.test.mjs
+../scripts/ci/harmony-host.sh
 node tests/run-domain.mjs
 ```
 

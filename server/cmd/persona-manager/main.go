@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodecmd"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/selfprofile"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -90,6 +91,10 @@ func usageText() string {
 	return strings.Join(keep, "\n")
 }
 
+func isHelpArg(a string) bool {
+	return clitext.IsHelpArg(a) || a == "-help" || a == "help"
+}
+
 func main() {
 	modelhttp.SetVersion(version)
 	args := os.Args[1:]
@@ -97,7 +102,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, usageText())
 		os.Exit(2)
 	}
-	if clitext.IsHelpArg(args[0]) || args[0] == "help" {
+	if isHelpArg(args[0]) {
 		fmt.Println(usageText())
 		return
 	}
@@ -114,6 +119,11 @@ func main() {
 		stop()
 		os.Exit(sandbox.Run(args[1:], os.Stderr))
 	}
+	if args[0] == "node" { // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)
+		selfprofile.Start("node")
+	} else {
+		selfprofile.Start("manager")
+	}
 	// This computer's node, when the manager starts it as itself (`<self> node --stdio`), and the commands it runs. The
 	// manager starts persona-node or personad of its build beside it instead, and itself only when neither is there or
 	// with PERSONA_SPLIT_PROGRAMS=0 (devices.Machine.localNode).
@@ -128,11 +138,22 @@ func main() {
 	var err error
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Println(version)
-		if len(args) > 1 && args[1] == "-v" {
+		versionUsage := "usage: persona-manager version [-v]"
+		if args[0] == "version" && len(args) == 2 && isHelpArg(args[1]) {
+			fmt.Println(versionUsage)
+			break
+		}
+		if len(args) == 1 {
+			fmt.Println(version)
+			break
+		}
+		if args[0] == "version" && len(args) == 2 && args[1] == "-v" {
+			fmt.Println(version)
 			b := buildInfo()
 			fmt.Printf("channel %s, build %d\n", b.Channel, b.Number)
+			break
 		}
+		err = clitext.UsageError(versionUsage)
 	case "assistant":
 		err = managercli.Assistant(ctx, buildInfo(), args[1:], os.Stdin)
 	case "tailcat-key":
@@ -143,6 +164,14 @@ func main() {
 		// A built-in module's extension program (`persona-manager volc`), when this build has the module
 		// (internal/builtinext; docs/architecture/core-and-modules.md "Provider seams").
 		if run, ok := builtinext.LookupProgram(args[0]); ok {
+			if len(args) == 2 && isHelpArg(args[1]) {
+				fmt.Println("usage: persona-manager " + args[0])
+				break
+			}
+			if len(args) > 1 {
+				err = clitext.UsageError("persona-manager " + args[0] + " takes no arguments")
+				break
+			}
 			err = run(ctx, version)
 			break
 		}

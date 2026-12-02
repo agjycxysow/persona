@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +13,72 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const unobservedExternalWait = 2 * time.Hour
+
+// Match an explicit next actor. A mention such as "the supervisor said to wait for CI" is not a handoff.
+var supervisorWaitReason = lazyre.New(`(?i)^(?:` +
+	`(?:wait(?:ing)? (?:for|on)|need|needs|ask|asked) (?:the |my |our )?(?:supervisor|task leader)\b|` +
+	`(?:the |my |our )?(?:supervisor|task leader) (?:must|needs? to|has to|to)\b|` +
+	`(?:等待?|由|需要|请)(?:当前|本任务的)?(?:主管|督办)(?:来|先|启动|开|派|继续|处理|决定|确认|批准|接手|操作|回复)|` + // i18n-ignore: matches Agent input.
+	`(?:主管|督办)(?:需要|必须|需|来|将)(?:先|启动|开|派|继续|处理|决定|确认|批准|接手|操作|回复)|` + // i18n-ignore: matches Agent input.
+	`(?:監督者|タスクリーダー)(?:の対応待ち|の判断待ち|が対応する必要))`) // i18n-ignore: matches Agent input.
+
+func waitsForSupervisor(t Todo, w *assistantwire.TaskWaitState) bool {
+	if w == nil || w.WaitingOn != assistantwire.WaitExternal {
+		return false
+	}
+	if t.Supervision != nil && t.Supervision.Supervisor != "" {
+		supervisor := t.Supervision.Supervisor
+		if w.Target.Ref == supervisor {
+			return true
+		}
+		if u, err := url.Parse(w.Target.Ref); err == nil {
+			path := parkPathSegments(u.EscapedPath())
+			for i, segment := range path {
+				if (segment == "persona" || segment == "j") && i+1 < len(path) && path[i+1] == supervisor {
+					return true
+				}
+			}
+		}
+	}
+	switch strings.ToLower(w.Target.Ref) {
+	case "supervisor", "task leader", "主管", "督办", "監督者", "タスクリーダー": // i18n-ignore: literal Agent report inputs.
+		return true
+	}
+	return supervisorWaitReason.MatchString(w.Reason)
+}
+
+// Match a PR's checks tab to the same bound PR. Its checks come from the
+// existing forge observer; the hub does not fetch the Agent-supplied URL.
+func runtimeWaitPR(ref string) (string, bool) {
+	u, err := url.Parse(ref)
+	if err != nil || !strings.EqualFold(u.Hostname(), "github.com") || u.User != nil ||
+		!strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/checks") {
+		return ref, false
+	}
+	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/checks")
+	u.RawPath, u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", "", false
+	_, link, err := repository.ParseTaskLink(u.String())
+	if err != nil || link.Kind != "pull_request" {
+		return ref, false
+	}
+	return link.CanonicalURL, true
+}
+
+// Bound PRs and GitHub issues have an existing provider observation path.
+func runtimeWaitSource(t Todo, w *assistantwire.TaskWaitState) string {
+	ref, _ := runtimeWaitPR(w.Target.Ref)
+	for _, u := range polledPRs(t) {
+		if sameReplyPR(u, ref) {
+			return u
+		}
+	}
+	return githubIssueURL(w.Target.Ref)
+}
 
 func (t Todo) hasTaskRuntime() bool { return t.Phase != "" || t.WaitState != nil }
 
@@ -21,7 +86,7 @@ func (st todoStage) hasTaskRuntime() bool { return st.Phase != "" || st.WaitStat
 
 func (st todoStage) applyRuntime(t *Todo) {
 	t.Phase, t.WaitState, t.runtimeAt = st.Phase, st.WaitState, st.RuntimeAt
-	t.runtimeObservedWait = st.ObservedWait
+	t.runtimeObservedWait, t.runtimeBlock = st.ObservedWait, st.BlockedReport
 	t.mergeTrain = st.MergeTrain
 }
 
@@ -34,7 +99,7 @@ func sameTaskWait(a, b *assistantwire.TaskWaitState) bool {
 
 func sameTaskRuntime(a, b Todo) bool {
 	return a.Phase == b.Phase && a.runtimeObservedWait == b.runtimeObservedWait &&
-		a.runtimeAt.Equal(b.runtimeAt) && sameTaskWait(a.WaitState, b.WaitState)
+		a.runtimeAt.Equal(b.runtimeAt) && sameTaskWait(a.WaitState, b.WaitState) && sameRuntimeBlock(a.runtimeBlock, b.runtimeBlock)
 }
 
 func taskRuntimeWork(t Todo, lang i18n.Lang) *proto.WorkState {
@@ -77,6 +142,9 @@ func readTaskRuntimeReport(phase *assistantwire.TaskPhase, wait *assistantwire.T
 		return "", errors.New("wait_target.kind must be todo, pr, issue, chat, url or time")
 	}
 	target.Ref = strings.TrimSpace(target.Ref)
+	if target.Ref == "" && !wait.Until.IsZero() {
+		target.Kind, target.Ref = assistantwire.WaitTargetTime, wait.Until.UTC().Format(time.RFC3339Nano)
+	}
 	wait.Reason = strings.TrimSpace(wait.Reason)
 	if target.Ref == "" || len(target.Ref) > 600 || wait.Reason == "" || len(wait.Reason) > 600 {
 		return "", errors.New("wait_target.ref and wait_state.reason are required and can hold up to 600 bytes")
@@ -87,8 +155,8 @@ func readTaskRuntimeReport(phase *assistantwire.TaskPhase, wait *assistantwire.T
 }
 
 func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, session, kind string,
-	phase assistantwire.TaskPhase, wait *assistantwire.TaskWaitState, deliveryPR string, at time.Time) error {
-	if phase == "" && deliveryPR == "" && t.hasTaskRuntime() {
+	phase assistantwire.TaskPhase, wait *assistantwire.TaskWaitState, deliveryPR string, block *taskRuntimeBlock, at time.Time) error {
+	if phase == "" && deliveryPR == "" && block == nil && t.hasTaskRuntime() {
 		return nil // reports omitting runtime fields leave the last explicit state in place
 	}
 	brief, _ := s.committedBriefOfTodo(t.ID)
@@ -99,12 +167,12 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			case upReportProgress, upReportQuestion:
 				initial = assistantwire.TaskPhaseWorking
 			case upReportBlocked:
-				initial = assistantwire.TaskPhaseWaiting
+				initial = assistantwire.TaskPhaseWorking
 			case upReportDone:
 				initial = assistantwire.TaskPhaseDone
 			}
 		}
-		if initial == "" {
+		if initial == "" && block == nil {
 			return nil
 		}
 	}
@@ -116,33 +184,62 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 			return err
 		}
 	}
-	_, err := s.updateTaskRuntime(ctx, t.ID, func(current Todo, st *todoStage) (bool, error) {
+	excluded, err := s.stagePRExclusions(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	changed, err := s.updateTaskRuntime(ctx, t.ID, func(current Todo, st *todoStage) (bool, error) {
 		if linked := taskRepositoryAgentLinkedAt(t, machine, session); linked.IsZero() ||
 			!taskRepositoryAgentLinkedAt(current, machine, session).Equal(linked) ||
 			current.ReopenedAt != nil && at.Before(*current.ReopenedAt) || at.Before(st.RuntimeAt) {
 			return false, errors.New("the task changed while recording the report")
 		}
 		wasStructured := st.hasTaskRuntime()
-		if phase != "" || !wasStructured {
+		if block != nil || phase != "" {
+			if old := st.BlockedReport; block != nil && old != nil && block.sameWait(*old) {
+				block.Since = old.Since
+				if !block.Due.IsZero() && !old.Due.IsZero() && (wait == nil || wait.Until.IsZero()) {
+					block.Due = old.Due
+				}
+			}
+			st.BlockedReport = block
+		}
+		if phase != "" || !wasStructured && initial != "" {
 			p := phase
 			if p == "" {
 				p = initial
+			}
+			if block != nil && block.Recheck && wait != nil && wait.Until.IsZero() {
+				wait.Until = block.Due
+			}
+			if wait != nil && wait.WaitingOn == assistantwire.WaitExternal && wait.Until.IsZero() && runtimeWaitSource(current, wait) == "" && !sameReplyPR(pr, wait.Target.Ref) {
+				wait.Until = at.Add(unobservedExternalWait).UTC()
+				if old := st.WaitState; old != nil && old.WaitingOn == wait.WaitingOn && old.Target.Ref == wait.Target.Ref {
+					if !old.Until.IsZero() {
+						wait.Until = old.Until
+					} else if !st.RuntimeAt.IsZero() {
+						wait.Until = st.RuntimeAt.Add(unobservedExternalWait).UTC()
+					}
+				}
 			}
 			if p != assistantwire.TaskPhaseWaiting || wait != nil {
 				st.WaitState, st.ObservedWait = wait, false
 			}
 			st.Phase = p
 			st.advanceRuntimeStage()
-		} else if pr == "" {
+		} else if pr == "" && block == nil {
 			return false, nil
 		}
 		st.RuntimeAt = at.UTC()
 		newPR := st.bindPR(pr)
 		if newPR || !wasStructured {
-			st.refreshRuntimeDelivery(at, brief.CompletionModeNow)
+			st.refreshRuntimeDelivery(at, brief.CompletionModeNow, excluded)
 		}
 		return true, nil
 	})
+	if err == nil && changed && wait != nil && wait.WaitingOn == assistantwire.WaitExternal {
+		s.retryCloseoutBackfill(t.ID)
+	}
 	return err
 }
 
@@ -202,13 +299,17 @@ func (st *todoStage) advanceRuntimeStage() {
 
 // runtimePR selects an outstanding delivery before a resolved one. An
 // unreadable link stays outstanding until the forge can answer for it.
-func (st todoStage) runtimePR() *TodoPRStatus {
-	if p := st.PRStatus; p != nil && p.State == "open" {
+func (st todoStage) runtimePR(excluded map[string]bool) *TodoPRStatus {
+	current := st.PRStatus
+	if excluded[normalizePRKey(st.PR)] {
+		current = nil
+	}
+	if p := current; p != nil && p.State == "open" {
 		return p
 	}
 	var merged, closed *TodoPRStatus
-	unread := st.PR != "" && st.PRStatus == nil
-	if p := st.PRStatus; p != nil {
+	unread := st.PR != "" && current == nil && !excluded[normalizePRKey(st.PR)]
+	if p := current; p != nil {
 		switch p.State {
 		case "merged":
 			merged = p
@@ -219,7 +320,7 @@ func (st todoStage) runtimePR() *TodoPRStatus {
 		}
 	}
 	for _, url := range slices.Backward(st.PRs) {
-		if url == st.PR {
+		if url == st.PR || excluded[normalizePRKey(url)] {
 			continue
 		}
 		p := st.EarlierPRStatus[url]
@@ -256,11 +357,11 @@ func (st todoStage) runtimeDeploy(p *TodoPRStatus) *deployWatch {
 	return nil
 }
 
-func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.CompletionMode) {
+func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.CompletionMode, excluded map[string]bool) {
 	if st.PR == "" && len(st.PRs) == 0 {
 		return
 	}
-	p := st.runtimePR()
+	p := st.runtimePR(excluded)
 	w := st.runtimeDeploy(p)
 	d := TodoDelivery{State: deliveryPR, At: at.UTC()}
 	switch {
@@ -285,19 +386,22 @@ func prNeedsWork(p TodoPRStatus) bool {
 
 // Structured waits for other people, dates and dependencies live independently
 // of delivery. Only evidence about the exact observed dependency can clear it.
-func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string, mode assistantwire.CompletionMode, deliveryPending bool) {
+func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string, mode assistantwire.CompletionMode, deliveryPending bool, excluded map[string]bool) {
 	if !deliveryPending {
-		st.refreshRuntimeDelivery(at, mode)
+		st.refreshRuntimeDelivery(at, mode, excluded)
 	} else if st.Delivery == nil || st.Delivery.State != deliveryPR {
 		st.Delivery = &TodoDelivery{State: deliveryPR, At: at.UTC()}
 	}
 	if !st.Phase.Valid() || at.Before(st.RuntimeAt) {
 		return
 	}
-	p := st.runtimePR()
+	p := st.runtimePR(excluded)
 	w := st.runtimeDeploy(p)
+	if wait := st.WaitState; st.ObservedWait && wait != nil && excluded[normalizePRKey(wait.Target.Ref)] {
+		st.Phase, st.WaitState, st.ObservedWait = assistantwire.TaskPhaseReviewing, nil, false
+	}
 	if wait := st.WaitState; wait != nil && !st.ObservedWait {
-		if wait.WaitingOn != assistantwire.WaitExternal || wait.Target.Kind != assistantwire.WaitTargetPR {
+		if wait.WaitingOn != assistantwire.WaitExternal || wait.Target.Kind != assistantwire.WaitTargetPR || excluded[normalizePRKey(wait.Target.Ref)] {
 			return
 		}
 		fact := st.PRStatus
@@ -349,14 +453,18 @@ func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason stri
 }
 
 func (s *Service) taskRuntimeWorking(ctx context.Context, t Todo, at time.Time) {
-	if !t.hasTaskRuntime() {
+	if !t.hasTaskRuntime() && t.runtimeBlock == nil {
 		return
 	}
 	if _, err := s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
-		if at.Before(st.RuntimeAt) || !st.Phase.Valid() {
+		if at.Before(st.RuntimeAt) || !st.Phase.Valid() && st.BlockedReport == nil {
 			return false, nil
 		}
-		st.Phase, st.WaitState, st.ObservedWait, st.RuntimeAt = assistantwire.TaskPhaseWorking, nil, false, at.UTC()
+		st.BlockedReport = nil
+		st.WaitState, st.ObservedWait, st.RuntimeAt = nil, false, at.UTC()
+		if st.Phase.Valid() {
+			st.Phase = assistantwire.TaskPhaseWorking
+		}
 		st.advanceRuntimeStage()
 		return true, nil
 	}); err != nil {

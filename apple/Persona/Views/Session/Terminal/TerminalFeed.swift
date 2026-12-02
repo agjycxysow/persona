@@ -172,6 +172,15 @@ final class TerminalFeed {
         epoch = nil
     }
 
+    /// The engine the terminal is in, by name: its session's (`Session.engineName`), else a plain terminal's pane address
+    /// (`pane:<pane id>`), else herdr.
+    static func engineName(_ key: SessionKey, _ model: AppModel) -> String {
+        if let s = model.latest(key) { return s.engineName }
+        let address = key.sessionID
+        let pane = address.hasPrefix("pane:") ? String(address.dropFirst("pane:".count)) : ""
+        return Session.engineName(host: Session.hostKind(pane: pane), spaceKind: nil)
+    }
+
     /// Why the terminal hasn't come: its computer is offline, or isn't answering.
     static func notAnswering(_ machine: Machine?) -> String {
         guard let machine else { return String(localized: "This computer hasn't answered yet.") }
@@ -313,8 +322,9 @@ final class TerminalFeed {
             }
             offline = why.contains("not running")
             let machine = model.machine(key.machineRef)
-            // An offline computer in the app's words, whatever the hub's error says (it may name the machine by id).
-            failed(offline ? String(localized: "The session isn't running in herdr") : machine?.online == false ? Self.notAnswering(machine) : why)
+            // An offline computer in the app's words, whatever the hub's error says (it may name the machine by id). A
+            // session that isn't running is named in its own engine ("Orca", "herdr", #17056).
+            failed(offline ? String(localized: "The session isn't running in \(Self.engineName(key, model))") : machine?.online == false ? Self.notAnswering(machine) : why)
             loaded = true
             // Nothing runs it: nothing to take over. Otherwise it still takes the terminal over, and the size chip says so
             // until the next try is answered (with "Wrap" between tries, it read as a mirror that had given up, #6327).

@@ -26,6 +26,8 @@ type Host interface {
 	// What a to-do's topic lines (thread_posts.go) read of the core: the Feishu thread the to-do is bound to (ok
 	// false: none, or one of another channel), the to-do's web link, and the clock and timer the lines wait on.
 	ThreadOf(todoID string) (chatID, threadID string, ok bool)
+	// DeliverTopicLine records any outward commitment around the module's send.
+	DeliverTopicLine(ctx context.Context, todoID, chatID, threadID, anchor, key, text string, send func() error) error
 	TodoLink(web, todoID string) string
 	PostNow() time.Time
 	PostLater(d time.Duration, f func())
@@ -47,6 +49,7 @@ type Host interface {
 	OpenButton(ctx context.Context, machine, session string) botcard.Button
 	// Unreachable: the call did not reach the hub or did not come back; Offline: the hub is not connected.
 	Unreachable(err error) bool
+	AnswerDefinitelyRejected(err error) bool
 	Offline(err error) bool
 	// Answered reports a definitive hub refusal, so a status failure does not consume a push retry.
 	Answered(err error) bool
@@ -82,6 +85,7 @@ type Host interface {
 	NextMeeting(ctx context.Context, now time.Time) *assistantwire.WorkbenchMeeting
 	TodayBody(ctx context.Context) json.RawMessage
 	TasksOverview(ctx context.Context) (cards []*botcard.Card, fallbacks []string)
+	DecisionGroupsCards(ctx context.Context) (cards []*botcard.Card, fallbacks []string)
 	// BoardCard is the waiting list as a card (the core's board_rows.go), drawn as of now; said is the card without its
 	// "updated at" note. FleetReady: the pending cards are read (before it a board would say nothing is waiting).
 	BoardCard(ctx context.Context, now time.Time) (card *botcard.Card, fallback, said string)
@@ -167,6 +171,7 @@ type Host interface {
 	ClarifyInteraction(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string) (bool, error)
 	ClarifyInteractionAt(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string, expected *time.Time) (bool, error)
 	AcceptAction(ctx context.Context, a *botcard.CardAction) (kind, text string)
+	BatchDecisionAction(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse
 	LaterHandled(ctx context.Context, id string) (bool, error)
 	TabName(ctx context.Context, prompt string) string
 	ApplyModel(ctx context.Context, kind string, params map[string]any) error
@@ -232,6 +237,7 @@ type Host interface {
 type Layer struct {
 	h     Host
 	turns *turns
+	done  agentDigest
 }
 
 // New is the layer of one manager's host.
@@ -301,8 +307,10 @@ func (l *Layer) TurnFolded(ctx context.Context, o *channel.Run, owner any) {
 func (l *Layer) TurnRecalled(ctx context.Context, m channel.Folded) { l.turns.sink().recalled(ctx, m) }
 
 // TurnAnswer sends a run's answer (channels_runs.go's channelSink.answer).
-func (l *Layer) TurnAnswer(ctx context.Context, r *channel.Run, answer, note string, took time.Duration, final, quiet bool, end channel.End) error {
-	return l.turns.sink().answer(ctx, r, answer, note, took, final, quiet, end)
+func (l *Layer) TurnAnswer(ctx context.Context, r *channel.Run, answer, note string, took time.Duration, final, quiet bool, end channel.End, strictTopic bool) (assistantwire.FeishuAnswerDelivery, error) {
+	delivery := assistantwire.FeishuAnswerDelivery{AllRefused: true}
+	err := l.turns.sink().answer(ctx, r, answer, note, took, final, quiet, end, strictTopic, &delivery)
+	return delivery, err
 }
 
 // Wait waits until the layer's background work (the agent messages' workers, the chat's messages being handled) has

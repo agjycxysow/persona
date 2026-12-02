@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // An Inbox history entry keeps the view that was on it when another route took over: list search, section folds, list
-// scroll, the item's handling-chain expansion, and an embedded original's expansion. A new visit (including a reload)
-// starts clean.
+// scroll, the item's handling-chain expansion, and an embedded original's expansion (a Lark chat's: its conversation in
+// the side panel, views/inbox/chat-panel.ts). A new visit (including a reload) starts clean.
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,8 @@ import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox
 import { t } from "../../i18n";
 import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
+import { closePanel, getPanel } from "../../lib/panel";
+import { SidePanel } from "../SidePanel";
 import { Inbox } from "./Inbox";
 
 settleRosterDefault();
@@ -49,8 +51,16 @@ const item = (id: string, tier: InboxItem["tier"]): InboxItem => ({
 
 let host: HTMLDivElement;
 let root: Root;
+// the app's side panel, beside the page as in App.tsx: it stays while the page moves to another route
+let panelHost: HTMLDivElement;
+let panelRoot: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+};
+/** The side panel's body is a lazy chunk (SidePanel.tsx): wait for it, then for what it draws. */
+const settlePanel = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
 };
 const page = (id?: string) => <StrictMode><Inbox id={id} onToggleSidebar={() => {}} /></StrictMode>;
 const show = async (id?: string) => {
@@ -67,7 +77,16 @@ const sectionsShown = () => [...host.querySelectorAll<HTMLElement>("[data-sectio
 const chainToggle = () => host.querySelector<HTMLButtonElement>("[data-chain-toggle]")!;
 const chainRows = () => host.querySelectorAll("[data-chain-entry]");
 const originalToggle = () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')!;
-const originalOpen = () => host.querySelector('[data-event-body="embedded"]') !== null;
+/** A Lark chat's original is its conversation in the side panel (the item's key: its id, no manager here). */
+const originalOpen = (id: string) => {
+  const p = getPanel();
+  return p?.kind === "inbox-chat" && p.key === id;
+};
+/** The chat as drawn: in the side panel, never in the page. */
+const chatDrawn = () => {
+  expect(host.querySelector("[data-chat-body]")).toBeNull();
+  return panelHost.querySelector("[data-chat-body]") !== null;
+};
 const listScroll = () => host.querySelector<HTMLElement>("[data-inbox-list-scroll]")!;
 const collapsedOpen = () => host.querySelector('[data-section="noise"] button[aria-expanded]')?.getAttribute("aria-expanded");
 const backButton = () => host.querySelector<HTMLButtonElement>(`header button[aria-label="${t("inbox-inbox.back_to_inbox")}"]`)!;
@@ -134,12 +153,19 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  panelHost = document.createElement("div");
+  document.body.append(panelHost);
+  panelRoot = createRoot(panelHost);
+  act(() => panelRoot.render(<SidePanel />));
   await show();
 });
 
 afterEach(() => {
+  act(() => closePanel());
   act(() => root.unmount());
+  act(() => panelRoot.unmount());
   host.remove();
+  panelHost.remove();
   delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -169,24 +195,29 @@ describe("Inbox history-entry view memory", () => {
     expect(listScroll().scrollTop).toBe(180);
   });
 
-  it("restores an expanded original after leaving and Back, but starts collapsed on fresh navigation", async () => {
+  it("reopens a shown conversation after leaving and Back, but starts with it closed on fresh navigation", async () => {
     await openItem("a1");
-    expect(originalOpen()).toBe(false);
-    expect(host.querySelector("[data-chat-body]")).toBeNull();
+    expect(originalOpen("a1")).toBe(false);
+    expect(chatDrawn()).toBe(false);
     await act(async () => originalToggle().click());
-    expect(originalOpen()).toBe(true);
-    expect(host.querySelector("[data-chat-body]")).not.toBeNull();
+    await settlePanel();
+    expect(originalOpen("a1")).toBe(true);
+    expect(chatDrawn()).toBe(true);
 
     await leaveForChat();
+    expect(getPanel()).toBeNull(); // the item page took its conversation with it
+    expect(chatDrawn()).toBe(false);
     await backToItem("a1");
-    expect(originalOpen()).toBe(true);
-    expect(host.querySelector("[data-chat-body]")).not.toBeNull();
+    await settlePanel();
+    expect(originalOpen("a1")).toBe(true);
+    expect(chatDrawn()).toBe(true);
 
     await leaveForChat();
     await act(async () => history.pushState(null, "", "/inbox/a1"));
     await show("a1");
-    expect(originalOpen()).toBe(false);
-    expect(host.querySelector("[data-chat-body]")).toBeNull();
+    expect(originalOpen("a1")).toBe(false);
+    expect(getPanel()).toBeNull();
+    expect(chatDrawn()).toBe(false);
   });
 
   it("starts clean on a fresh navigation and when the page memory is gone after a reload", async () => {
@@ -440,7 +471,7 @@ describe("Inbox history-entry view memory", () => {
     expect(groupOpen()).toBe(true);
   });
 
-  it("does not replace history for search, folds, scrolling, chain expansion, or original expansion", async () => {
+  it("does not replace history for search, folds, scrolling, chain expansion, or showing the conversation", async () => {
     await openItem("a1");
     const replace = vi.spyOn(history, "replaceState");
     await setSearch("c");
@@ -449,7 +480,9 @@ describe("Inbox history-entry view memory", () => {
     await act(async () => fyiToggle().click());
     await act(async () => chainToggle().click());
     await act(async () => originalToggle().click());
-    expect(originalOpen()).toBe(true);
+    await settlePanel();
+    expect(originalOpen("a1")).toBe(true);
+    expect(chatDrawn()).toBe(true);
     await act(async () => {
       listScroll().scrollTop = 90;
       listScroll().dispatchEvent(new Event("scroll"));

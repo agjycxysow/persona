@@ -28,12 +28,17 @@ enum DomainSpacePage: Hashable, Identifiable {
 struct SpaceHomeView: View {
     @Environment(AppModel.self) private var model
     let slug: String
-    /// A conversation is being started (the Persona page shows it coming).
+    /// A conversation is being started (the Persona page shows it coming), or the space's own first message did not
+    /// start one (`failed`).
     var disabled: Bool
     @Binding var launcher: String?
     @Binding var launcherModel: String?
     @Binding var mode: String
     @Binding var effort: String
+    /// The space's own first message whose start failed (#19500), over the composer with Resend and Delete.
+    var failed: FailedStart.Message?
+    var resend: () -> Void
+    var delete: () -> Void
     /// Starts a conversation in the space with the message (`AssistantView.start(…, space:)`).
     var send: (String, [ImagePayload]) -> Void
     /// Back to Persona (the space archived, or not there).
@@ -49,13 +54,17 @@ struct SpaceHomeView: View {
     private var store: SpaceStore { SpaceStore.shared }
 
     init(slug: String, disabled: Bool, launcher: Binding<String?>, launcherModel: Binding<String?>, mode: Binding<String>,
-         effort: Binding<String>, send: @escaping (String, [ImagePayload]) -> Void, leave: @escaping () -> Void) {
+         effort: Binding<String>, failed: FailedStart.Message? = nil, resend: @escaping () -> Void = {}, delete: @escaping () -> Void = {},
+         send: @escaping (String, [ImagePayload]) -> Void, leave: @escaping () -> Void) {
         self.slug = slug
         self.disabled = disabled
         _launcher = launcher
         _launcherModel = launcherModel
         _mode = mode
         _effort = effort
+        self.failed = failed
+        self.resend = resend
+        self.delete = delete
         self.send = send
         self.leave = leave
         _page = State(initialValue: SpaceHomeModel(slug: slug))
@@ -111,6 +120,9 @@ struct SpaceHomeView: View {
                 .frame(maxWidth: ChatView.readableWidth)
                 .frame(maxWidth: .infinity)
                 .background(Theme.groupedPage.ignoresSafeArea(edges: .bottom))
+                // Its whole height before the list, which scrolls: with the keyboard up, a failed first message over the
+                // composer (#19500) left the privacy line one line, cut.
+                .layoutPriority(1)
         }
         .keepsHeightUnderUndockedKeyboard()
     }
@@ -118,6 +130,8 @@ struct SpaceHomeView: View {
     @ViewBuilder private func composer(_ name: String) -> some View {
         let placeholder = String(localized: "Ask anything about \(name)")
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            // The space's own first message that did not start a conversation (#19500), over the composer it holds.
+            if let failed { FailedFirstMessage(message: failed, resend: resend, delete: delete) }
             if ChatComposerKind.padCard {
                 // The default manager's launcher, as Health's new conversation (`ShellModes.health`).
                 StarterComposer(disabled: disabled,

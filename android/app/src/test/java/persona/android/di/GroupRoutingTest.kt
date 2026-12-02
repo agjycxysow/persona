@@ -90,6 +90,40 @@ class GroupRoutingTest {
         assertEquals(SessionKey("m", "s"), other.raw(SessionKey("m~g0a1b2c3d", "s")))
     }
 
+    @Test fun chatActionsInGroupStripsMachineSuffixOnRewindAndSendEditedMessage() = runBlocking<Unit> {
+        var rewindSession: Session? = null
+        var editedSession: Session? = null
+        var editedGroupId: String? = null
+        val source = object : ChatActions {
+            override suspend fun isMuted(session: Session) = false
+            override suspend fun execute(session: Session, action: ChatAction) = ChatActionResult.Done
+            override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
+            override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore): RewindResult {
+                rewindSession = session
+                return RewindResult(branchGroupId = "bg_1")
+            }
+            override suspend fun sendEditedMessage(
+                session: Session,
+                text: String,
+                clientMessageId: String,
+                editGroupId: String?,
+                reuseImagesFromItemId: String?,
+                clearDraft: String?,
+            ) {
+                editedSession = session
+                editedGroupId = editGroupId
+            }
+        }
+        val wrapped = source.inGroup(other)
+        val merged = Session("macbook~g0a1b2c3d", "conv-main")
+        val target = RewindTarget("hello", occurrence = 1, promptsAfter = 0, targetItemId = "u1#0", expectedHistory = "h1", reason = RewindReason.Edit)
+        assertEquals(RewindResult(branchGroupId = "bg_1"), wrapped.rewind(merged, target, RewindRestore.Conversation))
+        assertEquals("macbook", rewindSession?.machineId)
+        wrapped.sendEditedMessage(merged, "updated", "op-1", "bg_1", "u1#0", null)
+        assertEquals("macbook", editedSession?.machineId)
+        assertEquals("bg_1", editedGroupId)
+    }
+
     @Test fun receiptEventsAndMainSendersKeepTheirHubNamespaceWithoutChangingOperationIds() = runBlocking<Unit> {
         val at = java.time.Instant.parse("2026-11-12T10:00:00.123456789Z")
         val event = MessageSendStateEvent("m", "s", "same-operation", "processing", at.toString())
@@ -673,6 +707,30 @@ class GroupRoutingTest {
         // The last known fleet going leaves an empty one, not the stale one.
         val alone = mutableMapOf("work" to other.fleet(FleetState(phase = "needsYou", needsYou = 1, items = listOf(FleetItem("macbook/s1")))))
         assertEquals(FleetState(), alone.retainFleets(listOf("home"), "home"))
+    }
+
+    @Test fun mergedListStatusPreservesAndSumsAgentIntroducedUnreadAcrossHubs() {
+        val home = SessionListStatus(
+            paged = true, loaded = true, total = 5,
+            counts = SessionListCounts(total = 5, state = mapOf("unread" to 3), backgroundWaiting = 1, paneSource = mapOf("feishu" to 1), revision = "r1", agentIntroducedUnread = 2),
+            machineCounts = SessionListCounts(total = 5, machine = mapOf("macbook" to 5), agentIntroducedUnread = 2),
+        )
+        val work = SessionListStatus(
+            paged = true, loaded = true, total = 4,
+            counts = SessionListCounts(total = 4, state = mapOf("unread" to 2), backgroundWaiting = 2, paneSource = mapOf("feishu" to 1), revision = "r2", agentIntroducedUnread = 1),
+            machineCounts = SessionListCounts(total = 4, machine = mapOf("studio~g0a1b2c3d" to 4), agentIntroducedUnread = 1),
+        )
+        val single = mergeSessionListStatuses(listOf(home))
+        assertEquals(2, single.counts.agentIntroducedUnread)
+        assertEquals(2, single.machineCounts.agentIntroducedUnread)
+
+        val merged = mergeSessionListStatuses(listOf(home, work))
+        assertEquals(9, merged.total)
+        assertEquals(5, merged.counts.state["unread"])
+        assertEquals(3, merged.counts.backgroundWaiting)
+        assertEquals(2, merged.counts.paneSource["feishu"])
+        assertEquals(3, merged.counts.agentIntroducedUnread)
+        assertEquals(3, merged.machineCounts.agentIntroducedUnread)
     }
 }
 

@@ -59,7 +59,7 @@ func (e *engine) minutesTimedOut(id string, rev int64, now time.Time) {
 	r.MinutesRetryAt = now.Add(wait)
 	planMinutes(r)
 	drop = r.MinutesState == MinutesFailed && transcriptionDone(r)
-	if st.putEntity(KindRecording, r.ID, r, &r.Tagging, false) == nil && r.MinutesState == MinutesPending {
+	if st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false) == nil && r.MinutesState == MinutesPending {
 		e.logf("recording %s: minutes: try %d of %d ran out of time; the next, with %s per call, in %s", id,
 			r.MinutesTimeouts, minutesTimeoutTries, minutesCallTime(r.MinutesTimeouts), wait)
 	}

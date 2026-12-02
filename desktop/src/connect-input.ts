@@ -42,7 +42,7 @@ function validPort(raw: string | null): string | undefined {
   return n >= 1 && n <= 65535 ? String(n) : undefined;
 }
 
-function resolveHubAndPin(params: URLSearchParams): { readonly hub: HubAddress; readonly pin?: HubPin } | undefined {
+export function resolveHubAndPin(params: URLSearchParams): { readonly hub: HubAddress; readonly pin?: HubPin } | undefined {
   const urlParam = params.get("url")?.trim();
   if (!urlParam) return undefined;
   const base = parseHubAddress(urlParam);
@@ -62,7 +62,7 @@ function resolveHubAndPin(params: URLSearchParams): { readonly hub: HubAddress; 
       const host = base.url.hostname.includes(":") && !base.url.hostname.startsWith("[")
         ? `[${base.url.hostname}]`
         : base.url.hostname;
-      const tlsHub = parseHubAddress(`https://${host}:${tls}/`);
+      const tlsHub = parseHubAddress(`https://${host}:${tls}${base.url.pathname}`);
       return { hub: tlsHub, pin: { origin: tlsHub.url.origin, fp } };
     }
   }

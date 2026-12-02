@@ -34,6 +34,7 @@ import persona.feature.chat.rememberUltracodeQuota
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.models.AgentModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
 import persona.feature.chat.ForwardComposerCards
 import persona.feature.chat.ForwardMessage
 import java.net.URI
@@ -168,7 +169,9 @@ private fun LazyListScope.newAgentItems(
     presetHelpFor: String? = null,
 ) {
     val editable = !state.locked && !state.loading
-    if (state.loading) item("loading") { JLinearProgress(null) }
+    // while a workspace engine's launchers are read (#19313) its list stays, waiting; the folder can still change
+    val launcherEditable = editable && !state.hostLoading
+    if (state.loading || state.hostLoading) item("loading") { JLinearProgress(null) }
     if (state.browsing) {
         item("browser-title") {
             JSectionHeader(stringResource(R.string.agents_new_choose_directory), action = { JTextButton(stringResource(R.string.agents_new_back), close, enabled = !state.starting) })
@@ -217,7 +220,7 @@ private fun LazyListScope.newAgentItems(
         }
     }
     if (state.error != null && !state.loading && state.pending == null && state.machineId.isNotBlank()) item("reload") {
-        JButton(stringResource(R.string.agents_new_reload), { model.selectMachine(state.machineId) }, enabled = !state.locked, kind = JButtonKind.Secondary)
+        JButton(stringResource(R.string.agents_new_reload), model::reload, enabled = !state.locked, kind = JButtonKind.Secondary)
     }
     if (space == null) {
         item("directory") {
@@ -279,16 +282,26 @@ private fun LazyListScope.newAgentItems(
             val launcher = state.launchers.firstOrNull { it.name == tier.launcher }
             val block = launcher?.block
             val selected = state.pickedTier?.name == tier.name
+            val tierIsOrch = launcher?.agentType == "agy" && OrchestratorModelLogic.isOrchestratorModelId(tier.model)
+            val tierOrchSummary = if (tierIsOrch) {
+                OrchestratorModelLogic.formatSummary(
+                    config = tier.orchestrator,
+                    models = emptyList(),
+                    plannerLabel = stringResource(R.string.agents_orch_planner_short),
+                    executorLabel = stringResource(R.string.agents_orch_executor_short),
+                ).takeIf(String::isNotEmpty)
+            } else null
             val details = listOfNotNull(
                 launcher?.title ?: tier.launcher,
                 tier.model?.takeIf(String::isNotBlank),
-                tier.effort?.takeIf(String::isNotBlank),
+                tierOrchSummary,
+                if (tierIsOrch) null else tier.effort?.takeIf(String::isNotBlank),
                 block?.takeUnless { presetHelpFor == tier.launcher }?.let { stringResource(it.reason) },
             ).joinToString("\n")
             JGroupItem(GroupPosition.of(index, state.tiers.size)) {
                 JRow(tier.name, Modifier.alpha(if (block != null && !selected) 0.5f else 1f),
                     subtitle = details.takeIf(String::isNotEmpty), subtitleLines = Int.MAX_VALUE,
-                    leading = { JRadio(selected, null, enabled = editable) }, enabled = editable,
+                    leading = { JRadio(selected, null, enabled = launcherEditable) }, enabled = launcherEditable,
                     onClick = {
                         if (block != null && launcher != null && !selected) onTierBlocked(tier, launcher)
                         else model.pickTier(tier, allowBlocked = block != null)
@@ -313,7 +326,7 @@ private fun LazyListScope.newAgentItems(
     val selectedType = state.agentType.takeIf { state.following || state.selection.launcher.isNotEmpty() }
     itemsIndexed(types, key = { _, type -> "type:$type" }) { index, type ->
         JGroupItem(GroupPosition.of(index, types.size)) {
-            JRow(agentTypeTitle(type), leading = { JRadio(selectedType == type, null, enabled = editable) }, enabled = editable,
+            JRow(agentTypeTitle(type), leading = { JRadio(selectedType == type, null, enabled = launcherEditable) }, enabled = launcherEditable,
                 // The type the configuration already starts keeps following it; another type picks its first launcher.
                 onClick = { if (!(state.following && state.agentType == type))
                     model.selection(state.selection.copy(launcher = initialLauncher(null, state.launchers.filter { it.agentType == type }))) },
@@ -322,7 +335,7 @@ private fun LazyListScope.newAgentItems(
     }
     item("launcher-search") {
         JSectionHeader(stringResource(if (state.follow != null) R.string.agents_new_launcher_this_time else R.string.agents_new_launcher))
-        JSearchField(query, { if (editable) onQuery(it) }, stringResource(R.string.agents_new_search_launcher))
+        JSearchField(query, { if (launcherEditable) onQuery(it) }, stringResource(R.string.agents_new_search_launcher))
         if (!state.loading && state.launchers.isEmpty()) Text(stringResource(R.string.agents_new_no_launchers), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
     }
     val launchers = state.launchers.filter { launcher ->
@@ -338,7 +351,7 @@ private fun LazyListScope.newAgentItems(
     if (follow != null) item("launcher:follow") {
         JGroupItem(GroupPosition.of(0, rows)) {
             JRow(stringResource(R.string.agents_new_follow_config), subtitle = followSummary(agentResources(), state), subtitleLines = 3,
-                leading = { JRadio(state.following, null, enabled = editable) }, enabled = editable,
+                leading = { JRadio(state.following, null, enabled = launcherEditable) }, enabled = launcherEditable,
                 onClick = { model.selection(state.selection.copy(launcher = "")) }, chevron = false)
         }
     }
@@ -351,8 +364,8 @@ private fun LazyListScope.newAgentItems(
             // By its own name where it has one (a runtime's provider, Paseo's "Grok", #8261), as the web's pickers name it.
             JRow(launcher.title, Modifier.alpha(if (block != null && state.selection.launcher != launcher.name) 0.5f else 1f),
                 subtitle = listOfNotNull(reason, launcherAgentLine(launcher), launcher.model, host).joinToString("\n"),
-                subtitleLines = 4, leading = { JRadio(state.selection.launcher == launcher.name, null, enabled = editable) },
-                enabled = editable, onClick = {
+                subtitleLines = 4, leading = { JRadio(state.selection.launcher == launcher.name, null, enabled = launcherEditable) },
+                enabled = launcherEditable, onClick = {
                     if (block != null && state.selection.launcher != launcher.name) onBlocked(launcher)
                     else model.selection(state.selection.copy(launcher = launcher.name))
                 }, chevron = false)
@@ -371,11 +384,24 @@ private fun LazyListScope.newAgentItems(
                 subtitleLines = Int.MAX_VALUE, leading = { JRadio(false, null, enabled = false) }, chevron = false)
             fix?.let { open ->
                 JTextButton(stringResource(R.string.agents_launcher_help_how), { open(u.name) },
-                    Modifier.align(Alignment.End).padding(end = rowPadding), enabled = editable)
+                    Modifier.align(Alignment.End).padding(end = rowPadding), enabled = launcherEditable)
             }
         }
     }
-    newAgentModelItems(state, editable, onModels, model::reloadModels)
+    newAgentModelItems(state, launcherEditable, onModels, model::reloadModels)
+    if (state.isOrchestratorActive) {
+        item("orchestrator") {
+            val defaults = state.orchestratorDefaults
+            NewAgentOrchestratorPicker(
+                config = state.orchestrator,
+                models = state.modelList?.models.orEmpty(),
+                defaultPlanner = defaults?.planner,
+                defaultExecutor = defaults?.executor,
+                enabled = launcherEditable,
+                onChange = model::orchestrator,
+            )
+        }
+    }
     // A launcher that lists its own permission modes (#8261, Paseo's Grok, OpenCode or Codex): its own approval, or Allow
     // everything where it lists that too, and only the efforts its model lists; never Claude Code's five modes or the
     // choice remembered for them. One with its own approval alone shows no mode, one whose model lists none no effort.
@@ -383,24 +409,26 @@ private fun LazyListScope.newAgentItems(
         val choices = listOf("" to R.string.agents_mode_follow) + permissionModes.filter { (id, _) -> id.isNotEmpty() && id != "default" && id in listed }
         if (choices.size > 1) {
             val bypass = state.providerMode == "bypassPermissions"
-            ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.providerMode.takeIf { it in listed }.orEmpty(), choices, editable, model::providerMode)
+            ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.providerMode.takeIf { it in listed }.orEmpty(), choices, launcherEditable, model::providerMode)
             Text(stringResource(if (bypass) R.string.agents_new_bypass_warning else R.string.agents_new_provider_mode_hint),
                 color = if (bypass) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2, style = PersonaTheme.type.caption)
         }
         val efforts = state.providerEfforts
-        if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), editable, model::providerEffort)
+        if (efforts.isNotEmpty() && !state.isOrchestratorActive) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
     } }
-    if (state.listedEffortControl) item("listed-effort") {
+    if (state.listedEffortControl && !state.isOrchestratorActive) item("listed-effort") {
         val efforts = state.providerEfforts
-        if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), editable, model::providerEffort)
+        if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
     }
     if (state.claudeModes) item("claude-options") {
-        ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.selection.mode, permissionModes, editable) { model.selection(state.selection.copy(mode = it)) }
+        ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.selection.mode, permissionModes, launcherEditable) { model.selection(state.selection.copy(mode = it)) }
         if (state.selection.mode == "bypassPermissions") Text(stringResource(R.string.agents_new_bypass_warning), color = PersonaTheme.palette.cautionText, style = PersonaTheme.type.caption)
         // Only the levels the model that will run takes; none: it has no effort setting.
         val efforts = state.modelEfforts
-        if (efforts?.isEmpty() == true) JRow(stringResource(R.string.agents_new_effort), subtitle = stringResource(R.string.agents_new_no_effort), enabled = false)
-        else ChoiceMenu(stringResource(R.string.agents_new_effort), state.selection.effort, effortChoices(efforts), editable) { model.selection(state.selection.copy(effort = it)) }
+        if (!state.isOrchestratorActive) {
+            if (efforts?.isEmpty() == true) JRow(stringResource(R.string.agents_new_effort), subtitle = stringResource(R.string.agents_new_no_effort), enabled = false)
+            else ChoiceMenu(stringResource(R.string.agents_new_effort), state.selection.effort, effortChoices(efforts), launcherEditable) { model.selection(state.selection.copy(effort = it)) }
+        }
         // Claude Code's ultracode for this start (#582, iOS UltracodeStartRow): off each time, never saved; a known CLI
         // too old for it says so and can't be switched on.
         val shown = NewAgentUltracode.offered(LocalHubFeatures.current, state.agentType, efforts)
@@ -410,7 +438,7 @@ private fun LazyListScope.newAgentItems(
         if (shown) JSwitchRow("ultracode", state.ultracode && blocked == null, model::ultracode, // i18n-ignore: a proper name, never translated
             subtitle = blocked?.let { stringResource(R.string.agents_new_ultracode_old, it, NewAgentUltracode.MIN_VERSION.joinToString(".")) }
                 ?: stringResource(R.string.agents_new_ultracode_subtitle),
-            enabled = editable && blocked == null, subtitleLines = Int.MAX_VALUE)
+            enabled = launcherEditable && blocked == null, subtitleLines = Int.MAX_VALUE)
         // The Claude subscription's use on this computer's hub (iOS UltracodeStartRow); no warning under a CLI too old for it.
         val read = model.usage?.let { usage -> state.machineId.takeIf { shown && it.isNotEmpty() }?.let { id -> suspend { usage(id) } } }
         rememberUltracodeQuota(read, state.machineId)?.let { quota ->
@@ -442,8 +470,28 @@ private fun LazyListScope.newAgentItems(
 /** What following the configuration starts: the configured provider and model, and whether this machine has that launcher. */
 private fun followSummary(res: Resources, state: NewAgentState): String {
     val detail = state.follow ?: return ""
-    val summary = detail.purpose.summaryParts(detail.providers).joinToString(res.getString(R.string.agents_new_summary_separator))
-        .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+    val eff = detail.purpose.effective
+    val effIsOrch = state.configuredLauncher?.agentType == "agy" &&
+        OrchestratorModelLogic.isOrchestratorModelId(eff.model)
+    val summary = if (effIsOrch) {
+        val orchSummary = OrchestratorModelLogic.formatSummary(
+            config = eff.orchestrator,
+            models = state.modelList?.models.orEmpty(),
+            plannerLabel = res.getString(R.string.agents_orch_planner_short),
+            executorLabel = res.getString(R.string.agents_orch_executor_short),
+        ).takeIf(String::isNotEmpty)
+        listOfNotNull(
+            eff.provider?.takeIf { it.isNotBlank() }?.let { id ->
+                detail.providers.firstOrNull { it.id == id }?.displayName ?: id
+            },
+            eff.model?.takeIf { it.isNotBlank() },
+            orchSummary,
+        ).joinToString(res.getString(R.string.agents_new_summary_separator))
+            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+    } else {
+        detail.purpose.summaryParts(detail.providers).joinToString(res.getString(R.string.agents_new_summary_separator))
+            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+    }
     val provider = detail.purpose.effective.provider.orEmpty()
     val missing = provider.startsWith("launcher.") && state.launchers.isNotEmpty() && state.configuredLauncher == null
     val text = if (missing) res.getString(R.string.agents_new_launcher_missing, summary) else summary
@@ -462,6 +510,10 @@ private fun NewAgentFooter(state: NewAgentState, model: NewAgentViewModel, machi
             Text(stringResource(if (it.dropped) R.string.agents_new_opens_orca_chat_own else R.string.agents_new_opens_orca_chat, it.title),
                 Modifier.testTag("newAgent.orcaChat"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
         }
+        // A launcher picked that the workspace's engine lacks went back to that engine's default (#19313)
+        state.hostDropped?.takeIf { state.pending == null && !state.browsing }?.let {
+            Text(it.resolve(), Modifier.testTag("newAgent.hostDropped"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
+        }
         if (state.presetNeedsModels) Text(stringResource(R.string.agents_new_preset_loading),
             Modifier.testTag("newAgent.presetLoading"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
         // What the attachments hold Start back for (iOS `notReadyReason`): uploads still going, a failed one, a launcher that takes none.
@@ -472,7 +524,7 @@ private fun NewAgentFooter(state: NewAgentState, model: NewAgentViewModel, machi
             JButton(stringResource(R.string.agents_new_use_directory), { model.closeBrowser(use = true) }, enabled = state.browser != null && !state.loading, modifier = Modifier.fillMaxWidth())
         } else {
             JButton(stringResource(if (state.pending != null) R.string.agents_new_retry_check else R.string.agents_new_start), model::submit, loading = state.starting,
-                enabled = online && !state.starting && !state.loading && !state.presetNeedsModels && state.initialized && (state.pending != null || startable(state, machines)),
+                enabled = online && !state.starting && !state.loading && !state.hostLoading && !state.presetNeedsModels && state.initialized && (state.pending != null || startable(state, machines)),
                 modifier = Modifier.fillMaxWidth())
         }
     }
@@ -480,7 +532,7 @@ private fun NewAgentFooter(state: NewAgentState, model: NewAgentViewModel, machi
 
 /** A folder, a launcher or the configuration to follow, an online machine, a first message when required, and attachments ready to go. */
 internal fun startable(state: NewAgentState, machines: List<Machine>): Boolean =
-    !state.presetNeedsModels && state.selection.cwd.isNotBlank() && (state.selection.launcher.isNotBlank() || state.following) &&
+    !state.presetNeedsModels && !state.orchestratorProblem && state.selection.cwd.isNotBlank() && (state.selection.launcher.isNotBlank() || state.following) &&
         machines.any { it.id == state.machineId && it.online } &&
         (!state.promptRequired || state.prompt.isNotBlank() || usableForward(state.context) != null) && state.attachmentsHold == null
 

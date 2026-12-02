@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -104,5 +105,132 @@ func TestSegmentProjectionRejectsInt32Overflow(t *testing.T) {
 	}
 	if _, err := s.Seq(-1); err == nil {
 		t.Fatal("negative cursor accepted")
+	}
+}
+
+// TestSegmentProjectionRewritesTurnDurationUserItemID locks the reference
+// projection for turn_duration.user_item_id. A supervision round's input item
+// is projected to "segment:<segment>:<physical-id>" for an ordinal>1 logical
+// segment, and the runtime's own turn-end record links the round's input by
+// its physical id. If that link is not projected too, the round closer no
+// longer equals the projected round start and supervision round closure scans
+// past the round's own close.
+func TestSegmentProjectionRewritesTurnDurationUserItemID(t *testing.T) {
+	seg := Segment{ID: "seg-active", Ordinal: 2, Offset: 1000}
+	physicalUID := "1001@0123456789abcdef0123456789abcdef#0"
+	src := proto.Item{
+		ID:   "2002@fedcba9876543210fedcba9876543210#turn_duration",
+		Seq:  2002,
+		TS:   time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Role: "system", Kind: "turn_duration",
+		TurnDuration: &proto.TurnDuration{
+			DurationMS: 0,
+			Source:     "agy_turn_end",
+			ParentUUID: "2002@fedcba9876543210fedcba9876543210",
+			UserItemID: physicalUID,
+		},
+	}
+
+	got, ok, err := seg.Project(src, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok {
+		t.Fatalf("Project: ok=%v err=%v", ok, err)
+	}
+	wantUID := seg.ItemID(physicalUID)
+	if got.TurnDuration == nil {
+		t.Fatal("projected item lost its TurnDuration")
+	}
+	if got.TurnDuration.UserItemID != wantUID {
+		t.Fatalf("TurnDuration.UserItemID = %q, want projected %q", got.TurnDuration.UserItemID, wantUID)
+	}
+	// Project copies reference-bearing pointers: the source runtime item must
+	// stay untouched and the projected duration must not alias it.
+	if src.TurnDuration.UserItemID != physicalUID {
+		t.Fatalf("source TurnDuration mutated to %q", src.TurnDuration.UserItemID)
+	}
+	if got.TurnDuration == src.TurnDuration {
+		t.Fatal("Project shared the TurnDuration pointer with the source item")
+	}
+	if got.TurnDuration.Source != "agy_turn_end" || got.TurnDuration.ParentUUID != "2002@fedcba9876543210fedcba9876543210" {
+		t.Fatalf("unrelated TurnDuration fields changed: %+v", got.TurnDuration)
+	}
+
+	// Ordinal 1 (and an empty ordinal) keeps physical item identity.
+	first := Segment{ID: "seg-first", Ordinal: 1}
+	gotFirst, ok, err := first.Project(src, "node-box", "conversation", "history-1")
+	if err != nil || !ok {
+		t.Fatalf("ordinal-1 Project: ok=%v err=%v", ok, err)
+	}
+	if gotFirst.TurnDuration.UserItemID != physicalUID {
+		t.Fatalf("ordinal-1 UserItemID = %q, want physical %q", gotFirst.TurnDuration.UserItemID, physicalUID)
+	}
+}
+
+func TestSegmentProjectionRewritesTaskNoteToolUseID(t *testing.T) {
+	seg := Segment{ID: "seg-active", Ordinal: 2, Offset: 1000}
+	exitCode := 0
+	src := proto.Item{
+		ID:   "line12#0",
+		Seq:  12,
+		Role: "system",
+		Kind: proto.KindNotice,
+		Task: &proto.TaskNote{
+			Kind:      "shell",
+			Status:    "completed",
+			Title:     "background check",
+			TaskID:    "task_1",
+			ToolUseID: "toolu_bg1",
+			ExitCode:  &exitCode,
+			Detail:    "all good",
+		},
+	}
+
+	got, ok, err := seg.Project(src, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok {
+		t.Fatalf("Project: ok=%v err=%v", ok, err)
+	}
+	wantToolUseID := seg.ItemID("toolu_bg1")
+	if got.Task == nil {
+		t.Fatal("projected item lost its Task")
+	}
+	if got.Task.ToolUseID != wantToolUseID {
+		t.Fatalf("Task.ToolUseID = %q, want projected %q", got.Task.ToolUseID, wantToolUseID)
+	}
+	if src.Task.ToolUseID != "toolu_bg1" {
+		t.Fatalf("source Task.ToolUseID mutated to %q", src.Task.ToolUseID)
+	}
+	if got.Task == src.Task {
+		t.Fatal("Project shared the Task pointer with the source item")
+	}
+	if got.Task.ExitCode == nil || *got.Task.ExitCode != 0 || got.Task.ExitCode == src.Task.ExitCode {
+		t.Fatalf("Project did not copy Task.ExitCode independently: %+v", got.Task.ExitCode)
+	}
+	if got.Task.TaskID != "task_1" || got.Task.Status != "completed" || got.Task.Title != "background check" {
+		t.Fatalf("unrelated Task fields changed: %+v", got.Task)
+	}
+
+	// Task without ToolUseID still clones the Task pointer without inventing an ID.
+	noToolSrc := proto.Item{
+		ID:   "line13#0",
+		Seq:  13,
+		Role: "system",
+		Kind: proto.KindNotice,
+		Task: &proto.TaskNote{Kind: "monitor", Status: "event", Title: "watch", TaskID: "mon_1"},
+	}
+	gotNoTool, ok, err := seg.Project(noToolSrc, "node-box", "logical-conversation", "history-2")
+	if err != nil || !ok || gotNoTool.Task == nil || gotNoTool.Task == noToolSrc.Task || gotNoTool.Task.ToolUseID != "" {
+		t.Fatalf("Project without ToolUseID: %+v (ok=%v err=%v)", gotNoTool.Task, ok, err)
+	}
+
+	// Ordinal 1 keeps physical ToolUseID while still avoiding pointer aliasing.
+	first := Segment{ID: "seg-first", Ordinal: 1}
+	gotFirst, ok, err := first.Project(src, "node-box", "conversation", "history-1")
+	if err != nil || !ok {
+		t.Fatalf("ordinal-1 Project: ok=%v err=%v", ok, err)
+	}
+	if gotFirst.Task.ToolUseID != "toolu_bg1" {
+		t.Fatalf("ordinal-1 Task.ToolUseID = %q, want physical %q", gotFirst.Task.ToolUseID, "toolu_bg1")
+	}
+	if gotFirst.Task == src.Task {
+		t.Fatal("ordinal-1 Project shared the Task pointer with the source item")
 	}
 }

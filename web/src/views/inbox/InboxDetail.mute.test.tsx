@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// The detail's "Mute" button (iOS InboxDetailView's menu): hidden with nothing to mute by; its menu lists what the item
-// can be muted by, and choosing one sends POST /api/v1/inbox/mutes with the item and the tag.
+// The detail's mutes (iOS InboxDetailView's menu), in its ⋯ since the quick actions (2026-12): none with nothing to mute
+// by; the menu lists what the item can be muted by, and choosing one sends POST /api/v1/inbox/mutes with the item and
+// the tag.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +31,9 @@ let fetcher: ReturnType<typeof vi.fn>;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
-const muteButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="静音"]');
+const moreButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="更多"]');
+// the ⋯ menu's mute and rule rows
+const muteRows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter((r) => /静音此|设置规则/.test(r.textContent ?? ""));
 
 beforeEach(() => {
   fetcher = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => JSON.stringify({ settled: 1 }) });
@@ -46,15 +49,16 @@ afterEach(() => {
 });
 
 describe("收件箱详情的静音", () => {
-  it("has no 静音 button for an item with nothing to mute by", () => {
+  it("has no 静音 rows for an item with nothing to mute by", () => {
     act(() => root.render(<InboxDetail item={item()} loaded />));
-    expect(muteButton()).toBeNull();
+    act(() => moreButton()!.click());
+    expect(muteRows()).toEqual([]);
   });
 
   it("lists what it can be muted by and mutes with the chosen one", async () => {
     act(() => root.render(<InboxDetail item={item({ mutes: [sender, chat] })} loaded />));
-    act(() => muteButton()!.click());
-    const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    act(() => moreButton()!.click());
+    const rows = muteRows();
     expect(rows.map((r) => r.textContent)).toEqual([
       expect.stringContaining("静音此发件人示例甲"), expect.stringContaining("静音此会话示例群"),
       expect.stringContaining("为此发件人设置规则…示例甲"), expect.stringContaining("为此会话设置规则…示例群"),

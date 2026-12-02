@@ -317,7 +317,8 @@ describe("Done's day counts from the hub (#2969)", () => {
     calls.byId = { x9: lark("x9", { title: "chat x9", done_at: ago(0, 2), done_by: "user" }) };
     act(() => root.render(<Inbox id="x9" onToggleSidebar={() => {}} />));
     await flush();
-    expect(calls.list.filter((c) => c.path === "/inbox/x9")).toHaveLength(1);
+    // the route's read, then the opened page's own (its hand-off offers, #19151)
+    expect(calls.list.filter((c) => c.path === "/inbox/x9")).toHaveLength(2);
     expect(host.textContent).not.toContain("该条目已不在收件箱中");
     expect(host.textContent).toContain("chat x9");
     // one the hub doesn't have either is gone, asked once

@@ -4,6 +4,7 @@ import { ResourceRow, Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
 import { findScheduleTemplate } from '../core/ScheduleTemplates';
 import { bindingPermission, purposePermissionChoices } from '../core/PhoneSettingsPermissions';
+import { buildServiceTierPayload, speedOptionsForSession, speedUnavailableReason } from '../core/ModelSpeed';
 
 function segment(value: string): string { return encodeURIComponent(value); }
 
@@ -220,7 +221,7 @@ export class ManagementModel {
 
   private fail(error: Error): void {
     if (error instanceof HttpFailure) {
-      this.error = error.resultPending ? 'pending' : error.resultUnknown ? 'result_unknown' : error.status === 404 ? 'unsupported' :
+      this.error = error.resultPending ? 'pending' : error.userMessage ? error.userMessage : error.resultUnknown ? 'result_unknown' : error.status === 404 ? 'unsupported' :
         error.status === 409 || error.status === 410 ? 'request_updated' : 'failed';
     } else this.error = 'failed';
   }
@@ -256,7 +257,7 @@ export class ManagementModel {
     this.connectorDetailRevision++;
     this.clientGeneration = model.connectionGeneration();
     this.page = page; this.scope = scope; this.group = group; this.owner = owner; this.ownerForgetEpoch = forgetEpoch;
-    const modePage = ['session_permissions', 'session_effort', 'session_model'].includes(page);
+    const modePage = ['session_permissions', 'session_effort', 'session_model', 'session_speed'].includes(page);
     const target = modePage ? model.target() : '';
     this.selectedTarget = target;
     this.error = ''; this.loading = true; this.saving = false; this.rows = []; this.data = {}; this.purpose = {}; this.providers = [];
@@ -286,7 +287,7 @@ export class ManagementModel {
       } else if (modePage) {
         const row = model.selected;
         this.data = row.data();
-        this.selectedId = row.session;
+        this.selectedId = row.session || row.id;
         if (page === 'session_model' && this.canEditSessionMode(model, 'model')) {
           const launcher = sessionModelLauncher(this.data);
           const catalog = await this.read('/api/v1/machines/' + segment(row.machine) + '/launchers/' + segment(launcher) + '/models', model);
@@ -491,8 +492,9 @@ export class ManagementModel {
 
   canEditSessionMode(model: ClientModel, field: string): boolean {
     const row = model.selected;
-    return model.connected && !model.demo && this.page === sessionModeSettingsPage(field) &&
-      this.selectedTarget === model.target(row) && this.selectedId === row.session && this.active(model, this.generation, this.scope, this.selectedTarget) &&
+    const sid = row.session || row.id;
+    return model.connected && (!model.demo || field === 'service_tier') && this.page === sessionModeSettingsPage(field) &&
+      this.selectedTarget === model.target(row) && this.selectedId === sid && this.active(model, this.generation, this.scope, this.selectedTarget) &&
       (!row.group || row.group === model.profile.id) && (!row.manager || row.manager === model.profile.manager) &&
       sessionModeAvailable(row, field);
   }
@@ -500,6 +502,7 @@ export class ManagementModel {
   private sessionModeChoice(model: ClientModel, field: string, value: string): boolean {
     if (!value || !this.canEditSessionMode(model, field)) return false;
     const data = model.selected.data();
+    if (field === 'service_tier') return speedOptionsForSession(data).some((opt) => opt.id === value) && !speedUnavailableReason(data);
     if (field === 'model') return sessionModelLauncher(data) === sessionModelLauncher(this.data) &&
       this.providerModels.some((item: Record<string, Object>) => Wire.text(item, 'id') === value);
     if (field === 'effort') return Wire.strings(data, 'efforts').includes(value);
@@ -509,11 +512,12 @@ export class ManagementModel {
   async saveMode(model: ClientModel, field: string, value: string): Promise<boolean> {
     if (this.saving || this.loading || !this.sessionModeChoice(model, field, value)) return false;
     const row = model.selected, generation = this.generation, scope = model.scope(), target = model.target(row);
+    const sid = row.session || row.id;
     if (Wire.text(row.data(), field) === value) return false;
     this.saving = true; this.error = '';
     try {
-      const body = Wire.payload([field], [value]);
-      await this.call(model, '/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session) + '/modes', 'POST', body, '',
+      const body = field === 'service_tier' ? buildServiceTierPayload(value) : Wire.payload([field], [value]);
+      await this.call(model, '/api/v1/sessions/' + segment(row.machine) + '/' + segment(sid) + '/modes', 'POST', body, '',
         (): boolean => this.active(model, generation, scope, target) && this.sessionModeChoice(model, field, value));
       if (!this.active(model, generation, scope, target)) return false;
       await model.refresh();

@@ -158,6 +158,8 @@ type busConn struct {
 
 	// mutesSettled: its first word after the handshake was heard, and the mutes went once more (fleet_link.go).
 	mutesSettled atomic.Bool
+	// pinsSettled: likewise, for the hub's pins (fleet.pins, pinsSettle).
+	pinsSettled atomic.Bool
 	// clientsSettled: likewise, and it was told what the apps can take (fleet.clients, clientsSettle).
 	clientsSettled atomic.Bool
 
@@ -206,6 +208,8 @@ type busPresence struct {
 	// Features are the loaded built-in modules' flags to expose through the hub hello.
 	Features []string  `json:"features,omitempty"`
 	Since    time.Time `json:"since"`
+	// tasksKernel is the opt-in from the latest accepted snapshot on this connection.
+	tasksKernel bool
 }
 
 // close sends the close frame saying why; the read loop then ends the connection.
@@ -339,7 +343,7 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 	// the card up and made the change on a later approval, after the assistant had heard the call failed (#5907). A
 	// devices.file_call's long file copy / zip likewise stops when the hub's caller goes away (#6113). Ordinary
 	// devices.call methods run on: their node may not support cancellation, so stopping the manager would be ambiguous.
-	c.peer.Cancels = map[string]bool{assistantwire.MethodFleetAsk: true, assistantwire.MethodFleetAskPrepared: true, extwire.MethodHubCall: true, devicewire.MethodFileCall: true, devicewire.MethodRetireCall: true}
+	c.peer.Cancels = map[string]bool{assistantwire.MethodFleetAsk: true, assistantwire.MethodFleetAskPrepared: true, extwire.MethodHubCall: true, devicewire.MethodFileCall: true, devicewire.MethodRetireCall: true, devicewire.MethodReadCall: true}
 	c.peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return h.busRequest(ctx, c, method, params)
 	}
@@ -397,6 +401,7 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 		return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: "say " + busHello + " on the current connection first"}
 	}
 	h.mutesSettle(c)
+	h.pinsSettle(c)
 	h.clientsSettle(c)
 	fn, ok := busMethods[method]
 	if !ok {
@@ -410,6 +415,7 @@ func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
 		return // before the handshake, or replaced: not heard
 	}
 	h.mutesSettle(c)
+	h.pinsSettle(c)
 	h.clientsSettle(c)
 	if f := busEvents[event]; f != nil {
 		f(h, c, params)
@@ -552,6 +558,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	if old == c {
 		prevPresence = c.presence
 		p.Since = prevPresence.Since
+		p.tasksKernel = prevPresence.tasksKernel
 	}
 	h.bus.current[c.ident.ID] = c
 	c.presence = p
@@ -584,6 +591,9 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		h.devicesConnected(c.ident.ID)    // its first report: the sessions the apps watch, watched again (devices_reports.go)
 		if _, ok := h.mutesEvent(); !ok { // not in the hello's answer: handed over once they can be read (fleet_link.go)
 			go h.mutesRetry(c.ident.ID)
+		}
+		if _, ok := h.pinsEvent(); !ok { // likewise for pins (fleet_link.go)
+			go h.pinsRetry(c.ident.ID)
 		}
 	}
 	return nil
@@ -753,7 +763,7 @@ func (c *busConn) Call(ctx context.Context, method string, params, out any) erro
 	switch {
 	case errors.Is(err, rpc.ErrDropped):
 		return fmt.Errorf("%s: %w", c.ident.ID, errBusDropped)
-	case errors.Is(err, rpc.ErrClosed):
+	case errors.Is(err, rpc.ErrClosed), errors.Is(err, rpc.ErrSuspended):
 		return fmt.Errorf("%s: %w", c.ident.ID, errBusOffline)
 	}
 	return err

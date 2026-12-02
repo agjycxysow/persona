@@ -191,12 +191,15 @@ fun assistantEntries(
         val hasAgentsElsewhere = own.size < active.size
         val allStatus = todo.triageStatus(lookup, now, pendingCards)
         val ownTodo = if (hasAgentsElsewhere) todo.copy(agents = own) else todo
-        val status = if (hasAgentsElsewhere && allStatus == TriageStatus.NeedsYou) {
+        val rawStatus = if (hasAgentsElsewhere && allStatus == TriageStatus.NeedsYou) {
             when (val ownStatus = ownTodo.triageStatus(lookup, now, pendingCards)) {
                 TriageStatus.NotStarted -> TriageStatus.Working
                 else -> ownStatus
             }
         } else allStatus
+        val status = if (rawStatus == TriageStatus.NotStarted && !todo.isDone) {
+            activeSubtaskStatus(todo.id, todos, lookup, now, pendingCards) ?: rawStatus
+        } else rawStatus
         val asks = own.flatMap { asksOf[GroupKeys.rawKey(it.key)].orEmpty() }
         val placed = todo.triage(lookup, now, restored[todo.id] ?: 0L, superseded = todo.id in superseded, pendingCards = pendingCards)
         val supervisorHandling = ownTodo.isSupervisorHandling(status, pendingCards)

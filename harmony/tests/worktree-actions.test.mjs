@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
+import { testFixture, waitForRequest } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -24,6 +25,7 @@ registerHooks({
   }
 });
 const { WorktreeActions, validWorktreeBranch, checkoutPath } = await import('../entry/src/main/ets/models/WorktreeActions.ets');
+const createForm = testFixture(WorktreeActions, form => form.close());
 const { ProjectCatalog, ProjectWorktree } = await import('../entry/src/main/ets/models/ProjectCatalog.ets');
 const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const { HttpFailure } = await import('worktree:transport');
@@ -49,7 +51,9 @@ function fixture() {
     transport: { async request(path, method, json, id) {
       const body = JSON.parse(json);
       if (path.endsWith('/create')) {
-        replayed.push({path,method,json,id});if(behavior.waitReplay) await behavior.waitReplay;if(behavior.replayError)throw behavior.replayError;
+        replayed.push({path,method,json,id});
+        if (behavior.waitReplay) await behavior.waitReplay();
+        if (behavior.replayError) throw behavior.replayError;
         return JSON.stringify(behavior.replayAnswer||{workspace_id:'new-id',branch:body.branch||'automatic',path:body.path||'/qa/automatic'});
       }
       queries.push({ path, method, body });
@@ -92,7 +96,7 @@ function fixture() {
     directoryOwnerFor: row => row.group === 'home' && row.manager === 'default' ? owner : undefined };
   const tree = Object.assign(new ProjectWorktree(), { source: 'herdr', sourceId: 'child', machine: 'Studio/1', machineTitle: 'Studio',
     group: 'home', manager: 'default', cwd: '/qa/child', title: 'Child', online: true, startAllowed: true });
-  return { form: new WorktreeActions(), root, owner, tree, behavior, writes, queries, finished, blocked, replayed, reads, views, cleanupResult: removed };
+  return { form: createForm(), root, owner, tree, behavior, writes, queries, finished, blocked, replayed, reads, views, cleanupResult: removed };
 }
 
 test('typed branch follows the prepared directory, while an explicitly edited directory survives typing', async () => {
@@ -160,7 +164,7 @@ test('cleanup reads the confirmed branch option across a lost reply and a reopen
     if (deleted === undefined) delete cleanupResult.branch_deleted;
     else cleanupResult.branch_deleted = deleted;
 
-    const recovery = reopen ? new WorktreeActions() : form;
+    const recovery = reopen ? createForm() : form;
     if (reopen) {
       form.close();
       await recovery.open(root, tree, 'clean');
@@ -273,10 +277,11 @@ test('journal admission failure clears a proven unsent operation and preserves a
 
 test('stale preview cannot bind to a different sheet instance or act on the main checkout', async () => {
   const { form, root, owner, tree, queries } = fixture();
-  let complete;
-  owner.repo().transport.request = () => new Promise(resolve => { complete = resolve; });
-  const opening = form.open(root, tree, 'clean'); while (!complete) await Promise.resolve();
-  form.close(); complete(JSON.stringify({ workspace_id:'child', kind:'herdr', path:'/qa', dirty:0, preview_token:'stale' }));
+  const started = Promise.withResolvers(), response = Promise.withResolvers();
+  owner.repo().transport.request = () => { started.resolve(); return response.promise; };
+  const opening = form.open(root, tree, 'clean');
+  await waitForRequest(started.promise, opening);
+  form.close(); response.resolve(JSON.stringify({ workspace_id:'child', kind:'herdr', path:'/qa', dirty:0, preview_token:'stale' }));
   await opening; assert.equal(form.canSubmit,false);
   tree.main = true; await form.open(root, tree, 'clean'); assert.equal(form.error,'permission_denied');
   assert.equal(queries.length,0);
@@ -288,14 +293,15 @@ test('a lost create freezes UUID and exact bytes across reopening; one explicit 
   const first=f.writes[0], frozen=JSON.stringify(first.body);
   assert.equal(f.form.canSubmit,false);assert.equal(f.form.canRetrySame,true);
   f.form.close();assert.ok([...f.views.values()].some(value=>value.includes(first.id)));
-  const other=new WorktreeActions();await other.open(f.root,{...f.tree,cwd:'/other',permits:()=>true},'create');
+  const other=createForm();await other.open(f.root,{...f.tree,cwd:'/other',permits:()=>true},'create');
   assert.equal(other.canRetrySame,false);assert.equal(other.legacy,true);other.close();
   await f.form.open(f.root,f.tree,'create');assert.equal(f.form.branch,'qa/Once');assert.equal(f.form.canSubmit,false);
   f.form.setBranch('qa/changed');f.form.setPath('/new');assert.equal(f.form.path,first.body.path);
   await f.form.reconcile();assert.equal(f.replayed.length,0);
-  const gate=Promise.withResolvers();f.behavior.waitReplay=gate.promise;
+  const gate=Promise.withResolvers(), started=Promise.withResolvers();
+  f.behavior.waitReplay = () => { started.resolve(); return gate.promise; };
   const attempt=f.form.reconcile(true);await f.form.reconcile(true);await f.form.submit();
-  while (!f.replayed.length) await Promise.resolve();gate.resolve();
+  await waitForRequest(started.promise, attempt);gate.resolve();
   const result=await attempt;assert.equal(result.id,'new-id');
   assert.deepEqual(f.replayed,[{path:first.path,method:first.method,json:frozen,id:first.id}]);
   assert.deepEqual(f.finished,[[first.id,'done']]);assert.equal(f.writes.length,1);assert.equal(f.form.canSubmit,false);
@@ -470,8 +476,10 @@ test('retiring an owner during the second read cannot settle its rename or mutat
 
 test('an in-flight retry cannot update or unlock a replacement connection',async()=>{
   const f=fixture();f.behavior.unknown=true;await f.form.open(f.root,f.tree,'create');f.form.automatic=true;await f.form.submit();
-  const original=f.writes[0].id, gate=Promise.withResolvers();f.behavior.waitReplay=gate.promise;
-  const pending=f.form.reconcile(true);while(!f.replayed.length)await Promise.resolve();
+  const original=f.writes[0].id, gate=Promise.withResolvers(), started=Promise.withResolvers();
+  f.behavior.waitReplay = () => { started.resolve(); return gate.promise; };
+  const pending=f.form.reconcile(true);
+  await waitForRequest(started.promise, pending);
   f.owner.epoch++;f.form.close();gate.resolve();assert.equal(await pending,undefined);
   assert.deepEqual(f.finished,[]);assert.equal(f.blocked[0].id,original);assert.equal(f.form.canSubmit,false);
 });
@@ -588,7 +596,7 @@ test('a surrendered Herdr token opens a fresh dirty preview with both destructiv
   for(const reopen of [false,true]) for(const missingJournal of [false,true]) {
     const f=await unresolvedHerdrCleanup();
     if(missingJournal)f.blocked.length=0; // The draft persisted before the mutation journal began.
-    if(reopen) { f.form.close();f.form=new WorktreeActions();await f.form.open(f.root,f.tree,'clean'); }
+    if(reopen) { f.form.close();f.form=createForm();await f.form.open(f.root,f.tree,'clean'); }
     await f.form.reconcile();
     assert.equal(f.form.cleanupRepreviewAvailable,true);
     assert.equal(f.queries.at(-1).body.revoke_preview,undefined);

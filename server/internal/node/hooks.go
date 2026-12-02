@@ -182,6 +182,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	}
 
 	var resp any
+	var postWrite func()
 	var recoveryDelivered *compactRecoveryHookOutput
 	var waitID string
 	var wait *pendingMCPWait
@@ -209,7 +210,7 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		n.mu.Lock()
 		machine := n.machineID
 		n.mu.Unlock()
-		pong := map[string]any{"ok": true, "program": n.Program, "version": n.Version}
+		pong := map[string]any{"ok": true, "program": n.Program, "version": n.Version, "pid": pidPayload()}
 		if machine != "" {
 			pong["machine_id"] = machine
 		}
@@ -259,11 +260,20 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			session = n.canonicalAssistantSession(session)
 		}
 		if session == "" && !assistant {
-			session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
+			if req.CodexThreadID != "" {
+				session = n.taskCodexCaller(req.CodexThreadID)
+			} else {
+				session = n.paneCaller(req.Pane) // an agent's: the hub tells a task leader's tools from any other's by it
+			}
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
-		guest := req.Guest || n.guestOf(session) != nil
-		params := mcpToolsParams(req.Input, session, assistant, guest)
+		guestTools := n.guestOf(session)
+		guest := req.Guest || guestTools != nil
+		mcpSID := session
+		if guestTools != nil {
+			mcpSID = n.guestMCPSessionID(session)
+		}
+		params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
 		params.CallerCwd = n.mcpCallerCwd(c, session)
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
@@ -279,6 +289,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			visibility := discoveryVisibility(res)
 			if res.Tools != nil && rt != nil && !guest && req.ToolSet == "" && res.Error == "" {
 				res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
+			}
+			if res.Tools != nil && guestTools != nil {
+				res.Tools = slices.DeleteFunc(res.Tools, func(tool proto.Tool) bool {
+					return !slices.Contains(guestTools, compat.MCPToolIdentity(tool.Name))
+				})
 			}
 			res.ToolVisibility = nil // decision metadata stays between the manager and node
 			resp = assistantwire.MCPLocalToolsReply{
@@ -299,10 +314,32 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 			session = n.canonicalAssistantSession(session)
 		}
 		sid := n.mcpCaller(req.Name, session, req.Pane, assistant)
-		if assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" {
-			sid, assistant = n.a2aCaller(c, req, sid)
+		if session == "" && !assistant && req.CodexThreadID != "" && slices.Contains(callerTools, req.Name) {
+			sid = n.taskCodexCaller(req.CodexThreadID)
+		}
+		a2aScoped := assistantwire.IsA2ATool(req.Name) || req.Name == "secret_store" || isOnePasswordReadTool(req.Name)
+		// A runtime's assistant conversation names its own session: a process of another conversation's worker does
+		// not get to act as this one (todo_create filed under the wrong chat). Check req.SessionID as well because
+		// mcpAssistantOf locks known runtime workers to their own attested session_id.
+		if rt != nil && assistant && !a2aScoped && (n.runtimeCallerImpersonates(c, rt, sid) || (req.SessionID != "" && n.runtimeCallerImpersonates(c, rt, req.SessionID))) {
+			impersonated := sid
+			if req.SessionID != "" && n.runtimeCallerImpersonates(c, rt, req.SessionID) {
+				impersonated = req.SessionID
+			}
+			n.logf("mcp.call %s: the caller is another assistant conversation's process than %s: refused", req.Name, short(impersonated))
+			resp = proto.TextResult("this process belongs to another assistant conversation", true)
+			break
+		}
+		if a2aScoped {
+			// Pass the caller's explicit session claim (not the pane guess from mcpCaller)
+			// so a live Claude process's sessions/<pid>.json wins over a stale pane binding.
+			claimed := session
+			if claimed == "" && !assistant && req.CodexThreadID != "" {
+				claimed = sid
+			}
+			sid, assistant = n.a2aCaller(ctx, c, req, claimed)
 			if sid == "" {
-				resp = proto.TextResult("A2A requires a verified local session", true)
+				resp = proto.TextResult(verifiedSessionRequiredMsg(req.Name), true)
 				break
 			}
 		}
@@ -310,7 +347,12 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		if viewSession == "" && !assistant && req.Pane != "" {
 			viewSession = n.paneCaller(req.Pane)
 		}
-		guest := req.Guest || n.guestOf(sid) != nil
+		guestTools := n.guestOf(sid)
+		guest := req.Guest || guestTools != nil
+		if guestTools != nil && !slices.Contains(guestTools, req.Name) {
+			resp = toolVisibilityDenied()
+			break
+		}
 		if req.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
 			resp = n.saveMailAttachment(ctx, req.Args, sid, assistant, guest)
 			break
@@ -327,13 +369,20 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 				break
 			}
 		}
-		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": sid,
+		mcpSID := sid
+		if guestTools != nil {
+			mcpSID = n.guestMCPSessionID(sid)
+		}
+		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 			"assistant": assistant, "guest": guest}
 		if sid == "" && viewSession != "" {
 			params["visibility_session_id"] = viewSession
 		}
 		n.putMCPCallerCwd(c, params, sid)
-		n.putSourcePermission(c, params, sid, req.Name, req.Args)
+		// Only attach live source_permission when the caller is not making a mismatched session claim.
+		if assistant || req.SessionID == "" || n.canonicalAssistantSession(req.SessionID) == sid {
+			n.putSourcePermission(c, params, sid, req.Name, req.Args)
+		}
 		if origin := n.assistantOrigin(sid); origin != "" {
 			params["origin"] = origin
 		}
@@ -349,15 +398,25 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 		n.toolViews.stripResult(viewSession, req.Name, &res)
 		resp = res
 	default:
-		resp = map[string]any{"error": "unknown kind"}
+		if bundleResp, bundlePostWrite, handled := handleBundleSockRequest(ctx, n.reload, req); handled {
+			resp = bundleResp
+			postWrite = bundlePostWrite
+		} else {
+			resp = map[string]any{"error": "unknown kind"}
+		}
 	}
 	if wait != nil {
 		n.finishMCPWait(waitID, wait, resp)
 		return
 	}
 	b, _ := json.Marshal(resp)
-	if written, err := c.Write(append(b, '\n')); err == nil && written == len(b)+1 && recoveryDelivered != nil {
-		n.compactRecoveryHookDelivered(recoveryDelivered)
+	if written, err := c.Write(append(b, '\n')); err == nil && written == len(b)+1 {
+		if recoveryDelivered != nil {
+			n.compactRecoveryHookDelivered(recoveryDelivered)
+		}
+		if postWrite != nil {
+			postWrite()
+		}
 	}
 }
 
@@ -433,20 +492,6 @@ func questionInteraction(in hookInput, ix *proto.Interaction) bool {
 		ix.Questions = append(ix.Questions, proto.Question{Question: qq.Question, Header: qq.Header, MultiSelect: qq.MultiSelect, Options: qq.Options})
 	}
 	return true
-}
-
-// questionInputWithoutAnswers matches PostToolUse's answered input to PermissionRequest's original input.
-func questionInputWithoutAnswers(raw json.RawMessage) json.RawMessage {
-	var input map[string]any
-	if json.Unmarshal(raw, &input) != nil {
-		return raw
-	}
-	delete(input, "answers")
-	normalized, err := json.Marshal(input)
-	if err != nil {
-		return raw
-	}
-	return normalized
 }
 
 // handleHook returns the JSON Claude Code should read from the hook's stdout, or nil to let the TUI decide;
@@ -609,9 +654,6 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		return n.larkGateWithEdit(ctx, in, ix)
 
 	case in.HookEventName == "PostToolUse" && in.ToolName == "AskUserQuestion":
-		// A terminal answer includes answers; PermissionRequest's original input did not. Complete only the same
-		// tool_use_id, whether its waiter is already present or its completion arrives first (#2382).
-		in.ToolInput = questionInputWithoutAnswers(in.ToolInput)
 		n.questions.complete(in, time.Now())
 		return nil, nil
 
@@ -1218,7 +1260,15 @@ func toolSummary(name string, input json.RawMessage) string {
 // the Agent that moved a file, assistant/file_transfer.go) and the shared knowledge tools. The manager's come from the list it
 // reads itself, so a tool it adds there gets its caller here too (#9089: the repository tools were added to one list
 // only, and every agent's call of them reached the hub with no session).
-var callerTools = slices.Concat(assistantwire.AgentToolNames, assistantwire.A2AToolNames, []string{
+// onePasswordReadTools are the read-only 1Password metadata tools available to verified Persona Agent sessions
+// (never returning secret values, notes, or OTP codes, and always executed quietly without desktop approval prompts).
+var onePasswordReadTools = []string{"onepassword_vaults", "onepassword_search", "onepassword_item"}
+
+func isOnePasswordReadTool(name string) bool {
+	return slices.Contains(onePasswordReadTools, name)
+}
+
+var callerTools = slices.Concat(assistantwire.AgentToolNames, assistantwire.A2AToolNames, onePasswordReadTools, []string{
 	"resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel",
 	"dispatch_start", "dispatch_read", "task_plan", "task_review", "task_spawn", "secret_store", "file_transfer",
 	assistantwire.KBAgentSearch, assistantwire.KBAgentRead,

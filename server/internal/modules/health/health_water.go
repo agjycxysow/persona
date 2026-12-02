@@ -270,7 +270,7 @@ func (s *Service) waterReminderAction(w http.ResponseWriter, r *http.Request) {
 			intakeUnavailable(w)
 			return
 		}
-		if state.Snooze.IsZero() {
+		if !state.Snooze.After(now) {
 			state.Snooze = now.Add(30 * time.Minute)
 		}
 		state.Reason = ""

@@ -41,7 +41,8 @@ vi.mock("../lib/feed", async (orig) => ({
 
 const { getState } = await import("../lib/store");
 const { Routines } = await import("./assistant/Routines");
-const { FeedLineView, PlanCard, TaskDock } = await import("./assistant/Tasks");
+const { FeedLineView, PlanCard } = await import("./assistant/Tasks");
+const { TaskDock } = await import("./assistant/TaskRows");
 const { TodosView } = await import("./Todos");
 beforeAll(() => loadPages(), 60_000);
 
@@ -221,10 +222,12 @@ describe("the plan card's 编辑", () => {
 
 describe("a todo's sections", () => {
   it("names its agents in the page's language, like 决策 and 项目 (#4039)", async () => {
-    seed({ todos: [todo()], todosLoaded: true, sessions: {} });
+    // with one linked: none draws no section on the classic page, only its chip (D-6)
+    const agent = { machine_id: "m1", session_id: "s1", title: "Release", cwd: "/work/app", linked_at: iso(60_000) };
+    seed({ todos: [todo({ agents: [agent] })], todosLoaded: true, sessions: {} });
     await render(<TodosView selectedId="t1" />);
     const heads = [...document.querySelectorAll("div, span")].map((e) => e.textContent?.trim()).filter((s) => s && /^[^·]+ · \d+$/.test(s));
-    expect(heads).toContain("Agent · 0");
+    expect(heads).toContain("Agent · 1");
     expect(document.body.textContent).not.toContain("AGENTS");
   });
 });

@@ -171,6 +171,7 @@ export struct StarredMessagesSheet {
         SymbolGlyph(icon)
           .fontSize('26vp')
           .fontColor([showRetry ? Colors.danger : Colors.working])
+          .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), !this.env.reduceMotion)
       }
       .width(56)
       .height(56)
@@ -247,7 +248,7 @@ export struct StarredMessagesSheet {
       Column() {
         MarkdownText({
           text: this.displayText(star),
-          chatReply: false
+          chatReply: true
         })
       }
       .width('100%')
@@ -368,11 +369,29 @@ export struct StarredMessagesSheet {
     .id('starred.card.' + star.id)
   }
 
+  @Builder unstarSwipeEnd(star: StarredSnapshot) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: Tokens.spaceXs }) {
+        SymbolGlyph($r('sys.symbol.star_slash')).fontSize('18vp').fontColor([Color.White])
+        Text(tr('unstar_message')).fontSize(Tokens.typeCaption).fontWeight(FontWeight.Medium).fontColor(Color.White)
+      }.padding({ left: Tokens.spaceL, right: Tokens.spaceL }).height('100%').alignItems(VerticalAlign.Center)
+    }
+    .backgroundColor(Colors.swipeDangerBg)
+    .height('100%')
+    .constraintSize({ minWidth: 88 })
+    .borderRadius(Tokens.radiusCard)
+    .enabled(!this.store.isPending(this.model, star))
+    .onClick(() => {
+      Haptics.success();
+      void this.store.remove(this.model, star, star.id, true);
+    })
+  }
+
   build() {
     Column({ space: 0 }) {
       PersonaSheetHeader({
         title: tr('starred_messages'),
-        subtitle: this.store.snapshots.length > 0 ? String(this.store.snapshots.length) : '',
+        subtitle: this.store.snapshots.length > 0 ? tr('starred_count_subtitle').replace('{count}', String(this.store.snapshots.length)) : '',
         closeIdentity: 'starred.close',
         showDivider: true,
         onClose: () => this.onClose()
@@ -423,7 +442,20 @@ export struct StarredMessagesSheet {
               ForEach(this.matches, (star: StarredSnapshot) => {
                 ListItem() {
                   this.starCard(star)
-                }
+                }.swipeAction(this.store.canWrite ? {
+                  end: {
+                    builder: () => this.unstarSwipeEnd(star),
+                    actionAreaDistance: 56,
+                    onEnterActionArea: () => Haptics.selection(),
+                    onAction: () => {
+                      if (!this.store.isPending(this.model, star)) {
+                        Haptics.success();
+                        void this.store.remove(this.model, star, star.id, true);
+                      }
+                    }
+                  },
+                  edgeEffect: SwipeEdgeEffect.Spring
+                } : undefined)
               }, (star: StarredSnapshot) => star.id + ':' + star.text.length)
             }
             .width('100%')

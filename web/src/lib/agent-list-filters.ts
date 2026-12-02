@@ -2,7 +2,6 @@
 // list". The list has no search field of its own any more, so the palette sets its query here, and the title row's
 // Filter button and the chips above the list read the same choices. Kept for this page's life, not stored.
 import { useSyncExternalStore } from "react";
-import { showFilterNow } from "./agents-display";
 import { DEFAULT_DIMENSION_FILTERS, type AgentDimensionFilters } from "./agent-chatlist-filter";
 
 let filters: AgentDimensionFilters = DEFAULT_DIMENSION_FILTERS;
@@ -22,7 +21,6 @@ export function setAgentListFilters(next: AgentDimensionFilters) {
 
 /** ⌘K's "Filter Agents list": what was typed narrows the list, its operators as the field took them. */
 export function filterAgentList(query: string) {
-  if (!showFilterNow()) return; // the Filter is a Settings switch (Agents): off, nothing shows what narrows the list
   setAgentListFilters({ ...filters, query: query.trim() });
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -54,16 +55,17 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/ws":         true,
 
 	// B. Core views — assistant
-	"GET /api/v1/assistant":                 true,
-	"GET /api/v1/assistant/capabilities":    true,
-	"GET /api/v1/assistant/availability":    true,
-	"GET /api/v1/assistant/attention":       true,
-	"GET /api/v1/assistant/directions/tree": true,
-	"GET /api/v1/assistant/directions/{id}": true,
-	"GET /api/v1/assistant/leaders":         true,
-	"GET /api/v1/assistant/north-star":      true,
-	"GET /api/v1/assistant/tracks":          true,
-	"GET /api/v1/assistant/track-kinds":     true,
+	"GET /api/v1/assistant":                         true,
+	"GET /api/v1/assistant/capabilities":            true,
+	"GET /api/v1/assistant/availability":            true,
+	"GET /api/v1/assistant/attention":               true,
+	"GET /api/v1/assistant/conversations/{id}/feed": true,
+	"GET /api/v1/assistant/directions/tree":         true,
+	"GET /api/v1/assistant/directions/{id}":         true,
+	"GET /api/v1/assistant/leaders":                 true,
+	"GET /api/v1/assistant/north-star":              true,
+	"GET /api/v1/assistant/tracks":                  true,
+	"GET /api/v1/assistant/track-kinds":             true,
 
 	// B. Core views — todos
 	"GET /api/v1/todos":                true,
@@ -71,6 +73,11 @@ var readOnlyAllowedRoutes = map[string]bool{
 	"GET /api/v1/todos/revision":       true,
 	"GET /api/v1/todos/{id}/decisions": true,
 	"GET /api/v1/todos/{id}/timeline":  true,
+
+	assistantwire.RouteTaskList:     true,
+	assistantwire.RouteTaskDetail:   true,
+	assistantwire.RouteTaskRevision: true,
+	assistantwire.RouteTaskTimeline: true,
 
 	// B. Core views — inbox
 	"GET /api/v1/inbox":         true,
@@ -171,6 +178,14 @@ func writeReadOnlyError(w http.ResponseWriter, status int, code, message, scope 
 
 func (h *Hub) readOnlySessionsAllowed() bool {
 	return h.cfg != nil && h.cfg.Security.AllowReadOnlySessions
+}
+
+// readOnlyPrincipalAllowed reports whether a roleReadOnly credential of the given kind may currently
+// access read-only routes and WebSockets. Admin-issued read-only verification sessions require
+// security.allow_readonly_sessions; ephemeral DM view links (tokenKindViewLink) are always permitted
+// until their expiry.
+func (h *Hub) readOnlyPrincipalAllowed(kind string) bool {
+	return kind == tokenKindViewLink || h.readOnlySessionsAllowed()
 }
 
 func isReadOnlySessionsRoute(path string) bool {
@@ -490,7 +505,7 @@ func (h *Hub) disconnectReadOnlyClients() {
 	t := &h.devtok
 	t.mu.Lock()
 	for hash, entry := range t.cache {
-		if entry.p != nil && entry.p.Role == roleReadOnly {
+		if entry.p != nil && entry.p.Role == roleReadOnly && entry.p.Kind != tokenKindViewLink {
 			delete(t.cache, hash)
 		}
 	}
@@ -502,7 +517,7 @@ func (h *Hub) disconnectReadOnlyClients() {
 	var ids []string
 	seenID := map[string]struct{}{}
 	collect := func(c *client) {
-		if c.role != roleReadOnly {
+		if c.role != roleReadOnly || c.kind == tokenKindViewLink {
 			return
 		}
 		if _, dup := seen[c]; !dup {

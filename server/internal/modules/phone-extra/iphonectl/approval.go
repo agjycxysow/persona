@@ -170,7 +170,8 @@ func (r Rules) Check(step Step, t Touch, screen *Screen) Verdict {
 		app = screen.App
 	}
 	switch {
-	case step.Action == ActLaunch && listed(r.SelfApps, step.App):
+	case (step.Action == ActLaunch || step.Action == ActTerminate) &&
+		(listed(r.SelfApps, step.App) || r.self(app) && app.BundleID != "" && listed([]string{app.BundleID}, step.App)):
 		v.Refused = "Persona's own app is where the owner approves steps: the automation never operates it"
 		return v
 	case touches(step.Action) && r.self(app):

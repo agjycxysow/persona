@@ -137,11 +137,39 @@ object PersonaModelPanel {
         return canonicalEngine(configuredAgent) != canonicalEngine(actualAgent) || switchNeeded(s, configured, configuredAgent)
     }
 
+    /**
+     * A kept pick naming a launcher the running conversation cannot reach without an explicit switch: the hub refuses
+     * such a pick (`explicit_switch_required`), so it is not what the next message runs on, and the pill must not name
+     * that runtime while another one runs (an Antigravity pick left behind after switching the main chat to Claude Code).
+     */
+    private fun pickNeedsSwitch(chat: Chat, pick: ModelPick, info: AssistantLaunchers?): Boolean {
+        val s = chat.session ?: return false
+        val running = s.launcher?.takeIf(String::isNotEmpty) ?: return false
+        if (canonicalLauncher(pick.launcher) == canonicalLauncher(running)) return false
+        val target = info?.launchers?.firstOrNull { it.name == pick.launcher }
+            ?: info?.launchers?.firstOrNull { canonicalLauncher(it.name) == canonicalLauncher(pick.launcher) }
+            ?: return false
+        return switchNeeded(s, target, engineOf(target))
+    }
+
+    /**
+     * Whether the conversation now runs on [target], the launcher of a switch this page asked for: until then the pill
+     * draws the switch as waiting, so it changes the moment the switch is accepted, not when the next row arrives.
+     */
+    fun switchSettled(session: Session?, target: String): Boolean {
+        val running = session?.launcher?.takeIf(String::isNotEmpty) ?: return false
+        return canonicalLauncher(running) == canonicalLauncher(target)
+    }
+
+    /** What the pill draws for a requested switch to [target] while it waits ([switchSettled] false). */
+    fun pendingPill(chat: Chat, target: ModelPick, info: AssistantLaunchers?, own: ModelList): PillSetup =
+        pill(chat, Setup(target.launcher, target.model?.takeIf(String::isNotEmpty), target.effort?.takeIf(String::isNotEmpty), Source.Pick), info, own).setup
+
     /** The setup the chat's next message runs on, as the hub decides it (assistant/start.go `sendModel`). */
     fun setup(chat: Chat, info: AssistantLaunchers?): Setup {
         val s = chat.session
-        pick(chat)?.let { return Setup(it.launcher, it.model?.takeIf(String::isNotEmpty), it.effort?.takeIf(String::isNotEmpty) ?: s?.effort, Source.Pick) }
-        if (s != null && mainChatAgentMismatch(chat, info)) {
+        pick(chat)?.takeUnless { s != null && pickNeedsSwitch(chat, it, info) }?.let { return Setup(it.launcher, it.model?.takeIf(String::isNotEmpty), it.effort?.takeIf(String::isNotEmpty) ?: s?.effort, Source.Pick) }
+        if (s != null && (pick(chat) != null || mainChatAgentMismatch(chat, info))) {
             return Setup(s.launcher.orEmpty(), s.model, s.effort, Source.Own)
         }
         val def = info?.default

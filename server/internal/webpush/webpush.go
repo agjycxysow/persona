@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -211,7 +212,11 @@ func Authorization(endpoint, subject string, k Keys, exp time.Time) (string, err
 		return "", err
 	}
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil {
+		return "", fmt.Errorf("endpoint %q has no origin", endpoint)
+	}
+	origin, err := endpointOrigin(u)
+	if err != nil {
 		return "", fmt.Errorf("endpoint %q has no origin", endpoint)
 	}
 	header := b64([]byte(`{"typ":"JWT","alg":"ES256"}`))
@@ -219,7 +224,7 @@ func Authorization(endpoint, subject string, k Keys, exp time.Time) (string, err
 		Aud string `json:"aud"`
 		Exp int64  `json:"exp"`
 		Sub string `json:"sub,omitempty"`
-	}{u.Scheme + "://" + u.Host, exp.Unix(), subject})
+	}{origin, exp.Unix(), subject})
 	signing := header + "." + b64(claims)
 	sum := sha256.Sum256([]byte(signing))
 	r, s, err := ecdsa.Sign(rand.Reader, priv, sum[:])
@@ -230,6 +235,28 @@ func Authorization(endpoint, subject string, k Keys, exp time.Time) (string, err
 	r.FillBytes(sig[:32])
 	s.FillBytes(sig[32:])
 	return "vapid t=" + signing + "." + b64(sig) + ", k=" + k.Public, nil
+}
+
+func endpointOrigin(u *url.URL) (string, error) {
+	if u == nil || u.Scheme == "" || u.Host == "" {
+		return "", errors.New("missing origin")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", errors.New("missing host")
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
 }
 
 // Urgency of a push (RFC 8030 section 5.3): a browser on battery may hold back low ones.
@@ -268,7 +295,7 @@ func NewRequest(ctx context.Context, s Subscription, k Keys, subject string, pla
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Content-Encoding", "aes128gcm")
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("TTL", strconv.Itoa(int(m.TTL/time.Second)))
+	req.Header.Set("TTL", strconv.Itoa(max(0, int(m.TTL/time.Second))))
 	if m.Urgency != "" {
 		req.Header.Set("Urgency", m.Urgency)
 	}
@@ -299,7 +326,10 @@ func Retryable(status int) bool {
 
 // services are the push services the browsers use, by host: an endpoint elsewhere is refused, so a client cannot
 // make the hub post to an address of its choosing. Chrome, Edge on Android, Opera, Brave, Samsung Internet: FCM;
-// Firefox: Mozilla's autopush; Safari: Apple's; Edge on Windows and macOS: WNS.
+// Firefox: Mozilla's autopush; Safari: Apple's; Edge on Windows and macOS: WNS. Chromium builds off the stable
+// channel (Beta, Dev, Canary, unbranded) hand out the FCM front end at jmt17.google.com/fcm/send/ instead
+// (chrome/browser/push_messaging/push_messaging_constants.cc, kPushMessagingStagingGcmEndpoint); that one host and
+// path only, never the rest of google.com.
 var services = []struct {
 	name, host string
 	suffix     bool
@@ -310,9 +340,18 @@ var services = []struct {
 	{"Windows", "notify.windows.com", true},
 }
 
+// chromeFCMHost and chromeFCMPath are Chromium's non-stable FCM endpoint.
+const (
+	chromeFCMHost = "jmt17.google.com"
+	chromeFCMPath = "/fcm/send/"
+)
+
 // Service is the name of the push service at host ("FCM", "Mozilla", "Apple", "Windows"); "" for one it doesn't know.
 func Service(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == chromeFCMHost {
+		return "FCM"
+	}
 	for _, s := range services {
 		if host == s.host || s.suffix && strings.HasSuffix(host, "."+s.host) {
 			return s.name
@@ -333,6 +372,9 @@ func CheckEndpoint(raw string) (string, error) {
 	if len(raw) > maxEndpoint {
 		return "", fmt.Errorf("endpoint of %d characters is over %d", len(raw), maxEndpoint)
 	}
+	if strings.Contains(raw, `\`) {
+		return "", errors.New("endpoint is not a plain https URL")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("endpoint: %w", err)
@@ -343,10 +385,31 @@ func CheckEndpoint(raw string) (string, error) {
 	if p := u.Port(); p != "" && p != "443" {
 		return "", fmt.Errorf("endpoint on port %s", p)
 	}
+	if strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), chromeFCMHost) && !hasChromeFCMPath(u) {
+		return "", fmt.Errorf("%s%s: %w", u.Hostname(), u.EscapedPath(), ErrUnknownService)
+	}
 	if Service(u.Hostname()) == "" {
 		return "", fmt.Errorf("%s: %w", u.Hostname(), ErrUnknownService)
 	}
 	return strings.ToLower(u.Hostname()), nil
+}
+
+func hasChromeFCMPath(u *url.URL) bool {
+	escaped := u.EscapedPath()
+	if !strings.HasPrefix(escaped, chromeFCMPath) || !strings.HasPrefix(u.Path, chromeFCMPath) {
+		return false
+	}
+	tail := strings.TrimPrefix(escaped, chromeFCMPath)
+	if tail == "" {
+		return false
+	}
+	for _, seg := range strings.Split(tail, "/") {
+		decoded, err := url.PathUnescape(seg)
+		if err != nil || decoded == "." || decoded == ".." || strings.Contains(decoded, "/") || strings.Contains(decoded, `\`) {
+			return false
+		}
+	}
+	return true
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }

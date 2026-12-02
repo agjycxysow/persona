@@ -1,14 +1,17 @@
 package persona.feature.chat
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -23,14 +27,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import persona.core.contracts.api.DeliveryState
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JMenu
 import persona.core.designsystem.PendingStatus
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.SharedMotion
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+
+/** Grace window before a healthy online send reveals its outer clock mark. */
+internal const val SEND_MARK_DELAY_MS = 500L
 
 /**
  * The mark before an unsent message's bubble on Glass (iOS `PendingBubble`): a quiet clock while it sends (including
@@ -58,10 +67,11 @@ internal fun outboxMarkActions(mark: OutboxMark, canSend: Boolean = true): List<
 }.filter { it.available(canSend) }
 
 /**
- * An unsent message on Glass, as iOS's `PendingBubble`: its [OutboxMark] before the bubble, a tap on it opens the small menu
- * ([outboxMarkActions], also TalkBack's actions); the bubble faded while it waits or after it failed, "Sends when connected"
- * under it while it waits. Its long press is the bubble's own (Copy, Select, Share, then Don't send or Delete). [onAction]
- * null: a read-only chat, the mark has no menu.
+ * An unsent message on Glass, as iOS's `PendingBubble`: its [OutboxMark] in the outer gutter before the bubble,
+ * delayed [SEND_MARK_DELAY_MS] while sending online and hidden once accepted by the hub; immediate while waiting or
+ * failed. A tap on the waiting/failed mark opens the small menu ([outboxMarkActions], also TalkBack's actions); the
+ * bubble stays solid while sending and dims only while waiting or after it failed. Its long press is the bubble's own
+ * (Copy, Select, Share, then Don't send or Delete). [onAction] null: a read-only chat, the mark has no menu.
  */
 @Composable
 internal fun OutboxBubble(
@@ -70,13 +80,26 @@ internal fun OutboxBubble(
     state: DeliveryState,
     busy: Boolean,
     canSend: Boolean = true,
+    accepted: Boolean = false,
     bubbleModifier: Modifier = Modifier,
     onAction: ((DeliveryAction) -> Unit)?,
 ) {
     val mark = outboxMark(state)
+    var sendingRevealed by remember(id, mark, accepted) { mutableStateOf(false) }
+    LaunchedEffect(id, mark, accepted) {
+        if (mark == OutboxMark.Sending && !accepted) {
+            delay(SEND_MARK_DELAY_MS)
+            sendingRevealed = true
+        }
+    }
+    val visibleMark = when {
+        mark == null -> null
+        mark == OutboxMark.Sending && (accepted || !sendingRevealed) -> null
+        else -> mark
+    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         UserBubble(text, id, state, faded = mark == OutboxMark.Waiting || mark == OutboxMark.Failed,
-            leading = mark?.let { { OutboxMarkButton(it, busy, canSend, onAction) } },
+            leading = visibleMark?.let { { OutboxMarkButton(it, busy, canSend, onAction, fadeIn = it == OutboxMark.Sending) } },
             bubbleModifier = bubbleModifier)
         if (mark == OutboxMark.Waiting) Text(PendingStatus.Waiting.localizedLabel, style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2, maxLines = 1)
@@ -84,10 +107,25 @@ internal fun OutboxBubble(
 }
 
 @Composable
-private fun OutboxMarkButton(mark: OutboxMark, busy: Boolean, canSend: Boolean, onAction: ((DeliveryAction) -> Unit)?) {
+private fun OutboxMarkButton(
+    mark: OutboxMark,
+    busy: Boolean,
+    canSend: Boolean,
+    onAction: ((DeliveryAction) -> Unit)?,
+    fadeIn: Boolean = false,
+) {
     val palette = PersonaTheme.palette
     val res = LocalResources.current
     var open by remember { mutableStateOf(false) }
+    var appeared by remember(mark, fadeIn) { mutableStateOf(!fadeIn) }
+    LaunchedEffect(mark, fadeIn) {
+        if (fadeIn) appeared = true
+    }
+    val markAlpha by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = if (PersonaTheme.reduceMotion) SharedMotion.instant() else SharedMotion.reveal(),
+        label = "outboxMarkAlpha",
+    )
     val actions = if (onAction == null || busy) emptyList() else outboxMarkActions(mark, canSend)
     fun label(action: DeliveryAction) = res.getString(when (action) {
         DeliveryAction.RetryNow -> R.string.chat_outbox_retry_now
@@ -103,13 +141,15 @@ private fun OutboxMarkButton(mark: OutboxMark, busy: Boolean, canSend: Boolean, 
     Box(
         Modifier.size(Tokens.MinTouch.android).clip(CircleShape)
             .then(if (actions.isEmpty()) Modifier else Modifier.clickable(role = Role.Button) { open = true })
+            .padding(end = Tokens.Space.s)
+            .graphicsLayer { alpha = markAlpha }
             .semantics {
                 contentDescription = spoken
                 if (actions.isNotEmpty()) customActions = actions.map { action ->
                     CustomAccessibilityAction(label(action)) { onAction?.invoke(action); true }
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.CenterEnd,
     ) {
         when (mark) {
             OutboxMark.Sending -> JIcon(PersonaIcons.time, null, size = Tokens.Size.markS, tint = palette.ink3, decorative = true)

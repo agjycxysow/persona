@@ -26,7 +26,7 @@ func (s *Service) logicalInputPreviews(ctx context.Context, st logicalConversati
 	}
 	out := proto.InputPreviews{History: c.History, Inputs: []proto.UserInputPosition{}}
 	for _, seg := range visibleSegments(c) {
-		scoped := proto.InputPreviewRequest{SessionID: proto.NavigationSessionID(seg.SessionID)}
+		scoped := proto.InputPreviewRequest{SessionID: proto.NavigationSessionID(seg.SessionID), Highlights: p.Highlights}
 		if seg.FrozenEnd != nil {
 			scoped.BeforeSeq = *seg.FrozenEnd + 1
 		}
@@ -106,13 +106,13 @@ func (s *Service) logicalItemsWindow(ctx context.Context, st logicalConversation
 		}
 		var source proto.ItemsWindow
 		if err := s.physicalHistoryCall(ctx, seg.MachineID, proto.MethodSessionItemsWindow, scoped, &source); err != nil {
-			if isMissingTranscriptErr(err) && s.isZeroTurnPreparedSegment(ctx, c, seg) {
+			if isMissingTranscriptErr(err) && s.isUnwrittenSegmentReadable(ctx, c, seg) {
 				knownEnd = max(knownEnd, seg.Offset)
 				continue
 			}
 			return nil, err
 		}
-		if source.History == "" && len(source.Items) == 0 && source.ToSeq == 0 && s.isZeroTurnPreparedSegment(ctx, c, seg) {
+		if source.History == "" && len(source.Items) == 0 && source.ToSeq == 0 && s.isUnwrittenSegmentReadable(ctx, c, seg) {
 			knownEnd = max(knownEnd, seg.Offset)
 			continue
 		}
@@ -168,8 +168,5 @@ func (s *Service) logicalItemsWindow(ctx context.Context, st logicalConversation
 }
 
 func observeNavigationSource(ctx context.Context, st logicalConversationStore, seg conversationlog.Segment, history string) error {
-	if history == "" {
-		return logicalRefusal(ctx, "missing_generation")
-	}
-	return st.ObserveConversationSource(ctx, seg.MachineID, seg.SessionID, history)
+	return observeReadSource(ctx, st, seg, history)
 }

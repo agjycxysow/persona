@@ -78,7 +78,7 @@ const openDocument = async () => {
 const openOriginalAndMenu = async () => {
   await openDocument();
   act(() => buttonNamed(t("inbox-inboxdetail.view_source")).click());
-  act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.mute")}"]`)!.click());
+  act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click());
   await flush();
   expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0);
   expect(overlayDepth()).toBe(2);

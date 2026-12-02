@@ -10,6 +10,7 @@ struct PersonaLinkApp: App {
             MenuView(model: model)
         } label: {
             MenuBarIcon(look: model.look)
+                .modifier(PairWindowOpener(model: model))
         }
         .menuBarExtraStyle(.window)
 
@@ -18,13 +19,18 @@ struct PersonaLinkApp: App {
         Window(linkText("Pair or Change Connection"), id: "pair") {
             PairView(model: model)
                 .onOpenURL { url in
+                    let check = PairLink.parseUpdateCheck(url)
+                    if check.isUpdateCheck {
+                        model.checkForUpdates(channel: check.channel, userInitiated: false)
+                        return
+                    }
                     model.openLink(url)
                     NSApp.activate(ignoringOtherApps: true)
                 }
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
-        .handlesExternalEvents(matching: ["*"])
+        .handlesExternalEvents(matching: Set<String>())
 
         // What the hub calls this computer (`persona-link name`, docs/operations/link.md "The computer's name").
         Window(linkText("Rename Computer"), id: "rename") {
@@ -73,6 +79,20 @@ struct MenuBarIcon: View {
     }
 }
 
+private struct PairWindowOpener: ViewModifier {
+    let model: LinkModel
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            model.registerOpenPairWindow {
+                openWindow(id: "pair")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
@@ -82,5 +102,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         MainActor.assumeIsolated { LinkModel.shared.start() }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls {
+                let check = PairLink.parseUpdateCheck(url)
+                if check.isUpdateCheck {
+                    LinkModel.shared.checkForUpdates(channel: check.channel, userInitiated: false)
+                    continue
+                }
+                LinkModel.shared.openLink(url)
+                LinkModel.shared.requestOpenPairWindow()
+            }
+        }
     }
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -35,6 +36,7 @@ registerHooks({
 
 const payload = await import('../entry/src/main/ets/core/ExtensionReviewPayload.ts');
 const { ExtensionUIModel } = await import('../entry/src/main/ets/models/ExtensionUI.ets');
+const createExtensionUI = testFixture(ExtensionUIModel, model => model.dispose());
 const { Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const renderer = readFileSync(new URL('../entry/src/main/ets/components/ExtensionView.ets', import.meta.url), 'utf8');
 
@@ -171,7 +173,7 @@ test('renderer allows same-flight edits and reverts a value when its real confir
   queue.queue('12', true);
   assert.equal(queue.queuedValue(), '12');
 
-  const liveFixture = fixtureClient(), liveModel = new ExtensionUIModel();
+  const liveFixture = fixtureClient(), liveModel = createExtensionUI();
   let finishRequest;
   liveFixture.repository.call = async () => new Promise((resolve) => { finishRequest = resolve; });
   const liveControl = { kind: 'slider', name: 'level', value: 5, action: { id: 'volume' } };
@@ -187,7 +189,7 @@ test('renderer allows same-flight edits and reverts a value when its real confir
   queue.fail('8');
   liveModel.dispose();
 
-  const fixture = fixtureClient(), model = new ExtensionUIModel();
+  const fixture = fixtureClient(), model = createExtensionUI();
   const control = { kind: 'slider', name: 'level', value: 5, action: { id: 'volume', confirm: 'Change volume?' } };
   model.bind(fixture.client, 'extension', 'home', {}, viewWith({ type: 'row', key: 'volume', control }));
   const cancelQueue = new payload.LatestControlValue('5');
@@ -275,7 +277,7 @@ test('whole-file line replies open at the requested interval and expose bounded 
   assert.match(renderer, /\.accessibilityText\(tr\('more'\)\)[^\n]*\.onClick\(\(\) => this\.moveLineWindow\(key, path\.value, true\)\)/);
   assert.doesNotMatch(renderer, /more lines/);
 
-  const fixture = fixtureClient(), model = new ExtensionUIModel();
+  const fixture = fixtureClient(), model = createExtensionUI();
   const wholeFile = Array.from({ length: 3000 }, (_value, index) => 'line ' + String(index + 1));
   fixture.repository.call = async () => ({ lines: { path: 'file.ts', side: 'new', start: 1, lines: wholeFile, total: wholeFile.length } });
   model.bind(fixture.client, 'extension', 'home', {}, viewWith({ type: 'diff', key: 'file', path: 'file.ts', context: { id: 'context' } }));

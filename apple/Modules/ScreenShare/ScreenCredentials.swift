@@ -36,7 +36,8 @@ nonisolated enum ScreenCredentials {
 
     @discardableResult
     static func save(_ saved: Saved, for ref: MachineRef) -> Bool {
-        guard !saved.account.isEmpty, !saved.password.isEmpty, let data = try? JSONEncoder().encode(saved) else { return false }
+        // The account may be empty: a Linux desktop's VNC Authentication asks a password only (#18142).
+        guard !saved.password.isEmpty, let data = try? JSONEncoder().encode(saved) else { return false }
         SecItemDelete(query(ref) as CFDictionary)
         var add = query(ref)
         add[kSecValueData as String] = data

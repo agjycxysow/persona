@@ -336,4 +336,29 @@ class TasksContractTest {
         assertEquals("/srv/shop", encoded["cwd"]?.jsonPrimitive?.content)
         assertEquals("review", encoded["tier"]?.jsonPrimitive?.content)
     }
+
+    @Test fun scheduledTaskCronDecodesAndSerializesWithBackwardCompat() {
+        val decoded = JsonCodec.decodeFromString<ScheduledTask>(
+            """{"id":"c1","title":"Deploy check","prompt":"Check status","repeat":"cron","cron":"*/15 9-18 * * 1-5","cron_text":"Every 15 minutes","enabled":true}"""
+        )
+        assertEquals(ScheduledTask.CRON, decoded.repeats)
+        assertEquals("*/15 9-18 * * 1-5", decoded.cron)
+        assertEquals("Every 15 minutes", decoded.cronText)
+
+        val editable = decoded.editable()
+        assertEquals(ScheduledTask.CRON, editable["repeat"]?.jsonPrimitive?.content)
+        assertEquals("*/15 9-18 * * 1-5", editable["cron"]?.jsonPrimitive?.content)
+        assertFalse("cron_text is read-only and must not be written", editable.containsKey("cron_text"))
+        assertFalse("at must be omitted for cron tasks", editable.containsKey("at"))
+
+        // Older hubs and non-cron tasks omit cron when unset.
+        val olderHub = JsonCodec.decodeFromString<ScheduledTask>("""{"id":"d1","title":"Briefing","prompt":"Report","repeat":"daily","time":"09:00"}""")
+        assertNull(olderHub.cron)
+        assertNull(olderHub.cronText)
+        assertFalse("non-cron task without cron must omit the field for older hubs", olderHub.editable().containsKey("cron"))
+
+        // Switching a cron task to another repeat sends cron = "" explicitly so the hub clears the legacy cron rule.
+        val switched = decoded.copy(repeats = ScheduledTask.DAILY, time = "09:00", cron = "")
+        assertEquals("", switched.editable()["cron"]?.jsonPrimitive?.content)
+    }
 }

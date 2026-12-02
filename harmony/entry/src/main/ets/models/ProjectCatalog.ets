@@ -19,6 +19,13 @@ function parsedTime(value: string): number {
   return Number.isFinite(time) ? time : 0;
 }
 
+/** Where a workspace's native pin sorts, larger first, 0 when it is not pinned (#19323): the server's order (`pin_order`,
+ *  1 first, Paseo's pins and Orca's alike) ahead of any time; an older hub gives only Paseo's pin time, newest first. */
+function nativePin(data: Record<string, Object>): number {
+  const order = Wire.number(data, 'pin_order', 0);
+  return Number.isInteger(order) && order > 0 ? Number.MAX_SAFE_INTEGER - order : parsedTime(Wire.text(data, 'pinned_at'));
+}
+
 /** The information shown on the iPhone's repository Agent rows, prepared once for sorting and search. */
 export class ProjectAgent {
   row: ResourceRow;
@@ -248,7 +255,7 @@ export function projectDirectory(catalog: ResourceRow[], sessions: ResourceRow[]
       (catalogWorkspace && !hostProject ? tree.title : leaf(Wire.text(data, 'project_path')));
     tree.main = Wire.bool(data, 'is_main'); tree.workspaceKind = Wire.text(data, 'workspace_kind');
     tree.head = Wire.text(data,'head'); tree.folder = ['folder','folder-workspace'].includes(tree.workspaceKind);
-    tree.index = Wire.number(data,'index',Number.MAX_SAFE_INTEGER); tree.pinnedAt = parsedTime(Wire.text(data,'pinned_at'));
+    tree.index = Wire.number(data,'index',Number.MAX_SAFE_INTEGER); tree.pinnedAt = nativePin(data);
     tree.online = row.state !== 'offline' && Wire.bool(data, 'online', true) && Wire.bool(data, 'available', true) &&
       (!machine || machine.state !== 'offline' && Wire.bool(machine.data(), 'online', true));
     trees.set(tree.key, tree);

@@ -107,7 +107,7 @@ data class TerminalEvent(
 data class TerminalControlEvent(
     @SerialName("machine_id") val machineId: String,
     @SerialName("session_id") val sessionId: String,
-    @WireEnum("active", "busy", "taken", "lost", "unsupported", "unknown") val state: String,
+    @WireEnum("active", "fitted", "busy", "taken", "lost", "unsupported", "unknown") val state: String,
     val cols: Int? = null,
     val rows: Int? = null,
     val error: String? = null,

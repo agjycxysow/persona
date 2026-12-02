@@ -26,6 +26,8 @@ type modelPatch struct {
 	Runtime json.RawMessage `json:"runtime"`
 	// ConfigDir: the main chat's profile for new conversations (#4633), private (stored as none) or legacy.
 	ConfigDir json.RawMessage `json:"config_dir"`
+	// Orchestrator: Planner & Executor role overrides when Model is an Antigravity Orchestrator model.
+	Orchestrator json.RawMessage `json:"orchestrator"`
 	// Candidates: an extension's purpose only (#10398): {mode, custom}, or null for the extension's own lists.
 	Candidates json.RawMessage `json:"candidates"`
 }
@@ -40,6 +42,7 @@ func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {
 		}
 		if provider != b.Provider {
 			b.Model, b.Effort, b.PermissionMode = "", "", ""
+			b.Orchestrator = proto.OrchestratorConfig{}
 		}
 	}
 	for _, f := range []struct {
@@ -62,6 +65,33 @@ func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {
 		}
 		*f.dst = v
 	}
+	if in.Model != nil {
+		if proto.IsOrchestratorModelID(b.Model) && in.Effort == nil {
+			b.Effort = ""
+		} else if b.Model != "" && !proto.IsOrchestratorModelID(b.Model) && in.Orchestrator == nil {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		}
+	}
+	if in.Orchestrator != nil {
+		if string(in.Orchestrator) == "null" {
+			b.Orchestrator = proto.OrchestratorConfig{}
+		} else {
+			var o proto.OrchestratorConfig
+			if err := json.Unmarshal(in.Orchestrator, &o); err != nil {
+				return b, i18n.Err("assistant-models.err_field_type")
+			}
+			b.Orchestrator = o.Value()
+		}
+	}
+	if err := b.Orchestrator.Validate(); err != nil {
+		return b, err
+	}
+	if !(&b.Orchestrator).Empty() && b.Model != "" && !proto.IsOrchestratorModelID(b.Model) {
+		return b, errors.New("orchestrator planner and executor settings require an Orchestrator model")
+	}
+	if b.Effort != "" && proto.IsOrchestratorModelID(b.Model) {
+		return b, i18n.Err("assistant-models.err_effort_unsupported")
+	}
 	if err := checkExternalPurpose(b); err != nil {
 		return b, err
 	}
@@ -74,17 +104,63 @@ func patchModel(b ModelBinding, in modelPatch) (ModelBinding, error) {
 	return b, nil
 }
 
+var (
+	errInboxAgentLauncher = i18n.Err("assistant-models.err_inbox_agent_launcher")
+	errLarkAgentLauncher  = i18n.Err("assistant-models.err_lark_agent_launcher")
+)
+
+// headlessPurpose reports whether p launches an assistant-style headless conversation (assistant, assistant.main,
+// schedule, task.*, assistant.supervise, meeting.room, inbox.agent, lark.agent).
+func headlessPurpose(p ModelPurpose) bool {
+	return p.Kind == "launcher" && (p.launch() == "headless" || p.CategoryID == "assistant")
+}
+
+// inboxLauncherCompatible reports whether one machine's launcher entry l (running resolved agent) is allowed to
+// execute the Inbox AI twin (origin:inbox). Only non-runtime Claude Code, Codex, and TRAE CLI launchers, plus a
+// verified built-in Antigravity companion that explicitly advertises InboxPolicy, are permitted.
+func inboxLauncherCompatible(l proto.Launcher, agent string) bool {
+	src := compat.Source(l.Source)
+	if src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+		return false
+	}
+	if runtimeSource(l.Source) {
+		return agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
+	}
+	return agent == "" || agent == "claude" || agent == "codex" || agent == "traex"
+}
+
+// inboxProviderCompatible reports whether launcher-kind provider v is compatible with inbox.agent (origin:inbox).
+func inboxProviderCompatible(p ModelPurpose, v ModelProvider) bool {
+	if !strings.HasPrefix(v.ID, "launcher.") {
+		return false
+	}
+	src := compat.Source(v.Source)
+	if src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+		return false
+	}
+	if v.inboxMachines != nil {
+		if p.MachineID == "" {
+			return len(v.inboxMachines) > 0
+		}
+		return slices.Contains(v.inboxMachines, p.MachineID)
+	}
+	if runtimeSource(v.Source) {
+		return false
+	}
+	return v.Agent == "" || v.Agent == "claude" || v.Agent == "codex" || v.Agent == "traex"
+}
+
 // modelProviderCompatible is the shared purpose and machine scope used by model settings and launcher pickers.
 func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, stored []storedLauncher) bool {
 	if externalProvider(v.ID) {
 		return false // a persisted main-chat pick is not a purpose configuration
 	}
-	if compat.Source(v.Source) == proto.SourceClaudeDesktop {
-		return p.ID == "agent.new" // a new session in Claude's desktop app: Agents' only (models_desktop.go)
+	if src := compat.Source(v.Source); src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+		return p.ID == "agent.new" // desktop apps only open interactive new sessions, never headless or model.run
 	}
 	compatible := v.Kind == p.Kind
 	if p.Kind == "launcher" && v.Kind == "api" { // a direct Messages API provider starts Claude on its gateway (#2455)
-		compatible = messagesAPI(v.API)
+		compatible = strings.HasPrefix(v.ID, "launcher.") && messagesAPI(v.API)
 	}
 	if p.Kind == "api" && v.Kind == "launcher" {
 		// Claude Code, Codex, and Antigravity launchers can answer on the main chat's computer via model.run with
@@ -116,24 +192,33 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 	if p.Kind == "plugin" {
 		compatible = v.ID == p.ID
 	}
-	if compatible && p.CategoryID == "assistant" && v.Kind == "launcher" {
-		compatible = slices.Contains([]string{"", "claude", "codex", "agy", "omp"}, v.Agent)
-		if compatible && (v.Agent == "agy" || v.Agent == "omp" || runtimeSource(v.Source)) {
-			if v.assistantCheckedMachines != nil {
-				if p.MachineID != "" && slices.Contains(v.assistantCheckedMachines, p.MachineID) {
-					compatible = slices.Contains(v.assistantMachines, p.MachineID)
-				}
-			} else if v.assistantMachines != nil {
-				if p.MachineID == "" {
-					compatible = len(v.assistantMachines) > 0
-				} else {
-					compatible = slices.Contains(v.assistantMachines, p.MachineID)
+	if compatible && headlessPurpose(p) && v.Kind == "launcher" {
+		switch p.ID {
+		case purposeMeetingRoom:
+			// Claude Code only, enforced below by claudeCodeProvider + non-runtime check.
+		case purposeAgent:
+			compatible = inboxProviderCompatible(p, v)
+		default:
+			// assistant, assistant.main, schedule, task.*, assistant.supervise, lark.agent.
+			// Explicitly excludes traex (originInbox-only), pi, cursor, and non-assistant runtimes.
+			compatible = slices.Contains([]string{"", "claude", "codex", "agy", "omp"}, v.Agent)
+			if compatible && (v.Agent == "agy" || v.Agent == "omp" || runtimeSource(v.Source)) {
+				if v.assistantCheckedMachines != nil {
+					if p.MachineID != "" && slices.Contains(v.assistantCheckedMachines, p.MachineID) {
+						compatible = slices.Contains(v.assistantMachines, p.MachineID)
+					}
+				} else if v.assistantMachines != nil {
+					if p.MachineID == "" {
+						compatible = len(v.assistantMachines) > 0
+					} else {
+						compatible = slices.Contains(v.assistantMachines, p.MachineID)
+					}
 				}
 			}
 		}
 	}
-	if compatible && p.ID == purposeMeetingRoom { // Claude Code only (models_room.go)
-		compatible = claudeCodeProvider(v, stored)
+	if compatible && p.ID == purposeMeetingRoom { // Claude Code or opt-in verified GuestIsolation runtime (models_room.go)
+		compatible = claudeCodeProvider(v, stored) || roomGuestProviderCompatible(p, v)
 	}
 	if compatible && p.Kind == "launcher" && len(v.Machines) > 0 && p.MachineID != "" {
 		compatible = slices.Contains(v.Machines, p.MachineID)
@@ -165,11 +250,29 @@ func (s *Service) modelLauncherCompatible(p ModelPurpose, l ConfiguredLauncher, 
 			break
 		}
 	}
-	runtime := runtimeSource(l.Source)
-	if p.ID == purposeMeetingRoom && runtime {
-		return false // a room runs on Claude Code's CLI only
+	if v.Kind == "launcher" {
+		v.Agent = viewAgent(LauncherView{Name: l.Name, Agent: v.Agent})
 	}
-	if p.CategoryID == "assistant" && (runtime || v.Kind == "launcher" && (v.Agent == "agy" || v.Agent == "omp")) {
+	runtime := runtimeSource(l.Source)
+	if p.ID == purposeMeetingRoom {
+		if runtime || v.Agent == "agy" {
+			if !guestIsolatedLauncher(l.Launcher) {
+				return false
+			}
+			v.guestMachines = []string{cmp.Or(p.MachineID, "_")}
+			v.Agent = ""
+		}
+	}
+	if p.ID == purposeAgent && v.Kind == "launcher" {
+		if runtime || v.Agent == "agy" {
+			if !(v.Agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy) {
+				return false
+			}
+			v.inboxMachines = []string{cmp.Or(p.MachineID, "_")}
+		} else if !inboxLauncherCompatible(l.Launcher, v.Agent) {
+			return false
+		}
+	} else if headlessPurpose(p) && p.ID != purposeMeetingRoom && (runtime || v.Kind == "launcher" && (v.Agent == "agy" || v.Agent == "omp")) {
 		if !l.Assistant {
 			return false
 		}
@@ -230,10 +333,19 @@ func permissionModeSupported(agent string, listed proto.PermissionModeSet, mode 
 }
 
 // Inbox TRAE uses the app-server's permission modes. Its terminal launcher has no mode setting.
+// Inbox Antigravity (agy) forbids plan (rejects Persona MCP calls) and auto (cannot guarantee command gating and must
+// never degrade to bypassPermissions).
 func permissionModeSupportedForPurpose(purpose, agent string, listed proto.PermissionModeSet, mode string) bool {
 	if purpose == purposeAgent && mode != "" {
 		if mode == proto.ModePlan {
 			return false // Plan rejects the Persona MCP calls needed for Inbox investigation and suggestions.
+		}
+		if agent == "agy" {
+			if mode == "auto" {
+				return false
+			}
+			return slices.Contains([]string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}, mode) &&
+				permissionModeSupported(agent, listed, mode)
 		}
 		if agent == "traex" {
 			return slices.Contains(proto.PermissionModes, mode)
@@ -350,11 +462,114 @@ func (s *Service) launcherPermissionModeDetails(ctx context.Context, machine, na
 				}
 			}
 		}
-		if agent == "" && listed == 0 && slices.Contains([]string{"codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
+		if agent == "" && listed == 0 && slices.Contains([]string{"claude", "codex", "traex", "agy", "omp", "pi", "cursor"}, name) {
 			agent = name
 		}
 	}
 	return agent, listed
+}
+
+func purposeUnsupportedError(purposeID string) error {
+	switch purposeID {
+	case purposeAgent:
+		return errInboxAgentLauncher
+	case purposeLarkAgent:
+		return errLarkAgentLauncher
+	default:
+		return i18n.Err("assistant-models.err_provider_unsupported")
+	}
+}
+
+// purposeProviderTypeCompatible reports whether provider v's type/capabilities can run purpose p ignoring whether v is
+// installed on p.MachineID. Used to distinguish genuine incompatibility from a compatible launcher (Claude Code, Codex,
+// TRAE CLI, Messages API) that is simply absent on p.MachineID or waiting on an offline machine.
+func (s *Service) purposeProviderTypeCompatible(p ModelPurpose, v ModelProvider, stored []storedLauncher) bool {
+	if externalProvider(v.ID) {
+		return false
+	}
+	if src := compat.Source(v.Source); src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+		return p.ID == "agent.new"
+	}
+	if p.Kind == "launcher" && v.Kind == "api" {
+		return strings.HasPrefix(v.ID, "launcher.") && messagesAPI(v.API)
+	}
+	if v.Kind != p.Kind {
+		return false
+	}
+	if p.Kind != "launcher" || !headlessPurpose(p) {
+		noMachine := p
+		noMachine.MachineID = ""
+		return s.modelProviderCompatible(noMachine, v, stored)
+	}
+	switch p.ID {
+	case purposeMeetingRoom:
+		return claudeCodeProvider(v, stored) || roomGuestProviderCompatible(p, v)
+	case purposeAgent:
+		if v.Agent == "agy" || runtimeSource(v.Source) {
+			if len(v.inboxMachines) == 0 {
+				return false
+			}
+			if p.MachineID != "" && (slices.Contains(v.Machines, p.MachineID) || slices.Contains(v.assistantCheckedMachines, p.MachineID)) {
+				return slices.Contains(v.inboxMachines, p.MachineID)
+			}
+			return true
+		}
+		return v.Agent == "" || v.Agent == "claude" || v.Agent == "codex" || v.Agent == "traex"
+	default:
+		if !slices.Contains([]string{"", "claude", "codex", "agy", "omp"}, v.Agent) {
+			return false
+		}
+		if v.Agent == "agy" || v.Agent == "omp" || runtimeSource(v.Source) {
+			if len(v.assistantMachines) == 0 {
+				return false
+			}
+			if p.MachineID != "" && (slices.Contains(v.Machines, p.MachineID) || slices.Contains(v.assistantCheckedMachines, p.MachineID)) {
+				return slices.Contains(v.assistantMachines, p.MachineID)
+			}
+			return true
+		}
+		return true
+	}
+}
+
+func (s *Service) inboxModelCheckAgentAllowed(ctx context.Context, machine, name, agent string) bool {
+	l, ok := s.targetMachineLauncher(ctx, machine, name)
+	if ok {
+		if src := compat.Source(l.Source); src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+			return false
+		}
+		if runtimeSource(l.Source) {
+			return agent == "agy" && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
+		}
+	}
+	switch agent {
+	case "claude", "codex", "traex":
+		return true
+	case "agy":
+		return ok && l.BuiltinCompanion && l.Assistant && l.InboxPolicy
+	default:
+		return false
+	}
+}
+
+func (s *Service) larkAgentModelCheckAgentAllowed(ctx context.Context, machine, name, agent string) bool {
+	l, ok := s.targetMachineLauncher(ctx, machine, name)
+	if ok {
+		if src := compat.Source(l.Source); src == proto.SourceClaudeDesktop || src == proto.SourceCodexApp {
+			return false
+		}
+		if runtimeSource(l.Source) {
+			return l.Assistant && agent != "traex"
+		}
+	}
+	switch agent {
+	case "claude", "codex":
+		return true
+	case "", "traex", "pi", "cursor":
+		return false
+	default:
+		return ok && l.Assistant
+	}
 }
 
 func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBinding, providers []ModelProvider) error {
@@ -371,9 +586,15 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 	if p.ID == purposeMeetingRoom && !s.roomClaudeCode(ctx, p.MachineID, b.Provider, providers) {
 		return errMeetingRoomClaudeOnly // before anything else: Codex, a runtime, a Responses or Chat connection
 	}
-	if p.Kind == "launcher" && p.CategoryID == "assistant" && p.MachineID != "" {
+	if headlessPurpose(p) && p.MachineID != "" {
 		// Model settings and the picker share the current machine's merged launchers, not the global discovery cache.
-		name := strings.TrimPrefix(b.Provider, "launcher.")
+		name, isLauncher := strings.CutPrefix(b.Provider, "launcher.")
+		if !isLauncher {
+			if provider == nil {
+				return i18n.Err("assistant-models.err_provider_missing")
+			}
+			return purposeUnsupportedError(p.ID)
+		}
 		if provider == nil {
 			// Not in the global discovery table yet: only a configured wrapper or a launcher on the machine's own list.
 			_, configured := s.configuredLauncher(ctx, p.MachineID, name)
@@ -381,25 +602,54 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 				return i18n.Err("assistant-models.err_provider_missing")
 			}
 		}
-		r := s.mainChatFitState(ctx, p.MachineID, name, false)
+		fitCtx := ctx
+		if p.ID == purposeAgent {
+			fitCtx = context.WithValue(ctx, inboxAssistantFitKey{}, true)
+		}
+		r := s.mainChatFitState(fitCtx, p.MachineID, name, false)
 		switch r.fit {
 		case mainChatGone:
 			return i18n.Err("assistant-models.err_provider_missing")
 		case mainChatRefused:
+			if p.ID == purposeAgent || p.ID == purposeLarkAgent {
+				return purposeUnsupportedError(p.ID)
+			}
 			if r.configRefusal != nil {
 				return r.configRefusal
 			}
 			return r.refusal
+		}
+		// A launcher the machine's list could not confirm still runs an ordinary headless purpose: an unreadable list is
+		// not proof of a miss (#6884). Only the Inbox AI twin and the Lark agent, whose launchers must be checked
+		// compatible, require the purpose's own list to name it (#19060).
+		if !r.verified && (p.ID == purposeAgent || p.ID == purposeLarkAgent) {
+			if provider != nil {
+				if !slices.Contains(p.ProviderIDs, b.Provider) {
+					if len(provider.Machines) > 0 && !slices.Contains(provider.Machines, p.MachineID) && s.purposeProviderTypeCompatible(p, *provider, s.storedLaunchers(ctx)) {
+						return i18n.Err("assistant-models.err_launcher_not_on_machine")
+					}
+					return purposeUnsupportedError(p.ID)
+				}
+			} else {
+				check := p
+				check.Effective = b
+				if !s.purposeMachineOffers(ctx, check) {
+					return purposeUnsupportedError(p.ID)
+				}
+			}
 		}
 	} else {
 		if provider == nil {
 			return i18n.Err("assistant-models.err_provider_missing")
 		}
 		if !slices.Contains(p.ProviderIDs, b.Provider) {
-			return i18n.Err("assistant-models.err_provider_unsupported")
+			return purposeUnsupportedError(p.ID)
 		}
 	}
 	if b.Effort != "" {
+		if proto.IsOrchestratorModelID(b.Model) {
+			return i18n.Err("assistant-models.err_effort_unsupported")
+		}
 		agent := ""
 		if p.Kind == "api" && provider != nil && provider.Kind == "launcher" {
 			if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
@@ -410,9 +660,41 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 			return i18n.Err("assistant-models.err_effort_unsupported")
 		}
 	}
+	if err := b.Orchestrator.Validate(); err != nil {
+		return err
+	}
+	if !(&b.Orchestrator).Empty() {
+		if provider != nil && provider.Kind != "launcher" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
+		}
+		name, ok := strings.CutPrefix(b.Provider, "launcher.")
+		if !ok || name == "" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
+		}
+		if b.Model != "" && !proto.IsOrchestratorModelID(b.Model) {
+			return errors.New("orchestrator planner and executor settings require an Orchestrator model")
+		}
+		agent := ""
+		if provider != nil {
+			agent = provider.Agent
+		}
+		if agent == "" {
+			if p.Kind == "api" {
+				agent = s.runLauncherAgent(ctx, cmp.Or(p.MachineID, s.settings(ctx).MachineID), name)
+			} else {
+				agent, _ = s.launcherPermissionModeDetails(ctx, p.MachineID, name, provider)
+			}
+		}
+		if agent != "" && agent != "agy" {
+			return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
+		}
+	}
 	if b.PermissionMode != "" {
 		if p.Kind != "launcher" {
 			return i18n.Err("assistant-models.err_permission_mode_launcher_only")
+		}
+		if p.ID == purposeMeetingRoom {
+			return i18n.Err("assistant-models.err_permission_mode_meeting_room")
 		}
 		if !slices.Contains(proto.PermissionModes, b.PermissionMode) {
 			return i18n.Err("assistant-models.err_permission_mode_unsupported")
@@ -471,20 +753,36 @@ func (s *Service) validateModel(ctx context.Context, p ModelPurpose, b ModelBind
 					Agent string `json:"agent"`
 				}
 				params := map[string]any{"model": b.Model}
-				if p.CategoryID == "assistant" {
+				if headlessPurpose(p) {
 					params["purpose"] = "assistant"
 				}
-				if err := s.call(ctx, machine, assistantwire.DeviceLaunchersModelCheck, s.launcherParams(ctx, machine, strings.TrimPrefix(b.Provider, "launcher."), params), &result); err != nil {
+				name := strings.TrimPrefix(b.Provider, "launcher.")
+				if err := s.call(ctx, machine, assistantwire.DeviceLaunchersModelCheck, s.launcherParams(ctx, machine, name, params), &result); err != nil {
 					return i18n.Err("assistant-models.err_check_model", i18n.Args{"error": i18n.Localize(err, s.requestCtxLang(ctx))})
 				}
-				if p.CategoryID == "agent.new" && result.Agent != "claude" && result.Agent != "codex" && result.Agent != "agy" && result.Agent != "omp" && !(result.Agent == "traex" && (p.ID == "agent.new" || p.ID == purposeAgent)) {
-					return i18n.Err("assistant-models.err_agent_launcher")
-				}
-				if p.ID == purposeMeetingRoom && result.Agent != "" && result.Agent != "claude" {
-					return errMeetingRoomClaudeOnly // the machine runs another agent under this launcher's name
+				switch p.ID {
+				case purposeAgent:
+					if !s.inboxModelCheckAgentAllowed(ctx, machine, name, result.Agent) {
+						return errInboxAgentLauncher
+					}
+				case purposeLarkAgent:
+					if !s.larkAgentModelCheckAgentAllowed(ctx, machine, name, result.Agent) {
+						return errLarkAgentLauncher
+					}
+				case "agent.new":
+					if result.Agent != "claude" && result.Agent != "codex" && result.Agent != "agy" && result.Agent != "omp" && result.Agent != "traex" {
+						return i18n.Err("assistant-models.err_agent_launcher")
+					}
+				case purposeMeetingRoom:
+					if result.Agent != "" && result.Agent != "claude" && !s.roomGuestIsolationAllowed(ctx, machine, name) {
+						return errMeetingRoomClaudeOnly // the machine runs another agent under this launcher's name
+					}
 				}
 				if result.Agent != "" && !permissionModeSupportedForPurpose(p.ID, result.Agent, 0, b.PermissionMode) {
 					return i18n.Err("assistant-models.err_permission_mode_unsupported")
+				}
+				if result.Agent != "" && result.Agent != "agy" && !(&b.Orchestrator).Empty() {
+					return errors.New("orchestrator planner and executor settings require an Antigravity launcher")
 				}
 			}
 		}

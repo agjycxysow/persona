@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -198,7 +199,7 @@ func TestExplicitParkOutranksStoppedExternalWait(t *testing.T) {
 	session.Work.Phase = proto.WorkWorking
 	check(triageWorking, ruleAgentRunning)
 	session.Work.Phase = proto.WorkBlocked
-	todo.Ask = &todoAsk{Outcome: outcomeDecide, Verdict: "Choose a release track", AskedAt: now}
+	todo.Ask = &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: "Choose a release track", AskedAt: now}}
 	check(triageWaiting, ruleOwnerDecides)
 	todo.Ask = nil
 	session.State = proto.StateNeedsYou
@@ -279,7 +280,7 @@ func TestTriageWaitingForMergeUsesFreshMatchingPRFacts(t *testing.T) {
 	decision.Supervision = &Supervision{State: reviewNeedsUser}
 	assertNotPR("owner review", decision, nil)
 	decision = withFacts()
-	decision.Ask = &todoAsk{Outcome: outcomeDecide}
+	decision.Ask = &todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide}}
 	assertNotPR("owner ask", decision, nil)
 }
 
@@ -371,5 +372,44 @@ func TestPRFactsCannotReopenCompletedTasks(t *testing.T) {
 				t.Fatalf("header open count=%d, want open=%v", list.Open, tc.open)
 			}
 		})
+	}
+}
+
+func TestTriageDeferredWorkCardNotInterrupted(t *testing.T) {
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	td := Todo{
+		ID:        "t-deferred",
+		CreatedAt: now.Add(-time.Hour),
+		UpdatedAt: now,
+		Origin:    "main",
+		Agents:    []TodoAgent{{MachineID: "m4", SessionID: "s1"}},
+	}
+	base := proto.Session{
+		MachineID:     "m4",
+		SessionID:     "s1",
+		State:         proto.StateIdle,
+		Status:        proto.StatusDone,
+		TurnError:     "There's an issue with the selected model (provider/missing-model).",
+		TurnErrorCode: proto.TurnErrorModelRoute,
+		Work: &proto.WorkState{
+			Phase:    proto.WorkBlocked,
+			On:       proto.WaitUser,
+			Deferred: false,
+		},
+	}
+	if !triageInterrupted(base, now) {
+		t.Fatalf("expected non-deferred session to report triageInterrupted=true")
+	}
+	if got := triageStatus(td, lookupOf([]proto.Session{base}), now); got != "interrupted" {
+		t.Fatalf("non-deferred status = %q, want interrupted", got)
+	}
+
+	deferred := base
+	deferred.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Deferred: true}
+	if triageInterrupted(deferred, now) {
+		t.Fatalf("expected deferred session to report triageInterrupted=false")
+	}
+	if got := triageStatus(td, lookupOf([]proto.Session{deferred}), now); got == "interrupted" {
+		t.Fatalf("deferred session kept triageStatus=interrupted")
 	}
 }

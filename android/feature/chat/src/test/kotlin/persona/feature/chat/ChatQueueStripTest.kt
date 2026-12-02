@@ -33,6 +33,7 @@ import persona.core.contracts.ImagePayload
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.QueueEdit
 import persona.core.contracts.Session
+import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.api.ChatAction
 import persona.core.contracts.api.ChatActionResult
 import persona.core.contracts.api.ChatActions
@@ -40,6 +41,7 @@ import persona.core.contracts.api.DraftUploadState
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.Tokens
 import persona.core.designsystem.R as DesignSystemR
 import persona.core.designsystem.resolve
 import persona.core.domain.contextSummary
@@ -269,7 +271,7 @@ class ChatQueueStripTest {
         rule.onAllNodes(isDialog()).assertCountEquals(0)
     }
 
-    // Seeing one's own queue is behaviour: Brief and Board show Persona's too, as their always-open strip without Send now.
+    // Seeing one's own queue is behaviour: Brief and Board show Persona's too, always open, with Send now on the title line (#20048).
     @Test fun briefAndBoardFoldTheRelayedOneBehindTheSummaryLine() {
         var style by mutableStateOf(AppStyle.Brief)
         val queue = Queue()
@@ -292,7 +294,7 @@ class ChatQueueStripTest {
                 rule.waitForIdle()
             }
             rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要整理好了，要不要发给参会的人？").assertDoesNotExist()
-            rule.onNodeWithText("立即发送").assertDoesNotExist()
+            rule.onNodeWithText("立即发送").assertExists()
             rule.onNodeWithContentDescription(summary).performClick()
             rule.waitForIdle()
             rule.onNodeWithContentDescription("第 3 条：来自「早报」：会议纪要整理好了，要不要发给参会的人？").assertExists()
@@ -863,5 +865,100 @@ class ChatQueueStripTest {
         rule.onNodeWithContentDescription("第 1 条：第一条").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("删除").assertIsEnabled()
+    }
+
+    @Test fun sendNowSendsAtOnePressAndRollsBackOnRefusalInBriefAndBoard() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var session by mutableStateOf(claude)
+        var queue by mutableStateOf(Queue())
+        val notices = mutableListOf<String>()
+        rule.setContent {
+            PersonaTheme(style = style, reduceMotion = true) {
+                ChatQueueStrip(session, queue, ChatComposerState(), { notices += it }, {})
+            }
+        }
+        val minTouchPx = with(rule.density) { Tokens.MinTouch.android.toPx() }
+        for (s in listOf(AppStyle.Brief, AppStyle.Board)) {
+            // Terminal Claude session: one press sends once, no confirmation dialog, matching Glass semantics & touch target.
+            style = s; session = claude; queue = Queue(); notices.clear()
+            rule.waitForIdle()
+            assertSendNowSpeaks(res.getString(R.string.chat_queue_send_now_message))
+            val touchBounds = rule.onNodeWithText("立即发送").fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("$s touch width >= 48dp", touchBounds.width >= minTouchPx - 0.5f)
+            assertTrue("$s touch height >= 48dp", touchBounds.height >= minTouchPx - 0.5f)
+            rule.onNodeWithText("立即发送").performClick()
+            rule.waitForIdle()
+            assertEquals("$s sentNow once", 1, queue.sentNow)
+            assertEquals(listOf("已立即发给 Agent"), notices)
+            rule.onAllNodes(isDialog()).assertCountEquals(0)
+            rule.mainClock.advanceTimeBy(QUEUE_HOLD_MS + 100L)
+            rule.waitForIdle()
+
+            // Persona session: speaks Persona's description, hides own rows at 0ms while busy, and rolls back on 409 refusal.
+            val gate = CompletableDeferred<Unit>()
+            val refusingQueue = Queue().apply {
+                this.gate = gate
+                refusal = Refusal(409, "assistant_control_failed", "Claude Code 没有接受这次中断")
+            }
+            session = persona; queue = refusingQueue; notices.clear()
+            rule.waitForIdle()
+            assertSendNowSpeaks(res.getString(R.string.chat_queue_send_now_message_persona, "Persona"))
+            rule.onNodeWithText("立即发送").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription("第 1 条：顺便把下周三的会也挪到下午").assertDoesNotExist()
+            rule.onNodeWithText("立即发送").assertDoesNotExist()
+            gate.complete(Unit)
+            rule.waitUntil(10_000) { notices.isNotEmpty() }
+            rule.waitForIdle()
+            rule.onNodeWithContentDescription("第 1 条：顺便把下周三的会也挪到下午").assertExists()
+            rule.onNodeWithText("立即发送").assertExists()
+            assertEquals("Claude Code 没有接受这次中断", notices.last())
+            rule.onAllNodes(isDialog()).assertCountEquals(0)
+
+            // Runtime session with >1 own rows keeps the tail row visible while busy, locked and without Send now.
+            val runtimeGate = CompletableDeferred<Unit>()
+            val runtimeQueue = Queue().apply { this.gate = runtimeGate }
+            session = persona.copy(sourceKind = "runtime", capabilities = SessionCapabilities(send = true), queued = listOf("第一条", "第二条"), queuedRelayed = 0)
+            queue = runtimeQueue; notices.clear()
+            rule.waitForIdle()
+            rule.onNodeWithText("立即发送").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithText("立即发送").assertDoesNotExist()
+            rule.onNodeWithContentDescription("第 1 条：第二条").assertIsNotEnabled()
+            runtimeGate.complete(Unit)
+            rule.waitUntil(10_000) { notices.isNotEmpty() }
+            rule.mainClock.advanceTimeBy(QUEUE_HOLD_MS + 100L)
+            rule.waitForIdle()
+        }
+    }
+
+    @Test fun briefAndBoardHideSendNowWhenIneligibleReadOnlyOrRelayedOnly() {
+        var style by mutableStateOf(AppStyle.Brief)
+        var session by mutableStateOf(claude.copy(agent = "codex"))
+        var actions by mutableStateOf<ChatActions?>(Queue())
+        rule.setContent {
+            PersonaTheme(style = style, reduceMotion = true) {
+                ChatQueueStrip(session, actions, ChatComposerState(), {}, {})
+            }
+        }
+        val ineligible = listOf(
+            "non-steering agent" to (claude.copy(agent = "codex") to Queue()),
+            "claude without pane" to (claude.copy(paneId = null) to Queue()),
+            "read-only history session" to (persona.copy(sourceKind = "codex_history") to Queue()),
+            "null actions" to (claude to null),
+            "relayed-only queue" to (persona.copy(status = "idle", queued = persona.queued!!.takeLast(1), queuedRelayed = 1) to Queue()),
+        )
+        for (s in listOf(AppStyle.Brief, AppStyle.Board)) {
+            style = s
+            for ((label, pair) in ineligible) {
+                session = pair.first
+                actions = pair.second
+                rule.waitForIdle()
+                rule.onAllNodesWithText("立即发送").assertCountEquals(0)
+                // Sanity check: the strip itself still renders for each case.
+                rule.onNodeWithText("排队中", substring = true).assertExists()
+                assertTrue("$s / $label checked", true)
+            }
+        }
     }
 }

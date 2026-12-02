@@ -159,7 +159,7 @@ func TestMicrosoftSignInAndRotation(t *testing.T) {
 		if strings.Contains(recs.dump(), "rt-1") {
 			t.Fatal("refresh token stored in plain text")
 		}
-		got, _ := s.account(a.ID)
+		got, _ := s.account(a.ID.String())
 		if got.OAuth.Provider != oauthMicrosoft || got.OAuth.ClientID != testMSClient {
 			t.Fatalf("creds %+v", got.OAuth)
 		}
@@ -172,7 +172,7 @@ func TestMicrosoftSignInAndRotation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reloaded, _ := s2.account(a.ID)
+		reloaded, _ := s2.account(a.ID.String())
 		if reloaded.OAuth.RefreshToken != "rt-2" {
 			t.Fatalf("the rotated refresh token was not kept: %q", reloaded.OAuth.RefreshToken)
 		}
@@ -289,7 +289,7 @@ func TestOutlookSendsOverSMTPWithXOAUTH2(t *testing.T) {
 	a.SMTPHost, a.SMTPSecurity = host, "none"
 	a.SMTPPort, _ = strconv.Atoi(port)
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 	ctx := context.Background()
 	if err := s.Send(ctx, SendRequest{AccountID: a.ID, To: []Address{{Email: "li@example.com"}}, Subject: "你好", Text: "正文"}); err != nil {
@@ -302,7 +302,7 @@ func TestOutlookSendsOverSMTPWithXOAUTH2(t *testing.T) {
 	check := srv.testAccount()
 	check.ID = "acc_check"
 	s.mu.Lock()
-	s.accts[check.ID] = check
+	s.accts[check.ID.String()] = check
 	s.mu.Unlock()
 	if res, err := s.ListMessages(ctx, ListOptions{AccountID: check.ID, Mailbox: "Sent"}); err != nil || len(res.Messages) != 0 {
 		t.Fatalf("appended to Sent: %v %v", res, err)

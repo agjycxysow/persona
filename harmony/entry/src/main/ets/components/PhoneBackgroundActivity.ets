@@ -320,7 +320,7 @@ export struct PhoneBackgroundActivity {
       if (this.agents(item).length) {
         Column({ space: 8 }) {
           ForEach(this.agents(item), (agent: TodoWorkspaceAgent) => { this.dispatch(item, agent, this.agents(item).length > 1) },
-            (agent: TodoWorkspaceAgent) => JSON.stringify([agent.machineId, agent.sessionId]))
+            (agent: TodoWorkspaceAgent) => agent.machineId + ':' + agent.sessionId)
         }.width('100%')
       } else { this.dispatch(item) }
     } else if (Wire.text(item, 'kind') === 'routed') { this.routed(item) }

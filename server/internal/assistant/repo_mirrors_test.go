@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -70,19 +71,19 @@ func (m *memRepoMirrorStore) ListRepoMirrors(_ context.Context, machineID, repoI
 	defer m.mmu.Unlock()
 	out := []repository.RepoMirrorRecord{}
 	for _, rec := range m.mirrors {
-		if machineID != "" && rec.MachineID != machineID {
+		if machineID != "" && rec.MachineID.String() != machineID {
 			continue
 		}
-		if repoID != "" && rec.RepoID != repoID {
+		if repoID != "" && string(rec.RepoID) != repoID {
 			continue
 		}
 		out = append(out, rec)
 	}
 	slices.SortFunc(out, func(a, b repository.RepoMirrorRecord) int {
 		if a.MachineID != b.MachineID {
-			return strings.Compare(a.MachineID, b.MachineID)
+			return strings.Compare(a.MachineID.String(), b.MachineID.String())
 		}
-		return strings.Compare(a.RepoID, b.RepoID)
+		return strings.Compare(string(a.RepoID), string(b.RepoID))
 	})
 	return out, nil
 }
@@ -97,8 +98,8 @@ func (m *memRepoMirrorStore) CreateOnDemandRepoMirror(_ context.Context, machine
 	rec, ok := m.mirrors[key]
 	if !ok {
 		rec = repository.RepoMirrorRecord{
-			MachineID:           machineID,
-			RepoID:              repoID,
+			MachineID:           wireids.MachineID(machineID),
+			RepoID:              repository.RepositoryID(repoID),
 			Enabled:             true,
 			SyncIntervalMinutes: repository.DefaultMirrorSyncIntervalMinutes,
 			UpdatedAt:           now,
@@ -116,7 +117,7 @@ func (m *memRepoMirrorStore) ListDueAutoSyncRepoMirrors(_ context.Context, now t
 		if !rec.Enabled || !rec.AutoSync {
 			continue
 		}
-		if rec.NextSyncAt == nil || !rec.NextSyncAt.After(now) {
+		if rec.NextSyncAt.IsZero() || !rec.NextSyncAt.After(now) {
 			out = append(out, rec)
 		}
 	}
@@ -126,7 +127,7 @@ func (m *memRepoMirrorStore) ListDueAutoSyncRepoMirrors(_ context.Context, now t
 func (m *memRepoMirrorStore) UpsertRepoMirrorConfig(_ context.Context, cfg repository.RepoMirrorRecord) (repository.RepoMirrorRecord, error) {
 	m.mmu.Lock()
 	defer m.mmu.Unlock()
-	key := mirrorKey(cfg.MachineID, cfg.RepoID)
+	key := mirrorKey(cfg.MachineID.String(), string(cfg.RepoID))
 	existing, ok := m.mirrors[key]
 	if ok {
 		existing.Enabled = cfg.Enabled
@@ -153,8 +154,7 @@ func (m *memRepoMirrorStore) SaveRepoMirrorSyncResult(_ context.Context, machine
 		return nil
 	}
 	if res.LastSyncedAt != nil {
-		t := res.LastSyncedAt.UTC()
-		rec.LastSyncedAt = &t
+		rec.LastSyncedAt = res.LastSyncedAt.UTC()
 	}
 	if res.LastHeadCommit != "" {
 		rec.LastHeadCommit = res.LastHeadCommit
@@ -167,7 +167,10 @@ func (m *memRepoMirrorStore) SaveRepoMirrorSyncResult(_ context.Context, machine
 		rec.DiskBytes = res.DiskBytes
 	}
 	rec.ConsecutiveFailures = res.ConsecutiveFailures
-	rec.NextSyncAt = res.NextSyncAt
+	rec.NextSyncAt = time.Time{}
+	if res.NextSyncAt != nil {
+		rec.NextSyncAt = *res.NextSyncAt
+	}
 	rec.UpdatedAt = res.UpdatedAt
 	m.mirrors[key] = rec
 	return nil
@@ -222,7 +225,7 @@ func TestRepoMirrorHTTPRoutesValidationAndLifecycle(t *testing.T) {
 					CloneURL:     "https://github.com/example/web",
 					DefaultRef:   "refs/heads/main",
 					HeadCommit:   strings.Repeat("a", 40),
-					LastSyncedAt: &t0,
+					LastSyncedAt: t0,
 					DiskBytes:    4096,
 					Fetched:      true,
 				}, nil
@@ -245,7 +248,8 @@ func TestRepoMirrorHTTPRoutesValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("GET default: %d %s", w.Code, w.Body)
 	}
 	var got struct{ Mirror repository.RepoMirrorRecord }
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Mirror.Enabled || got.Mirror.AutoSync {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Mirror.Enabled || got.Mirror.AutoSync ||
+		got.Mirror.MachineID != wireids.MachineID("dev1") || got.Mirror.RepoID != repository.RepositoryID("repo_web") {
 		t.Fatalf("expected default disabled mirror: %+v (%v)", got, err)
 	}
 
@@ -334,7 +338,7 @@ func TestRepoMirrorPeriodicSyncZeroTrafficWhenDisabledAndBackoffOnFailure(t *tes
 				Exists:       true,
 				HeadCommit:   strings.Repeat("b", 40),
 				DefaultRef:   "refs/heads/main",
-				LastSyncedAt: &t0,
+				LastSyncedAt: t0,
 				DiskBytes:    1024,
 				Fetched:      true,
 			}, nil
@@ -368,7 +372,7 @@ func TestRepoMirrorPeriodicSyncZeroTrafficWhenDisabledAndBackoffOnFailure(t *tes
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 30,
-		NextSyncAt:          &dueNow,
+		NextSyncAt:          dueNow,
 		UpdatedAt:           now,
 	}); err != nil {
 		t.Fatal(err)
@@ -498,7 +502,7 @@ func TestPrepareBackendWorkspaceUsesEnabledMirrorAndFallsBackCleanly(t *testing.
 						Exists:       true,
 						HeadCommit:   strings.Repeat("c", 40),
 						DefaultRef:   "refs/heads/main",
-						LastSyncedAt: &t0,
+						LastSyncedAt: t0,
 						DiskBytes:    2048,
 						Fetched:      true,
 					}, nil
@@ -553,8 +557,8 @@ func TestPrepareBackendWorkspaceUsesEnabledMirrorAndFallsBackCleanly(t *testing.
 		if calls != 1 || !slices.Equal(mirrorRepos, []string{"repo_web"}) {
 			t.Fatalf("expected one mirror ensure and a mirror hint: calls=%d repos=%v", calls, mirrorRepos)
 		}
-		if config == nil || !config.Enabled || config.AutoSync || config.NextSyncAt != nil ||
-			config.SyncIntervalMinutes != repository.DefaultMirrorSyncIntervalMinutes || config.LastSyncedAt == nil {
+		if config == nil || !config.Enabled || config.AutoSync || !config.NextSyncAt.IsZero() ||
+			config.SyncIntervalMinutes != repository.DefaultMirrorSyncIntervalMinutes || config.LastSyncedAt.IsZero() {
 			t.Fatalf("expected a synced on-demand mirror with periodic sync off: %+v", config)
 		}
 	})
@@ -802,7 +806,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		Enabled:             true,
 		AutoSync:            true,
 		SyncIntervalMinutes: 15,
-		NextSyncAt:          &scheduledNext,
+		NextSyncAt:          scheduledNext,
 		UpdatedAt:           baseTime,
 	}); err != nil {
 		t.Fatal(err)
@@ -837,7 +841,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 					Exists:        true,
 					HeadCommit:    strings.Repeat("a", 40),
 					DefaultRef:    "refs/heads/main",
-					LastSyncedAt:  &t0,
+					LastSyncedAt:  t0,
 					DiskBytes:     2048,
 					Fetched:       false,
 					SkippedReason: "ttl_fresh",
@@ -849,7 +853,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 				Exists:       true,
 				HeadCommit:   strings.Repeat("b", 40),
 				DefaultRef:   "refs/heads/main",
-				LastSyncedAt: &t0,
+				LastSyncedAt: t0,
 				DiskBytes:    2048,
 				Fetched:      true,
 			}, nil
@@ -887,7 +891,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 			t.Fatalf("at +%v: expected repo_web ready, got %v", offset, ready)
 		}
 		got, err := st.RepoMirror(t.Context(), "dev1", "repo_web")
-		if err != nil || got == nil || got.NextSyncAt == nil || !got.NextSyncAt.Equal(scheduledNext) {
+		if err != nil || got == nil || got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(scheduledNext) {
 			t.Fatalf("at +%v: expected next_sync_at=%v preserved, got %+v (%v)", offset, scheduledNext, got, err)
 		}
 	}
@@ -900,7 +904,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		t.Fatalf("at +8m: expected repo_web ready, got %v", ready)
 	}
 	got, _ := st.RepoMirror(t.Context(), "dev1", "repo_web")
-	if got.NextSyncAt == nil || !got.NextSyncAt.Equal(scheduledNext) || got.LastHeadCommit != strings.Repeat("b", 40) {
+	if got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(scheduledNext) || got.LastHeadCommit != strings.Repeat("b", 40) {
 		t.Fatalf("at +8m: expected head updated and next_sync_at=%v preserved, got %+v", scheduledNext, got)
 	}
 
@@ -913,7 +917,7 @@ func TestPrepareBackendWorkspaceFreshRefreshPreservesAutoSyncSchedule(t *testing
 		t.Fatalf("periodic pass: calls=%d next=%v want=%v", ensureCalls, nextAfterPeriodic, wantNext)
 	}
 	got, _ = st.RepoMirror(t.Context(), "dev1", "repo_web")
-	if got.NextSyncAt == nil || !got.NextSyncAt.Equal(wantNext) {
+	if got.NextSyncAt.IsZero() || !got.NextSyncAt.Equal(wantNext) {
 		t.Fatalf("expected periodic pass to advance next_sync_at to %v, got %+v", wantNext, got)
 	}
 }

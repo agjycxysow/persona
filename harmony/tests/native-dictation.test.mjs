@@ -58,6 +58,7 @@ function setup() {
     completed:text=>events.push(['complete',text]), failed:key=>events.push(['error',key]),
     cancelled:()=>events.push(['cancel'])
   },'test-owner');
+  test.after(() => run.cancel());
   return {run, engine, input, frames, events};
 }
 

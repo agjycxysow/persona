@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// A chat or mail event shows its own body first. Its original is unmounted until Original or a source-chain entry opens
-// it, so merely opening the event cannot read the conversation or report messages as seen.
+// A chat or mail event shows its own body first. Its original is unmounted until it is asked for, so merely opening the
+// event cannot read the conversation or report messages as seen: a mail's message expands under the event (View original),
+// a Lark chat opens in the side panel beside the item (Show conversation, views/inbox/chat-panel.ts).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,10 +39,12 @@ vi.mock("../../lib/translate", () => ({
 }));
 
 import { onOverlayEntry } from "../../lib/back-close";
-import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { itemKey, resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
+import { closePanel, getPanel } from "../../lib/panel";
 import { initI18n, t } from "../../i18n";
+import { SidePanel } from "../SidePanel";
 import { InboxDetail } from "./InboxDetail";
 
 settleRosterDefault();
@@ -79,8 +82,16 @@ class SeenObserver {
 
 let host: HTMLDivElement;
 let root: Root;
+// the app's side panel, beside the page as in App.tsx: a chat item's conversation opens in it
+let panelHost: HTMLDivElement;
+let panelRoot: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+};
+/** The side panel's body is a lazy chunk (SidePanel.tsx): wait for it, then for what it draws. */
+const settlePanel = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
 };
 const draw = async (item: InboxItem) => {
   await act(async () => root.render(<InboxDetail item={item} loaded />));
@@ -91,20 +102,32 @@ const pressOriginal = async (testId: string) => {
   await act(async () => originalToggle(testId).click());
   await flush();
 };
+/** The side panel shows this item's conversation. */
+const chatPanelOpen = (item: InboxItem) => {
+  const p = getPanel();
+  return p?.kind === "inbox-chat" && p.key === itemKey(item);
+};
 const expectToggles = (open: boolean) => {
   const header = originalToggle("inbox-original-toggle");
-  expect(header.textContent).toBe(t(open ? "inbox-inboxdetail.hide_source" : "inbox-inboxdetail.view_source"));
+  expect(header.textContent).toBe(t(open ? "inbox-inboxdetail.hide_chat" : "inbox-inboxdetail.view_chat"));
   expect(header.getAttribute("aria-expanded")).toBe(String(open));
   const row = host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]');
   if (open) {
     expect(row).toBeNull();
     return;
   }
-  expect(row?.textContent).toBe(t("inbox-inboxdetail.view_source"));
+  expect(row?.textContent).toBe(t("inbox-inboxdetail.view_chat"));
   expect(row?.getAttribute("aria-expanded")).toBe("false");
 };
 const embedded = () => host.querySelector('[data-event-body="embedded"]');
-const pin = () => host.querySelector(`button[aria-label="${t("inbox-inboxdetail.pin_messages")}"]`);
+// Pin is a row of the item's ⋯ (the quick actions, 2026-12): open it, look, close it again
+const pin = () => {
+  const more = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!;
+  act(() => more.click());
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("inbox-inboxdetail.pin_messages"))) ?? null;
+  act(() => more.click());
+  return row;
+};
 const conversationReads = () => calls.list.filter((c) => c.path.includes("/lark/conversations/f1/messages?"));
 const readReports = () => calls.list.filter((c) => c.method === "POST" && /\/lark\/conversations\/f1\/read(?:\?|$)/.test(c.path));
 
@@ -123,11 +146,18 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  panelHost = document.createElement("div");
+  document.body.append(panelHost);
+  panelRoot = createRoot(panelHost);
+  act(() => panelRoot.render(<SidePanel />));
 });
 
 afterEach(async () => {
+  act(() => closePanel());
   await act(async () => root.unmount());
+  await act(async () => panelRoot.unmount());
   host.remove();
+  panelHost.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -137,18 +167,25 @@ afterEach(async () => {
 }, 30_000);
 
 describe("an embedded original starts collapsed", () => {
-  it("does not read or report a chat until expanded; the row expands it and the header hides it again", async () => {
-    await draw(chatItem());
+  it("does not read or report a chat until its conversation is shown; the row opens it in the side panel and the header hides it again", async () => {
+    const item = chatItem();
+    await draw(item);
+    expect(getPanel()).toBeNull();
     expect(embedded()).toBeNull();
-    expect(host.querySelector("[data-mid]")).toBeNull();
+    expect(document.querySelector("[data-mid]")).toBeNull();
     expect(conversationReads()).toEqual([]);
     expect(readReports()).toEqual([]);
     expectToggles(false);
-    expect(pin()).toBeNull();
+    // Pin is offered in ⋯ before the chat shows (it opens the panel with the pins); offering it reads nothing
+    expect(pin()).not.toBeNull();
+    expect(conversationReads()).toEqual([]);
 
     await pressOriginal("inbox-original-row-toggle");
-    expect(embedded()).not.toBeNull();
-    expect(host.querySelector('[data-mid="m102"]')).not.toBeNull();
+    await settlePanel();
+    expect(chatPanelOpen(item)).toBe(true);
+    expect(embedded()).toBeNull(); // the event keeps its own body: the chat is beside it, not under it
+    expect(host.querySelector("[data-mid]")).toBeNull();
+    expect(panelHost.querySelector('[data-mid="m102"]')).not.toBeNull();
     expect(conversationReads()).toHaveLength(1);
     expect(new URL(conversationReads()[0].path, "http://hub").searchParams.get("around")).toBe("102");
     expect(readReports()).toEqual([]);
@@ -163,25 +200,38 @@ describe("an embedded original starts collapsed", () => {
     expect(readReports()).toHaveLength(1);
 
     await pressOriginal("inbox-original-toggle");
-    expect(embedded()).toBeNull();
-    expect(host.querySelector("[data-mid]")).toBeNull();
+    expect(getPanel()).toBeNull();
+    expect(document.querySelector("[data-mid]")).toBeNull();
     expectToggles(false);
-    expect(pin()).toBeNull();
+    expect(pin()).not.toBeNull();
+
+    // the panel's own × closes it too, and the item's controls offer the conversation again
+    await pressOriginal("inbox-original-row-toggle");
+    await settlePanel();
+    expect(chatPanelOpen(item)).toBe(true);
+    await act(async () => panelHost.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidepanel.close")}"]`)!.click());
+    await flush();
+    expect(getPanel()).toBeNull();
+    expect(document.querySelector("[data-mid]")).toBeNull();
+    expectToggles(false);
   });
 
-  it("a source-chain entry expands and focuses the chat without writing history", async () => {
+  it("a source-chain entry opens the chat in the side panel at its message without writing history", async () => {
     history.pushState(null, "", "/inbox");
     history.pushState({ personaInboxSteps: 1 }, "", "/inbox/lark:f1:1");
-    await draw(chatItem({ chain: [{ ...received(), link: { type: "source", position: "42" } }] }));
+    const item = chatItem({ chain: [{ ...received(), link: { type: "source", position: "42" } }] });
+    await draw(item);
+    expect(getPanel()).toBeNull();
     expect(embedded()).toBeNull();
     expect(conversationReads()).toEqual([]);
     const push = vi.spyOn(history, "pushState");
     const replace = vi.spyOn(history, "replaceState");
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-chain-entry="received"] button')!.click());
-    await flush();
-    expect(embedded()).not.toBeNull();
-    expect(host.querySelector('[data-mid="m42"]')).not.toBeNull();
+    await settlePanel();
+    expect(chatPanelOpen(item)).toBe(true);
+    expect(embedded()).toBeNull();
+    expect(panelHost.querySelector('[data-mid="m42"]')).not.toBeNull();
     expect(new URL(conversationReads().at(-1)!.path, "http://hub").searchParams.get("around")).toBe("42");
     expectToggles(true);
     expect(push).not.toHaveBeenCalled();
@@ -196,21 +246,24 @@ describe("the original-source controls show their literal English labels", { tim
     await initI18n("en");
   }, 30_000);
 
-  it("labels both collapsed chat controls View original, then the expanded header Hide original", async () => {
-    await draw(chatItem());
+  it("labels both chat controls Show conversation, then the header Hide conversation while the side panel shows it", async () => {
+    const item = chatItem();
+    await draw(item);
     const header = originalToggle("inbox-original-toggle");
     const row = originalToggle("inbox-original-row-toggle");
-    expect(header.textContent).toBe("View original");
-    expect(row.textContent).toBe("View original");
+    expect(header.textContent).toBe("Show conversation");
+    expect(row.textContent).toBe("Show conversation");
     expect(header.textContent).not.toBe("Original");
     expect(row.textContent).not.toBe("Original");
-    expect(embedded()).toBeNull();
+    expect(getPanel()).toBeNull();
 
     await pressOriginal("inbox-original-row-toggle");
-    expect(originalToggle("inbox-original-toggle").textContent).toBe("Hide original");
+    await settlePanel();
+    expect(originalToggle("inbox-original-toggle").textContent).toBe("Hide conversation");
     expect(host.querySelector('[data-testid="inbox-original-row-toggle"]')).toBeNull();
-    expect(embedded()).not.toBeNull();
-    expect(host.querySelector('[data-mid="m102"]')).not.toBeNull();
+    expect(chatPanelOpen(item)).toBe(true);
+    expect(embedded()).toBeNull();
+    expect(panelHost.querySelector('[data-mid="m102"]')).not.toBeNull();
   });
 
   it("alternates a non-embedded event between View original and View handling", async () => {

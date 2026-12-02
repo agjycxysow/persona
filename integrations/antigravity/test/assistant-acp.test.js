@@ -36,19 +36,23 @@ async function fixture(t, options = {}) {
   return { node, home, runtime, assistantDir, calls, pids, start, call, request }
 }
 
-test('Assistant context is embedded data, never a slash command appended to the first or next request', async (t) => {
+test('Assistant sends the user request before its live snapshot on the first and next turn', async (t) => {
   const { calls, start, call, request } = await fixture(t)
   const session = await start({ assistant: true })
   // Task titles in a snapshot can mention commands for completely different conversations.
-  const snapshot = '<persona-context>\n- Fix an update offer before /compact and preserve /model picks.\n</persona-context>'
-  const messages = ['Check whether this provider supports a usage source.', 'Keep the existing provider configuration.']
-  for (const [index, text] of messages.entries()) {
+  const full = '<persona-context>\n- Fix an update offer before /compact and preserve /model picks.\n</persona-context>'
+  const delta = '<persona-context>\n- Clock: 10:01\n</persona-context>'
+  const turns = [
+    ['Check whether this provider supports a usage source.', full],
+    ['Keep the existing provider configuration.', delta],
+  ]
+  for (const [index, [text, snapshot]] of turns.entries()) {
     await call('send', session, { assistant: true, text, context: snapshot })
     await until('prompt completed', () => calls().filter((entry) => entry.ended === toAgyId(session)).length === index + 1)
     const blocks = request('session/prompt', session).params.prompt
     assert.deepEqual(blocks, [
-      { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: snapshot } },
       { type: 'text', text },
+      { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: snapshot } },
     ])
     assert.equal(blocks.filter((block) => block.type === 'text').some((block) => block.text.includes('/compact')), false)
   }
@@ -94,8 +98,8 @@ test('plain Assistant snapshots are wrapped as resource content without changing
   await call('send', session, { assistant: true, text, context: '  A note about /compact in another task.  ' })
   await until('prompt completed', () => calls().some((entry) => entry.ended === toAgyId(session)))
   assert.deepEqual(request('session/prompt', session).params.prompt, [
-    { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: '<persona-context>\nA note about /compact in another task.\n</persona-context>' } },
     { type: 'text', text },
+    { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: '<persona-context>\nA note about /compact in another task.\n</persona-context>' } },
   ])
 })
 
@@ -360,7 +364,7 @@ test('shared Agent worker exit withdraws a pending ask even after the session is
   await until('runtime returns to idle after dead shared worker ask is withdrawn', () => runtime.idle())
 })
 
-test('assistant sessions advertise capabilities.rewind = false while ordinary sessions keep rewind enabled', async (t) => {
+test('assistant sessions keep conversation rewind enabled and refuse code_and_conversation (#18238)', async (t) => {
   const { node, home, assistantDir, call } = await fixture(t)
   const startFull = (params = {}) => node.peer.call('session.start', { cwd: home, ...params })
   const rowOf = (sid) => node.last('runtime.sessions')?.sessions.find((row) => row.session_id === sid)
@@ -369,28 +373,28 @@ test('assistant sessions advertise capabilities.rewind = false while ordinary se
   const assistantByFlag = (await startFull({ assistant: true })).session
   const ordinary = (await startFull()).session
 
-  assert.equal(assistantByDir.capabilities?.rewind, false, 'assistant dir start must advertise rewind = false')
-  assert.equal(assistantByFlag.capabilities?.rewind, false, 'explicit assistant start must advertise rewind = false')
-  assert.notEqual(ordinary.capabilities?.rewind, false, 'ordinary session start must not disable rewind')
+  assert.notEqual(assistantByDir.capabilities?.rewind, false, 'assistant dir start must keep rewind enabled')
+  assert.notEqual(assistantByFlag.capabilities?.rewind, false, 'explicit assistant start must keep rewind enabled')
+  assert.notEqual(ordinary.capabilities?.rewind, false, 'ordinary session start must keep rewind enabled')
 
   await until('all three sessions listed', () =>
     rowOf(assistantByDir.session_id) && rowOf(assistantByFlag.session_id) && rowOf(ordinary.session_id))
-  assert.equal(rowOf(assistantByDir.session_id).capabilities?.rewind, false)
-  assert.equal(rowOf(assistantByFlag.session_id).capabilities?.rewind, false)
+  assert.notEqual(rowOf(assistantByDir.session_id).capabilities?.rewind, false)
+  assert.notEqual(rowOf(assistantByFlag.session_id).capabilities?.rewind, false)
   assert.notEqual(rowOf(ordinary.session_id).capabilities?.rewind, false)
 
-  // Assistant rewind still fails closed with rewind_unsupported.
+  // Code rewind remains unsupported for assistant conversations.
   await assert.rejects(
-    call('rewind', assistantByDir.session_id, { prompt: 'hello', occurrence: 1, restore: 'conversation' }),
+    call('rewind', assistantByDir.session_id, { prompt: 'hello', occurrence: 1, restore: 'code_and_conversation' }),
     (err) => err.code === 'rewind_unsupported',
   )
 
-  // Promoting an ordinary session to Assistant updates its listed row to rewind = false.
+  // Promoting an ordinary session to Assistant keeps conversation rewind enabled.
   await call('modes', ordinary.session_id, { assistant: true, model: 'test-model' })
-  await until('promoted assistant row advertises rewind = false', () => rowOf(ordinary.session_id)?.capabilities?.rewind === false)
+  assert.notEqual(rowOf(ordinary.session_id)?.capabilities?.rewind, false)
 })
 
-test('assistant sessions discovered from disk advertise capabilities.rewind = false while ordinary sessions do not', async (t) => {
+test('assistant sessions discovered from disk keep conversation rewind enabled (#18238)', async (t) => {
   const agyDir = mkdtempSync(join(tmpdir(), 'agy-disk-rewind-'))
   t.after(() => rmSync(agyDir, { recursive: true, force: true }))
   const home = mkdtempSync(join(tmpdir(), 'agy-disk-home-'))
@@ -424,7 +428,7 @@ test('assistant sessions discovered from disk advertise capabilities.rewind = fa
   await node.ready
   const rowOf = (rawId) => node.last('runtime.sessions')?.sessions.find((row) => row.session_id === `agy-${rawId}`)
   await until('both disk sessions listed', () => rowOf(asstId) && rowOf(agentId))
-  assert.equal(rowOf(asstId).capabilities?.rewind, false)
+  assert.notEqual(rowOf(asstId).capabilities?.rewind, false)
   assert.notEqual(rowOf(agentId).capabilities?.rewind, false)
 })
 
@@ -625,4 +629,18 @@ test('a native session that never settles cannot starve a new message', async (t
   assert.ok(Date.now() - since >= 250)
   assert.ok(Date.now() - since < 1500)
   assert.ok(logs.some(m => m.includes('"outcome":"timeout"')))
+})
+
+test('promptInactivityMs immediately recycles a wedged Assistant ACP process without waiting for the next send', async (t) => {
+  const { node, assistantDir, pids, start, call } = await fixture(t, { promptInactivityMs: 200, assistantAcpIdleMs: 60_000 })
+  const assistant = await start({ cwd: assistantDir })
+  await until('assistant worker reported', () => pids()[assistant])
+  const stuckPid = pids()[assistant]
+
+  await call('send', assistant, { text: 'hold' })
+  await until('assistant inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === assistant && row.turn_error))
+  await until('wedged assistant ACP process exits immediately', () => {
+    try { process.kill(stuckPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
+  })
+  await until('recycled assistant PID cleared', () => !pids()[assistant])
 })

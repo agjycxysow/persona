@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  archivedMainTitle, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions, formatTokens,
+  archivedMainTitle, COMMAND_TEXT, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions,
   isCompaction, newMainBody, NEW_MAIN_PATH,
 } from "./compaction";
+import { formatTokens } from "./tokens";
 import { chatLines } from "./turns";
 import type { Compaction, Item } from "./types";
 
@@ -66,12 +67,12 @@ describe("compactionView", () => {
 
 describe("the divider", () => {
   it("labels what is known", () => {
-    expect(compactionLabel({ trigger: "manual", pre_tokens: 181_000 })).toBe("以上内容已压缩 · 手动 · 压缩前 18.1 万 token");
-    expect(compactionLabel({ trigger: "auto", pre_tokens: 150_000 })).toBe("以上内容已压缩 · 自动 · 压缩前 15 万 token");
+    expect(compactionLabel({ trigger: "manual", pre_tokens: 181_000 })).toBe("以上内容已压缩 · 手动 · 压缩前 181K token");
+    expect(compactionLabel({ trigger: "auto", pre_tokens: 150_000 })).toBe("以上内容已压缩 · 自动 · 压缩前 150K token");
     expect(compactionLabel({ trigger: "idle" })).toBe("以上内容已压缩 · 空闲时");
     expect(compactionLabel({ trigger: "weird" })).toBe("以上内容已压缩");
     expect(compactionLabel(undefined)).toBe("以上内容已压缩");
-    expect(formatTokens(8500)).toBe("8,500");
+    expect(formatTokens(8500)).toBe("8.5K");
   });
 
   it("folds the command, the boundary and the summary into one", () => {
@@ -102,13 +103,42 @@ describe("the divider", () => {
     expect(ls[1].kind === "compact" && ls[1].item.id).toBe("n6#0");
   });
 
+  it("keeps a pending /compact after the finished answer and before the live placeholder", () => {
+    const reply = a(4, "Done.");
+    const exchange = [u(1, "Check this"), tool(2, "x"), res(3, "x"), reply];
+    const command = notice(5, COMMAND_TEXT);
+    const [finished] = chatLines(exchange);
+    const lines = chatLines([...exchange, command], { live: true });
+    expect(lines).toEqual([
+      finished,
+      { kind: "notice", id: command.id, item: command },
+      expect.objectContaining({ kind: "segment", id: "live", live: true, seg: expect.objectContaining({ steps: [] }) }),
+    ]);
+    expect(chatLines([...exchange, command])).toEqual(lines.slice(0, 2));
+    expect(chatLines([...exchange, command, boundary(6, { trigger: "manual" })])).toEqual([
+      finished,
+      expect.objectContaining({ kind: "compact", id: "n6#0" }),
+    ]);
+  });
+
+  it("keeps a pending /compact and its live placeholder outside a finished supervision round", () => {
+    const input = { ...u(1, "Check the status"), injected: { kind: "system", state: "supervise", line: "Check the status" } } satisfies Item;
+    const command = notice(2, COMMAND_TEXT);
+    const lines = chatLines([input, command], { background: true, live: true });
+    expect(lines).toEqual([
+      expect.objectContaining({ kind: "supervision", live: false }),
+      { kind: "notice", id: command.id, item: command },
+      expect.objectContaining({ kind: "segment", id: "live", live: true }),
+    ]);
+  });
+
   it("takes in the command claude -p writes after the boundary (#1865)", () => {
     // The order a /compact sent to an idle claude -p left in a real transcript: boundary, summary, command, note.
     const ls = chatLines([u(1, "hi"), a(2, "done"), boundary(3, { trigger: "manual", pre_tokens: 89119 }), notice(4, "已从压缩的上下文继续"),
       notice(5, "压缩上下文"), notice(6, "Compacted")]);
     expect(ls.map((l) => l.kind)).toEqual(["segment", "compact"]);
     expect(ls[1].kind === "compact" && ls[1].item.compact?.notes).toEqual(["上下文已压缩", "已从压缩的上下文继续", "压缩上下文", "Compacted"]);
-    expect(ls[1].kind === "compact" && compactionLabel(ls[1].item.compact)).toBe("以上内容已压缩 · 手动 · 压缩前 8.9 万 token");
+    expect(ls[1].kind === "compact" && compactionLabel(ls[1].item.compact)).toBe("以上内容已压缩 · 手动 · 压缩前 89.1K token");
   });
 
   it("stays a step of the work when compacted in the middle of it", () => {

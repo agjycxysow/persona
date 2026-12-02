@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -29,7 +30,12 @@ var mainOnlySignals = []string{sigFailed, sigStarted, sigEscalated, sigLeaderStu
 // notices. Without that explicit legacy target, all of them stay with main for new assistant-dispatched work (#5732).
 var backgroundSignals = []string{sigReview, sigReviewNudge, sigIdle, sigUnjudged, sigNeedsYou, sigStalled, sigNoProgress, sigTimedOut, sigAllStopped, sigInterrupted,
 	sigPRConflict, sigDraftPR, sigPRMerged, sigReport, sigOrphaned, sigRecovered, sigAsk, sigDecide, sigDecisionReply, sigRecheck, sigUndecidable, sigDeliveryHold, sigCardlessWait,
-	sigOwnerCannot, sigParkedDue, sigParkedSummary, sigParkDecided, sigInbox, sigNeedsUserExternalInfo, sigOwnerPresent, sigOverdue, sigCheck}
+	sigOwnerCannot, sigParkedDue, sigParkedSummary, sigParkDecided, sigInbox, sigNeedsUserExternalInfo, sigOwnerPresent, sigOverdue, sigCheck,
+	sigStuck, sigStuckEscalated}
+
+// senderSignals go straight back to the conversation whose own call they answer, whichever it is (digestTo): an
+// agent_send batch's settled replies wake the conversation that sent it (#19452), a background round included.
+var senderSignals = []string{sigAgentSendReplies}
 
 // roundConnectorTools are the round's tools that come with the Lark extension (lark_search) or the lark-cli connector
 // (larkcli_search) rather than the assistant's own list.
@@ -123,7 +129,7 @@ func roundMessage(lang string) string {
 		{N: 1, Question: "Which branch", Choice: "main", When: "11-16 10:00", Source: prompts.TodoDecisionThread}}})
 	parked := &prompts.SuperviseParked{Reason: "the upstream release", WaitingOn: "external_event", Until: "11-18 09:00", Count: 1, Left: 2}
 	var entries []prompts.SuperviseEntry
-	for i, kind := range backgroundSignals {
+	for i, kind := range append(slices.Clone(backgroundSignals), senderSignals...) {
 		e := prompts.SuperviseEntry{ID: "t" + string(rune('a'+i)), Title: "Example task", Kind: kind, Link: "https://hub.example.com/t",
 			DoneWhen: []string{"the PR is merged"}, Machine: "box", Session: "s1", Last: "Pushed the fix.", Round: 1,
 			Asked: "fix the login page", AskedAt: "11-16", LastReview: review}
@@ -164,6 +170,8 @@ func roundMessage(lang string) string {
 		case sigInbox:
 			e.Inbox = &prompts.SuperviseInbox{Item: "in1", Title: "Release thread", Sender: "A colleague", Preview: "Is it out?",
 				Count: 2, URL: "https://github.com/example/repo/issues/2", ToAgent: "sent"}
+		case sigAgentSendReplies:
+			e.Detail = "Example Agent (box/s1): replied"
 		case sigNeedsUserExternalInfo:
 			e.ExternalInfo = &prompts.NeedsUserExternalInfo{Language: lang, Source: "PR status", Summary: "PR #12 merged",
 				PendingQuestion: "Merge PR #12 now?", PendingRecommend: "Merge after review"}
@@ -255,8 +263,8 @@ func TestRoundListsTheToolsItsMessageNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range regexp.MustCompile(`eq \$e\.Kind "([a-z_]+)"`).FindAllStringSubmatch(string(template), -1) {
-		if !slices.Contains(backgroundSignals, m[1]) && !slices.Contains(mainOnlySignals, m[1]) {
-			t.Errorf("the supervision message words signal %s, which backgroundSignals and mainOnlySignals leave out", m[1])
+		if !slices.Contains(backgroundSignals, m[1]) && !slices.Contains(mainOnlySignals, m[1]) && !slices.Contains(senderSignals, m[1]) {
+			t.Errorf("the supervision message words signal %s, which backgroundSignals, mainOnlySignals and senderSignals leave out", m[1])
 		}
 	}
 	for _, lang := range []string{answerLanguage("zh-Hans"), answerLanguage("en"), answerLanguage("ja"), "Japanese"} {
@@ -432,7 +440,7 @@ func TestRemedyToolsRefuseTheBackgroundSupervisor(t *testing.T) {
 // The background supervisor asks the owner with task_review needs_user, the way its instructions say, with the tools a
 // round lists: the task waits for the owner, the main conversation gets the escalated entry, and the answer never sends
 // the background supervisor to ask_user, which a round does not list. With the Lark bot on the owner gets one
-// conclusion card with the recommendation; with it off no card goes out, and the answer has the background supervisor
+// decision card with the recommendation; with it off no card goes out, and the answer has the background supervisor
 // tell the owner in its own answer.
 func TestBackgroundRoundAsksTheOwnerWithNeedsUser(t *testing.T) {
 	if !slices.Contains(roundToolNames, "task_review") || !slices.Contains(roundToolNames, "notify_user") {
@@ -481,13 +489,15 @@ func TestBackgroundRoundAsksTheOwnerWithNeedsUser(t *testing.T) {
 			if st := todoNow(s, todo.ID).Supervision.State; st != reviewNeedsUser {
 				t.Fatalf("the task's state is %q, not %q", st, reviewNeedsUser)
 			}
-			const conclusion = "结论：" // i18n-ignore: the conclusion card's own words
 			if bot {
-				waitFor(t, "the conclusion card", func() bool { return len(cardsWith(posts(), conclusion)) == 1 })
-				card := cardsWith(posts(), conclusion)[0]
+				// The decision card's header, in the bots' language, from the same string decisionConclusionCard uses
+				// (#19420 gave decisions their own header).
+				decision := i18n.T(s.botLang(context.Background()), "assistant-reports.decision_title", i18n.Args{"task": ""})
+				waitFor(t, "the decision card", func() bool { return len(cardsWith(posts(), decision)) == 1 })
+				card := cardsWith(posts(), decision)[0]
 				for _, want := range []string{"Roll out to 10% first or to everyone", "10% first"} {
 					if !strings.Contains(card, want) {
-						t.Errorf("the conclusion card lacks %q:\n%s", want, card)
+						t.Errorf("the decision card lacks %q:\n%s", want, card)
 					}
 				}
 				if !strings.Contains(res, "Don't ask them again") {

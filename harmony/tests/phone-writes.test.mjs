@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {native, makeClient, permission, waitFor} from './support/device-runtime.mjs';
+import { testFixture } from './support/test-resources.mjs';
 const {DeviceFeatures}=await import('../entry/src/main/ets/models/DeviceFeatures.ets');
+const createDevice = testFixture(DeviceFeatures, device => device.background());
+
 const {prepareContactWrite,prepareCalendarWrite,searchNativePlaces}=await import('../entry/src/main/ets/platform/NativePhoneWrites.ets');
 const clone=value=>JSON.parse(JSON.stringify(value));
 function data() {
@@ -19,7 +22,7 @@ function data() {
   native.geoLocationManager.getCurrentLocation=async()=>{throw new Error('A place search must not read current position')};
   return state;
 }
-async function bound(){const fixture=makeClient(),confirmations=[],device=new DeviceFeatures();device.bind(fixture.model,{},(title,message,approve,deny)=>confirmations.push({title,message,approve,deny}));await device.sync();return {fixture,confirmations,device};}
+async function bound(){const fixture=makeClient(),confirmations=[],device=createDevice();device.bind(fixture.model,{},(title,message,approve,deny)=>confirmations.push({title,message,approve,deny}));await device.sync();return {fixture,confirmations,device};}
 const results=(transport,id)=>transport.sent.filter(frame=>frame.type==='tool_result'&&frame.call_id===id);
 function call(device,id,name,args){device.receive(JSON.stringify({type:'tool_call',call_id:id,name,args}));}
 const person=()=>({id:7,key:'key-7',name:{fullName:'Ada Example',givenName:'Ada',familyName:'Example'},organization:{name:'Synthetic company'},phoneNumbers:[{phoneNumber:'123-456',labelName:'work'}],emails:[],portrait:{uri:'unchanged-owned-portrait'}});

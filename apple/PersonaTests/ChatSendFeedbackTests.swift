@@ -467,7 +467,10 @@ struct ChatSendFeedbackTests {
             try await http.handle(req)
         }
         let transport = try #require(hub.client.transport)
-        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "send-feedback-groups-\(UUID().uuidString)"))
+        let model = AppModel(
+            stateFolder: FileManager.default.temporaryDirectory.appending(path: "send-feedback-groups-\(UUID().uuidString)"),
+            readHubRegistry: { .registry(HubRegistry()) }
+        )
         model.forgetRestoredForTests()
         let sockets = SendReceiptsTests.Sockets()
         model.linkHooksForTests = (transport: transport, socket: { sockets.make() })
@@ -475,6 +478,7 @@ struct ChatSendFeedbackTests {
         model.buildLinks()
         defer { withExtendedLifetime(model) {} }
         for link in model.links { link.live.connect(.demo) }
+        #expect(sockets.all.count == 2)
         let home = try #require(sockets.all.first), other = try #require(sockets.all.last)
         home.deliver?(Data(Self.trustingHello.utf8))
         other.deliver?(Data(Self.trustingHello.utf8))

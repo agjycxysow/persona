@@ -79,12 +79,12 @@ export struct TaskStartupQuestionCard {
         Row({space:Tokens.gap}) {
           ForEach(this.question.choices,(choice:string)=>{
             Row() { this.answer(choice,this.question.attempt) }.layoutWeight(1).justifyContent(FlexAlign.Start)
-          },(choice:string)=>JSON.stringify([this.question.attempt,choice]))
+          },(choice:string)=> this.question.attempt + ':' + choice)
         }.width('100%')
       } else {
         ForEach(this.question.choices,(choice:string)=>{
           this.answer(choice,this.question.attempt)
-        },(choice:string)=>JSON.stringify([this.question.attempt,choice]))
+        },(choice:string)=> this.question.attempt + ':' + choice)
       }
       if (this.question.screen) {
         Row() {

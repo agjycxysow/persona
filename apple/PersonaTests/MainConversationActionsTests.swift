@@ -57,9 +57,9 @@ struct MainConversationActionsTests {
     }
 
     @Test func dividerTitle() {
-        #expect(Compaction(trigger: "manual", preTokens: 181_234).dividerTitle == "以上内容已压缩 · 手动 · 压缩前 18.1 万 token")
-        #expect(Compaction(trigger: "auto", preTokens: 150_000).dividerTitle == "以上内容已压缩 · 自动 · 压缩前 15 万 token")
-        #expect(Compaction(trigger: nil, preTokens: 8_500).dividerTitle == "以上内容已压缩 · 压缩前 8,500 token")
+        #expect(Compaction(trigger: "manual", preTokens: 181_234).dividerTitle == "以上内容已压缩 · 手动 · 压缩前 181K token")
+        #expect(Compaction(trigger: "auto", preTokens: 150_000).dividerTitle == "以上内容已压缩 · 自动 · 压缩前 150K token")
+        #expect(Compaction(trigger: nil, preTokens: 8_500).dividerTitle == "以上内容已压缩 · 压缩前 8.5K token")
         #expect(Compaction().dividerTitle == "以上内容已压缩")
     }
 

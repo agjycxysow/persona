@@ -1,7 +1,19 @@
 package persona.core.contracts.api
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import persona.core.contracts.Session
 
 /** Filters must be repeated unchanged while following a frozen page or delta cursor. */
@@ -26,6 +38,45 @@ data class SessionListFilter(
     fun forHub(namespace: String?) = copy(hiddenBotmuxHubs = if (namespace in hiddenBotmuxHubs) setOf(null) else emptySet())
 }
 
+/** One space in the hub-computed Agents list order (`space_order`, #19150): computer + group id (`""` for no space). */
+@Serializable
+data class SpaceOrderRef(
+    @SerialName("machine_id") val machineId: String,
+    val id: String,
+)
+
+/**
+ * Decodes `space_order` tolerantly: an invalid or unexpected shape drops only the order (returning null) rather than
+ * discarding an otherwise valid session page (matching iOS `SessionListPage`).
+ */
+object LenientSpaceOrderSerializer : KSerializer<List<SpaceOrderRef>?> {
+    private val delegate = ListSerializer(SpaceOrderRef.serializer())
+    override val descriptor: SerialDescriptor = delegate.descriptor.nullable
+
+    override fun deserialize(decoder: Decoder): List<SpaceOrderRef>? {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return runCatching { decoder.decodeSerializableValue(delegate) }.getOrNull()
+        val array = jsonDecoder.decodeJsonElement() as? JsonArray ?: return null
+        val out = ArrayList<SpaceOrderRef>(array.size)
+        for (item in array) {
+            val obj = item as? JsonObject ?: return null
+            val machineId = (obj["machine_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            out += SpaceOrderRef(machineId = machineId, id = id)
+        }
+        return out
+    }
+
+    override fun serialize(encoder: Encoder, value: List<SpaceOrderRef>?) {
+        val jsonEncoder = encoder as? JsonEncoder
+        if (value == null) {
+            if (jsonEncoder != null) jsonEncoder.encodeJsonElement(JsonNull) else encoder.encodeNull()
+            return
+        }
+        encoder.encodeSerializableValue(delegate, value)
+    }
+}
+
 @Serializable
 data class SessionListPage(
     val sessions: List<Session> = emptyList(),
@@ -34,6 +85,9 @@ data class SessionListPage(
     @SerialName("next_cursor") val nextCursor: String? = null,
     val revision: String = "",
     val total: Int = 0,
+    @SerialName("space_order")
+    @Serializable(with = LenientSpaceOrderSerializer::class)
+    val spaceOrder: List<SpaceOrderRef>? = null,
 )
 
 @Serializable
@@ -50,6 +104,8 @@ data class SessionListCounts(
      */
     @SerialName("background_waiting") val backgroundWaiting: Int = 0,
     @SerialName("pane_source") val paneSource: Map<String, Int> = emptyMap(),
+    /** How many of [state]'s unread sessions were introduced by an agent (`sessions_agent_introduced`); 0 from older hubs. */
+    @SerialName("agent_introduced_unread") val agentIntroducedUnread: Int = 0,
 )
 
 /** An older hub cannot serve bounded lists; callers may use its legacy list API. */

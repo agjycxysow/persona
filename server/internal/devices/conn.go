@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // A machine's connection to its node, over one of its paths at a time (paths.go): the run loop picks the best
@@ -296,6 +299,10 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		"file.copy":              true,
 		"file.zip":               true,
 		nodeproto.StopIfIdle:     true,
+		"usage.windows.refresh":  true,
+	}
+	for _, rm := range devicewire.ReadCallMethods() {
+		peer.Cancels[rm] = true
 	}
 	// Every event goes on to the hub, the forwarded ports' bytes among them (the hub is their end, ports.go there).
 	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel}
@@ -339,20 +346,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			m.mu.Unlock()
 			return
 		}
-		// Close does not wait for an admitted callback: finish it before detach, or drop it when it arrives after.
-		select {
-		case <-peer.Done():
-			return
-		default:
-		}
-		m.eventRetire.Lock()
-		defer m.eventRetire.Unlock()
-		select {
-		case <-peer.Done():
-			return
-		default:
-		}
-		m.onEvent(event, params)
+		m.dispatchPeerEvent(peer, event, params)
 	}
 	// The node's answer to rpc.lanes can come after the wait for it ran out: the switch happens then, said here.
 	var lanesLate atomic.Int32 // 1: the wait ran out; 2: said
@@ -367,10 +361,10 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	// The engine first. An explicit reload refusal or closed handshake is retried; old nodes keep their fallback.
 	err = m.useEngine(ictx, peer)
 	if !handshakeInterrupted(err) {
-		err = peer.Call(ictx, "node.info", nodeproto.NodeInfoQuery{
+		c.info, err = buswire.Call(ictx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{
 			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing},
 			RouteEpochPrefix: m.d.routeEpochs.prefixID(),
-		}, &c.info)
+		})
 	}
 	if off := m.lanesOff(); err == nil && nodeHas(c.info, nodeproto.NodeLanes) && !off.IsZero() {
 		m.d.logf("[%s] lanes over %s: not asked until %s (frames broke this computer's connections)", m.cfg.ID, via, off.Format(time.TimeOnly))
@@ -511,11 +505,8 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		if nodeHas(info, nodeproto.NetTunnel) {
 			m.fetchNetExposed(sctx, c.peer)
 		}
-		var list struct {
-			Sessions []proto.Session `json:"sessions"`
-		}
 		snapshot := &sessionSnapshot{peer: c.peer, revision: m.sessionsRevision()}
-		if err := c.peer.Call(ctx, "sessions.list", map[string]any{}, &list); err == nil {
+		if list, err := buswire.Call(ctx, c.peer, devicewire.SessionsListMethod, buswire.None{}); err == nil {
 			m.acceptSessionsList(snapshot, list.Sessions, true)
 			updates = true
 		}
@@ -540,7 +531,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	}
 	var refused []string
 	for id, since := range rewatch {
-		if c.peer.Call(ctx, "session.watch", map[string]any{"session_id": id, "since_seq": since}, nil) == nil {
+		if _, err := buswire.Call(ctx, c.peer, devicewire.SessionWatchMethod, devicewire.SessionWatchParams{SessionID: wireids.SessionID(id), SinceSeq: since}); err == nil {
 			m.mu.Lock()
 			if m.followed[id] {
 				delete(m.unsettled, id) // a Follow that failed is taken now
@@ -607,7 +598,7 @@ func (m *Machine) rewatchRefused(ctx context.Context, peer *rpc.Peer, ids []stri
 			if !want {
 				continue
 			}
-			if err := peer.Call(ctx, "session.watch", map[string]any{"session_id": id, "since_seq": since}, nil); err != nil {
+			if _, err := buswire.Call(ctx, peer, devicewire.SessionWatchMethod, devicewire.SessionWatchParams{SessionID: wireids.SessionID(id), SinceSeq: since}); err != nil {
 				if ctx.Err() != nil {
 					return
 				}
@@ -987,9 +978,8 @@ func (m *Machine) retryClaudeVersion(ctx context.Context, peer *rpc.Peer) {
 			return
 		case <-time.After(waits[min(i, len(waits)-1)]):
 		}
-		var info proto.NodeInfo
 		cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		err := peer.Call(cctx, "node.info", map[string]any{}, &info)
+		info, err := buswire.Call(cctx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{})
 		cancel()
 		if err != nil || info.ClaudeVersion == "" {
 			continue

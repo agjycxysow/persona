@@ -165,7 +165,7 @@ export struct AgentStartPicker {
       ForEach(this.groupItems(group),(o:LaunchChoice,i:number) => {
         if (i) this.divider(folder ? 41 : 14)
         this.item(o,folder)
-      },(o:LaunchChoice,i:number) => JSON.stringify([i,o.id,o.title,o.detail,o.description,o.disabled]))
+      },(o:LaunchChoice,i:number) => String(i) + ':' + o.id + ':' + o.title + ':' + o.detail + ':' + o.description + ':' + String(o.disabled))
     }.width('100%').backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).clip(true)
   }
   build() {
@@ -212,7 +212,7 @@ export struct AgentStartPicker {
                 this.optionGroup('models',false)
               }.width('100%')
             }
-          } else ForEach(this.filtered,(o:LaunchChoice) => { ListItem() { this.item(o,false) } },(o:LaunchChoice) => JSON.stringify([o.id,o.title,o.detail,o.disabled]))
+          } else ForEach(this.filtered,(o:LaunchChoice) => { ListItem() { this.item(o,false) } },(o:LaunchChoice) => o.id + ':' + o.title + ':' + o.detail + ':' + String(o.disabled))
           if (this.kind === 'model' && this.manual && !this.query.trim() && !this.choices.locked) ListItem() {
             Column({space:7}) {
               Row({space:10}) {

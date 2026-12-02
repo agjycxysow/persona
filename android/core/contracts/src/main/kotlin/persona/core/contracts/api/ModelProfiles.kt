@@ -55,6 +55,7 @@ data class ModelProfileTier(
     @SerialName("speed") val speed: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     @SerialName("description") val description: String? = null,
+    @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("launcher", launcher)
@@ -65,6 +66,7 @@ data class ModelProfileTier(
         speed?.trim()?.takeIf { it.isNotEmpty() && it != "standard" }?.let { put("speed", it) }
         permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
         description?.takeIf(String::isNotBlank)?.let { put("description", it) }
+        orchestrator?.normalized()?.let { put("orchestrator", it.toJson()) }
     }
 }
 
@@ -98,6 +100,8 @@ data class ModelProfile(
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("active") val active: Boolean = false,
     @SerialName("changes") val changes: List<String> = emptyList(),
+    @SerialName("purposes_resolved") val purposesResolved: Map<String, ResolvedBinding> = emptyMap(),
+    @SerialName("tiers_resolved") val tiersResolved: Map<String, ResolvedBinding> = emptyMap(),
 ) {
     val displayName: String get() = name.ifBlank { id }
 }
@@ -134,6 +138,7 @@ data class ModelProfileSaveInput(
     val launchers: Map<String, ModelProfileLauncherModels>? = null,
     val tiers: Map<String, ModelProfileTier>? = null,
     val capture: Boolean = false,
+    val pinResolved: Boolean = false,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("revision", revision)
@@ -147,6 +152,7 @@ data class ModelProfileSaveInput(
                         binding.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
                         binding.effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
                         binding.permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
+                        binding.orchestrator?.normalized()?.let { put("orchestrator", it.toJson()) }
                     })
                 }
             })
@@ -162,6 +168,7 @@ data class ModelProfileSaveInput(
             })
         }
         if (capture) put("capture", true)
+        if (pinResolved) put("pin_resolved", true)
     }
 
     companion object {
@@ -176,6 +183,7 @@ data class ModelProfileSaveInput(
                 name = name.trim(),
                 description = description?.trim().orEmpty(),
                 capture = true,
+                pinResolved = true,
             )
     }
 }

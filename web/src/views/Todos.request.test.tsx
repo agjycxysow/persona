@@ -37,7 +37,21 @@ const graphLoaded = () => vi.waitFor(async () => {
   await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
   expect(host.querySelector("[data-graph]")).not.toBeNull();
 });
-const option = (label: string) => [...host.querySelectorAll<HTMLElement>("[role=radio]")].find((b) => b.textContent?.trim() === label);
+// The grouping is one button naming it, its menu the choices (D-5): each choice with whether it is the current one (the
+// menu closed again), and picking one through the menu
+const groupings = async () => {
+  const trigger = host.querySelector<HTMLButtonElement>("[data-testid=todos-grouping-trigger]")!;
+  await act(async () => trigger.click());
+  const items = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].map((b) => [b.textContent?.trim(), b.getAttribute("aria-checked")]);
+  await act(async () => trigger.click());
+  return Object.fromEntries(items) as Record<string, string | undefined>;
+};
+const chooseGrouping = async (label: string) => {
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=todos-grouping-trigger]")!.click());
+  const item = [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find((b) => b.textContent?.trim() === label);
+  expect(item, label).toBeTruthy();
+  await act(async () => item!.click());
+};
 const detail = () => host.querySelector<HTMLElement>('[data-testid="todos-detail-column"]')!;
 
 beforeEach(async () => {
@@ -61,7 +75,7 @@ describe("To-dos grouped by request", () => {
   it("replaces the list with the graph, without search, and gives the detail column to the page only once a piece is picked", async () => {
     expect(host.querySelector("[data-graph]")).toBeNull();
     expect(host.querySelector('input[type="search"], input[placeholder]')).not.toBeNull();
-    await act(async () => option(t("todos.grouping_request"))!.click());
+    await chooseGrouping(t("todos.grouping_request"));
     expect(localStorage.getItem("persona.todos.grouping")).toBe("request");
     await graphLoaded();
     expect(host.querySelector('[data-request="todo:req"]')).not.toBeNull();
@@ -82,7 +96,7 @@ describe("To-dos grouped by request", () => {
     await act(async () => root.render(<div />));
     await act(async () => root.render(<TodosView />));
     await graphLoaded();
-    expect(option(t("todos.grouping_request"))!.getAttribute("aria-checked")).toBe("true");
+    expect((await groupings())[t("todos.grouping_request")]).toBe("true");
   });
 
   it("is offered only while some request is in pieces; a saved choice goes by status meanwhile and comes back", async () => {
@@ -90,14 +104,15 @@ describe("To-dos grouped by request", () => {
     seed({ todos: [todo("a", "Buy milk"), todo("b", "Renew the passport")] });
     await act(async () => root.render(<div />));
     await act(async () => root.render(<TodosView />));
-    expect(option(t("todos.grouping_request"))).toBeUndefined();
-    expect(option(t("todos.grouping_status"))!.getAttribute("aria-checked")).toBe("true");
+    const choices = await groupings();
+    expect(choices[t("todos.grouping_request")]).toBeUndefined();
+    expect(choices[t("todos.grouping_status")]).toBe("true");
     expect(host.querySelector("[data-graph]")).toBeNull();
     expect(localStorage.getItem("persona.todos.grouping")).toBe("request");
     seed({ todos: TODOS });
     await act(async () => root.render(<div />));
     await act(async () => root.render(<TodosView />));
     await graphLoaded();
-    expect(option(t("todos.grouping_request"))!.getAttribute("aria-checked")).toBe("true");
+    expect((await groupings())[t("todos.grouping_request")]).toBe("true");
   });
 });

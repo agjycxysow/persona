@@ -153,15 +153,17 @@ class SettingsGroupsShotsTest {
         // 1. The current assistant's: its head, its rows in their order, its footnote.
         rule.onNodeWithText("助手的设置").assertExists()
         rule.onNodeWithText("只显示「助手」自己的内容。要改别的助手，先切换过去。").assertExists()
-        val first = listOf("模型", "助手资料", "连接器", "扩展", "Agent")
+        val first = listOf("模型", "助手资料", "常用提示词", "连接器", "扩展", "Agent")
         first.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
-        // 2. This device's, then 3. the hub's, with the footnote that says neither is an assistant's.
+        // 2. This device's (aligned with Web General/Appearance/Advanced + mobile rows), then 3. the hub's.
         assertTrue(top("Agent") < top("这台设备"))
-        val device = listOf("这台设备", "外观", "通知与后台", "翻译", "存储空间", "关于与更新")
+        val device = listOf("这台设备", "通用", "外观", "通知与后台", "默认数字助理", "存储空间", "高级")
         device.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
-        assertTrue(top("存储空间") < top("Hub"))
-        val hub = listOf("Hub", "连接", "Hub 连接", "Hub 版本", "助手", "形象", "设备")
+        assertTrue(top("高级") < top("Hub"))
+        val hub = listOf("Hub", "连接", "Hub 连接", "Hub 版本", "形象")
         hub.zipWithNext().forEach { (a, b) -> assertTrue("$a before $b", top(a) < top(b)) }
+        assertEquals(0, rule.onAllNodesWithText("助手").fetchSemanticsNodes().size)
+        assertEquals(0, rule.onAllNodesWithText("设备").fetchSemanticsNodes().size)
         rule.onNodeWithText("这两组和当前是哪个助手无关。").assertExists()
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             style = s; dark = d
@@ -198,10 +200,11 @@ class SettingsGroupsShotsTest {
     @Test fun formerFullNamesSearchTheirGroupedHomeEntries() {
         show()
         for ((query, entry) in listOf("模型供应商" to "模型", "Claude Code 设置" to "Agent", "后台保活" to "通知与后台",
-            "悬浮胶囊" to "通知与后台", "检查更新" to "关于与更新", "连接诊断" to "连接")) {
+            "悬浮胶囊" to "通知与后台", "检查更新" to "关于与更新", "连接诊断" to "连接",
+            "提示词" to "常用提示词", "语言" to "语言", "设备" to "设备", "助手管理" to "高级")) {
             rule.onNode(hasSetTextAction()).performTextClearance()
             rule.onNode(hasSetTextAction()).performTextInput(query)
-            rule.onNodeWithText(entry).assertExists()
+            rule.onNode(hasText(entry) and hasClickAction() and !hasSetTextAction()).assertExists()
         }
     }
 

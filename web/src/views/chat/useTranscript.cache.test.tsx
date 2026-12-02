@@ -6,7 +6,7 @@ import { clearFeedCache, FEED_CACHE_MAX_BYTES, feedCacheScope, readFeedCache, re
 import { getState, markConversationDeleted, type listenSession, type ItemsEvent } from "../../lib/store";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import type { Item, ItemsPage } from "../../lib/types";
-import { FEED_CACHE_SAVE_MS, useTranscript, type Transcript } from "./useTranscript";
+import { FEED_CACHE_SAVE_MS, resetStalePullsForTests, useTranscript, type Transcript } from "./useTranscript";
 
 interface Pending {
   path: string;
@@ -50,6 +50,7 @@ const push = (page: Partial<ItemsEvent>) => act(() => listener!.items!(page as I
 const ids = () => shown.items.map((row) => row.id);
 
 beforeEach(() => {
+  resetStalePullsForTests();
   resetManagerChoice();
   Object.assign(getState(), { assistant: null });
   localStorage.clear();
@@ -114,6 +115,45 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items[0].text).toBe("Updated question");
     expect(shown.items[1].text).toBe("Pushed answer");
     expect(readFeedCache(scope)?.items.map((row) => row.text)).toEqual(["Updated question", "Pushed answer", "live"]);
+  });
+
+  it("does not cache a gapped pending push during initial read and heals it via after_seq", async () => {
+    vi.useFakeTimers();
+    render();
+    // Push arrives while readPage() is in flight, skipping seq 12..13.
+    push({ items: [item("later-q", 15, "Later Q", "user"), item("later-a", 16, "Later A")], history: "v1", from_seq: 13, to_seq: 16 });
+    await answer({ items: [item("question", 10, "Question", "user"), item("answer", 11, "Answer")], history: "v1", has_more: true, to_seq: 11 });
+    expect(ids()).toEqual(["question", "answer", "later-q", "later-a"]);
+    expect(readFeedCache(scope)).toBeNull();
+
+    await act(async () => void vi.advanceTimersByTime(1500));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("after_seq=11");
+    await answer({ items: [item("mid-q", 12, "Mid Q", "user"), item("mid-a", 13, "Mid A")], history: "v1", to_seq: 14 });
+    expect(ids()).toEqual(["question", "answer", "mid-q", "mid-a", "later-q", "later-a"]);
+
+    await act(async () => void vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100));
+    expect(readFeedCache(scope)?.items.map((row) => row.id)).toEqual(["mid-q", "mid-a", "later-q", "later-a"]);
+  });
+
+  it("does not re-save a cached hole past page to_seq and schedules gap fill", async () => {
+    vi.useFakeTimers();
+    writeFeedCache(scope, saved({
+      items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer"), item("stale-later", 15, "Stale later")],
+    }));
+    render();
+    await answer({ items: [item("question", 10, "Question", "user"), item("answer", 11, "Answer")], history: "v1", has_more: true, to_seq: 11 });
+    expect(readFeedCache(scope)?.items.find((row) => row.id === "answer")?.text).toBe("Cached answer");
+
+    await act(async () => void vi.advanceTimersByTime(1500));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("after_seq=11");
+    await answer({ items: [item("mid-q", 12, "Mid Q", "user"), item("mid-a", 13, "Mid A")], history: "v1", to_seq: 15 });
+    expect(ids()).toEqual(["question", "answer", "mid-q", "mid-a", "stale-later"]);
+
+    await act(async () => void vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100));
+    expect(readFeedCache(scope)?.items.map((row) => row.id)).toEqual(["question", "answer", "mid-q", "mid-a", "stale-later"]);
+    expect(readFeedCache(scope)?.items.find((row) => row.id === "answer")?.text).toBe("Answer");
   });
 
   it.each([
@@ -296,6 +336,84 @@ describe("main conversation first-screen cache", () => {
     expect(ids()).toEqual([]);
     await answer({ items: [item("other-session", 1)] });
     expect(ids()).toEqual(["other-session"]);
+  });
+
+  it("does not merge a pre-page replay without the pending history token into a replacement", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    expect(calls).toHaveLength(1); // the replacement's newest page is still on its way
+    // An older node's backlog carries no history token: this pre-page replay still describes the superseded file.
+    push({ items: [item("old-opening", 1, "Old opening"), item("old-tail", 2, "Old tail")], from_seq: 0, to_seq: 11, has_more: true });
+    expect(ids()).toEqual(["question", "answer"]); // the kept view must not change while replacing
+    await answer({ items: [item("new-history", 1)], history: "v2", has_more: false, to_seq: 1 });
+    expect(ids()).toEqual(["new-history"]);
+    expect(shown.history).toBe("v2");
+  });
+
+  it("drops every chunk of a split untagged backlog while a replacement is in flight", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    expect(calls).toHaveLength(1); // the replacement's newest page is still on its way
+    // A span-less node's oversized backlog is split at the 512 KiB frame budget. Every chunk keeps
+    // backlog=true, but only the first carries has_more; no chunk names a history. Both describe the
+    // superseded file, so neither may reach the replacement's pending pushes.
+    push({ items: [item("old-opening", 1, "Old opening")], backlog: true, has_more: true });
+    push({ items: [item("old-tail", 2, "Old tail")], backlog: true });
+    expect(ids()).toEqual(["question", "answer"]); // the kept view must not change while replacing
+    await answer({ items: [item("new-history", 1)], history: "v2", has_more: false, to_seq: 1 });
+    expect(ids()).toEqual(["new-history"]); // the continuation chunk must not merge in as a pending push
+    expect(shown.history).toBe("v2");
+  });
+
+  it("accepts split continuation chunks that carry the pending history token", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    // A modern node tags every split chunk with the span: the same backlog flag is safe to accept here.
+    push({ items: [item("replay-head", 1, "Replay head")], history: "v2", backlog: true, has_more: false, from_seq: 0, to_seq: 1 });
+    push({ items: [item("replay-tail", 2, "Replay tail")], history: "v2", backlog: true, from_seq: 1, to_seq: 2 });
+    await answer({ items: [item("new-history", 3, "New history")], history: "v2", has_more: false, to_seq: 3 });
+    expect(ids()).toEqual(["replay-head", "replay-tail", "new-history"]);
+    expect(shown.history).toBe("v2");
+  });
+
+  it("still buffers live pushes without the backlog flag during a replacement", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    // A live push frame carries neither backlog nor has_more: it is a genuine new item, not a replay.
+    push({ items: [item("live-late", 5, "Live late item")], to_seq: 5 });
+    await answer({ items: [item("new-history", 1, "New history")], history: "v2", has_more: false, to_seq: 1 });
+    expect(ids()).toEqual(["new-history", "live-late"]);
+  });
+
+  it("keeps the committed view when a history-less empty replay precedes a failed replacement read", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    // An empty pre-page replay from the old watch cannot stand in for the replacement's page.
+    push({ items: [], from_seq: 0, to_seq: 0, has_more: false });
+    await fail();
+    expect(ids()).toEqual(["question", "answer"]);
+    expect(shown.hasMore).toBe(true);
+  });
+
+  it("accepts a pre-page replay that carries the pending history token", async () => {
+    writeFeedCache(scope, saved());
+    render();
+    await answer({ items: saved().items, history: "v1", has_more: true, to_seq: 11 });
+    push({ items: [], history: "v2" });
+    push({ items: [item("replacement", 1)], history: "v2", from_seq: 0, to_seq: 1, has_more: false });
+    await fail();
+    expect(ids()).toEqual(["replacement"]);
+    expect(shown.history).toBe("v2");
   });
 
   it("drops an older page that resolves after a rewrite push but before effect cleanup", async () => {
@@ -618,7 +736,7 @@ describe("other chats' memory cache", () => {
   it("does not overwrite the cached page with a degraded partial durable fallback", async () => {
     writeFeedCache(scope, saved());
     render();
-    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true });
+    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true, fallback: true });
     expect(shown.partial).toBe(true);
     expect(shown.notLive).toBe(true);
     // Preserves the newer cached answer in storage instead of replacing it with the truncated partial page.
@@ -644,5 +762,35 @@ describe("recovering from a failed first read", () => {
     await fail();
     push({ items: [item("later", 30)], history: "v1", to_seq: 30, backlog: true, has_more: true });
     expect(ids()).toEqual(["later"]);
+  });
+
+  it("advances covered cursor on live pushes after a partial first read without false gaps", async () => {
+    vi.useFakeTimers();
+    render({ sid: "agent", main: false });
+    await answer({ items: [item("question", 10, "Question", "user")], has_more: true, history: "v1", to_seq: 10, partial: true, fallback: true });
+    push({ items: [item("a1", 11)], history: "v1", from_seq: 10, to_seq: 11 });
+    push({ items: [item("a2", 12)], history: "v1", from_seq: 11, to_seq: 12 });
+    await act(async () => void vi.advanceTimersByTime(1500));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("after_seq=12");
+    await answer({ items: [], history: "v1", to_seq: 12 });
+    expect(shown.partial).toBe(false);
+    expect(shown.notLive).toBe(false);
+  });
+
+  it("advances covered cursor and detects real gaps on live pushes after a failed first read", async () => {
+    vi.useFakeTimers();
+    render({ sid: "agent", main: false });
+    await fail();
+    push({ items: [item("u1", 1, "Hi", "user")], history: "v1", from_seq: 0, to_seq: 1 });
+    push({ items: [item("a1", 2)], history: "v1", from_seq: 1, to_seq: 2 });
+    await act(async () => void vi.advanceTimersByTime(1500));
+    expect(calls).toHaveLength(0);
+
+    push({ items: [item("a3", 6)], history: "v1", from_seq: 5, to_seq: 6 });
+    await act(async () => void vi.advanceTimersByTime(1500));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("after_seq=2");
+    expect((readMemoryPage(scope, "m", "agent")?.items ?? []).map((row) => row.id)).not.toContain("a3");
   });
 });

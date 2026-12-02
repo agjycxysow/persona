@@ -94,7 +94,7 @@ func (s core) workbenchNav(ctx context.Context, a *botcard.CardAction) *botcard.
 			s.workbenchBringCard(cctx, id)
 		}()
 		return toast("info", wbT(l, "opening"))
-	case "today", "inbox", "tasks", "home", "list":
+	case "today", "inbox", "tasks", "decisions", "home", "list":
 	default:
 		return toast("info", i18n.T(l, "assistant-feishu_cards.card_expired"))
 	}
@@ -118,6 +118,11 @@ func (s core) workbenchNav(ctx context.Context, a *botcard.CardAction) *botcard.
 			for i, c := range cards {
 				post(c, fallbacks[i])
 			}
+		case "decisions":
+			cards, fallbacks := s.h.DecisionGroupsCards(cctx)
+			for i, c := range cards {
+				post(c, fallbacks[i])
+			}
 		case "today":
 			post(s.todayCard(cctx))
 		case "inbox":
@@ -134,9 +139,10 @@ func wbNavButton(label, style, to string) botcard.Button {
 }
 
 // homeCard is the workbench: where messages go (its subtitle), what waits for the owner (each a row that brings its card
-// down), the agents at work (each a row that switches the chat to it), the Inbox and the day, the week's tokens, and one
-// row of buttons with a "more" menu for every other card and companion bot. said is the card without its "updated at"
-// note, to tell a redraw that would change nothing (boardPut).
+// down), the agents at work (each a row that switches the chat to it), the Inbox and the day, the week's tokens, one
+// row of buttons with a callback-only "more" menu for the other workbench views, and open_url link buttons for any
+// non-inbox companion bots. said is the card without its "updated at" note, to tell a redraw that would change nothing
+// (boardPut).
 func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (card *botcard.Card, fallback, said string) {
 	l, web := s.botLang(ctx), s.h.WebBase(ctx)
 	loc := s.h.Location(ctx)
@@ -234,7 +240,7 @@ func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (car
 	nav := func(key, to string) botcard.MenuItem {
 		return botcard.MenuItem{Label: wbT(l, key), Value: map[string]any{"to": to}}
 	}
-	menu := []botcard.MenuItem{nav("btn_today", "today")}
+	menu := []botcard.MenuItem{nav("btn_today", "today"), nav("btn_decisions", "decisions")}
 	if f.Agents {
 		menu = append(menu, nav("btn_agents", "agents"), nav("btn_start", "start"))
 	}
@@ -242,12 +248,12 @@ func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (car
 		menu = append(menu, nav("btn_main", "main"), nav("btn_new", "new"))
 	}
 	menu = append(menu, nav("btn_refresh", "refresh"))
+	card.Buttons(append(bs, botcard.Overflow(map[string]any{"a": "nav"}, menu...))...)
 	for i, b := range companions {
 		if i != inboxBot {
-			menu = append(menu, botcard.MenuItem{Label: strings.TrimSpace(b.Name), URL: b.Link})
+			card.Link(strings.TrimSpace(b.Name), b.Link)
 		}
 	}
-	card.Buttons(append(bs, botcard.Overflow(map[string]any{"a": "nav"}, menu...))...)
 	said = card.JSON()
 	card.Note(wbT(l, "home_note_pinned", i18n.Args{"time": now.In(loc).Format("15:04")}))
 	return card, s.h.ClipFallback(strings.TrimSpace(fb.String())), said

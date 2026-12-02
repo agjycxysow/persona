@@ -502,7 +502,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
                 aria-pressed={control === on}
                 onClick={() => setControl(on)}
                 className={cx(
-                  "h-7 whitespace-nowrap rounded-[7px] px-3 text-[12px] font-medium transition-colors",
+                  "h-7 whitespace-nowrap rounded-[6px] px-3 text-[12px] font-medium transition-colors",
                   control === on ? "bg-surface text-ink shadow-btn" : "text-ink-2 hover:text-ink",
                 )}
               >

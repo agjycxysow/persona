@@ -20,21 +20,21 @@ struct RuleSuggestionTests {
     """#
     private static let delegate = #"{"id":"rs_delegate","kind":"delegate","text":"You took the recommendation 3 times. Let Persona answer agents' own-call questions for you?","scope":{},"creates":"","setting":"agents.delegate","count":3}"#
 
-    private func suggestion(_ json: String) throws -> RuleSuggestion {
-        try JSON.decoder.decode(RuleSuggestion.self, from: Data(json.utf8))
+    private func suggestion(_ json: String) throws -> TodoDecisionRuleSuggestion {
+        try JSON.decoder.decode(TodoDecisionRuleSuggestion.self, from: Data(json.utf8))
     }
 
     // MARK: Reading
 
     @Test func aPlanATodoAndACardCarryIt() throws {
         let plan = try JSON.decoder.decode(TaskPlan.self, from: Data(#"{"id":"plan_1","conversation":"c1","tasks":[],"state":"open","suggestion":\#(Self.start)}"#.utf8))
-        #expect(plan.suggestion?.id == "rs_start" && plan.suggestion?.made == .taskTrust && plan.suggestion?.offered == true)
+        #expect(plan.suggestion?.id.rawValue == "rs_start" && plan.suggestion?.made == .taskTrust && plan.suggestion?.offered == true)
         let todo = try JSON.decoder.decode(TodoItem.self, from: Data(#"{"id":"todo_1","title":"Merge","ask":{"outcome":"decide","verdict":"Needs your call","asked_at":"2026-11-09T11:00:00Z","suggestion":\#(Self.merge)}}"#.utf8))
         let ask = try #require(todo.openAsk)
-        #expect(ask.suggestion?.id == "rs_merge" && ask.suggestion?.made == .standingAuthorization)
+        #expect(ask.suggestion?.id.rawValue == "rs_merge" && ask.suggestion?.made == .standingAuthorization)
         #expect(ask.row(for: todo).suggestion == ask.suggestion, "the row the decision is drawn from carries it")
         let card = try JSON.decoder.decode(Interaction.self, from: Data(#"{"id":"ix_1","machine_id":"m","session_id":"s","kind":"question","suggestion":\#(Self.delegate)}"#.utf8))
-        #expect(card.suggestion?.made == .setting("agents.delegate") && card.suggestion?.scope == RuleScope())
+        #expect(card.suggestion?.made == .setting("agents.delegate") && card.suggestion?.scope == TodoDecisionRuleScope())
         // The card is kept and handed to the watch as it came.
         #expect(try JSON.decoder.decode(Interaction.self, from: JSON.encoder.encode(card)).suggestion == card.suggestion)
     }
@@ -62,8 +62,8 @@ struct RuleSuggestionTests {
         #expect(card.id == "ix_1")
         // Only the last one has all a line needs; its odd scope and count read as none.
         let readable = json.contains("everywhere")
-        #expect(plan.suggestion?.offered == readable && card.suggestion?.offered == readable)
-        if readable { #expect(plan.suggestion?.scope == RuleScope() && plan.suggestion?.count == 0) }
+        #expect((plan.suggestion?.offered ?? false) == readable && (card.suggestion?.offered ?? false) == readable)
+        if readable { #expect(plan.suggestion?.scope == TodoDecisionRuleScope() && plan.suggestion?.count == 0) }
     }
 
     // MARK: What Always creates
@@ -77,7 +77,7 @@ struct RuleSuggestionTests {
             String(localized: "Kept as your words: “\("Merge the PR now? → Yes")”."),
         ].joined(separator: " "))
         var push = merge
-        push.scope = RuleScope(machineID: "example-node", directory: "/code/example", action: "push")
+        push.scope = TodoDecisionRuleScope(machineId: MachineID("example-node"), directory: "/code/example", action: "push")
         #expect(push.createsText == String(localized: "Always creates a standing authorization to push in \("/code/example") on \("example-node")."),
                 "no name: the computer's id; no conditions and no words: neither sentence")
         push.scope.action = "deploy-test"
@@ -88,7 +88,7 @@ struct RuleSuggestionTests {
         let start = try suggestion(Self.start)
         #expect(start.createsText == String(localized: "Always adds a rule to Auto-Start Tasks: tasks that change files in \("/code/example") on \("Example node") start without asking first."))
         var bare = start
-        bare.scope = RuleScope()
+        bare.scope = TodoDecisionRuleScope()
         #expect(bare.createsText == String(localized: "Always adds this kind of task to Auto-Start Tasks: it starts without asking first."))
         let delegate = try suggestion(Self.delegate)
         // The hub's own line says what the setting does and that it is turned on elsewhere: the app's sentence says only
@@ -111,7 +111,7 @@ struct RuleSuggestionTests {
 
     // MARK: Always and Not Now
 
-    final class Seen { var failures: [String] = []; var changed: [RuleSuggestions.Card] = []; var answered: [String] = []; var now = Date(timeIntervalSince1970: 1_800_000_000) }
+    final class Seen { var failures: [String] = []; var changed: [RuleSuggestions.Card] = []; var answered: [TodoDecisionRuleSuggestionID] = []; var now = Date(timeIntervalSince1970: 1_800_000_000) }
 
     private func model(_ hub: FakeHub, _ seen: Seen, named: String? = nil, feed: String? = nil) -> RuleSuggestions {
         RuleSuggestions(api: { _ in hub.client }, failed: { seen.failures.append($0) }, changed: { seen.changed.append($0); seen.answered.append($1) },
@@ -132,7 +132,7 @@ struct RuleSuggestionTests {
         #expect(model.line(rule, card: card, group: "") == result)
         #expect(model.line(nil, card: card, group: "") != nil, "the result stays once the hub's copy has no suggestion any more")
         #expect(model.line(rule, card: other, group: "") == nil, "answered: gone from every other card that carries it")
-        #expect(seen.changed == [card] && seen.answered == ["rs_merge"] && seen.failures.isEmpty)
+        #expect(seen.changed == [card] && seen.answered == [TodoDecisionRuleSuggestionID("rs_merge")] && seen.failures.isEmpty)
         let sent = hub.sent("POST", Self.always)
         #expect(sent.count == 1 && sent[0].headers[APIClient.managerHeader] == "work", "the to-do's own manager")
         // Another tap, here or on the other card, sends nothing.
@@ -149,7 +149,7 @@ struct RuleSuggestionTests {
         await model.notNow(rule, card: card, group: "")
         #expect(model.line(rule, card: card, group: "") == nil && model.made.isEmpty)
         #expect(hub.sent("POST", Self.notNow).first?.headers[APIClient.managerHeader] == "other", "the plan's conversation's manager")
-        #expect(seen.changed == [card] && seen.answered == ["rs_merge"])
+        #expect(seen.changed == [card] && seen.answered == [TodoDecisionRuleSuggestionID("rs_merge")])
         // The app's own quiet only bridges until its copies drop the suggestion (`reread`): a copy that kept it would
         // be offered again after it.
         seen.now += RuleSuggestions.quietFor + 1
@@ -176,14 +176,14 @@ struct RuleSuggestionTests {
         let card = RuleSuggestions.Card.plan(id: "plan_1", conversation: "c1")
         await model.notNow(rule, card: card, group: "")
         #expect(tasks.plans["plan_1"]?.suggestion == nil && tasks.plans["plan_2"]?.suggestion == nil, "every plan that carries it")
-        #expect(tasks.plans["plan_3"]?.suggestion?.id == "rs_merge", "another suggestion stays")
+        #expect(tasks.plans["plan_3"]?.suggestion?.id.rawValue == "rs_merge", "another suggestion stays")
         #expect(tasks.plans["plan_1"] == open.withoutSuggestion, "nothing else of the plan changes")
         seen.now += RuleSuggestions.quietFor + 1
         #expect(model.line(tasks.plans["plan_1"]?.suggestion, card: card, group: "") == nil, "not offered again after the app's quiet hour")
         // A stale one (404) leaves them the same way.
         tasks.received(open)
         await model.always(merge, card: .plan(id: "plan_3", conversation: "c1"), group: "")
-        #expect(tasks.plans["plan_3"]?.suggestion == nil && tasks.plans["plan_1"]?.suggestion?.id == "rs_start" && seen.failures.isEmpty)
+        #expect(tasks.plans["plan_3"]?.suggestion == nil && tasks.plans["plan_1"]?.suggestion?.id.rawValue == "rs_start" && seen.failures.isEmpty)
     }
 
     /// What Always made stays under its own decision only: a to-do's next decision is another card, and another
@@ -196,7 +196,7 @@ struct RuleSuggestionTests {
         let next = RuleSuggestions.Card.todo("todo_1", round: "2026-11-09T15:00:00Z")
         await model.always(rule, card: first, group: "")
         var push = rule
-        push.id = "rs_push"
+        push.id = TodoDecisionRuleSuggestionID("rs_push")
         push.scope.action = "push"
         #expect(model.line(nil, card: next, group: "") == nil, "the next decision of the same to-do has no result of its own")
         #expect(model.line(push, card: next, group: "") == .offered(push), "and its own suggestion is offered")
@@ -213,7 +213,7 @@ struct RuleSuggestionTests {
         let card = RuleSuggestions.Card.interaction(uid: "ix_1", manager: "work")
         await model.always(rule, card: card, group: "")
         #expect(model.line(rule, card: card, group: "") == nil && model.made.isEmpty && seen.failures.isEmpty)
-        #expect(seen.changed == [card] && seen.answered == ["rs_merge"])
+        #expect(seen.changed == [card] && seen.answered == [TodoDecisionRuleSuggestionID("rs_merge")])
         #expect(hub.sent("POST", Self.always).first?.headers[APIClient.managerHeader] == "work", "the manager that reported the card")
     }
 

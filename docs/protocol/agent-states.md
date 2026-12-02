@@ -24,6 +24,10 @@ The Web, iOS / Mac and Android Agents lists use `Session.view.rank` ("Five phase
 Sort priority of a folded row or tab (which agent it speaks for and which pane it opens on; web `lib/herdr-tree.ts`, Android `tabUrgency`): Needs you → Working → Unread → Seen → Unknown → Not running, with Awaiting reply and then Just finished right after Unread on Android.
 iOS / Mac tab rows (`TabPanes.swift`) go by `AgentState.priority` instead: Needs you → Unread → Working → Seen → Unknown → Not running.
 
+### Quiet Agent-introduced Unread (#19545)
+
+Sessions started by another agent or Persona Manager carry `Session.agent_introduced: true` (distinct from sessions opened directly by the user). The hub-synced preference `hide_agent_introduced_unread` (`GET`/`PUT /api/v1/agents/display-settings`) defaults to `false`, leaving fresh and upgraded installs unchanged while clients surface a dismissible discovery tip when agent-introduced sessions appear in Unread. When opted in (`true`), normal finished-turn push notifications and Live Activity Unread counts skip agent-introduced sessions and Unread views hide them by default with an inline Show/Hide filter toggle; `Needs you` approvals, unanswered questions (`awaits_reply`), and turn errors are never suppressed.
+
 ### Needs you that is not counted
 
 D6 and D11 of `docs/plans/plan-derived-counts.md` ("6. Decisions") decided this; `spec/fixtures/needs-you` pins the
@@ -58,7 +62,12 @@ forgotten. So a stopped session carries `awaits_reply` (`state` is unchanged; ol
   phrase when the close says there is nothing to decide (没有需要你拍板的问题; a real question mark before it still counts), nor a reply a newer message came after (the user already
   answered; a host's answer such as botmux's counts the same way when the host gives its time). Marks inside inline code and links end no sentence (`user?.name`,
   `…?w=1` ask nothing; the question keeps their words), an ASCII `?` only ends a sentence before a space or the line's end, and a Chinese sentence ending in
-  吗 asks even without its question mark (not 么 / 呢: "…为什么。" is a statement). A reply whose closeout
+  吗 asks even without its question mark (not 么 / 呢: "…为什么。" is a statement). Quoted lines (`> …`), Markdown
+  headings, table rows, `~~~` blocks and a code block left open to the reply's end are not the Agent's own question
+  either, and a courtesy closer that offers more but names no step or choice ("Let me know if you have any questions.",
+  "Anything else?", "有问题随时告诉我。", "还有什么需要帮忙的吗？", "他に何かあれば教えてください。", "Would you like me to explain
+  further?") asks nothing (#4110, `askCourtesy`, matched on the whole sentence): "Let me know if you want me to merge it.",
+  "Would you like me to deploy it?" and a question before the courtesy line still ask. A reply whose closeout
   (`../assistant/agent-work.md` "Closeout") says `status="done"` with no `missing` and no `waiting` line asks nothing,
   wherever its question stands (#4110, `closeout.WaitsOnNobody`): it is the Agent's own word that the turn waits on
   nobody, so a closing question is conversation or an offer, as triage reads the same closeout. `not_done`, `blocked`,
@@ -147,7 +156,7 @@ Deciding "Needs you" / "done" and pushing are the hub's existing logic (based on
 
 ### Claude in a Tern or Rex block
 
-Tern and Rex report no agent state: every agent they list is `unknown` (`node/hosttern.go`, `node/hostrex.go`). For a Claude, node takes the status Claude Code keeps in its own
+Tern and Rex report no agent state: every agent they list is `unknown` (`modules/engines-extra/ternhost/host.go`, `modules/engines-extra/rexhost/host.go`). For a Claude, node takes the status Claude Code keeps in its own
 `sessions/<pid>.json` instead (the file of the block's `claude` process, the one that names its session; `ternClaudeStatus` in `server/internal/node/agent_status.go`),
 before the hook and transcript rules below:
 
@@ -340,38 +349,39 @@ last in its phase. Equal ranks go by the shared tie-break: newest first by `stat
 
 | Rank | Phase | Reason |
 | --- | --- | --- |
-| 0 | `needs_you` | counted |
-| 1 | `needs_you` | not counted (muted, quiet, held, no row of its own) |
-| 10 | `error` | `model`, `start_refused`, `restart_interrupted`, `usage_limit` that does not resume by itself |
-| 11 | `error` | `usage_limit` whose CLI goes on by itself once it resets |
-| 19 | `error` | muted |
-| 20 | `working` | `turn` |
-| 21 | `working` | `background` |
-| 22 | `working` | `background`, only waiting |
-| 29 | `working` | muted |
-| 30 | `done` | `unseen`, and `asks` the owner has not seen |
-| 31 | `done` | `asks`, seen |
-| 32 | `done` | `just_finished` |
-| 39 | `done` | muted |
+| 0 | `error` | `model`, `start_refused`, `restart_interrupted`, `usage_limit` that does not resume by itself |
+| 1 | `error` | `usage_limit` whose CLI goes on by itself once it resets |
+| 9 | `error` | muted |
+| 10 | `needs_you` | counted |
+| 11 | `needs_you` | not counted (muted, quiet, held, no row of its own) |
+| 20 | `done` | `unseen`, and `asks` the owner has not seen |
+| 21 | `done` | `asks`, seen |
+| 22 | `done` | `just_finished` |
+| 29 | `done` | muted |
+| 30 | `working` | `turn` |
+| 31 | `working` | `background` |
+| 32 | `working` | `background`, only waiting |
+| 39 | `working` | muted |
 | 40 | `idle` | `seen` (muted or not) |
 | 41 | `idle` | `host_unknown` |
 | 42 | `idle` | `not_running` |
 
-Why this order: the phases go by how soon the owner has to act. A counted Needs you row waits for them now; an error
-stopped the work until they fix it or say Continue; working is moving on its own; done has a result to read but asks
-nothing more (D-A); idle has nothing. Within a phase the reasons keep the order the three clients' lists have today
-(Unread → Awaiting reply → Just finished; Working → Waiting in the background; Seen → Unknown → Not running), and
-muted rows go last in their phase, as each client's Muted section does today. Each phase starts at a multiple of ten,
-so a reason added later takes a place without renumbering the others. Two changes against today's lists, which each
-client takes with its own change and screenshots (P5a–d): errors move up out of Unread and Seen, and Working now sorts
-ahead of Unread and Awaiting reply, since done asks nothing of the owner that Needs you does not already show.
+Why this order (decided by the owner on 2026-12-01, #19617): first what stopped and what has something for the owner,
+then what goes on alone. An error stopped the work until they fix it or say Continue, and is what most often needs a
+decision; a counted Needs you row waits for their answer; done has a result to read (D-A); working is moving on its
+own; idle has nothing. Within a phase the reasons keep the order the clients' lists had before (Unread → Awaiting reply →
+Just finished; Working → Waiting in the background; Seen → Unknown → Not running), and muted rows go last in their
+phase, as each client's Muted section did. Each phase starts at a multiple of ten, so a reason added later takes a place
+without renumbering the others, and a client finds a rank's phase by its tens. Until #19617 the order was Needs you,
+Error, Working, Done, Idle (#15397), which put Working ahead of a result nobody had read; #19617 moved only each
+phase's tens, so the ones (the reasons) and the muted rule did not change.
 
 Older hubs send no `view` (no `agent_view` in the features) and a hub's older manager may send rows without one. The
 fallback, inferring a view from `state`, `status` and the fields above, is written once, in the Rust core
 (`native/app-core`, `state.rs`: `legacy_views` for one manager's snapshot, `infer_view` for a session read alone) with
 its TypeScript output for the web, never per client (the plan's 2.4); every `spec/fixtures/agent-view` case replays
 through it. HarmonyOS (P5d) reaches it through the NAPI `coreProjectAgentViews`, and its Agents list asks the core's sort
-for the five-phase mode (`settings.agent_view`): By Status groups Needs you, Error, Working, Done and Idle, every list
+for the five-phase mode (`settings.agent_view`): By Status groups Error, Needs you, Done, Working and Idle, every list
 orders by `rank`, and Needs you, the Agents badge and the Projects search count `counted`. The sort's nine legacy
 sections stay for the native iOS and Android replays of `spec/fixtures/sort` until they move to `view`.
 
@@ -388,6 +398,65 @@ error has its own red (`StatusPalette.error`). The Agents tab's Needs you counts
 is `counted` (a sessionless card, and a hub without views, keep `TabBadges.place`). Marking a row seen sends it and
 holds the row's place; the row keeps the hub's state until the hub's next list (no optimistic state). The legacy
 six-state `AgentState` is read off the view (`AgentView.legacyState`) by the screens not yet moved.
+
+### Space order
+
+The Agents list's spaces (a computer's space: its rows' group attribute, `space_id`, else `workspace_id`; the
+computer's Agents in no space make a group of their own) have one order, decided once by the manager and sent by the
+hub with a page (`space_order` with `with_space_order=1`, feature `sessions_space_order`; `docs/protocol/protocol.md`
+"Space order"). Before it each client ordered spaces itself, and the same hub showed different orders: the web by its
+spaces' most urgent `view.rank`, the iPhone by the rule below. A paged client never holds every row of a space, so
+the order has to come from the server, which reads all of them.
+
+The rule is the iPhone's (`SpaceGroup.build` in `apple/Persona/Views/Chats/ChatsView.swift`), read off each row's
+view (`server/internal/assistant/spaceorder`, its adapter `spaceorderadapt`):
+
+- **Which rows.** The Agents list's rows of their own whose `state` is not `offline` (the iPhone's
+  `AgentState.isLive`, read off the frozen `state`: a stopped session whose view is an error or a card is still left
+  out). Not: assistant conversations, rows their directory hides, archived and deleted rows, and a row folded under a
+  running row of its computer other than as its tab's worker (a subtask, a side session: the row it is folded under
+  speaks for it, as the iPhone hangs subtasks under a parent it draws and folds sides into their parent's chat).
+- **Urgency.** A space goes by the most urgent of those rows (`Session.countedState` by `AgentState.priority`,
+  `apple/Shared/Models.swift`; `AgentView.legacyState`, `apple/Shared/AgentViewText.swift`):
+
+  | Urgency | Rows |
+  | --- | --- |
+  | 0 | `needs_you`, counted or not |
+  | 1 | `done` the owner has not seen: `unseen`, and `asks` not seen yet |
+  | 2 | `working`, but for only waiting in the background with no row folded under it at work or waiting for the owner (`children.working` and `children.needs_you` are 0) |
+  | 3 | the others: `done` seen (`asks` seen, `just_finished`), `error`, `idle` `seen`, and waiting in the background |
+  | 4 | `idle` `host_unknown`, and a phase this manager does not know |
+  | 5 | `idle` `not_running` |
+- **Then the most recent.** Among spaces as urgent, the one with the latest time first: the latest of its rows' times,
+  the less urgent rows' included, a `working` row's `state_since` (so a space does not move with every step), else
+  its `updated_at`; a space with no time goes last.
+- **Then its id.** `"<machine_id>/<group>"` as text, `-` standing for no group: one order on every render.
+- **A pinned Agent counts for no space.** The iPhone builds its spaces from the unpinned rows
+  (`AgentListProjection.swift`: `result.unpinned`, `:458`, which `SpaceGroup.build` takes at `:482`) and draws the
+  pinned Agents apart, so a session the hub's pins name (`"<machine_id>/<session_id>"`, `GET /api/v1/pins`, which the
+  manager gets with `fleet.pins`) neither lifts nor dates its space, and a space whose every running row is pinned is
+  in no order. The manager tells every list again when the pinned sessions change, and the hub hints the apps
+  (`sessions_list` with `space_order`, as no row changed), so a pin or an unpin moves spaces at once. A pinned space
+  is not left out: it keeps its place in the order, and the client draws the pinned spaces that are not muted first,
+  in that order (`:490`, `:495`).
+- **Muting changes nothing**: a muted row's view keeps its phase and reason, and `countedState` and `priority` do not
+  read mutes. The client draws muted busy spaces after the others (`:495`).
+- **The computer scope only.** The order covers the computers a read covers (`machine_id`, `manager`, an extension
+  token's own computers), whatever its other filters. Quick filters do not reorder it: the iPhone orders a filtered list
+  latest first on its own (`:493`).
+- **A manager that is away** leaves its computers the order of its last list, as their rows keep their `view`, until it
+  tells their lists again.
+
+Why it is not `rank`: `rank` orders rows, an error first ("Rank" above). The space order is which space to open next:
+a space with a result nobody has seen waits for the owner, while one at work goes on alone, so unseen comes ahead of
+working, and an error counts with the others, as the iPhone draws its spaces. Changing `rank` (#19617) did not change it.
+
+The manager tells each computer's spaces in order with its list (`fleet.sessions`' `spaces`, each with a key), and
+the hub orders the spaces of all the computers a page covers by those keys, compared byte by byte
+(`server/internal/hub/sessions_space_order.go`): it merges the managers' order and decides nothing of it.
+
+The iPhone and iPad draw By Project's spaces in it (#19276, `docs/apple/ios.md` "Information architecture"); with an older hub
+they keep the rule above, worked out on the rows they hold.
 
 ## Spaces / slots (multi-tab collaboration)
 
@@ -484,6 +553,9 @@ How it looks in the App:
 
 - **The dev list is grouped by space**: each active space (with Needs you / Working / Unread) gets a card whose header shows the space name, machine and per-state counts,
   listing each agent in tab order (tab name, title, state, latest line). Spaces that are all Seen are folded into **Idle Spaces**, one row each, expandable;
+  a long press on one, or on a space's header, opens the space's ⋯ menu (#19119). By Project puts an Agent outside any terminal (no space) into
+  the space on its computer whose main directory is its own, otherwise into a group named after its directory (the shared core's rule,
+  `spec/fixtures/sort/README.md`);
   sessions that aren't running are under "Recent (not running)". On Android (since 2026-11-02) it's a computer → space → session tree, with no **Idle Spaces** group or heading:
   idle spaces stay under their computer, after the active spaces, collapsed by default and styled more subtly, showing how many sessions they contain when collapsed (`docs/android/android-design.md` section 2.4).
 - **The peer menu in the chat page's top bar**: when a space has several agents, the leftmost button on the top bar's second line lists them (tab name + state; the button has a red dot when another agent needs you); tap one to switch straight to it without going back to the list.

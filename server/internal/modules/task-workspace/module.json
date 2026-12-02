@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "task-workspace",
+  "api": 1,
+  "origin": "builtin",
+  "default": "off",
+  "title": "Task Workspace",
+  "feature": "module.task-workspace",
+  "hub_routes": [
+    "GET /api/v1/modules/task-workspace/health",
+    "GET /api/v1/modules/task-workspace/capabilities"
+  ]
+}

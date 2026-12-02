@@ -1,4 +1,5 @@
 import { nativeEnvironment } from '../platform/NativeEnvironment';
+import { Colors } from './Colors';
 import { PhoneStyle } from './PhoneStyle';
 import { Tokens } from './Tokens';
 
@@ -16,7 +17,7 @@ export class ReadinessStyle {
   static shadow(ui:UIContext):ShadowOptions {
     // ArkUI uses physical pixels for shadow radius and offset, including on a 3x phone.
     return PhoneStyle.surfaceShadow({radius:ui.vp2px(ReadinessStyle.metric(24,27)),
-      offsetY:ui.vp2px(ReadinessStyle.metric(6,9)),color:nativeEnvironment.dark ? '#2C000000' : '#1A000000'});
+      offsetY:ui.vp2px(ReadinessStyle.metric(6,9)),color:Colors.readinessShadow});
   }
   static get choiceInset(): number { return ReadinessStyle.metric(7, 4); }
 }

@@ -1,3 +1,4 @@
+import { conversationID, todoID } from "../../lib/ids-wire";
 import { describe, expect, it } from "vitest";
 import {
   boardSectionMap,
@@ -63,10 +64,10 @@ describe("board-consumer", () => {
     ];
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "can_wait", total_count: 1, visible_count: 1, entries: [{ todo_id: "later" }] },
-        { key: "todo", total_count: 1, visible_count: 1, entries: [{ todo_id: "todo", folded_child_ids: ["folded-cancelled"] }] },
-        { key: "done", total_count: 2, visible_count: 2, entries: [{ todo_id: "done" }, { todo_id: "old-done" }] },
-        { key: "cancelled", total_count: 3, visible_count: 2, entries: [{ todo_id: "cancelled" }, { todo_id: "old-cancelled" }] },
+        { key: "can_wait", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("later") }] },
+        { key: "todo", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("todo"), folded_child_ids: [todoID("folded-cancelled")] }] },
+        { key: "done", total_count: 2, visible_count: 2, entries: [{ todo_id: todoID("done") }, { todo_id: todoID("old-done") }] },
+        { key: "cancelled", total_count: 3, visible_count: 2, entries: [{ todo_id: todoID("cancelled") }, { todo_id: todoID("old-cancelled") }] },
       ],
       direction_groups: [],
       sidebar_tree: [],
@@ -86,13 +87,13 @@ describe("board-consumer", () => {
     const summary = { done: 60, total: 61, open: 1, needs_you: 0, working: 1 };
     const goal = makeTodo("goal", "Goal");
     const child = makeTodo("child", "Visible child", { part_of: goal.id });
-    const entry = { todo_id: goal.id, folded_child_ids: [child.id], folded_count: 61, child_summary: summary };
+    const entry = { todo_id: todoID(goal.id), folded_child_ids: [todoID(child.id)], folded_count: 61, child_summary: summary };
     const board: TodoBoardProjection = {
       status_groups: [{ key: "in_progress", total_count: 2, visible_count: 1, entries: [entry] }],
       direction_groups: [],
-      counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 1 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 1 },
       sidebar_tree: [{
-        todo_id: goal.id, item_type: "task", section: "in_progress", child_ids: [child.id],
+        todo_id: todoID(goal.id), item_type: "task", section: "in_progress", child_ids: [todoID(child.id)],
         folded_count: 61, active_count: 1, needs_you_count: 0, child_summary: summary,
       }],
     };
@@ -110,12 +111,12 @@ describe("board-consumer", () => {
     const board: TodoBoardProjection = {
       status_groups: [{
         key: "in_progress", total_count: 2, visible_count: 2,
-        entries: [{ todo_id: parent.id, child_summary: summary }, { todo_id: child.id }],
+        entries: [{ todo_id: todoID(parent.id), child_summary: summary }, { todo_id: todoID(child.id) }],
       }],
       direction_groups: [],
-      counts: { needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 2 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 2 },
       sidebar_tree: [parent, child].map((todo) => ({
-        todo_id: todo.id, item_type: "task", section: "in_progress", folded_count: 0,
+        todo_id: todoID(todo.id), item_type: "task", section: "in_progress", folded_count: 0,
         active_count: 1, needs_you_count: 0, child_summary: todo.child_summary,
       })),
     };
@@ -149,9 +150,9 @@ describe("board-consumer", () => {
           total_count: 3,
           visible_count: 3,
           entries: [
-            { todo_id: "item_b" },
-            { todo_id: "child_blocked" },
-            { todo_id: "item_a" },
+            { todo_id: todoID("item_b") },
+            { todo_id: todoID("child_blocked") },
+            { todo_id: todoID("item_a") },
           ],
         },
         {
@@ -160,9 +161,9 @@ describe("board-consumer", () => {
           visible_count: 1,
           entries: [
             {
-              todo_id: "goal_1",
-              folded_child_ids: ["child_ok", "child_done"],
-              surfaced_child_ids: ["child_blocked"],
+              todo_id: todoID("goal_1"),
+              folded_child_ids: [todoID("child_ok"), todoID("child_done")],
+              surfaced_child_ids: [todoID("child_blocked")],
               folded_count: 2,
             },
           ],
@@ -171,12 +172,12 @@ describe("board-consumer", () => {
           key: "pending_review",
           total_count: 1,
           visible_count: 1,
-          entries: [{ todo_id: "review_1" }],
+          entries: [{ todo_id: todoID("review_1") }],
         },
       ],
       direction_groups: [],
       sidebar_tree: [],
-      counts: {
+      counts: { can_wait: 0, todo: 0, cancelled: 0,
         needs_you: 7, // Deliberately distinct from entries.length to verify header count reads board.counts directly
         in_progress: 2,
         pending_review: 1,
@@ -231,11 +232,11 @@ describe("board-consumer", () => {
         key: "done",
         total_count: 55,
         visible_count: 55,
-        entries: [{ todo_id: "recent" }, ...Array.from({ length: 54 }, (_, i) => ({ todo_id: `older-${i}` }))],
+        entries: [{ todo_id: todoID("recent") }, ...Array.from({ length: 54 }, (_, i) => ({ todo_id: todoID(`older-${i}`) }))],
       }],
       direction_groups: [],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, someday: 0, done: 55, open_total: 0 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, someday: 0, done: 55, open_total: 0 },
     };
 
     const res = consumeBoardStatusGroups([recent], board);
@@ -256,14 +257,14 @@ describe("board-consumer", () => {
           total_count: 3,
           visible_count: 2,
           entries: [
-            { todo_id: "goal_1", folded_child_ids: ["child_match"], folded_count: 1 },
-            { todo_id: "other_1" },
+            { todo_id: todoID("goal_1"), folded_child_ids: [todoID("child_match")], folded_count: 1 },
+            { todo_id: todoID("other_1") },
           ],
         },
       ],
       direction_groups: [],
       sidebar_tree: [],
-      counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 0, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 0, open_total: 3 },
     };
 
     const filtered = consumeBoardStatusGroups(todos, board, (td) => td.title.includes("keyword"));
@@ -280,25 +281,25 @@ describe("board-consumer", () => {
     ];
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: "t2" }] },
-        { key: "in_progress", total_count: 2, visible_count: 2, entries: [{ todo_id: "t1" }, { todo_id: "t3" }] },
-        { key: "done", total_count: 1, visible_count: 1, entries: [{ todo_id: "t4" }] },
+        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t2") }] },
+        { key: "in_progress", total_count: 2, visible_count: 2, entries: [{ todo_id: todoID("t1") }, { todo_id: todoID("t3") }] },
+        { key: "done", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t4") }] },
       ],
       direction_groups: [
         {
-          direction_id: "dir-b",
+          direction_id: conversationID("dir-b"),
           label: "Growth",
           counts: { needs_you: 1, in_progress: 1, pending_review: 0, waiting: 0, done: 1, total: 3 },
-          todo_ids: ["t2", "t1", "t4"],
+          todo_ids: [todoID("t2"), todoID("t1"), todoID("t4")],
         },
         {
-          direction_id: "",
+          direction_id: conversationID(""),
           counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
-          todo_ids: ["t3"],
+          todo_ids: [todoID("t3")],
         },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 1, open_total: 3 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 2, pending_review: 0, waiting: 0, someday: 0, done: 1, open_total: 3 },
     };
 
     const sections = consumeBoardDirectionGroups({
@@ -351,7 +352,7 @@ describe("board-consumer", () => {
       makeSession("s_alpha", "working"),
       makeSession("s_child", "working"),
       makeSession("s_urgent", "needs_you"),
-      makeSession("s_solo", "working"),
+      makeSession("s_solo", "needs_you"),
       makeSession("s_loose", "idle"),
     ];
 
@@ -361,7 +362,7 @@ describe("board-consumer", () => {
       direction_groups: [],
       sidebar_tree: [
         {
-          todo_id: "child_urgent",
+          todo_id: todoID("child_urgent"),
           section: "needs_you",
           item_type: "task",
           folded_count: 0,
@@ -369,7 +370,7 @@ describe("board-consumer", () => {
           active_count: 0,
         },
         {
-          todo_id: "solo_z",
+          todo_id: todoID("solo_z"),
           section: "in_progress",
           item_type: "task",
           folded_count: 0,
@@ -377,17 +378,17 @@ describe("board-consumer", () => {
           active_count: 1,
         },
         {
-          todo_id: "goal_alpha",
+          todo_id: todoID("goal_alpha"),
           section: "in_progress",
           item_type: "task",
-          child_ids: ["child_quiet", "child_done"],
-          surfaced_child_ids: ["child_urgent"],
+          child_ids: [todoID("child_quiet"), todoID("child_done")],
+          surfaced_child_ids: [todoID("child_urgent")],
           folded_count: 2,
           needs_you_count: 0,
           active_count: 2,
         },
       ],
-      counts: { needs_you: 1, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 1, open_total: 4 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 3, pending_review: 0, waiting: 0, someday: 0, done: 1, open_total: 4 },
     };
 
     const tree = consumeBoardSidebarTree(sessions, machines, todos, board, { spaces: [], sessions: [] }, NOW, { keepEmpty: true });
@@ -397,6 +398,7 @@ describe("board-consumer", () => {
     expect(tree.todos[0]!.state).toBe("needs_you");
     expect(tree.todos[0]!.folded).toBe(false);
     expect(tree.todos[0]!.sessions.map((s) => s.session_id)).toEqual(["s_urgent"]);
+    expect(tree.todos[1]).toMatchObject({ state: "working", status: "working" });
 
     // goal_alpha aggregates its own agent + folded child_quiet's agent (excluding surfaced child_urgent)
     const goalNode = tree.todos[2]!;
@@ -414,20 +416,20 @@ describe("board-consumer", () => {
     const tShelved = makeTodo("t_shelved", "Someday idea", { direction_id: "dir_a", someday_until: "2099-01-01T00:00:00Z" });
     const board: TodoBoardProjection = {
       status_groups: [
-        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_needs" }] },
-        { key: "in_progress", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_working" }] },
-        { key: "someday", total_count: 1, visible_count: 1, entries: [{ todo_id: "t_shelved" }] },
+        { key: "needs_you", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_needs") }] },
+        { key: "in_progress", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_working") }] },
+        { key: "someday", total_count: 1, visible_count: 1, entries: [{ todo_id: todoID("t_shelved") }] },
       ],
       direction_groups: [
         {
-          direction_id: "dir_a",
+          direction_id: conversationID("dir_a"),
           label: "Core",
           counts: { needs_you: 1, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 3 },
-          todo_ids: ["t_needs", "t_working", "t_shelved"],
+          todo_ids: [todoID("t_needs"), todoID("t_working"), todoID("t_shelved")],
         },
       ],
       sidebar_tree: [],
-      counts: { needs_you: 1, in_progress: 1, pending_review: 0, waiting: 0, someday: 1, done: 0, open_total: 2 },
+      counts: { can_wait: 0, todo: 0, cancelled: 0, needs_you: 1, in_progress: 1, pending_review: 0, waiting: 0, someday: 1, done: 0, open_total: 2 },
     };
 
     const unfiltered = consumeBoardDirectionGroups({

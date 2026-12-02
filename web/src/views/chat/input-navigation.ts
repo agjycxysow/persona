@@ -17,10 +17,11 @@ function conflict(error: unknown): "stale" | "unsupported" | undefined {
   if (error.code === "node_outdated" || error.code === "unsupported") return "unsupported";
 }
 
-export async function readInputPreviews(mid: string, sid: string, positions: UserInputPosition[], history: string, signal: AbortSignal) {
+export async function readInputPreviews(mid: string, sid: string, positions: UserInputPosition[], history: string, signal: AbortSignal, highlights = false) {
   const query = new URLSearchParams();
   for (const { seq, id } of positions) query.append("preview", `${seq}:${id}`);
   if (history) query.set("history", history);
+  if (highlights) query.set("highlights", "1");
   try {
     const result = await api<unknown>(`${sessionPath(mid, sid)}/items?${query}`, { signal });
     if (!validUserInputPreviews(result)) return "unsupported"; // an old hub can ignore the selector

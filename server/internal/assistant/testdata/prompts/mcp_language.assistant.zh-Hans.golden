@@ -513,7 +513,8 @@
     "input_schema": {
       "type": "object",
       "properties": {}
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "machine_redeploy",
@@ -560,7 +561,8 @@
           "description": "filter by title / project / directory"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_read",
@@ -583,11 +585,12 @@
           "type": "integer"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_send",
-    "description": "Send the user's request. Busy Agents may queue it. To keep context after a stop, use resume and resume_why, including for unknown stops. User or exit stops need the owner's Resume. Give task unless the Agent has your open task. Nearly full Agents compact first. Use agent_start for unrelated work, ask_user if unsure. An unused branch starts on first send. Only /exit or /quit stops an Agent and keeps its tab. The owner closes other chats' Agents.\n\nFor dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.\n\nGive task to supervise new work, including done_when in text. More on your existing task keeps its title and updates its criteria. A different title, the user's own to-do or another conversation's task is refused. A failed send creates no task. Omit task or use null for a reply, nudge or decision. Blank fields count as omitted.\n\nUse `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).\n\n`wait_seconds` observes up to 50s after dispatch. `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels work. Normal supervision via `task_review` applies. Older nodes may time out rather than return an unrelated reply.",
+    "description": "Send the user's request; busy Agents may queue it. Resume stopped Agents with resume and resume_why, including unknown stops; user/exit stops need the owner's Resume. Give task unless it has your open task. Full contexts compact first. Use agent_start for unrelated work; ask_user if unsure. Unused branches start on first send. /exit or /quit stops and keeps the tab. Only the owner closes other chats' Agents.\n\nFor dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.\n\nGive task for new work, with done_when in text. Your task keeps its title and updates criteria; a changed scope restarts user_check. Other titles or owners are refused. Failed sends create no task. Omit task for replies; blank fields are omitted. Same-feature follow-ups use this Agent, not a new task.\n\nUse `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).\n\n`wait_seconds` observes up to 50s after dispatch. `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels work. Normal supervision via `task_review` applies. Older nodes may time out rather than return an unrelated reply.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -695,7 +698,8 @@
           }
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_modes",
@@ -742,7 +746,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agent_switch",
@@ -781,7 +786,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agents_switch",
@@ -838,7 +844,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agent_interrupt",
@@ -863,7 +870,8 @@
           "description": "the new instruction, sent right after it stopped; empty: just stop it"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_start",
@@ -928,7 +936,7 @@
         },
         "launcher": {
           "type": "string",
-          "description": "listed launcher (Claude Code, pi, cursor or agy); unknown names refused with choices; empty: default/fallback, claude first, answer says which"
+          "description": "listed launcher (Claude Code, agy, pi, cursor); unknown refused with choices; omit for Coding default, answer says which"
         },
         "secret_env": {
           "type": "object",
@@ -988,7 +996,8 @@
           "description": "Explicit model id or alias the agent takes; omit for the tier or purpose default."
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_supervise",
@@ -1050,7 +1059,8 @@
           "description": "estimated minutes from now"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_transfer",
@@ -1077,7 +1087,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agent_archive",
@@ -1106,7 +1117,8 @@
           "description": "also close its agent on the computer (asks the user on the phone first); default false: archive only"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "agent_unarchive",
@@ -1128,7 +1140,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agent_autoname",
@@ -1151,7 +1164,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "agent_autoname_receipt",
@@ -1184,7 +1198,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "interaction_answer",
@@ -1249,25 +1264,28 @@
   },
   {
     "name": "ask_escalate",
-    "description": "Hand the cards a task's agents wait on to the user, when a 督办 message gave them to you first and only the user can decide: a form or secret; an approval that sends or replies in their name, spends money or deletes; a question that is irreversible, seen by others, changes the goal or contradicts a decision made on the task. Other permissions and plans are yours (interaction_answer); no card reaches the user on a timeout. Every card of the task the user has not been told of goes to them at once, as one reminder (with push grading on it pushes only for why_owner or p0), with your reason and recommendation; their answers go to the agents and are kept as the task's decisions. Only the task's supervisor and main can; main is told of a leader's escalation, so don't ask the user again.",
+    "description": "Give routed cards to the user when only they can decide: forms or secrets, outward messages in their name, spending, deletion, or decisions that are irreversible, visible to others, change a goal or revisit a prior decision. Use interaction_answer within your authority. Pass exactly one ID. With todo_id, the supervisor or main sends the task's waiting cards together and answers become task decisions. Main hears of a leader's escalation. With interaction_id, the current reviewer returns one card without a task. Add your reason and recommendation; avoid asking the user twice.",
     "input_schema": {
       "type": "object",
       "required": [
-        "todo_id",
         "reason"
       ],
       "properties": {
         "todo_id": {
           "type": "string",
-          "description": "the task's todo id (todo_…), from the 督办 message"
+          "description": "task ID from the supervision message"
+        },
+        "interaction_id": {
+          "type": "string",
+          "description": "routed card ID for a card without a task"
         },
         "reason": {
           "type": "string",
-          "description": "in a sentence, in the user's language: what they are to decide and why it is theirs"
+          "description": "what the user must decide and why, in their language"
         },
         "recommend": {
           "type": "string",
-          "description": "the option you recommend, in a line (an option's label when there is one)"
+          "description": "recommended option label or short advice"
         },
         "why_owner": {
           "type": "string",
@@ -1278,11 +1296,11 @@
             "acceptance",
             "only_owner_knows"
           ],
-          "description": "why only the user can decide it. In the user's push grading only irreversible, visible_to_others and only_owner_knows push to their phone; the rest wait in their Needs you list and briefing"
+          "description": "with push grading, irreversible, visible_to_others and only_owner_knows push; others wait in Needs you"
         },
         "p0": {
           "type": "boolean",
-          "description": "true: the user must do or decide this themselves now, so it pushes even in push grading whatever why_owner says"
+          "description": "true if the user must act now; pushes even with push grading"
         }
       }
     },
@@ -1551,6 +1569,47 @@
           "type": "string"
         }
       }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "inbox_replay",
+    "description": "Only on explicit user request, recover 1-10 exact om_ message IDs from one oc_ chat in an RFC3339 window of at most one hour. Uses Inbox routing (including bot handoff to the main chat), never sends Lark messages or moves the global cursor. Use read_only=true after replay to read retained items by latest message ID without fetching or replaying history.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "chat_id",
+        "start",
+        "end",
+        "message_ids"
+      ],
+      "properties": {
+        "chat_id": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "end": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "message_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "read_only": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "defer_loading": true
   },
@@ -2318,7 +2377,7 @@
   },
   {
     "name": "repositories_list",
-    "description": "Search this assistant's saved names, aliases, full paths and purposes to resolve repository identity; use repository_get for useful details. The user's explicit repository URL or path takes precedence. References are not authorization or an allowlist; never infer a machine or local checkout path. Returns saved metadata and verified_at only: no remote, source, clone or permission checks. Non-repository tasks need no lookup; this is not a mandatory dispatch preflight.",
+    "description": "Search this assistant's saved names, aliases, paths and purposes to resolve repository identity. Use repository_get for details. The user's explicit URL or path takes precedence. Results include verification_status and any agent_check_url. An Agent's check is separate from provider verification. References grant no access and identify no machine or checkout. Non-repository tasks need no lookup.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2341,11 +2400,12 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "repository_get",
-    "description": "Read this assistant's saved reference by id from repositories_list: provider, instance, full path, canonical URL, optional name/aliases/purpose, verified_at. Retrieve details only when useful; the user's explicit repository URL or path takes precedence. A reference is not authorization or an allowlist; never infer a machine or local checkout path. Saved metadata only: no remote check, source read, clone, credentials or permission grant.",
+    "description": "Read this assistant's saved reference by id from repositories_list. Returns the canonical URL, saved details, verification_status and any verified_at or agent_check_url. An Agent's check is separate from provider verification. The user's explicit URL or path takes precedence. A reference is not authorization, so never infer a machine or checkout. This reads saved metadata only.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2361,11 +2421,12 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "repository_add",
-    "description": "On the user's request, add a reference for this assistant using Settings \u003e Repositories URLs/metadata and existence checks through its provider. Refuse duplicates, concurrent changes and URL credentials. A permission card shows normalized details; only the user's own approval saves. Returns the saved binding with id and verified_at. Reference only, not authorization or an allowlist: no clone, source fetch, permission grant, machine or local checkout. If saving is uncertain or its response lost, inspect repositories_list/repository_get before retrying. Undo in Settings \u003e Repositories.",
+    "description": "Save a repository for this assistant with owner approval. The card shows its canonical URL, name and any Agent check. Returns repo_id, verification_status and evidence. Only provider success sets verified_at. If uncertain, read repositories_list before retrying. Undo in Settings \u003e Repositories.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -2377,7 +2438,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2048,
-          "description": "Repository URL, repository page, or git SSH remote without credentials."
+          "description": "Credential-free repository root or provider page."
         },
         "provider": {
           "type": "string",
@@ -2385,7 +2446,19 @@
             "github",
             "gitlab"
           ],
-          "description": "Required for a self-hosted GitHub/GitLab; other providers are detected from the host."
+          "description": "Choose for a checked save on a self-hosted instance."
+        },
+        "save_mode": {
+          "type": "string",
+          "enum": [
+            "reference"
+          ],
+          "description": "Use for a requested offline HTTPS or Git SSH root. Omit to check with the provider."
+        },
+        "agent_check_url": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Credential-free HTTP(S) link to the Agent's own check."
         },
         "name": {
           "type": "string",
@@ -2406,7 +2479,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "view_show",
@@ -2493,11 +2567,12 @@
           "description": "default 30, max 100"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "conversations_switch",
-    "description": "Switch Assistant chats' runtime/channel/model (or launcher); preview unless confirmed. Busy chats switch at turn end. Returns a batch ID: `restore_batch_id` restores it, `batch_id` reads status.",
+    "description": "Preview switches. `fresh_segment` makes a clean same-execution segment when idle; non-idle refuses `busy`. Ordinary busy chats wait. Returns batch/restore IDs.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2531,6 +2606,9 @@
         "permission_mode": {
           "type": "string"
         },
+        "fresh_segment": {
+          "type": "boolean"
+        },
         "preview": {
           "type": "boolean"
         },
@@ -2542,7 +2620,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_read",
@@ -2561,7 +2640,8 @@
           "type": "integer"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "conversation_rename",
@@ -2607,7 +2687,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_archive",
@@ -2624,7 +2705,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_unarchive",
@@ -2641,7 +2723,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_tags_set",
@@ -2666,7 +2749,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_new",
@@ -2702,7 +2786,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "conversation_send",
@@ -2730,11 +2815,12 @@
           "description": "false: no turn; read with the next one"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "task_plan",
-    "description": "Plan multi-step work. Check machines_list, KB, agents_list and preferences. Main/lead, readonly, user_requested and preapproved tasks start now. Others and owner_step need 开始. Queued means dispatched. Reuse Agents via agent_send. Keep reminders and events apart.\n\nMachine defaults to fixed. Flexible is for portable work. Omit machine for auto placement. Leads own tasks and escalate needs_user to main. Main picks leads (agent_transfer persists). Use supervision_policy for incompatible leads. Task/session IDs, saved issue/PR links or high overlap need agent_send, continues or distinct_from with reason. Use todo_id for unassigned tasks.\n\nWritable tasks need done_when; read-only ones need goal. Set completion_mode for draft or review-ready delivery. Use continues and continues_why to carry work on, task_retry for failed starts and task_scope with scope_revision for scope changes.\n\nEdits need readonly=false and write permission. With readonly, Claude/agy uses bypassPermissions, Codex uses plan unless assistant.readonly_mode=prompt, and pi/cursor refuse. A leader can plan and review direct workers.\n\nUse repositories_list or repository_get when needed. An explicit repository URL or path takes precedence. Set machine and cwd separately from bindings. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Only the owner can close terminals on acceptance.\n\nPass todo_id with a saved backend or container operation_id. Repositories for a new container must be ready. Host picks an enabled engine.\n\nWorkspace new isolates and can name a branch (default task/\u003ctodo id\u003e). Existing needs a clean, unused checkout. Queue waits FIFO if requested or the owner waits. Scratch uses a managed isolated dir (omit cwd). None creates nothing. Omit for none on readonly or the writable default (new if busy). Engine setup failure stops dispatch. Acceptance keeps workspaces. Respect org read-only refusals.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out rather than return an unrelated reply. Only an immediately dispatchable single task waits.",
+    "description": "Plan multi-step work. Check machines_list, KB, agents_list and preferences. Main/lead, readonly, user_requested and preapproved tasks start now. Others and owner_step need 开始. Queued means dispatched. Reuse Agents via agent_send. Keep reminders and events apart.\n\nOmit machine for auto placement. Leads own tasks and escalate needs_user to main. Main picks leads (agent_transfer persists). Use supervision_policy for incompatible leads. For overlap use task_scope then agent_send (restarts user_check). distinct_from needs separate scope/independent validation, not deployed/new requirements. Use todo_id for unassigned tasks.\n\nWritable tasks need done_when; read-only ones need goal. Set completion_mode for draft or review-ready delivery. Use continues and continues_why to carry work on, task_retry for failed starts and task_scope with scope_revision for scope changes.\n\nEdits need readonly=false and write permission. With readonly, Claude/agy uses bypassPermissions, Codex uses plan unless assistant.readonly_mode=prompt, and pi/cursor refuse. A leader can plan and review direct workers.\n\nUse repository tools when needed. An explicit repository URL or path takes precedence. Set machine and cwd separately from bindings. Non-repository tasks need no lookup (not a mandatory dispatch preflight). Only the owner can close terminals on acceptance.\n\nPass todo_id with a saved backend or container operation_id. Repositories for a new container must be ready.\n\nWorkspace new isolates and can name a branch (default task/\u003ctodo id\u003e). Existing needs a clean, unused checkout. Queue waits FIFO if requested or the owner waits. Scratch uses a managed isolated dir (omit cwd). None creates nothing. Omit for none on readonly or the writable default (new if busy). Engine setup failure stops dispatch. Acceptance keeps workspaces. Respect org read-only refusals.\n\n`wait_seconds` observes up to 50 seconds after dispatch. Inline observation: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`. It records known input and session ids and never answers questions, accepts tasks, resends or cancels work. Normal supervision and `task_review` apply. Older nodes may time out instead of an unrelated reply. Only an immediately dispatchable single task waits.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2950,7 +3036,7 @@
               },
               "launcher": {
                 "type": "string",
-                "description": "listed launcher; empty: default/fallback, claude first"
+                "description": "listed launcher; omit for Coding default"
               },
               "host": {
                 "type": "string",
@@ -3054,6 +3140,10 @@
                   "type": "string"
                 },
                 "description": "Optional forbidden actions/areas, in Chinese, one per entry."
+              },
+              "due": {
+                "type": "string",
+                "description": "as todo_create; omit: kept/auto"
               },
               "continues": {
                 "type": "string",
@@ -3161,7 +3251,8 @@
           }
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "task_plan_withdraw",
@@ -3183,11 +3274,12 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "task_review",
-    "description": "accepted closes after delivery_gate (default merged: park verified open PRs; linked issues must close). user_check keeps the task and Agent open until owner Pass; the acceptance guards still apply. If opted in at Start, accepted done cleans the idle tab unless user_check; report closed/skipped/pending, never close tabs yourself. Rework caps stalled/low-ROI churn at 2 rounds (external_input/substantive_new: 10 total). Replace stopped Agents via agent_start. Park external waits with evidence.\n\nFor accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence); put extra work in also_done. Outcome=cannot, cancelled and criteria-free tasks keep prior rules. For uncovered scope or outstanding Closeout Missing/Waiting, use needs_user, or record the outstanding text in deferred_scope with an open linked follow_up_todo_id. Before acceptance, including user_check, confirm each finding disposition with verdict=findings.\n\nGive accepted outcome/reason/link. Bare acceptance of requested read-only work needs a visible assistant reply after the latest Agent turn or the result in reason/note during supervision in its original chat. Give a direct PR/MR/doc link when available. The hub passes verification unless user_check. Reversible needs_user can default to recommend at 24h/deadline. Recheck at 24h. can_wait needs low cost, nobody blocked today and no deadline within 12h. Clarify owner replies without repeating or acting irreversibly/externally.\n\nA non-main reviewer of another supervisor's task may only accept/cancel; send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.",
+    "description": "accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Replace stopped Agents with agent_start.\n\nFor accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence); put extra work in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Before acceptance (including user_check), confirm findings via verdict=findings.\n\nGive accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. Clarify owner replies without repeating or acting irreversibly/externally.\n\nNon-main reviewers of another supervisor's task may only accept/cancel; send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3197,7 +3289,7 @@
       "properties": {
         "todo_id": {
           "type": "string",
-          "description": "the task's todo id (todo_…), from the 督办 message or the context snapshot"
+          "description": "task todo id (todo_…) from 督办 message or context snapshot"
         },
         "verdict": {
           "type": "string",
@@ -3210,9 +3302,13 @@
             "findings"
           ]
         },
+        "owner_cancel_decision_id": {
+          "type": "string",
+          "description": "cancelled only: the owner's current answer (decision ID) on this investigation follow-up that cancels it; needs note, and you must supervise its source findings. Recorded as abandonment, never completion"
+        },
         "findings_review": {
           "type": "object",
-          "description": "verdict=findings: omit to read; supply the displayed version to confirm and record dispositions without moving task state.",
+          "description": "verdict=findings: omit to read; pass version to confirm dispositions without moving state",
           "required": [
             "version"
           ],
@@ -3234,30 +3330,30 @@
                   },
                   "follow_up_todo_id": {
                     "type": "string",
-                    "description": "Single supervised to-do for the exact next action in done_when (legacy)."
+                    "description": "Single supervised to-do with next action in done_when (legacy)"
                   },
                   "follow_up_todo_ids": {
                     "type": "array",
                     "items": {
                       "type": "string"
                     },
-                    "description": "Supervised to-dos splitting the next action; bind via part_of, done_when, or explicit next-action reference in title/notes. Exclusive with follow_up_todo_id."
+                    "description": "Split next-action to-dos (part_of/done_when/title/notes ref); exclusive with follow_up_todo_id"
                   },
                   "needs_user_todo_id": {
                     "type": "string",
-                    "description": "Child to-do whose needs_user card reason is the exact next action."
+                    "description": "Child to-do whose needs_user headline/reason is the exact next action"
                   },
                   "wait_target": {
                     "type": "string",
-                    "description": "May match one park evidence target."
+                    "description": "Matches one park evidence target"
                   },
                   "done_evidence": {
                     "type": "string",
-                    "description": "Resolution evidence; the exact next action must be in done_when or a completed bound follow-up. Becomes the supervisor check."
+                    "description": "Resolution proof (done_when or completed bound follow-up); becomes supervisor check"
                   },
                   "owner_drop_decision_id": {
                     "type": "string",
-                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' decision with reason."
+                    "description": "Owner manual 'Drop investigation finding \u003cid\u003e?' decision + reason"
                   }
                 }
               }
@@ -3272,7 +3368,7 @@
             "repeated_error",
             "low_roi_edge"
           ],
-          "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+          "description": "rework: external_input (review/conflict/owner; skips 2-stalled cap), substantive_new (prior fixed, new defect; resets stalled cap), repeated_error/low_roi_edge (default; cap 2 stalled); 10 total"
         },
         "checks": {
           "type": "array",
@@ -3285,22 +3381,22 @@
             "properties": {
               "criterion": {
                 "type": "string",
-                "description": "one done_when criterion (or what the task was for, when it had none)"
+                "description": "done_when criterion (or goal if none)"
               },
               "met": {
                 "type": "boolean"
               },
               "evidence": {
                 "type": "string",
-                "description": "proof it is met (link, command output), or what is missing"
+                "description": "proof met (link, output) or gap"
               }
             }
           },
-          "description": "each criterion with evidence/gap; updates state, evidence, time, and supervisor. Omitted entries keep progress"
+          "description": "criteria with evidence/gap; omitted keep progress"
         },
         "note": {
           "type": "string",
-          "description": "rework: what the agent is to do (Chinese, concrete); needs_user: what the user is to decide; parked: anything more than reason, for your own record; cancelled: why; accepted: the result in a line"
+          "description": "rework: concrete agent instructions (Chinese); needs_user: decision note; parked: extra record; cancelled: why; accepted: one-line result"
         },
         "outcome": {
           "type": "string",
@@ -3308,11 +3404,21 @@
             "done",
             "cannot"
           ],
-          "description": "accepted: done (work complete or answer yes) or cannot (proved impossible); default done"
+          "description": "accepted: done or cannot (proved impossible); default done"
+        },
+        "headline": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "needs_user (preferred): concise \u003c=120-char core question for first screen; put long rationale/metrics in evidence_detail"
         },
         "reason": {
           "type": "string",
-          "description": "one sentence in the user's language: accepted (why; default note's first line), needs_user (required: what to decide), or parked (required: what it waits for; include PR link if waiting on a PR)"
+          "description": "one sentence in user's language: accepted (why; default note line 1), needs_user (legacy alias for headline; \u003e120 chars splits to collapsed panel), parked (req: wait cause + PR link)"
+        },
+        "evidence_detail": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "needs_user (optional): detailed justification, verification metrics, or raw URLs shown inside a collapsed panel"
         },
         "waiting_on": {
           "type": "string",
@@ -3321,19 +3427,19 @@
             "external_event",
             "date"
           ],
-          "description": "parked (required): someone_else (person acts/answers), external_event (outside event), or date. Owner decisions use needs_user; legacy owner_priority parks stay readable"
+          "description": "parked (req): someone_else, external_event, or date. Owner decisions use needs_user"
         },
         "until": {
           "type": "string",
-          "description": "parked, optional: duration (\"3d\", \"36h\", \"90m\") or RFC 3339 time, 1m–30d ahead; default 24h. waiting_on=date requires explicit RFC 3339"
+          "description": "parked: duration (\"3d\",\"36h\",\"90m\") or RFC 3339, 1m–30d; default 24h. date requires RFC 3339"
         },
         "link": {
           "type": "string",
-          "description": "accepted/needs_user: direct PR/MR/doc URL when available (shown on decision card); defaults to task PR/MR, note/checks URL, or chat"
+          "description": "accepted/needs_user: direct PR/MR/doc URL; defaults to task PR/MR, note/checks URL, or chat"
         },
         "recommend": {
           "type": "string",
-          "description": "needs_user (required): recommended option label (first in options); owner OK sends it to the agent"
+          "description": "needs_user (req): recommended option label (first in options); owner OK sends it to agent"
         },
         "why_owner": {
           "type": "string",
@@ -3344,7 +3450,7 @@
             "acceptance",
             "only_owner_knows"
           ],
-          "description": "needs_user (required): irreversible (delete/prod write/spend), visible_to_others (external message/comment/review), priority (whether/order), acceptance (visual check), only_owner_knows (private fact); decide anything else yourself"
+          "description": "needs_user (req): irreversible (delete/prod/spend), visible_to_others (external msg/comment/review), priority (whether/order), acceptance (visual), only_owner_knows (private fact); else decide yourself"
         },
         "options": {
           "type": "array",
@@ -3363,27 +3469,59 @@
               },
               "leads_to": {
                 "type": "string",
-                "description": "one sentence: what choosing it leads to"
+                "maxLength": 80,
+                "description": "delta-only effect (\u003c=80 chars; no repeated boilerplate)"
+              },
+              "follow_up_message": {
+                "type": "object",
+                "required": [
+                  "channel",
+                  "identity",
+                  "target",
+                  "text"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "larkcli"
+                    ]
+                  },
+                  "identity": {
+                    "type": "string",
+                    "enum": [
+                      "bot"
+                    ]
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "description": "optional 1-shot bot oc_ group send pre-approved on owner pick"
               }
             }
           },
-          "description": "needs_user (required): 2–4 options, recommended first"
+          "description": "needs_user (req): 2–4 options, recommended first"
         },
         "cost_of_waiting": {
           "type": "string",
-          "description": "needs_user (required): one sentence on the cost of waiting"
+          "maxLength": 80,
+          "description": "needs_user (req): concise cost of waiting (\u003c=80 chars)"
         },
         "question_quote": {
           "type": "string",
-          "description": "needs_user: the Agent's question verbatim when reason paraphrases it (hub checks for an existing reply)"
+          "description": "needs_user: verbatim Agent question when paraphrased (checks existing reply)"
         },
         "can_wait": {
           "type": "boolean",
-          "description": "needs_user, optional: defer to next daily briefing (low cost, nobody blocked today, no deadline \u003c12h); no push/card, listed in Needs you. Ignored for irreversible/visible_to_others, deadline \u003c12h, reversible=false, or no briefing with facts due within 24h and \u003e=12h before deadline; default false"
+          "description": "needs_user: defer to next briefing (low cost, nobody blocked today, no deadline \u003c12h); ignored if irreversible/visible_to_others, reversible=false, or no briefing in window; default false"
         },
         "deadline": {
           "type": "string",
-          "description": "needs_user, optional: how long the decision waits, duration (\"4h\") or RFC 3339 time, 1m–30d ahead; needs reversible. Default 24h reversible; none for why_owner irreversible/visible_to_others"
+          "description": "needs_user: duration (\"4h\") or RFC 3339, 1m–30d; needs reversible. Default 24h reversible; none for irreversible/visible_to_others"
         },
         "also_done": {
           "type": "array",
@@ -3391,28 +3529,28 @@
           "items": {
             "type": "string"
           },
-          "description": "accepted, optional: what was done beyond the task's brief (one line each); the task's page lists it after the criteria"
+          "description": "accepted: extra work beyond brief (one line each)"
         },
         "withdraw_needs_user": {
           "type": "boolean",
-          "description": "accepted only, task in needs_user: its supervisor or main takes it back and closes it silently (no card/push)"
+          "description": "accepted only (task in needs_user): supervisor/main withdraws and closes silently (no card/push)"
         },
         "user_check": {
           "type": "boolean",
-          "description": "accepted only: user must inspect result (e.g. UI change); shows \"Please verify\" card awaiting \"Pass\" instead of auto-passing; default false"
+          "description": "accepted only: owner verifies result or active-work closure (\"Please verify\" until \"Pass\"); default false"
         },
         "deferred_scope": {
           "type": "string",
           "maxLength": 600,
-          "description": "accepted: quote outstanding Closeout text or describe deferred scope in the owner's language"
+          "description": "accepted: quote Closeout text or describe deferred scope in owner's language"
         },
         "follow_up_todo_id": {
           "type": "string",
-          "description": "Open follow-up for deferred_scope, linked through part_of or after"
+          "description": "Open follow-up for deferred_scope (part_of or after)"
         },
         "reversible": {
           "type": "boolean",
-          "description": "with deadline: whether taking recommend can be undone; false for delete/external send/spend/prod change (never auto-taken; required false for irreversible/visible_to_others)"
+          "description": "with deadline: whether recommend is undoable; false for delete/external/spend/prod (never auto-taken; required false for irreversible/visible_to_others)"
         },
         "evidence": {
           "type": "object",
@@ -3436,12 +3574,12 @@
             "target": {
               "type": "string",
               "maxLength": 200,
-              "description": "The person or external object"
+              "description": "Person or external object"
             },
             "wake": {
               "type": "string",
               "maxLength": 600,
-              "description": "Observable change that ends the wait"
+              "description": "Observable change ending wait"
             },
             "next_actor": {
               "type": "string",
@@ -3449,25 +3587,53 @@
                 "external",
                 "owner"
               ],
-              "description": "external: third party, system or time, without a prior owner step. owner: use needs_user"
+              "description": "external: third party/system/time, no prior owner step; owner: use needs_user"
             },
             "url": {
               "type": "string",
               "maxLength": 2000,
-              "description": "Required for merge_review (ready PR/MR) and external_event"
+              "description": "Req for merge_review (ready PR/MR); external_event unless deploy_contains"
             },
             "interaction_id": {
               "type": "string",
               "maxLength": 200,
-              "description": "external_event only. This worker's exact pending owner request ID from agents_list. Shows the existing request"
+              "description": "external_event only: worker pending owner request ID from agents_list"
             },
             "pr_event": {
               "type": "string",
               "enum": [
+                "merged",
                 "terminal",
                 "terminal_or_review"
               ],
-              "description": "GitHub PR waits only. terminal for merge or close. terminal_or_review adds new submitted reviews"
+              "description": "GitHub PR: merged, or external_event terminal/terminal_or_review"
+            },
+            "deploy_contains": {
+              "type": "object",
+              "description": "external_event only (replaces url): wakes when serving build contains commit",
+              "required": [
+                "environment",
+                "repository",
+                "commit"
+              ],
+              "properties": {
+                "environment": {
+                  "type": "string",
+                  "enum": [
+                    "local_hub"
+                  ]
+                },
+                "repository": {
+                  "type": "string",
+                  "enum": [
+                    "nwverse/persona"
+                  ]
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{40}$"
+                }
+              }
             },
             "contact": {
               "type": "object",
@@ -3487,7 +3653,7 @@
                 "url": {
                   "type": "string",
                   "maxLength": 2000,
-                  "description": "sent-message/receipt link, not a channel homepage"
+                  "description": "sent-message/receipt URL, not channel homepage"
                 },
                 "sender": {
                   "type": "string",
@@ -3496,7 +3662,7 @@
                 "sent_at": {
                   "type": "string",
                   "format": "date-time",
-                  "description": "actual sent time; not in the future"
+                  "description": "actual sent time, not future"
                 },
                 "request": {
                   "type": "string",
@@ -3509,14 +3675,14 @@
                   ]
                 }
               },
-              "description": "Sent request, required for person_reply and merge_review"
+              "description": "Sent request; req for person_reply/merge_review"
             },
             "ready": {
               "type": "boolean",
               "enum": [
                 true
               ],
-              "description": "merge_review only. The PR/MR is ready for the reviewer"
+              "description": "merge_review only: PR/MR ready"
             },
             "reply": {
               "type": "object",
@@ -3565,13 +3731,14 @@
                   "type": "string"
                 }
               },
-              "description": "person_reply: exact IDs from a configured lark-cli reader, never names. contact.url must be the sent request's matching topic AppLink. A verified reply asks the current supervisor to review, not direct Agent delivery"
+              "description": "person_reply: exact IDs from configured lark-cli reader (never names); contact.url must match topic AppLink. Verified reply requests supervisor review, not direct Agent delivery"
             }
           },
-          "description": "Required for parked. Inspect the source. recorded_by is output only. Missing legacy evidence is unverified"
+          "description": "Required for parked; inspect source. recorded_by is output-only; missing legacy evidence is unverified"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "task_scope",
@@ -3635,7 +3802,8 @@
           "description": "how long the task should take from now; leave it out (or 0) to keep it"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "task_decided",
@@ -3666,7 +3834,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "task_start_screen",
@@ -3687,7 +3856,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "task_start_keys",
@@ -3722,7 +3892,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "task_retry",
@@ -3752,7 +3923,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_workspace",
@@ -3821,7 +3993,8 @@
       },
       "additionalProperties": false
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_repositories_set",
@@ -3863,6 +4036,7 @@
               },
               "requested_ref": {
                 "type": "object",
+                "description": "default: no value; branch/tag/commit/ref: a value.",
                 "properties": {
                   "kind": {
                     "type": "string",
@@ -3876,7 +4050,6 @@
                   },
                   "value": {
                     "type": "string",
-                    "description": "Required when kind is not default.",
                     "minLength": 1
                   }
                 },
@@ -3889,10 +4062,10 @@
                 "type": "array",
                 "items": {
                   "type": "object",
+                  "description": "url alone, or kind+number.",
                   "properties": {
                     "url": {
                       "type": "string",
-                      "description": "Exact issue/PR URL; use url or kind+number, not both.",
                       "minLength": 1
                     },
                     "kind": {
@@ -3923,7 +4096,8 @@
       },
       "additionalProperties": false
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_repository_links_set",
@@ -3952,10 +4126,10 @@
           "maxItems": 50,
           "items": {
             "type": "object",
+            "description": "url alone, or kind+number.",
             "properties": {
               "url": {
                 "type": "string",
-                "description": "Exact issue/PR URL; use url or kind+number, not both.",
                 "minLength": 1
               },
               "kind": {
@@ -3989,11 +4163,12 @@
       },
       "additionalProperties": false
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_repository_links_add",
-    "description": "Atomically add 1–50 exact issue/PR URLs across links:[{url,title}] and legacy urls, at least one in total. Auto-group even unlisted repositories; no manual entry. Actual titles only: nonempty refreshes, omitted/empty keeps. Deduplicate; explicit adds can restore removed links. Preserve aliases, refs and source snapshots. Replace/remove via todo_repositories_get and revision-checked set tools. Associations never prove completion.",
+    "description": "Add 1–50 issue/PR URLs. role: delivery (default) or reference (research, dedup, upstream); links[].role overrides role. Auto-group, deduplicate and preserve metadata. Nonempty titles refresh; omitted/empty keep. Explicit adds restore removals. Replace/remove with set tools. Associations never prove completion.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -4002,6 +4177,13 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "delivery",
+            "reference"
+          ]
         },
         "urls": {
           "type": "array",
@@ -4027,6 +4209,13 @@
                 "type": "string",
                 "description": "Plain source title; trim; ≤1024 UTF-8 bytes.",
                 "maxLength": 1024
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "delivery",
+                  "reference"
+                ]
               }
             },
             "additionalProperties": false
@@ -4035,7 +4224,8 @@
       },
       "additionalProperties": false
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_list",
@@ -4089,7 +4279,8 @@
           "description": "Default 50; maximum 200."
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "todo_get",
@@ -4105,7 +4296,8 @@
           "description": "the to-do's id (todo_…), as todo_list gives it"
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "todo_create",
@@ -4208,6 +4400,7 @@
                   },
                   "requested_ref": {
                     "type": "object",
+                    "description": "default: no value; branch/tag/commit/ref: a value.",
                     "properties": {
                       "kind": {
                         "type": "string",
@@ -4221,7 +4414,6 @@
                       },
                       "value": {
                         "type": "string",
-                        "description": "Required when kind is not default.",
                         "minLength": 1
                       }
                     },
@@ -4234,10 +4426,10 @@
                     "type": "array",
                     "items": {
                       "type": "object",
+                      "description": "url alone, or kind+number.",
                       "properties": {
                         "url": {
                           "type": "string",
-                          "description": "Exact issue/PR URL; use url or kind+number, not both.",
                           "minLength": 1
                         },
                         "kind": {
@@ -4270,11 +4462,12 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_update",
-    "description": "Update supplied fields immediately, including task to-dos; no confirmation. Omitted fields stay; \"\" clears notes/due/remind/project/part_of/audience/direction_id, [] clears after. New remind notifies again. Close/reopen via todo_complete/todo_reopen.",
+    "description": "Set supplied fields now; no prompt. \"\" clears notes/due/remind/project/part_of/audience/direction_id; [] clears after. Use todo_complete/todo_reopen. outward_reply records only: HTTPS source topic, sent permalink, exact text, RFC3339 time. Retry recording only. promise overrides detection; due_at defaults 24h.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -4282,24 +4475,22 @@
       ],
       "properties": {
         "id": {
-          "type": "string",
-          "description": "To-do id from todo_list."
+          "type": "string"
         },
         "title": {
-          "type": "string",
-          "description": "the new title"
+          "type": "string"
         },
         "notes": {
           "type": "string",
-          "description": "Replacement notes; retain anything still needed. \"\" clears."
+          "description": "Keep needed text."
         },
         "due": {
           "type": "string",
-          "description": "YYYY-MM-DD or datetime (local/RFC3339); \"\" clears."
+          "description": "Date or local/RFC3339."
         },
         "remind": {
           "type": "string",
-          "description": "Future datetime (local/RFC3339) or 30m/2h/1d; \"\" clears."
+          "description": "Future time or 30m/2h/1d; renotifies."
         },
         "priority": {
           "type": "string",
@@ -4311,29 +4502,58 @@
         },
         "project": {
           "type": "string",
-          "description": "Existing kb_list project slug/name; only when clear, no near-duplicates. \"\" clears."
+          "description": "Existing KB slug/name; no dupes."
         },
         "audience": {
           "type": "string",
-          "description": "human, autonomous, or \"\" clears."
+          "description": "human/autonomous."
         },
         "direction_id": {
-          "type": "string",
-          "description": "Direction id, or \"\" clears."
+          "type": "string"
         },
         "part_of": {
           "type": "string",
-          "description": "Request to-do this is a piece of; changing clears after."
+          "description": "Request ID; change clears after."
         },
         "after": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Sibling piece ids it waits for; replaces old."
+          "description": "Sibling IDs."
+        },
+        "outward_reply": {
+          "type": "object",
+          "required": [
+            "topic_url",
+            "sent_url",
+            "text",
+            "sent_at"
+          ],
+          "properties": {
+            "topic_url": {
+              "type": "string"
+            },
+            "sent_url": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "sent_at": {
+              "type": "string"
+            },
+            "due_at": {
+              "type": "string"
+            },
+            "promise": {
+              "type": "boolean"
+            }
+          }
         }
       }
-    }
+    },
+    "work_guide_tool": true
   },
   {
     "name": "todo_complete",
@@ -4350,7 +4570,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_reopen",
@@ -4367,7 +4588,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "todo_delete",
@@ -4384,7 +4606,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "concern_report",
@@ -4406,7 +4629,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "direction_name",
@@ -4428,7 +4652,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "leader_progress",
@@ -4458,7 +4683,8 @@
         }
       }
     },
-    "defer_loading": true
+    "defer_loading": true,
+    "work_guide_tool": true
   },
   {
     "name": "decision_record",
@@ -4522,6 +4748,204 @@
         },
         "scope": {
           "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "rulebook_read",
+    "description": "Read the owner's managed rulebooks (read-only). No rulebook: lists them when there is more than one. format markdown (default): the active rules as the rulebook renders them; entries: the entries themselves. group, query (words in text or key), review_due (only rules due for review), include_history (superseded, expired and wrong ones too), entry_id (one entry).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "rulebook": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "entries"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "include_history": {
+          "type": "boolean"
+        },
+        "entry_id": {
+          "type": "string"
+        },
+        "review_due": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_split",
+    "description": "Split an open to-do atomically (todos_v2). Children inherit direction_id and project and record split_from. Use only for an explicit split.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "children"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Open source to-do ID."
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": [
+              "title"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Short child title."
+              },
+              "notes": {
+                "type": "string",
+                "description": "Optional details."
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "normal",
+                  "low"
+                ],
+                "description": "normal when omitted."
+              },
+              "after_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "description": "Zero-based indices of prerequisite children in this batch. No cycles."
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "IDs of existing prerequisite siblings."
+              },
+              "move_blocker_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Move these active blockers from the source."
+              },
+              "copy_repo_links": {
+                "type": "boolean",
+                "description": "Copy source repository links as references."
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_merge",
+    "description": "Explicitly merge two open to-dos atomically (todos_v2). The target gains repository, PR and issue links, active blockers and decisions. Children move without cycles and prerequisites follow the target. The source closes with merged_into.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "target_id",
+        "source_id"
+      ],
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "description": "Surviving to-do ID."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "To-do ID to merge and close."
+        },
+        "force_with_active_agent": {
+          "type": "boolean",
+          "description": "Set true to merge a source with an active Agent."
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_external_run",
+    "description": "Track a to-do's work in another workflow system (todos_v2). Running or waiting counts as working. Done requests supervisor review. Failed or cancelled requests follow-up. Repeating an update is safe. Use a fresh run_id after a terminal status. Unlink keeps the to-do.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "id",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "To-do id from todo_list."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "link",
+            "update",
+            "unlink"
+          ],
+          "description": "Link a new run, update it or remove its binding."
+        },
+        "source": {
+          "type": "string",
+          "description": "Stable lowercase adapter slug. Required for link and update."
+        },
+        "run_id": {
+          "type": "string",
+          "description": "Opaque runner ID. Required for link and update."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "waiting",
+            "done",
+            "failed",
+            "cancelled"
+          ],
+          "description": "Required for link and update."
+        },
+        "summary": {
+          "type": "string",
+          "description": "One-line runner context."
+        },
+        "url": {
+          "type": "string",
+          "description": "HTTP(S) run link."
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "Runner state time (RFC 3339). Required for link and update."
         }
       },
       "additionalProperties": false

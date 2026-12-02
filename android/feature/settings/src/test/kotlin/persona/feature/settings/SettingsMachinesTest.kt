@@ -16,9 +16,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import persona.core.contracts.JsonCodec
 import org.junit.Assert.*
 import org.junit.Test
 import org.robolectric.RuntimeEnvironment
@@ -282,6 +284,34 @@ class ClaudeSettingsModelTest {
         assertEquals("Antigravity 设置", res.getString(AgentSettingsKind.Agy.title))
         assertTrue(res.getString(AgentSettingsKind.Codex.caption).contains("~/.codex/config.toml"))
         assertTrue(res.getString(AgentSettingsKind.Agy.caption).contains("~/.gemini/antigravity-cli/settings.json"))
+    }
+
+    @Test fun decodesIgnoredValueAndClearsItOnUpdate() = runBlocking {
+        val decoded = JsonCodec.decodeFromString<ClaudeSetting>(
+            """{"key":"model","title":"默认模型","detail":"invalid","type":"enum","options":["gpt-6.2-sol","codex-mini-latest"],"ignored_value":"GPT-6.2 Sol"}""",
+        )
+        assertEquals("GPT-6.2 Sol", decoded.ignoredValue)
+        val codexApi = object : MachineManagement {
+            override suspend fun claudeSettings(machineId: String) = emptyList<ClaudeSetting>()
+            override suspend fun setClaudeSetting(machineId: String, key: String, value: JsonElement) = emptyList<ClaudeSetting>()
+            override suspend fun codexSettings(machineId: String) = listOf(decoded)
+            override suspend fun setCodexSetting(machineId: String, key: String, value: JsonElement) =
+                listOf(decoded.copy(value = value, ignoredValue = null))
+            override suspend fun launchers(machineId: String) = emptyList<AgentLauncher>()
+            override suspend fun launcherQuota(machineId: String, name: String, refresh: Boolean) = LauncherQuotaAnswer()
+            override suspend fun reconnect(machineId: String) = Unit
+            override suspend fun deploy(machineId: String) = Unit
+            override suspend fun herdr(machineId: String): persona.core.contracts.api.HerdrState = error("unused")
+            override suspend fun startHerdr(machineId: String): persona.core.contracts.api.HerdrState = error("unused")
+            override suspend fun setEngine(machineId: String, engine: String) = Machine(machineId)
+        }
+        val model = ClaudeSettingsModel(codexApi, Choices(), AgentSettingsKind.Codex)
+        model.follow(listOf(hub))
+        model.load()
+        assertEquals("GPT-6.2 Sol", model.state.value.settings.single().ignoredValue)
+        assertNotNull(model.set("model", JsonPrimitive("gpt-6.2-sol"), listOf(hub)))
+        assertNull(model.state.value.settings.single().ignoredValue)
+        assertEquals("gpt-6.2-sol", model.state.value.settings.single().stringValue)
     }
 
     @Test fun failuresAreListedPerMachineAndTheTableIsReadAgain() = runBlocking {
@@ -574,5 +604,58 @@ class ModelConfigurationStateTest {
             assertEquals("claude，model-chat\n跟随 Persona 对话", purposeSubtitle(res, plain, catalog))
             assertEquals(3, purposeSubtitleLines(plain))
         }
+    }
+
+    @Test fun directApiProvidersDiscoverModelsAndBlockInvalidModelSaves() = runBlocking {
+        val customApi = ModelProvider("launcher.custom", "Custom Gateway", kind = "api", api = "responses")
+        val allProviders = providers + customApi
+        var saves = 0
+        val api = object : ModelConfiguration {
+            override suspend fun catalog() = catalog
+            override suspend fun purpose(id: String) = ModelPurposeDetail(agent.copy(override = ModelBinding("launcher.custom")), allProviders)
+            override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft): ModelPurposeSave {
+                saves++
+                return ModelPurposeSave.Saved(ModelPurposeDetail(purpose.copy(revision = purpose.revision + 1), allProviders))
+            }
+            override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
+        }
+        var discoveryAnswer = ProviderDiscovery(listOf(PresetModel("gpt-6.2-sol", "GPT-6.2 Sol", efforts = listOf("low", "high"), defaultEffort = "high")))
+        val probed = mutableListOf<String?>()
+        val providerSetup = object : ProviderSetup {
+            override suspend fun presets(): List<ProviderPreset> = emptyList()
+            override suspend fun add(provider: NewProvider) = Unit
+            override suspend fun discover(probe: ProviderProbe): ProviderDiscovery {
+                probed += probe.name
+                return discoveryAnswer
+            }
+        }
+        val model = ModelPurposeModel(api, "agent.new", providerSetup)
+        model.load()
+        assertEquals("launcher.custom", model.state.value.listProvider)
+        model.loadModels()
+        assertEquals(listOf<String?>("custom"), probed)
+        assertTrue(model.state.value.picksModel)
+        assertEquals(listOf("gpt-6.2-sol"), model.state.value.modelList?.models?.map { it.id })
+
+        // Invalid display name blocks save(restore = false), while restore = true remains enabled.
+        model.edit(model.state.value.draft.copy(model = "GPT-6.2 Sol"))
+        assertTrue(model.state.value.invalidModelDraft)
+        assertNull(model.save(restore = false))
+        assertEquals(0, saves)
+        assertNotNull(model.save(restore = true))
+        assertEquals(1, saves)
+
+        // Refresh failure keeps the open sheet's previously loaded list while surfacing the error.
+        discoveryAnswer = ProviderDiscovery(emptyList(), error = "bad api key")
+        model.loadModels(refresh = true)
+        assertTrue(model.state.value.picksModel)
+        assertEquals("bad api key", model.state.value.models.error?.resolve(res))
+
+        // An initial discovery failure with no cached list falls back to the validated text field.
+        val fresh = ModelPurposeModel(api, "agent.new", providerSetup)
+        fresh.load()
+        fresh.loadModels()
+        assertFalse(fresh.state.value.picksModel)
+        assertEquals("bad api key", fresh.state.value.models.error?.resolve(res))
     }
 }

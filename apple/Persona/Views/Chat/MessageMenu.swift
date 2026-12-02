@@ -41,14 +41,22 @@ final class MessageMenu {
     /// its first rows may have been drawn without it (they never got the drag, now and then).
     var swipeQuotes = false
     @ObservationIgnored var edit: ((String) -> Void)?
+    /// In-place edit or edit-as-new by message item id (#18238); falls back to `edit` when unset.
+    @ObservationIgnored var editByID: ((String, String) -> Void)?
+    /// Per-message edit & rewind eligibility (#18238); nil uses legacy bar defaults.
+    @ObservationIgnored var editEligibility: (String) -> RewindEditEligibility? = { _ in nil }
+    /// Whether the chat is currently showing a read-only historical branch (hides Edit / Rewind / Fork).
+    @ObservationIgnored var viewingHistory: () -> Bool = { false }
     /// Branch to New Chat (#2137): a new conversation from the reply with this item id. canFork: the chat's session can.
     @ObservationIgnored var fork: ((String) -> Void)?
     @ObservationIgnored var canFork: () -> Bool = { false }
-    /// Rewind to Here (#2915) on your own message: (item id, its text, what to restore). rewindBlock: nil when the chat's
+    /// Rewind to Here (#2915, #18238) on your own message: (item id, its text, what to restore). rewindBlock: nil when the chat's
     /// session never offers it, else why it is off now ("" when on).
     @ObservationIgnored var rewind: ((String, String, Rewind.Restore) -> Void)?
     @ObservationIgnored var rewindBlock: () -> String? = { nil }
-    /// What the chat's session offers once it is tapped (#6294, `Rewind.offer`): its own lines, the files too.
+    /// Optional per-item block reason for `RewindDialogs` (e.g. `before_compact` / `retired_segment` / transient).
+    @ObservationIgnored var rewindItemBlock: ((String) -> String?)?
+    /// What the chat's session offers once it is tapped (#6294, #18238, `Rewind.offer`): its own lines, the files too.
     @ObservationIgnored var rewindOffer: () -> Rewind.Offer = { .init() }
     /// The message of yours whose Rewind was tapped: the chat asks what to restore (a dialog of the page, like `more`).
     var rewinding: RewindAsk?
@@ -522,16 +530,41 @@ struct MessageActionBar: View {
     static func width(count: Int) -> CGFloat { item * CGFloat(count) + 12 }
     /// Each action's width when the bar is `width` wide.
     static func itemWidth(_ width: CGFloat, count: Int) -> CGFloat { min(item, (width - 12) / CGFloat(max(count, 1))) }
+    /// Resolved Edit action label and disabled look for a user message (#18238).
+    /// Nil hides Edit (non-user, pending, read-only history, image-only, archived, or read-only session).
+    static func editAction(id: String, isUser: Bool, menu: MessageMenu, pending: Bool) -> (title: String, dimmed: Bool)? {
+        guard isUser, !pending, !menu.viewingHistory() else { return nil }
+        guard let eligibility = menu.editEligibility(id) else {
+            return (String(localized: "Edit [Message Menu 051836]"), false)
+        }
+        guard eligibility.showEditAction else { return nil }
+        switch eligibility.actionLabel {
+        case .none:
+            return nil
+        case .editAsNew:
+            return (String(localized: "Edit as new [Message Menu]"), false)
+        case .edit:
+            return (String(localized: "Edit [Message Menu 051836]"), !eligibility.canEditInPlace)
+        }
+    }
+
     /// How many actions the bar has for this message.
     static func count(id: String, isUser: Bool, menu: MessageMenu, pending: Bool = false, deletes: Bool = false) -> Int {
         if pending { return 3 + (deletes ? 1 : 0) }
-        return (isUser ? 5 : 4) + (forks(id: id, isUser: isUser, menu: menu) ? 1 : 0) + (rewinds(id: id, isUser: isUser, menu: menu) ? 1 : 0)
+        return 4
+            + (editAction(id: id, isUser: isUser, menu: menu, pending: pending) != nil ? 1 : 0)
+            + (forks(id: id, isUser: isUser, menu: menu) ? 1 : 0)
+            + (rewinds(id: id, isUser: isUser, menu: menu) ? 1 : 0)
     }
-    /// Your own message ends in Rewind when the chat's session is a Claude agent's and the message is a transcript line
-    /// of its own (`<uuid>#<n>`), or the session's node declares rewind and the message is a line of its own (#6294);
-    /// while the session cannot, the dialog says why.
+    /// Your own message offers Rewind when the session supports it (including assistant conversations with
+    /// `capabilities.rewind == true`, #18238) and the message is eligible (or only transiently blocked so the dialog explains why).
     static func rewinds(id: String, isUser: Bool, menu: MessageMenu) -> Bool {
-        isUser && menu.rewind != nil && menu.rewindBlock() != nil && Rewind.entry(of: id, anyLine: menu.rewindOffer().declared) != nil
+        guard isUser, menu.rewind != nil, !menu.viewingHistory() else { return false }
+        if let eligibility = menu.editEligibility(id) {
+            let entryOK = Rewind.entry(of: id, anyLine: menu.rewindOffer().declared) != nil
+            return entryOK && (eligibility.canRewind || eligibility.blockReason?.isTransient == true)
+        }
+        return menu.rewindBlock() != nil && Rewind.entry(of: id, anyLine: menu.rewindOffer().declared) != nil
     }
     /// Forward in Share's place (#3807): on iPhone and iPad, for a message in the transcript of a chat that forwards.
     static func forwards(menu: MessageMenu, pending: Bool) -> Bool {
@@ -560,9 +593,9 @@ struct MessageActionBar: View {
     static let selectRow: CGFloat = 44
 
     /// A reply ends in ⋯ with Branch to New Chat when the session can fork and the reply is a Claude transcript line of its
-    /// own (`<uuid>#<n>`).
+    /// own (`<uuid>#<n>`). Hidden while viewing a read-only historical branch.
     static func forks(id: String, isUser: Bool, menu: MessageMenu) -> Bool {
-        guard !isUser, menu.fork != nil, menu.canFork(), let line = id.split(separator: "#").first, id.contains("#") else { return false }
+        guard !isUser, !menu.viewingHistory(), menu.fork != nil, menu.canFork(), let line = id.split(separator: "#").first, id.contains("#") else { return false }
         return UUID(uuidString: String(line)) != nil
     }
 
@@ -573,6 +606,7 @@ struct MessageActionBar: View {
         var symbol: String
         var closes = true
         var tint: Color? = nil
+        var dimmed = false
         var perform: () -> Void
         var id: String { title }
     }
@@ -600,8 +634,10 @@ struct MessageActionBar: View {
                 menu.sharing = menu.shareMessage(text: text, isUser: isUser, date: date)
             })
         }
-        if isUser && !pending {
-            all.append(Item(title: String(localized: "Edit [Message Menu 051836]"), symbol: Theme.Icon.edit) { menu.edit?(text) })
+        if let edit = Self.editAction(id: id, isUser: isUser, menu: menu, pending: pending) {
+            all.append(Item(title: edit.title, symbol: Theme.Icon.edit, dimmed: edit.dimmed) {
+                if let editByID = menu.editByID { editByID(id, text) } else { menu.edit?(text) }
+            })
         }
         if Self.rewinds(id: id, isUser: isUser, menu: menu) {
             all.append(Item(title: String(localized: "Rewind"), symbol: Theme.Icon.rewindChat) { menu.rewinding = RewindAsk(id: id, text: text) })
@@ -694,7 +730,8 @@ struct MessageActionBar: View {
             Text(item.title).font(Theme.Font.label).lineLimit(1).minimumScaleFactor(0.8) // Select Text on a narrow bar
         }
         .frame(width: itemWidth, height: Self.height)
-        .foregroundStyle(item.tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(HierarchicalShapeStyle.primary))
+        .foregroundStyle(item.tint.map { AnyShapeStyle($0) }
+                         ?? (item.dimmed ? AnyShapeStyle(HierarchicalShapeStyle.tertiary) : AnyShapeStyle(HierarchicalShapeStyle.primary)))
         .contentShape(.rect)
     }
 }

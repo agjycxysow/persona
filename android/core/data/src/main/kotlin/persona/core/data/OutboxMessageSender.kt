@@ -1052,7 +1052,7 @@ class OutboxMessageSender(
 
     companion object {
         /** Refusals of the start that come back by themselves (docs/assistant/onboarding.md 4.6): nothing was created. */
-        private val RetryLaterCodes = setOf("node_unreachable", "assistant_offline")
+        private val RetryLaterCodes = setOf("node_unreachable", "node_reconnecting", "assistant_offline")
         private val reviewable = setOf(OutboxState.Unknown, OutboxState.Verifying)
         /** Delivery unknown, with or without the review deadline passed: the user decides (confirm or discard). */
         private val undecided = reviewable + OutboxState.NeedsConfirmation

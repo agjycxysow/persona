@@ -734,7 +734,7 @@ export struct MachineDirectory {
     GridRow({columns:this.liveGridWidth>0 && this.liveGridWidth<258 ? 1 : this.liveGridWidth>=840 ? 4 : this.liveGridWidth>=560 ? 3 : 2,gutter:{x:10,y:10}}) {
       ForEach(this.liveTiles,(tile:LiveMetric) => {
         GridCol({span:1}) { this.liveTile(tile,this.cards[0]?.alerts.find((a:MachineAlert) => a.key === tile.alert)) }
-      },(tile:LiveMetric) => JSON.stringify([tile.key,tile.value,tile.detail,tile.percent,this.cards[0]?.alerts,nativeEnvironment.dark]))
+      },(tile:LiveMetric) => tile.key + ':' + tile.value + ':' + tile.detail + ':' + String(tile.percent) + ':' + String(this.cards[0]?.alerts?.length || 0) + ':' + String(nativeEnvironment.dark))
     }.width('100%').onAreaChange((_:Area,area:Area)=>{this.liveGridWidth=Number(area.width);}).id('machines.now')
   }
   @Builder seriesValue(key:string,upload:boolean = false) {

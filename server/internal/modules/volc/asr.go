@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -211,9 +210,9 @@ func (s *asrSession) reader(ctx context.Context) {
 		f, err := s.read(ctx)
 		if err != nil {
 			s.mu.Lock()
-			finished := s.finished
+			closed := s.closed
 			s.mu.Unlock()
-			if !finished || !isClosed(err) {
+			if !closed {
 				s.emit(asrEvent{err: err})
 			}
 			return
@@ -251,14 +250,6 @@ func (s *asrSession) emit(ev asrEvent) bool {
 	case <-s.quit:
 		return false
 	}
-}
-
-func isClosed(err error) bool {
-	var f *failure
-	if errors.As(err, &f) && f.err != nil {
-		err = f.err
-	}
-	return websocket.CloseStatus(err) != -1 || errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "closed")
 }
 
 // send sends one packet of audio.

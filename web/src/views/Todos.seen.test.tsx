@@ -120,17 +120,17 @@ describe("seen to-dos (#5707)", () => {
     expect(section("just_done")?.querySelector("[data-testid=todo-triage-row][data-id=notes]")).not.toBeNull();
   });
 
-  it("draws Got it at the end of the status line, adding no line, and its press never opens the to-do (#6578)", async () => {
+  it("draws Got it at the end of the row's second line, adding no line, and its press never opens the to-do (#6578)", async () => {
     const row = () => section("just_done")?.querySelector<HTMLElement>("[data-testid=todo-triage-row][data-id=notes] > [data-todo]");
-    const lines = () => row()!.querySelector("[data-testid=todo-status-line]")!.parentElement!.children.length;
+    const lines = () => row()!.querySelector("[data-testid=todo-row-line2]")!.parentElement!.children.length;
     await render(["locale"]);
     const without = lines();
     await act(async () => root.unmount());
     root = createRoot(host);
     await render(["todo_seen"]);
     const gotIt = row()!.querySelector<HTMLButtonElement>("[data-testid=todo-seen]")!;
-    const line = row()!.querySelector("[data-testid=todo-status-line]")!;
-    expect(gotIt.closest("[data-testid=todo-status-line]")).toBe(line);
+    const line = row()!.querySelector("[data-testid=todo-row-line2]")!;
+    expect(gotIt.closest("[data-testid=todo-row-line2]")).toBe(line);
     expect(line.lastElementChild?.contains(gotIt)).toBe(true);
     expect(line.textContent).toContain(t("todos.seen"));
     expect(lines()).toBe(without);

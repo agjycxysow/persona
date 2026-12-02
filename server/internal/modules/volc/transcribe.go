@@ -113,6 +113,7 @@ type sess struct {
 	lastDef int // ms: the end of its last sentence handed on
 	dur     int // ms the service says it heard
 	finish  bool
+	done    bool
 	closed  bool
 	failed  bool
 	tries   int
@@ -674,8 +675,14 @@ func (j *job) onEvent(e sessEv) {
 			if !ss.failed {
 				j.dropped(ss, errors.New("the session ended without its final result"))
 			}
-		} else if !ss.finish && !ss.failed && ss.until >= 0 {
-			j.dropped(ss, errors.New("the session ended before its audio was sent"))
+		} else if !ss.done && !ss.failed && ss.until >= 0 {
+			if ss.finish && j.live() {
+				j.warn(extwire.TWSessionDropped, fmt.Sprintf("session %d dropped while finishing", ss.n))
+			} else if ss.finish {
+				j.dropped(ss, errors.New("the session ended without its final result"))
+			} else {
+				j.dropped(ss, errors.New("the session ended before its audio was sent"))
+			}
 		}
 		j.release()
 		return
@@ -701,6 +708,9 @@ func (j *job) onEvent(e sessEv) {
 	}
 	r := e.ev.res
 	ss.dur = max(ss.dur, r.AudioInfo.Duration)
+	if e.ev.last {
+		ss.done = true
+	}
 	if j.live() {
 		j.fails = 0
 		j.takeLive(ss, r, e.ev.last)

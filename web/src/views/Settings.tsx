@@ -5,6 +5,7 @@ import { BASE, stripBase } from "../lib/base";
 import { replaceReturnedEntry, href, subscribeRoute } from "../lib/router";
 import { takeOverlayEntry } from "../lib/back-close";
 import { useScrollMemory } from "../lib/scroll-memory";
+import { formatTokens } from "../lib/tokens";
 import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText } from "../lib/api";
 import { groupDevices, type DeviceGroupKey } from "../lib/devices";
@@ -18,12 +19,15 @@ import { NoticeDot } from "../ui/NoticeDot";
 import { useHasUnseenLabs } from "../lib/labs-seen";
 import { Icon, type IconName } from "../ui/icons";
 import { ExtensionThemePicker } from "../ui/ExtensionThemePicker";
+import { useWebShells, WebShellPicker } from "./settings/WebShellPicker";
 import { setTheme, useTheme, type Theme } from "./theme";
 import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/SettingsParts";
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
-import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SidebarUsageRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
+import { AccountLanguageRow } from "./settings/AccountLanguageRow";
+import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SidebarUsageRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./settings/LookSettings";
 import { UsageSettingsRow } from "./settings/UsageSettingsRow";
+import { showTurnedOnPage } from "../lib/sidebar-pages";
 import { setStarredEnabled, useStarredSetting } from "../lib/starred-summary";
 import { setNeedsYouAutoOpen, useNeedsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { setReplyMotionEnabled, useReplyMotionSetting } from "../ui/stream/motion";
@@ -155,12 +159,6 @@ const enLauncher = (n: string) => `/launchers/${enc(n)}`;
  *  name it themselves): the model providers, session triage, mail accounts, the chat connector (all its routes: accounts, status, message display), the
  *  chat bot, and the messages sent as you. Pinned to the current assistant while one of those pages is open. */
 
-
-export function tokens(n: number): string {
-  if (n >= 1_000_000 && n % 100_000 === 0) return `${n % 1_000_000 === 0 ? n / 1_000_000 : (n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${Math.floor(n / 1000)}K`;
-  return String(n);
-}
 
 // ── page ────────────────────────────────────────────────
 
@@ -458,7 +456,8 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   // Settings search: filters the sidebar categories, and jumps to a group or a setting's row inside a page (scroll +
   // brief highlight).
   const [query, setQuery] = useState("");
-  const search = searchSettings(query, integrationsV2);
+  const hasWebShells = useWebShells().length > 0;
+  const search = searchSettings(query, integrationsV2, undefined, hasWebShells);
   // Inbox Sources' relationship view (#5741) takes the wide page while it is shown; the list keeps its width.
   const [sourcesGraph, setSourcesGraph] = useState(false);
   // Wide extension plugin_page views (code/diff/split/columns/graph/scene/map) expand to the full extension page width.
@@ -568,7 +567,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} revealAnchor={scrollAnchor} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
@@ -599,6 +598,14 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   purpose={sub}
                   onPurpose={(id) => pick("models", id, undefined, id ? undefined : { view: "uses" })}
                   onProviders={() => pick("models", null, "providers")}
+                  onJump={(target) => {
+                    if (target === "providers") pick("models", null, "providers");
+                    else if (target.startsWith("purpose:")) pick("models", target.slice("purpose:".length), undefined);
+                    else if (target.startsWith("agent:")) {
+                      const agent = target.slice("agent:".length);
+                      if ((AGENT_KINDS as readonly string[]).includes(agent)) pick("agents", null, agent as AgentTab);
+                    }
+                  }}
                 />
               </>}
               {tab === "agents" && <>
@@ -987,9 +994,11 @@ function Appearance() {
               </button>
             ))}
           </div>
-          <SurfaceStyleRow />
+          <ToneRow />
           <ThemeColorPicker />
           <ExtensionThemePicker />
+          <SurfaceStyleRow />
+          <WebShellPicker />
         </Group>
       </SettingsChapter>
 
@@ -1005,6 +1014,13 @@ function Appearance() {
           <AgentIconStyleRows />
           <SidebarIconsRow />
           <PhoneNavRow />
+          <ConversationTopicsBarRow />
+        </Group>
+      </SettingsChapter>
+
+      <SettingsChapter id="appearance-turn-loading" title={t("ui-look.turn_loading")} showHeading={false}>
+        <Group title={t("ui-look.turn_loading")} anchor="turn-loading">
+          <TurnLoadingStyleRows />
         </Group>
       </SettingsChapter>
     </>
@@ -1022,12 +1038,13 @@ function General({ onModel }: { onModel: () => void }) {
       <SettingsChapter id="general-basics" title={t("settings-toc.general_basics")}>
         <Group title={t("settings-nav.tab_general")} anchor="general-basics">
           <LanguageRow />
+          <AccountLanguageRow />
           <Row label={t("settings.reply_motion")} hint={t("settings.reply_motion_hint")} wrapHint anchor="reply-motion">
             <Switch on={replyMotion} onChange={setReplyMotionEnabled} label={t("settings.reply_motion")} />
           </Row>
           <RecentChatsRow />
           <Row label={t("settings.starred_messages")} hint={t("settings.starred_messages_hint")} wrapHint anchor="starred-messages">
-            <Switch on={starred} onChange={setStarredEnabled} label={t("settings.starred_messages")} />
+            <Switch on={starred} onChange={(on) => { setStarredEnabled(on); if (on) showTurnedOnPage("starred"); }} label={t("settings.starred_messages")} />
           </Row>
           <SidebarUsageRow />
           <UsageSettingsRow />
@@ -1094,10 +1111,10 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
 
 /** The assistant's profile (the current assistant's): About me, memory, skills, scheduled tasks and where it runs, then
  *  session triage. Its avatar is the hub's (the Avatar page), and what was about this browser is under General. */
-function AssistantProfile({ onTriageModel, manager }: { onTriageModel: () => void; manager?: string }) {
+function AssistantProfile({ onTriageModel, manager, revealAnchor }: { onTriageModel: () => void; manager?: string; revealAnchor?: string | null }) {
   return (
     <>
-      <AssistantSettings bare manager={manager} />
+      <AssistantSettings bare manager={manager} revealAnchor={revealAnchor} />
       <TriageSettings onModel={onTriageModel} />
     </>
   );
@@ -1547,7 +1564,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                 </Button>
                 {/* the confirmation comes up right at the button (like the app), not as another dialog */}
                 {confirm && (
-                  <span className="absolute bottom-full left-0 mb-1.5 flex flex-col items-start gap-1 rounded-control bg-surface p-1 shadow-overlay" style={{ animation: `pop-in 160ms ${EASE} both` }}>
+                  <span className="absolute bottom-full left-0 mb-1.5 flex flex-col items-start gap-1 rounded-[12px] bg-surface p-1 shadow-overlay" style={{ animation: `pop-in 160ms ${EASE} both` }}>
                     {!managedProvider(l.source) && !!uses?.length && <span className="w-72 px-1 text-[12px] text-ink-2">{t("settings.hide_uses", { uses: uses.join(", ") })}</span>}
                     <Button tone="danger" onClick={() => void remove()}>
                       {managedProvider(l.source) ? t("settings.confirm_delete") : t("settings.confirm_hide")}
@@ -1640,8 +1657,8 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
               {l.proxy && <KVRow k={t("settings.proxy")} v={l.proxy} mono />}
               {l.no_proxy && <KVRow k="NO_PROXY" v={l.no_proxy} mono />}
               {l.timeout_ms ? <KVRow k={t("settings.timeout")} v={`${l.timeout_ms} ms`} mono /> : null}
-              {l.compact_window ? <KVRow k={t("settings.compact_window")} v={tokens(l.compact_window)} /> : null}
-              {l.max_context ? <KVRow k={t("settings.max_context")} v={tokens(l.max_context)} /> : null}
+              {l.compact_window ? <KVRow k={t("settings.compact_window")} v={formatTokens(l.compact_window)} /> : null}
+              {l.max_context ? <KVRow k={t("settings.max_context")} v={formatTokens(l.max_context)} /> : null}
               {l.effort && <KVRow k={t("settings.default_effort")} v={l.effort} />}
               {l.origin?.startsWith("zshrc:") && <KVRow k={t("settings.source")} v={l.origin.slice("zshrc:".length)} mono sub={t("settings.from_zshrc")} />}
             </KV>
@@ -1733,8 +1750,8 @@ function DetailBlock({ d, place }: { d: LauncherDetail; place?: string }) {
       ) : null}
       {(d.context_window || d.compact_window || d.effort || d.timeout_ms) && (
         <KV title={titled(t("settings.context"))}>
-          {d.context_window ? <KVRow k={t("settings.context_window")} v={`${tokens(d.context_window)} tokens`} /> : null}
-          {d.compact_window ? <KVRow k={t("settings.compact_window")} v={`${tokens(d.compact_window)} tokens`} /> : null}
+          {d.context_window ? <KVRow k={t("settings.context_window")} v={formatTokens(d.context_window)} /> : null}
+          {d.compact_window ? <KVRow k={t("settings.compact_window")} v={formatTokens(d.compact_window)} /> : null}
           {d.effort ? <KVRow k={t("settings.effort")} v={d.effort} /> : null}
           {d.timeout_ms ? <KVRow k={t("settings.request_timeout")} v={d.timeout_ms >= 60_000 ? t("settings.minutes", { count: Math.round(d.timeout_ms / 60_000) }) : t("settings.seconds", { count: Math.round(d.timeout_ms / 1000) })} /> : null}
         </KV>

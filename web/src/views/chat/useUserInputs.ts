@@ -2,11 +2,12 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, sessionHistoryNotFound, sessionPath } from "../../lib/api";
 import { validUserInputIndex, type UserInputIndex } from "../../lib/user-input-index";
 import { endPull, pullKey, pullWait, startPull } from "../../lib/pull-gate";
+import { onHubEvent } from "../../lib/store";
 
 /** Separate lightweight metadata from transcript loading; never fetch older bodies for a hover or a scroll frame. */
-export function useUserInputs(mid: string, sid: string, history: string | undefined, newestInput: string | undefined, enabled: boolean, reload?: () => void, replaceEpoch?: number) {
+export function useUserInputs(mid: string, sid: string, history: string | undefined, newestInput: string | undefined, enabled: boolean, reload?: () => void, replaceEpoch?: number, highlights = false) {
   const [revision, refresh] = useReducer((n: number) => n + 1, 0);
-  const scope = JSON.stringify([mid, sid, history, replaceEpoch, revision]);
+  const scope = JSON.stringify([mid, sid, history, replaceEpoch, revision, highlights]);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
   const reloadNow = useRef(reload);
@@ -16,6 +17,10 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
     reloadNow.current?.();
   }, []);
   const [state, setState] = useState<{ scope: string; index: UserInputIndex } | null>(null);
+  useEffect(() => {
+    if (!enabled || !highlights) return;
+    return onHubEvent("assistant_starred", () => refresh());
+  }, [enabled, highlights]);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -38,7 +43,10 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
         return;
       }
       holding = true;
-      void api<unknown>(`${sessionPath(mid, sid)}/items?user_inputs=1&meta_only=1`, { signal: ctl.signal }).then((index) => {
+      const url = highlights
+        ? `${sessionPath(mid, sid)}/items?user_inputs=1&meta_only=1&highlights=1`
+        : `${sessionPath(mid, sid)}/items?user_inputs=1&meta_only=1`;
+      void api<unknown>(url, { signal: ctl.signal }).then((index) => {
         if (!alive) return;
         if (!validUserInputIndex(index)) throw new Error("incomplete user input index");
         finish("ok");
@@ -65,6 +73,6 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
     };
     load();
     return () => { alive = false; finish("aborted"); ctl.abort(); window.clearTimeout(timer); };
-  }, [mid, sid, history, newestInput, enabled, scope]);
-  return { scope, index: enabled && state?.scope === scope ? state.index : null, historyChanged };
+  }, [mid, sid, history, newestInput, enabled, scope, highlights]);
+  return { scope, index: enabled && state?.scope === scope ? state.index : null, historyChanged, refresh };
 }

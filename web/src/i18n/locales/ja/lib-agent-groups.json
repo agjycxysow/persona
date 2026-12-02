@@ -1,9 +1,11 @@
 {
+  "by_highlights": "おすすめ",
   "by_machine": "マシン別",
   "by_repo": "リポジトリ別",
   "by_project": "プロジェクト別",
   "by_state": "状態別",
   "by_todo": "ToDo別",
+  "seg_highlights": "おすすめ",
   "seg_todo": "ToDo",
   "seg_machine": "マシン",
   "seg_repo": "リポ",

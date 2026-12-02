@@ -262,7 +262,7 @@ func TestTwoModulesCannotShareASlot(t *testing.T) {
 
 func TestNilKernelHasNothing(t *testing.T) {
 	var k *Kernel
-	if k.Loaded("a") || k.Modules() != nil || k.Skipped("a") != "" {
+	if k.Loaded("a") || k.Modules() != nil || k.OptIn() != nil || k.Skipped("a") != "" {
 		t.Fatal("a nil kernel answered")
 	}
 	if _, ok := k.Setting("x"); ok {
@@ -375,5 +375,43 @@ func TestAddMCPToolRefusalsKeepTheirText(t *testing.T) {
 	}
 	if tools := k.MCPTools(); len(tools) != 1 || tools[0].Name != "declared" {
 		t.Fatalf("tools = %+v, want the one accepted tool", tools)
+	}
+}
+
+func TestManifestDefaultValidationAndOptIn(t *testing.T) {
+	omitted := plainModule("def-omitted")
+	on := plainModule("def-on")
+	on.info.Default = modapi.DefaultOn
+	off := plainModule("def-off")
+	off.info.Default = modapi.DefaultOff
+	invalid := plainModule("def-invalid")
+	invalid.info.Default = modapi.Default("sometimes")
+
+	mods := []modapi.Module{omitted, on, off, invalid}
+
+	// New (Off == nil) loads every valid module regardless of default, and rejects invalid default values.
+	k := New(mods, nil, t.Logf)
+	for _, id := range []string{"def-omitted", "def-on", "def-off"} {
+		if !k.Loaded(id) {
+			t.Errorf("%s not loaded: %q", id, k.Skipped(id))
+		}
+	}
+	if k.Loaded("def-invalid") || !strings.Contains(k.Skipped("def-invalid"), `default "sometimes"`) {
+		t.Fatalf("invalid default: loaded=%v skipped=%q", k.Loaded("def-invalid"), k.Skipped("def-invalid"))
+	}
+	if !slices.Equal(k.OptIn(), []string{"def-off"}) {
+		t.Fatalf("OptIn() = %v, want [def-off]", k.OptIn())
+	}
+
+	// Off switches off a "default": "off" module, and OptIn still reports it so the switch can turn it back on.
+	kOff := New(mods, func(id string) bool { return id == "def-off" }, t.Logf)
+	if !kOff.Loaded("def-omitted") || !kOff.Loaded("def-on") {
+		t.Fatalf("default-on modules not loaded: omitted=%v on=%v", kOff.Loaded("def-omitted"), kOff.Loaded("def-on"))
+	}
+	if kOff.Loaded("def-off") || kOff.Skipped("def-off") != "switched off" {
+		t.Fatalf("def-off switched off: loaded=%v skipped=%q", kOff.Loaded("def-off"), kOff.Skipped("def-off"))
+	}
+	if !slices.Equal(kOff.OptIn(), []string{"def-off"}) {
+		t.Fatalf("kOff.OptIn() = %v, want [def-off]", kOff.OptIn())
 	}
 }

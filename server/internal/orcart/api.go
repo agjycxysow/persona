@@ -194,6 +194,9 @@ type Worktree struct {
 	Unread        *bool  `json:"unread"`
 	SidebarStatus string `json:"sidebarStatus"`
 	WorkspaceKind string `json:"workspaceKind"`
+	// IsPinned: pinned in Orca's sidebar (Orca's Pin, worktree.set {isPinned}). Orca keeps no pin time: worktree.ps lists
+	// its pinned worktrees first, in its own order. Absent from an older Orca: unpinned.
+	IsPinned bool `json:"isPinned"`
 	// Active: the worktree Orca's window is showing. Orca's UI adopts a new terminal only there; one made in another
 	// worktree becomes an orphaned background terminal under a new pane key (#5547).
 	Active bool `json:"isActive"`
@@ -224,8 +227,12 @@ func (c *Client) WorktreeHeads(ctx context.Context) (map[string]string, error) {
 
 // AgentRow is one agent of worktree.ps: its pane, kind and state from Orca's hooks.
 type AgentRow struct {
-	PaneKey   string `json:"paneKey"`
-	AgentType string `json:"agentType"`
+	PaneKey string `json:"paneKey"`
+	// ParentPaneKey is the pane of the coordinator that dispatched this agent as a worker (Orca's orchestration), null
+	// for an agent no coordinator dispatched. Orca 1.4.277 and 1.4.284 report it while they present the dispatch: a
+	// finished one for 30 minutes after it completed. Older runtimes leave it out.
+	ParentPaneKey string `json:"parentPaneKey"`
+	AgentType     string `json:"agentType"`
 	// State: working | blocked | waiting | done, folding in the agent's children (a settled agent with live subagents
 	// reads working); MainAgent.State is the agent's own, when Orca has it.
 	State     string `json:"state"`
@@ -802,6 +809,42 @@ func (c *Client) RenameWorktree(ctx context.Context, id, name string) error {
 // RepoAdd registers a new git repository or folder workspace with Orca.
 func (c *Client) RepoAdd(ctx context.Context, path, kind string) error {
 	return c.Call(ctx, CallTimeout, "repo.add", map[string]any{"path": path, "kind": kind}, nil)
+}
+
+// RepoShow is repo.show of the project whose id is id: its folder, and whether Orca holds it as a folder project
+// (kind "folder"; Orca reads a missing kind as git). A folder project holds a Git repository's checkout as plain
+// folders: its worktree.create makes a directory-level workspace in that checkout, never a Git worktree (Orca 1.4.277
+// and 1.4.284, #13363).
+func (c *Client) RepoShow(ctx context.Context, id string) (path string, folder bool, err error) {
+	var res struct {
+		Repo struct {
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+		} `json:"repo"`
+	}
+	if err := c.Call(ctx, CallTimeout, "repo.show", map[string]any{"repo": "id:" + id}, &res); err != nil {
+		return "", false, err
+	}
+	return res.Repo.Path, res.Repo.Kind == "folder", nil
+}
+
+// RepoRemove is repo.rm: Orca forgets the project (its sidebar drops it and its workspaces). Its folder and files stay
+// (Orca 1.4.277 and 1.4.284).
+func (c *Client) RepoRemove(ctx context.Context, id string) error {
+	return c.Call(ctx, CallTimeout, "repo.rm", map[string]any{"repo": "id:" + id}, nil)
+}
+
+// NestWorktree is worktree.set of worktree id's sidebar parent (parentWorktree, another project's worktree allowed)
+// and its comment, the note Orca shows with it; "" leaves either as it is.
+func (c *Client) NestWorktree(ctx context.Context, id, parent, comment string) error {
+	p := map[string]any{"worktree": "id:" + id}
+	if parent != "" {
+		p["parentWorktree"] = "id:" + parent
+	}
+	if comment != "" {
+		p["comment"] = comment
+	}
+	return c.Call(ctx, CallTimeout, "worktree.set", p, nil)
 }
 
 // WorktreeCreate asks worktree.create for a worktree of Repo (a repo selector, "id:<repo id>") named Name (its folder

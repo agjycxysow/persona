@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { DesktopDictation, dictationHelperPath } from "../src/dictation.js";
@@ -45,4 +45,57 @@ test("helper errors are forwarded once", () => {
   const controller = new DesktopDictation(e => events.push(e), "helper", () => child as unknown as ChildProcessWithoutNullStreams, () => true);
   controller.start(); child.emitEvent({ type: "error", code: "speech-denied" }); child.emit("exit");
   assert.deepEqual(events, [{ type: "error", code: "speech-denied" }]);
+});
+test("exit waits for buffered final stdout done and error lines before synthesizing done", async () => {
+  const doneChild = new FakeChild(), doneEvents: object[] = [];
+  const doneController = new DesktopDictation(e => doneEvents.push(e), "helper", () => doneChild as unknown as ChildProcessWithoutNullStreams, () => true);
+  doneController.start();
+  doneChild.emitEvent({ type: "transcript", text: "draft", final: false });
+  doneChild.emit("exit", 0, null);
+  doneChild.emitEvent({ type: "done", text: "final words" });
+  doneChild.stdout.end();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(doneEvents, [
+    { type: "transcript", text: "draft", final: false },
+    { type: "done", text: "final words" },
+  ]);
+
+  const errChild = new FakeChild(), errEvents: object[] = [];
+  const errController = new DesktopDictation(e => errEvents.push(e), "helper", () => errChild as unknown as ChildProcessWithoutNullStreams, () => true);
+  errController.start();
+  errChild.emit("exit", 1, null);
+  errChild.emitEvent({ type: "error", code: "not-allowed" });
+  errChild.stdout.end();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(errEvents, [{ type: "error", code: "not-allowed" }]);
+
+  const silentChild = new FakeChild(), silentEvents: object[] = [];
+  const silentController = new DesktopDictation(e => silentEvents.push(e), "helper", () => silentChild as unknown as ChildProcessWithoutNullStreams, () => true);
+  silentController.start();
+  silentChild.emitEvent({ type: "transcript", text: "kept", final: false });
+  silentChild.emit("exit", 0, null);
+  await new Promise(resolve => setTimeout(resolve, 260));
+  assert.deepEqual(silentEvents, [
+    { type: "transcript", text: "kept", final: false },
+    { type: "done", text: "kept" },
+  ]);
+});
+test("stop absorbs broken or destroyed child stdin without unhandled stream errors", () => {
+  const brokenChild = new FakeChild(), events: object[] = [];
+  brokenChild.stdin = new Writable({
+    write(_chunk, _encoding, callback) {
+      callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    },
+  }) as unknown as PassThrough;
+  const controller = new DesktopDictation(e => events.push(e), "helper", () => brokenChild as unknown as ChildProcessWithoutNullStreams, () => true);
+  controller.start();
+  assert.doesNotThrow(() => controller.stop());
+  controller.cancel();
+
+  const closedChild = new FakeChild();
+  const second = new DesktopDictation(() => {}, "helper", () => closedChild as unknown as ChildProcessWithoutNullStreams, () => true);
+  second.start();
+  closedChild.stdin.destroy();
+  assert.doesNotThrow(() => second.stop());
+  second.cancel();
 });

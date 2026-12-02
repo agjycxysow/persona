@@ -115,12 +115,12 @@ func (s *Recordings) meetingRoutes() {
 			asks = append(asks, viewAsk(a))
 		}
 		view := s.liveView(r.Context(), l, rec, asks)
-		if rev := writersOf(e).PhotosRev(rec.ID); rev > 0 { // photos has a revision and no field: GET …/photos reads them
+		if rev := writersOf(e).PhotosRev(string(rec.ID)); rev > 0 { // photos has a revision and no field: GET …/photos reads them
 			view.Revs[recordingwire.PartPhotos] = rev
 		}
 		if rec.HubTranscribed() { // the latest caption (meeting_transcribe.go), its revision its time in milliseconds
-			view.Interim = s.hubInterim(rec.ID)
-			if rev := s.hubInterimRev(rec.ID); rev > 0 {
+			view.Interim = s.hubInterim(string(rec.ID))
+			if rev := s.hubInterimRev(string(rec.ID)); rev > 0 {
 				view.Revs[recordingwire.PartInterim] = rev
 			}
 		}

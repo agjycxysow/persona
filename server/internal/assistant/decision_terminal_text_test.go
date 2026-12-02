@@ -152,6 +152,9 @@ func TestTerminalResumeTextAnswerKeepsDecisionOpen(t *testing.T) {
 	}
 	a := askOf(s, todo.ID)
 	round := a.AskedAt.Format(timeKeyLayout)
+	// Raising the decision scheduled a direction tree rebuild a second later (askChanged), which lists the task
+	// machine's sessions: let it run before the baseline, or a slow loop below counts its read (#19497).
+	s.dtree.runs.Wait()
 	calls := f.callCount()
 	for _, label := range []string{legacyTerminalOption, "在终端点 Resume", "ターミナルで Resume を押す"} {
 		setLegacyResumeOption(s, todo.ID, 1, label)
@@ -281,8 +284,8 @@ func TestTerminalResumeTextOnOutsideDecisionReturnsToItsSource(t *testing.T) {
 	in := outsideFixture()
 	in.Options[1].Label, in.Recommend = legacyTerminalOption, legacyTerminalOption
 	d := raiseOutside(t, e, "release-script", in)
-	a := askOf(e.s, d.AskTodoID)
-	if result, err := e.s.answerDecisionText(t.Context(), d.AskTodoID, a.AskedAt.Format(timeKeyLayout), legacyTerminalOption); !result.taken || err != nil {
+	a := askOf(e.s, string(d.AskTodoID))
+	if result, err := e.s.answerDecisionText(t.Context(), string(d.AskTodoID), a.AskedAt.Format(timeKeyLayout), legacyTerminalOption); !result.taken || err != nil {
 		t.Fatalf("outside text answer: %+v, %v", result, err)
 	}
 	if got := pollOutside(t, e, "release-script", d.ID); got.Answer == nil || got.Answer.Text != legacyTerminalOption {

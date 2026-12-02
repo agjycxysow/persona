@@ -27,6 +27,7 @@ var builtinConnected = []func(h *Manager, ctx context.Context, m *Machine){
 	func(h *Manager, ctx context.Context, m *Machine) { h.tellCursor(ctx, m) },      // cua's "Show the agent's cursor" (computer_cursor.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshBrowser(ctx, m) },  // ego (browser.go)
 	func(h *Manager, ctx context.Context, m *Machine) { h.refreshIPhone(ctx, m) },   // iphone (iphone.go)
+	func(h *Manager, ctx context.Context, m *Machine) { h.refreshDesktop(ctx, m) },  // a Linux desktop's VNC (desktop.go)
 }
 
 // reconcileNodePrograms brings a machine that just connected in line with what should run on it: the built-in
@@ -63,7 +64,7 @@ func (m *Machine) callBuiltin(ctx context.Context, method string, params any, ou
 		if err != nil {
 			return err
 		}
-		return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: id, Method: short, Params: raw}, out)
+		return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(id), Method: short, Params: proto.PluginNodeCallParams(raw)}, out)
 	}
 	return m.call(ctx, method, params, out)
 }
@@ -81,7 +82,7 @@ func (m *Machine) callBuiltinProgram(ctx context.Context, id, method string, par
 	if err != nil {
 		return err
 	}
-	return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: id, Method: method, Params: raw}, out)
+	return m.call(ctx, "plugin.node.call", proto.PluginNodeCall{ID: proto.PluginNodeExtensionID(id), Method: method, Params: proto.PluginNodeCallParams(raw)}, out)
 }
 
 // builtinProgramModules are the built-in node programs a module provides (internal/modules/all/node): the program's id

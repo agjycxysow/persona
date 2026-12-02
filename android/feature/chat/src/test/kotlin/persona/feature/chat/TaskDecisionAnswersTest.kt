@@ -40,7 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import persona.core.contracts.AskOption
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.ServerEvent
@@ -104,10 +104,10 @@ class TaskDecisionAnswersTest {
 
     private fun todoWithAsk(
         whyOwner: String = "priority",
-        options: List<AskOption> = listOf(
-            AskOption("Accept and close task directly", "Closes the task and records the verified result"),
-            AskOption("Keep task open for follow-up", "Leaves the task open so another round can continue"),
-            AskOption("Cancel release"),
+        options: List<TodoDecisionOption> = listOf(
+            TodoDecisionOption(label = "Accept and close task directly", leadsTo = "Closes the task and records the verified result"),
+            TodoDecisionOption(label = "Keep task open for follow-up", leadsTo = "Leaves the task open so another round can continue"),
+            TodoDecisionOption(label = "Cancel release"),
         ),
     ): Pair<Todo, TodoAsk> {
         val ask = TodoAsk(
@@ -317,8 +317,8 @@ class TaskDecisionAnswersTest {
             askedAt = askedAt,
             whyOwner = "priority",
             options = listOf(
-                AskOption(label = "Approve migration", leadsTo = longLeads),
-                AskOption(label = "Defer to next week", leadsTo = "Keeps current schema unchanged until next release window."),
+                TodoDecisionOption(label = "Approve migration", leadsTo = longLeads),
+                TodoDecisionOption(label = "Defer to next week", leadsTo = "Keeps current schema unchanged until next release window."),
             ),
             costOfWaiting = "Blocks downstream cleanup tasks until a direction is chosen.",
         )

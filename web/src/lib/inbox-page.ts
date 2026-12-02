@@ -5,6 +5,8 @@
 import { itemHeaders, stampedHeaders } from "./manager-choice";
 import { t } from "../i18n";
 import { api, enc, getToken } from "./api";
+import { connectorOpenTitle } from "./connector-profiles";
+import { contextBody } from "./context-body";
 import { inboxConversationPage, spacePage } from "./conversation-page";
 import { openFromInbox } from "./inbox-nav";
 import type { ContextRef } from "./links";
@@ -14,7 +16,38 @@ import { baseName, uuid } from "./format";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MomentContent, type PolicyTier, type PolicyTwin, connectorReference, contextXML, docTypeName, isLark, itemPath, itemRequest, itemRoute, sourceMailbox } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
+
+const AT_ME = t("lib-inbox.kind_at_me");
+
+/** @me is red (it is about you); every other tag is neutral. */
+export function labelIsUrgent(it: InboxItem): boolean {
+  return it.kind === "mention" || kindLabel(it) === AT_ME;
+}
+
+/** A proposed status move's key: its row and field. */
+export const docChangeKey = (c: DocChange) => `${c.ref}|${c.field}`;
+
+/** The AI twin's proposed status moves the user left ticked (`dropped`: the unticked ones' docChangeKey): what goes
+ *  with the reply. */
+export function keptChanges(it: InboxItem, dropped: readonly string[]): DocChange[] {
+  const changes = agentDraft(it) ? it.agent?.changes ?? [] : [];
+  return dropped.length ? changes.filter((c) => !dropped.includes(docChangeKey(c))) : changes;
+}
+
+export function agentWorking(it: InboxItem): boolean {
+  return it.agent?.state === "queued" || it.agent?.state === "running";
+}
+
+export const KIND_FILTERS: { key: string; label: string }[] = [
+  { key: "mention", label: AT_ME },
+  { key: "dm", label: t("lib-inbox.kind_dm") },
+  { key: "group", label: t("lib-inbox.kind_group") },
+  { key: "bot", label: t("lib-inbox.kind_bot") },
+  { key: "doc", label: t("lib-inbox.filter_doc") },
+  { key: "mail", label: t("lib-inbox.kind_mail") },
+  { key: "agent", label: "Agent" },
+];
 
 /** The menu's words for a mute option (iOS MuteOption.title). */
 export function muteTitle(o: Pick<InboxMuteOption, "tag">): string {
@@ -75,9 +108,50 @@ export function openInboxConversation(mid: string, sid: string, manager?: string
   openFromInbox(inboxSessionRoute(mid, sid, manager, assumeAssistant));
 }
 
-/** Whether "AI draft reply" applies: a connector's thread only when the hub can answer it (a CI run cannot). */
+/** Whether "AI draft reply" applies: as the item's manager says (`can_draft`, #19151); from an older hub, this client's
+ *  own rule: a connector's thread only when the hub can answer it (a CI run cannot). */
 export function canDraft(it: InboxItem): boolean {
+  if (typeof it.can_draft === "boolean") return it.can_draft;
   return !it.connector || !!it.connector.can_reply;
+}
+
+/** The button that opens a connector item's `open_url`, where the user answers it. */
+export function openTitle(it: InboxItem): string {
+  const url = it.connector?.open_url;
+  if (url?.startsWith("sms:")) return t("lib-inbox.reply_in_messages");
+  return connectorOpenTitle(it.source) ?? (url ? tightCJK(t("lib-inbox.open_in", { name: it.account_name || it.source })) : t("lib-inbox.open"));
+}
+
+/**
+ * Drops template spaces between adjacent Chinese characters. Spaces around Latin product names remain;
+ * other scripts are left alone.
+ */
+export function tightCJK(text: string): string {
+  return text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "");
+}
+
+/** A connector item's `open_url` as the browser opens it; an sms: one carries the reply as its body (the kept edit, or
+ *  the AI twin's draft). */
+export function openURL(it: InboxItem): string | undefined {
+  const raw = it.connector?.open_url;
+  if (!raw) return undefined;
+  const draft = unsentReplies.get(itemKey(it)) ?? agentDraft(it);
+  return raw.startsWith("sms:") && draft ? `${raw}&body=${encodeURIComponent(draft)}` : raw;
+}
+
+/** The connectors with items in the list (GitHub…), one filter chip each, in the order they first come. */
+export function connectorSources(items: InboxItem[]): { id: string; name: string }[] {
+  const seen = new Map<string, string>();
+  for (const it of items) if (it.connector && !isLarkSource(it) && !seen.has(it.account)) seen.set(it.account, it.account_name || it.source);
+  return [...seen].map(([id, name]) => ({ id, name }));
+}
+
+/** Mail accounts for the filter chips: the hub's list, else the ones the items name. */
+export function mailAccounts(accounts: MailAccount[], items: InboxItem[]): MailAccount[] {
+  if (accounts.length) return accounts;
+  const seen = new Map<string, MailAccount>();
+  for (const it of items) if (it.source === "mail" && !seen.has(it.account)) seen.set(it.account, { id: it.account, email: it.account_name || it.account });
+  return [...seen.values()];
 }
 
 /** The row's text under the summary says what the summary already says (the assistant's own rows: its text is the
@@ -121,6 +195,15 @@ export function interactionAgentTitle(ix: Interaction): string {
 }
 
 // ── Hand to AI ───────────────────────────────────────────
+
+function escAttr(s: string) {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** `<persona-context kind="…" title="…" url="…">` the way the app writes it (ContextRef.xml). */
+export function contextXML(kind: string, title: string, url: string, text: string): string {
+  return `<persona-context kind="${kind}" title="${escAttr(title)}" url="${escAttr(url)}">\n${contextBody(text)}\n</persona-context>`;
+}
 
 export const HANDOFF_PRESETS = [t("lib-inbox-page.handoff_summarize"), t("lib-inbox-page.handoff_research"), t("lib-inbox-page.handoff_handle")];
 
@@ -213,6 +296,32 @@ export function momentText(c?: MomentContent): string {
 
 /** The model settings "Set up" opens: inbox triage, the purpose that sorts the inbox. */
 export const TRIAGE_SETTINGS = "/settings?tab=model-config&purpose=inbox.triage";
+
+/** What a state says when the hub gives no reason (the same words on iOS and Android). */
+export const TRIAGE_REASONS: Record<string, string> = {
+  unconfigured: t("lib-inbox.triage_unconfigured"),
+  paused: t("lib-inbox.triage_paused"),
+  error: t("lib-inbox.triage_error"),
+  timeout: t("lib-inbox.triage_timeout"),
+  behind: t("lib-inbox.triage_behind"),
+};
+
+/**
+ * The banner over the list while new items wait for triage; null when none wait, triage is ok, or the hub is older.
+ * One source waiting names it ("3 Lark messages waiting to be sorted: …"), several do not; the reason is the hub's, else the
+ * state's words (an unknown state without a reason says only how many wait). `configure`: "Set up", only for a model
+ * not set up.
+ */
+export function triageBanner(tr: InboxTriage | null | undefined): { text: string; configure: boolean } | null {
+  if (!tr || typeof tr !== "object" || !tr.state || tr.state === "ok" || !(Number(tr.waiting) > 0)) return null;
+  const sources = (Array.isArray(tr.sources) ? tr.sources : []).filter((x) => x && Number(x.waiting) > 0);
+  const name = sources.length === 1 ? (sources[0].name ?? "").trim() : "";
+  const reason = (tr.reason ?? "").trim() || TRIAGE_REASONS[tr.state] || "";
+  const count = Number(tr.waiting);
+  const waiting = name ? t("lib-inbox.triage_waiting_named", { count, name }) : t("lib-inbox.triage_waiting", { count });
+  const text = reason ? t("lib-inbox.triage_waiting_reason", { waiting, reason }) : waiting;
+  return { text, configure: tr.state === "unconfigured" };
+}
 
 /**
  * The quiet notice over the list naming the sources the hub could not read this round (#1849): one line per source with a

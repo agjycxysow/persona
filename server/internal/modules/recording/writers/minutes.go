@@ -99,7 +99,7 @@ func (e *engine) AskMinutes(rawID string) error {
 	}
 	r.MinutesAsked, r.MatchedRev = true, 0
 	remakeMinutes(r)
-	return st.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
 // remakeMinutes has r's minutes made again at the next round (the caller holds recMu and writes r): minutes a model
@@ -187,7 +187,7 @@ func (e *engine) WriteMinutes(ctx context.Context, max int) int {
 			break
 		}
 		jctx, cancel := context.WithTimeout(ctx, minutesJobTimeout)
-		err := e.writeMinutes(jctx, r.ID)
+		err := e.writeMinutes(jctx, string(r.ID))
 		cancel()
 		if err == nil {
 			n++
@@ -197,9 +197,9 @@ func (e *engine) WriteMinutes(ctx context.Context, max int) int {
 		switch {
 		case timedOut(ctx, err):
 			// Slow, not wrong: tried again at a later round with more time, the others first meanwhile.
-			e.minutesTimedOut(r.ID, r.Revision, time.Now())
+			e.minutesTimedOut(string(r.ID), r.Revision, time.Now())
 		case unusableAnswer(err):
-			e.minutesFailed(r.ID, r.Revision)
+			e.minutesFailed(string(r.ID), r.Revision)
 		default:
 			return n // the model is paused or unreachable: the others would fail alike; still pending next round
 		}
@@ -230,7 +230,7 @@ func (e *engine) minutesFailed(id string, rev int64) {
 	r.MinutesFails++
 	planMinutes(r)
 	drop := r.MinutesState == MinutesFailed && transcriptionDone(r)
-	_ = st.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	_ = st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 	st.recMu.Unlock()
 	e.dropAudioAfterMinutes(id, drop)
 }
@@ -256,9 +256,9 @@ func (e *engine) matchRecordings(now time.Time) {
 			continue
 		}
 		if r.MatchedRev < r.Revision {
-			due = append(due, r.ID)
+			due = append(due, string(r.ID))
 		} else if r.ImportedMeeting == nil && now.Sub(recordingEnd(r)) < minutesImportWait {
-			late = append(late, r.ID)
+			late = append(late, string(r.ID))
 		}
 	}
 	if len(due) == 0 && len(late) == 0 {
@@ -272,7 +272,7 @@ func (e *engine) matchRecordings(now time.Time) {
 		if ok && r.Complete && r.MatchedRev < r.Revision && !r.Trimmed() && r.Kind != RecordingDay {
 			for _, old := range []*MeetingRef{r.Meeting, r.ImportedMeeting} {
 				if old != nil {
-					r.Items = removeStrings(r.Items, []string{old.Kind + "/" + old.ID})
+					r.Items = removeStrings(r.Items, []string{string(old.Kind) + "/" + string(old.ID)})
 				}
 			}
 			it := matchCalendar(r, events, meetings)
@@ -282,7 +282,7 @@ func (e *engine) matchRecordings(now time.Time) {
 			}
 			r.Meeting = nil
 			if it != nil {
-				r.Meeting = &MeetingRef{Kind: it.Kind, ID: it.ID, Name: oneLine(it.Title)}
+				r.Meeting = &MeetingRef{Kind: recordingwire.MeetingRefKind(it.Kind), ID: recordingwire.ItemID(it.ID), Name: oneLine(it.Title)}
 				r.Items = addUnique(r.Items, it.Kind+"/"+it.ID)
 			}
 			r.ImportedMeeting = nil
@@ -290,8 +290,8 @@ func (e *engine) matchRecordings(now time.Time) {
 			r.MatchedRev = r.Revision
 			r.Name = st.recordingName(r)
 			planMinutes(r)
-			if st.putEntity(KindRecording, r.ID, r, &r.Tagging, false) == nil {
-				e.index(KindRecording, r.ID, r.Name, r.Tagging, r.OneLine, r.StartedAt)
+			if st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false) == nil {
+				e.index(KindRecording, string(r.ID), r.Name, r.Tagging, r.OneLine, r.StartedAt)
 			}
 		}
 		st.recMu.Unlock()
@@ -303,7 +303,7 @@ func (e *engine) matchRecordings(now time.Time) {
 		if ok && r.Complete && r.MatchedRev >= r.Revision && r.ImportedMeeting == nil && !r.Trimmed() && r.Kind != RecordingDay {
 			if it := matchCalendar(r, meetings); it != nil {
 				linkImported(r, it)
-				if err := st.putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+				if err := st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 					e.logf("recording %s: link the imported meeting: %v", id, err)
 				}
 			}
@@ -317,7 +317,7 @@ func linkImported(r *Recording, it *Item) {
 	if it == nil {
 		return
 	}
-	r.ImportedMeeting = &MeetingRef{Kind: it.Kind, ID: it.ID, Name: oneLine(it.Title)}
+	r.ImportedMeeting = &MeetingRef{Kind: recordingwire.MeetingRefKind(it.Kind), ID: recordingwire.ItemID(it.ID), Name: oneLine(it.Title)}
 	r.Items = addUnique(r.Items, it.Kind+"/"+it.ID)
 }
 
@@ -1221,13 +1221,13 @@ func (w *minutesMarkdown) tail(m *Minutes, withDebates bool) {
 func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, final bool) error {
 	st := e.Store
 	st.recMu.Lock()
-	cur, ok := st.Recording(r.ID)
+	cur, ok := st.Recording(string(r.ID))
 	if !ok || cur.Trimmed() {
 		// Trimmed while the model wrote them: the minutes the trim kept (and the photos they cite) stay as they are.
 		st.recMu.Unlock()
 		return nil
 	}
-	book, err := st.readPhotos(cur.ID)
+	book, err := st.readPhotos(string(cur.ID))
 	if err != nil {
 		st.recMu.Unlock()
 		return err
@@ -1238,7 +1238,7 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 	// crash between the two) must not give different actions the version an app may still confirm.
 	m.Version, m.Revision, m.GeneratedAt = cur.MinutesVersion+1, r.Revision, e.now().UTC()
 	var before map[int]bool
-	if old, err := st.ReadMinutes(cur.ID); err == nil {
+	if old, err := st.ReadMinutes(string(cur.ID)); err == nil {
 		m.Version = max(m.Version, old.Version+1)
 		keepTodos(m, old)
 		before = minutesPhotos(old)
@@ -1247,7 +1247,7 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 	// pending (made again at the next round) and a crash between costs only a revision too many.
 	photos := citedChanged(book, before, minutesPhotos(m))
 	if photos {
-		if err := st.bumpPhotosRev(cur.ID, cur.StartedAt); err != nil {
+		if err := st.bumpPhotosRev(string(cur.ID), cur.StartedAt); err != nil {
 			st.recMu.Unlock()
 			return fmt.Errorf("photos before the minutes: %w", err)
 		}
@@ -1259,11 +1259,11 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 		defer st.meetMu.Unlock()
 		st.recFilesMu.Lock()
 		defer st.recFilesMu.Unlock()
-		meeting, _ := st.readMeeting(cur.ID)
+		meeting, _ := st.readMeeting(string(cur.ID))
 		speakers := meetingSpeakersOf(meeting)
 		if cur.HubTranscribed() && speakers != nil && speakers.State == SpeakerStateReady {
-			turns, _ := st.readSpeakerTurnsLocked(cur.ID)
-			hub, _ := st.readHubLocked(cur.ID)
+			turns, _ := st.readSpeakerTurnsLocked(string(cur.ID))
+			hub, _ := st.readHubLocked(string(cur.ID))
 			e.attributeDebates(m, speakers, turns, hub.EffectiveTiming(), false)
 		} else if speakers != nil && speakers.State == SpeakerStateCleared {
 			clearDebateSpeakerData(m)
@@ -1271,7 +1271,7 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 			clearDebateAttribution(m)
 		}
 		m.Markdown = e.renderMinutes(m, r.StartedAt, st.Zone(), speakers)
-		return st.putMinutesLocked(cur.ID, m)
+		return st.putMinutesLocked(string(cur.ID), m)
 	}()
 	if err != nil || !wrote {
 		st.recMu.Unlock()
@@ -1279,6 +1279,9 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 	}
 	quiet := quietMinutes(cur)
 	cur.MinutesVersion = m.Version
+	if m.GeneratedAt.After(cur.Updated) {
+		cur.Updated = m.GeneratedAt
+	}
 	if m.ModelTitle != "" { // the minutes' title is the recording's from now on, unless someone named it (NameSource)
 		cur.AITitle, cur.AITitleFrom = m.ModelTitle, AITitleMinutes
 		cur.Name = e.recordingName(cur)
@@ -1293,21 +1296,21 @@ func (e *engine) storeMinutes(ctx context.Context, r *Recording, m *Minutes, fin
 		cur.MinutesQuiet = 0 // settled: minutes of a later revision or request are pushed again
 	}
 	drop := final && cur.MinutesAsks == r.MinutesAsks
-	err = st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false)
-	st.notify(KindRecording, cur.ID, "summary")
+	err = st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false)
+	st.notify(KindRecording, string(cur.ID), "summary")
 	if err == nil && m.ModelTitle != "" {
-		st.notify(KindRecording, cur.ID, "metadata")
-		e.index(KindRecording, cur.ID, cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
+		st.notify(KindRecording, string(cur.ID), "metadata")
+		e.index(KindRecording, string(cur.ID), cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
 	}
 	snap := *cur
 	st.recMu.Unlock()
 	if photos {
-		e.meetingChanged(cur.ID, []string{PartPhotos})
+		e.meetingChanged(string(cur.ID), []string{PartPhotos})
 	}
 	if err != nil {
 		return err
 	}
-	e.dropAudioAfterMinutes(cur.ID, drop)
+	e.dropAudioAfterMinutes(string(cur.ID), drop)
 	if ready && !quiet && e.MinutesWritten != nil {
 		e.MinutesWritten(ctx, snap, *m)
 	}

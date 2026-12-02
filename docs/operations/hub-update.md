@@ -4,6 +4,18 @@ User, 2026-11-02: "Can the phone manage the hub's version? Does the hub check fo
 Issue #284 introduced automatic installation of manually published public releases. Private Hub installations can also publish validated canonical-branch builds automatically, as described below. Both paths use the same updater and rollback mechanism.
 Implemented in 4 steps; after each step, the corresponding "Plan" is rewritten as the current state, keeping the trade-offs.
 
+
+### Runner nodes and Hub self-update
+
+During a blue-green Hub switch, sessions on a remote resident node (`node_update: true`)
+that explicitly announces the optional `node_runner_v1` capability do not block Hub self-update,
+including when automatic node updates are enabled. A deploying computer still blocks. Local
+nodes, ephemeral nodes, missing capabilities and non-slot restarts keep their existing policy.
+This does not authorize a node hot update: that separately requires `node_hot_update_v1`.
+There is no protocol-floor change; older hubs ignore the optional capability and newer hubs
+keep the conservative behavior for older nodes.
+
+
 ## Automatic private Hub releases
 
 ### Web development updates
@@ -1176,7 +1188,7 @@ Download → Verify → Prepare → Wait for idle → Replace → Restart → Co
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?}` (the last four: "Update source"; `source_behind` only when true) |
+| GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?, process}` (`update_url` to `source_behind`: "Update source"; `source_behind` only when true; `process`: "Running since and errors" below) |
 | POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. |
 | POST | `/api/v1/hub/update` | Start update. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` is **Update Now** after the second confirmation, skipping the idle wait |
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}` |
@@ -1185,6 +1197,21 @@ Download → Verify → Prepare → Wait for idle → Replace → Restart → Co
 | WS event | `hub_update` | Push to open Apps when state or progress changes |
 
 `state`: `idle` / `checking` / `resolving` / `available` / `downloading` / `waiting_idle` / `restarting` / `confirming` / `updated` / `rolled_back` / `failed`.
+
+### Running since and errors
+
+`process` on `GET /api/v1/hub/update` (and so on `hub_update`) is the hub process itself, for the apps' Overview:
+`{started_at, errors, errors_hours}`, numbers and times only (`hub/process_status.go`). The admin console's
+`GET /api/v1/admin/overview` has `started_at` too, but answers only from the networks the admin console allows; this
+route is the apps' own, with full credentials, and adds no route to the hub.
+
+- `started_at`: when this personad process started (the admin overview's), so a restart shows as a new time.
+- `errors`: how many errors the process logged in the hour under way and the `errors_hours` − 1 hours before it, on
+  the hub's clock by the hour (24 in all; since `started_at` when that is later). An error is what the hub's error
+  reports take as one (`hub/error_reports.go`): a line of its log that `errreport.IsErrorLine` calls an error, and a
+  handler panic it recovered (one each, the stack included). They are counted whether or not an extension takes error
+  reports, in memory, so a new process starts at zero. What an error said is never in the answer. The managers' own
+  logs are not counted.
 
 ### Runtime node update policy
 
@@ -1260,3 +1287,8 @@ The private publication and Hub-only session policies are described in "Automati
 9. **No signing** (user: "Skip signing for the Linux service, it's too complicated"): the manifest has only sha256, fetched over HTTPS; install automatically when it matches. This only protects against corrupt transfers, not an impersonated or compromised publish site (see "Security").
 7. Manual updates also wait for the assistant and Agents to be idle; the App shows what it is waiting for and offers **Update Now** in a second confirmation.
 8. The skill space is `~/.persona/skills/` on the machine running the assistant.
+
+### Runner handover during node updates
+
+The optional hot-update node contract is described in [node-update.md](node-update.md)
+("Capability-gated Runner handover"). It does not enable fleet-wide idle bypass for legacy nodes.

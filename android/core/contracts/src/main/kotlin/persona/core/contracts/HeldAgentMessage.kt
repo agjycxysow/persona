@@ -53,3 +53,22 @@ data class HeldAgentMessage(
 
 /** The same row as seen by an assistant conversation (#10214). */
 typealias UndeliveredMessage = HeldAgentMessage
+
+/**
+ * Appends optimistic undelivered messages not already present in [authoritative] (case-insensitive by id),
+ * skipping entries with blank ids. Returns null when the combined list is empty.
+ */
+fun mergeUndeliveredMessages(
+    authoritative: List<HeldAgentMessage>?,
+    optimistic: List<HeldAgentMessage>?,
+): List<HeldAgentMessage>? {
+    val base = authoritative.orEmpty()
+    val extra = optimistic.orEmpty().filter { it.id.isNotBlank() }
+    if (extra.isEmpty()) return base.ifEmpty { null }
+    val seen = base.mapTo(HashSet()) { it.id.lowercase() }
+    val added = mutableListOf<HeldAgentMessage>()
+    for (message in extra) {
+        if (seen.add(message.id.lowercase())) added += message
+    }
+    return (base + added).ifEmpty { null }
+}

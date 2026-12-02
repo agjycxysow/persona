@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Sections of the unified Session Overview (#27, #14322), strictly ordered:
-/// Environment → Context → Subagents → Background tasks.
+/// Sections of the unified Session Overview (#27, #14322), ordered:
+/// Conversation Topics (Assistant only, zero presence when empty) → Environment → Context → Subagents → Background tasks.
 nonisolated enum SessionOverviewSection: String, Hashable, Sendable {
+    case topics
     case environment
     case context
     case subagents
@@ -107,7 +108,20 @@ struct SessionOverviewSheet: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                // 1. Environment (header, runtime, location, grants/history, copy actions)
+                // Header
+                Section {
+                    header
+                }
+                .id(SessionOverviewSection.environment)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: Theme.Space.flush, leading: Theme.Space.xs, bottom: Theme.Space.xs, trailing: Theme.Space.xs))
+
+                // 0. Conversation Topics (Assistant conversations only; zero presence when empty)
+                if isAssistant {
+                    ConversationTopicsSection(key: key, onCloseOverview: { closeOverview() })
+                }
+
+                // 1. Environment (runtime, location, grants/history, copy actions)
                 environmentSections
 
                 // 2. Context (tokens, remaining bar, compactions, turns, output, started)
@@ -211,13 +225,6 @@ struct SessionOverviewSheet: View {
     // MARK: 1. Environment
 
     @ViewBuilder private var environmentSections: some View {
-        Section {
-            header
-        }
-        .id(SessionOverviewSection.environment)
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: Theme.Space.flush, leading: Theme.Space.xs, bottom: Theme.Space.xs, trailing: Theme.Space.xs))
-
         if let link = liveSession?.externalLink {
             Section { FeishuLink(url: link) }
         }

@@ -10,7 +10,9 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.*
 import persona.core.designsystem.UiText
 import persona.core.designsystem.failureReasonText
+import persona.core.domain.engines.Engines
 import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
 import persona.feature.chat.ChatLinkContext
 import persona.feature.chat.ComposerUploadLimiter
 import persona.feature.chat.ForwardMessage
@@ -91,6 +93,8 @@ internal data class NewAgentModels(
     val list: LauncherModels? = null,
     val loading: Boolean = false,
     val error: UiText? = null,
+    /** The engine host the list was asked for (#19313): "" the computer's default. */
+    val host: String = "",
 )
 
 internal data class NewAgentState(
@@ -170,8 +174,19 @@ internal data class NewAgentState(
     val workspace: persona.core.contracts.api.AgentWorkspace? = null,
     /** The folder picked before [workspace], which "Choose by folder" brings back. */
     val folderBeforeWorkspace: String = "",
+    val orchestrator: OrchestratorConfig? = null,
+    /** The engine host [launchers] were read for (#19313, [NewAgentHost]): "" the computer's default. */
+    val launchersHost: String = "",
+    /** A launcher picked that the workspace's engine lacks went back to that engine's default (#19313): said over Start. */
+    val hostDropped: AgentText? = null,
+    /** The launchers of the workspace's engine could not be read (#19313): [error] says so, Reload reads that list again. */
+    val hostUnread: Boolean = false,
+    /** The launchers of the workspace's engine are being read (#19313): [launchers] stay listed, waiting, and Start waits. */
+    val hostLoading: Boolean = false,
 ) {
     val locked get() = !initialized || starting || pending != null || created != null
+    /** The engine host whose launchers the form lists (#19313): a picked workspace's engine unless it is the computer's default. */
+    val listHost: String get() = if (space != null) "" else NewAgentHost.listed(workspace?.source, startMachine)
     /**
      * Its first message goes as an ordinary message once the start is answered, so it takes attachments: Claude Code, and
      * Paseo's other providers ([PaseoAgent], #8143) as iOS and the web send theirs. Codex and other CLIs take theirs with
@@ -208,7 +223,7 @@ internal data class NewAgentState(
      */
     val opensAsOrcaChat: persona.core.contracts.api.DefaultOpens? get() {
         val opens = defaultOpens ?: return null
-        if (!following || pickedTier != null || sentModel != null || ultracode && agentType == "claude") return null
+        if (!following || pickedTier != null || sentModel != null || sentOrchestrator != null || ultracode && agentType == "claude") return null
         if (workspace?.source?.let { it != OrcaHost } == true) return null
         val mode = if (claudeModes) selection.mode else ""
         return opens.takeIf { mode.isEmpty() || mode in it.permissionModes }
@@ -280,17 +295,50 @@ internal data class NewAgentState(
     val listedEffortControl: Boolean get() = providerModes == null && listedEffortLauncher
     /** The efforts a listed-effort launcher takes (#8261): only those its model lists, none while not known. */
     val providerEfforts: List<String> get() = if (!listedEffortLauncher) emptyList() else modelEfforts.orEmpty()
-    /** The effort a start sends under the existing Claude Code / provider rules; an unsupported preset effort is omitted. */
+    /** The model id used to evaluate Orchestrator role availability and defaults. */
+    val activeOrchestratorModelId: String get() {
+        val explicit = model.trim()
+        if (explicit.isNotEmpty()) return explicit
+        configuredModel.trim().takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.localDefault?.model?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        modelList?.models?.firstOrNull { it.isDefault }?.id?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        return runningLauncher?.model?.trim().orEmpty()
+    }
+    val isOrchestratorActive: Boolean get() =
+        agentType == "agy" && (
+            OrchestratorModelLogic.isOrchestratorModelId(activeOrchestratorModelId) ||
+                OrchestratorModelLogic.isOrchestratorModelRow(
+                    modelList?.models?.firstOrNull { it.id == activeOrchestratorModelId },
+                )
+            )
+    val orchestratorDefaults: OrchestratorConfig? get() {
+        if (!isOrchestratorActive) return null
+        val inherited = if (following && model.isEmpty()) {
+            follow?.purpose?.effectiveResolved?.orchestrator ?: follow?.purpose?.effective?.orchestrator
+        } else null
+        return OrchestratorModelLogic.resolveRoleDefaults(
+            modelId = activeOrchestratorModelId,
+            models = modelList?.models.orEmpty(),
+            inherited = inherited,
+            localDefault = modelList?.localDefault?.takeIf { model.isEmpty() },
+        )
+    }
+    val orchestratorProblem: Boolean get() =
+        isOrchestratorActive && OrchestratorModelLogic.hasProblems(orchestrator, modelList?.models.orEmpty())
+    val sentOrchestrator: OrchestratorConfig? get() =
+        if (isOrchestratorActive) OrchestratorModelLogic.normalize(orchestrator) else null
+    /** The effort a start sends under the existing Claude Code / provider rules; an unsupported or Orchestrator effort is omitted. */
     val sentEffort: String? get() {
+        if (isOrchestratorActive) return null
         val efforts = modelEfforts
         return if (claudeModes) selection.effort.takeIf { it.isNotEmpty() && (efforts == null || it in efforts) }
             else providerEffort.takeIf { it.isNotEmpty() && it in providerEfforts }
     }
-    /** A preset with an explicit model or effort waits for the list that can validate it before Start becomes available. */
+    /** A preset with an explicit model, effort, or Orchestrator config waits for the list that can validate it before Start becomes available. */
     val presetNeedsModels: Boolean get() {
         val tier = pickedTier ?: return false
         if (ompCli && !ompStart) return false
-        return (!tier.model.isNullOrEmpty() || !tier.effort.isNullOrEmpty()) && models.loading &&
+        return (!tier.model.isNullOrEmpty() || !tier.effort.isNullOrEmpty() || tier.orchestrator?.normalized() != null) && models.loading &&
             models.machineId == machineId && models.launcher == modelLauncher
     }
     /** What of the picked preset cannot reach the agent, once its model list has answered; empty while that list loads. */
@@ -331,6 +379,12 @@ private fun NewAgentState.settled(): NewAgentState {
         next = next.copy(selection = next.selection.copy(effort = ""))
     }
     if (next.providerEffort.isNotEmpty() && next.providerEffort !in next.providerEfforts) next = next.copy(providerEffort = "")
+    if (!next.isOrchestratorActive && next.orchestrator != null) {
+        next = next.copy(orchestrator = null)
+    } else if (next.isOrchestratorActive) {
+        if (next.selection.effort.isNotEmpty()) next = next.copy(selection = next.selection.copy(effort = ""))
+        if (next.providerEffort.isNotEmpty()) next = next.copy(providerEffort = "")
+    }
     return next
 }
 
@@ -358,6 +412,12 @@ internal class NewAgentViewModel(
     private var browseJob: Job? = null
     private var modelsJob: Job? = null
     private var workspacesJob: Job? = null
+    // A workspace's engine host's launchers (#19313): the job reading them, the lists read since the computer was picked by
+    // (computer, host), and a pick a host could not keep, which comes back on a host that has its launcher until another pick.
+    private var hostJob: Job? = null
+    private val hostLists = mutableMapOf<Pair<String, String>, AssistantLaunchers>()
+    private data class HostPick(val launcher: String, val model: String, val effort: String, val providerEffort: String, val tier: PickerTier?)
+    private var hostCarry: HostPick? = null
     private val uploadJobs = mutableMapOf<String, Job>()
     private val uploadLimiter = ComposerUploadLimiter()
     private var prefillPhotos = prefill?.forwardedPhotos.orEmpty()
@@ -458,10 +518,14 @@ internal class NewAgentViewModel(
         machineJob?.cancel()
         browseJob?.cancel()
         modelsJob?.cancel()
+        hostJob?.cancel()
+        hostLists.clear()
+        hostCarry = null
         mutable.update { it.copy(machineId = id, startMachine = machine, selection = AgentDefaults(), launchers = emptyList(), unavailable = emptyList(), defaultOpens = null,
             tiers = emptyList(), profile = null, pickedTier = null, recent = emptyList(),
             browser = null, browsing = false, loading = true, error = null, models = NewAgentModels(), model = "", pickedSetup = null,
-            workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "") }
+            workspaces = emptyList(), workspace = null, folderBeforeWorkspace = "", providerMode = "", providerEffort = "", orchestrator = null,
+            launchersHost = "", hostDropped = null, hostUnread = false, hostLoading = false) }
         val forwarded = prefillPhotos
         prefillPhotos = emptyList()
         var lost = 0
@@ -489,6 +553,7 @@ internal class NewAgentViewModel(
                     ?: prefill?.cwd?.takeIf { prefill.machineId == id && it.isNotBlank() }
                 val launchers = listed.launchers
                 val launcher = defaultLauncher(config, defaults, launchers)
+                hostLists[id to ""] = listed // the computer's default host's list (#19313)
                 mutable.update { it.copy(loading = false, launchers = launchers, unavailable = listed.unavailable,
                     tiers = listed.tiers, profile = listed.tiersProfile, pickedTier = null, defaultOpens = listed.defaultOpens,
                     recent = dirs.recent.take(6), modelConfig = config,
@@ -530,6 +595,7 @@ internal class NewAgentViewModel(
         mutable.update { it.copy(workspace = workspace, folderBeforeWorkspace = if (it.workspace == null) it.selection.cwd else it.folderBeforeWorkspace,
             selection = it.selection.copy(cwd = workspace.cwd), browsing = false, browser = null, error = null, pickedSetup = null,
             repo = it.repo.takeIf { _ -> workspace.cwd == it.selection.cwd }, inWorktree = false).afterTargetChange(it) }
+        followHost()
     }
     /** "Choose by folder": no workspace, the folder picked before it back, and the worktree switch off. */
     fun chooseByFolder() {
@@ -542,6 +608,7 @@ internal class NewAgentViewModel(
                     repo = it.repo.takeIf { _ -> cwd == it.selection.cwd }, inWorktree = false).afterTargetChange(it)
             }
         }
+        followHost()
     }
     /** A recent folder: the start goes there, by folder (any workspace picked is no longer, nor its worktree switch). */
     fun useFolder(path: String) {
@@ -558,27 +625,29 @@ internal class NewAgentViewModel(
         val current = state.value
         val machine = current.machineId
         val launcher = current.modelLauncher
-        val same = current.models.machineId == machine && current.models.launcher == launcher
+        // a workspace's engine lists its own launcher's models (#19313): a Paseo provider's, not the shell launcher's of that name
+        val host = current.launchersHost
+        val same = current.models.machineId == machine && current.models.launcher == launcher && current.models.host == host
         if (same && !refresh) return
         modelsJob?.cancel()
         if (machine.isEmpty() || launcher.isEmpty()) {
-            mutable.update { it.copy(models = NewAgentModels(machine, launcher)) }
+            mutable.update { it.copy(models = NewAgentModels(machine, launcher, host = host)) }
             return
         }
-        mutable.update { it.copy(models = NewAgentModels(machine, launcher, list = it.models.list.takeIf { same }, loading = true)) }
+        mutable.update { it.copy(models = NewAgentModels(machine, launcher, host = host, list = it.models.list.takeIf { same }, loading = true)) }
         modelsJob = viewModelScope.launch {
             val next = try {
                 val nativeOmp = current.nativeOmpLauncher
                 // Its catalogue and lock come from herdr, including on a multi-host computer.
-                val list = service.launcherModels(machine, launcher, refresh, "herdr".takeIf { nativeOmp })
-                NewAgentModels(machine, launcher, list = list)
+                val list = service.launcherModels(machine, launcher, refresh, if (nativeOmp) "herdr" else host.ifEmpty { null })
+                NewAgentModels(machine, launcher, host = host, list = list)
             } catch (e: CancellationException) { throw e }
             catch (error: Exception) {
                 // A previous native capability cannot authorize a pick after this node no longer confirms it.
                 val cached = state.value.models.list.takeIf { same && !current.nativeOmpLauncher }
-                NewAgentModels(machine, launcher, list = cached, error = failureReasonText(error))
+                NewAgentModels(machine, launcher, host = host, list = cached, error = failureReasonText(error))
             }
-            mutable.update { if (it.machineId == machine && it.modelLauncher == launcher) it.copy(models = next).settled() else it }
+            mutable.update { if (it.machineId == machine && it.modelLauncher == launcher && it.launchersHost == host) it.copy(models = next).settled() else it }
         }
     }
     /**
@@ -590,7 +659,8 @@ internal class NewAgentViewModel(
         if (current.locked || current.space != null || machines.value.none { it.id == setup.machine && it.online }) return
         if (current.machineId == setup.machine && !current.loading && current.launchers.isNotEmpty()) {
             browseJob?.cancel()
-            mutable.update { it.copy(browsing = false, browser = null, error = null).filled(setup).settled() }
+            hostCarry = null
+            mutable.update { it.copy(browsing = false, browser = null, error = null, hostDropped = null).filled(setup).settled() }
             loadModels()
         } else load(setup.machine, setup)
     }
@@ -634,10 +704,22 @@ internal class NewAgentViewModel(
         val picked = current.tiers.firstOrNull { it.name == tier.name } ?: return
         val launcher = current.launchers.firstOrNull { it.name == picked.launcher } ?: return
         if (launcher.block != null && !allowBlocked) return
+        val tierIsOrch = launcher.agentType == "agy" && OrchestratorModelLogic.isOrchestratorModelId(picked.model)
+        hostCarry = null
         mutable.update {
-            it.copy(selection = it.selection.copy(launcher = picked.launcher, effort = picked.effort.orEmpty()),
-                providerEffort = picked.effort.orEmpty(), model = picked.model.orEmpty(), pickedTier = picked,
-                error = null, pickedSetup = null)
+            it.copy(
+                hostDropped = null,
+                selection = it.selection.copy(
+                    launcher = picked.launcher,
+                    effort = if (tierIsOrch) "" else picked.effort.orEmpty(),
+                ),
+                providerEffort = if (tierIsOrch) "" else picked.effort.orEmpty(),
+                model = picked.model.orEmpty(),
+                orchestrator = if (picked.model.isNullOrEmpty() || tierIsOrch) picked.orchestrator?.normalized() else null,
+                pickedTier = picked,
+                error = null,
+                pickedSetup = null,
+            )
         }
         loadModels()
     }
@@ -648,8 +730,43 @@ internal class NewAgentViewModel(
         if (current.locked || !current.canPickModel) return
         val entry = current.modelList?.models?.firstOrNull { it.id == id }
         val model = if (entry == null) current.typedModel(id).orEmpty() else entry.id.takeUnless { entry.isDefault }.orEmpty()
-        mutable.update { it.copy(model = model, pickedTier = if (model == it.model) it.pickedTier else null,
-            error = null, pickedSetup = null).settled() }
+        val targetModelId = model.ifEmpty {
+            current.configuredModel.ifEmpty {
+                current.modelList?.localDefault?.model
+                    ?: current.modelList?.models?.firstOrNull { it.isDefault }?.id
+                    ?: current.runningLauncher?.model.orEmpty()
+            }
+        }
+        val pickedOrch = current.agentType == "agy" && (
+            OrchestratorModelLogic.isOrchestratorModelId(targetModelId) ||
+                OrchestratorModelLogic.isOrchestratorModelRow(entry)
+            )
+        hostCarry = null
+        mutable.update {
+            it.copy(
+                hostDropped = null,
+                model = model,
+                pickedTier = if (model == it.model) it.pickedTier else null,
+                selection = if (pickedOrch) it.selection.copy(effort = "") else it.selection,
+                providerEffort = if (pickedOrch) "" else it.providerEffort,
+                orchestrator = if (pickedOrch) it.orchestrator else null,
+                error = null,
+                pickedSetup = null,
+            ).settled()
+        }
+    }
+    fun orchestrator(value: OrchestratorConfig?) {
+        if (state.value.locked || state.value.loading) return
+        val normalized = OrchestratorModelLogic.normalize(value)
+        mutable.update {
+            val changed = !OrchestratorModelLogic.equal(it.orchestrator, normalized)
+            it.copy(
+                orchestrator = value,
+                pickedTier = if (!changed) it.pickedTier else null,
+                error = null,
+                pickedSetup = null,
+            )
+        }
     }
     private suspend fun modelConfig(machineId: String?): NewAgentModelConfig = try {
         val purpose = if (machineId == null) service.newAgentModel() else service.newAgentModel(machineId)
@@ -659,15 +776,84 @@ internal class NewAgentViewModel(
     fun selection(value: AgentDefaults) {
         if (state.value.locked || state.value.loading) return
         // Another launcher has its own models: back to its default, and its list.
+        if (value.launcher != state.value.selection.launcher) hostCarry = null
         mutable.update { val folder = value.cwd != it.selection.cwd
             val next = it.copy(selection = value, error = null, pickedSetup = null,
+                hostDropped = it.hostDropped.takeIf { _ -> value.launcher == it.selection.launcher },
                 pickedTier = if (value.launcher == it.selection.launcher && value.effort == it.selection.effort) it.pickedTier else null,
                 // another folder is a start by folder, not in the workspace picked (#7259)
                 workspace = it.workspace.takeUnless { folder }, folderBeforeWorkspace = if (folder) "" else it.folderBeforeWorkspace,
                 // another folder: its repository is asked again (the switch never shows one folder's answer for another)
                 repo = it.repo.takeIf { _ -> value.cwd == it.selection.cwd })
-            (if (next.modelLauncher != it.modelLauncher) next.copy(model = "") else next.afterTargetChange(it)).settled() }
+            (if (next.modelLauncher != it.modelLauncher) next.copy(model = "", orchestrator = null) else next.afterTargetChange(it)).settled() }
         loadModels()
+        followHost() // another folder is not in the workspace picked: the computer's default engine again
+    }
+    /**
+     * Reads the launchers of the engine the start opens in when that is not the one listed (#19313, [NewAgentHost]): once per
+     * computer and host until another computer is picked. Meanwhile the list stays, disabled ([NewAgentState.loading]).
+     */
+    private fun followHost() {
+        val current = state.value
+        val machine = current.machineId
+        val host = current.listHost
+        if (machine.isEmpty() || current.loading) return
+        hostJob?.cancel()
+        if (current.launchersHost == host) {
+            // back where the list is from while another host's was read: nothing to read, the list no longer waits
+            if (current.hostLoading) mutable.update { it.copy(hostLoading = false) }
+            return
+        }
+        hostLists[machine to host]?.let { return applyHost(machine, host, it) }
+        mutable.update { it.copy(hostLoading = true) }
+        hostJob = viewModelScope.launch {
+            val listed = try { service.launcherList(machine, host.ifEmpty { null }) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                val engine = current.startMachine?.let { Engines.name(host, it) } ?: host
+                mutable.update { if (it.machineId == machine && it.listHost == host)
+                    it.copy(hostLoading = false, hostUnread = true, error = AgentText(R.string.agents_new_error_host_launchers, engine)) else it }
+                return@launch
+            }
+            hostLists[machine to host] = listed
+            applyHost(machine, host, listed)
+        }
+    }
+    /** [listed], [host]'s launchers on [machine]: keeps a pick it has, brings back one a host before dropped, else its default. */
+    private fun applyHost(machine: String, host: String, listed: AssistantLaunchers) {
+        val current = state.value
+        if (current.machineId != machine || current.listHost != host) return
+        val launchers = listed.launchers
+        val carried = hostCarry
+        val held = carried ?: HostPick(current.selection.launcher, current.model, current.selection.effort, current.providerEffort, current.pickedTier)
+        val fit = NewAgentHost.fit(held.launcher, carried != null, launchers)
+        if (fit == NewAgentHost.Fit.Drop) hostCarry = held else if (fit == NewAgentHost.Fit.Restore) hostCarry = null
+        val engine = current.startMachine?.let { Engines.name(host.ifEmpty { Engines.setDefault(it) }, it) } ?: host
+        val title = current.launchers.firstOrNull { it.name == held.launcher }?.title ?: held.launcher
+        mutable.update {
+            val listedNow = it.copy(hostLoading = false, launchers = launchers, unavailable = listed.unavailable, tiers = listed.tiers,
+                profile = listed.tiersProfile, defaultOpens = listed.defaultOpens, launchersHost = host,
+                hostUnread = false, error = it.error.takeUnless { _ -> it.hostUnread })
+            when (fit) {
+                NewAgentHost.Fit.Keep -> listedNow
+                NewAgentHost.Fit.Restore -> listedNow.copy(selection = it.selection.copy(launcher = held.launcher, effort = held.effort),
+                    model = held.model, providerEffort = held.providerEffort, pickedTier = held.tier, hostDropped = null)
+                NewAgentHost.Fit.Drop -> listedNow.copy(
+                    selection = it.selection.copy(launcher = if (it.follow != null) "" else initialLauncher(null, launchers)),
+                    model = "", providerEffort = "", pickedTier = null, orchestrator = null,
+                    hostDropped = AgentText(R.string.agents_new_host_dropped, title, engine))
+            }.settled()
+        }
+        loadModels()
+    }
+    /** Reload after a read failed: only the workspace engine's launchers when those are what failed (#19313), else the computer's. */
+    fun reload() {
+        val current = state.value
+        if (current.locked) return
+        if (current.hostUnread) {
+            mutable.update { it.copy(hostUnread = false, error = null) }
+            followHost()
+        } else selectMachine(current.machineId)
     }
     fun forwardContext(value: String?) {
         if (state.value.locked) return
@@ -757,13 +943,14 @@ internal class NewAgentViewModel(
     fun submit() {
         val form = state.value
         val current = form.copy(startMachine = machines.value.firstOrNull { it.id == form.machineId })
-        if (!current.initialized || current.starting || current.loading || current.created != null || current.presetNeedsModels) return
+        if (!current.initialized || current.starting || current.loading || current.hostLoading || current.created != null || current.presetNeedsModels) return
         val previous = current.pending
         val agentType = current.agentType
         if (previous == null && (current.selection.cwd.isBlank() || (current.selection.launcher.isBlank() && !current.following) ||
                 current.startMachine?.online != true ||
                 (current.space != null && current.space.machineId != current.machineId) ||
-                (current.promptRequired && current.prompt.isBlank() && usableForward(current.context) == null) || current.attachmentsHold != null)) return
+                (current.promptRequired && current.prompt.isBlank() && usableForward(current.context) == null) ||
+                current.attachmentsHold != null || current.orchestratorProblem)) return
         mutable.update { it.copy(starting = true, error = null) }
         viewModelScope.launch {
             try {
@@ -824,6 +1011,7 @@ internal class NewAgentViewModel(
             nameHint = typed.takeIf { async }, model = current.sentModel,
             ultracode = true.takeIf { current.ultracode && agentType == "claude" },
             host = workspace?.source,
+            orchestrator = current.sentOrchestrator,
         )
         return AgentStartOperation(UUID.randomUUID().toString(), request,
             firstMessage = first.takeIf { async }, firstMessageId = UUID.randomUUID().toString().takeIf { async && first != null },
@@ -1132,7 +1320,7 @@ private fun NewAgentState.filled(setup: RecentSetup): NewAgentState {
             effort = if (claude) setup.effort else selection.effort),
         model = if (known) setup.model else "", pickedSetup = setup, pickedTier = null, focusPrompt = focusPrompt + 1,
         // a recent setup starts by its folder (#7259)
-        workspace = null, folderBeforeWorkspace = "",
+        workspace = null, folderBeforeWorkspace = "", orchestrator = null,
     )
 }
 

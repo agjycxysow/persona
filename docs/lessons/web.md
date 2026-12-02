@@ -1,5 +1,32 @@
 # Lessons: web UI and interactions
 
+## Importing the store must not read storage (2026-12-01, #19641)
+
+`lib/store.ts` built its initial state with `isTemporaryViewSession()`, which read the persisted credentials first.
+Vitest's Node environment has no `localStorage` (`vite.config.ts` turns Node's own off), and about 250 Node test files
+import the store through some module, so 228 of them failed before running a test. A run of the changed files alone
+(jsdom ones) did not show it.
+
+- A value the store computes at import reads the cheap, guarded source first (`getTemporaryViewToken`) and touches
+  `localStorage` only when it decides the answer.
+- A new import-time call into `lib/api` also breaks partial `vi.mock("./api", () => ({ … }))` factories
+  (`links.test.ts`, `PathLinks.test.tsx`): add the export to them.
+- Before merging a change to what `store.ts` or `api.ts` run at import, run the Node test files that reach the store,
+  not only the files the change touches.
+
+## A clamped scroll at the end is not the reader leaving it (2026-12-01, #19453)
+
+The chat ended following when a scroll event moved the offset up while a press on the view itself was held (a scroll
+bar drag). That press often gets no `pointerup` (a scroll bar press, `pointercancel`, a release outside the window), so
+the flag stayed set, and the browser clamping `scrollTop` when the content got shorter (a work group folding, the live
+line ending) read as a drag up: the reader sat at the end and the next message landed below the view.
+
+- Decide "left the end" from where the view is after the event (`gap > REPIN_AT_BOTTOM` in `leavesOnScrollbarDrag`),
+  not from the direction alone: a clamp leaves the view at the end, a real drag up does not.
+- Do not compare heights between the scroll event and the size observer to spot a clamp: the observer runs in the
+  frame the content shrank, before the clamp's scroll event is dispatched, so it has already seen the new height. A
+  test has to call the observer first (`ChatView.follow-shrink.test.tsx`).
+
 ## Inline marks and click-only modules on the first screen: measure each move (#18057)
 
 The first screen went 4,270 B over `FIRST_SCREEN_BUDGET` in ja from four features. Moving their code behind
@@ -1170,6 +1197,9 @@ Six parallel lanes (chat rendering, message actions, Agents list / Machines, Ter
 - Upward scroll position does not necessarily mean user action: composer height remeasurement briefly collapses it, growing the viewport and causing the browser to clamp `scrollTop` upward a few pixels; again, the event arrives late.
   Stop following only when the user is scrolling (upward wheel, touch, scroll keys, scrollbar drag, and within 700ms afterward) and position moves upward (`followsAfterScroll`).
 - When content below the list (composer, task dock, question card) grows, content stays unchanged but viewport shrinks. ResizeObserver must observe the viewport too, or the latest row is covered.
+- Detect prepends against the chat's last rendered front (#19778). A newest page or socket replay can add earlier
+  rows over a cached tail before the reader has asked for an older page. Once the reader scrolls up, keep the
+  reading row at its offset on any such prepend. `ChatView.cachedTurn.test.tsx` covers both arrivals.
 - Regression: `scripts/test/web_chat_scroll_e2e.py` (usage in `docs/web/web.md`, "Running it").
 
 ## Spreadsheet viewer (2026-11-04, #1310)
@@ -1682,6 +1712,12 @@ even through memoized rows. Carry it as a prop only on live transcript lines (in
 background round). Compare message-action renders for starting and ending separately against different history
 lengths, and retain the single-timer tests for Agent and Persona chats.
 
+## Direct links and local selection both drive the split pane (#19908)
+
+The address identifies the to-do to cold-read. In the wide To-dos workspace, a row or prerequisite click can select
+another item immediately. Keep the local selection for those clicks, and synchronize it to a changed link before
+paint. The existing row, prerequisite and subtask tests exercise this alongside the direct-link tests.
+
 ## Same-address history replacements need a route snapshot change (#12055)
 
 `history.replaceState` can change a drill-down's origin while leaving its URL unchanged. Calling the router's listeners is
@@ -1731,3 +1767,31 @@ and Retry sent the question a second time although the reply was in the transcri
 act on them only once the page holds the newest read, `firstRead` without an `error` (`chatLines` `stale`). A failed
 read keeps its "Refresh failed" pill, which reloads and sends nothing. Test with a cache that lacks the reply and a held
 read (`sync/fake-hub.ts` `hold`), not with a mocked transcript.
+
+## Anchor comments to the reply before looking for its words (#18902)
+
+A translated reply replaces the source DOM and can change all offsets. Give both renderings the same transcript item
+identity, keep the selection's displayed version and quote, and resolve deferred rows through transcript navigation
+before matching words. When the current rendering has no reliable match, highlight the reply itself.
+
+## A pending next prompt does not own the previous reply (#19309)
+
+Keep the busy segment aligned with the transcript's outgoing guard. A locally pending prompt belongs to the next
+exchange, not the completed answer still at the end of the transcript. Hiding that answer's reply bar also hides
+its translation and toggle, even though the translation hook retains its result. Regress the real ChatView from
+idle through a pending send and the next streamed answer, including a translation requested before sending.
+A stream and its end marker can both arrive before the new prompt's transcript echo. Render that preview after
+its pending bubble, never in the previous persisted answer's slot, and retain it until the echo takes ownership.
+Cover both the active stream and the end-marker / saved-item gap; a test that echoes the prompt before streaming
+misses this ordering and can pass while the deployed page still replaces the previous translation.
+
+## A comment's selection can start outside its reply wrapper (#19560)
+
+A DOM Range whose start or end is on a parent element can still select only one reply. Resolve the selected child at
+each boundary and check that both belong to the same reply. When the words are streamed, retain the prompt's item ID
+until the reply has its own. A draft with missing source metadata can search paginated and folded replies for its quote
+and use the existing message outline when the passage cannot be matched in the displayed Markdown.
+
+## Keep active rolling text in flex flow inside `<button>`
+
+In Chromium, placing a child with `position: absolute` inside a shrink-to-fit (`w-fit`) `<button>` alongside `min-w-0 shrink` makes `border-box` width measurement subtract the button's horizontal padding and collapse the active label box down to ~18 px, prematurely ellipsizing short labels during blur-roll transitions. Keep the active label (`TurnStatusVerb` in `web/src/views/chat/TurnStatusCapsuleBody.tsx`) in normal flex flow so the button measures its natural width, and position only the transient outgoing ghost text (`verb.outgoing`) absolutely (`top-0 left-0 pointer-events-none`) with no inline `width` freeze.

@@ -158,7 +158,8 @@ beforeEach(() => {
       ? json({ purpose: { id: "agent.new", effective: { provider: "launcher.claude" } }, providers: [] })
       : json({ error: "not found" }, 404);
     if (path.includes("/launchers/") && path.endsWith("/models")) return modelCatalog();
-    if (path.endsWith("/launchers")) return json({ launchers });
+    // any engine host's list (?host=, #19313) is the computer's own here
+    if (new URL(path, "http://localhost").pathname.endsWith("/launchers")) return json({ launchers });
     if (path.endsWith("/sessions")) return json({ session: { machine_id: "computer", session_id: "started", title: "Started", status: "idle" } });
     if (path.includes("/dirs?")) return json({ path: "/projects", entries: [] });
     return json({});

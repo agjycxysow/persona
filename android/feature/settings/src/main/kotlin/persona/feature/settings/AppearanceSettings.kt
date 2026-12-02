@@ -89,8 +89,11 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         // Glass draws the Agents list in the chosen row style (#4338 A9); Brief and Board keep Compact and Detailed (decision 8).
         if (current == AppStyle.Glass && agentsDisplay != null) AgentsListLayout(agentsDisplay)
         SidebarOptions(store)
+        SidebarIconOptions(store)
         Spacer(Modifier.height(Tokens.Space.m))
         NeedsYouAutoOpenOption(store)
+        Spacer(Modifier.height(Tokens.Space.m))
+        ReturnKeySendsOption(store)
         if (agentsDisplay != null) SeenAgentsOptions(agentsDisplay)
     }
 }
@@ -148,7 +151,8 @@ private fun SeenAgentsOptions(settings: AgentListDisplaySettings) {
 
 @Composable
 private fun SidebarOptions(store: AppStyleStore) {
-    val current by store.sidebar.collectAsState()
+    val picked by store.sidebarChoice.collectAsState()
+    val current = SidebarLayout.effective(picked, LocalWindowLayout.current.regular)
     JSectionHeader(stringResource(R.string.settings_sidebar))
     JSegmented(
         listOf(
@@ -159,6 +163,32 @@ private fun SidebarOptions(store: AppStyleStore) {
         { store.setSidebar(SidebarLayout.entries[it]) },
         modifier = Modifier.testTag("settings-sidebar-layout"),
     )
+    if (picked == null) {
+        Spacer(Modifier.height(Tokens.Space.s))
+        Text(
+            stringResource(R.string.settings_sidebar_auto_hint),
+            style = PersonaTheme.type.caption,
+            color = PersonaTheme.palette.ink3,
+            modifier = Modifier.testTag("settings-sidebar-auto-hint"),
+        )
+    }
+}
+
+@Composable
+private fun SidebarIconOptions(store: AppStyleStore) {
+    val mode by store.sidebarIconMode.collectAsState()
+    JSectionHeader(stringResource(R.string.settings_sidebar_icons))
+    JSegmented(
+        listOf(
+            JSegment(stringResource(R.string.settings_sidebar_icons_monochrome)),
+            JSegment(stringResource(R.string.settings_sidebar_icons_colored)),
+        ),
+        SidebarIconMode.entries.indexOf(mode),
+        { store.setSidebarIconMode(SidebarIconMode.entries[it]) },
+        modifier = Modifier.testTag("settings-sidebar-icons"),
+    )
+    Spacer(Modifier.height(Tokens.Space.s))
+    SettingsCaption(stringResource(R.string.settings_sidebar_icons_hint))
 }
 
 @Composable
@@ -177,6 +207,22 @@ private fun NeedsYouAutoOpenOption(store: AppStyleStore) {
     }
 }
 
+@Composable
+private fun ReturnKeySendsOption(store: AppStyleStore) {
+    val returnKeySends by store.returnKeySends.collectAsState()
+    JGroupItem(GroupPosition.Single) {
+        JSwitchRow(
+            title = stringResource(R.string.settings_return_key_sends),
+            checked = returnKeySends,
+            onCheckedChange = store::setReturnKeySends,
+            modifier = Modifier.testTag("settings-return-key-sends"),
+            subtitle = stringResource(R.string.settings_return_key_sends_hint),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 3,
+        )
+    }
+}
+
 /**
  * "Agents list layout" (iOS Settings › Appearance › Agents List Layout, `LayoutSettingsPage`): the four ways Glass draws
  * the Agents list, each with two agents drawn that way and what it shows; the same choice as the Agents page's ⋯ › Display.
@@ -185,6 +231,7 @@ private fun NeedsYouAutoOpenOption(store: AppStyleStore) {
 private fun AgentsListLayout(settings: AgentListDisplaySettings) {
     val chosen by settings.display.collectAsState(AgentListDisplay.Default)
     val scope = rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(settings) { settings.refreshHerdrTabName() }
     JSectionHeader(stringResource(R.string.settings_agents_layout))
     AgentListDisplay.entries.forEach { display ->
         LayoutOption(display, selected = display == chosen) {

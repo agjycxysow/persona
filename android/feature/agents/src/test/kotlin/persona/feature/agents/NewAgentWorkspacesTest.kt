@@ -112,6 +112,7 @@ class NewAgentWorkspacesTest {
             model.pickWorkspace(tree)
             model.selection(model.state.value.selection.copy(mode = "plan")) // not a folder: the workspace stays
             assertEquals(tree, model.state.value.workspace)
+            advanceUntilIdle() // Start waits for the Paseo workspace's launchers (#19313)
             model.submit()
             advanceUntilIdle()
             val request = requireNotNull(service.request)

@@ -26,6 +26,11 @@ const (
 	// (docs/protocol/protocol.md "Session hierarchy", #7944). The hub lists the sessions_side_fold feature only while
 	// every manager that carries Agents names it; until then clients keep drawing side sessions as rows.
 	CapabilitySessionsSideFold = "sessions_side_fold"
+	// CapabilitySessionsSpaceOrder: the manager orders the Agents list's spaces on its computers (FleetSessions.Spaces,
+	// docs/protocol/agent-states.md "Space order"), which the hub answers a page's with_space_order=1 with. The hub
+	// lists the sessions_space_order feature only while every manager that carries Agents names it; until then clients
+	// keep ordering spaces themselves.
+	CapabilitySessionsSpaceOrder = "sessions_space_order"
 	// CapabilityAgentSessionArchiveClose: the manager's archive also takes ?close=1, "Archive and close", which closes
 	// the agent on its computer (session.retire) once archived (docs/protocol/protocol.md "Agent session archives").
 	CapabilityAgentSessionArchiveClose = "agent_session_archive_close"
@@ -113,6 +118,9 @@ const (
 	// rows). The hub lists the todo_view feature only while every manager whose to-dos it merges names it; until then
 	// clients keep their own rules, and draw a row without `view` as before.
 	CapabilityTodoView = "todo_view"
+	// CapabilityTaskContracts names support for the Core Task wire contract. The manager reports its current
+	// experiment setting separately in Snapshot.TasksKernel.
+	CapabilityTaskContracts = "tasks_contracts_v1"
 	// CapabilityTodoRevision: the manager answers GET /api/v1/todos/revision with a cheap validator for the full list's
 	// to-do writes and stable view classes (#13804). The hub lists todo_revision only while every manager whose to-dos it
 	// merges names it; older and mixed fleets keep reading the complete list after a push.

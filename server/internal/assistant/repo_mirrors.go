@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type repoMirrorStore interface {
@@ -214,8 +215,8 @@ func cloneURLForBinding(binding RepositoryBinding) string {
 
 func (s *Service) defaultMirrorRecord(machineID, repoID string) repository.RepoMirrorRecord {
 	return repository.RepoMirrorRecord{
-		MachineID:           machineID,
-		RepoID:              repoID,
+		MachineID:           wireids.MachineID(machineID),
+		RepoID:              repository.RepositoryID(repoID),
 		Enabled:             false,
 		AutoSync:            false,
 		SyncIntervalMinutes: repository.DefaultMirrorSyncIntervalMinutes,
@@ -273,7 +274,7 @@ func (s *Service) repoMirrorRoutes() {
 			if _, ok := s.device(r.Context(), machineID); ok {
 				var live repository.MirrorStatusResponse
 				callCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-				err := s.call(callCtx, machineID, repository.MethodRepoMirrorStatus, repository.MirrorStatusRequest{RepoID: repoID}, &live)
+				err := s.call(callCtx, machineID, repository.MethodRepoMirrorStatus, repository.MirrorStatusRequest{RepoID: repository.RepositoryID(repoID)}, &live)
 				cancel()
 				if err == nil && live.Mirror != nil {
 					resp["live"] = live.Mirror
@@ -318,20 +319,18 @@ func (s *Service) repoMirrorRoutes() {
 			repoMirrorError(w, repoMirrorProblem("store"))
 			return
 		}
-		var nextSyncAt *time.Time
+		var nextSyncAt time.Time
 		if in.Enabled && in.AutoSync {
-			if existing != nil && existing.LastSyncedAt != nil {
-				t := nextRepoMirrorSyncTime(now, interval, 0, s.repoMirrors.jitterDelta)
-				nextSyncAt = &t
+			if existing != nil && !existing.LastSyncedAt.IsZero() {
+				nextSyncAt = nextRepoMirrorSyncTime(now, interval, 0, s.repoMirrors.jitterDelta)
 			} else {
 				// Never synced yet: eligible on the next pass immediately.
-				t := now
-				nextSyncAt = &t
+				nextSyncAt = now
 			}
 		}
 		saved, err := st.UpsertRepoMirrorConfig(r.Context(), repository.RepoMirrorRecord{
-			MachineID:           machineID,
-			RepoID:              repoID,
+			MachineID:           wireids.MachineID(machineID),
+			RepoID:              repository.RepositoryID(repoID),
 			Enabled:             in.Enabled,
 			AutoSync:            in.AutoSync,
 			SyncIntervalMinutes: interval,
@@ -450,7 +449,7 @@ func (s *Service) RemoveRepoMirror(ctx context.Context, machineID, repoID string
 	var res repository.MirrorRemoveResponse
 	if _, ok := s.device(ctx, machineID); ok {
 		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err = s.call(callCtx, machineID, repository.MethodRepoMirrorRemove, repository.MirrorRemoveRequest{RepoID: repoID}, &res)
+		err = s.call(callCtx, machineID, repository.MethodRepoMirrorRemove, repository.MirrorRemoveRequest{RepoID: repository.RepositoryID(repoID)}, &res)
 		cancel()
 		if err != nil && !isUnknownMirrorMethodError(err) {
 			if !forceLocalOnly {
@@ -466,13 +465,21 @@ func (s *Service) RemoveRepoMirror(ctx context.Context, machineID, repoID string
 	return res, nil
 }
 
+func repoMirrorTimePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
 func (s *Service) callAndRecordRepoMirrorEnsure(ctx context.Context, st repoMirrorStore, rec repository.RepoMirrorRecord, identity repository.Identity, cloneURL string, ttlSeconds int, force, periodic bool) (repository.MirrorInfo, error) {
 	if ttlSeconds == 0 {
 		ttlSeconds = repository.DefaultMirrorFetchTTLSeconds
 	}
+	machineID, repoID := rec.MachineID.String(), string(rec.RepoID)
 	var info repository.MirrorInfo
 	callCtx, cancel := context.WithTimeout(ctx, repoMirrorCallTimeout)
-	err := s.call(callCtx, rec.MachineID, repository.MethodRepoMirrorEnsure, repository.MirrorEnsureRequest{
+	err := s.call(callCtx, machineID, repository.MethodRepoMirrorEnsure, repository.MirrorEnsureRequest{
 		RepoID:     rec.RepoID,
 		Identity:   identity,
 		CloneURL:   cloneURL,
@@ -486,7 +493,7 @@ func (s *Service) callAndRecordRepoMirrorEnsure(ctx context.Context, st repoMirr
 			return repository.MirrorInfo{}, repoMirrorProblem("unsupported")
 		}
 		failures := rec.ConsecutiveFailures
-		nextSync := rec.NextSyncAt
+		nextSync := repoMirrorTimePtr(rec.NextSyncAt)
 		if periodic {
 			failures++
 			if rec.Enabled && rec.AutoSync {
@@ -494,7 +501,7 @@ func (s *Service) callAndRecordRepoMirrorEnsure(ctx context.Context, st repoMirr
 				nextSync = &t
 			}
 		}
-		_ = st.SaveRepoMirrorSyncResult(ctx, rec.MachineID, rec.RepoID, repository.RepoMirrorSyncUpdate{
+		_ = st.SaveRepoMirrorSyncResult(ctx, machineID, repoID, repository.RepoMirrorSyncUpdate{
 			LastError:           sanitizeMirrorError(err),
 			ConsecutiveFailures: failures,
 			NextSyncAt:          nextSync,
@@ -503,19 +510,19 @@ func (s *Service) callAndRecordRepoMirrorEnsure(ctx context.Context, st repoMirr
 		return repository.MirrorInfo{}, repoMirrorProblem("sync_failed")
 	}
 	// A non-periodic TTL-fresh hit did not fetch; avoid unnecessary writes and never push next_sync_at forward.
-	if !periodic && !info.Fetched && info.SkippedReason == "ttl_fresh" && rec.LastSyncedAt != nil {
+	if !periodic && !info.Fetched && info.SkippedReason == "ttl_fresh" && !rec.LastSyncedAt.IsZero() {
 		return info, nil
 	}
 	syncedAt := now
-	if info.LastSyncedAt != nil {
+	if !info.LastSyncedAt.IsZero() {
 		syncedAt = info.LastSyncedAt.UTC()
 	}
-	nextSync := rec.NextSyncAt
+	nextSync := repoMirrorTimePtr(rec.NextSyncAt)
 	if periodic && rec.Enabled && rec.AutoSync {
 		t := nextRepoMirrorSyncTime(now, rec.SyncIntervalMinutes, 0, s.repoMirrors.jitterDelta)
 		nextSync = &t
 	}
-	_ = st.SaveRepoMirrorSyncResult(ctx, rec.MachineID, rec.RepoID, repository.RepoMirrorSyncUpdate{
+	_ = st.SaveRepoMirrorSyncResult(ctx, machineID, repoID, repository.RepoMirrorSyncUpdate{
 		LastSyncedAt:        &syncedAt,
 		LastHeadCommit:      info.HeadCommit,
 		LastDefaultRef:      info.DefaultRef,
@@ -572,7 +579,7 @@ func (s *Service) prepareEnabledMirrorsForWorkspace(ctx context.Context, r *task
 			continue
 		}
 		if info.Exists {
-			ready = append(ready, rec.RepoID)
+			ready = append(ready, string(rec.RepoID))
 		}
 	}
 	return ready
@@ -620,9 +627,10 @@ func (s *Service) runRepoMirrorSyncPass(ctx context.Context) time.Time {
 		if ctx.Err() != nil {
 			break
 		}
-		if _, online := s.device(ctx, rec.MachineID); !online {
+		machineID, repoID := rec.MachineID.String(), string(rec.RepoID)
+		if _, online := s.device(ctx, machineID); !online {
 			next := nextRepoMirrorSyncTime(now, rec.SyncIntervalMinutes, rec.ConsecutiveFailures+1, s.repoMirrors.jitterDelta)
-			_ = st.SaveRepoMirrorSyncResult(ctx, rec.MachineID, rec.RepoID, repository.RepoMirrorSyncUpdate{
+			_ = st.SaveRepoMirrorSyncResult(ctx, machineID, repoID, repository.RepoMirrorSyncUpdate{
 				LastError:           "node_unavailable",
 				ConsecutiveFailures: rec.ConsecutiveFailures + 1,
 				NextSyncAt:          &next,
@@ -633,10 +641,10 @@ func (s *Service) runRepoMirrorSyncPass(ctx context.Context) time.Time {
 			}
 			continue
 		}
-		binding, err := s.repositoryByID(ctx, rec.RepoID)
+		binding, err := s.repositoryByID(ctx, repoID)
 		if err != nil {
 			next := nextRepoMirrorSyncTime(now, rec.SyncIntervalMinutes, rec.ConsecutiveFailures+1, s.repoMirrors.jitterDelta)
-			_ = st.SaveRepoMirrorSyncResult(ctx, rec.MachineID, rec.RepoID, repository.RepoMirrorSyncUpdate{
+			_ = st.SaveRepoMirrorSyncResult(ctx, machineID, repoID, repository.RepoMirrorSyncUpdate{
 				LastError:           sanitizeMirrorError(err),
 				ConsecutiveFailures: rec.ConsecutiveFailures + 1,
 				NextSyncAt:          &next,
@@ -650,16 +658,16 @@ func (s *Service) runRepoMirrorSyncPass(ctx context.Context) time.Time {
 		_, ensureErr := s.callAndRecordRepoMirrorEnsure(ctx, st, rec, binding.Identity, cloneURLForBinding(binding), repository.DefaultMirrorFetchTTLSeconds, false, true)
 		if errors.Is(ensureErr, repoMirrorProblem("unsupported")) {
 			next := nextRepoMirrorSyncTime(now, rec.SyncIntervalMinutes, rec.ConsecutiveFailures+1, s.repoMirrors.jitterDelta)
-			_ = st.SaveRepoMirrorSyncResult(ctx, rec.MachineID, rec.RepoID, repository.RepoMirrorSyncUpdate{
+			_ = st.SaveRepoMirrorSyncResult(ctx, machineID, repoID, repository.RepoMirrorSyncUpdate{
 				LastError:           "unsupported",
 				ConsecutiveFailures: rec.ConsecutiveFailures + 1,
 				NextSyncAt:          &next,
 				UpdatedAt:           now,
 			})
 		}
-		if updated, err := st.RepoMirror(ctx, rec.MachineID, rec.RepoID); err == nil && updated != nil && updated.NextSyncAt != nil {
+		if updated, err := st.RepoMirror(ctx, machineID, repoID); err == nil && updated != nil && !updated.NextSyncAt.IsZero() {
 			if earliest.IsZero() || updated.NextSyncAt.Before(earliest) {
-				earliest = *updated.NextSyncAt
+				earliest = updated.NextSyncAt
 			}
 		}
 	}

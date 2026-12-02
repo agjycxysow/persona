@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -80,26 +82,45 @@ func argsCanBypass(args []string) bool {
 	return false
 }
 
-// argsPermissionMode returns the explicit --permission-mode passed before "--" in a claude process's arguments, or "".
+// argsPermissionMode returns the starting permission mode passed before "--" in a claude process's arguments, or "".
+// Explicit --permission-mode takes precedence over --dangerously-skip-permissions; --allow-dangerously-skip-permissions
+// only enables bypass in the shift+tab cycle and does not imply starting in bypassPermissions.
 func argsPermissionMode(args []string) string {
 	mode := ""
+	skip := false
 	for i, a := range args {
 		switch {
 		case a == "--":
-			return mode
+			if mode != "" {
+				return mode
+			}
+			if skip {
+				return proto.ModeBypass
+			}
+			return ""
+		case a == "--dangerously-skip-permissions":
+			skip = true
 		case strings.HasPrefix(a, "--permission-mode="):
 			mode = strings.TrimPrefix(a, "--permission-mode=")
 		case a == "--permission-mode" && i+1 < len(args):
 			mode = args[i+1]
 		}
 	}
-	return mode
+	if mode != "" {
+		return mode
+	}
+	if skip {
+		return proto.ModeBypass
+	}
+	return ""
 }
 
 // sessionModes is a mode / effort the app set, with when, until the transcript catches up.
 type sessionModes struct {
 	Mode, Effort     string
 	ModeAt, EffortAt time.Time
+	AutoDegraded     bool
+	AutoDegradedSet  bool
 	// Codex: an effort waiting for the phone's next turn/start on a Codex thread whose app-server has no
 	// thread/settings/update (codex_effort.go); nil none. Apart from Mode / Effort, which are Claude's.
 	Codex *codexPending
@@ -115,10 +136,10 @@ type sessionModes struct {
 
 func validModes(mode, effort string) error {
 	if mode != "" && !slices.Contains(permissionModes, mode) {
-		return fmt.Errorf("unknown permission mode %q", mode)
+		return refusal("bad_request", fmt.Sprintf("unknown permission mode %q", mode), map[string]any{"delivered": "none"})
 	}
 	if effort != "" && !slices.Contains(effortLevels, effort) {
-		return fmt.Errorf("unknown effort level %q", effort)
+		return refusal("bad_request", fmt.Sprintf("unknown effort level %q", effort), map[string]any{"delivered": "none"})
 	}
 	return nil
 }
@@ -173,6 +194,50 @@ func modeFlags(mode, effort string) string {
 		b.WriteString(" --effort " + effort)
 	}
 	return b.String()
+}
+
+// setAutoDegraded records whether session id degraded from an explicit "auto" request into bypassPermissions.
+// Persists to an existing sessionState record (without fabricating one for external sessions) and updates n.modes.
+func (n *Node) setAutoDegraded(id string, degraded bool) {
+	if id == "" {
+		return
+	}
+	n.mu.Lock()
+	if n.modes == nil {
+		n.modes = map[string]sessionModes{}
+	}
+	m := n.modes[id]
+	m.AutoDegraded, m.AutoDegradedSet = degraded, true
+	n.modes[id] = m
+	n.mu.Unlock()
+	if n.state != nil {
+		n.state.update(id, func(st *sessionState) bool {
+			if st.AutoDegraded == degraded {
+				return false
+			}
+			st.AutoDegraded = degraded
+			return true
+		})
+	}
+}
+
+// autoDegradedOf reports whether session id is currently marked as degraded from "auto" to bypassPermissions.
+func (n *Node) autoDegradedOf(id string) bool {
+	if id == "" {
+		return false
+	}
+	n.mu.Lock()
+	m, ok := n.modes[id]
+	n.mu.Unlock()
+	if ok && m.AutoDegradedSet {
+		return m.AutoDegraded
+	}
+	if n.state != nil {
+		if st, found := n.state.get(id); found {
+			return st.AutoDegraded
+		}
+	}
+	return false
 }
 
 func (n *Node) noteModes(id, mode, effort string) {
@@ -233,8 +298,9 @@ func (n *Node) currentModesWithEffort(id string, m quickMeta, confirmed string, 
 	if n.state != nil {
 		if st, ok := n.state.get(id); ok {
 			// A terminal Claude Agent's AppMode is only its resume mode (backfillMode, #18250): what its transcript
-			// records since is newer.
-			if st.AppMode != "" && (mode == "" || !claudeResumeRecord(st) || n.isAssistantSession(id)) {
+			// records since is newer, unless an explicit mode pick was recorded after the transcript's last entry
+			// (for example switching a stopped session's permission mode to apply on next Resume).
+			if st.AppMode != "" && (mode == "" || !claudeResumeRecord(st) || n.isAssistantSession(id) || (st.AppModeAt > 0 && time.Unix(0, st.AppModeAt).After(m.modeAt))) {
 				mode = st.AppMode
 			}
 			if st.AppEffort != "" {
@@ -302,10 +368,10 @@ func (n *Node) modesOf(id string) (mode, effort string) {
 
 // setModes changes a running session's permission mode and / or effort level ("" leaves one as it is).
 func (n *Node) setModes(ctx context.Context, id, mode, effort string) error {
-	return n.updateModes(ctx, id, mode, effort, nil, nil)
+	return n.updateModes(ctx, id, mode, effort, nil, nil, nil)
 }
 
-func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending, changed *bool) error {
+func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending, changed *bool, appliedKind *string) error {
 	markChanged := func() {
 		if changed != nil {
 			*changed = true
@@ -321,7 +387,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		// A Codex thread on its app-server takes Codex's efforts, checked against its model (codex_effort.go).
 		if c, t, ok := n.codexEffortThread(id); ok {
 			if mode != "" {
-				return fmt.Errorf("Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改")
+				return refusal(proto.CodeModesUnsupported, "Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改", map[string]any{"delivered": "none"})
 			}
 			if effort == "" {
 				return nil
@@ -337,8 +403,12 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		return err
 	}
 	if n.isAssistantSession(id) {
+		isInbox := n.assistantOrigin(id) == originInbox
 		if mode == proto.ModePlan && n.conversationAgent(id) == traexAgent {
-			return fmt.Errorf("TRAE CLI Inbox does not support plan mode")
+			return refusal(proto.CodeModesUnsupported, "TRAE CLI Inbox does not support plan mode", map[string]any{"delivered": "none"})
+		}
+		if isInbox && (mode == proto.ModePlan || mode == "auto") && (n.runtimeAssistant(id) || n.conversationAgent(id) == agyAgent) {
+			return fmt.Errorf("Antigravity Inbox does not support %s mode", mode)
 		}
 		n.mu.Lock()
 		p := n.procs[id]
@@ -394,14 +464,37 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 			markChanged()
 			return nil
 		}
-		n.noteModes(id, mode, effort)
-		n.persistModes(id, mode, effort, true)
+		requestedMode := mode
+		autoDegraded := false
 		if n.runtimeAssistant(id) {
-			if h, _, _ := n.runtimes.belongs(id); h != nil {
+			h, label, _ := n.runtimes.belongs(id)
+			if isInbox && h == nil {
+				st, _ := n.state.get(id)
+				if label == "" {
+					label = st.Launcher
+				}
+				return errRuntimeAway(label)
+			}
+			if h != nil {
+				if isInbox && !n.runtimeSupportsInbox(h) {
+					return refusal(
+						proto.CodeLauncherIncompatible,
+						i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"),
+						map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
+					)
+				}
 				st, _ := n.state.get(id)
 				params := map[string]any{"session_id": id, "permission_mode": mode, "effort": effort, "assistant": true}
 				if env := n.assistantEnvForRuntime(h, n.runtimeAssistantCwd(id, "", st), id); env != nil {
 					params["env"] = env
+				}
+				if isInbox {
+					modeToken := randHex(16)
+					n.runtimes.beginOriginStart(h, modeToken, originInbox, st.Launcher, n.runtimeAssistantCwd(id, "", st), id)
+					defer n.runtimes.endOriginStart(modeToken)
+					params["origin"] = originInbox
+					params["origin_token"] = modeToken
+					params["inbox_policy"] = n.inboxRuntimePolicy()
 				}
 				var res struct {
 					PermissionMode string `json:"permission_mode"`
@@ -409,20 +502,37 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 				cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 				err := h.peer.Call(cctx, "session.modes", params, &res)
 				cancel()
-				if err != nil && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
+				if err != nil && !isInbox && mode == "auto" && h.agent() == agyAgent && isAgyAutoModeUnavailableErr(err) {
 					params["permission_mode"] = proto.ModeBypass
 					rctx, rcancel := context.WithTimeout(ctx, runtimeCallTimeout)
-					if rerr := h.peer.Call(rctx, "session.modes", params, &res); rerr == nil && res.PermissionMode == "" {
+					err = h.peer.Call(rctx, "session.modes", params, &res)
+					if err == nil && res.PermissionMode == "" {
 						res.PermissionMode = proto.ModeBypass
 					}
 					rcancel()
 				}
-				if res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+				if isInbox && err != nil {
+					return err
+				}
+				if err == nil && res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+					if isInbox && (res.PermissionMode == "auto" || res.PermissionMode == proto.ModePlan || (requestedMode != proto.ModeBypass && res.PermissionMode == proto.ModeBypass)) {
+						res.PermissionMode = ""
+					}
+				}
+				if err == nil && res.PermissionMode != "" && res.PermissionMode != mode && slices.Contains(permissionModes, res.PermissionMode) {
+					if !isInbox && requestedMode == "auto" && res.PermissionMode == proto.ModeBypass {
+						autoDegraded = true
+					}
 					mode = res.PermissionMode
-					n.noteModes(id, mode, effort)
-					n.persistModes(id, mode, effort, true)
 				}
 			}
+		}
+		n.noteModes(id, mode, effort)
+		n.persistModes(id, mode, effort, true)
+		if autoDegraded {
+			n.setAutoDegraded(id, true)
+		} else if requestedMode != "" {
+			n.setAutoDegraded(id, false)
 		}
 		if p != nil && p.alive() {
 			if effort != "" {
@@ -440,7 +550,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		return nil
 	}
 	if n.codexPath(id) != "" || n.traexPath(id) != "" { // not driven through an app-server: no way to set either
-		return fmt.Errorf("Codex / TRAE CLI 的会话不支持在手机上改权限模式和思考强度")
+		return refusal(proto.CodeModesUnsupported, "Codex / TRAE CLI 的会话不支持在手机上改权限模式和思考强度", map[string]any{"delivered": "none"})
 	}
 	if mode == "" && effort != "" {
 		if handled, err := n.ccPluginSetSettings(ctx, id, "", effort); handled {
@@ -457,16 +567,36 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	if mode != "" {
 		// Allow All for a claude that has no bypass flag: no key reaches it, so it is restarted in it once its turn is
 		// over (mode_restart.go, #6476). Any other pick drops such a restart that waits.
-		if n.needsModeRestart(id, mode) {
-			if err := n.restartable(ctx, id); err == nil {
-				if err := n.queueModeRestart(id, mode); err != nil {
-					return err
-				}
-				applied = true
-				mode = ""
-				if effort == "" {
-					markChanged()
-					return nil
+		if mode == proto.ModeBypass {
+			canBypass, procKnown := n.canBypassKnown(nil, id)
+			if !canBypass {
+				if restartErr := n.restartable(ctx, id); restartErr == nil {
+					if !procKnown {
+						canBypass, procKnown = n.canBypassKnown(ctx, id)
+					}
+					if !canBypass {
+						if err := n.queueModeRestart(ctx, id, mode); err != nil {
+							return err
+						}
+						applied = true
+						mode = ""
+						if effort == "" {
+							markChanged()
+							return nil
+						}
+					}
+				} else {
+					var re *rpc.Error
+					switch {
+					case errors.As(restartErr, &re) && re.Code == proto.CodeModesOnComputer:
+						return restartErr
+					case errors.As(restartErr, &re) && re.Code == proto.CodeModesNotRunning:
+						// Not running: fall through so stopped-session handling below can save for resume or refuse with modes_not_running.
+					case procKnown:
+						// We confirmed the running claude process has no bypass flag and cannot be restarted automatically;
+						// do not press shift+tab blindly through the cycle.
+						return refusal(proto.CodeModesBypassUnavailable, "「全部放行」只能在新开 Agent 时选，运行中切不过去", map[string]any{"delivered": "none"})
+					}
 				}
 			}
 		} else {
@@ -489,6 +619,19 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	defer unlockModes()
 	pane, err := n.paneFor(ctx, id)
 	if err != nil {
+		if !applied && mode != "" && effort == "" {
+			if saved, changedMode, saveErr := n.saveStoppedClaudeMode(ctx, id, mode); saveErr != nil {
+				return saveErr
+			} else if saved {
+				if appliedKind != nil {
+					*appliedKind = "resume"
+				}
+				if changedMode {
+					markChanged()
+				}
+				return nil
+			}
+		}
 		if applied {
 			return partialModesErr(n.noPaneForModes(id))
 		}
@@ -496,7 +639,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	}
 	if mode != "" {
 		stopDriving := n.driveModes(id)
-		modeChanged, err := n.tuiSetMode(ctx, pane, mode)
+		modeChanged, err := n.tuiSetMode(ctx, id, pane, mode)
 		stopDriving()
 		if err != nil {
 			if applied || modeChanged {
@@ -512,7 +655,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	}
 	if effort != "" {
 		if c, ok := n.outsideClaude(id); ok && (c.Status == "busy" || c.Status == "waiting") {
-			err := fmt.Errorf("Agent 正在工作，这一轮结束后再改思考强度")
+			err := refusal("agent_busy", "Agent 正在工作，这一轮结束后再改思考强度", map[string]any{"delivered": "none"})
 			if applied {
 				return partialModesErr(err)
 			}
@@ -531,6 +674,42 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 	}
 	n.notifySessions()
 	return nil
+}
+
+// saveStoppedClaudeMode records a permission mode pick on a stopped Persona-started Claude Code terminal session so
+// it takes effect on its next Resume (matching retargetStopped's switch-on-resume pattern).
+func (n *Node) saveStoppedClaudeMode(ctx context.Context, id, mode string) (saved, changed bool, err error) {
+	if !validID(id) || mode == "" || n.isAssistantSession(id) || n.runtimeAssistant(id) {
+		return false, false, nil
+	}
+	if _, outside := n.outsideClaude(id); outside {
+		return false, false, nil
+	}
+	if n.externalCodex(id) || n.codexPath(id) != "" || n.traexPath(id) != "" {
+		return false, false, nil
+	}
+	if h, _, known := n.runtimes.belongs(id); h != nil || known {
+		return false, false, nil
+	}
+	if n.state == nil {
+		return false, false, nil
+	}
+	if err := n.state.loaded(ctx); err != nil {
+		return false, false, err
+	}
+	st, had := n.state.get(id)
+	if !had || st.Launcher == "" || launcherAgentType(st.Launcher) != "claude" {
+		return false, false, nil
+	}
+	prev, _ := n.modesOf(id)
+	st.AppMode = mode
+	st.AppModeExplicit = true
+	st.AppModeAt = time.Now().UTC().UnixNano()
+	n.state.put(id, st)
+	n.noteModes(id, mode, "")
+	n.notifySessions()
+	n.logf("session %s: not running; recorded permission mode %s to apply on next resume", id, mode)
+	return true, prev != mode, nil
 }
 
 // partialModesErr preserves an error's code and details while marking delivered="unknown", partial=true and
@@ -568,6 +747,8 @@ func partialModesErr(err error) error {
 		}
 	case screen.DialogOpen:
 		partialKey = "rpc-errors.modes_partial_dialog_open"
+	case proto.CodeModesBypassUnavailable:
+		partialKey = "rpc-errors.modes_bypass_unavailable"
 	}
 	if _, hasDetail := data["detail"]; !hasDetail && origMsg != "" {
 		data["detail"] = origMsg
@@ -593,35 +774,28 @@ func (n *Node) noPaneForModes(id string) error {
 // tuiFooterLines returns the lines under a real input box's bottom rule, or nil when no composer is visible. Two
 // rules alone are not enough: question and permission dialogs draw them too, and their hints are not permission modes.
 func tuiFooterLines(text string) []string {
-	lines := strings.Split(text, "\n")
-	end := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "──") {
-			end = i
-			break
-		}
-	}
-	if end < 1 {
-		return nil
-	}
-	start := -1
-	for i := end - 1; i >= 0; i-- {
-		if strings.HasPrefix(strings.TrimSpace(lines[i]), "──") {
-			start = i
-			break
-		}
-	}
-	if start < 0 || start+1 >= end {
-		return nil
-	}
-	prompt := strings.TrimSpace(lines[start+1])
-	if !strings.HasPrefix(prompt, "❯") && !strings.HasPrefix(prompt, "!") {
-		return nil
-	}
 	if screen.ParseDialog(text) != nil {
 		return nil
 	}
-	return lines[end+1:]
+	lines := strings.Split(text, "\n")
+	var rules []int
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "──") {
+			rules = append(rules, i)
+		}
+	}
+	for r := len(rules) - 1; r >= 1; r-- {
+		end := rules[r]
+		start := rules[r-1]
+		if start+1 >= end {
+			continue
+		}
+		prompt := strings.TrimSpace(lines[start+1])
+		if strings.HasPrefix(prompt, "❯") || strings.HasPrefix(prompt, "!") {
+			return lines[end+1:]
+		}
+	}
+	return nil
 }
 
 // tuiComposerVisible reports whether the input box's bottom rule is visible, even when a draft or dialog hides the
@@ -638,7 +812,11 @@ func tuiPromptingScreen(text string) bool {
 
 // tuiMode reads the permission mode off the TUI's footer: the lines under the input box's bottom rule.
 func tuiMode(screen string) string {
-	for _, l := range tuiFooterLines(screen) {
+	footer := tuiFooterLines(screen)
+	if len(footer) == 0 {
+		return ""
+	}
+	for _, l := range footer {
 		switch {
 		case strings.Contains(l, "accept edits on"):
 			return "acceptEdits"
@@ -650,7 +828,10 @@ func tuiMode(screen string) string {
 			return "dontAsk"
 		case strings.Contains(l, "bypass permissions on"):
 			return "bypassPermissions"
-		case strings.Contains(l, "manual mode on"), strings.Contains(l, "? for shortcuts"):
+		}
+	}
+	for _, l := range footer {
+		if strings.Contains(l, "manual mode on") || strings.Contains(l, "? for shortcuts") || strings.Contains(l, "← for agents") {
 			return "default"
 		}
 	}
@@ -658,38 +839,57 @@ func tuiMode(screen string) string {
 }
 
 // tuiSetMode presses shift+tab until the footer shows the wanted mode, reporting whether any key was pressed.
-func (n *Node) tuiSetMode(ctx context.Context, pane, mode string) (bool, error) {
+func (n *Node) tuiSetMode(ctx context.Context, id, pane, mode string) (bool, error) {
 	changed := false
 	for range len(tuiModeCycle) + 1 {
-		screen, err := n.readPane(ctx, pane, "visible", 60)
+		text, err := n.readPane(ctx, pane, "visible", 60)
 		if err != nil {
+			if herdr.IsPaneNotFound(err) || errors.Is(err, errTerminalFinished) || errors.Is(err, host.ErrNotRunning) {
+				return changed, n.noPaneForModes(id)
+			}
 			return changed, err
 		}
-		cur := tuiMode(screen)
+		cur := tuiMode(text)
 		if cur == mode {
 			return changed, nil
 		}
 		if cur == "" {
-			return changed, fmt.Errorf("终端里没看到 Claude Code 的输入框（可能有对话框挡着）")
+			if screen.ParseDialog(text) != nil || screen.Choosing(text) {
+				data := map[string]any{"delivered": "none"}
+				if head := screen.DialogHead(text); head != "" {
+					data["dialog"] = head
+				}
+				return changed, refusal(screen.DialogOpen, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", data)
+			}
+			return changed, refusal(proto.CodeModesNoComposer, "终端里没看到 Claude Code 的输入框（可能有对话框挡着）", map[string]any{"delivered": "none", "retryable": true})
 		}
 		if err := n.sendKeys(ctx, pane, "shift+tab"); err != nil {
+			if herdr.IsPaneNotFound(err) || errors.Is(err, errTerminalFinished) || errors.Is(err, host.ErrNotRunning) {
+				return changed, n.noPaneForModes(id)
+			}
+			if r := deliveryRefusal(err); r != nil {
+				return changed, r
+			}
 			return changed, err
 		}
 		changed = true
 		time.Sleep(350 * time.Millisecond)
 	}
-	if mode == "bypassPermissions" {
-		return changed, fmt.Errorf("「全部放行」只能在新开 Agent 时选，运行中切不过去")
+	if mode == proto.ModeBypass {
+		return changed, refusal(proto.CodeModesBypassUnavailable, "「全部放行」只能在新开 Agent 时选，运行中切不过去", map[string]any{"delivered": "none"})
 	}
-	return changed, fmt.Errorf("切换权限模式没成功：终端里循环一圈也没出现 %s", mode)
+	return changed, refusal(proto.CodeModesTUIFailed, fmt.Sprintf("切换权限模式没成功：终端里循环一圈也没出现 %s", mode), map[string]any{"mode": mode, "retryable": true})
 }
 
 // tuiPromptEmpty reports whether nothing is typed in the TUI's input box (the hint text on a fresh session counts as
 // empty), so the /effort command is not appended to someone's draft.
 func tuiPromptEmpty(screen string) bool {
 	text, ok := tuiPromptText(screen)
-	return ok && (text == "" || strings.HasPrefix(text, `Try "`))
+	return ok && promptTextEmpty(text)
 }
+
+// promptTextEmpty: the box's text (tuiPromptText) is nothing typed: no text, or the new-session tip.
+func promptTextEmpty(text string) bool { return text == "" || strings.HasPrefix(text, `Try "`) }
 
 // tuiPromptText is the text of the last `❯` row of a plain screen, with the rows under it when a rule closes them (the
 // box's bottom rule: a draft that wraps or has several lines), trimmed; ok is false when no row starts with `❯`.
@@ -714,55 +914,97 @@ func tuiPromptText(screen string) (string, bool) {
 	return "", false
 }
 
-// promptHasDraft: something the user typed sits in Claude's input box. Read with colors where the host can, so the
-// grey next-message suggestion Claude Code shows after a turn (and its new-session tip) count as empty; a plain read
-// can only tell the tip apart (tuiPromptEmpty).
-func (n *Node) promptHasDraft(ctx context.Context, pane string) (bool, error) {
-	_, draft, err := n.promptDraft(ctx, pane)
-	return draft, err
+// boxState is Claude's input box before a command goes into it.
+type boxState struct {
+	text  string // the box's text as shown ("" for none)
+	draft bool   // nothing may be typed into the box: its text is typed, or may be
+	// How a draft was judged: plain, read without colors and not probed (any text counts, Claude's grey suggestion
+	// too, and the refusal says so); unclear, the probe could not tell. Neither: seen typed (colors, or the probe).
+	plain, unclear bool
 }
 
-// promptDraft is promptHasDraft with the box's text as shown, for telling the user what is there. A plain screen
-// (host.PlainScreen: Orca) has no colors, so any text in the box is a draft, Claude's grey suggestion too: Orca's
-// screen read gives the box's text without telling which part is grey (orcart.Screen.Draft).
-func (n *Node) promptDraft(ctx context.Context, pane string) (string, bool, error) {
+// claudeBox reads Claude's input box. With colors the grey suggestion and the new-session tip are told from typed
+// text by their style. A plain screen (host.PlainScreen: Orca) has no colors: the tip is told apart by its words,
+// and any other text, which may be the grey suggestion (Orca's screen read gives the box's text without saying which
+// part is grey, orcart.Screen.Draft), is probed when probe is set and the host can (boxprobe.go), else counts as typed.
+func (n *Node) claudeBox(ctx context.Context, pane string, probe bool) (boxState, error) {
 	if !n.plainScreen(pane) {
 		if s, err := n.readPaneANSI(ctx, pane, "visible", 60); err == nil {
 			if in := screen.ClaudeInput(s); in.Box {
-				return in.Text, in.Draft, nil
+				return boxState{text: in.Text, draft: in.Draft}, nil
 			}
 		}
 	}
 	plain, err := n.readPane(ctx, pane, "visible", 60)
 	if err != nil {
-		return "", false, err
+		return boxState{}, err
 	}
 	text, _ := tuiPromptText(plain)
-	return text, !tuiPromptEmpty(plain), nil
+	if tuiPromptEmpty(plain) {
+		return boxState{text: text}, nil
+	}
+	if !probe {
+		return boxState{text: text, draft: true, plain: true}, nil
+	}
+	b, _ := n.probedBox(ctx, pane, text)
+	return b, nil
 }
 
-// inputDraftRefusal refuses an effort or speed change while the box holds text, nothing typed: the text is named so
-// the user can find it, and on a plain screen the message says Claude's grey suggestion counts too (key is
-// rpc-errors.<what>_input_draft, with _plain for that variant).
-func (n *Node) inputDraftRefusal(pane, what, text string) error {
+// probedBox is the state of Claude's box on a plain screen showing text (not empty), told by the box probe where the
+// pane's host can probe (probeClaudeBox, whose err it passes on: the box is then unclear).
+func (n *Node) probedBox(ctx context.Context, pane, text string) (boxState, error) {
+	switch v, probed, err := n.probeClaudeBox(ctx, pane, text); {
+	case !probed:
+		return boxState{text: text, draft: true, plain: true}, nil
+	case err != nil:
+		return boxState{text: text, draft: true, unclear: true}, err
+	case v == boxSuggestion():
+		return boxState{text: text}, nil
+	case v == boxDraft():
+		return boxState{text: text, draft: true}, nil
+	}
+	return boxState{text: text, draft: true, unclear: true}, nil
+}
+
+// inputDraftRefusal refuses an effort or speed change while the box holds text, the change not made: the text is
+// named so the user can find it. Key rpc-errors.<what>_input_draft; _plain when the box was read without colors and
+// not probed (Claude's grey suggestion counts too, nothing was typed); unclearBoxRefusal when the probe could not tell.
+func inputDraftRefusal(what string, b boxState) error {
+	if b.unclear {
+		return unclearBoxRefusal(b.text)
+	}
 	key := "rpc-errors." + what + "_input_draft"
-	if n.plainScreen(pane) {
+	if b.plain {
 		key += "_plain"
 	}
-	if r := []rune(text); len(r) > 200 {
-		text = string(r[:200]) + "…"
-	}
+	text := clipDraft(b.text)
 	return refusal(screen.InputDraft, i18n.T(i18n.Default, key, i18n.Args{"draft": text}), map[string]any{"draft": text})
+}
+
+// unclearBoxRefusal refuses a command whose box probe could not tell a draft from Claude's suggestion (boxprobe.go):
+// the command was not typed. Same code as a draft (input_draft), with the box's text.
+func unclearBoxRefusal(text string) error {
+	text = clipDraft(text)
+	return refusal(screen.InputDraft, i18n.T(i18n.Default, "rpc-errors.input_box_unclear", i18n.Args{"draft": text}),
+		map[string]any{"draft": text})
+}
+
+// clipDraft is a box's text as a refusal names it: its first 200 characters.
+func clipDraft(text string) string {
+	if r := []rune(text); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return text
 }
 
 // tuiSetEffort opens /effort, moves to the requested level and follows the picker's confirmation hints.
 func (n *Node) tuiSetEffort(ctx context.Context, pane, effort string) error {
-	text, draft, err := n.promptDraft(ctx, pane)
+	box, err := n.claudeBox(ctx, pane, true)
 	if err != nil {
 		return err
 	}
-	if draft {
-		return n.inputDraftRefusal(pane, "effort", text)
+	if box.draft {
+		return inputDraftRefusal("effort", box)
 	}
 	if !n.canTypeText(pane) { // a host that types only whole submissions (herdr-core): the command is one
 		if err := n.hostPrompt(ctx, pane, "/effort"); err != nil {

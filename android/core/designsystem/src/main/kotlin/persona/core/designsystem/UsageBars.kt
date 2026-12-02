@@ -7,19 +7,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,21 +32,38 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import kotlin.math.roundToInt
 
 // The per-account subscription bars (#13173, docs/server/usage-windows.md): a window's bar with the tick for how far through the window
 // time is and, when the hub says one, its protection line; and the reset chart of a card. Pure drawing; the numbers and the geometry
 // come from core/domain's usage/UsageGroups.kt.
 
-// Sizes are the design system's tokens (no hard-coded dp): a name column of 72 and a row of 36.
-private val ChartNameWidth: Dp get() = Tokens.Space.xxl * 2 + Tokens.Space.s
-private val ChartRowHeight: Dp get() = Tokens.Space.xxl + Tokens.Space.xs
+// Structural chart sizes use non-density-shrinking tokens so Compact density never collapses text-bearing geometry.
+private val ChartNameMinWidth: Dp = Tokens.Space.Standard.xxl * 2 + Tokens.Space.Standard.s
+private val ChartNameMaxWidth: Dp = Tokens.Size.box150
+private val ChartNameEndGap: Dp = Tokens.Space.Standard.xs
+private val ChartNameMeasureBuffer: Dp = Tokens.Space.Standard.s
+private val ChartRowMinHeight: Dp = Tokens.Space.Standard.xxl + Tokens.Space.Standard.xs
+private val ChartAxisMinHeight: Dp = Tokens.Space.Standard.l
+private val ChartTickMinGap: Dp = Tokens.Space.Standard.sm
+private val ChartDotSize: Dp = Tokens.Space.Standard.s
+private val ChartFiveBarHeight: Dp = Tokens.Space.Standard.sm
+private val ChartWeekBarHeight: Dp = Tokens.Size.dotL
+private val ChartLabelGap: Dp = Tokens.Space.Standard.xs
+private val ChartInsidePillHorizontalPadding: Dp = Tokens.Space.Standard.xs
+private const val ChartNameMaxShare: Float = 0.36f
+private const val ChartInsideLabelThreshold: Float = 0.8f
 
 /** A window's protection line (#13173): [fraction] 0 to 1 along the bar, and the flag's words ("Protect 98%"). */
 data class JProtectLine(val fraction: Float, val label: String)
@@ -103,11 +124,141 @@ data class JResetChartTick(val fraction: Float, val label: String)
 /** What a legend entry's swatch looks like. */
 enum class JResetLegendKind { FiveHour, Week, Now, Protect }
 
+/** Measured width and axis fraction of one tick label on [JResetChart]. */
+internal data class ResetTickMeasure(val fraction: Float, val widthPx: Int)
+
+/** Selected axis tick index and pixel bounds on [JResetChart]. */
+internal data class ResetTickPlacement(val index: Int, val leftPx: Int, val widthPx: Int)
+
+/** Horizontal geometry for one capsule bar, hollow end dot, and duration label inside the plot area. */
+internal data class ResetCapsuleLabelPlacement(
+    val inside: Boolean,
+    val leftPx: Int,
+    val maxWidthPx: Int,
+    val dotLeftPx: Int,
+    val barWidthPx: Int,
+)
+
+/**
+ * Computes the shared left account-name column width in pixels: expands for short account names at larger font scales
+ * while staying within [maxShare] of [totalWidthPx] and [maxWidthPx] so the reset timeline plot keeps most of the width.
+ */
+internal fun resetChartNameColumnWidthPx(
+    totalWidthPx: Int,
+    maxLabelWidthPx: Int,
+    endGapPx: Int,
+    minWidthPx: Int,
+    maxWidthPx: Int,
+    maxShare: Float = ChartNameMaxShare,
+): Int {
+    if (totalWidthPx <= 0) return 0
+    val shareCap = (totalWidthPx * maxShare).roundToInt().coerceAtLeast(1)
+    val upper = minOf(shareCap, maxWidthPx.coerceAtLeast(1))
+    val floor = minOf(minWidthPx.coerceAtLeast(0), upper)
+    val desired = maxLabelWidthPx.coerceAtLeast(0) + endGapPx.coerceAtLeast(0)
+    return desired.coerceIn(floor, upper)
+}
+
+/**
+ * Selects and positions non-overlapping axis ticks using measured pixel widths. Preserves the first ("now") and last
+ * (far-end) anchors whenever they fit without colliding, and keeps interior ticks in order only when they leave at least
+ * [minGapPx] from both adjacent kept ticks.
+ */
+internal fun planResetChartTicks(
+    axisWidthPx: Int,
+    ticks: List<ResetTickMeasure>,
+    minGapPx: Int,
+): List<ResetTickPlacement> {
+    if (axisWidthPx <= 0 || ticks.isEmpty()) return emptyList()
+    val gap = minGapPx.coerceAtLeast(0)
+    val firstWidth = ticks.first().widthPx.coerceAtLeast(0)
+    val out = mutableListOf(ResetTickPlacement(index = 0, leftPx = 0, widthPx = firstWidth))
+    if (ticks.size == 1) return out
+
+    val lastIndex = ticks.lastIndex
+    val lastWidth = ticks[lastIndex].widthPx.coerceAtLeast(0)
+    val lastLeft = (axisWidthPx - lastWidth).coerceAtLeast(0)
+    val keepLast = lastLeft >= firstWidth + gap
+    val rightBound = if (keepLast) lastLeft - gap else axisWidthPx
+
+    var prevRight = firstWidth
+    for (i in 1 until lastIndex) {
+        val w = ticks[i].widthPx.coerceAtLeast(0)
+        val centre = (axisWidthPx * ticks[i].fraction.coerceIn(0f, 1f)).roundToInt()
+        val left = centre - w / 2
+        val right = left + w
+        if (left >= prevRight + gap && right <= rightBound) {
+            out += ResetTickPlacement(index = i, leftPx = left, widthPx = w)
+            prevRight = right
+        }
+    }
+    if (keepLast) {
+        out += ResetTickPlacement(index = lastIndex, leftPx = lastLeft, widthPx = lastWidth)
+    }
+    return out
+}
+
+/**
+ * Computes bar width, hollow dot position, and whether the duration label sits outside (right of the dot) or inside
+ * (left of the dot) so labels never overflow the plot edges at large font scales or narrow widths.
+ */
+internal fun planResetCapsuleLabel(
+    plotWidthPx: Int,
+    endFraction: Float,
+    dotSizePx: Int,
+    labelWidthPx: Int,
+    labelGapPx: Int,
+    insideExtraWidthPx: Int,
+    insideThreshold: Float = ChartInsideLabelThreshold,
+): ResetCapsuleLabelPlacement {
+    if (plotWidthPx <= 0) return ResetCapsuleLabelPlacement(false, 0, 0, 0, 0)
+    val end = endFraction.coerceIn(0f, 1f)
+    val dot = dotSizePx.coerceIn(0, plotWidthPx)
+    val endPx = (plotWidthPx * end).roundToInt()
+    val dotLeft = (endPx - dot / 2).coerceIn(0, (plotWidthPx - dot).coerceAtLeast(0))
+    val dotRight = dotLeft + dot
+    val barWidth = (dotLeft + dot / 2).coerceIn(0, plotWidthPx)
+
+    val outsideLeft = (dotRight + labelGapPx).coerceAtMost(plotWidthPx)
+    val outsideAvail = (plotWidthPx - outsideLeft).coerceAtLeast(0)
+    val insideRight = (dotLeft - labelGapPx).coerceAtLeast(0)
+    val insideAvail = insideRight
+    val insideNeeded = labelWidthPx.coerceAtLeast(0) + insideExtraWidthPx.coerceAtLeast(0)
+
+    val outsideFits = labelWidthPx <= outsideAvail
+    val insideFits = insideNeeded <= insideAvail
+    val inside = when {
+        end > insideThreshold -> insideFits || insideAvail >= outsideAvail
+        outsideFits -> false
+        insideFits -> true
+        else -> insideAvail > outsideAvail
+    }
+    return if (inside) {
+        val renderedWidth = insideNeeded.coerceAtMost(insideAvail)
+        val left = (insideRight - renderedWidth).coerceAtLeast(0)
+        ResetCapsuleLabelPlacement(
+            inside = true,
+            leftPx = left,
+            maxWidthPx = insideAvail,
+            dotLeftPx = dotLeft,
+            barWidthPx = barWidth,
+        )
+    } else {
+        ResetCapsuleLabelPlacement(
+            inside = false,
+            leftPx = outsideLeft,
+            maxWidthPx = outsideAvail,
+            dotLeftPx = dotLeft,
+            barWidthPx = barWidth,
+        )
+    }
+}
+
 /**
  * The reset chart of a card (#13173): one shared axis ([ticks], now at the left), a row per account in the order of the list above it,
  * each with a teal 5-hour capsule over a blue weekly one running from now to where that window resets, a hollow dot at the end and the
- * time left; a label whose capsule ends past four fifths of the width sits inside it in white. [description] is what a screen reader
- * says for the whole chart; the rows read as one. The look is the owner-approved design of #13173.
+ * time left; a label whose capsule ends near the right edge or would overflow sits inside it in white. [description] is what a screen
+ * reader says for the whole chart; the rows read as one. The look is the owner-approved design of #13173.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -119,36 +270,98 @@ fun JResetChart(
     modifier: Modifier = Modifier,
 ) {
     val palette = PersonaTheme.palette
-    Column(modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = description }, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-        Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
-            Spacer(Modifier.width(ChartNameWidth))
-            BoxWithConstraints(Modifier.weight(1f).height(Tokens.Space.l)) {
-                // A label that would run into the one before it is left out (a narrow chart cannot say "now" and "6h" side by side).
-                var lastRight = Tokens.Space.flush
-                ticks.forEachIndexed { i, t ->
-                    val first = i == 0
-                    val last = i == ticks.lastIndex && ticks.size > 1
-                    val box = Tokens.Space.xxl + Tokens.Space.m
-                    val half = Tokens.Space.l
-                    val centre = maxWidth * t.fraction
-                    if (!first && !last && centre - half < lastRight) return@forEachIndexed
-                    if (last && maxWidth - half * 2 < lastRight) return@forEachIndexed
-                    lastRight = if (first) Tokens.Space.xxl + Tokens.Space.xs else if (last) maxWidth else centre + half
-                    Box(
-                        Modifier.offset(x = if (first) Tokens.Space.flush else if (last) maxWidth - box else centre - box / 2).width(box),
-                        contentAlignment = if (first) Alignment.CenterStart else if (last) Alignment.CenterEnd else Alignment.Center,
-                    ) {
-                        Text(t.label, style = PersonaTheme.type.caption, color = if (first) palette.ink else palette.ink3,
-                            fontWeight = if (first) FontWeight.SemiBold else null, maxLines = 1, softWrap = false)
-                    }
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val captionStyle = LocalTextStyle.current.merge(PersonaTheme.type.caption)
+    val labelStyle = remember(captionStyle) { captionStyle.copy(fontWeight = FontWeight.SemiBold) }
+    val maxNameLabelWidthPx = remember(rows, captionStyle, textMeasurer) {
+        rows.maxOfOrNull { row ->
+            val nameW = textMeasurer.measure(row.name, captionStyle, maxLines = 1, softWrap = false).size.width
+            val subW = if (row.sub.isNotEmpty()) textMeasurer.measure(row.sub, captionStyle, maxLines = 1, softWrap = false).size.width else 0
+            maxOf(nameW, subW)
+        } ?: 0
+    }
+    val captionLineHeightPx = remember(labelStyle, textMeasurer) {
+        textMeasurer.measure("0", labelStyle, maxLines = 1, softWrap = false).size.height
+    }
+    val minLaneHeight = with(density) {
+        maxOf(ChartWeekBarHeight.roundToPx(), ChartDotSize.roundToPx(), captionLineHeightPx).toDp()
+    }
+
+    BoxWithConstraints(modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = description }) {
+        val totalWidthPx = constraints.maxWidth
+        val nameColumnWidthPx = with(density) {
+            resetChartNameColumnWidthPx(
+                totalWidthPx = totalWidthPx,
+                maxLabelWidthPx = maxNameLabelWidthPx,
+                endGapPx = ChartNameMeasureBuffer.roundToPx(),
+                minWidthPx = ChartNameMinWidth.roundToPx(),
+                maxWidthPx = ChartNameMaxWidth.roundToPx(),
+            )
+        }
+        val nameColumnWidth = with(density) { nameColumnWidthPx.toDp() }
+        val plotWidthPx = (totalWidthPx - nameColumnWidthPx).coerceAtLeast(0)
+
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+                Spacer(Modifier.width(nameColumnWidth))
+                ResetChartAxis(ticks = ticks, captionStyle = captionStyle, modifier = Modifier.weight(1f))
+            }
+            rows.forEachIndexed { index, row ->
+                ChartRow(
+                    row = row,
+                    ticks = ticks,
+                    banded = index % 2 == 1,
+                    nameColumnWidth = nameColumnWidth,
+                    plotWidthPx = plotWidthPx,
+                    minLaneHeight = minLaneHeight,
+                    labelStyle = labelStyle,
+                    textMeasurer = textMeasurer,
+                )
+            }
+            FlowRow(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                for ((kind, text) in legend) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                    Box(Modifier.size(Tokens.Space.Standard.s, Tokens.Size.bar).clip(CircleShape).background(legendColor(kind)))
+                    Text(text, style = PersonaTheme.type.caption, color = palette.ink3)
                 }
             }
         }
-        rows.forEachIndexed { index, row -> ChartRow(row, ticks, index % 2 == 1) }
-        FlowRow(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
-            for ((kind, text) in legend) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Box(Modifier.size(Tokens.Space.s, Tokens.Size.bar).clip(CircleShape).background(legendColor(kind)))
-                Text(text, style = PersonaTheme.type.caption, color = palette.ink3)
+    }
+}
+
+@Composable
+private fun ResetChartAxis(ticks: List<JResetChartTick>, captionStyle: TextStyle, modifier: Modifier = Modifier) {
+    val palette = PersonaTheme.palette
+    Layout(
+        modifier = modifier,
+        content = {
+            ticks.forEachIndexed { i, t ->
+                val first = i == 0
+                Text(
+                    text = t.label,
+                    style = captionStyle,
+                    color = if (first) palette.ink else palette.ink3,
+                    fontWeight = if (first) FontWeight.SemiBold else null,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val axisWidth = constraints.maxWidth
+        val childConstraints = Constraints(minWidth = 0, maxWidth = axisWidth, minHeight = 0, maxHeight = Constraints.Infinity)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val measures = ticks.mapIndexed { i, t -> ResetTickMeasure(t.fraction, placeables[i].width) }
+        val placements = planResetChartTicks(axisWidth, measures, ChartTickMinGap.roundToPx())
+        val height = maxOf(
+            ChartAxisMinHeight.roundToPx(),
+            placements.maxOfOrNull { placeables[it.index].height } ?: 0,
+        )
+        layout(axisWidth, height) {
+            for (p in placements) {
+                val child = placeables[p.index]
+                child.placeRelative(p.leftPx, (height - child.height) / 2)
             }
         }
     }
@@ -163,44 +376,148 @@ private fun legendColor(kind: JResetLegendKind): Color = when (kind) {
 }
 
 @Composable
-private fun ChartRow(row: JResetChartRowSpec, ticks: List<JResetChartTick>, banded: Boolean) {
+private fun ChartRow(
+    row: JResetChartRowSpec,
+    ticks: List<JResetChartTick>,
+    banded: Boolean,
+    nameColumnWidth: Dp,
+    plotWidthPx: Int,
+    minLaneHeight: Dp,
+    labelStyle: TextStyle,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+) {
     val palette = PersonaTheme.palette
     val grid = palette.line
     val ink = palette.ink
     Row(
-        Modifier.fillMaxWidth().height(ChartRowHeight).clip(RoundedCornerShape(Tokens.Radius.badge)).then(if (banded) Modifier.background(palette.surfaceStrong.copy(alpha = 0.18f)) else Modifier),
+        Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .heightIn(min = ChartRowMinHeight)
+            .then(if (banded) Modifier.background(palette.surfaceStrong.copy(alpha = 0.18f), RoundedCornerShape(Tokens.Radius.badge)) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.width(ChartNameWidth).padding(end = Tokens.Space.xs)) {
+        Column(Modifier.width(nameColumnWidth).padding(end = ChartNameEndGap, top = Tokens.Space.xxs, bottom = Tokens.Space.xxs)) {
             Text(row.name, style = PersonaTheme.type.caption, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (row.sub.isNotEmpty()) Text(row.sub, style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        BoxWithConstraints(
-            Modifier.weight(1f).fillMaxHeight().drawBehind {
-                // The grid at the axis' labels, then the "now" line over it at the left edge.
-                for (t in ticks.drop(1)) drawLine(grid, Offset(size.width * t.fraction, 0f), Offset(size.width * t.fraction, size.height), Tokens.Size.line.toPx())
-                drawLine(ink, Offset(Tokens.Size.line.toPx(), 0f), Offset(Tokens.Size.line.toPx(), size.height), Tokens.Space.xxs.toPx())
-            },
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .drawBehind {
+                    // The grid at the axis' labels, then the "now" line over it at the left edge.
+                    for (t in ticks.drop(1)) drawLine(grid, Offset(size.width * t.fraction, 0f), Offset(size.width * t.fraction, size.height), Tokens.Size.line.toPx())
+                    drawLine(ink, Offset(Tokens.Size.line.toPx(), 0f), Offset(Tokens.Size.line.toPx(), size.height), Tokens.Space.Standard.xxs.toPx())
+                }
+                .padding(vertical = Tokens.Space.xxs),
+            verticalArrangement = Arrangement.Center,
         ) {
-            row.five?.let { Capsule(it, palette.hue(JHue.Teal), top = Tokens.Space.s, height = Tokens.Space.sm) }
-            row.week?.let { Capsule(it, palette.hue(JHue.Blue), top = Tokens.Space.m + Tokens.Space.s, height = Tokens.Size.dotL) }
+            if (row.five != null) {
+                Capsule(row.five, palette.hue(JHue.Teal), ChartFiveBarHeight, plotWidthPx, minLaneHeight, labelStyle, textMeasurer)
+            } else {
+                Spacer(Modifier.height(minLaneHeight))
+            }
+            if (row.week != null) {
+                Capsule(row.week, palette.hue(JHue.Blue), ChartWeekBarHeight, plotWidthPx, minLaneHeight, labelStyle, textMeasurer)
+            } else {
+                Spacer(Modifier.height(minLaneHeight))
+            }
         }
     }
 }
 
-/** A capsule fading in from now to its end: a hollow dot there and the time left, outside it or, near the right edge, inside in white. */
+/** A capsule fading in from now to its end: a hollow dot there and the time left, outside it or, when near the right edge, inside in white. */
 @Composable
-private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.Capsule(bar: JResetBarSpec, colors: StatusColors, top: Dp, height: Dp) {
+private fun Capsule(
+    bar: JResetBarSpec,
+    colors: StatusColors,
+    barHeight: Dp,
+    plotWidthPx: Int,
+    minLaneHeight: Dp,
+    labelStyle: TextStyle,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+) {
     val color = colors.dot
     val surface = PersonaTheme.palette.surface
-    val end = bar.endFraction.coerceIn(0f, 1f)
-    val dot = Tokens.Space.s
-    val label = Tokens.Size.markS
-    Box(Modifier.offset(y = top).fillMaxWidth(end).height(height).clip(CircleShape).background(Brush.horizontalGradient(listOf(color.copy(alpha = 0f), color))))
-    Box(Modifier.offset(x = maxWidth * end - dot / 2, y = top + height / 2 - dot / 2).size(dot).clip(CircleShape).background(surface).border(Tokens.Space.xxs, color, CircleShape))
-    if (end > 0.8f) Box(Modifier.offset(y = top + height / 2 - label / 2).width(maxWidth * end - Tokens.Size.dotXL).height(label), contentAlignment = Alignment.CenterEnd) {
-        Text(bar.label, style = PersonaTheme.type.caption, color = colors.onDot, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, textAlign = TextAlign.End)
-    } else Box(Modifier.offset(x = maxWidth * end + dot + Tokens.Space.xxs, y = top + height / 2 - label / 2).height(label), contentAlignment = Alignment.CenterStart) {
-        Text(bar.label, style = PersonaTheme.type.caption, color = color, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+    val density = LocalDensity.current
+    val measuredLabelWidthPx = remember(bar.label, labelStyle, textMeasurer) {
+        textMeasurer.measure(bar.label, labelStyle, maxLines = 1, softWrap = false).size.width
+    }
+    val placement = with(density) {
+        planResetCapsuleLabel(
+            plotWidthPx = plotWidthPx,
+            endFraction = bar.endFraction,
+            dotSizePx = ChartDotSize.roundToPx(),
+            labelWidthPx = measuredLabelWidthPx,
+            labelGapPx = ChartLabelGap.roundToPx(),
+            insideExtraWidthPx = ChartInsidePillHorizontalPadding.roundToPx() * 2,
+        )
+    }
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box(Modifier.clip(CircleShape).background(Brush.horizontalGradient(listOf(color.copy(alpha = 0f), color))))
+            Box(Modifier.clip(CircleShape).background(surface).border(Tokens.Space.Standard.xxs, color, CircleShape))
+            if (placement.inside) {
+                Box(
+                    Modifier
+                        .background(color, CircleShape)
+                        .padding(horizontal = ChartInsidePillHorizontalPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = bar.label,
+                        style = labelStyle,
+                        color = colors.onDot,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Text(
+                    text = bar.label,
+                    style = labelStyle,
+                    color = color,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else plotWidthPx
+        val dotPx = ChartDotSize.roundToPx()
+        val barHeightPx = barHeight.roundToPx()
+        val labelGapPx = ChartLabelGap.roundToPx()
+        val activePlacement = if (width == plotWidthPx) {
+            placement
+        } else {
+            planResetCapsuleLabel(
+                plotWidthPx = width,
+                endFraction = bar.endFraction,
+                dotSizePx = dotPx,
+                labelWidthPx = measuredLabelWidthPx,
+                labelGapPx = labelGapPx,
+                insideExtraWidthPx = ChartInsidePillHorizontalPadding.roundToPx() * 2,
+            )
+        }
+        val barPlaceable = measurables[0].measure(Constraints.fixed(activePlacement.barWidthPx, barHeightPx))
+        val dotPlaceable = measurables[1].measure(Constraints.fixed(dotPx.coerceAtMost(width), dotPx.coerceAtMost(width)))
+        val labelPlaceable = measurables[2].measure(
+            Constraints(minWidth = 0, maxWidth = activePlacement.maxWidthPx.coerceAtLeast(0), minHeight = 0, maxHeight = Constraints.Infinity),
+        )
+        val laneHeight = maxOf(minLaneHeight.roundToPx(), barPlaceable.height, dotPlaceable.height, labelPlaceable.height)
+        layout(width, laneHeight) {
+            barPlaceable.placeRelative(0, (laneHeight - barPlaceable.height) / 2)
+            dotPlaceable.placeRelative(activePlacement.dotLeftPx, (laneHeight - dotPlaceable.height) / 2)
+            val labelX = if (activePlacement.inside) {
+                ((activePlacement.dotLeftPx - labelGapPx) - labelPlaceable.width).coerceAtLeast(0)
+            } else {
+                activePlacement.leftPx
+            }
+            labelPlaceable.placeRelative(labelX, (laneHeight - labelPlaceable.height) / 2)
+        }
     }
 }

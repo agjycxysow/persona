@@ -10,6 +10,7 @@ import { AgentHeaderWords, AgentSessionInfo, agentHeaderWords, sessionInfoPath }
 import { ClientModel } from '../models/ClientModel';
 import { SessionSpace } from '../models/SessionSpace';
 import { Wire } from '../models/Wire';
+import { TokenFormat } from '../core/TokenFormat';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 import { Haptics } from '../platform/Haptics';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
@@ -78,8 +79,7 @@ export struct PhoneSessionHeading {
   private tokenCount(key: string): string {
     const n = this.info.detail[key];
     if (typeof n !== 'number' || !Number.isFinite(n)) return '';
-    const text = n >= 1000000 ? String(Math.round(n/100000)/10)+'M' : n >= 1000 ? String(Math.round(n/100)/10)+'K' : String(n);
-    return text + ' tokens';
+    return TokenFormat.count(n) + ' tokens';
   }
   private started(): string {
     const date = new Date(this.raw('started_at'));

@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weekly-review.schema.json",
+  "title": "Weekly review",
+  "description": "The owner's weekly review (#19125): a look back over the last seven days that the weekly-review module prepares on a schedule or on request, the pages the clients present full screen, and the module's settings. The server works out every number and every title; clients only draw them. Absent from hubs without module.weekly-review.",
+  "x-out": {
+    "go": "server/internal/assistantwire/weekly_review_gen.go",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/WeeklyReviewWire.swift",
+    "ts": "web/src/lib/weekly-review-wire.ts"
+  },
+  "$defs": {
+    "WeeklyReviewID": {
+      "description": "A review's id: the ISO week, in the owner's time zone, of the moment its window ends (2026-W49). One review per week; preparing it again makes a new version of the same id.",
+      "type": "string",
+      "x-id": "WeeklyReviewID"
+    },
+    "WeeklyReviewState": {
+      "description": "preparing: the server is putting the review together (shown at once, before any page exists); ready: its pages are there; failed: it could not be prepared, and problem says why. Closed: a newer value decodes as unknown, which clients show as not ready.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "preparing",
+        "ready",
+        "failed"
+      ]
+    },
+    "WeeklyReviewPageKind": {
+      "description": "What a page is about: summary, the week in a few numbers; highlights, what mattered most, as Persona read the week's digests; done, what was finished; stuck, what has not moved; effort, where the work went, by project; rhythm, when the owner was active, by day and hour; next, what to do first next week; sources, what the review read and over which window. Closed: a page of a newer kind decodes as unknown and is drawn from its title, lead, items and measures alone.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "summary",
+        "highlights",
+        "done",
+        "stuck",
+        "effort",
+        "rhythm",
+        "next",
+        "sources"
+      ]
+    },
+    "WeeklyReviewSource": {
+      "description": "Something a review reads, each with its own switch: todos, the owner's to-dos; assistant, when the owner wrote to Persona (times only); conversations, what the owner wrote to Persona; agents, what the Agents concluded at the end of each turn; chats, the chats and mail threads the knowledge base keeps; knowledge, project timelines and meeting minutes. Health data is never read. Closed: a newer source decodes as unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "todos",
+        "assistant",
+        "conversations",
+        "agents",
+        "chats",
+        "knowledge"
+      ]
+    },
+    "WeeklyReviewUnit": {
+      "description": "What a measure counts: todos, to-dos; messages, the owner's messages to Persona. Closed: clients word each unit in their own language.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "todos",
+        "messages"
+      ]
+    },
+    "WeeklyReviewItem": {
+      "description": "One line of a page: text is the line itself in the owner's language (a to-do's title is the owner's own words, as written); detail is a second, quieter line; project is the knowledge-base project it belongs to, when known; at is when it happened (RFC 3339), when that is the point.",
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "WeeklyReviewMeasure": {
+      "description": "One number on a page: label is what it measures (a project's name or a short phrase, in the owner's language), value the count, unit what it counts. On an effort page the measures are ordered largest first and drawn as bars.",
+      "type": "object",
+      "required": [
+        "label",
+        "value",
+        "unit"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit": {
+          "$ref": "#/$defs/WeeklyReviewUnit"
+        }
+      }
+    },
+    "WeeklyReviewDay": {
+      "description": "One day of a rhythm page: date is the local date (YYYY-MM-DD) and hours the owner's messages in each of its 24 local hours, hour 0 first.",
+      "type": "object",
+      "required": [
+        "date",
+        "hours"
+      ],
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 24,
+          "maxItems": 24
+        }
+      }
+    },
+    "WeeklyReviewSourceUse": {
+      "description": "Whether a review read one source: used is false when its switch is off or it could not be read, and note then says which in the owner's language; count is how many things it contributed.",
+      "type": "object",
+      "required": [
+        "source",
+        "used"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/WeeklyReviewSource"
+        },
+        "used": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "WeeklyReviewPage": {
+      "description": "One page as the presenter shows it: title and lead (one sentence) in the owner's language, then its items, measures and, on a rhythm page, its days. Every part but kind and title may be absent.",
+      "type": "object",
+      "required": [
+        "kind",
+        "title"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/WeeklyReviewPageKind"
+        },
+        "title": {
+          "type": "string"
+        },
+        "lead": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewItem"
+          }
+        },
+        "more": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many more items there were than the page lists."
+        },
+        "measures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewMeasure"
+          }
+        },
+        "days": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewDay"
+          }
+        },
+        "script": {
+          "type": "string",
+          "description": "What Persona says over this page when it walks the owner through the review, in the owner's language; absent when the review has none."
+        }
+      }
+    },
+    "WeeklyReview": {
+      "description": "One review: its window (from inclusive, to exclusive, RFC 3339), its state and, once ready, its pages and the sources it read. version counts how many times it was prepared; title names it in the owner's language; problem says in the owner's language why a failed review failed. meeting is its meeting with the owner, on the newest ready review (and any review once booked).",
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "id",
+        "state",
+        "from",
+        "to",
+        "version",
+        "title",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WeeklyReviewID"
+        },
+        "state": {
+          "$ref": "#/$defs/WeeklyReviewState"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "pages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewPage"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewSourceUse"
+          }
+        },
+        "problem": {
+          "type": "string"
+        },
+        "meeting": {
+          "$ref": "#/$defs/WeeklyReviewMeeting"
+        }
+      }
+    },
+    "WeeklyReviewMeetingState": {
+      "description": "Where a review's meeting stands: offered, times to pick from and none picked; booked, a to-do on the owner's calendar holds its time; document, the owner wants the document only; skipped, no meeting this week. Closed: a newer state decodes as unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "offered",
+        "booked",
+        "document",
+        "skipped"
+      ]
+    },
+    "WeeklyReviewMeeting": {
+      "description": "A review's meeting with the owner. On the newest review, slots are the free times worked out when the review is read (RFC 3339 starts, soonest first), whatever the state, so a booked meeting can be moved and a declined one booked after all: none overlaps a timed to-do (other than the meeting's own) or the owner's quiet hours. Once booked, at is the time its to-do says now (moving the to-do on the calendar moves the meeting) and todo_id that to-do; deleting the to-do offers times again. minutes is how long it lasts.",
+      "type": "object",
+      "required": [
+        "state",
+        "minutes"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/WeeklyReviewMeetingState"
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "at": {
+          "type": "string"
+        },
+        "todo_id": {
+          "type": "string",
+          "x-id": "TodoID"
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "WeeklyReviewMeetingChoice": {
+      "description": "What the owner picked for a review's meeting: slot, one of the offered times (at); document, the document only; skip, no meeting this week. Closed: a newer choice decodes as unknown.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "slot",
+        "document",
+        "skip"
+      ]
+    },
+    "WeeklyReviewMeetingPick": {
+      "description": "POST /api/v1/weekly-reviews/{id}/meeting: the owner's pick. at is required with slot and must be one of the times offered now; picking again moves the same to-do.",
+      "type": "object",
+      "required": [
+        "choice"
+      ],
+      "properties": {
+        "choice": {
+          "$ref": "#/$defs/WeeklyReviewMeetingChoice"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "WeeklyReviewSummary": {
+      "description": "A review as a list shows it, without its pages.",
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "id",
+        "state",
+        "from",
+        "to",
+        "version",
+        "title",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WeeklyReviewID"
+        },
+        "state": {
+          "$ref": "#/$defs/WeeklyReviewState"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      }
+    },
+    "WeeklyReviewList": {
+      "description": "GET /api/v1/weekly-reviews: the kept reviews, newest first.",
+      "type": "object",
+      "required": [
+        "reviews"
+      ],
+      "properties": {
+        "reviews": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeeklyReviewSummary"
+          }
+        }
+      }
+    },
+    "WeeklyReviewSettings": {
+      "description": "GET and PUT /api/v1/weekly-review/settings, and the persona_settings value assistant.weekly_review: whether the review is prepared on its own each week, on which weekday (1 Monday … 7 Sunday) and at what local time (HH:MM), and which sources it reads. A review asked for by hand is prepared whatever enabled says.",
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "enabled",
+        "weekday",
+        "time",
+        "sources"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "weekday": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7
+        },
+        "time": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/WeeklyReviewSource"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "required": [
+            "todos",
+            "assistant",
+            "conversations",
+            "agents",
+            "chats",
+            "knowledge"
+          ],
+          "description": "Each source's switch, true when the review may read it; every source named. A client that knows fewer sources may send only those: the others keep their stored value."
+        }
+      }
+    }
+  }
+}

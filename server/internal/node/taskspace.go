@@ -116,6 +116,15 @@ func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id strin
 			}
 		}
 	}
+	if host.ParsePane(state.Pane).Kind == host.Herdr {
+		if adoptedPane(ctx) == nil {
+			state.PersonaTab = true
+		} else if prev, ok := n.state.get(id); ok && prev.PersonaTab && prev.Pane == state.Pane {
+			state.PersonaTab = true
+		} else {
+			state.PersonaTab = false
+		}
+	}
 	if h, ok := launch.(*orcaHost); ok {
 		state.OrcaTerminal = h.claimTerminalOwner(state.Pane, id)
 	}
@@ -195,14 +204,14 @@ func (n *Node) reopenWorktreeTab(ctx context.Context, h *herdrHost, staleID, cwd
 		if (space.Cwd != "" && realPath(space.Cwd) == dir) ||
 			(space.Worktree != nil && space.Worktree.CheckoutPath != "" && realPath(space.Worktree.CheckoutPath) == dir) {
 			id := target.qualify(space.ID)
-			created, err := createStartSlot(ctx, h, id, cwd, tabLabel(tabName, n.tabLabels(ctx, h, id)))
+			created, err := createStartSlotWithDir(ctx, h, n.dir, id, cwd, tabLabel(tabName, n.tabLabels(ctx, h, id)))
 			if err == nil && created.SpaceID == "" {
 				created.SpaceID = id
 			}
 			return created, err
 		}
 	}
-	c, err := target.c.WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnv...)
+	c, err := target.c.WorkspaceCreate(ctx, cwd, filepath.Base(cwd), startShellEnvFor(n.dir)...)
 	if err != nil {
 		return nil, err
 	}

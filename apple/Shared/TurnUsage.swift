@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 /// What a finished exchange used and what it cost (#5470, the web's `lib/turn-usage.ts` and `lib/turn-cost.ts` from #5426).
 /// A price is the hub's built-in catalog, USD per million tokens. An exchange has a cost only when every model that
@@ -233,17 +234,6 @@ func usageDuration(_ ms: Int64, text: UsageDurationText = .english) -> String {
     return rest != 0 ? "\(minutes)m \(rest)s" : "\(minutes)m"
 }
 
-/// "23.4k", "950", "1.2M": the web's `compactTokens`, in every language.
-func compactTokens(_ count: Int64) -> String {
-    let v = max(Int64(0), count)
-    if v < 1000 { return String(v) }
-    let steps: [(Double, String)] = [(1e3, "k"), (1e6, "M"), (1e9, "B")]
-    for (div, unit) in steps where Double(v) / div < 999.95 || unit == "B" {
-        return String(format: "%.1f", locale: posix, Double(v) / div) + unit
-    }
-    return String(v)
-}
-
 /// The numbers the card's lines are filled with. `cost` is set only when the price is above zero.
 nonisolated struct ReplyUsageCard: Equatable, Sendable {
     var cost: String?
@@ -275,8 +265,8 @@ func usageCard(_ usage: UsageSummary, cost: TurnCost?, ms: Int64? = nil, text: U
     return ReplyUsageCard(
         cost: priced.map { formatCost($0.total) },
         modelCosts: breakdown ? (priced?.models.map { (replyModelName($0.model), formatCost($0.cost)) } ?? []) : [],
-        total: compactTokens(totals.total), input: compactTokens(totals.input), output: compactTokens(totals.output),
-        cacheRead: compactTokens(totals.cacheRead), cacheWrite: compactTokens(totals.cacheWrite),
+        total: TokenFormat.count(totals.total), input: TokenFormat.count(totals.input), output: TokenFormat.count(totals.output),
+        cacheRead: TokenFormat.count(totals.cacheRead), cacheWrite: TokenFormat.count(totals.cacheWrite),
         rate: formatPercent(totals.hit),
         duration: (ms != nil && (ms ?? 0) > 0) ? usageDuration(ms ?? 0, text: text) : nil,
         singleModel: !breakdown && names.count == 1 ? names[0] : nil,
@@ -334,7 +324,7 @@ func replyLabel(persona: Bool, usage: UsageSummary, cost: TurnCost?) -> ReplyLab
     let total = usageTotals(usage.models).total
     if priced == nil && total <= 0 { return nil }
     if let priced { return ReplyLabel(kind: persona ? .approx : .worth, amount: formatCost(priced.total)) }
-    return ReplyLabel(kind: .tokens, amount: compactTokens(total))
+    return ReplyLabel(kind: .tokens, amount: TokenFormat.count(total))
 }
 
 /// Model ids worth asking the catalog about. Empty when a model has no name or ran at the fast speed.

@@ -83,7 +83,7 @@ func checkOrdinalAttachments(t *testing.T, msg *MailMessage, want []ordinalAttac
 		if expected.index == 4 {
 			mime = "text/csv"
 		}
-		if !strings.HasPrefix(a.ID, strconv.Itoa(expected.index)+"-") || a.Filename != expected.filename ||
+		if !strings.HasPrefix(a.ID.String(), strconv.Itoa(expected.index)+"-") || a.Filename != expected.filename ||
 			a.Mime != mime || a.Size != int64(len(expected.data)) {
 			t.Errorf("attachment = %+v, want physical part %+v (%s)", a, expected, mime)
 		}
@@ -132,25 +132,25 @@ func TestAttachmentMIMEOrdinalsDownloadAndSave(t *testing.T) {
 					t.Fatalf("mail_read: %+v", read)
 				}
 				for i, a := range msg.Attachments {
-					if !strings.Contains(read.Content[0].Text, " id="+a.ID+"\n") {
-						t.Fatalf("mail_read omitted %s", a.ID)
+					if !strings.Contains(read.Content[0].Text, " id="+a.ID.String()+"\n") {
+						t.Fatalf("mail_read omitted %s", a.ID.String())
 					}
 					path := "/api/v1/mail/messages/acc_test/" + itoa(uid) + "/attachments/"
 					response := httptest.NewRecorder()
-					service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID, nil))
+					service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+a.ID.String(), nil))
 					if response.Code != http.StatusOK || response.Body.String() != want[i].data ||
-						response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID+`"` {
-						t.Fatalf("download %s: %d %q %v", a.ID, response.Code, response.Body.String(), response.Header())
+						response.Header().Get("Content-Type") != a.Mime || response.Header().Get("ETag") != `"`+a.ID.String()+`"` {
+						t.Fatalf("download %s: %d %q %v", a.ID.String(), response.Code, response.Body.String(), response.Header())
 					}
-					if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "", a.ID, a.Size-1); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
+					if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "", a.ID.String(), a.Size-1); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
 						t.Fatalf("oversized save returned bytes: %q %v", data, err)
 					}
 					// A refused save must leave a subsequent fetch with the same identity usable.
-					metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID, MaxSavedAttachment)
+					metadata, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", a.ID.String(), MaxSavedAttachment)
 					if err != nil || string(data) != want[i].data || metadata != a {
-						t.Fatalf("save handoff %s: %+v %q %v", a.ID, metadata, data, err)
+						t.Fatalf("save handoff %s: %+v %q %v", a.ID.String(), metadata, data, err)
 					}
-					_, digest, _ := strings.Cut(a.ID, "-")
+					_, digest, _ := strings.Cut(a.ID.String(), "-")
 					for _, wrong := range []string{"1-" + strings.Repeat("0", 64), strconv.Itoa(want[i].index%4+1) + "-" + digest} {
 						response := httptest.NewRecorder()
 						service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, path+wrong, nil))

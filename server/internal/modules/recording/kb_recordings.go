@@ -47,7 +47,7 @@ func (s *Recordings) recordingRoutes(engine func(http.ResponseWriter, *http.Requ
 		if e == nil {
 			return
 		}
-		meeting := strings.EqualFold(strings.TrimSpace(u.Kind), recordingwire.RecordingMeeting)
+		meeting := strings.EqualFold(strings.TrimSpace(string(u.Kind)), string(recordingwire.RecordingMeeting))
 		if meeting {
 			// Whether hub transcription is ready is read under the knowledge base's locks (the first upload naming the
 			// hub), as it stands: probed here first, and waited for while no answer stands (the choice just changed),

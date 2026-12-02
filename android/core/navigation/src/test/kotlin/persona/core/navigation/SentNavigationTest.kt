@@ -43,4 +43,23 @@ class SentNavigationTest {
             assertEquals(before, stack)
         }
     }
+
+    @Test fun sentOpenedUnderUnifiedIntegrationsKeepsIntegrationsAsDirectParent() {
+        val stack = mutableListOf<NavKey>(
+            AssistantRoute,
+            SettingsRoute,
+            SettingsPageRoute(SettingsPage.Integrations),
+            SettingsPageRoute(SettingsPage.Sent),
+        )
+        restoreSecondaryParents(stack)
+        assertEquals(
+            listOf<NavKey>(
+                AssistantRoute,
+                SettingsRoute,
+                SettingsPageRoute(SettingsPage.Integrations),
+                SettingsPageRoute(SettingsPage.Sent),
+            ),
+            stack,
+        )
+    }
 }

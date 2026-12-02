@@ -3,7 +3,7 @@
 // chat") get one same-address history entry, so Back returns to the event and "Handling" takes the entry back off (E1).
 // The entry must never outlive the page it was opened from: switching items, ‹, Done and Back all land where they should,
 // and a chat or mail item keeps its original collapsed until Original or a chain entry opens it, even when an extension
-// offers a page for it.
+// offers a page for it (a Lark chat's opens in the side panel, views/inbox/chat-panel.ts).
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,7 @@ const places: Record<string, unknown> = {
 vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: (source?: string) => (source ? places[source] : undefined) }));
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined, translatesChat: () => false, translatesMail: () => false, languageName: () => "" }));
 vi.mock("./LarkThread", () => ({
-  LarkThread: (p: { chat: { focus?: string } }) => <div data-chat-body data-focus={p.chat.focus ?? ""} />,
+  LarkThread: (p: { chat: { focus?: string }; pinsOpen?: boolean }) => <div data-chat-body data-focus={p.chat.focus ?? ""} data-pins={String(Boolean(p.pinsOpen))} />,
   chatOfItem: () => ({}),
 }));
 vi.mock("./InboxLine", () => ({ InboxLine: () => null }));
@@ -40,12 +40,14 @@ vi.mock("../settings/ExtensionView", () => ({
 }));
 
 import type { InboxItem } from "../../lib/inbox";
-import { resetInboxForTests } from "../../lib/inbox";
+import { itemKey, resetInboxForTests } from "../../lib/inbox";
 import { onOverlayEntry } from "../../lib/back-close";
+import { closePanel, getPanel } from "../../lib/panel";
 import { backToInboxList, stepsToInbox } from "../../lib/inbox-nav";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { t } from "../../i18n";
+import { SidePanel } from "../SidePanel";
 import { InboxDetail } from "./InboxDetail";
 
 settleRosterDefault();
@@ -76,8 +78,16 @@ const legacyChat = (over: Partial<InboxItem> = {}): InboxItem => chatItem({ chai
 
 let host: HTMLDivElement;
 let root: Root;
+// the app's side panel, beside the page as in App.tsx: a chat item's conversation opens in it
+let panelHost: HTMLDivElement;
+let panelRoot: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+};
+/** The side panel's body is a lazy chunk (SidePanel.tsx): wait for it, then for what it draws. */
+const settlePanel = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
 };
 const draw = async (it: InboxItem, strict = false) => {
   await act(async () => root.render(strict ? <StrictMode><InboxDetail item={it} loaded /></StrictMode> : <InboxDetail item={it} loaded />));
@@ -90,6 +100,11 @@ const press = async (label: string) => {
   await flush();
 };
 const eventBody = () => host.querySelector("[data-event-body]");
+/** Item `it`'s conversation, drawn in the side panel (null: not shown there). */
+const panelChat = (it: InboxItem) => {
+  const p = getPanel();
+  return p?.kind === "inbox-chat" && p.key === itemKey(it) ? panelHost.querySelector("[data-chat-body]") : null;
+};
 const extensionPage = () => host.querySelector("[data-extension-page]");
 /** A close from the page takes its entry off a tick later (back-close's 0 ms timer, then the Back it causes). */
 const settleTimers = async () => {
@@ -116,37 +131,73 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  panelHost = document.createElement("div");
+  document.body.append(panelHost);
+  panelRoot = createRoot(panelHost);
+  act(() => panelRoot.render(<SidePanel />));
 });
 afterEach(async () => {
+  act(() => closePanel());
   await act(async () => root.unmount());
+  await act(async () => panelRoot.unmount());
   host.remove();
+  panelHost.remove();
   vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
 });
 
+// Pin is a row of the item's ⋯ (the quick actions, 2026-12): open it, look, close it again
+const pinRow = () => {
+  const more = host.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!;
+  act(() => more.click());
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((r) => r.textContent?.includes("Pin 消息")) ?? null;
+  act(() => more.click());
+  return row;
+};
+
 describe("a chat item's event keeps its chat collapsed, extension page or not", () => {
-  it("mounts the chat and Pin only after Original expands it", async () => {
-    await draw(chatItem());
+  it("mounts the chat only when Show conversation opens it in the side panel; Pin opens the panel with the pins", async () => {
+    const item = chatItem();
+    await draw(item);
     expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
-    expect(host.querySelector("[data-chat-body]")).toBeNull();
+    expect(document.querySelector("[data-chat-body]")).toBeNull();
     expect(host.querySelector("[data-extension-inbox]")).toBeNull();
-    expect(host.querySelector('button[aria-label="Pin 消息"]')).toBeNull();
+    expect(getPanel()).toBeNull();
+    expect(pinRow()).not.toBeNull(); // offered before the chat shows: it opens the panel itself (below)
+    expect(document.querySelector("[data-chat-body]")).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')!.click());
+    await settlePanel();
+    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull(); // the event keeps its own body
+    expect(host.querySelector("[data-chat-body]")).toBeNull(); // the chat is beside the item, not under it
+    expect(panelChat(item)).not.toBeNull();
+    expect(panelChat(item)?.getAttribute("data-pins")).toBe("false");
+    expect(pinRow()).not.toBeNull();
+
+    // hidden again, ⋯ › Pin messages brings the conversation back with its pins open
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-toggle"]')!.click());
     await flush();
-    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
-    expect(host.querySelector("[data-chat-body]")).not.toBeNull();
-    expect(host.querySelector('button[aria-label="Pin 消息"]')).not.toBeNull();
+    expect(getPanel()).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((r) => r.textContent?.includes("Pin 消息"))!.click());
+    await settlePanel();
+    expect(panelChat(item)?.getAttribute("data-pins")).toBe("true");
+    expect(host.querySelector('[data-testid="inbox-original-toggle"]')?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("a chain entry expands and focuses the chat in place, adding no history entry", async () => {
+  it("a chain entry opens the chat in the side panel at its message, adding no history entry", async () => {
     openFromList();
-    await draw(chatItem({ chain: [{ ...received(), link: { type: "source", position: "42" } }] }));
-    expect(host.querySelector("[data-chat-body]")).toBeNull();
+    const item = chatItem({ chain: [{ ...received(), link: { type: "source", position: "42" } }] });
+    await draw(item);
+    expect(document.querySelector("[data-chat-body]")).toBeNull();
+    const length = history.length;
     await press("1 new message");
-    expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
-    expect(host.querySelector("[data-chat-body]")?.getAttribute("data-focus")).toBe("42");
+    await settlePanel();
+    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
+    expect(host.querySelector("[data-chat-body]")).toBeNull();
+    expect(panelChat(item)?.getAttribute("data-focus")).toBe("42");
     expect(onOverlayEntry(history.state)).toBe(false);
-    expect(eventBody()).not.toBeNull(); // the event is still there above it
+    expect(history.length).toBe(length);
+    expect(eventBody()).not.toBeNull(); // the event is still there beside it
   });
 
   it("an older hub's item (no event fields) keeps the extension's page, as before", async () => {

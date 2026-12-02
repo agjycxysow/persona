@@ -94,6 +94,7 @@ export interface QuickCommandBuildOptions {
   readonly showPushIntercepts?: boolean;
   readonly showOwnerApproval?: boolean;
   readonly showStorageMap?: boolean;
+  readonly showShortcuts?: boolean;
   readonly isDark?: boolean;
   readonly labels?: QuickCommandLabels;
 }
@@ -353,6 +354,7 @@ function buildActionEntries(
   options: QuickCommandBuildOptions
 ): QuickCommandEntry[] {
   const labels = options.labels;
+  const showShortcuts = options.showShortcuts !== false;
   const candidates: QuickCommandEntry[] = [];
 
   if (options.showWorkbench) {
@@ -361,7 +363,7 @@ function buildActionEntries(
         id: 'action:toggle_workbench',
         category: 'actions',
         title: labels?.toggleWorkbench || 'Toggle Live Workbench',
-        subtitle: 'Ctrl/⌘I',
+        subtitle: showShortcuts ? 'Ctrl/⌘I' : '',
         badge: '',
         tone: 'accent',
         iconKey: 'workbench',
@@ -372,7 +374,7 @@ function buildActionEntries(
         id: 'action:workbench_code',
         category: 'actions',
         title: labels?.workbenchCode || 'Switch to Code Tab',
-        subtitle: 'Ctrl/⌘2',
+        subtitle: showShortcuts ? 'Ctrl/⌘2' : '',
         badge: '',
         tone: 'accent',
         iconKey: 'code',
@@ -383,7 +385,7 @@ function buildActionEntries(
         id: 'action:workbench_machines',
         category: 'actions',
         title: labels?.workbenchMachines || 'Switch to Machines Tab',
-        subtitle: 'Ctrl/⌘3',
+        subtitle: showShortcuts ? 'Ctrl/⌘3' : '',
         badge: '',
         tone: 'neutral',
         iconKey: 'machines',
@@ -409,7 +411,7 @@ function buildActionEntries(
       id: 'action:open_xiaoyi',
       category: 'actions',
       title: labels?.openXiaoYi || 'Open XiaoYi',
-      subtitle: 'Ctrl/⌘0',
+      subtitle: showShortcuts ? 'Ctrl/⌘0' : '',
       badge: '',
       tone: 'accent',
       iconKey: 'xiaoyi',

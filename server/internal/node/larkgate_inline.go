@@ -277,6 +277,10 @@ func inertPythonCode(words []string) bool {
 		}
 	}
 	bare, ok := pythonWithoutStrings(code)
+	if !ok {
+		return false
+	}
+	bare, ok = pythonOnlySafeOSPath(bare)
 	if code == "" || !ok || larkCodeRuns.MatchString(bare) || larkPythonReach.MatchString(bare) || larkCLIRe.MatchString(bare) ||
 		strings.Contains(bare, "*") && regexp.MustCompile(`\bimport\s+\*`).MatchString(bare) {
 		return false
@@ -324,8 +328,8 @@ var (
 	larkPythonImport = lazyre.New(`(?m)(?:^|;)[ \t]*(?:(import)[ \t]+([\w., \t]+)|(from)[ \t]+([\w.]+)[ \t]+import\b)`)
 	// larkPythonReach: names that reach a process, other code or the interpreter's internals, as words of the code.
 	larkPythonReach = lazyre.New(`\b(?:os|posix|nt|modules|subprocess|system|popen\w*|spawn\w*|exec\w*|fork\w*|eval|` +
-		`compile|getattr|setattr|delattr|attrgetter|itemgetter|methodcaller|vars|globals|locals|breakpoint|help|pty|ctypes|importlib|runpy|pickle|marshal)\b|` +
-		`(?:^|[^\w])_+[A-Za-z]`)
+		`compile|getattr|setattr|delattr|attrgetter|itemgetter|methodcaller|vars|globals|locals|breakpoint|help|pty|ctypes|importlib|runpy|pickle|marshal|` +
+		`Formatter|get_field|get_value|posix_spawn\w*|environ|putenv|unsetenv|get_type_hints|ForwardRef|_eval_type)\b|(?:^|[^\w])_+[A-Za-z]`)
 	// larkPythonCall: a call by bare name (not a method), and what code defines: `def f`, `class C`, `f = lambda`.
 	larkPythonCall       = lazyre.New(`(?:^|[^.\w])([A-Za-z_]\w*)\s*\(`)
 	larkPythonDefined    = lazyre.New(`(?m)(?:^|;)[ \t]*(?:(?:def|class)[ \t]+(\w+)|(\w+)[ \t]*=[ \t]*lambda\b)`)
@@ -345,31 +349,341 @@ var (
 	// larkPythonPure: standard modules that start no program and load no code by name.
 	larkPythonPure = map[string]bool{"__future__": true, "json": true, "re": true, "sys": true, "time": true,
 		"datetime": true, "collections": true, "itertools": true, "functools": true, "math": true, "statistics": true,
-		"string": true, "textwrap": true, "unicodedata": true, "difflib": true, "pathlib": true, "csv": true,
+		"textwrap": true, "unicodedata": true, "difflib": true, "pathlib": true, "csv": true,
 		"hashlib": true, "base64": true, "glob": true, "fnmatch": true, "operator": true, "dataclasses": true,
-		"typing": true, "enum": true, "heapq": true, "bisect": true, "copy": true, "pprint": true, "decimal": true,
+		"enum": true, "heapq": true, "bisect": true, "copy": true, "pprint": true, "decimal": true,
 		"fractions": true, "random": true, "html": true, "io": true, "struct": true, "calendar": true}
 )
 
-// pythonWithoutStrings is Python code with its string literals emptied and its comments removed; f-strings keep
-// their text (their braces hold code). false when a literal does not end.
+var (
+	pythonOSWord     = lazyre.New(`\bos\b`)
+	pythonOSPathCall = lazyre.New(`^os\.path\.(?:join|exists|isfile|isdir|basename|dirname|splitext|abspath|normpath)[ \t]*\(`)
+)
+
+// pythonOnlySafeOSPath proves that every os identifier is either a plain import os entry or a direct call to one
+// closed set of read-only os.path functions. It then substitutes sys solely for the existing analysis: sys is already
+// in the pure-import set, while path and the allowed method names are not process capabilities. Aliases, from-imports,
+// dynamic attributes/subscripts and every other os use are rejected before any replacement occurs.
+func pythonOnlySafeOSPath(bare string) (string, bool) {
+	words := pythonOSWord.FindAllStringIndex(bare, -1)
+	if len(words) == 0 {
+		return bare, true
+	}
+	imports := larkPythonImport.FindAllStringSubmatchIndex(bare, -1)
+	for _, m := range imports {
+		statement := bare[m[0]:m[1]]
+		if !pythonOSWord.MatchString(statement) {
+			continue
+		}
+		if m[6] >= 0 { // from os import ..., or from another module import os
+			return "", false
+		}
+		end := m[1]
+		for end < len(bare) && (bare[end] == ' ' || bare[end] == '\t') {
+			end++
+		}
+		if end < len(bare) && bare[end] != '\n' && bare[end] != ';' {
+			return "", false // the import regex must cover the whole statement, not a safe-looking prefix
+		}
+		for _, entry := range strings.Split(bare[m[4]:m[5]], ",") {
+			fields := strings.Fields(entry)
+			if len(fields) == 0 {
+				continue
+			}
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "as" && fields[i+1] == "os" {
+					return "", false
+				}
+			}
+			top, _, _ := strings.Cut(fields[0], ".")
+			if top == "os" && (len(fields) != 1 || fields[0] != "os") {
+				return "", false
+			}
+		}
+	}
+	var b strings.Builder
+	last := 0
+	for _, word := range words {
+		at := word[0]
+		allowed := pythonOSPathCall.MatchString(bare[at:])
+		if !allowed {
+			for _, m := range imports {
+				if at >= m[0] && at < m[1] {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			return "", false
+		}
+		b.WriteString(bare[last:at])
+		b.WriteString("sys")
+		last = word[1]
+	}
+	b.WriteString(bare[last:])
+	return b.String(), true
+}
+
+// pythonFStringWithoutText empties the literal portions of one complete f-string while retaining expressions whose
+// code the safety checks must still read. Malformed or unsupported input is returned unchanged. The scanner used by
+// pythonWithoutStrings additionally rejects the whole analysis instead of risking a quote-boundary misread.
+func pythonFStringWithoutText(src string) string {
+	if len(src) < 2 {
+		return src
+	}
+	quote := src[:1]
+	if strings.HasPrefix(src, strings.Repeat(quote, 3)) {
+		quote = strings.Repeat(quote, 3)
+	}
+	if len(src) < 2*len(quote) || !strings.HasSuffix(src, quote) {
+		return src
+	}
+	bare, next, ok := scanPythonFString(src, 0)
+	if !ok || next != len(src) {
+		return src
+	}
+	return bare
+}
+
+// scanPythonFString scans one f-string starting at its opening quote. Literal text is discarded, simple expressions
+// are retained, and the returned index is immediately after the closing quote. It never evaluates Python.
+func scanPythonFString(code string, start int) (string, int, bool) {
+	if start >= len(code) || code[start] != '\'' && code[start] != '"' {
+		return "", 0, false
+	}
+	quote := code[start : start+1]
+	if strings.HasPrefix(code[start:], strings.Repeat(quote, 3)) {
+		quote = strings.Repeat(quote, 3)
+	}
+	if len(code)-start < 2*len(quote) {
+		return "", 0, false
+	}
+	var b strings.Builder
+	b.WriteString(`""`)
+	for i := start + len(quote); i < len(code); {
+		if strings.HasPrefix(code[i:], quote) {
+			return b.String(), i + len(quote), true
+		}
+		switch code[i] {
+		case '\\':
+			if i+1 >= len(code) {
+				return "", 0, false
+			}
+			if code[i+1] == '{' || code[i+1] == '}' {
+				return "", 0, false // backslash never escapes a replacement-field brace in Python
+			}
+			i += 2 // a backslash quotes the following byte for string-boundary purposes, including in raw strings
+		case '\n', '\r':
+			if len(quote) == 1 {
+				return "", 0, false
+			}
+			i++
+		case '{':
+			if i+1 < len(code) && code[i+1] == '{' {
+				i += 2 // an escaped literal brace
+				continue
+			}
+			expression, end, ok := scanPythonFStringExpression(code, i+1, quote[0])
+			if !ok {
+				return "", 0, false
+			}
+			b.WriteByte(' ')
+			b.WriteString(expression)
+			b.WriteByte(' ')
+			i = end + 1
+		case '}':
+			if i+1 < len(code) && code[i+1] == '}' {
+				i += 2 // an escaped literal brace
+				continue
+			}
+			return "", 0, false
+		default:
+			i++
+		}
+	}
+	return "", 0, false
+}
+
+// pythonSimpleFStringExpression validates the closed token subset shared by legacy and extended replacement fields.
+// Newlines and carriage returns cannot inject line-oriented definitions/imports, := cannot rebind a variable, and a
+// colon is accepted only inside a slice. Quotes have already become numeric data placeholders by the time this runs.
+func pythonSimpleFStringExpression(expression string) bool {
+	if strings.TrimSpace(expression) == "" {
+		return false
+	}
+	parentheses, brackets := 0, 0
+	for i := 0; i < len(expression); i++ {
+		c := expression[i]
+		if c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			continue
+		}
+		switch c {
+		case '(', '[', '.', ',', ' ', '\t', '+', '-', '*', '/', '%', '<', '>', '=', '|', '&', '^', '~', '@':
+			if c == '(' {
+				parentheses++
+			}
+			if c == '[' {
+				brackets++
+			}
+		case ')', ']':
+			if c == ')' {
+				parentheses--
+				if parentheses < 0 {
+					return false
+				}
+			} else {
+				brackets--
+				if brackets < 0 {
+					return false
+				}
+			}
+		case ':':
+			if i+1 < len(expression) && expression[i+1] == '=' || brackets == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return parentheses == 0 && brackets == 0
+}
+
+// scanPythonFStringExpression scans up to one replacement field's closing brace. Different-quote string literals are
+// reduced to 0; same-quote nesting is rejected rather than risking PEP 701 boundary confusion. A conversion is accepted
+// only at the end of this extended, string-containing subset. Format specifications, nested fields, comments,
+// backslashes, non-ASCII identifiers and unbalanced delimiters all fail closed.
+func scanPythonFStringExpression(code string, start int, outerQuote byte) (string, int, bool) {
+	var b strings.Builder
+	parentheses, brackets := 0, 0
+	hasQuote := false
+	for i := start; i < len(code); {
+		c := code[i]
+		if c == '}' && parentheses == 0 && brackets == 0 {
+			expression := b.String()
+			if !pythonSimpleFStringExpression(expression) {
+				return "", 0, false
+			}
+			return expression, i, true
+		}
+		if c >= 0x80 {
+			return "", 0, false
+		}
+		switch c {
+		case '\n', '\r', '\\', '#', '{', '}':
+			return "", 0, false
+		case '(':
+			parentheses++
+			b.WriteByte(c)
+			i++
+		case ')':
+			parentheses--
+			if parentheses < 0 {
+				return "", 0, false
+			}
+			b.WriteByte(c)
+			i++
+		case '[':
+			brackets++
+			b.WriteByte(c)
+			i++
+		case ']':
+			brackets--
+			if brackets < 0 {
+				return "", 0, false
+			}
+			b.WriteByte(c)
+			i++
+		case '\'', '"':
+			if strings.HasPrefix(code[i:], strings.Repeat(string(c), 3)) {
+				return "", 0, false // triple-quoted strings have different delimiter parity; this subset does not need them
+			}
+			if c == outerQuote {
+				return "", 0, false
+			}
+			hasQuote = true
+			b.WriteByte('0')
+			i++
+			closed := false
+			for i < len(code) {
+				d := code[i]
+				if d == c {
+					closed = true
+					i++
+					break
+				}
+				if d == '\\' || d == '\n' || d == '\r' || d == '{' || d == '}' {
+					return "", 0, false
+				}
+				i++
+			}
+			if !closed {
+				return "", 0, false
+			}
+		case '!':
+			if !hasQuote || parentheses != 0 || brackets != 0 || i+1 >= len(code) || code[i+1] != 'r' && code[i+1] != 's' {
+				return "", 0, false
+			}
+			j := i + 2
+			for j < len(code) && (code[j] == ' ' || code[j] == '\t') {
+				j++
+			}
+			if j >= len(code) || code[j] != '}' {
+				return "", 0, false
+			}
+			expression := b.String()
+			if !pythonSimpleFStringExpression(expression) {
+				return "", 0, false
+			}
+			return expression, j, true
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return "", 0, false
+}
+
+// pythonWithoutStrings is Python code with string literals and comments removed. Supported f-string expressions stay
+// visible with their own string data reduced to placeholders. Ambiguous interpolation, PEP 750 templates and non-ASCII
+// source identifiers return false: hiding them would be less safe than declining the whole inline-Python exemption.
 func pythonWithoutStrings(code string) (string, bool) {
+	code = strings.ReplaceAll(code, "\r\n", "\n")
+	if strings.ContainsRune(code, '\r') {
+		return "", false // a bare CR is a Python line boundary; never let it hide a suffix in a comment or literal
+	}
 	var b strings.Builder
 	for i := 0; i < len(code); {
 		c := code[i]
 		switch {
 		case c == '#':
-			for i < len(code) && code[i] != '\n' {
+			for i < len(code) && code[i] != '\n' && code[i] != '\r' {
 				i++
 			}
+		case c == '\\' || c == '\f' || c == '\v':
+			return "", false // outside strings/comments, backslash continuations and control whitespace stay ambiguous
+		case c >= 0x80:
+			return "", false
 		case c == '\'' || c == '"':
 			j := i - 1
-			for j >= 0 && strings.IndexByte("rRbBuUfF", code[j]) >= 0 {
+			for j >= 0 && strings.IndexByte("rRbBuUfFtT", code[j]) >= 0 {
 				j--
 			}
 			prefix := code[j+1 : i]
 			if j >= 0 && (code[j] == '_' || code[j] >= '0' && code[j] <= '9' || code[j] >= 'a' && code[j] <= 'z' || code[j] >= 'A' && code[j] <= 'Z') {
 				prefix = "" // the letters end a name, not a prefix
+			}
+			if strings.ContainsAny(prefix, "tT") {
+				return "", false
+			}
+			if strings.ContainsAny(prefix, "fF") {
+				bare, next, ok := scanPythonFString(code, i)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(bare)
+				i = next
+				continue
 			}
 			quote := code[i : i+1]
 			if strings.HasPrefix(code[i:], strings.Repeat(quote, 3)) {
@@ -387,16 +701,12 @@ func pythonWithoutStrings(code string) (string, bool) {
 				if strings.HasPrefix(code[end:], quote) {
 					break
 				}
-				if len(quote) == 1 && code[end] == '\n' {
+				if len(quote) == 1 && (code[end] == '\n' || code[end] == '\r') {
 					return "", false
 				}
 				end++
 			}
-			if strings.ContainsAny(prefix, "fF") {
-				b.WriteString(code[i : end+len(quote)])
-			} else {
-				b.WriteString(`""`)
-			}
+			b.WriteString(`""`)
 			i = end + len(quote)
 		default:
 			b.WriteByte(c)
@@ -437,7 +747,7 @@ func pythonWrites(words []string) ([]string, bool) {
 				names = append(names, v[1:len(v)-1])
 			}
 			// Assigned in any other way (augmented, unpacked, a loop or with) is not proof.
-			if len(names) == 0 || len(names) != len(regexp.MustCompile(`\b`+c[1]+`\b\s*[-+*/%|&^]?=[^=]`).FindAllString(bare, -1)) ||
+			if len(names) == 0 || len(names) != len(regexp.MustCompile(`\b`+c[1]+`\b\s*(?::=|[-+*/%|&^]?=[^=])`).FindAllString(bare, -1)) ||
 				regexp.MustCompile(`\b(?:for|as)\s+[\w, ]*\b`+c[1]+`\b`).MatchString(bare) {
 				return nil, false
 			}
@@ -450,6 +760,18 @@ func pythonWrites(words []string) ([]string, bool) {
 		}
 	}
 	return files, true
+}
+
+// inertPythonReadOnlyCode is the stronger contract needed for shell-binding propagation: the code must be inert and
+// must not open files or use file APIs at all. Reading pipeline input and formatting it is fine; creating a later script
+// or any other file is not. pythonWrites rejects unreadable open calls and every known file API; a nonempty result means
+// an open call was present even when its mode was read-only.
+func inertPythonReadOnlyCode(words []string) bool {
+	if !inertPythonCode(words) {
+		return false
+	}
+	files, ok := pythonWrites(words)
+	return ok && len(files) == 0
 }
 
 var (

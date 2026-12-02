@@ -187,7 +187,7 @@ func (e *engine) RoomMeetings() []Recording {
 		if c := a.StartedAt.Compare(b.StartedAt); c != 0 {
 			return c
 		}
-		return strings.Compare(a.ID, b.ID)
+		return strings.Compare(string(a.ID), string(b.ID))
 	})
 	return out
 }

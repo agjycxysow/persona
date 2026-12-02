@@ -28,7 +28,7 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 	actionable := map[string]bool{}
 	for _, g := range list {
 		switch g.Kind {
-		case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
+		case sigIdle, sigStalled, sigOrphaned, sigAllStopped, sigStuck, sigStuckEscalated:
 		default:
 			actionable[g.Todo] = true
 		}
@@ -163,7 +163,7 @@ func (s *Service) mechanicalCheckAt(ctx context.Context, g superviseSignal, now 
 	default:
 		return false, time.Time{}
 	}
-	if g.Kind == sigIdle && g.Handoff {
+	if g.Kind == sigIdle && g.Handoff || g.reportedBlock() {
 		return false, time.Time{}
 	}
 	t, ok := s.todoNow(g.Todo)

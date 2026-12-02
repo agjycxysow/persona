@@ -295,20 +295,20 @@ struct TurnUsageTests {
         let one = UsageSummary(models: [tokens(input: 2, output: 3400, cacheRead: 1_200_000, cacheWrite: 9000)])
         #expect(usageLinesEn(one, TurnCost(total: 0.1234, models: [ModelShare(model: opusID, cost: 0.1234)]), ms: 65_000) == [
             "Request details", "Token value this turn: $0.12",
-            "Tokens: 1.2M total · input 2 · output 3.4k",
-            "Cache breakdown: read 1.2M · write 9.0k · hit rate 99.3%",
+            "Tokens: 1.21M total · input 2 · output 3.4K",
+            "Cache breakdown: read 1.2M · write 9K · hit rate 99.3%",
             "Time 1m 5s", "Model: Opus 5.5",
         ])
         let two = UsageSummary(models: [tokens(output: 5000), tokens(output: 2000, model: sonnetID)])
         #expect(usageLinesEn(two, TurnCost(total: 0.12, models: [ModelShare(model: opusID, cost: 0.1), ModelShare(model: sonnetID, cost: 0.02)])) == [
             "Request details", "Token value this turn: $0.12", "By model:",
             "· Opus 5.5 $0.10", "· Sonnet 5.5 $0.02",
-            "Tokens: 7.0k total · input 0 · output 7.0k",
+            "Tokens: 7K total · input 0 · output 7K",
             "Cache breakdown: read 0 · write 0",
         ])
         let unpriced = UsageSummary(models: [tokens(input: 100, output: 23_300), tokens(output: 10, model: "claude-haiku-5-5")])
         #expect(usageLinesEn(unpriced, nil) == [
-            "Tokens: 23.4k total · input 100 · output 23.3k",
+            "Tokens: 23.4K total · input 100 · output 23.3K",
             "Cache breakdown: read 0 · write 0 · hit rate 0%",
             "Model: 2 models",
             "Cost unavailable for this turn; showing usage only",

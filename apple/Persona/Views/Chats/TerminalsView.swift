@@ -234,11 +234,11 @@ struct TerminalsView: View {
         case .agent:
             let s = agentSession(r, on: ref)
             if let s, let tab = s.displayTabName(preferTab: model.prefersHerdrTabName(for: s)) { return tab }
-            return s?.title.nilIfEmpty ?? r.pane.title?.nilIfEmpty ?? NodeMenu.shellTitle(r.pane, in: list)
+            return s?.title.nilIfEmpty ?? r.pane.title?.nilIfEmpty ?? NodeMenu.shellTitle(r.pane, in: list, kind: r.host)
         case .finished:
             return title(finished: r.pane.agentSession ?? "", on: ref)
         case .plain:
-            return NodeMenu.shellTitle(r.pane, in: list)
+            return NodeMenu.shellTitle(r.pane, in: list, kind: r.host)
         }
     }
 
@@ -634,13 +634,16 @@ nonisolated enum TabRename {
         var id: String { machine.path + "|" + host + "|" + tabID }
     }
 
-    /// The engines that rename tabs: herdr, Tern and Rex (the web's `canRenameIn`); Orca and the others are not asked.
-    static func canRename(host: String) -> Bool { host.isEmpty || host == "herdr" || host == "tern" || host == "rex" }
+    /// The engines that rename tabs, as the list says (`HostAbilities.rename`, #17056): herdr, Orca, Tern and Rex, and
+    /// whatever host its node says renames; an older node's by the web's table.
+    static func canRename(host: String, in list: TerminalPanes) -> Bool {
+        (list.hosts.first { $0.kind == host }?.abilities ?? .fallback(host)).rename
+    }
 
     /// A plain terminal's tab on an engine that renames; nil for an Agent's row (its own Rename Agent…) and a stopped
     /// Agent's leftover (titled by that Agent, not its tab).
     static func target(_ r: TerminalsList.Row, in list: TerminalPanes, on machine: MachineRef) -> Target? {
-        guard r.kind == .plain, canRename(host: r.host), !r.pane.tabID.isEmpty else { return nil }
+        guard r.kind == .plain, canRename(host: r.host, in: list), !r.pane.tabID.isEmpty else { return nil }
         let label = list.hosts.first { $0.kind == r.host }?.tabs.first { $0.id == r.pane.tabID }?.label ?? ""
         return Target(machine: machine, tabID: r.pane.tabID, host: r.host, name: label)
     }

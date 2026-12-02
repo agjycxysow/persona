@@ -162,6 +162,7 @@ object MainChatWidgetState {
         if (hasSelectedGroupAnchor) {
             sessions.forEach { session ->
                 if (session.startedByPersona &&
+                    countsForMainChat(session) &&
                     !session.isSpace &&
                     session.key !in leaderAgentKeys &&
                     GroupKeys.namespaceOf(session.machineId) == selectedNamespace &&
@@ -393,6 +394,19 @@ object MainChatWidgetState {
         )
     }
 
+    /**
+     * Origins (docs/protocol/protocol.md "Origin of assistant chats") of the Persona-started conversations whose cards
+     * count as the main chat's: the user's own (absent / `user`), scheduled tasks and follow-ups with their needs_user
+     * escalations (`task`), and chats the main chat opened itself (`spawned`). An Inbox item's handling chat (`inbox`),
+     * a channel's, Lark's, an extension's or a meeting's, and any origin this client does not know yet, have their own
+     * "Needs you" (the Inbox's, the channel's...) and stay off the widget's "Needs you" count and banner.
+     */
+    internal val MAIN_CHAT_ORIGINS: Set<String> = setOf("user", "task", "spawned")
+
+    /** Whether a Persona-started [session]'s waiting cards are the main chat's to show (see [MAIN_CHAT_ORIGINS]). */
+    internal fun countsForMainChat(session: Session): Boolean =
+        session.origin.isNullOrBlank() || session.origin in MAIN_CHAT_ORIGINS
+
     private fun pickUrgentTodos(
         secretaryTasks: List<DirectionTask>,
         leaderTasks: List<DirectionTask>,
@@ -523,7 +537,7 @@ object MainChatText {
         do {
             previous = text
             text = parseContexts(text).second
-            text = ProtocolCompatibility.contextBlock.replace(text, " ")
+            text = ProtocolCompatibility.stripContextBlocks(text, " ", trimTrailingWhitespace = true)
             text = ProtocolCompatibility.fileTag.replace(text, " ")
         } while (text != previous)
 

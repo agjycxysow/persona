@@ -167,6 +167,11 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 			return false, i18n.Err("assistant-outbound.scope_changed")
 		}
 	}
+	if automatic && approval.Kind == outboundApprovalCompositeOneShot {
+		// Composite one-shot approvals require verified group ChatScope through
+		// InboxOutboundSend and must never travel over legacy connectorReply.
+		return false, i18n.Err("assistant-outbound.scope_changed")
+	}
 	if automatic || params["sender_identity"] == "user" {
 		var policy struct {
 			SenderIdentity bool `json:"sender_identity"`
@@ -197,6 +202,7 @@ func (s *Service) connectorReply(ctx context.Context, source string, r connector
 	} else {
 		already, _, err = send()
 	}
+	noteOutboundReadback(ctx, already)
 	s.inboxSent(sent, sendID)
 	return already, err
 }

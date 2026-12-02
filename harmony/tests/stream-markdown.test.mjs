@@ -15,9 +15,14 @@ registerHooks({
 const {
   IncrementalMarkdownCache,
   fastTextHash,
+  inlineNodeContentKey,
+  isMarkdownMessageReplacement,
+  markdownBlockContentKey,
+  markdownTableCellKey,
+  markdownTableRowKey,
   splitStreamChunks
 } = await import('../entry/src/main/ets/core/StreamMarkdown.ts');
-const { markdownVisibleText } = await import('../entry/src/main/ets/core/Markdown.ts');
+const { markdownVisibleText, parseMarkdown } = await import('../entry/src/main/ets/core/Markdown.ts');
 
 test('splitStreamChunks mirrors iOS StreamChunks: cuts on blank lines outside fences followed by unindented text', () => {
   const prose = '第一段已完成。\n\n第二段也在输出中';
@@ -60,7 +65,8 @@ test('IncrementalMarkdownCache avoids re-parsing completed chunks across streami
   const headingBlock = entries1[0].block;
   const paraBlock = entries1[1].block;
 
-  // Append characters to the tail: only the tail parses (+1), done blocks reuse exact object & key!
+  // Append characters to the tail: only the tail parses (+1), done blocks reuse exact object & key,
+  // and the active tail keeps a stable structural key so ArkUI updates text in place!
   const step2 = step1 + '输出更多文字';
   const entries2 = cache.update(step2);
   assert.equal(cache.parseCount, initialParses + 1);
@@ -68,7 +74,9 @@ test('IncrementalMarkdownCache avoids re-parsing completed chunks across streami
   assert.equal(entries2[1].key, paraKey);
   assert.equal(entries2[0].block, headingBlock);
   assert.equal(entries2[1].block, paraBlock);
-  assert.notEqual(entries2[2].key, entries1[2].key);
+  assert.equal(entries2[2].key, entries1[2].key);
+  assert.equal(entries2[2].key, 't2.0.paragraph');
+  assert.notEqual(entries2[2].block, entries1[2].block);
   assert.ok(markdownVisibleText(entries2.map((e) => e.block)).includes('正在流式输出更多文字'));
 
   // Identical text update does zero parses.
@@ -92,4 +100,36 @@ test('fastTextHash differentiates content without JSON.stringify in MarkdownText
   assert.ok(source.includes('IncrementalMarkdownCache'));
   assert.ok(source.includes('StreamTailCaret'));
   assert.doesNotMatch(source, /JSON\.stringify\(block\)/);
+});
+
+test('nested Markdown content keys update on streaming deltas while message replacement resets cache & UI state', () => {
+  const cache = new IncrementalMarkdownCache();
+  const delta1 = cache.update('Hello **wor**');
+  const delta2 = cache.update('Hello **world!**');
+  assert.equal(delta1[0].key, delta2[0].key, 'outer tail structural key stays stable for Repeat');
+  const inlineKeys1 = delta1[0].block.inlines.map(inlineNodeContentKey);
+  const inlineKeys2 = delta2[0].block.inlines.map(inlineNodeContentKey);
+  assert.notDeepEqual(inlineKeys1, inlineKeys2, 'nested inline keys change so ForEach updates Span in place');
+
+  // Lists, quotes, and tables update nested block/row/cell keys on content changes.
+  const listA = parseMarkdown('- First');
+  const listB = parseMarkdown('- First updated');
+  assert.notEqual(markdownBlockContentKey(listA[0]), markdownBlockContentKey(listB[0]));
+
+  const tableA = parseMarkdown('| Col |\n| --- |\n| A |');
+  const tableB = parseMarkdown('| Col |\n| --- |\n| B |');
+  assert.notEqual(markdownTableRowKey(tableA[0].rows[1]), markdownTableRowKey(tableB[0].rows[1]));
+  assert.notEqual(markdownTableCellKey(tableA[0].rows[1].cells[0]), markdownTableCellKey(tableB[0].rows[1].cells[0]));
+
+  // Streaming append is NOT a message replacement; unrelated message IS a replacement.
+  assert.equal(isMarkdownMessageReplacement('```ts\nconst x = 1', '```ts\nconst x = 1;'), false);
+  assert.equal(isMarkdownMessageReplacement('```ts\nconst x = 1;', 'Different recycled message'), true);
+
+  const source = readFileSync(new URL('../entry/src/main/ets/components/MarkdownText.ets', import.meta.url), 'utf8');
+  assert.match(source, /isMarkdownMessageReplacement\(this\.prevText,\s*nextText\)/);
+  assert.match(source, /this\.cache\.reset\(\)/);
+  assert.match(source, /inlineNodeContentKey/);
+  assert.match(source, /markdownBlockContentKey/);
+  assert.match(source, /markdownTableRowKey/);
+  assert.match(source, /markdownTableCellKey/);
 });

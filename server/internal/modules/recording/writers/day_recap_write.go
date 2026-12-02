@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Writing the daily recap (docs/assistant/day-recap.md "How the hub writes the recap"), the recap lane's work
@@ -71,7 +72,7 @@ func (e *engine) WriteDayRecaps(ctx context.Context, max int) int {
 	var days []string // every round lists the recordings once: a day recording is read again by id
 	for _, r := range st.Recordings() {
 		if r.Kind == RecordingDay {
-			days = append(days, r.ID)
+			days = append(days, string(r.ID))
 		}
 	}
 	e.armDayRecaps(days, now)
@@ -106,7 +107,7 @@ func (e *engine) WriteDayRecaps(ctx context.Context, max int) int {
 		if n >= max || ctx.Err() != nil {
 			break
 		}
-		called, err := e.writeDayRecap(ctx, j.r.ID, now)
+		called, err := e.writeDayRecap(ctx, string(j.r.ID), now)
 		if called {
 			n++
 		}
@@ -176,14 +177,14 @@ func (e *engine) armDayRecaps(ids []string, now time.Time) {
 			continue
 		}
 		st.recMu.Lock()
-		cur, ok := st.Recording(r.ID)
+		cur, ok := st.Recording(string(r.ID))
 		if ok && cur.Kind == RecordingDay && !cur.Trimmed() {
 			at := cur.RecapEvening
 			if e.recapsArmed(cur, now, today, tonight(cur)) {
 				if at != cur.RecapEvening {
 					st.dayPushAtRecapTime(cur, now)
 				}
-				if err := st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false); err != nil {
+				if err := st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false); err != nil {
 					e.logf("recording %s: recap due: %v", cur.ID, err)
 				}
 			}
@@ -465,7 +466,7 @@ func (s *store) keepRecapNotes(id string, keep []dayChunk) error {
 // what a PUT does to them, under recMu (which the caller holds) before it commits.
 func (s *store) pruneRecapNotes(r *Recording, segs []RecordingSegment) error {
 	lines, to := recapLines(r, segs)
-	return s.keepRecapNotes(r.ID, dayChunks(lines, r.StartedAt, s.RecordingZone(r), to, nil))
+	return s.keepRecapNotes(string(r.ID), dayChunks(lines, r.StartedAt, s.RecordingZone(r), to, nil))
 }
 
 // retryRecapNotes forgets the tries of recording id's chunks not noted (asked again: they are tried afresh). The
@@ -618,14 +619,14 @@ func (e *engine) dayMeetings(r *Recording, zone *time.Location, now time.Time) [
 		if o.ID == r.ID || !isMeeting(o) || o.StartedAt.After(to) || !recordingEnd(o).After(from) {
 			continue
 		}
-		out = append(out, dayMeeting{Ref: MeetingRef{Kind: KindRecording, ID: o.ID, Name: o.Name}, From: o.StartedAt,
+		out = append(out, dayMeeting{Ref: MeetingRef{Kind: KindRecording, ID: recordingwire.ItemID(o.ID), Name: o.Name}, From: o.StartedAt,
 			To: recordingEnd(o)})
 	}
 	if start, end, ok := dayStart(r.Day, zone); ok {
 		for _, kind := range []string{KindMeeting, KindEvent} {
 			for _, it := range e.Store.Items(kind) {
 				if t := oneLine(it.Title); t != "" && !it.At.Before(start) && it.At.Before(end) {
-					out = append(out, dayMeeting{Ref: MeetingRef{Kind: kind, ID: it.ID, Name: t}, From: it.At})
+					out = append(out, dayMeeting{Ref: MeetingRef{Kind: recordingwire.MeetingRefKind(kind), ID: recordingwire.ItemID(it.ID), Name: t}, From: it.At})
 				}
 			}
 		}
@@ -814,7 +815,7 @@ func (e *engine) writeDayRecap(ctx context.Context, id string, now time.Time) (c
 	meetings := e.dayMeetings(&r, zone, now)
 	merge := prompts.KBDayRecapMergeInput{Day: day, Partial: partial}
 	for i, m := range meetings {
-		h := prompts.KBDayMeeting{N: i + 1, Kind: m.Ref.Kind, Title: m.Ref.Name, From: m.From.In(zone)}
+		h := prompts.KBDayMeeting{N: i + 1, Kind: string(m.Ref.Kind), Title: m.Ref.Name, From: m.From.In(zone)}
 		if !m.To.IsZero() {
 			h.To = m.To.In(zone)
 		}
@@ -1083,28 +1084,31 @@ func meetingNear(m dayMeeting, from, to time.Time) bool {
 func (e *engine) storeDayRecap(ctx context.Context, r *Recording, target *RecapTarget, rc *DayRecap, read recapRead, now time.Time) error {
 	st := e.Store
 	st.recMu.Lock()
-	if !st.recapCurrent(r.ID, r.Base) {
+	if !st.recapCurrent(string(r.ID), r.Base) {
 		st.recMu.Unlock()
 		return errRecapStale
 	}
-	cur, _ := st.Recording(r.ID)
-	if err := st.keepRecapNotes(cur.ID, read.chunks); err != nil {
+	cur, _ := st.Recording(string(r.ID))
+	if err := st.keepRecapNotes(string(cur.ID), read.chunks); err != nil {
 		st.recMu.Unlock()
 		return err
 	}
 	// The version after both meta's and the file's, as for minutes (storeMinutes).
 	rc.Version, rc.Revision, rc.GeneratedAt = cur.RecapVersion+1, r.Revision, now.UTC()
-	if old, err := st.readRecap(cur.ID); err == nil {
+	if old, err := st.readRecap(string(cur.ID)); err == nil {
 		rc.Version = max(rc.Version, old.Version+1)
 	}
 	keepRecapTodos(rc, cur.RecapTodos)
 	rc.Markdown = renderDayRecap(rc, r.StartedAt, st.RecordingZone(r))
-	if wrote, err := st.putRecap(cur.ID, rc); err != nil || !wrote {
+	if wrote, err := st.putRecap(string(cur.ID), rc); err != nil || !wrote {
 		st.recMu.Unlock()
 		return err
 	}
 	e.dayPushWithRecap(cur, target, rc, now) // before RecapVersion: whether the day had a recap
 	cur.RecapVersion, cur.RecapRev, cur.RecapText, cur.RecapFinal = rc.Version, r.Revision, read.text, rc.Final
+	if cur.Complete && rc.GeneratedAt.After(cur.Updated) {
+		cur.Updated = rc.GeneratedAt
+	}
 	if rc.Final && cur.RecapFinalAt == nil {
 		at := rc.GeneratedAt
 		cur.RecapFinalAt = &at
@@ -1113,14 +1117,14 @@ func (e *engine) storeDayRecap(ctx context.Context, r *Recording, target *RecapT
 		cur.RecapDue = nil
 	}
 	planRecap(cur)
-	err := st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false)
+	err := st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false)
 	push := cur.RecapPush
 	st.recMu.Unlock()
 	if err != nil {
 		return err
 	}
 	if push {
-		e.tellDayRecap(ctx, r.ID)
+		e.tellDayRecap(ctx, string(r.ID))
 	}
 	return nil
 }
@@ -1139,7 +1143,7 @@ func (e *engine) storeDayRecap(ctx context.Context, r *Recording, target *RecapT
 // dayPushAtRecapTime is the day's push at r's recap time now, in the same write (the caller holds recMu): due from r's
 // recap at once when it is ready, else the day waits; nothing once a part of the day has it.
 func (s *store) dayPushAtRecapTime(r *Recording, now time.Time) {
-	if r.RecapPush || r.RecapPushed || s.dayPushLocked(r.Day, r.ID).pushed {
+	if r.RecapPush || r.RecapPushed || s.dayPushLocked(r.Day, string(r.ID)).pushed {
 		return
 	}
 	if r.RecapState == MinutesReady {
@@ -1161,7 +1165,7 @@ func (e *engine) dayPushWithRecap(cur *Recording, target *RecapTarget, rc *DayRe
 	if cur.RecapPush || cur.RecapPushed || target.Reason == RecapDueAsked && now.Before(e.recapTime(cur.Day)) {
 		return
 	}
-	day := e.Store.dayPushLocked(cur.Day, cur.ID)
+	day := e.Store.dayPushLocked(cur.Day, string(cur.ID))
 	switch {
 	case day.pushed:
 		cur.RecapWait = false
@@ -1178,7 +1182,7 @@ type dayPush struct{ pushed, waits, recapped bool }
 func (s *store) dayPushLocked(day, except string) dayPush {
 	var p dayPush
 	for _, r := range s.Recordings() {
-		if r.Kind != RecordingDay || r.Day != day || r.ID == except {
+		if r.Kind != RecordingDay || r.Day != day || string(r.ID) == except {
 			continue
 		}
 		p.pushed = p.pushed || r.RecapPush || r.RecapPushed
@@ -1259,7 +1263,7 @@ func (e *engine) tellDayRecap(ctx context.Context, id string) {
 		cur.RecapPush, cur.RecapPushed = false, err == nil // a recap gone meanwhile pushes nothing: another part's may
 		cur.RecapPushTries, cur.RecapPushAt, cur.RecapPushSince, cur.RecapPushTook = 0, time.Time{}, time.Time{}, nil
 	}
-	if err := st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false); err != nil {
+	if err := st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false); err != nil {
 		e.logf("recording %s: recap push: %v", id, err)
 	}
 }
@@ -1324,7 +1328,7 @@ func (e *engine) recapNoted(id string, base, text int64, chunks []dayChunk) erro
 		return nil
 	}
 	r.RecapNotedText = text
-	return st.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
 // updateRecap changes day recording id's meta.json with fn (false: nothing to write).
@@ -1336,7 +1340,7 @@ func (e *engine) updateRecap(id string, fn func(r *Recording) bool) error {
 	if !ok || r.Kind != RecordingDay || r.Trimmed() || !fn(r) {
 		return nil
 	}
-	return st.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
 // recapNotesFailed counts a try of chunk c of recording id on base that ran out of time (timedOut: the next one put

@@ -10,6 +10,7 @@ import {
   personaLinkDataDir,
   personaLinkEnvironment,
   personaLinkExecutable,
+  runPersonaLink,
 } from "../src/link.js";
 
 const name = process.platform === "win32" ? "persona-link.exe" : "persona-link";
@@ -147,5 +148,40 @@ test("invalid mac-service.json payloads fall back cleanly and bundled constant s
       personaLinkDataDir("/Users/example", { env: {}, platform: "darwin", readFile: () => bad }),
       posix.join("/Users/example", ".persona"),
     );
+  }
+});
+
+test("personaLinkDataDir expands backslash tilde PERSONA_HOME on win32", () => {
+  assert.equal(
+    personaLinkDataDir("C:\\Users\\example", { env: { PERSONA_HOME: "~\\custom-persona" }, platform: "win32" }),
+    "C:\\Users\\example\\custom-persona",
+  );
+  assert.equal(
+    personaLinkDataDir("C:\\Users\\example", { env: { PERSONA_HOME: "~/custom-persona" }, platform: "win32" }),
+    "C:\\Users\\example\\custom-persona",
+  );
+});
+
+test("runPersonaLink handles missing executables and early-closing helpers without unhandled stdin errors", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "persona-link-run-"));
+  try {
+    const missing = await runPersonaLink(
+      { action: "pair-active", value: "persona://link?token=example" },
+      join(tempDir, "missing-persona-link"),
+      {},
+    );
+    assert.equal(missing.ok, false);
+
+    if (process.platform !== "win32") {
+      const earlyExit = join(tempDir, "early-exit");
+      writeFileSync(earlyExit, "#!/bin/sh\nexec 0<&-\nsleep 0.05\nexit 1\n", "utf8");
+      chmodSync(earlyExit, 0o755);
+      const largeToken = "persona://link?token=" + "a".repeat(256 * 1024);
+      const result = await runPersonaLink({ action: "pair-active", value: largeToken }, earlyExit, {});
+      assert.equal(result.ok, false);
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
   }
 });

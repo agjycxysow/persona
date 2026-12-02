@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Review of E13 (a chat / mail event's original starts collapsed): the expansion belongs to the item on the history
 // entry, so two items never share it; the item's manager is part of the identity; and either control opens the body
-// while only the header's one closes it again.
+// while only the header's one closes it again. A Lark chat's "expansion" is its conversation in the side panel
+// (views/inbox/chat-panel.ts): open while the item is, closed when another item or the list takes its place.
 import { installedMailbox, preloadMailbox } from "../../test/installed-mailbox";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -34,6 +35,8 @@ vi.mock("./LarkThread", () => ({ LarkThread: () => <div data-chat-body />, chatO
 import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { resetInboxViewMemoryForTests, useInboxView } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
+import { closePanel, getPanel } from "../../lib/panel";
+import { SidePanel } from "../SidePanel";
 import { Inbox } from "./Inbox";
 import { InboxDetail } from "./InboxDetail";
 
@@ -49,8 +52,16 @@ const chatItem = (id: string, manager?: string): InboxItem => ({
 
 let host: HTMLDivElement;
 let root: Root;
+// the app's side panel, beside the page as in App.tsx: a chat item's conversation opens in it
+let panelHost: HTMLDivElement;
+let panelRoot: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
+};
+/** The side panel's body is a lazy chunk (SidePanel.tsx): wait for it, then for what it draws. */
+const settlePanel = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await flush();
 };
 const show = async (id?: string) => {
   act(() => root.render(<StrictMode><Inbox id={id} onToggleSidebar={() => {}} /></StrictMode>));
@@ -64,7 +75,12 @@ const openItem = async (id: string) => {
 };
 const headerToggle = () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-toggle"]');
 const rowToggle = () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]');
-const originalMounted = () => host.querySelector("[data-chat-body]") !== null;
+/** Item `id`'s conversation is in the side panel (never under the event: the page has no chat of its own). */
+const chatShown = (id: string) => {
+  expect(host.querySelector("[data-chat-body]")).toBeNull();
+  const p = getPanel();
+  return p?.kind === "inbox-chat" && p.key === id && panelHost.querySelector("[data-chat-body]") !== null;
+};
 const popped = (go: () => void) => new Promise<void>((done, fail) => {
   const timer = setTimeout(() => fail(new Error("no Back happened")), 1_000);
   addEventListener("popstate", () => (clearTimeout(timer), done()), { once: true });
@@ -82,11 +98,18 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  panelHost = document.createElement("div");
+  document.body.append(panelHost);
+  panelRoot = createRoot(panelHost);
+  act(() => panelRoot.render(<SidePanel />));
   await show();
 });
 afterEach(() => {
+  act(() => closePanel());
   act(() => root.unmount());
+  act(() => panelRoot.unmount());
   host.remove();
+  panelHost.remove();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   resetInboxViewMemoryForTests();
@@ -94,42 +117,47 @@ afterEach(() => {
 });
 
 describe("the original's expansion belongs to one item", () => {
-  it("expands from the header too, then only the header closes it, and the other item stays collapsed", async () => {
+  it("shows the conversation in the side panel from the header too, leaves only the header to hide it, and the other item stays closed", async () => {
     await openItem("a1");
-    expect(originalMounted()).toBe(false);
-    expect(headerToggle()!.textContent).toBe("看原文");
-    expect(rowToggle()!.textContent).toBe("看原文");
+    expect(getPanel()).toBeNull();
+    expect(chatShown("a1")).toBe(false);
+    expect(headerToggle()!.textContent).toBe("查看对话");
+    expect(rowToggle()!.textContent).toBe("查看对话");
 
     await act(async () => headerToggle()!.click());
-    await flush();
-    expect(originalMounted()).toBe(true);
-    expect(headerToggle()!.textContent).toBe("收起原文");
-    expect(rowToggle()).toBeNull(); // one entry once expanded, not two that say the same
+    await settlePanel();
+    expect(chatShown("a1")).toBe(true);
+    expect(headerToggle()!.textContent).toBe("收起对话");
+    expect(rowToggle()).toBeNull(); // one entry once shown, not two that say the same
 
     await openItem("a2");
-    expect(originalMounted()).toBe(false); // the first item's expansion did not come with it
+    expect(getPanel()).toBeNull(); // the first item's conversation did not come with it
+    expect(chatShown("a2")).toBe(false);
     expect(headerToggle()!.getAttribute("aria-expanded")).toBe("false");
 
     await act(async () => popped(() => history.back()));
     await show("a1");
-    expect(originalMounted()).toBe(true); // still this item's own
+    await settlePanel();
+    expect(chatShown("a1")).toBe(true); // still this item's own
     expect(headerToggle()!.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("carries an expanded original to the same row opened again from the list, as the chain's expansion does", async () => {
+  it("carries a shown conversation to the same row opened again from the list, as the chain's expansion does", async () => {
     await openItem("a1");
     await act(async () => headerToggle()!.click());
-    await flush();
-    expect(originalMounted()).toBe(true);
+    await settlePanel();
+    expect(chatShown("a1")).toBe(true);
 
     await act(async () => popped(() => history.back()));
     await show();
     expect(location.pathname).toBe("/inbox");
+    expect(getPanel()).toBeNull(); // the list took the item's place: its conversation went with it
     await openItem("a1");
     // E3's rule: a push carries the view on screen (list search, chain expansion), so it does not start collapsed here;
     // a fresh navigation or a reload does (Inbox.view-memory.test.tsx).
     expect(headerToggle()!.getAttribute("aria-expanded")).toBe("true");
-    expect(originalMounted()).toBe(true);
+    await settlePanel();
+    expect(chatShown("a1")).toBe(true);
   });
 
   it.skipIf(!installedMailbox)("a mail chain entry opens its uid from the collapsed state, reading only that message", async () => {

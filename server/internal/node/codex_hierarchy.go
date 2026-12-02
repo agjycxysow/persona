@@ -94,9 +94,15 @@ func (n *Node) decorateCodexSession(s *proto.Session, src codexSource, legacy st
 // decorateCodexSessionIn is decorateCodexSession with the App's state looked up once per home in a list pass
 // (codexListPass).
 func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy string, projects map[string]string, pass *codexListPass) {
-	origin := codexThreadOrigin(src) // a rollout's first line, else the App's database row (#8191)
+	origin := codexThreadOriginIn(src, pass) // a rollout's first line, else the App's database row (#8191)
 	s.ParentThreadID = firstNonEmpty(s.ParentThreadID, origin.parent)
 	s.IsSubagent = origin.sub || s.ParentThreadID != ""
+	if origin.started != nil && s.Hierarchy == nil {
+		s.Hierarchy = origin.started // shares immutable cached StartedAt + AgentIntroduced (#5120, #19545)
+	}
+	if (s.IsSubagent || origin.agentCreated || origin.exec) && !s.AgentIntroduced() {
+		s.SetAgentIntroduced(true)
+	}
 	if s.ParentThreadID != "" {
 		s.ParentSessionID = codexSourceID(src.home, s.ParentThreadID, legacy)
 	}
@@ -106,9 +112,7 @@ func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy 
 	if s.IsSubagent {
 		s.Capabilities.Send, s.Capabilities.Attach, s.Capabilities.Interrupt = false, false, false
 		s.Capabilities.Rewind = proto.CanModes(false)
-	}
-	if origin.started != nil && s.Hierarchy == nil {
-		s.Hierarchy = origin.started // when the thread began, read with its origin: no read of its own (#5120)
+		s.Capabilities.EditInPlace = false
 	}
 	if !origin.desktopThread(src, pass) {
 		// An App chat whose rollout is gone is grouped as one with a rollout (codex_appdb.go).
@@ -211,7 +215,7 @@ func resolveCodexHierarchy(sessions []proto.Session) {
 // known only from its rollout: not one of the user's agents. A thread a shared app-server holds is drivable and stays,
 // as does a run the Codex App lists in its sidebar.
 func (n *Node) programRun(id string, src codexSource, pass *codexListPass) bool {
-	if src.path == "" || !readCodexOrigin(src.path).exec {
+	if src.path == "" || !readCodexOriginIn(src.path, pass).exec {
 		return false
 	}
 	if _, _, err := n.codexOwner(id); err != errCodexNoOwner {

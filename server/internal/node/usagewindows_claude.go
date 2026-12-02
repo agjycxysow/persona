@@ -48,6 +48,7 @@ import (
 const (
 	claudeUsagePollParallel = 4
 	claudeUsagePollTimeout  = 45 * time.Second // each CLI invocation, covering slow login shells and launcher wrappers
+	claudeUsageExitGrace    = 5 * time.Second  // for the control probe's claude to exit on end of input (about 0.5 s)
 	claudeUsageMinInterval  = 5 * time.Minute  // minimum interval between probes for one config dir
 	claudeUsageIdleBackoff  = 30 * time.Minute // retry interval when an idle dir had no subscription windows
 	claudeUsageStatusFresh  = 15 * time.Minute // status-line drop newer than this wins over a CLI probe
@@ -151,16 +152,19 @@ func (n *Node) collectClaudeCLIUsage(ctx context.Context, dirs []string, prevPro
 				configDir = t.dir
 			}
 			env := claudeUsageEnv(configDir)
-			startedAt := claudeUsageNow().UTC()
 			acct, ok, modelTurn := readClaudeCLIUsage(ctx, configDir, env, !t.noPrintFallback)
 			if ctx.Err() != nil {
 				return nil // canceled by disable/shutdown; do not record a probe timestamp
 			}
+			// When it finished: the probe's own claude writes in the directory (its sessions/<pid>.json, removed again as
+			// it exits), and taken as activity since a start time that made every directory look active at the next
+			// round, so each was probed every claudeUsageMinInterval for good (#19447).
+			finishedAt := claudeUsageNow().UTC()
 			res := probeResult{
 				real: t.real,
 				ran:  true,
 				probe: claudeUsageProbe{
-					at:              startedAt,
+					at:              finishedAt,
 					hasWindows:      ok && len(acct.Windows) > 0,
 					nextReset:       earliestWindowReset(acct.Windows),
 					noPrintFallback: t.noPrintFallback || modelTurn,
@@ -398,6 +402,17 @@ func readClaudeControlUsage(ctx context.Context, configDir string, env []string)
 		return proto.UsageAccount{}, false, err
 	}
 	defer func() {
+		// The end of its input ends Claude Code, which then removes its sessions/<pid>.json and key file. Killed at once,
+		// it left both behind, a pair per probe in each config directory every few minutes (#19447): the group is killed
+		// only when it has not closed its output within claudeUsageExitGrace, or at once when ctx ends.
+		_ = in.Close()
+		closed := make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, out); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(claudeUsageExitGrace):
+		case <-ctx.Done():
+		}
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
 	}()
@@ -945,7 +960,13 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 
 // dedupeClaudeUsage reconciles CLI readings (`claude-cli:*`) with status-line drops (`claude:*`) and live stream
 // readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine. A fresh status-line file
-// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over. When a CLI reading
+// wins over a CLI probe; once it ages past claudeUsageStatusFresh, a newer CLI reading takes over. A drop that names its
+// account (persona_account) hands that name to the reading that takes its place, so the account keeps one named row;
+// it gives way only to a reading that stays, so when a fresh drop or one at least as new as the reading replaces that
+// reading, the named drop keeps its place and its name, whatever the drops' file names (the manager then joins it with
+// the newer drop only on a reset second they share exactly). A reading that matches the drops of two
+// named accounts takes neither's place nor name, as the manager keeps such a reading apart
+// (docs/server/usage-windows.md "Account details"). When a CLI reading
 // and a stream reading describe the same account (even when reset timestamps differ by a few seconds), they are merged
 // in the snapshot view so the newer sample's windows win while preserving plan metadata and live per-model windows.
 func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
@@ -971,6 +992,9 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 		if !ok {
 			continue
 		}
+		seats := namedDropsOf(accounts, statusKeys, cliAcct.UsageAccount)
+		var outlived []string // named drops the reading replaces once no drop has replaced the reading
+		kept := true
 		for _, sk := range statusKeys {
 			stAcct, ok := accounts[sk]
 			if !ok {
@@ -981,13 +1005,30 @@ func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time
 			}
 			if now.Sub(stAcct.SampledAt) <= claudeUsageStatusFresh {
 				delete(accounts, ck)
+				kept = false
 				break
 			}
+			named := stAcct.Details != nil && stAcct.Details.Email != ""
+			if named && seats > 1 {
+				continue // two named accounts share these resets: the reading cannot say which one it is
+			}
 			if cliAcct.SampledAt.After(stAcct.SampledAt) {
+				if named {
+					outlived = append(outlived, sk)
+					continue
+				}
 				delete(accounts, sk)
 			} else {
 				delete(accounts, ck)
+				kept = false
 				break
+			}
+		}
+		if kept && len(outlived) > 0 { // the newer reading is this account's: it takes the named drop's place and its name
+			cliAcct.Details = accounts[outlived[len(outlived)-1]].Details
+			accounts[ck] = cliAcct
+			for _, sk := range outlived {
+				delete(accounts, sk)
 			}
 		}
 	}
@@ -1025,6 +1066,9 @@ func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time
 		merged.Plan = secondary.Plan
 		merged.Name = secondary.Name
 	}
+	if merged.Details == nil { // the name a drop handed on (dedupeClaudeUsage) stays with the account
+		merged.Details = secondary.Details
+	}
 	type slot struct {
 		minutes int
 		model   string
@@ -1051,6 +1095,19 @@ func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time
 	})
 	merged.Windows = wins
 	return merged
+}
+
+// namedDropsOf counts the accounts (by email, without case) whose status-line drops name them and describe the same
+// account as reading a (sameClaudeAccount).
+func namedDropsOf(accounts map[string]proto.UsageNodeAccount, statusKeys []string, a proto.UsageAccount) int {
+	emails := map[string]bool{}
+	for _, sk := range statusKeys {
+		st, ok := accounts[sk]
+		if ok && st.Details != nil && st.Details.Email != "" && sameClaudeAccount(st.UsageAccount, a) {
+			emails[strings.ToLower(st.Details.Email)] = true
+		}
+	}
+	return len(emails)
 }
 
 // sameClaudeAccount reports whether two Claude readings share at least one plan window whose reset lands within 5s.

@@ -22,8 +22,9 @@ const (
 	modulesDir = "internal/modules"
 	modulesAll = "internal/modules/all"
 	// modulesNode is the node's composition root: the modules that also run on the user's computers.
-	modulesNode = "internal/modules/all/node"
-	modulesDoc  = `see docs/architecture/core-and-modules.md "Guards"`
+	modulesNode      = "internal/modules/all/node"
+	taskWorkspaceDir = modulesDir + "/task-workspace"
+	modulesDoc       = `see docs/architecture/core-and-modules.md "Guards"`
 )
 
 // goFile is one .go file's package (its directory under the server module), whether it is a test, and its imports.
@@ -143,6 +144,7 @@ type moduleManifest struct {
 // (persona_without_<id>), so it is reached through the kernel, never imported. The known exceptions (services, from
 // testdata/module_services.txt) are "<module id> <core package>" for any file of the module and "<module id> (test)
 // <core package>" for its tests only; used says which were needed.
+// Task Workspace uses only modapi from Persona and shares no imports with other modules.
 func moduleImportProblems(t *testing.T, root string, files []goFile, contracts, libraries, services []string) (problems []string, checked int, used map[string]bool) {
 	used = map[string]bool{}
 	t.Helper()
@@ -177,6 +179,10 @@ func moduleImportProblems(t *testing.T, root string, files []goFile, contracts, 
 			for _, imp := range f.imports {
 				rel, inServer := strings.CutPrefix(imp, modulePath)
 				switch {
+				case own == taskWorkspaceDir && strings.HasPrefix(imp, repoPath) && rel != "internal/modapi" && !under(rel, own):
+					problems = append(problems, f.pkg+"/"+f.name+" imports "+rel+": task-workspace reaches Persona only through internal/modapi")
+				case own != taskWorkspaceDir && under(rel, taskWorkspaceDir):
+					problems = append(problems, f.pkg+"/"+f.name+" imports "+rel+": modules must not import task-workspace")
 				case !inServer && !strings.Contains(strings.SplitN(imp, "/", 2)[0], "."): // the standard library
 				case !inServer && (slices.Contains(contracts, imp) || slices.Contains(libraries, imp)):
 				case !inServer && !strings.HasPrefix(imp, repoPath): // a third-party package: not Persona's core
@@ -237,6 +243,7 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 	}
 	imp := func(p string) string { return strconv.Quote(modulePath + p) }
 	write("internal/assistant/core_only.go", "//go:build persona_core_only\n\npackage assistant\n\nimport _ "+imp("internal/modules/briefing")+"\n")
+	write("internal/assistant/task/events/import_windows.go", "package events\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/assistant/x_test.go", "package assistant\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/manager/modules.go", "package manager\n\nimport _ "+imp("internal/modules/all")+"\n")
 	write("internal/nodecmd/modules.go", "package nodecmd\n\nimport _ "+imp("internal/modules/all/node")+"\n")
@@ -253,7 +260,8 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 	files := scanGoFiles(t, root)
 
 	violations, used := coreModuleImports(files, []string{"internal/manager", "internal/nodecmd"})
-	if want := []string{"internal/assistant internal/modules/briefing", "internal/extmgr (test) internal/modules/voice",
+	if want := []string{"internal/assistant internal/modules/briefing", "internal/assistant/task/events internal/modules/all",
+		"internal/extmgr (test) internal/modules/voice",
 		"internal/node internal/modules/all/node"}; !slices.Equal(violations, want) || !used["internal/manager"] || !used["internal/nodecmd"] {
 		t.Fatalf("core imports %v (roots %v), want %v", violations, used, want)
 	}
@@ -272,6 +280,22 @@ func TestModuleGuardsSeeEveryBuild(t *testing.T) {
 	if p := standInProblems(files, []string{"internal/modapi"}, nil); len(p) != 1 || !strings.Contains(p[0], "voicetest") {
 		t.Fatalf("stand-in problems %q", p)
 	}
+
+	t.Run("task workspace stays independent", func(t *testing.T) {
+		write("internal/modules/personal-todos/module.json", `{"id":"personal-todos","needs":["task-workspace"]}`)
+		write("internal/modules/personal-todos/port.go", "package personaltodos\nimport _ "+imp("internal/modules/task-workspace"))
+		write("internal/modules/task-workspace/module.json", `{"id":"task-workspace","needs":["personal-todos"]}`)
+		write("internal/modules/task-workspace/port_windows.go", "package taskworkspace\nimport (\n\t_ "+imp("internal/modapi")+
+			"\n\t_ "+imp("internal/assistantwire")+"\n\t_ "+imp("internal/modules/personal-todos")+"\n)\n")
+		write("internal/modules/task-workspace/port_test.go", "package taskworkspace\nimport _ "+imp("internal/assistant"))
+		problems, _, _ := moduleImportProblems(t, root, scanGoFiles(t, root), []string{"internal/modapi", "internal/assistantwire"}, nil,
+			[]string{"briefing internal/assistant", "task-workspace (test) internal/assistant"})
+		// The briefing fixture still has its original violation. The other four imports must fail even though the
+		// general guard allows listed contracts, existing service exceptions and manifest needs.
+		if len(problems) != 5 {
+			t.Fatalf("workspace import problems = %q, want four in addition to the briefing violation", problems)
+		}
+	})
 }
 
 // standIn says whether rel (a path under the server module) is a module's stand-in: internal/modules/<id>/<id>test, a

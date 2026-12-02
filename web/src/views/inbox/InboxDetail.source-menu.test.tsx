@@ -75,7 +75,7 @@ describe("a menu over an item's original page", () => {
   it("each Back closes one: the menu, then the original, then the list", async () => {
     expect(eventBody()).not.toBeNull();
     await act(async () => {
-      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.mute")}"]`)!.click();
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click();
     });
     await flush();
     // the original is not open yet; the menu alone
@@ -91,7 +91,7 @@ describe("a menu over an item's original page", () => {
     await flush();
     expect(eventBody()).toBeNull();
     await act(async () => {
-      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.mute")}"]`)!.click();
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click();
     });
     await flush();
     expect(menuRows().length).toBeGreaterThan(0);
@@ -118,7 +118,7 @@ describe("a menu over an item's original page", () => {
     await flush();
     expect(eventBody()).toBeNull();
     await act(async () => {
-      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.mute")}"]`)!.click();
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click();
     });
     await flush();
     expect(menuRows().length).toBeGreaterThan(0);

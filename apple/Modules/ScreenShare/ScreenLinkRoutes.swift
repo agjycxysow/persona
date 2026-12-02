@@ -82,7 +82,8 @@ enum ScreenRoutes {
     /// One of the hub's relays of pair's live screen opened again to rejoin its session (attach), nil without the hub.
     @MainActor static func reopenRelay(group: String, machine: String, pair: String, video: Bool) -> ScreenLinkRelaySocket? {
         guard let api = AppModel.shared.api(group) else { return nil }
-        let path = video ? "/api/v1/machines/\(machine)/screen/video/connect" : "/api/v1/machines/\(machine)/ports/5900/connect"
+        let port = AppModel.shared.screenPort(MachineRef(group: group, id: machine)) // a Linux desktop's own VNC port (#18142)
+        let path = video ? "/api/v1/machines/\(machine)/screen/video/connect" : RFBWebSocket.path(machine: machine, port: port)
         return ScreenLinkRelaySocket(RFBWebSocket(api: api, path: path, pair: pair, protocols: [ScreenLinkWire.subprotocol], attach: true))
     }
 }

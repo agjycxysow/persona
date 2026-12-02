@@ -11,14 +11,21 @@ import PersonaWire
         return try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
-    @Test func orcaAgentsHaveOneNameAndNeverSendADuplicateTabRename() throws {
-        for agent in ["codex", "claude"] {
-            let session = try session(host: "orca", agent: agent)
-            #expect(!SessionRenameForm.showsTab(session))
-            let body = SessionRenameForm.body(session, tab: "Changed tab", title: "New conversation")
-            let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: String])
-            #expect(json == ["title": "New conversation"])
-        }
+    /// Orca renames its tabs (#17043, #17056): a Claude there edits its Orca tab and its conversation, and the dialog
+    /// names Orca, never herdr. Another agent there still has one name and never sends a tab rename.
+    @Test func orcaClaudeRenamesItsOrcaTab() throws {
+        let claude = try session(host: "orca", agent: "claude")
+        #expect(SessionRenameForm.showsTab(claude, abilities: .fallback("orca")))
+        #expect(SessionRenameForm.tabField(claude) == "标签名（Orca tab）")
+        #expect(SessionRenameForm.tabNote(claude).contains("Orca") && !SessionRenameForm.tabNote(claude).contains("herdr"))
+        #expect(SessionRenameForm.unifiedNote(claude).contains("Orca"))
+        #expect(!SessionRenameForm.showsTab(claude, abilities: HostAbilities(git: true)), "a node that says its Orca renames nothing")
+
+        let codex = try session(host: "orca", agent: "codex")
+        #expect(!SessionRenameForm.showsTab(codex, abilities: .fallback("orca")))
+        let body = SessionRenameForm.body(codex, tab: "Changed tab", title: "New conversation")
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(body)) as? [String: String])
+        #expect(json == ["title": "New conversation"])
     }
 
     @Test func legacyHerdrClaudeKeepsItsTwoIndependentNames() throws {
@@ -58,5 +65,8 @@ import PersonaWire
         #expect(SpaceRenameForm.note(try group("herdr")) == "同时改 herdr 里这个 workspace 的名字。")
         #expect(SpaceRenameForm.note(try group(nil)) == SpaceRenameForm.note(try group("herdr")), "a node that does not say is herdr")
         #expect(SpaceRenameForm.note(nil) == SpaceRenameForm.note(try group("herdr")))
+        // An Orca worktree (an Orca chat's space too) is renamed in Orca (#17056); a Paseo project says nothing more.
+        #expect(SpaceRenameForm.note(try group("orca")) == "同时改 Orca 里这个 workspace 的名字。")
+        #expect(SpaceRenameForm.note(try group("paseo")) == nil)
     }
 }

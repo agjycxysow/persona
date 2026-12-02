@@ -56,8 +56,9 @@ fn owner_qualified_space_group_keeps_legacy_preference_machine_key() {
     let input: Input = serde_json::from_value(value).expect("space input");
     let projection = persona_core::sort::project(&input);
     assert_eq!(projection.groups.len(), 2);
-    assert_eq!(projection.groups[0].id, "hub|alpha|shared/-");
-    assert_eq!(projection.groups[1].id, "hub|beta|shared/-");
+    // Agents in no space are grouped by their directory (#19119), under each owner's machine path.
+    assert_eq!(projection.groups[0].id, "hub|alpha|shared/-//home/user/project");
+    assert_eq!(projection.groups[1].id, "hub|beta|shared/-//home/user/project");
 }
 
 #[test]

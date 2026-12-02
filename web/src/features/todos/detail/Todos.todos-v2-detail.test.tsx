@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { todoBlockerID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Todo } from "../../../lib/todos";
@@ -170,9 +171,10 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
   };
 
   it("keeps TodoDetail DOM 100% identical when todos_v2 is false or omitted by an older Hub", async () => {
-    // Compare both detail views after the same lazy workspace section has loaded.
+    // Compare both detail views once the same sections have answered: on the classic page the empty ones are chips (D-6),
+    // the external sources' among them once its lazy list has answered.
     const waitForWorkspaceNaming = () => vi.waitFor(() => {
-      expect(host.querySelector("[data-workspace-naming]")).toBeTruthy();
+      for (const chip of ["naming", "decision", "source"]) expect(host.querySelector(`[data-testid=todo-add-chip-${chip}]`)).toBeTruthy();
     });
     await render({
       todos: dualTodos,
@@ -404,7 +406,7 @@ describe("TodoDetail dual template, default-expanded sections & status summary u
       thread: { channel: "feishu", chat_id: "oc_1", thread_id: "omt_1", title: "Release coordination" },
       wait: { kind: "person_reply", waiting_on: "Alex Reviewer", wake_condition: "When sign-off arrives" },
       active_blockers: [
-        { id: "blk_1", kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17000", state: "active" },
+        { id: todoBlockerID("blk_1"), kind: "external_pr", target_ref: "https://github.com/nwverse/persona/pull/17000", state: "active" },
       ],
       repo_gate: {
         state: "blocked_ci",

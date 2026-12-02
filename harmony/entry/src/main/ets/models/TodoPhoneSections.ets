@@ -64,6 +64,7 @@ function phoneRowStatus(todo:TodoWorkspaceItem,row:TodoPhoneRowContext,states:Se
   else if (states.has('working')) state='working';
   else if (states.has('waiting')) state='waiting';
   else if (row.activeAgents) state='followup';
+  else if (!done && todo.hasActiveStepView()) state=todo.hubView?.section==='waiting' ? 'waiting' : 'working';
   row.taskState=state;
   row.shownState=state;
   switch (state) {
@@ -198,12 +199,12 @@ export class TodoPhoneSections {
       const data=row.data(),state=row.state || Wire.text(data,'state');
       last=Math.max(last,time(Wire.text(data,'updated_at')),time(Wire.text(data,'state_since')));
       if (a.startError) continue;
-      const stopped=state==='idle' || state==='unread';
+      const work=Wire.object(data,'work');
+      const stoppedWithError=(state==='idle' || state==='unread') && !!Wire.text(data,'turn_error');
       if (state==='needs_you') asks=true;
-      else if (stopped && Wire.text(data,'turn_error')) {
-        if (Wire.text(data,'turn_error_kind')==='usage_limit') limit=true;
-        else interrupted=true;
-      } else if (state==='unread') unread=true;
+      else if (stoppedWithError && Wire.text(data,'turn_error_kind')==='usage_limit') limit=true;
+      else if (stoppedWithError && !Wire.bool(work,'deferred')) interrupted=true;
+      else if (state==='unread') unread=true;
       else if (state==='working' || Wire.bool(data,'starting')) working=true;
     }
     const current=(when:number):boolean=>this.now-when<86400000 && !(Number.isFinite(seenAt) && seenAt>=when);
@@ -216,7 +217,7 @@ export class TodoPhoneSections {
     if (todo.startError) section=superseded ? 'done' :
       this.now-last<172800000 ? 'needs_you' : concern ? 'other' : 'done';
     else if (!todo.isDone() && (asks || interrupted || need)) section='needs_you';
-    else if (!todo.isDone() && !limit && !unread && working) section='working';
+    else if (!todo.isDone() && !limit && !unread && (working || todo.hasActiveStepView())) section='working';
     else if (todo.isDone()) section=todo.kind==='concern' && current(doneAt) ? 'just_done' : 'done';
     else if (!concern && reviewState==='accepted' && Wire.text(review,'verdict')==='accepted') section='done';
     else if (!concern && delivery==='live') section='just_done';

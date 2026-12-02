@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 // The To-dos list's filter and sort (#3740, docs/assistant/todos.md "List filter and sort"): a view on the device, never
 // sent to the hub. A filter narrows the to-dos before the status sections place them (as a search does), so each
@@ -39,6 +40,8 @@ nonisolated struct TodoFilteredList: Sendable {
     var result: TodoTriageResult
     /// To-dos waiting on the owner that the filter leaves out (the line over the list).
     var hiddenWaiting: Int
+    /// Parent to-do IDs with rolled-up active subtask state (`.working` or `.waiting`).
+    var activeSubtasks: [String: TaskState] = [:]
 }
 
 nonisolated enum TodoListLogic {
@@ -46,18 +49,22 @@ nonisolated enum TodoListLogic {
     /// (#3713) is decided on `all`, every to-do: a search or a filter that leaves its finished work out never puts it back
     /// in Needs you, nor in the count of those left out.
     static func list(_ all: [TodoItem], searched: [TodoItem], filter: TodoListFilter, lookup: TodosLogic.SessionLookup?,
-                     now: Date, restored: [String: Date], calendar: Calendar) -> TodoFilteredList {
+                     now: Date, restored: [String: Date], calendar: Calendar,
+                     views: [String: TodoSummary] = [:]) -> TodoFilteredList {
         let superseded = TodoTriageLogic.supersededFailedStarts(all)
+        let activeSubtasks = TodosLogic.activeSubtaskStatuses(in: all, lookup: lookup, views: views)
         let shown = searched.filter { matches($0, filter, now: now, calendar: calendar) }
-        let result = TodoTriageLogic.triageTodos(shown, lookup: lookup, now: now, restored: restored, superseded: superseded)
-        guard filter != .all else { return TodoFilteredList(result: result, hiddenWaiting: 0) }
+        let result = TodoTriageLogic.triageTodos(shown, lookup: lookup, now: now, restored: restored,
+                                                 superseded: superseded, calendar: calendar,
+                                                 views: views, allTodos: all)
+        guard filter != .all else { return TodoFilteredList(result: result, hiddenWaiting: 0, activeSubtasks: activeSubtasks) }
         let ids = Set(shown.map(\.id))
         let hidden = searched.filter { td in
             !ids.contains(td.id)
                 && TodoTriageLogic.triage(td, lookup: lookup, now: now, restoredAt: restored[td.id],
-                                          superseded: superseded.contains(td.id)).section == .waiting
+                                          superseded: superseded.contains(td.id), view: views[td.id]).section == .waiting
         }.count
-        return TodoFilteredList(result: result, hiddenWaiting: hidden)
+        return TodoFilteredList(result: result, hiddenWaiting: hidden, activeSubtasks: activeSubtasks)
     }
 
     /// Whether `todo` is in `filter` at `now`. The week is `calendar`'s (the calendar view's, `TodoCalendar.userCalendar`);

@@ -24,8 +24,9 @@ import (
 // as it is. What the node does stays in personad.
 
 const (
-	nodeUnitName = "personad-node.service" // systemd user unit (Linux), as scripts/deploy/node-launchd.sh names it
-	nodeLabel    = "com.persona.node"      // launchd agent (Mac), likewise
+	nodeUnitName          = "personad-node.service" // systemd user unit (Linux), as scripts/deploy/node-launchd.sh names it
+	nodeLabel             = "com.persona.node"      // launchd agent (Mac), likewise
+	smAppServiceNodeLabel = "com.persona.link.node" // bundle-backed SMAppService agent inside Persona Link.app
 )
 
 func (e *env) nodeLog() string { return filepath.Join(e.personaDir(), "node-attach.log") }
@@ -103,6 +104,19 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 	if e.goos == "windows" {
 		return link.NewTextError("link-cli.windows_node_hint", nil)
 	}
+	if e.goos == "darwin" && e.smAppServiceLoaded(smAppServiceNodeLabel) {
+		if from != "" && inAppBundle(from) && !e.hostsHubOrManager() && e.programOf(from) == programPersonaNode {
+			changed, err := placeExecutable(e.goos, from, e.personaNodeBin())
+			if err != nil {
+				return link.NewTextError("link-cli.binary_install_failed", err, i18n.Args{"path": e.personaNodeBin()})
+			}
+			if changed {
+				fmt.Fprintln(e.stdout, terminalText("link-cli.binary_installed", i18n.Args{"path": e.personaNodeBin()}))
+			}
+		}
+		fmt.Fprintln(e.stdout, terminalText("link-cli.node_service_smappservice", i18n.Args{"label": smAppServiceNodeLabel}))
+		return nil
+	}
 	file := e.nodeServiceFile()
 	if file == "" {
 		return link.NewTextError("link-cli.node_service_unsupported", nil, i18n.Args{"goos": e.goos})
@@ -129,7 +143,7 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 	}
 	if from != "" && fromProg == programPersonaNode && !e.hostsHubOrManager() && e.programOf(e.personaNodeBin()) != programPersonaNode {
 		// The device's own program, under its own name, beside a personad this computer may have.
-		if err := copyExecutable(from, e.personaNodeBin()); err != nil {
+		if _, err := placeExecutable(e.goos, from, e.personaNodeBin()); err != nil {
 			return link.NewTextError("link-cli.binary_install_failed", err, i18n.Args{"path": e.personaNodeBin()})
 		}
 		fmt.Fprintln(e.stdout, terminalText("link-cli.binary_installed", i18n.Args{"path": e.personaNodeBin()}))
@@ -145,7 +159,7 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 		if from == "" {
 			return link.NewTextError("link-cli.node_binary_required", nil, i18n.Args{"path": bin})
 		}
-		if err := copyExecutable(from, bin); err != nil {
+		if _, err := placeExecutable(e.goos, from, bin); err != nil {
 			return link.NewTextError("link-cli.binary_install_failed", err, i18n.Args{"path": bin})
 		}
 		fmt.Fprintln(e.stdout, terminalText("link-cli.binary_installed", i18n.Args{"path": bin}))
@@ -206,6 +220,15 @@ func nodeStatus(e *env) nodeState {
 	if e.goos == "windows" {
 		st.Installed = e.taskRunsNode()
 	}
+	if e.goos == "darwin" && !st.Installed && e.smAppServiceLoaded(smAppServiceNodeLabel) {
+		st.Installed = true
+		st.File = smAppServiceNodeLabel
+		st.Running = "loaded"
+		if p := e.personaNodeBin(); fileExists(p) {
+			st.Runs, st.Bin, st.HasBin = p, p, true
+		}
+		return st
+	}
 	if !st.Installed {
 		return st
 	}
@@ -263,8 +286,15 @@ func nodeCmd(e *env, args []string) error {
 		}
 		return nodeSwitch(context.Background(), e, to)
 	case "status":
+		asJSON := false
+		for _, a := range args[1:] {
+			if a != "--json" {
+				return errUsage
+			}
+			asJSON = true
+		}
 		st := nodeStatus(e)
-		if len(args) > 1 && args[1] == "--json" {
+		if asJSON {
 			enc := json.NewEncoder(e.stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(st)
@@ -303,6 +333,10 @@ func nodeCmd(e *env, args []string) error {
 			}
 			file := e.nodeServiceFile()
 			if file == "" || !fileExists(file) {
+				if e.goos == "darwin" && e.smAppServiceLoaded(smAppServiceNodeLabel) {
+					fmt.Fprintln(e.stdout, terminalText("link-cli.node_uninstall_smappservice", i18n.Args{"label": smAppServiceNodeLabel}))
+					return nil
+				}
 				fmt.Fprintln(e.stdout, terminalText("link-cli.node_uninstall_missing"))
 				return nil
 			}

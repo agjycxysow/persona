@@ -79,6 +79,25 @@ final class TokenCalendarUITests: XCTestCase {
         }
     }
 
+    /// Token counts read K / M / B in every language, never in ten-thousands or hundred-millions
+    /// (docs/design/DESIGN_SYSTEM.md "Token counts", #19301): Token Usage in Chinese, English and Japanese, light and
+    /// dark. Its attachments are the PR's screenshots.
+    @MainActor func testTokenUsageCountsInEveryLanguage() {
+        for (language, locale) in [("zh-Hans", "zh_CN"), ("en", "en_US"), ("ja", "ja_JP")] {
+            for scheme in ["light", "dark"] {
+                launch(scheme, ["-AppleLanguages", "(\(language))", "-AppleLocale", locale])
+                XCTAssertTrue(line.waitForExistence(timeout: 30), "\(language) \(scheme): no token calendar on the home")
+                line.tap()
+                let counted = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*[0-9][KMBT]( .*)?")).firstMatch
+                XCTAssertTrue(counted.waitForExistence(timeout: 10), "\(language) \(scheme): no K / M / B count on Token Usage")
+                let local = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@", "万", "亿", "億"))
+                XCTAssertEqual(local.count, 0, "\(language) \(scheme): \(local.allElementsBoundByIndex.map(\.label))")
+                shot("page \(language) \(scheme)")
+                app.terminate()
+            }
+        }
+    }
+
     /// By Project (#16530): under the totals, the demo's projects in Development and Non-development, the week's
     /// not-split part; a project opens its page, whose line reads the largest day, then a tapped one; the breakdown's
     /// folders and worktrees, computers, Agents, models and launchers. Its attachments are the PR's screenshots.

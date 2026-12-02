@@ -38,7 +38,19 @@ fun EntryProviderScope<NavKey>.settingsDetailEntries(navigator: Navigator, servi
     entry<ModelPurposeRoute> { route ->
         val machines by services.sessions.machines.collectAsState()
         ModelPurposePage(services.models.takeUnless { demo }, route.purposeId, onBack = navigator::back,
-            providers = services.providers.takeUnless { demo }, manager = route.manager, machines = machines)
+            providers = services.providers.takeUnless { demo }, manager = route.manager, machines = machines,
+            onOpenOrigin = { target ->
+                when (val parsed = parseOriginJumpTarget(target)) {
+                    is OriginJumpTarget.Purpose -> navigator.navigate(ModelPurposeRoute(parsed.id, route.manager))
+                    is OriginJumpTarget.Agent -> when (parsed.tab) {
+                        "claude" -> navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.ClaudeCode))
+                        "codex" -> navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Codex))
+                        "agy" -> navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Agy))
+                    }
+                    OriginJumpTarget.Providers -> navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.Providers))
+                    null -> Unit
+                }
+            })
     }
     entry<ExtensionRoute> { route ->
         val manager = remember(route) { ExtensionOwners.of(route.manager) }

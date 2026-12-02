@@ -153,7 +153,7 @@ it("shows and answers the linked task's current decision above the Agent compose
     id: "task1", title: "Release checks", created_at: round, updated_at: round,
     agents: [{ machine_id: "mac", session_id: "s1", linked_at: round }],
     ask: { outcome: "decide", asked_at: round, verdict: "Needs your decision", question: "How should the release proceed?",
-      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout" }, { label: "Wait for verification" }] },
+      recommend: "Try a staged rollout", options: [{ label: "Try a staged rollout", leads_to: "" }, { label: "Wait for verification", leads_to: "" }] },
   };
   let todos: Todo[] = [{ ...task, id: "task2", ask: { ...task.ask!, question: "A different task's decision" } }];
   const fallback = fetcher.getMockImplementation() as typeof fetch;
@@ -488,6 +488,20 @@ it("a Persona conversation that is not the main one has the model pill too, as t
 it("an Agent's session has its own model pill", async () => {
   await open(<ChatView mid="mac" sid="s1" inPage />);
   expect(host.querySelector("[data-model-pill]")).not.toBeNull();
+});
+
+it("a missing Agent session mounts neither model nor permission selectors", async () => {
+  getState().features = [SESSIONS_LOOKUP_FEATURE];
+  getState().conn = "online";
+  fetcher.mockImplementation((url: string) => Promise.resolve(new Response(JSON.stringify(
+    String(url).includes("/sessions?") ? { sessions: [], remove: [], has_more: false, revision: "r", total: 0 } :
+      String(url).includes("/items") ? { items: [], to_seq: 0 } : String(url).endsWith("/managers") ? currentRoster() ?? {} : {},
+  ), { status: 200, headers: { "Content-Type": "application/json" } })));
+  await act(async () => root.render(<ChatView mid="mac" sid="missing" inPage />));
+  await vi.waitFor(() => expect(host.querySelector("textarea")?.placeholder).toBe(t("chat-chatview.session_gone_placeholder")));
+  expect(host.querySelector("[data-model-pill]")).toBeNull();
+  expect(host.querySelector('[data-testid="permission-picker"]')).toBeNull();
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/models"))).toEqual([]);
 });
 
 it("the top bar is one line (#5421): a Persona conversation's has no subtitle", async () => {

@@ -65,7 +65,7 @@ test('the home badge isolates Hub and assistant scopes and reads sessions alone 
 
 test('the badge decodes each session\'s view once per row snapshot and never asks the core when all are sent',()=>{
   AgentViewCore.fallback=noCore;
-  const counted={phase:'needs_you',reason:{kind:'terminal_dialog'},counted:true,rank:0};
+  const counted={phase:'needs_you',reason:{kind:'terminal_dialog'},counted:true,rank:10};
   const make=id=>ResourceRow.from({session_id:id,machine_id:'studio',state:'idle',space_name:'review',view:counted},'session');
   const sessions=Array.from({length:80},(_,index)=>make(String(index)));
   let reads=0;
@@ -78,10 +78,10 @@ test('the badge decodes each session\'s view once per row snapshot and never ask
   assert.equal(count(),80);
   assert.equal(reads,0);
   const change=JSON.parse(sessions[0].raw);
-  change.view={phase:'done',reason:{kind:'asks',question:'Ship it?'},rank:31};
+  change.view={phase:'done',reason:{kind:'asks',question:'Ship it?'},rank:21};
   sessions[0].raw=JSON.stringify(change);
   assert.equal(count(),79);
   // Persona's own conversations are no Agents, whatever the frozen fields say.
   assert.equal(waitingAgentBadge([ResourceRow.from({session_id:'chat',machine_id:'studio',state:'needs_you',
-    view:{phase:'needs_you',reason:{kind:'terminal_dialog'},rank:1}},'session')],[],[],'group','owner',()=>false,true),0);
+    view:{phase:'needs_you',reason:{kind:'terminal_dialog'},rank:11}},'session')],[],[],'group','owner',()=>false,true),0);
 });

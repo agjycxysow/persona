@@ -200,7 +200,7 @@ export struct MachineSubscriptionCards {
           .accessibilityText(!this.sources(a) ? this.note(a) : a.plan ? words('source_plan',a.plan,this.sources(a,'、')) : words('source_named',this.sources(a,'、')))
         if (['error','failed','unreachable','rejected'].includes(a.problem)) Text(words(a.problem)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.working)
       }.alignItems(HorizontalAlign.Start).width('100%')
-      ForEach(a.liveWindows(this.now),(w:SubscriptionWindow)=>{this.windowRow(a,w)},(w:SubscriptionWindow,index:number)=>JSON.stringify([w.label,w.minutes,w.model,index]))
+      ForEach(a.liveWindows(this.now),(w:SubscriptionWindow)=>{this.windowRow(a,w)},(w:SubscriptionWindow,index:number)=> w.label + ':' + String(w.minutes) + ':' + w.model + ':' + String(index))
     }.alignItems(HorizontalAlign.Start).width('100%').opacity(a.outdated(this.now) ? 0.6 : 1)
   }
   @Builder card(g:SubscriptionProvider) {

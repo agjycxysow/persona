@@ -40,4 +40,25 @@ nonisolated enum AgentSettingOptions {
     static func name(_ option: String, key: String) -> String {
         names[key]?[option] ?? option
     }
+
+    /// Enum options shown in the native Picker, filtering recursive Orchestrator role IDs
+    /// and preserving any saved value not listed in `options` so SwiftUI never drops it.
+    static func enumOptions(for setting: APIClient.ClaudeSetting, currentValue: String?) -> [(value: String, label: String)] {
+        let isOrchestratorRole = setting.key == "orchestrator.planner" || setting.key == "orchestrator.executor"
+        var list = (setting.options ?? []).filter { option in
+            !isOrchestratorRole || !OrchestratorModelLogic.isOrchestratorModelID(option)
+        }
+        if let current = currentValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !current.isEmpty,
+           !list.contains(current) {
+            list.append(current)
+        }
+        return list.map { option in
+            let isUnlisted = !(setting.options ?? []).contains(option)
+            let label = isUnlisted
+                ? String(localized: "\(option) (current) [Model Configuration View ebda83]")
+                : name(option, key: setting.key)
+            return (value: option, label: label)
+        }
+    }
 }

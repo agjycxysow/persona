@@ -23,8 +23,8 @@ export struct WorkspacePatch {
     return line.kind==='added' || line.kind==='removed' || line.kind==='context' ? line.text.slice(1) : line.text;
   }
   private fill(kind:string):ResourceColor {
-    if (kind==='added') return this.compact ? Colors.codeAddedFill : '#182CAB69';
-    if (kind==='removed') return this.compact ? Colors.codeRemovedFill : '#1CDA5350';
+    if (kind==='added') return this.compact ? Colors.codeAddedFill : Colors.patchAddedFill;
+    if (kind==='removed') return this.compact ? Colors.codeRemovedFill : Colors.patchRemovedFill;
     if (kind==='hunk') return this.compact ? Colors.codeHunk : Colors.control;
     return Color.Transparent;
   }

@@ -219,6 +219,11 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		// sending, interrupting, answering cards and every terminal control on capabilities, the hub guards sends.
 		// What a runtime declared, never more: no terminal, no attach, cards always answerable (they are its own asks).
 		s.SourceKind, s.SourceInstanceID, s.SourceThreadID, s.ParentThreadID = proto.SourceRuntime, rt, "", ""
+		s.SetQuotaScope("") // this node owns the scope it publishes
+		if s.TurnErrorKind == proto.TurnErrorUsageLimit && !daemon && s.Launcher != "" {
+			scope := runtimeQuotaScope(rt, s.Launcher)
+			s.SetQuotaScope(scope)
+		}
 		if rt == paseoRuntimeID || rt == cindyRuntimeID || rt == t3codeRuntimeID || rt == orcaRuntimeID && !daemon {
 			// An engine host, though no terminal (#2576). Orca's chats (orcabridge.go) are its engine's too: the apps ask
 			// that engine about the chat's worktree, not the computer's default one.
@@ -258,7 +263,7 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 			A2AWakeOnSend:     caps.Send && own.A2AWakeOnSend && !sub && !s.Archived,
 			SupervisionPolicy: caps.Assistant && caps.SupervisionPolicy && !sub,
 			Close:             capBool(caps.Close), Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
-			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), Fork: caps.Fork && !sub,
+			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), EditInPlace: rewind, Fork: caps.Fork && !sub,
 			QueueEdit: capBool(caps.QueueEdit && !sub), QueueSendNow: capBool(caps.QueueSendNow && !sub),
 			Model:           capBool(caps.Modes && caps.Model && keeps(own.Model) && !strings.Contains(s.SessionID, subagentSep)),
 			PermissionModes: permissionModes}
@@ -310,6 +315,7 @@ func normalizeRuntimeRows(h *runtimeConn, list []proto.Session, preview func(id,
 		}
 		s.LastText = preview(s.SessionID, s.LastText)
 		runtimeLastText(&s)
+		s.Plan = runtimePlan(s.Plan)
 		runtimeWork(&s, agy, preview)
 		out = append(out, s)
 	}
@@ -412,6 +418,29 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		(execCwd != "" && execCwd != rawCwd && n.runtimeSessionBlocked(ix.SessionID, execCwd)) {
 		return proto.Resolution{Dismiss: true}, nil // a blocked Agent folder (agentdirs.go): handed back to the computer
 	}
+	if isAsstSession && n.assistantOrigin(assistantSid) == originInbox {
+		if ix.Kind == proto.IxQuestion {
+			return proto.Resolution{Dismiss: true}, nil
+		}
+		if ix.Kind == proto.IxPermission {
+			inboxBaseCwd := execCwd
+			badRawCwd := false
+			if rawCwd != "" {
+				var resolvedCwds []string
+				resolvedCwds, badRawCwd = n.resolveInboxBaseDir(rawCwd, sessionCwd)
+				if !badRawCwd && len(resolvedCwds) > 0 {
+					inboxBaseCwd = resolvedCwds[0]
+				}
+			}
+			if badRawCwd || (rawCwd != "" && n.inboxSecretPathDeniedWithMode(rawCwd, sessionCwd, false)) || n.inboxRuntimePermissionSecretDenied(ix.ToolName, ix.ToolInput, inboxBaseCwd) {
+				return proto.Resolution{
+					Allow:   proto.Bool(false),
+					Reason:  "inbox_secret_deny",
+					Message: "Inbox conversations cannot access credential or secret files.",
+				}, nil
+			}
+		}
+	}
 	rt := h.id()
 	// An id the runtime chose is the same when it asks again: the runtime SDK asks the next node with the same card
 	// after a hub link drop or a node restart (its interactionId helper derives it from the tool call).
@@ -457,7 +486,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		ix.Agent, ix.AgentLabel = agent, label
 	}
 	now := time.Now().UTC()
-	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText = "", "", nil, false, false, "", ""
+	ix.MachineID, ix.Screen, ix.Dialog, ix.Secret, ix.OutwardWrite, ix.DecisionClass, ix.EditableText, ix.SenderOptions, ix.DefaultSender = "", "", nil, false, false, "", "", nil, ""
 	if isAsstSession {
 		if sessionCwd != "" && execCwd != "" {
 			ix.Cwd = identity.CardCwd(sessionCwd, execCwd)
@@ -572,9 +601,10 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 	if hasRow {
 		rowMode = s.PermissionMode
 	}
+	isInbox := n.assistantOrigin(session) == originInbox
 	nonGuest := n.guestOf(session) == nil
 	nodeBypass := mode == proto.ModeBypass && (rowMode == "" || rowMode == proto.ModeBypass)
-	rowFallbackBypass := (mode == "" || mode == "auto") && rowMode == proto.ModeBypass
+	rowFallbackBypass := !isInbox && (mode == "" || mode == "auto") && rowMode == proto.ModeBypass
 	if nonGuest && (nodeBypass || rowFallbackBypass) {
 		return proto.Resolution{Allow: proto.Bool(true)}, true, nil
 	}

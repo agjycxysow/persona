@@ -83,8 +83,8 @@ describe("RunningStatusView", () => {
   it("shows the state, the time in the work summary's format and the tokens, with no speed before one is measured", () => {
     const html = render({ live: { verb: "Frosting", elapsed_s: 975, tokens_down: 22_800 }, working: true, step: tool("Bash") });
     expect(html).toContain("Bash 运行中…");
-    expect(html).toContain("16m 15s");
-    expect(html).toContain("22.8k tok");
+    expect(html).toContain("16 分 15 秒");
+    expect(html).toContain("22.8K tok");
     expect(html).toContain("data-running-tokens");
     expect(html).not.toContain("tok/s");
     expect(html).not.toContain("data-running-speed");
@@ -95,24 +95,24 @@ describe("RunningStatusView", () => {
     expect(html).toContain('data-running-status="on"');
   });
 
-  it("reads 0s, 59s, 1m 0s and 1h 0m as cindy's bar does", () => {
+  it("reads zero and 59 seconds, a minute and no seconds, and an hour as cindy's bar does, in the language's units", () => {
     const at = (elapsed_s: number) => render({ live: { verb: "Frosting", elapsed_s }, working: true });
-    expect(at(0)).toMatch(/data-running-elapsed[^>]*>0s</);
-    expect(at(59)).toMatch(/data-running-elapsed[^>]*>59s</);
-    expect(at(60)).toMatch(/data-running-elapsed[^>]*>1m 0s</);
-    expect(at(65)).toMatch(/data-running-elapsed[^>]*>1m 5s</);
+    expect(at(0)).toMatch(/data-running-elapsed[^>]*>0 秒</);
+    expect(at(59)).toMatch(/data-running-elapsed[^>]*>59 秒</);
+    expect(at(60)).toMatch(/data-running-elapsed[^>]*>1 分 0 秒</);
+    expect(at(65)).toMatch(/data-running-elapsed[^>]*>1 分 5 秒</);
     expect(at(3600)).toMatch(/data-running-elapsed[^>]*>1 小时 0 分</);
   });
 
   it("keeps its time while the chat's live work line ticks (cindy shows both; #3534's rule is gone)", () => {
     const html = render({ live: { verb: "Frosting", elapsed_s: 975 }, working: true, clock: false });
-    expect(html).toMatch(/data-running-elapsed[^>]*>16m 15s</);
+    expect(html).toMatch(/data-running-elapsed[^>]*>16 分 15 秒</);
   });
 
   it("in the Persona conversation: plain words and the time only, no tokens or speed", () => {
     const html = render({ live: { verb: "Frosting", elapsed_s: 65, tokens_down: 22_800 }, working: true, plain: true, step: tool("Read") });
     expect(html).toContain("正在读取文件…");
-    expect(html).toContain("1m 5s");
+    expect(html).toContain("1 分 5 秒");
     expect(html).not.toContain("tok");
     expect(html).not.toContain("data-running-speed");
   });
@@ -136,9 +136,9 @@ describe("RunningStatusView", () => {
     expect(html).toContain("Build release");
     expect(html).toContain('data-running-command-separator="true"> · </span>');
     expect(html).toContain("还有 2 个");
-    expect(html).toMatch(/data-running-elapsed[^>]*>3m 5s</);
-    expect(html).not.toContain("16m 15s");
-    expect(html).not.toContain("4m 5s");
+    expect(html).toMatch(/data-running-elapsed[^>]*>3 分 5 秒</);
+    expect(html).not.toContain("16 分 15 秒");
+    expect(html).not.toContain("4 分 5 秒");
     expect(html).not.toContain("tok");
     expect(html).not.toContain("data-running-speed");
     expect(html).toContain("text-ink-2");
@@ -224,7 +224,7 @@ describe("RunningStatusView", () => {
     vi.setSystemTime(new Date("2026-11-05T10:01:05Z"));
     const html = render({ live: null, working: true, startedAt: "2026-11-05T10:00:00Z" });
     expect(html).toContain("正在思考…");
-    expect(html).toContain("1m 5s");
+    expect(html).toContain("1 分 5 秒");
     expect(html).not.toContain("tok");
   });
 
@@ -233,7 +233,7 @@ describe("RunningStatusView", () => {
     expect(html).toContain("data-running-offline");
     expect(html).toContain("连接已断开");
     expect(html).toContain("Bash 运行中…");
-    expect(html).toContain("16m 15s");
+    expect(html).toContain("16 分 15 秒");
     expect(render({ live: { verb: "Frosting" }, working: true })).not.toContain("data-running-offline");
   });
 
@@ -388,7 +388,7 @@ describe("model request retries (#887)", () => {
       command: { what: "Build release", more: 0 },
     });
     expect(html).toContain("4/10");
-    expect(html).toMatch(/data-running-elapsed[^>]*>12s</);
+    expect(html).toMatch(/data-running-elapsed[^>]*>12 秒</);
     expect(html).not.toContain("Build release");
   });
 
@@ -396,7 +396,7 @@ describe("model request retries (#887)", () => {
     const live = { verb: "Frosting", elapsed_s: 975, retry_attempt: 5, retry_max: 10 };
     const html = render({ live, working: true, step: tool("Bash") });
     expect(html).toContain("Bash 运行中…");
-    expect(html).toContain("16m 15s");
+    expect(html).toContain("16 分 15 秒");
     expectNoRetry(html);
     expect(html).not.toContain("5/10");
   });
@@ -411,8 +411,74 @@ describe("the bar of an agent waiting in the background (#6045)", () => {
     expect(html).not.toContain("后台等待中");
     // a wait without words of its own still says what it is
     expect(renderToStaticMarkup(<WaitingView wait={{ what: "", more: 0 }} />)).toContain("后台等待中");
-    expect(html).toMatch(/data-running-elapsed[^>]*>1m 30s</);
+    expect(html).toMatch(/data-running-elapsed[^>]*>1 分 30 秒</);
     expect(html).not.toContain("tok");
     expect(html).not.toContain("status-breath");
+  });
+});
+
+describe("hideForegroundVerb (Route 2 zero duplication)", () => {
+  it("omits left foreground verb while keeping telemetry/interrupt when stream capsule owns foreground status, and still shows alerts/completion", () => {
+    const workingHtml = render({
+      live: { verb: "Frosting", elapsed_s: 205, tokens_down: 1200 },
+      working: true,
+      step: tool("Bash"),
+      hideForegroundVerb: true,
+      onStop: () => {},
+    });
+    expect(workingHtml).not.toContain("data-running-verb");
+    expect(workingHtml).toContain("justify-end");
+    expect(workingHtml).toContain("data-running-elapsed");
+    expect(workingHtml).toContain("3 分 25 秒");
+    expect(workingHtml).toContain("1.2K tok");
+    expect(workingHtml).toContain("Esc");
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<RunningStatusView live={{ elapsed_s: 205 }} working step={tool("Bash")} hideForegroundVerb />));
+      expect(host.querySelector("[data-running-verb]")).toBeNull();
+      act(() => root.render(<RunningStatusView live={{ elapsed_s: 205 }} working={false} done hideForegroundVerb />));
+      expect(host.querySelector("[data-running-verb]")?.textContent).toBe("已完成");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+
+    const retryHtml = render({
+      live: { retry_error: "429 Too Many Requests", retry_attempt: 1, retry_max: 5 },
+      working: true,
+      hideForegroundVerb: true,
+    });
+    expect(retryHtml).toContain("data-running-verb");
+    expect(retryHtml).toContain("1/5");
+
+    const offlineHtml = render({ live: { elapsed_s: 12 }, working: true, offline: true, step: tool("Bash"), hideForegroundVerb: true });
+    expect(offlineHtml).toContain("data-running-offline");
+    expect(offlineHtml).toContain("连接已断开");
+    expect(offlineHtml).not.toContain("连接已断开 ·");
+    expect(offlineHtml).not.toContain("data-running-verb");
+    expect(offlineHtml).not.toContain("Bash 运行中…");
+    expect(offlineHtml).not.toContain("正在思考…");
+
+    const offlineRetryHtml = render({
+      live: { retry_error: "429 Too Many Requests", retry_attempt: 1, retry_max: 5 },
+      working: true,
+      offline: true,
+      hideForegroundVerb: true,
+    });
+    expect(offlineRetryHtml).toContain("连接已断开 ·");
+    expect(offlineRetryHtml).toContain("data-running-verb");
+    expect(offlineRetryHtml).toContain("1/5");
+
+    const offlineCompactHtml = render({ live: { verb: "Compacting conversation" }, working: true, offline: true, hideForegroundVerb: true });
+    expect(offlineCompactHtml).toContain("连接已断开 ·");
+    expect(offlineCompactHtml).toContain("data-running-verb");
+    expect(offlineCompactHtml).toContain("正在压缩上下文…");
+
+    const compactHtml = render({ live: { verb: "Compacting conversation" }, working: true, hideForegroundVerb: true });
+    expect(compactHtml).toContain("data-running-verb");
+    expect(compactHtml).toContain("正在压缩上下文…");
   });
 });

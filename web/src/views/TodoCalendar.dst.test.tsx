@@ -55,7 +55,7 @@ function draw(todos: Todo[], anchor: number) {
 const column = () => host.querySelector<HTMLElement>('[data-testid="todo-calendar-column"]')!;
 const entry = (id: string) => host.querySelector<HTMLElement>(`[data-testid="todo-calendar-entry"][data-todo-id="${id}"]`)!;
 const blockTop = (id: string) => parseFloat((entry(id).parentElement as HTMLElement).style.top);
-const nowTop = () => parseFloat(column().querySelector<HTMLElement>(".border-red")!.style.top);
+const nowTop = () => parseFloat(column().querySelector<HTMLElement>('[data-testid="todo-calendar-now"]')!.style.top);
 function place(el: Element, top: number) {
   el.getBoundingClientRect = () => ({ top, bottom: top + 2000, left: 0, right: 400, width: 400, height: 2000, x: 0, y: top, toJSON() {} }) as DOMRect;
 }

@@ -64,12 +64,71 @@ export function subscribeCredentialOwner(listener: () => void): () => void {
   return () => { stop(); window.removeEventListener("storage", storage); };
 }
 
+const VIEW_TOKEN_KEY = "persona.viewToken";
+let memoryViewToken = "";
+
+/** Short-lived read-only view links issued for owner DM cards use the `jv_` prefix and never persist to localStorage. */
+export function isViewLinkToken(token: string): boolean {
+  return token.trim().startsWith("jv_");
+}
+
+export function getTemporaryViewToken(): string {
+  if (memoryViewToken) return memoryViewToken;
+  try {
+    const stored = typeof sessionStorage === "undefined" ? "" : (sessionStorage.getItem(VIEW_TOKEN_KEY) ?? "");
+    if (stored && isViewLinkToken(stored)) {
+      memoryViewToken = stored;
+      return stored;
+    }
+  } catch {
+    // blocked sessionStorage falls back to in-memory only
+  }
+  return "";
+}
+
+export function setTemporaryViewToken(token: string) {
+  const next = token.trim();
+  if (!next || !isViewLinkToken(next)) {
+    clearTemporaryViewToken();
+    return;
+  }
+  if (next !== getTemporaryViewToken()) clearFeedCache();
+  memoryViewToken = next;
+  try {
+    if (typeof sessionStorage !== "undefined") sessionStorage.setItem(VIEW_TOKEN_KEY, next);
+  } catch {
+    // blocked sessionStorage keeps the token in memory for the current view only
+  }
+  credentialOwner();
+}
+
+export function clearTemporaryViewToken() {
+  const had = Boolean(memoryViewToken);
+  memoryViewToken = "";
+  try {
+    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(VIEW_TOKEN_KEY);
+  } catch {
+    // ignore blocked storage
+  }
+  if (had) {
+    clearFeedCache();
+    credentialOwner();
+  }
+}
+
+/** A persisted sign-in still wins over a view link. The tab's view link is checked first, so a page without one reads no
+ *  persisted credentials: the store asks this when it is imported, also where no localStorage exists (tests under Node). */
+export function isTemporaryViewSession(): boolean {
+  return Boolean(getTemporaryViewToken()) && !storedCredentials().token;
+}
+
 export function getToken(): string {
-  return storedCredentials().token;
+  return storedCredentials().token || getTemporaryViewToken();
 }
 
 export function setToken(token: string, tokenId?: string) {
   if (token !== getToken() || !token) clearFeedCache();
+  if (!token) clearTemporaryViewToken();
   storeCredentials(token, tokenId);
   credentialOwner();
 }
@@ -77,6 +136,7 @@ export function setToken(token: string, tokenId?: string) {
 /** A successful sign-in is a new owner even if the hub returned the same token. */
 export function setPairedToken(token: string, tokenId?: string) {
   credentialOwner();
+  clearTemporaryViewToken();
   storeCredentials(token, tokenId);
   const shared = renewCredentialEpoch();
   clearFeedCache();
@@ -128,6 +188,11 @@ export function handleUnauthorized(fn: () => void): () => void {
   return before;
 }
 
+/** Trigger the registered unauthorized handler (e.g., when a temporary read-only WebSocket closes with 4001). */
+export function notifyUnauthorized(): void {
+  onUnauthorized();
+}
+
 /**
  * Who this page is to the hub: the platform and version its socket's client_hello names, and every request's
  * X-Persona-Client and X-Persona-Features. X-Persona-Client-Instance names this tab and matches client_hello.instance,
@@ -149,7 +214,7 @@ export const CLIENT_VERSION = "1";
  */
 export const CLIENT_PONG_TIMEOUT = 45;
 // Keep the socket replay features at 4–6 so the store can reuse them without repeating their strings.
-export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "approval_mirrors", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views"];
+export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "approval_mirrors", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views", "counts_view"];
 
 // A read the hub has not answered by then fails instead of loading forever (#4492): a restarting hub, a stuck node or a
 // half-dead network. Longer than the hub's own cut-offs for asking a computer (30–40 s), so when the hub has an error
@@ -565,6 +630,10 @@ function hubWorded(e: ApiError): boolean {
 
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
+    // Prefer the hub's localized, computer-named explanation when provided (5xx computer calls & mode refusals),
+    // keeping HTTP status and X-Request-Id as secondary detail on 5xx.
+    const um = typeof e.body.user_message === "string" ? e.body.user_message.trim() : "";
+    if (um) return e.status >= 500 && e.status < 600 ? `${um} (HTTP ${e.status}${e.requestId ? `, ${e.requestId}` : ""})` : um;
     const business = businessFailureText(e);
     if (business) return business;
     // Keep both the status and the original reason for diagnostics and existing error-specific explanations.

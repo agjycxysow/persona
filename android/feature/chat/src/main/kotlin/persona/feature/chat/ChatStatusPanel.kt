@@ -17,16 +17,16 @@ import persona.core.contracts.resultUnknown
 import persona.core.designsystem.*
 
 /**
- * Whether an outbox bubble in [ChatPageReaderContent] already renders its own sending indicator: Glass's [OutboxBubble]
- * clock mark for [DeliveryState.Queued] / [DeliveryState.Sending], or Brief / Board's [OutboxStatus]
- * [PendingStatus.Sending] badge.
+ * Whether an outbox bubble in [ChatPageReaderContent] already renders its own immediate sending badge: Brief / Board's
+ * [OutboxStatus] [PendingStatus.Sending] badge. Glass delays its outer sending clock by 500ms, so Glass keeps the
+ * immediate status line as the single home for "Sending..." and hands off in place to "Processing...".
  */
 internal fun outboxShowsSendingIndicator(
     deliveryState: DeliveryState,
     receipt: MessageSendReceipt?,
     glass: Boolean,
 ): Boolean = if (glass && drawsAsPendingBubble(deliveryState)) {
-    outboxMark(deliveryState) == OutboxMark.Sending
+    false
 } else {
     deliveryState.pendingStatus == PendingStatus.Sending ||
         (deliveryState.pendingStatus == null && receipt?.state == "sending")
@@ -50,10 +50,10 @@ internal fun assistantChatFooterStatus(
         val receipt = sendReceipts.lastOrNull { it.clientMessageId == message.clientMessageId }
         outboxShowsSendingIndicator(deliveryState, receipt, glass)
     }
-    val effective = if (hasSendingBubble) status.copy(submitting = false) else status
-    val show = effective.submitting ||
-        (effective.processing && keptMessages.none { it.hasDeliveryReason }) ||
-        (effective.unconfirmed && sendReceipts.isNotEmpty())
+    val showProcessing = status.processing && keptMessages.none { it.hasDeliveryReason }
+    val showUnconfirmed = status.unconfirmed && sendReceipts.isNotEmpty()
+    val effective = if (hasSendingBubble || showProcessing || showUnconfirmed) status.copy(submitting = false) else status
+    val show = effective.submitting || showProcessing || showUnconfirmed
     return effective.takeIf { show }
 }
 
@@ -69,8 +69,8 @@ internal fun OutboxStatus(
         val pending = message.state.pendingStatus
         if (pending != null) PendingBadge(pending, reason = message.refusalReason())
         else if (receipt?.state == "sending") PendingBadge(PendingStatus.Sending)
-        else Text(stringResource(R.string.chat_delivery_delivered_waiting), style = PersonaTheme.type.caption,
-            color = PersonaTheme.palette.ink2)
+        else Text(stringResource(persona.core.designsystem.R.string.designsystem_message_processing),
+            style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
         if (onAction != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             if (message.state.allows(DeliveryAction.Cancel)) {

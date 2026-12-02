@@ -3,9 +3,11 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -68,11 +71,19 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
 	agent := n.launcherAgent(ctx, name)
+	if modelRunLauncherPurpose(ctx) && agent == agyAgent {
+		return n.agyModelRunCheck(ctx, name, model, prompts.RenderLauncherCheck())
+	}
 	if argv, ok := n.codexArgv(name); ok && n.codexOnSharedDaemon(argv) {
 		// codex exec runs in its own process and passes while a start, which joins the shared daemon, cannot.
 		if err := codexDaemonSocketGone(n.codexHome()); err != nil {
 			return proto.LauncherCheck{Agent: "codex", Error: err.Error()}
 		}
+	}
+	// Zero-model-request login pre-check for native sign-in channels (claude, codex, agy): when local credentials are
+	// absent, return NotLoggedIn immediately without spawning a CLI model request or runtime probe.
+	if pre, done := n.nativeLoginPrecheck(ctx, name, o); done {
+		return pre
 	}
 	dir, err := os.MkdirTemp("", launcherCheckDir)
 	if err != nil {
@@ -94,6 +105,10 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	}
 	if h != nil {
 		if result, handled := n.runtimeLauncherCheck(ctx, h, name, dir, prompt, model); handled {
+			h.mu.Lock()
+			runtime := h.hello.Runtime
+			h.mu.Unlock()
+			result.QuotaScope = runtimeQuotaScope(runtime, name)
 			return result
 		}
 	}
@@ -171,6 +186,14 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		text, err = run("")
 	}
 	res := proto.LauncherCheck{Agent: agent, Millis: int(time.Since(start).Milliseconds()), AssistantTurn: turn.on}
+	if _, managed := n.managedLauncher(name); !managed && !turn.on {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				res.QuotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		// What it printed before the time ran out usually names the cause (an upstream 401 or 402, a proxy that
 		// refuses, a host that does not resolve); with nothing printed, how the command ended (#5951).
@@ -215,6 +238,133 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	if res.Error == "" && err != nil {
 		res.Error = clipText(redactCheck(err.Error()), 400)
 	}
+	return res
+}
+
+// agyRuntimeGOOS is overridden in tests to exercise macOS Keychain behavior on Linux.
+var agyRuntimeGOOS = runtime.GOOS
+
+// nativeLoginPrecheck checks local sign-in state for native channels (claude, codex, agy) without sending any model
+// request. It only short-circuits when local credentials are definitely absent; unknown/ambiguous states fail open to
+// the normal check.
+func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherCheckOpts) (proto.LauncherCheck, bool) {
+	if o.assistantTurn {
+		return proto.LauncherCheck{}, false
+	}
+	if _, managed := n.managedLauncher(name); managed {
+		return proto.LauncherCheck{}, false
+	}
+	switch name {
+	case "claude":
+		st, err := n.claudeAuthStatus(ctx, "claude")
+		if err == nil && st.State == proto.ClaudeNotLoggedIn {
+			return proto.LauncherCheck{OK: false, Agent: "claude", NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	case "codex":
+		st, missing := codexLoginStatusDetail(ctx, proto.OwnServiceState{Agent: "codex"})
+		if st.Known && !st.Own && !missing {
+			return proto.LauncherCheck{OK: false, Agent: "codex", NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	case agyAgent:
+		if n.agyNativeNotLoggedIn() {
+			return proto.LauncherCheck{OK: false, Agent: agyAgent, NotLoggedIn: true, Error: "not logged in"}, true
+		}
+	}
+	return proto.LauncherCheck{}, false
+}
+
+// agyNativeNotLoggedIn reports whether Antigravity's native local credentials (antigravity-oauth-token file and, on
+// macOS, login-keychain item, matching integrations/antigravity/lib/sign-in.js) are confirmed absent.
+func (n *Node) agyNativeNotLoggedIn() bool {
+	if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("GOOGLE_API_KEY") != "" {
+		return false
+	}
+	agyDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CLI_CONFIG_DIR"))
+	if agyDir == "" {
+		if n.home == "" {
+			return false
+		}
+		agyDir = filepath.Join(n.home, ".gemini", "antigravity-cli")
+	}
+	info, err := os.Stat(filepath.Join(agyDir, "antigravity-oauth-token"))
+	if err == nil && info.Size() > 0 {
+		return false
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if agyRuntimeGOOS == "darwin" {
+		return agyKeychainStampFn() == "keychain:none"
+	}
+	return true
+}
+
+// agyModelRunCheck probes an Antigravity launcher through the isolated model.run path (HOME=isoHome, strict zero-tool
+// settings) so background model_config.* tests expose wrapper or isolation failures instead of returning a false
+// positive from an unisolated interactive probe.
+func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string) proto.LauncherCheck {
+	_, managed := n.managedLauncher(name)
+	rt := n.runtimeOf(name)
+	builtinAgyBacked := false
+	quotaScope := ""
+	if rt != nil && !managed {
+		if !n.isBuiltinAgyRuntime(rt) {
+			return proto.LauncherCheck{
+				Agent: agyAgent,
+				Error: fmt.Sprintf("%s runs on runtime %s, which can't answer model.run requests", name, rt.label()),
+			}
+		}
+		builtinAgyBacked = true
+		rt.mu.Lock()
+		runtimeName := rt.hello.Runtime
+		rt.mu.Unlock()
+		quotaScope = runtimeQuotaScope(runtimeName, name)
+	} else if !managed {
+		for _, l := range launcherQuotaScopes(n.cachedLaunchers()) {
+			if l.Name == name {
+				quotaScope = l.QuotaScope
+				break
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
+	defer cancel()
+	timedOut := &rpc.Error{
+		Code:    proto.CodeModelRunTimeout,
+		Message: fmt.Sprintf("no answer in %s", launcherCheckTimeout.Round(time.Second)),
+	}
+	start := time.Now()
+	ans, err := n.modelRunAgy(ctx, proto.ModelRunParams{
+		Launcher: name,
+		Model:    model,
+		Prompt:   prompt,
+	}, builtinAgyBacked, timedOut)
+	res := proto.LauncherCheck{
+		Agent:      agyAgent,
+		QuotaScope: quotaScope,
+		Millis:     int(time.Since(start).Milliseconds()),
+	}
+	if err != nil {
+		if errors.Is(err, timedOut) || ctx.Err() != nil {
+			res.Error = timedOut.Message
+			return res
+		}
+		msg := strings.TrimPrefix(err.Error(), "model.run: ")
+		res.Error = checkOutput(msg)
+		if res.Error == "" {
+			res.Error = clipText(redactCheck(msg), 400)
+		}
+		return res
+	}
+	answer := clipText(textfmt.StripTerminalEscapes(ans.Text), 200)
+	if answer == "" {
+		res.Error = "empty answer"
+		return res
+	}
+	res.OK = true
+	res.Model = ans.Model
+	res.Answer = answer
 	return res
 }
 

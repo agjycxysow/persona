@@ -360,7 +360,7 @@ fun HubCard(
  * mark without a number (extensions' badges that are words, not counts).
  */
 @Immutable
-data class NavItem(val key: String, val label: String, val icon: PhIcon, val badge: Int = 0, val badgeText: String? = null, val dot: Boolean = false)
+data class NavItem(val key: String, val label: String, val icon: PhIcon, val badge: Int = 0, val badgeText: String? = null, val dot: Boolean = false, val groupId: String? = null, val groupTitle: String? = null, val iconHue: JHue? = null)
 
 /** Primary home navigation above the page; all auxiliary destinations belong to the sidebar. */
 @OptIn(ExperimentalMaterial3Api::class)

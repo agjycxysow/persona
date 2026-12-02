@@ -73,6 +73,9 @@ type Devices interface {
 	// UsageGatewayAccounts is the account-pool gateways' account list as last read (proto.GatewayAccounts), for a
 	// gateway pool's headroom when its accounts carry no window numbers (candidate_headroom.go). Never reads a gateway.
 	UsageGatewayAccounts() proto.GatewayAccounts
+	// UsageGatewaySourceForURL returns the unique enabled gateway usage source id whose configured URL matches
+	// baseURL, for mapping launchers with custom ANTHROPIC_BASE_URL to their gateway pool without exposing URLs/keys.
+	UsageGatewaySourceForURL(baseURL string) (string, bool)
 	// GatewayRetryAt uses a bound, complete gateway inventory with fresh account observations. Zero means no hold.
 	GatewayRetryAt(source, provider string, now time.Time) time.Time
 	// Follow has the node send the manager a session's items and text as they are made (on), or stop.
@@ -157,7 +160,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 			}
 			p.Decision, p.Source = legacy.Decision, legacy.Source
 		}
-		caller := &outsideCaller{key: "node:" + machine, kind: "script", name: p.Source}
+		caller := &outsideCaller{key: "node:" + machine, kind: assistantwire.OutsideDecisionSourceKindScript, name: p.Source}
 		rec, inserted, err := s.raiseOutsideDecision(ctx, caller, p.Decision)
 		if err != nil {
 			return outsideErrorReply(err), true, nil
@@ -168,7 +171,7 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
 			return assistantwire.OutsideDecisionReply{Code: "invalid_decision", Error: "a decision id is required"}, true, nil
 		}
-		caller := &outsideCaller{key: "node:" + machine, kind: "script", name: machine}
+		caller := &outsideCaller{key: "node:" + machine, kind: assistantwire.OutsideDecisionSourceKindScript, name: machine}
 		var rec *outsideDecision
 		var err error
 		if method == assistantwire.DecisionGetMethod.Name {

@@ -34,6 +34,7 @@ struct SettingsAgentView: View {
                 Text("Agent tools and automation for this assistant's computers.")
             }
             AgentHerdrTabNameSection()
+            AgentQuietIntroducedUnreadSection()
         }
         .themedGroupedPage()
         .detailTitle(String(localized: "Agent"))
@@ -43,58 +44,38 @@ struct SettingsAgentView: View {
 
 /// Settings › Agent › "Use the tab name as the session name" (#13899): mirrors Web `AgentsDisplayRow` and
 /// Android `AgentHerdrTabNameSetting`. Hidden on older hubs (when `use_herdr_tab_name` is absent) and in Demo Mode.
-struct AgentHerdrTabNameSection: View {
+private struct AgentDisplaySwitchSection: View {
     @Environment(AppModel.self) private var model
-
-    private var store: AgentsDisplayStore? {
-        guard !model.isDemo else { return nil }
-        return model.hub?.agentsDisplay
-    }
-
+    let title: String, symbol: String, accessibilityID: String, savingText: String, savingID: String, retryID: String, footer: String
+    let refreshOnAppear: Bool
+    let value: (AgentsDisplayStore) -> Bool?, saving: (AgentsDisplayStore) -> Bool, error: (AgentsDisplayStore) -> String?
+    let set: (AgentsDisplayStore, Bool) async -> Void, retry: (AgentsDisplayStore) async -> Void
+    private var store: AgentsDisplayStore? { model.isDemo ? nil : model.hub?.agentsDisplay }
     var body: some View {
         Group {
-            if let store, let enabled = store.useHerdrTabName {
+            if let store, let enabled = value(store) {
                 Section {
-                    SettingsSwitchRow(
-                        title: String(localized: "Use the tab name as the session name"),
-                        symbol: Theme.Icon.terminal,
-                        tint: Theme.accent,
-                        accessibilityID: "settings-use-herdr-tab-name",
-                        isOn: Binding(
-                            get: { enabled },
-                            set: { next in Task { await store.setUseHerdrTabName(next) } }
-                        )
-                    )
-                    .disabled(store.saving)
-                    if store.saving {
-                        HStack(spacing: Theme.Space.s) {
-                            ProgressView()
-                            Text("Saving session naming preference…")
-                                .font(Theme.Font.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityIdentifier("settings-herdr-tab-name-saving")
+                    SettingsSwitchRow(title: title, symbol: symbol, tint: Theme.accent, accessibilityID: accessibilityID, isOn: Binding(get: { enabled }, set: { next in Task { await set(store, next) } })).disabled(saving(store))
+                    if saving(store) { HStack(spacing: Theme.Space.s) { ProgressView(); Text(savingText).font(Theme.Font.caption).foregroundStyle(.secondary) }.accessibilityIdentifier(savingID) }
+                    if let err = error(store) {
+                        Label(err, systemImage: Theme.Icon.error).font(Theme.Font.caption).foregroundStyle(Theme.danger)
+                        Button("Retry [Components b8784c]") { Task { await retry(store) } }.formButton().lineLimit(1).disabled(saving(store)).accessibilityIdentifier(retryID)
                     }
-                    if let error = store.error {
-                        Label(error, systemImage: Theme.Icon.error)
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.danger)
-                        Button("Retry [Components b8784c]") {
-                            Task { await store.retry() }
-                        }
-                        .formButton()
-                        .lineLimit(1)
-                        .disabled(store.saving)
-                        .accessibilityIdentifier("settings-herdr-tab-name-retry")
-                    }
-                } footer: {
-                    Text("Shows the name of the tab the agent runs in. Syncs across your devices.")
-                }
+                } footer: { Text(footer) }
             }
-        }
-        .task(id: model.hub?.group) {
-            await store?.refresh()
-        }
+        }.task(id: refreshOnAppear ? model.hub?.group : nil) { if refreshOnAppear { await store?.refresh() } }
+    }
+}
+
+struct AgentHerdrTabNameSection: View {
+    var body: some View {
+        AgentDisplaySwitchSection(title: String(localized: "Use the tab name as the session name"), symbol: Theme.Icon.terminal, accessibilityID: "settings-use-herdr-tab-name", savingText: String(localized: "Saving session naming preference…"), savingID: "settings-herdr-tab-name-saving", retryID: "settings-herdr-tab-name-retry", footer: String(localized: "Shows the name of the tab the agent runs in. Syncs across your devices."), refreshOnAppear: true, value: \.useHerdrTabName, saving: \.saving, error: \.error, set: { await $0.setUseHerdrTabName($1) }, retry: { await $0.retry() })
+    }
+}
+
+struct AgentQuietIntroducedUnreadSection: View {
+    var body: some View {
+        AgentDisplaySwitchSection(title: String(localized: "Quiet Agent-introduced sessions"), symbol: Theme.Icon.mute, accessibilityID: "settings-hide-agent-introduced-unread", savingText: String(localized: "Saving Unread noise setting…"), savingID: "settings-hide-agent-introduced-unread-saving", retryID: "settings-hide-agent-introduced-unread-retry", footer: String(localized: "Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices."), refreshOnAppear: false, value: \.hideAgentIntroducedUnread, saving: \.savingHideAgentIntroducedUnread, error: \.hideAgentIntroducedUnreadError, set: { await $0.setHideAgentIntroducedUnread($1) }, retry: { await $0.retryHideAgentIntroducedUnread() })
     }
 }
 

@@ -89,6 +89,8 @@ def gen_ts(defs: dict[str, Def], calls: list[Call] | None = None, header: list[s
             elif f.doc:
                 lines += ["  /**"] + comment("   * ", f.doc) + ["   */"]
             typ = json.dumps(f.literal) if f.literal is not None else ttype(f.type)
+            if f.nullable:
+                typ += " | null"
             lines.append(f"  {f.name}{'' if f.required else '?'}: {typ};")
         return lines
 

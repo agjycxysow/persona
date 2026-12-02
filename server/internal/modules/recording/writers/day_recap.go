@@ -33,12 +33,12 @@ func (e *engine) askDayRecap(r *Recording) error {
 	if r.Chars == 0 {
 		return ErrRecordingIncomplete
 	}
-	if err := e.Store.retryRecapNotes(r.ID); err != nil {
+	if err := e.Store.retryRecapNotes(string(r.ID)); err != nil {
 		return err
 	}
 	r.RecapAsks++
 	armRecap(r, RecapDueAsked, e.now())
-	return e.Store.putEntity(KindRecording, r.ID, r, &r.Tagging, false)
+	return e.Store.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
 }
 
 // putRecap writes recap.md of recording id, summary.md from its summary (none while it is blank), then recap.json,
@@ -118,20 +118,20 @@ func (s *store) mendRecapFiles(r *Recording) error {
 	if s.readOnly {
 		return nil
 	}
-	rc, err := s.readRecap(r.ID)
+	rc, err := s.readRecap(string(r.ID))
 	if err != nil {
 		return nil // none (one that cannot be read shows nothing either)
 	}
-	md, _ := os.ReadFile(s.path(KindRecording, r.ID, recapMarkdown))
+	md, _ := os.ReadFile(s.path(KindRecording, string(r.ID), recapMarkdown))
 	mdOK := string(md) == strings.TrimSpace(rc.Markdown)+"\n"
 	sumOK := r.Trimmed()
 	if !sumOK {
-		sum, err := os.ReadFile(s.path(KindRecording, r.ID, "summary.md"))
+		sum, err := os.ReadFile(s.path(KindRecording, string(r.ID), "summary.md"))
 		sumOK = rc.Summary == "" && os.IsNotExist(err) || rc.Summary != "" && err == nil && string(sum) == strings.TrimSpace(rc.Summary)+"\n"
 	}
 	if !sumOK {
 		s.metaMu.Lock()
-		sumOK, err = s.summaryLocked(r.ID)
+		sumOK, err = s.summaryLocked(string(r.ID))
 		s.metaMu.Unlock()
 		if err != nil {
 			return err
@@ -141,12 +141,12 @@ func (s *store) mendRecapFiles(r *Recording) error {
 	case mdOK && sumOK:
 		return nil
 	case sumOK:
-		_, err := s.recapFilesLocked(r.ID, func() error {
-			return s.writeFile(s.path(KindRecording, r.ID, recapMarkdown), []byte(strings.TrimSpace(rc.Markdown)+"\n"))
+		_, err := s.recapFilesLocked(string(r.ID), func() error {
+			return s.writeFile(s.path(KindRecording, string(r.ID), recapMarkdown), []byte(strings.TrimSpace(rc.Markdown)+"\n"))
 		})
 		return err
 	}
-	_, err = s.putRecap(r.ID, rc)
+	_, err = s.putRecap(string(r.ID), rc)
 	return err
 }
 
@@ -161,7 +161,7 @@ func (s *store) mendRecapFiles(r *Recording) error {
 // (readable or not).
 func (e *engine) repairDayRecap(r *Recording, u *RecordingUpload) (recapped bool, err error) {
 	st := e.Store
-	rc, err := st.readRecap(r.ID)
+	rc, err := st.readRecap(string(r.ID))
 	if err != nil {
 		// None, or one that cannot be read (nothing of it is shown either): only a recap written before counts.
 		return r.RecapVersion > 0, nil
@@ -176,7 +176,7 @@ func (e *engine) repairDayRecap(r *Recording, u *RecordingUpload) (recapped bool
 			}
 		}
 		rc.Markdown = renderDayRecap(rc, u.StartedAt, zone)
-		if _, err := st.putRecap(r.ID, rc); err != nil {
+		if _, err := st.putRecap(string(r.ID), rc); err != nil {
 			return true, err
 		}
 		r.RecapVersion = rc.Version
@@ -352,7 +352,7 @@ func (e *engine) SetDayRecapTodos(rawID string, version int, confirmed []Minutes
 		}
 	}
 	if remembered {
-		if err := st.putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+		if err := st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 			return nil, err
 		}
 	}

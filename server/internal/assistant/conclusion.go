@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -40,8 +41,11 @@ func decideAsk(a *acceptAsk) bool { return a.Conclusion && a.Outcome == outcomeD
 func verdictText(l i18n.Lang, a *acceptAsk, delivery *TodoDelivery) string {
 	label := i18n.T(l, "assistant-reports.verdict_"+cmp.Or(a.Outcome, outcomeDone))
 	reason := a.Reason
-	if !a.Conclusion {
+	switch {
+	case !a.Conclusion:
 		reason = verifyReason(l, delivery)
+	case decideAsk(a):
+		reason, _ = decisionHeadlineAndDetail(a)
 	}
 	if reason == "" {
 		return label
@@ -136,9 +140,14 @@ func acceptedNote(l i18n.Lang, a *acceptAsk) string {
 	return i18n.T(l, "assistant-reports.accepted")
 }
 
-// conclusionCard is a conclusion's card: the verdict line, the recommended option of a decision, the link, and the button
-// ("Got it", or for a decision "Take the recommendation"); once passed, what came of it instead of the button.
+// conclusionCard is a conclusion's card: for non-decision outcomes, the verdict line, the link, and "Got it";
+// for decisions (outcomeDecide), a dedicated decision header/tag, concise first-screen headline and compact
+// options (strictly bounded so primary buttons stay in the mobile first screen), and a collapsed detail panel
+// holding evidence_detail, verification metrics, raw URLs, and full source/request context.
 func (s *Service) conclusionCard(ctx context.Context, t Todo, a acceptAsk) *botcard.Card {
+	if decideAsk(&a) {
+		return s.decisionConclusionCard(ctx, t, a)
+	}
 	l := s.botLang(ctx)
 	title := s.feishuDirection(ctx, t, s.feishuDirections(ctx)) + i18n.T(l, "assistant-reports.verdict_title", i18n.Args{"task": clip(oneLine(t.Title), 30)})
 	color := botcard.Green
@@ -147,33 +156,19 @@ func (s *Service) conclusionCard(ctx context.Context, t Todo, a acceptAsk) *botc
 		color = botcard.Grey
 	case a.Outcome == outcomeCannot:
 		color = botcard.Red
-	case a.Outcome == outcomeDecide:
-		color = botcard.Orange
 	}
 	delivery := currentDelivery(t)
 	c := botcard.NewCard(title, color, clip(oneLine(verdictText(l, &a, delivery)), decisionSummaryMaxRunes)).Tag(i18n.T(l, "assistant-reports.tag_conclusion"), botcard.Neutral)
 	// The goal, where it is now (with how far the work went out) and the evidence below (#3218).
 	now := botcard.EscapeMarkdown(verdictText(l, &a, delivery))
-	if live := liveText(l, s.todoStages(ctx)[t.ID]); live != "" && a.Outcome != outcomeDecide {
+	if live := liveText(l, s.todoStages(ctx)[t.ID]); live != "" {
 		now += " · " + botcard.EscapeMarkdown(live)
 	}
 	c.Markdown(i18n.T(l, "assistant-reports.goal_head", i18n.Args{"goal": botcard.EscapeMarkdown(clip(oneLine(t.Title), 80)), "now": now}))
-	if r := recommendText(l, &a); r != "" {
-		c.Markdown(botcard.EscapeMarkdown(r))
-	}
 	// The criteria and how each ended stay on the task's page, not on the card (#10380): the card leads with the result,
 	// and names only what was not met, so a shortfall is never hidden behind "Done".
-	if a.Outcome != outcomeDecide {
-		if line := notMetLine(l, s.resultOfTodo(t.ID)); line != "" {
-			c.Markdown(line)
-		}
-	}
-	if d := a.deadlineText(l, s.location(ctx), time.Now(), t.Agents); d != "" && decideAsk(&a) && a.AcceptedAt.IsZero() && a.AgentReply == nil {
-		c.Markdown(botcard.EscapeMarkdown(d))
-	}
-	// Self-contained (#3804): where it came from and stands, what each option leads to, what waiting costs.
-	for _, line := range decisionLines(l, s.location(ctx), &a) {
-		c.Markdown(botcard.EscapeMarkdown(line))
+	if line := notMetLine(l, s.resultOfTodo(t.ID)); line != "" {
+		c.Markdown(line)
 	}
 	if a.Link != "" {
 		c.Markdown(i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(a.Link, 80)) + "](" + a.Link + ")"}))
@@ -181,44 +176,293 @@ func (s *Service) conclusionCard(ctx context.Context, t Todo, a acceptAsk) *botc
 	if !a.AcceptedAt.IsZero() {
 		return c.Note(acceptedNote(l, &a))
 	}
-	// One row: the primary answer, the first other option of a decision, and a "more" menu with the rest — the other
-	// options, the fixed answers for a decision they cannot answer as it is (decision.go), the link.
+	bs := []botcard.Button{botcard.Btn(i18n.T(l, "assistant-reports.verdict_ack"), botcard.Primary, map[string]any{"a": "accept", "id": t.ID})}
+	if b := safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), strings.TrimSpace(a.Link)); b != nil {
+		bs = append(bs, b)
+	}
+	c.Buttons(bs...)
+	return c.Note(i18n.T(l, "assistant-reports.verdict_reply_hint"))
+}
+
+// decisionConclusionCard builds a Feishu/Lark decision card with distinct decision header/tag,
+// a first-screen body bounded to <= decisionCardFirstScreenMaxRunes before the action buttons,
+// and a native collapsed botcard.Collapsible panel for evidence_detail, full option details,
+// historical request context, and raw evidence URLs.
+func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAsk) *botcard.Card {
+	l := s.botLang(ctx)
+	loc := s.location(ctx)
+	title := s.feishuDirection(ctx, t, s.feishuDirections(ctx)) + i18n.T(l, "assistant-reports.decision_title", i18n.Args{"task": clipWordSafe(oneLine(t.Title), 28)})
+	color, tagColor := botcard.Orange, botcard.Orange
+	if !a.AcceptedAt.IsZero() {
+		color, tagColor = botcard.Grey, botcard.Neutral
+	}
+	delivery := currentDelivery(t)
+	c := botcard.NewCard(title, color, clipWordSafe(oneLine(verdictText(l, &a, delivery)), decisionSummaryMaxRunes)).
+		Tag(i18n.T(l, "assistant-reports.tag_decision"), tagColor)
+
+	headline, evidenceDetail := decisionHeadlineAndDetail(&a)
+	labelPrefix := i18n.T(l, "assistant-reports.verdict_decide")
+	formatVerdict := func(h string) string {
+		if h == "" {
+			return labelPrefix
+		}
+		return i18n.T(l, "assistant-reports.verdict_line", i18n.Args{"verdict": labelPrefix, "reason": h})
+	}
+	fullVerdict := formatVerdict(headline)
+
+	minOptRunes := 0
+	if len(a.Options) > 0 {
+		minOptRunes = utf8.RuneCountInString(strings.Join(formatDecisionOptionsShort(l, &a, 24), "\n"))
+	} else if r := recommendText(l, &a); r != "" {
+		minOptRunes = utf8.RuneCountInString(r)
+	}
+
+	headlineShare := decisionCardFirstScreenMaxRunes
+	if minOptRunes > 0 {
+		headlineShare = max(110, decisionCardFirstScreenMaxRunes-min(minOptRunes, 90))
+	}
+	verdictLine := fullVerdict
+	if utf8.RuneCountInString(verdictLine) > headlineShare {
+		prefixOverhead := utf8.RuneCountInString(formatVerdict("x")) - 1
+		headBudget := max(20, headlineShare-prefixOverhead)
+		shortHead, headRest := splitDecisionText(headline, headBudget)
+		verdictLine = formatVerdict(shortHead)
+		if headRest != "" {
+			evidenceDetail = appendDecisionDetail(headRest, evidenceDetail)
+		}
+	}
+	c.Markdown(botcard.EscapeMarkdown(verdictLine))
+	remaining := decisionCardFirstScreenMaxRunes - utf8.RuneCountInString(verdictLine)
+
+	optionsNeedDetail := hasOptionLeadsOverflow(&a)
+	var clippedRecommend string
+	if len(a.Options) > 0 && remaining > 0 {
+		optBlock, trimmed := fitDecisionOptions(l, &a, remaining)
+		optionsNeedDetail = optionsNeedDetail || trimmed
+		if optBlock != "" {
+			c.Markdown(botcard.EscapeMarkdown(optBlock))
+			remaining -= utf8.RuneCountInString(optBlock)
+		}
+	} else if r := recommendText(l, &a); r != "" && remaining > 0 {
+		line := r
+		if utf8.RuneCountInString(line) > remaining {
+			line = clipWordSafe(line, remaining)
+			clippedRecommend = r
+		}
+		if line != "" {
+			c.Markdown(botcard.EscapeMarkdown(line))
+			remaining -= utf8.RuneCountInString(line)
+		}
+	}
+
+	var deadlineLine string
+	if a.AcceptedAt.IsZero() {
+		if d := a.deadlineText(l, loc, time.Now(), t.Agents); d != "" && a.AgentReply == nil {
+			deadlineLine = d
+		} else if (neverDefault(a.WhyOwner) || optionFollowUpMessage(&a, 0) != nil || a.OutsideID != "" && !a.DefaultAllowed) && a.Deadline.IsZero() {
+			deadlineLine = i18n.T(l, "assistant-reports.decision_never_default")
+		}
+	}
+	var costLine string
+	if a.CostOfWaiting != "" {
+		costLine = i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": a.CostOfWaiting})
+	}
+	originShort := decisionOriginShort(l, loc, &a)
+
+	var metaParts []string
+	tryMeta := func(line string) bool {
+		if line == "" {
+			return false
+		}
+		sep := 0
+		if len(metaParts) > 0 {
+			sep = 3 // " · "
+		}
+		need := utf8.RuneCountInString(line) + sep
+		if need <= remaining {
+			metaParts = append(metaParts, botcard.EscapeMarkdown(line))
+			remaining -= need
+			return true
+		}
+		return false
+	}
+	deadlineShownInMeta := tryMeta(deadlineLine)
+	costShownInMeta := tryMeta(costLine)
+	tryMeta(originShort)
+	if len(metaParts) > 0 {
+		c.Meta(metaParts...)
+	}
+
+	var detailSections []string
+	var followUpNotice string
+	detailsTitle := i18n.T(l, "assistant-reports.decision_details_title")
+	if hasOptionFollowUps(&a) {
+		targetDisplayCache := map[string]string{}
+		targetDisplay := func(m *compositeBotMessage) string {
+			if m == nil {
+				return ""
+			}
+			if disp, ok := targetDisplayCache[m.Target]; ok {
+				return disp
+			}
+			title := s.lookupOutboundChatTitle(ctx, m.Channel, m.Target)
+			disp := formatOutboundTarget(l, m.Target, title)
+			targetDisplayCache[m.Target] = disp
+			return disp
+		}
+		if sec := formatCompositeFollowUpsSection(l, &a, targetDisplay, true); sec != "" {
+			detailSections = append(detailSections, sec)
+			detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
+		}
+		if a.AcceptedAt.IsZero() {
+			followUpNotice = formatCompositeFollowUpCardNotice(l, &a, targetDisplay)
+		}
+	}
+	if evidenceDetail != "" {
+		detailSections = append(detailSections, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(evidenceDetail))))
+	}
+	if clippedRecommend != "" {
+		detailSections = append(detailSections, botcard.EscapeMarkdown(clippedRecommend))
+	}
+	if optionsNeedDetail && len(a.Options) > 0 {
+		optLines := make([]string, 0, len(a.Options))
+		for i, o := range a.Options {
+			optLines = append(optLines, botcard.EscapeMarkdown(i18n.T(l, "assistant-reports.decision_option",
+				i18n.Args{"n": i + 1, "label": o.Label, "leads_to": fullOptionLeadsTo(&a, i)})))
+		}
+		detailSections = append(detailSections,
+			i18n.T(l, "assistant-reports.decision_detail_options_heading")+"\n"+strings.Join(optLines, "\n"))
+	}
+	if fullCost := fullCostOfWaiting(&a); fullCost != "" && (!costShownInMeta || a.CostOfWaitingFull != "") {
+		detailSections = append(detailSections, botcard.EscapeMarkdown(
+			i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": fullCost})))
+	}
+	if bg := backgroundText(l, loc, &a); bg != "" {
+		detailSections = append(detailSections,
+			i18n.T(l, "assistant-reports.decision_detail_context_heading")+"\n"+botcard.EscapeMarkdown(bg))
+	}
+	if u := validWebURL(a.Link); u != "" {
+		detailSections = append(detailSections,
+			i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(u, 80)) + "](" + u + ")"}))
+	}
+	appendLinks := func() {
+		todoBtn, todoURL := s.todoPageButton(ctx, t.ID)
+		c.AppendToLinks(todoBtn)
+		if ext := strings.TrimSpace(a.Link); ext != "" && !sameWebURL(ext, todoURL) {
+			c.AppendToLinks(safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), ext))
+		}
+	}
+
+	if !a.AcceptedAt.IsZero() {
+		if len(detailSections) > 0 {
+			c.Collapsible(detailsTitle, strings.Join(detailSections, "\n\n"))
+		}
+		c.Note(acceptedNote(l, &a))
+		appendLinks()
+		return c
+	}
+
 	var bs []botcard.Button
 	var menu []botcard.MenuItem
-	hint := "assistant-reports.verdict_reply_hint"
-	switch {
-	case decideAsk(&a) && a.Recommend != "":
+	hint := "assistant-reports.verdict_decide_hint_none"
+	if a.Recommend != "" {
 		bs = append(bs, botcard.Btn(i18n.T(l, "assistant-reports.verdict_take"), botcard.Primary, map[string]any{"a": "accept", "id": t.ID}))
 		hint = "assistant-reports.verdict_decide_hint"
-	case decideAsk(&a):
-		hint = "assistant-reports.verdict_decide_hint_none"
-	default:
-		bs = append(bs, botcard.Btn(i18n.T(l, "assistant-reports.verdict_ack"), botcard.Primary, map[string]any{"a": "accept", "id": t.ID}))
 	}
-	if decideAsk(&a) {
-		for i, o := range a.Options {
-			if i == 0 {
-				continue
-			}
-			if len(bs) < 2 {
-				bs = append(bs, botcard.Btn(clip(o.Label, 20), botcard.Default, map[string]any{"a": "accept", "id": t.ID, "opt": o.Label}))
-				continue
-			}
-			menu = append(menu, botcard.MenuItem{Label: clip(o.Label, 20), Value: map[string]any{"opt": o.Label}})
+	for i, o := range a.Options {
+		if i == 0 && a.Recommend != "" && o.Label == a.Recommend {
+			continue
 		}
-		for _, r := range ownerResponses {
-			menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.decision_response_"+r), Value: map[string]any{"resp": r}})
+		if len(bs) < 3 {
+			bs = append(bs, botcard.Btn(clipWordSafe(o.Label, 20), botcard.Default, map[string]any{"a": "accept", "id": t.ID, "opt": o.Label}))
+			continue
 		}
+		menu = append(menu, botcard.MenuItem{Label: clipWordSafe(o.Label, 20), Value: map[string]any{"opt": o.Label}})
 	}
-	if a.Link != "" {
-		if len(menu) == 0 {
-			bs = append(bs, botcard.LinkBtn(i18n.T(l, "assistant-reports.accept_open"), a.Link))
-		} else {
-			menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.accept_open"), URL: a.Link})
-		}
+	for _, r := range ownerResponses {
+		menu = append(menu, botcard.MenuItem{Label: i18n.T(l, "assistant-reports.decision_response_"+r), Value: map[string]any{"resp": r}})
 	}
 	c.Buttons(append(bs, botcard.Overflow(map[string]any{"a": "accept", "id": t.ID}, menu...))...)
-	return c.Note(i18n.T(l, hint))
+	if followUpNotice != "" {
+		c.Note(followUpNotice)
+	}
+	if deadlineLine != "" && !deadlineShownInMeta {
+		c.Note(deadlineLine)
+	}
+	if len(detailSections) > 0 {
+		c.Collapsible(detailsTitle, strings.Join(detailSections, "\n\n"))
+	}
+	c.Note(i18n.T(l, hint))
+	appendLinks()
+	return c
+}
+
+func formatDecisionOptionLine(l i18n.Lang, idx int, label, leadsTo string, recommended bool) string {
+	if leadsTo == "" {
+		if recommended {
+			return i18n.T(l, "assistant-reports.decision_option_recommended_short", i18n.Args{"n": idx + 1, "label": label})
+		}
+		return i18n.T(l, "assistant-reports.decision_option_short", i18n.Args{"n": idx + 1, "label": label})
+	}
+	if recommended {
+		return i18n.T(l, "assistant-reports.decision_option_recommended", i18n.Args{"n": idx + 1, "label": label, "leads_to": leadsTo})
+	}
+	return i18n.T(l, "assistant-reports.decision_option", i18n.Args{"n": idx + 1, "label": label, "leads_to": leadsTo})
+}
+
+func formatDecisionOptionsShort(l i18n.Lang, a *acceptAsk, labelCap int) []string {
+	lines := make([]string, 0, len(a.Options))
+	for i, o := range a.Options {
+		rec := i == 0 && a.Recommend != "" && o.Label == a.Recommend
+		lines = append(lines, formatDecisionOptionLine(l, i, clipWordSafe(o.Label, labelCap), "", rec))
+	}
+	return lines
+}
+
+// fitDecisionOptions formats a decision's options to fit strictly within budget runes without cutting
+// mid-word, returning (block, trimmed). When trimmed is true, callers place the full options inside the
+// collapsible detail panel so zero context is lost.
+func fitDecisionOptions(l i18n.Lang, a *acceptAsk, budget int) (string, bool) {
+	if len(a.Options) == 0 || budget <= 0 {
+		return "", false
+	}
+	fullLines := make([]string, 0, len(a.Options))
+	for i, o := range a.Options {
+		rec := i == 0 && a.Recommend != "" && o.Label == a.Recommend
+		fullLines = append(fullLines, formatDecisionOptionLine(l, i, o.Label, o.LeadsTo, rec))
+	}
+	if full := strings.Join(fullLines, "\n"); utf8.RuneCountInString(full) <= budget {
+		return full, false
+	}
+
+	// Next try compact labels with word-safe shortened leads_to if enough room exists per option.
+	shortLines := formatDecisionOptionsShort(l, a, 24)
+	shortJoined := strings.Join(shortLines, "\n")
+	shortRunes := utf8.RuneCountInString(shortJoined)
+	if shortRunes <= budget {
+		extra := budget - shortRunes
+		perOpt := extra/len(a.Options) - 3 // separator (" — " / "：" / ": ")
+		if perOpt >= 14 {
+			trimmedLines := make([]string, 0, len(a.Options))
+			for i, o := range a.Options {
+				rec := i == 0 && a.Recommend != "" && o.Label == a.Recommend
+				leads := clipWordSafe(o.LeadsTo, perOpt)
+				trimmedLines = append(trimmedLines, formatDecisionOptionLine(l, i, clipWordSafe(o.Label, 24), leads, rec))
+			}
+			if joined := strings.Join(trimmedLines, "\n"); utf8.RuneCountInString(joined) <= budget {
+				return joined, true
+			}
+		}
+		return shortJoined, true
+	}
+
+	// Tighten label cap smoothly so even 4 verbose option labels never overflow the first-screen budget.
+	for _, capRunes := range []int{18, 14, 10, 6} {
+		if joined := strings.Join(formatDecisionOptionsShort(l, a, capRunes), "\n"); utf8.RuneCountInString(joined) <= budget {
+			return joined, true
+		}
+	}
+	return clipWordSafe(shortJoined, budget), true
 }
 
 // liveText says how far a task's work went out, from its delivery (delivery.go) or else its stage; "" when not known.
@@ -248,13 +492,15 @@ func liveText(l i18n.Lang, st todoStage) string {
 
 // conclusionInput is what a review says of a task's result, for its conclusion card.
 type conclusionInput struct {
-	AskedAt   time.Time // the review that raised this decision
-	Outcome   string    // outcomeDone, outcomeCannot or outcomeDecide
-	Reason    string    // one sentence of why (the review's note when it gave none)
-	Link      string    // the link it gave ("" or not a web address: one is found, see conclusionLink)
-	Recommend string    // a decision's recommended option
-	Note      string
-	Checks    []ReviewCheck
+	AskedAt        time.Time // the review that raised this decision
+	Outcome        string    // outcomeDone, outcomeCannot or outcomeDecide
+	Headline       string    // concise first-screen decision headline (<= 120 runes)
+	Reason         string    // one sentence of why (the review's note when it gave none; legacy decision question)
+	EvidenceDetail string    // optional longer rationale / verification numbers (collapsed on Feishu cards)
+	Link           string    // the link it gave ("" or not a web address: one is found, see conclusionLink)
+	Recommend      string    // a decision's recommended option
+	Note           string
+	Checks         []ReviewCheck
 	// Deadline and Reversible: a decision's deadline and whether it can be undone (#3127, decision_deadline.go).
 	Deadline   time.Time
 	Reversible bool
@@ -303,6 +549,9 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	}
 	b.asks[t.ID] = &acceptAsk{Earlier: earlier} // claimed, as askAcceptance does
 	b.mu.Unlock()
+	if in.Outcome == outcomeDecide {
+		s.revokeCompositeOneShotsForTodo(t.ID)
+	}
 	l := s.botLang(ctx)
 	note, _, _ := strings.Cut(strings.TrimSpace(in.Note), "\n")
 	askedAt := in.AskedAt
@@ -311,11 +560,34 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 	}
 	rawReason := cmp.Or(strings.TrimSpace(in.Reason), note)
 	cleanedReason := clip(oneLine(rawReason), 120)
+	var headline, evidenceDetail string
 	if in.Outcome == outcomeDecide {
-		cleanedReason = clip(cleanDecisionText(rawReason), decisionReasonMaxRunes)
+		cleanHead := cleanDecisionText(in.Headline)
+		rawDecisionReason := strings.TrimSpace(in.Reason)
+		if cleanHead == "" {
+			rawDecisionReason = cmp.Or(rawDecisionReason, note)
+		}
+		cleanedReason = clip(cleanDecisionText(rawDecisionReason), decisionReasonMaxRunes)
+		if cleanHead != "" {
+			var headOverflow string
+			headline, headOverflow = splitDecisionText(cleanHead, decisionHeadlineMaxRunes)
+			if cleanedReason == "" {
+				if headOverflow != "" {
+					cleanedReason = clip(cleanHead, decisionReasonMaxRunes)
+				} else {
+					cleanedReason = headline
+				}
+			}
+			evidenceDetail = appendDecisionDetail(headOverflow, in.EvidenceDetail)
+		} else {
+			var reasonOverflow string
+			headline, reasonOverflow = splitDecisionText(cleanedReason, decisionHeadlineMaxRunes)
+			evidenceDetail = appendDecisionDetail(reasonOverflow, in.EvidenceDetail)
+		}
 	}
-	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Reason: cleanedReason,
-		Recommend: clip(oneLine(in.Recommend), 120), Link: s.conclusionLink(ctx, t, in), AskedAt: askedAt, Earlier: earlier}
+	a := acceptAsk{Conclusion: true, Outcome: in.Outcome, Headline: headline, Reason: cleanedReason,
+		EvidenceDetail: evidenceDetail, Recommend: clipWordSafe(oneLine(in.Recommend), 120),
+		Link: s.conclusionLink(ctx, t, in), AskedAt: askedAt, Earlier: earlier}
 	if in.Outcome == outcomeDecide && a.Recommend != "" {
 		a.Deadline, a.Reversible = in.Deadline, in.Reversible
 	}
@@ -323,7 +595,9 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 		if in.Check == "" && in.Reviewer != "" {
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
-		a.WhyOwner, a.Options, a.CostOfWaiting = in.Decision.WhyOwner, in.Decision.Options, in.Decision.CostOfWaiting
+		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
+		a.OptionFollowUps = cloneCompositeBotMessages(in.Decision.OptionFollowUps)
+		a.CostOfWaiting, a.CostOfWaitingFull = in.Decision.CostOfWaiting, in.Decision.CostOfWaitingFull
 		a.From, a.Stands = s.decisionBackground(ctx, t) // the hub's, not the model's: where it came from, where it stands
 		a.ForBriefing, a.Check = in.ForBriefing, in.Check
 		if a.ForBriefing {
@@ -460,6 +734,7 @@ func (s *Service) supersedeDecision(ctx context.Context, id, reason string) {
 	b.mu.Unlock()
 	s.askChanged(ctx)
 	s.todoPushOver(id) // a later decision of the task rings again
+	s.revokeCompositeOneShotsForTodo(id)
 	if len(cp.Messages) > 0 {
 		s.updateAskCards(ctx, id, cp)
 	}
@@ -501,24 +776,10 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	if !ok {
 		return acceptResult{}, db.ErrTodoNotFound
 	}
-	if _, findingDrop := findingDropID(a.Reason); findingDrop {
-		if a.ByDefault {
-			return acceptResult{}, errors.New("a finding-drop decision is never taken by default")
-		}
-		leadsTo := ""
-		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == a.Recommend }); option >= 0 {
-			leadsTo = a.Options[option].LeadsTo
-		}
-		if _, err := s.recordFindingDropDecision(ctx, id, &a, a.Recommend, leadsTo); err != nil {
-			return acceptResult{}, err
-		}
-		s.markFindingDropSupervisorHandled(ctx, id, a.AskedAt, a.Recommend)
-		return acceptResult{taken: true, supervisorHandled: true}, nil
-	}
 	l := s.botLang(ctx)
 	msg := i18n.T(l, "assistant-reports.verdict_take_to_agent", i18n.Args{"option": a.Recommend})
 	row := db.TodoDecisionRow{Question: cmp.Or(a.Reason, i18n.T(l, "assistant-reports.verdict_decide")), Choice: decisionText(a.Recommend),
-		Source: db.DecisionManual}
+		Source: db.DecisionManual, SourceMachine: relayedDecisionRef(ctx).MachineID, SourceSession: relayedDecisionRef(ctx).SessionID}
 	if a.ByDefault {
 		msg = i18n.T(l, "assistant-reports.verdict_default_to_agent", i18n.Args{"option": a.Recommend})
 		// The hub's call at the deadline, not the owner's: an agent's source, with the reason saying so.
@@ -526,7 +787,7 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	}
 	var sendErr error
 	if a.Check == "" && a.OutsideID == "" {
-		if _, err := s.relayToTask(ctx, t.Origin, id, msg, func(cur Todo) bool {
+		if _, err := s.relayToTask(ctx, t.Origin, id, msg, a.Recommend, func(cur Todo) bool {
 			return cur.DoneAt == nil && !acceptAskStale(&a, cur)
 		}); err != nil {
 			s.logf("task %s: conclusion to agent: %v", id, err)
@@ -536,18 +797,21 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 			sendErr = err
 		}
 	}
+	decisionID := projection.DecisionAskID(a.AskedAt)
 	if st := s.todoDB(); st != nil {
 		at := decisionNow()
 		row.ID, row.TodoID, row.CreatedAt = "dec_"+randomHex(8), id, at
 		if ok, err := s.insertDecision(ctx, st, row); err != nil {
 			s.logf("task %s: conclusion decision: %v", id, err)
 		} else if ok {
+			decisionID = row.ID
 			if !a.ByDefault {
 				s.ownerDecided(id, row.ID, a.WhyOwner)
 			}
 			s.decisionsChanged(ctx, id, at)
 		}
 	}
+	result := acceptSucceeded()
 	switch {
 	case a.OutsideID != "":
 		// An outside caller polls the answer; there is no Agent or supervisor to relay to.
@@ -556,13 +820,22 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 			return acceptResult{}, err
 		}
 	case sendErr != nil:
-		return s.decisionNotDelivered(ctx, id, a.AskedAt, a.Recommend, sendErr)
+		var err error
+		result, err = s.decisionNotDelivered(ctx, id, a.AskedAt, a.Recommend, sendErr)
+		if err != nil {
+			return acceptResult{}, err
+		}
 	default:
 		if err := s.userDecided(ctx, id, a.AskedAt); err != nil {
 			return acceptResult{}, wordsSent{err}
 		}
 	}
-	return acceptSucceeded(), nil
+	if !a.ByDefault && a.OutsideID == "" {
+		if idx := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == a.Recommend }); idx >= 0 {
+			s.issueCompositeOneShot(ctx, t, &a, idx, decisionID)
+		}
+	}
+	return result, nil
 }
 
 // userDecided: the owner answered supervised task id's decision, and the answer went to its agent or its supervisor for

@@ -74,11 +74,11 @@ import PersonaWire
         let rule = #"{"id":"rs_merge","kind":"standing_authorization","text":"t","scope":{"directory":"/code/example","action":"merge"},"creates":"standing_authorization","count":3}"#
         let held = try todo(String(decision().dropLast()) + #","for_briefing":true,"suggestion":\#(rule)}"#)
         let ask = try #require(held.openAsk)
-        #expect(ask.decisionOptions.count == 3 && ask.isForBriefing && ask.suggestion?.id == "rs_merge")
+        #expect(ask.decisionOptions.count == 3 && ask.isForBriefing && ask.suggestion?.id.rawValue == "rs_merge")
         #expect(ask.row(for: held).forBriefing && ask.row(for: held).suggestion == ask.suggestion)
         #expect(try JSON.decoder.decode(TodoAsk.self, from: JSON.encoder.encode(ask)) == ask)
         let odd = try #require(try todo(String(decision().dropLast()) + #","for_briefing":"yes","suggestion":7}"#).openAsk)
-        #expect(odd.decisionOptions.count == 3 && !odd.isForBriefing && (odd.suggestion?.id ?? "").isEmpty)
+        #expect(odd.decisionOptions.count == 3 && !odd.isForBriefing && (odd.suggestion?.id.rawValue ?? "").isEmpty)
     }
 
     /// Options on its row: a decision with at least two that have a label. A conclusion that only tells has none, and

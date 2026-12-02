@@ -10,7 +10,7 @@ import type { WorkflowCalls } from "../../lib/workflows";
 import type { Step } from "../../lib/turns";
 import { Collapse, cx, Spinner, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { ActionRow, CHEVRON_SLOT, STATUS_SLOT } from "./ActionRow";
+import { ActionRow } from "./ActionRow";
 import { LiveClockContext } from "./chat-context";
 import { useFreshWords } from "./fresh-words";
 import { inOpenedFold, openFoldRange, useExpanded, useLiveOverride } from "./expanded";
@@ -19,6 +19,7 @@ import { stepWeight, useStepBudget, withinBudget } from "./work-budget";
 import { nodeItemIds } from "../../lib/chat-search";
 import { Answer } from "./SegmentView";
 import { NoticeRow, Thumb } from "./Steps";
+import { TurnStatusCapsule } from "./TurnStatusCapsule";
 import { WorkflowCallCard } from "./WorkflowCard";
 import { LiveThinking as LiveThinkingLine } from "./ThinkingCard";
 import { t } from "../../i18n";
@@ -66,6 +67,8 @@ export interface WorkProps {
   hideClock?: boolean;
   /** The outermost group's fold fetch failed and is waiting for manual retry: suppress the fold loading spinner. */
   foldFailed?: boolean;
+  /** Semantic stage label for a live foreground turn header, passed from ChatView's current RunStep. */
+  liveLabel?: string;
 }
 
 /** A Workflow call that draws its run's card (the hub lists the run); one that does not is the row it always was. */
@@ -163,8 +166,9 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
     setWasLive(g.live);
     if (p.nested && p.rowsLive && wasLive) setRemembered(false);
   }
-  const actions = useMemo(() => actionSummary(g), [g]);
-  const heading = p.nested && actions.text ? actions.text : groupTitle(g);
+  const actions = useMemo(() => (p.nested ? actionSummary(g) : null), [p.nested, g]);
+  const topLiveCapsule = !p.nested && g.live;
+  const heading = p.nested && actions?.text ? actions.text : topLiveCapsule && p.liveLabel ? p.liveLabel : groupTitle(g);
   const [loading, setLoading] = useState(false);
   // a fetch that failed (the hub restarting, the network): the group says so, and "Retry" runs it again
   const [failed, setFailed] = useState(false);
@@ -234,42 +238,60 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit }: { g: WorkGroup
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldKey, expandFold, attempt]);
   const compactHeader = !p.nested && !g.live;
-  const disclosure = opens && <Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />;
-  const leadingIcon = p.nested && actions.text && actions.icon
+  const hasLiveClock = !p.nested && g.live && g.startedAt !== undefined;
+  const inlineElapsed = hasLiveClock && !p.hideClock;
+  const chevron = <Icon name="chevronRight" size={14} stroke={2.2} className="shrink-0 text-tool-ink transition-transform duration-150 motion-reduce:transition-none" style={{ transform: open ? "rotate(90deg)" : "none" }} />;
+  const disclosure = opens && chevron;
+  const leadingIcon = p.nested && actions?.text && actions.icon
     ? <Icon name={actions.icon} size={14} />
     : g.live
       ? <Spinner size={14} />
       : null;
-  const summary = useMemo(() => {
-    if (p.nested && actions.text) return "";
-    if (!g.live) return "";
-    const count = collectToolSteps(g.children).length;
-    return count > 0 ? t("chat-workgroup.live_steps", { count }) : "";
-  }, [g, p.nested, actions.text]);
+  const titleText = p.nested && actions?.text ? actions.text : g.clock ? t(g.clock === "run" ? "chat-workgroup.run_clock" : "chat-workgroup.exchange_clock") : undefined;
+  const liveHasMeta = loading || inlineElapsed;
   return (
     <div className="flex w-full min-w-0 flex-col" data-work-group={g.live ? "live" : "done"} data-group-id={g.id}>
-      <button
-        type="button"
-        onClick={opens ? toggle : undefined}
-        disabled={!opens}
-        aria-expanded={opens ? open : undefined}
-        title={p.nested && actions.text ? actions.text : g.clock ? t(g.clock === "run" ? "chat-workgroup.run_clock" : "chat-workgroup.exchange_clock") : undefined}
-        // on a touch screen 40 tall, the margin taking back what it adds, so nothing around it moves
-        className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
-      >
-        {!compactHeader && leadingIcon && <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{leadingIcon}</span>}
-        <span className={cx("translate-y-[1px] text-[length:var(--chat-secondary)] text-tool-ink", compactHeader || !summary ? "min-w-0 truncate" : "shrink-0")}>{heading}</span>
-        {compactHeader && disclosure}
-        {summary && (
-          <span className="min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)] text-ink-3" data-work-summary>
-            · {summary}
-          </span>
-        )}
-        {(loading || (!p.nested && g.live && g.startedAt !== undefined)) && <span className="flex-1" />}
-        {loading && <Spinner size={11} />}
-        {!p.nested && g.live && g.startedAt !== undefined && (p.hideClock ? <LiveClockPresence /> : <Elapsed since={g.startedAt} />)}
-        {!compactHeader && disclosure}
-      </button>
+      {topLiveCapsule ? (
+        <>
+          {p.hideClock && <LiveClockPresence />}
+          <TurnStatusCapsule
+            mode={style === "assistant" ? "assistant" : "agents"}
+            phase="working"
+            tone="warm"
+            label={heading}
+            liveGroup={g}
+            meta={liveHasMeta ? (
+              <>
+                {loading && <Spinner size={11} />}
+                {inlineElapsed && <Elapsed since={g.startedAt!} alignCapsule />}
+              </>
+            ) : undefined}
+            metaDivider
+            metaOpen={liveHasMeta}
+            disclosure={disclosure || chevron}
+            opens={opens}
+            open={open}
+            onClick={toggle}
+            title={titleText}
+          />
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={opens ? toggle : undefined}
+          disabled={!opens}
+          aria-expanded={opens ? open : undefined}
+          title={titleText}
+          // on a touch screen 40 tall, the margin taking back what it adds, so nothing around it moves
+          className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", compactHeader && "motion-safe:animate-[fade-in_220ms_var(--ease-out-strong)_both]", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
+        >
+          {!compactHeader && leadingIcon && <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{leadingIcon}</span>}
+          <span className={cx("translate-y-[1px] text-[length:var(--chat-secondary)] text-tool-ink", compactHeader ? "min-w-0 truncate" : "shrink-0")}>{heading}</span>
+          {compactHeader && disclosure}
+          {loading && <Spinner size={11} />}
+          {!compactHeader && disclosure}
+        </button>
+      )}
       {open && failed && !loading && (
         <div className="mt-1 flex items-center gap-2 pl-5 text-[12px] text-ink-3" role="status">
           {t("chat-workgroup.load_failed")}
@@ -360,53 +382,6 @@ export function clusterWorkChildren(children: readonly WorkNode[]): ClusteredWor
   }
   return out;
 }
-
-/** Compact collapsible row for a cluster of consecutive read/search/command steps. */
-export const ClusterRow = memo(function ClusterRow({ cluster, p, live }: { cluster: WorkClusterNode; p: WorkProps; live?: boolean }) {
-  const running = Boolean(live && cluster.hasRunning);
-  const hasError = cluster.hasError;
-  const autoOpen = running || hasError;
-  const [open, setOpen] = useState(autoOpen);
-  useEffect(() => {
-    if (autoOpen) setOpen(true);
-  }, [autoOpen]);
-  return (
-    <div className="flex min-w-0 flex-col" data-work-cluster={cluster.category}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="group flex w-full min-w-0 items-center gap-1.5 rounded-[8px] px-2 py-[3px] text-left select-none transition-colors duration-150 hover:bg-tool-hover motion-reduce:transition-none [@media(pointer:coarse)]:min-h-10"
-      >
-        <span role="img" aria-label={running ? t("chat-actionrow.status_running") : hasError ? t("chat-actionrow.status_error") : t("chat-actionrow.status_done")} className={cx(STATUS_SLOT, hasError && !running && "text-red")}>
-          {running ? <Spinner size={12} /> : <Icon name={hasError ? "x" : "layers"} size={13} />}
-        </span>
-        <span className="min-w-0 truncate text-[length:var(--chat-secondary)] font-medium text-tool-ink">{cluster.label}</span>
-        <span className="flex-1" />
-        {running && (
-          <span className="shrink-0 rounded-[4px] bg-field px-1.5 py-[1px] text-submeta font-medium whitespace-nowrap text-ink-2" data-cluster-badge="running">
-            {t("chat-workgroup.cluster_running")}
-          </span>
-        )}
-        {hasError && (
-          <span className="shrink-0 rounded-[4px] bg-red-tint px-1.5 py-[1px] text-submeta font-medium whitespace-nowrap text-red" data-cluster-badge="error">
-            {t("chat-workgroup.cluster_error")}
-          </span>
-        )}
-        <span aria-hidden className={CHEVRON_SLOT}>
-          <Icon name={open ? "chevron" : "chevronRight"} size={13} stroke={2.2} />
-        </span>
-      </button>
-      <Collapse open={open} lazy>
-        <div className="mt-0.5 ml-3 flex min-w-0 flex-col border-l border-tool-rail/80 pl-2" data-cluster-children>
-          {cluster.children.map((s) => (
-            <ActionRow key={s.id} step={s} running={live && !s.result} mid={p.mid} sid={p.sid} trace={p.trace} inlineDiff={Boolean(p.nested && p.currentRun && p.rowsLive)} />
-          ))}
-        </div>
-      </Collapse>
-    </div>
-  );
-});
 
 /** Nodes in order; tool calls next to each other sit together without a gap, like cindy's tool segments; each subagent
  *  is a card of its own, in the order it was launched (#5030). `fade`: the agent's words among them that just
@@ -501,7 +476,7 @@ function LiveClockPresence() {
 
 /** A live group's clock, every 500 ms; its own leaf, so the ticking redraws nothing else. While it shows, the running
  *  bar shows no time of its own (#3534). */
-function Elapsed({ since }: { since: number }) {
+function Elapsed({ since, alignCapsule = false }: { since: number; alignCapsule?: boolean }) {
   // stands still with the hub out of reach (the running bar says so): nothing can be known to go on
   const now = useNow(500, useStore((s) => s.conn === "online"));
   const count = useContext(LiveClockContext);
@@ -510,5 +485,15 @@ function Elapsed({ since }: { since: number }) {
     count?.(1);
     return () => count?.(-1);
   }, [count]);
-  return <span data-work-elapsed className="shrink-0 font-mono text-[12px] text-tool-ink tabular-nums">{workDuration(Math.max(0, now - since))}</span>;
+  return (
+    <span
+      data-work-elapsed
+      className={cx(
+        "shrink-0 font-mono text-[12px] text-tool-ink tabular-nums",
+        alignCapsule ? "turn-capsule-line h-[1lh]" : "translate-y-[1px]",
+      )}
+    >
+      {workDuration(Math.max(0, now - since))}
+    </span>
+  );
 }

@@ -66,4 +66,30 @@
     <string name="assistant_proactive_inbox_every_note">実行のたびに受信箱へ1行追加するので、フォローしやすくなります。開くとそのチャットが表示されます。</string>
     <string name="assistant_proactive_inbox_worthy_mark">受信箱：見る価値があれば</string>
     <string name="assistant_proactive_inbox_every_mark">受信箱：毎回</string>
+    <string name="assistant_proactive_repeat_cron">Cron</string>
+    <string name="assistant_proactive_cron_frequency_daily">毎日</string>
+    <string name="assistant_proactive_cron_frequency_weekdays">平日</string>
+    <string name="assistant_proactive_cron_frequency_weekly">毎週</string>
+    <string name="assistant_proactive_cron_frequency_monthly">毎月</string>
+    <string name="assistant_proactive_cron_frequency_custom">カスタム</string>
+    <string name="assistant_proactive_cron_which_days">曜日</string>
+    <string name="assistant_proactive_cron_month_day">日付</string>
+    <string name="assistant_proactive_cron_month_day_label">%1$d日</string>
+    <string name="assistant_proactive_cron_monthly_hint">29–31日を選んだ場合、その日がない月には実行されません。</string>
+    <string name="assistant_proactive_cron_summary_daily">毎日%1$s</string>
+    <string name="assistant_proactive_cron_summary_weekdays">平日%1$s</string>
+    <string name="assistant_proactive_cron_summary_weekly">毎週%1$s曜日%2$s</string>
+    <string name="assistant_proactive_cron_summary_monthly">毎月%1$d日%2$s</string>
+    <string name="assistant_proactive_cron_rule_text">%1$s · %2$s</string>
+    <string name="assistant_proactive_cron_custom_hint">カスタムルールです。式を編集するか、上で構造化された繰り返しを選ばない限り、このcron式はそのまま保持されます。</string>
+    <string name="assistant_proactive_cron_label">cron 式</string>
+    <string name="assistant_proactive_cron_syntax_hint">5つのフィールド（分 時 日 月 曜日）、または @hourly・@daily・@weekly・@monthly・@yearly を入力してください。</string>
+    <string name="assistant_proactive_cron_note">アシスタント設定のタイムゾーンで計算します。日と曜日の両方を指定すると、どちらかに当てはまる日に実行します。</string>
+    <string name="assistant_proactive_cron_example_work_hours">勤務時間に 30 分ごと</string>
+    <string name="assistant_proactive_cron_example_weekdays">平日 09:00</string>
+    <string name="assistant_proactive_cron_example_monthly">毎月 1 日 10:00</string>
+    <string name="assistant_proactive_cron_error_empty">cron 式を入力してください</string>
+    <string name="assistant_proactive_cron_error_fields">分・時・日・月・曜日の5つのフィールドを入力してください。</string>
+    <string name="assistant_proactive_cron_error_alias">@hourly・@daily・@weekly・@monthly・@yearly のいずれかを使用してください（@every は不可）。</string>
+    <string name="assistant_proactive_cron_error_zone">TZ= や CRON_TZ= は指定せず、アシスタント設定のタイムゾーンを使用してください。</string>
 </resources>

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"github.com/nwverse/persona/server/internal/compat"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 )
@@ -135,7 +136,7 @@ func (l *peerLink) dialStream(ctx context.Context) (net.Conn, error) {
 	if err := l.mux.Open(id); err != nil {
 		return nil, err
 	}
-	if err := l.rpc.Call(ctx, "stream.open", map[string]any{"id": id}, nil); err != nil {
+	if _, err := buswire.Call(ctx, l.rpc, peerStreamMethod, peerStreamOpen{ID: id}); err != nil {
 		l.mux.Abort(id, err)
 		return nil, err
 	}
@@ -273,7 +274,7 @@ func (h *Hub) meshForwardTo(w http.ResponseWriter, r *http.Request, to string) b
 // and pairing codes made on its machine (an app's comes from the center: pairing.go).
 func (h *Hub) servedByMember(r *http.Request) bool {
 	switch r.URL.Path {
-	case "/api/v1/health", link.Path, link.StreamPath, peerPath, peerPairPath, "/api/v1/auth/pair-codes":
+	case "/api/v1/health", "/api/v1/ready", "/api/v1/health/deep", link.Path, link.StreamPath, peerPath, peerPairPath, "/api/v1/auth/pair-codes":
 		return true
 	case "/api/v1/auth/tokens":
 		// A persona-link trading this hub's code for its credential (a code made for one of its link machines).

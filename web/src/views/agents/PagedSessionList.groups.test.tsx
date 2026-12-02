@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { api } from "../../lib/api";
+import { SPACE_CLOSE_FEATURE } from "../../lib/close-space-request";
 import { loadPages } from "../../lib/lazy-page";
 import { listPair, SessionList, type ListCounts } from "../../lib/session-list";
 import type { SessionCatalog } from "../../lib/session-groups";
@@ -19,6 +20,8 @@ const hub = vi.hoisted(() => ({
   handlers: new Set<{ event: string; fn: () => void }>(),
   // what a space's + asked New agent for (#13523)
   opened: [] as unknown[],
+  features: [] as string[],
+  fullDevice: false,
   // the computers the store knows: their names are the list's label, their online state is the store's (#13522)
   machines: [{ id: "mac", name: "MacBook", online: true }, { id: "pc", name: "Windows PC", online: true },
     { id: "nas", name: "NAS", online: false, last_seen: "2026-01-01T00:00:00Z" }, { id: "lab", name: "Lab", online: true }],
@@ -30,7 +33,8 @@ vi.mock("../../lib/store", () => ({
     hub.handlers.add(entry);
     return () => { hub.handlers.delete(entry); };
   },
-  useStore: <S,>(select: (state: { machines: typeof hub.machines }) => S) => select({ machines: hub.machines }),
+  getState: () => hub,
+  useStore: <S,>(select: (state: typeof hub) => S) => select(hub),
 }));
 // jsdom lays nothing out, so the flat list's virtualizer would draw no row: draw every item, in order.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -112,7 +116,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   pending = 0;
+  hub.features = [];
+  hub.fullDevice = false;
   vi.mocked(api).mockReset().mockImplementation((path) => {
+    if (path === "/auth/tokens") return Promise.resolve({ current: "browser", tokens: [{ id: "browser", role: hub.fullDevice ? "full" : "answer" }] });
     const q = params(path as string);
     const rows = matching(q);
     const answer = q.has("catalog") ? { ...catalogOf(rows), ...(pending-- > 0 ? { pending: true } : {}) }
@@ -131,6 +138,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 async function show({ catalog = true, open = "" }: { catalog?: boolean; open?: string } = {}) {
@@ -762,6 +770,24 @@ describe("the list by space", () => {
       }
     });
   });
+  it.each([false, true])("shows the space menu only with full device access (%s)", async (fullDevice) => {
+    hub.features = [SPACE_CLOSE_FEATURE];
+    hub.fullDevice = fullDevice;
+    vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+    await show();
+    await browseBy("group");
+    const space = sections().find((section) => heading(section).textContent === "Space w1")!;
+    const more = space.querySelector<HTMLButtonElement>("[data-row-menu]");
+    expect(Boolean(more)).toBe(fullDevice);
+    if (!more) return;
+    await act(async () => more.click());
+    const action = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.textContent?.includes(t("close-space.menu")));
+    expect(action).toBeDefined();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    await act(async () => heading(space).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+    expect([...document.querySelectorAll("[role=menuitem]")].some((item) => item.textContent?.includes(t("close-space.menu")))).toBe(true);
+  });
+
   it("lists one computer's spaces as before, with no computer level", async () => {
     const one = ROWS.filter((r) => r.machine === "mac");
     vi.mocked(api).mockImplementation((path) => {

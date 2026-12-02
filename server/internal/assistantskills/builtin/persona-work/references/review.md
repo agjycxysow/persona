@@ -8,6 +8,12 @@ Within your assigned supervision role use `task_review` to record the outcome. G
 
 Tell the owner the outcome, the evidence and anything still pending. Use the conclusion card when the tool sends one. Put project conclusions in the existing project timeline.
 
+## Active-work closure
+
+When the active-work guard refuses closure, use `task_scope` to adjust the completion criteria and ask the Agent to finish or stop the follow-up. A conversation supervisor whose work is otherwise done may use `task_review(verdict="accepted", user_check=true)`; the owner's App Pass then explicitly confirms closing despite the activity. A `needs_user` answer or its `task_decided` record never releases the guard or authorizes a later bare `accepted`.
+
+For `cancelled` and `todo_complete`, ask the Agent to finish or stop the follow-up, or leave direct completion to the owner in the app; do not suggest `user_check`. A coding task leader's schema has no `user_check`: use `task_scope`, worker wrap-up, or `needs_user` to escalate the decision to its supervising conversation.
+
 ## Event-driven closeout routing
 
 - **PR conflict, CI failure, or review feedback** (`pr_conflict`, `pr_event`, or changes-requested wake): keep the task open; if direct Agent routing did not handle it, verify the blocker and send focused follow-up to the bound Agent (`agent_send`) or plan a continuation rather than accepting early.

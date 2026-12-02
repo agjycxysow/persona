@@ -228,7 +228,28 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		s.canReviewLedger(ctx, self, t, t.Supervision) {
 		fmt.Fprintf(&b, "unconfirmed_owner_instructions: %d\n", n)
 	}
+	if received := s.investigationReceivedFindings(t.ID); len(received) > 0 {
+		slices.SortFunc(received, func(a, b receivedFinding) int {
+			if order := strings.Compare(a.ParentID, b.ParentID); order != 0 {
+				return order
+			}
+			return strings.Compare(a.Finding.ID, b.Finding.ID)
+		})
+		body, err := json.Marshal(received)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "received_investigation_findings: %s\n", body)
+		b.WriteString("For explicit owner cancellation, its supervisor may use task_review verdict=cancelled with owner_cancel_decision_id from this follow-up and a note; it must also supervise the sources. This records owner abandonment on each source finding without completion. Otherwise the parent to-do's supervisor must dispose of each received finding with task_review verdict=findings and findings_review (for example, owner_drop_decision_id).\n")
+	}
 	if t.Supervision != nil {
+		if report := t.Supervision.Investigation; report != nil {
+			body, err := json.Marshal(report)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "investigation_findings: %s\n", body)
+		}
 		b.WriteString("done_when (current reports, not a task acceptance):\n")
 		for i, c := range t.Supervision.Criteria {
 			fmt.Fprintf(&b, "%d. [%s] %s", i+1, c.State, c.Criterion)
@@ -352,6 +373,9 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		}
 		return s.larkModule().DecideTopicTodo(ctx, run, title, strings.TrimSpace(a.Notes))
 	}
+	if err := checkToolRepositoryRows(a.RepositoryBindings, "repository_bindings."); err != nil {
+		return "", err
+	}
 	bindings, err := parseCreateBindings(a.RepositoryBindings)
 	if err != nil {
 		return "", err
@@ -467,18 +491,19 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 
 func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
-		ID          string          `json:"id"`
-		Title       json.RawMessage `json:"title"`
-		Notes       json.RawMessage `json:"notes"`
-		Due         json.RawMessage `json:"due"`
-		Remind      json.RawMessage `json:"remind"`
-		Priority    json.RawMessage `json:"priority"`
-		Project     json.RawMessage `json:"project"`
-		Audience    json.RawMessage `json:"audience"`
-		DirectionID json.RawMessage `json:"direction_id"`
-		ItemType    json.RawMessage `json:"item_type"`
-		PartOf      json.RawMessage `json:"part_of"`
-		After       json.RawMessage `json:"after"`
+		ID           string             `json:"id"`
+		Title        json.RawMessage    `json:"title"`
+		Notes        json.RawMessage    `json:"notes"`
+		Due          json.RawMessage    `json:"due"`
+		Remind       json.RawMessage    `json:"remind"`
+		Priority     json.RawMessage    `json:"priority"`
+		Project      json.RawMessage    `json:"project"`
+		Audience     json.RawMessage    `json:"audience"`
+		DirectionID  json.RawMessage    `json:"direction_id"`
+		ItemType     json.RawMessage    `json:"item_type"`
+		PartOf       json.RawMessage    `json:"part_of"`
+		After        json.RawMessage    `json:"after"`
+		OutwardReply *outwardAnnotation `json:"outward_reply"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
@@ -488,6 +513,14 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		return "", fmt.Errorf("no to-do %q: todo_list has their ids", a.ID)
 	}
 	now, loc := time.Now(), s.location(ctx)
+	var outward outboundReply
+	if a.OutwardReply != nil {
+		var err error
+		outward, err = a.OutwardReply.reply(t, now)
+		if err != nil {
+			return "", err
+		}
+	}
 	var e db.TodoEdit
 	changed := false
 	for _, f := range []struct {
@@ -559,15 +592,27 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	}
 	e.PartOf, e.After = links.PartOf, links.After
 	changed = changed || !pieces.empty()
-	if !changed {
-		return "", errors.New("nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, part_of or after")
+	if !changed && a.OutwardReply == nil {
+		return "", errors.New("nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, part_of, after or outward_reply")
 	}
 	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "todo_update", "", t.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
-	out, err := s.editTodo(ctx, t.ID, e)
-	if err != nil {
-		return "", fmt.Errorf("the change could not be saved, nothing changed: %w", err)
+	out := t
+	if changed {
+		out, err = s.editTodo(ctx, t.ID, e)
+		if err != nil {
+			return "", fmt.Errorf("the change could not be saved, nothing changed: %w", err)
+		}
+	}
+	if a.OutwardReply != nil {
+		if _, err := s.prepareOutbound(ctx, outward, a.OutwardReply.SentAt); err != nil {
+			return "", fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
+		}
+		if err := s.finishOutbound(ctx, outward, a.OutwardReply.SentAt); err != nil {
+			return "", fmt.Errorf("outward reply receipt not recorded; retry recording it without resending: %w", err)
+		}
+		out, _ = s.todoNow(t.ID)
 	}
 	return "Updated: " + todoLine(out, now, loc), nil
 }
@@ -588,7 +633,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	needsConfirm := todoHasWork(t, s.settings(ctx).todosV2On())
 	if complete {
 		if err := s.taskCloseActivityError(ctx, t, now); err != nil {
-			return "", s.taskCloseToolError(ctx, err)
+			return "", s.taskCloseToolError(ctx, err, taskCloseGuideComplete)
 		}
 		needsConfirm = s.todoCompleteNeedsConfirm(ctx, t, self)
 	}
@@ -606,7 +651,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 	}
 	out, err := s.editTodoWithCloseActivity(ctx, t.ID, db.TodoEdit{Done: &complete}, complete)
 	if err != nil {
-		return "", fmt.Errorf("the change could not be saved, nothing changed: %w", s.taskCloseToolError(ctx, err))
+		return "", fmt.Errorf("the change could not be saved, nothing changed: %w", s.taskCloseToolError(ctx, err, taskCloseGuideComplete))
 	}
 	if complete && s.supervisedTaskRecoveryEnabled(ctx) {
 		if recErr := s.ResetSupervisedTaskRecovery(ctx, t.ID); recErr != nil {
@@ -614,7 +659,7 @@ func (s *Service) toolTodoDone(ctx context.Context, machine, self, name string, 
 		}
 	}
 	if complete {
-		return "Completed: " + todoLine(out, now, loc), nil
+		return "Completed: " + todoLine(out, now, loc) + s.supervisorBacklogHint(ctx, self, out.ID), nil
 	}
 	return "Reopened: " + todoLine(out, now, loc), nil
 }

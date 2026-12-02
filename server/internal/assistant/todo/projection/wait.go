@@ -211,7 +211,7 @@ func BlockerWait(b assistantwire.TodoActiveBlocker) assistantwire.TodoWait {
 	}
 	label, u := ExternalBlockerDisplay(b.TargetRef)
 	kind := assistantwire.TodoWaitKindExternalEvent
-	if b.Kind == assistantwire.TodoActiveBlockerKindExternalPR {
+	if b.Kind == assistantwire.TodoActiveBlockerKindExternalPr {
 		kind = assistantwire.TodoWaitKindPrMerge
 	}
 	return assistantwire.TodoWait{Kind: kind, WaitingOn: label, URL: u}

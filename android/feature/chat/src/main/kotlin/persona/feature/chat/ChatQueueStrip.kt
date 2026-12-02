@@ -97,7 +97,7 @@ private val SEND_NOW_REFUSALS = setOf("nothing_queued", "send_now_unsupported", 
  * Queue strip (iOS QueueStrip): what was typed while the agent works and not taken yet, right above the composer (on
  * Glass folded to its one line until tapped). Tapping a message offers "Take back to edit" (back into the box, after the
  * draft on a new line), "Copy" and "Delete"; for Claude in a terminal pane and Persona's conversations
- * ([reordersQueue]) also "Move up" / "Move down", and on Glass the line's "Send now" at one press (#7170, as the web
+ * ([reordersQueue]) also "Move up" / "Move down", and the line's "Send now" at one press (#7170, as the web
  * since #7154). TalkBack reads what that confirmation used to say with the button. In Persona's conversation the line
  * names Persona, and the messages relayed from other conversations or the system come last ([ownQueued]), offering
  * only "Copy". Quiet relays say they arrive with the next message. Editing and moving go

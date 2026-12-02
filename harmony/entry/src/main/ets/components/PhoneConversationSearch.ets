@@ -96,7 +96,7 @@ export struct PhoneConversationSearch {
                   Text() {
                     ForEach(phoneSearchExcerpt(hit.subtitle,hit.ranges,nativeEnvironment.fontScale),(part:SearchTextPart) => {
                       Span(part.text).fontWeight(part.matched ? FontWeight.Bold : FontWeight.Normal)
-                    },(part:SearchTextPart,index:number) => JSON.stringify([index,part.matched,part.text]))
+                    },(part:SearchTextPart,index:number) => String(index) + ':' + String(part.matched) + ':' + part.text)
                   }.fontSize(Tokens.interfaceFontVp(15,nativeEnvironment.fontScale))
                     .lineHeight(String(this.sidebarSize(18,25.3))+'vp').fontColor(Colors.secondary)
                     .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('phone_search.snippet')

@@ -1354,6 +1354,8 @@ class InboxRepositoryTest {
                 val seen = mutableListOf<List<Any?>>()
                 var answer: suspend () -> JsonObject = { buildJsonObject { put("item", item(2, "working", "waiting")) } }
                 override suspend fun inbox() = buildJsonObject { put("items", JsonArray(listOf(item(2, "action", "done")))) }
+                // Delegation would send the list asked with `since` to FakeTransport's own inbox().
+                override suspend fun inbox(since: String) = inbox()
                 override suspend fun suggestion(itemId: String, version: Long, action: String, text: String?, clientId: String): JsonObject {
                     seen += listOf(itemId, version, action, text, clientId)
                     return answer()

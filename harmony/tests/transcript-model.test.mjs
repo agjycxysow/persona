@@ -225,3 +225,162 @@ test('the activity reader loads history without publishing seen, replacing a cha
   assert.deepEqual(sent,[]);
   assert.deepEqual(writes,[]);
 });
+
+test('transcript model tracks history and tail_branches from latest and replacement pushes, and tolerates old hubs omitting tail_branches', async () => {
+  const initialPage = {
+    ...historyPage('hist-1', [1, 2]),
+    tail_branches: [
+      {
+        branch_id: 'br_tail_1',
+        group_id: 'bg_tail_1',
+        anchor_item_id: '2#0',
+        kind: 'rewind',
+        preview: 'Rewound question',
+        item_count: 2,
+        created_at: '2026-12-01T10:25:00Z',
+        source: 'hub',
+      },
+    ],
+  };
+  const { model } = historyFixture(async () => initialPage);
+  await model.open();
+  assert.equal(model.history(), 'hist-1');
+  assert.equal(model.tailBranches().length, 1);
+  assert.equal(model.tailBranches()[0].branch_id, 'br_tail_1');
+
+  // Replacement push from a newer history without tail_branches resets tailBranches cleanly.
+  model.receive({
+    type: 'items',
+    machine_id: 'machine-one',
+    session_id: 'session-one',
+    ...historyPage('hist-2', [1]),
+    from_seq: 0,
+  });
+  assert.equal(model.history(), 'hist-2');
+  assert.deepEqual(model.tailBranches(), []);
+
+  // Replacement push that carries tail_branches updates them.
+  model.receive({
+    type: 'items',
+    machine_id: 'machine-one',
+    session_id: 'session-one',
+    ...historyPage('hist-3', [1]),
+    from_seq: 0,
+    tail_branches: [
+      { branch_id: 'br_tail_2', group_id: 'bg_tail_2', anchor_item_id: '1#0', kind: 'rewind', item_count: 4 },
+    ],
+  });
+  assert.equal(model.history(), 'hist-3');
+  assert.deepEqual(model.tailBranches().map((b) => b.branch_id), ['br_tail_2']);
+});
+
+test('TranscriptModel throttles rapid streaming receive() deltas and flushes dirty state on flush()/close() without duplicate writes', async () => {
+  const writes = [];
+  const repository = {
+    async call() {
+      return historyPage('stream-hist', [1]);
+    },
+    transport: { send() {} }
+  };
+  const model = new TranscriptModel(
+    { machine: 'machine-one', session: 'session-stream', id: 'session-stream' },
+    repository,
+    {
+      async get() { return ''; },
+      async put(key, value) { writes.push({ key, snapshot: JSON.parse(value) }); }
+    },
+    'stream-test',
+    () => {},
+    (err) => { throw err; }
+  );
+
+  await model.open();
+  assert.equal(writes.length, 1, 'open() persists initial latest page once');
+
+  // Simulate 10 rapid streaming delta pushes in the same history within <10ms.
+  for (let i = 1; i <= 10; i++) {
+    model.receive({
+      type: 'items',
+      machine_id: 'machine-one',
+      session_id: 'session-stream',
+      items: [{ id: '2#0', seq: 2, role: 'assistant', kind: 'text', text: 'token '.repeat(i) }],
+      history: 'stream-hist',
+      from_seq: 1,
+      to_seq: 2
+    });
+  }
+  assert.equal(writes.length, 1, 'rapid streaming deltas are throttled and do not hammer LocalStore.put');
+
+  // Explicit flush() writes the coalesced latest delta once.
+  await model.flush();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].snapshot.items.at(-1).text, 'token '.repeat(10));
+
+  // Subsequent flush() or close() with identical serialized payload skips redundant put().
+  await model.flush();
+  model.close();
+  assert.equal(writes.length, 2);
+});
+
+test('TranscriptModel close() flushes pending dirty deltas automatically', async () => {
+  const writes = [];
+  const model = new TranscriptModel(
+    { machine: 'machine-one', session: 'session-close', id: 'session-close' },
+    { async call() { return historyPage('h-close', [1]); }, transport: { send() {} } },
+    { async get() { return ''; }, async put(_k, v) { writes.push(JSON.parse(v)); } },
+    'close-test',
+    () => {},
+    (err) => { throw err; }
+  );
+
+  await model.open();
+  assert.equal(writes.length, 1);
+
+  model.receive({
+    type: 'items',
+    machine_id: 'machine-one',
+    session_id: 'session-close',
+    items: [{ id: '2#0', seq: 2, role: 'assistant', kind: 'text', text: 'final delta' }],
+    history: 'h-close',
+    from_seq: 1,
+    to_seq: 2
+  });
+  assert.equal(writes.length, 1);
+
+  model.close();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].items.at(-1).text, 'final delta');
+});
+
+test('TranscriptModel retries failed LocalStore.put() on next flush() without caching unpersisted payload', async () => {
+  let failNextPut = true;
+  const writes = [];
+  const errors = [];
+  const model = new TranscriptModel(
+    { machine: 'machine-one', session: 'session-retry', id: 'session-retry' },
+    { async call() { return historyPage('h-retry', [1]); }, transport: { send() {} } },
+    {
+      async get() { return ''; },
+      async put(_k, v) {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('disk_full');
+        }
+        writes.push(JSON.parse(v));
+      }
+    },
+    'retry-test',
+    () => {},
+    (err) => { errors.push(err.message); }
+  );
+
+  await model.open();
+  assert.deepEqual(errors, ['disk_full']);
+  assert.equal(writes.length, 0);
+
+  // Subsequent flush() must retry writing the exact same snapshot instead of skipping via lastPersistedPayload!
+  await model.flush();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].history, 'h-retry');
+});

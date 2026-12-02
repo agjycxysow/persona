@@ -1,5 +1,5 @@
-// Package noderunner hosts a headless process independently of the node control plane.
-// It is internal infrastructure; no node capability is advertised until adoption is wired.
+// Package noderunner hosts a headless process independently of the node control plane. A node process adopts the
+// runners an earlier one handed over (adopt.go); the node announces node_runner_v1 only with runner hosting on.
 //
 //persona:layer application
 package noderunner
@@ -12,7 +12,9 @@ import (
 )
 
 const MaxLogBytes int64 = 64 << 20
-const maxFrame = 2 << 20
+
+// A 16 MiB Claude stream-json line expands by 4/3 when encoded as event data.
+const maxFrame = 24 << 20
 
 var validID = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 

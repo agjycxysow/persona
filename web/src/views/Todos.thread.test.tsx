@@ -53,6 +53,8 @@ const click = async (el: Element | undefined | null) => {
 };
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 const section = () => document.querySelector<HTMLElement>("[data-testid=todo-thread]");
+// an unbound to-do's topic is a "+" chip under the notes (D-6)
+const chip = () => document.querySelector<HTMLButtonElement>("[data-testid=todo-add-chip-topic]");
 const marks = () => document.querySelectorAll("[data-testid=todo-thread-mark]").length;
 const threadDeletes = () => api.mock.calls.filter(([path, init]) => path.endsWith("/thread") && (init as { method?: string } | undefined)?.method === "DELETE");
 
@@ -100,8 +102,13 @@ describe("a todo's chat thread", () => {
     expect(marks()).toBe(1);
   });
 
-  it("says how to bind when the todo has no thread, with nothing to unbind", async () => {
+  it("says how to bind when the todo has no thread, with nothing to unbind: in its chip's tip, then in the section it opens", async () => {
     await open("t2");
+    expect(section()).toBeNull();
+    expect(chip()?.textContent).toBe("话题");
+    expect(document.getElementById(chip()!.getAttribute("aria-describedby")!)?.textContent).toContain("/topics");
+    await click(chip());
+    expect(chip()).toBeNull();
     expect(section()?.textContent).toContain("绑定到对应话题");
     expect(section()?.textContent).not.toContain("todo_bind_thread");
     expect(section()?.textContent).toContain("/topics");
@@ -134,7 +141,8 @@ describe("a todo's chat thread", () => {
     await click(button("解绑", dialog()!));
     expect(threadDeletes().map(([p]) => p)).toEqual(["/todos/t1/thread"]);
     expect(dialog()).toBeNull();
-    expect(section()?.textContent).not.toContain("飞书话题");
+    expect(section()).toBeNull();
+    expect(chip()).toBeTruthy();
     expect(marks()).toBe(0);
   });
 
@@ -181,6 +189,7 @@ describe("a todo's chat thread", () => {
     await act(async () => root.render(<TodosView selectedId="t2" />));
     await flush();
     expect(section()).toBeNull();
+    expect(chip()).toBeNull();
   });
 
   it("lets the user try again after a failed unbind, and says it failed", async () => {

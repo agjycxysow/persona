@@ -82,11 +82,13 @@ test('official local Hub accepts the meeting and streams caption/line before sto
  await waitFor(()=>audio.phase==='final',6500);
  assert.equal(seen.filter(x=>x[0]==='pcm').reduce((sum,x)=>sum+x[1],0),pcm.byteLength);
 });
-test('default, unconfirmed modes, provider refusal and withdrawal never leak PCM',async()=>{
+test('default, unconfirmed modes, provider refusal and withdrawal never leak PCM',async(t)=>{
  for(const mode of ['none','legacy','device','provider','revoked']){
   let reads=0,opened=0;const io={current:()=>true,network:()=>'wifi:1',authorize:async()=>mode!=='provider',pipe:()=>{opened++;throw Error('socket');},
    pcm:async()=>{reads++;return new ArrayBuffer(2)},live:async()=>({}),timeline:()=>({})};
-  const audio=new MeetingHubAudio();audio.begin(io,'off');if(mode==='revoked')audio.withdraw();
+  const audio=new MeetingHubAudio();
+  t.after(() => audio.clear());
+  audio.begin(io,'off');if(mode==='revoked')audio.withdraw();
   if(mode!=='none')audio.effective(mode==='legacy'?{}:{transcription:['provider','revoked'].includes(mode)?'hub':'device'});
   audio.captured(16000);await sleep(25);assert.equal(reads,0,mode);assert.equal(opened,0,mode);audio.clear();
  }
@@ -158,14 +160,16 @@ test('a stopped consented recording repairs only the missing samples from its pr
  assert.equal(done.bytes,4*32000);assert.equal(done.transcription.state,'final');assert.equal(done.frames.filter(f=>f.type==='upload').length,3);
 });
 
-test('a network, provider or owner change while a private-file read is awaiting never dispatches the recovered bytes',async()=>{
+test('a network, provider or owner change while a private-file read is awaiting never dispatches the recovered bytes',async(t)=>{
  for(const changed of ['owner','network','withdraw']){
   let reads=0,uploads=0,retired=0;const state={owner:true,network:'any:4'};let release;
   const io={current:()=>state.owner,network:()=>state.network,authorize:async()=>true,
    pcm:async()=>{reads++;await new Promise(done=>{release=done;});return new ArrayBuffer(32000);},
    live:async()=>({transcription:{state:'finishing',mode:'hub',gaps:[[0,1]]}}),timeline:()=>({}),pipe:()=>assert.fail('no audio socket'),
    retire:()=>retired++,uploadGap:async()=>{uploads++;return {gaps:[]};}};
-  const audio=new MeetingHubAudio();audio.begin(io,'listener');audio.resumeStopped(16000,Date.now());await waitFor(()=>reads===1);
+  const audio=new MeetingHubAudio();
+  t.after(() => audio.clear());
+  audio.begin(io,'listener');audio.resumeStopped(16000,Date.now());await waitFor(()=>reads===1);
   if(changed==='owner')state.owner=false;else if(changed==='network')state.network='';else audio.withdraw();
   release();await sleep(30);assert.equal(uploads,0,changed);if(changed==='withdraw')assert.equal(retired,1);audio.clear();
  }
@@ -191,8 +195,9 @@ test('a real pre-feature manager acknowledging the recording without transcripti
  await sleep(30);assert.equal(audio.phase,'fallback');assert.equal(policy.pipes,0);assert.deepEqual(requested,[]);
 });
 
-test('a refused actual-mode handshake keeps the terminal status when transport reports its close before rejecting the promise',async()=>{
+test('a refused actual-mode handshake keeps the terminal status when transport reports its close before rejecting the promise',async(t)=>{
  let opens=0,reads=0;const audio=new MeetingHubAudio();
+ t.after(() => audio.clear());
  audio.begin({current:()=>true,network:()=>'any:1',authorize:async()=>true,
   pipe:()=>({connect:async(_,state)=>{opens++;state('offline');throw Object.assign(new Error('upgrade_rejected'),{status:403});},close:()=>{}}),
   pcm:async()=>{reads++;return new ArrayBuffer(0);},live:async()=>({}),timeline:()=>({})},'listener');

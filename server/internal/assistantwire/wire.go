@@ -45,6 +45,9 @@ type Hello struct {
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).
 	Mutes *Mutes `json:"mutes,omitempty"`
+	// Pins are the pinned spaces / agents (the hub's settings pins) of the manager's own machines only (as
+	// fleet.pins); nil from an older hub or while the hub cannot read them (fleet.pins brings them later).
+	Pins *Pins `json:"pins,omitempty"`
 	// LegacyConfig is what of the hub's hub.json the hello carried before config.own (managerconf.HelloSections:
 	// owner, notes, Agents, kb, ai, a card's wait, the inbox's models and AI twin machine), raw. Only in the handshake's
 	// answer to a built-in manager the hub did not start (its hello's deploy is not "child"), which takes them over into
@@ -120,6 +123,10 @@ type Placement struct {
 	TaskExecutionLegacyFallback *bool `json:"task_execution_legacy_fallback,omitempty"`
 	// NodeUpdateHandoffGraceSeconds bounds natural-idle update waits before new headless turns are refused (default 60).
 	NodeUpdateHandoffGraceSeconds *int `json:"node_update_handoff_grace_seconds,omitempty"`
+	// AssistantRewindOff disables Assistant conversation rewind and in-place editing when set to true via
+	// manager.json ("assistant_rewind_enabled": false). Default is enabled (false); never disables read-only viewing
+	// of already saved historical branches (#18238).
+	AssistantRewindOff bool `json:"assistant_rewind_off,omitempty"`
 }
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.
@@ -280,7 +287,8 @@ type ModelBinding struct {
 	// ConfigDir is the main chat's only: the Claude profile its new conversations start in (#4633). None is Persona's
 	// own profile (the default); "legacy" is this computer's existing Claude Code setup. Kept across a provider change;
 	// an existing conversation keeps the profile it was started in.
-	ConfigDir string `json:"config_dir,omitempty"`
+	ConfigDir    string                   `json:"config_dir,omitempty"`
+	Orchestrator proto.OrchestratorConfig `json:"orchestrator,omitzero"`
 }
 
 // NotifyRequest is notify.request's params.
@@ -337,6 +345,11 @@ type Notification struct {
 	// RecordingID is the recording a NotifyPush push is about (a meeting's minutes, #3862 phase 6): the push carries it
 	// as `recording_id`, and apps that know it open the meeting's thread instead of the session. Older hubs drop it.
 	RecordingID string `json:"recording_id,omitempty"`
+	// Link is the page a NotifyPush push opens when tapped: an app path ("/reviews/2026-W49", PushLinkOK), which the
+	// push carries as `link`; the web opens that path, the apps hand `persona://app<path>` to whichever module claims
+	// it. Apps that do not know it open what they open today (the session it names, or the app), and hubs from before
+	// the field drop it, so older and newer managers, hubs and apps interoperate (#19126).
+	Link string `json:"link,omitempty"`
 	// Level is how urgent the push is for the hub's low-distraction (ln) mode: "P0", "P1" or "P2". "" lets the hub
 	// derive one from the kind. Hubs from before the field derive the level, so older and newer managers interoperate.
 	Level string `json:"level,omitempty"`
@@ -397,6 +410,8 @@ type Snapshot struct {
 	// Partial: some of the state could not be read (the database did not answer). The hub no longer reads it: it
 	// used to ask again with manager.resync.
 	Partial bool `json:"partial,omitempty"`
+	// TasksKernel is the manager's current opt-in. An omitted value means it is off.
+	TasksKernel bool `json:"tasks_kernel,omitempty"`
 	// Sessions are the assistant's conversations it has something to say about.
 	Sessions []SessionView `json:"sessions"`
 	// Interactions are the questions it asks on the phone (ask_user: headless Claude has no AskUserQuestion), and its
@@ -448,32 +463,65 @@ func FinishedText(s proto.Session) string {
 	return s.LastText
 }
 
-// NormalFinish: s's turn ended normally, as the finished push would tell it: no model error, no cut-off answer, not
-// stuck on something. A quiet task's conversation (PushAsked) pushes nothing then; an error, a cut-off or a stuck
-// turn is told as ever.
+// RuntimeCapabilities describes the turn-finish reporting capabilities that the manager and hub rely on
+// for an agent runtime (proto.Session.Agent). Runtimes not listed here conservatively report zero
+// capabilities so quiet-finish and chat-bridge suppression paths stay fail-open (pushing as ever).
+type RuntimeCapabilities struct {
+	// ReportsTurnErrors is true when the agent or its runtime reliably reports failed turns on the
+	// session (via TurnError or a CutOff answer), so NormalFinish can tell "nothing new" from an error.
+	ReportsTurnErrors bool
+	// ChatBridgeFinish is true when a chat-bridge-hosted session on this agent reports its turn
+	// failures on the session and may suppress duplicate completion pushes on a normal finish.
+	ChatBridgeFinish bool
+}
+
+// RuntimeCapabilitiesOf returns the known turn-finish capabilities for agent (proto.Session.Agent;
+// "" is Claude Code). Unknown runtimes return zero capabilities.
+func RuntimeCapabilitiesOf(agent string) RuntimeCapabilities {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "", "claude", "codex", "traex", "agy":
+		return RuntimeCapabilities{
+			ReportsTurnErrors: true,
+			ChatBridgeFinish:  true,
+		}
+	default:
+		return RuntimeCapabilities{}
+	}
+}
+
+// ReportsTurnErrors reports whether agent tells a failed turn on the session (TurnError or CutOff),
+// allowing QuietTaskFinish and SupervisedFinish to suppress normal completions safely.
+func ReportsTurnErrors(agent string) bool {
+	return RuntimeCapabilitiesOf(agent).ReportsTurnErrors
+}
+
+// SupportsChatBridgeFinish reports whether agent supports suppressing duplicate completion pushes
+// for a chat-bridge-hosted session that ended normally.
+func SupportsChatBridgeFinish(agent string) bool {
+	return RuntimeCapabilitiesOf(agent).ChatBridgeFinish
+}
+
+// NormalFinish: s's turn ended normally, as the finished push would tell it: no model error, no host failure,
+// no cut-off answer, not stuck on something. A quiet task's conversation (PushAsked) pushes nothing then; an
+// error, a cut-off or a stuck turn is told as ever.
 func NormalFinish(s proto.Session) bool {
-	return strings.TrimSpace(s.TurnError) == "" && !CutOff(FinishedText(s)) && !(s.Work != nil && s.Work.Phase == proto.WorkBlocked)
+	return strings.TrimSpace(s.TurnError) == "" && strings.TrimSpace(s.TurnErrorKind) == "" &&
+		strings.TrimSpace(s.FailureReason) == "" && !CutOff(FinishedText(s)) &&
+		!(s.Work != nil && s.Work.Phase == proto.WorkBlocked)
 }
 
 // QuietTaskFinish: s, the own conversation of a task that pushes only what its runs send, may go unpushed now. Only
-// when it runs on an agent whose failed turn is told on the session (reportsFailures), so that NormalFinish can tell
+// when it runs on an agent whose failed turn is told on the session (ReportsTurnErrors), so that NormalFinish can tell
 // "nothing new" from an error. Never the main conversation (main: its session id), which the user may have made of
 // the task's. And only a normal finish (NormalFinish).
 func QuietTaskFinish(s proto.Session, main string) bool {
-	return reportsFailures(s) && (main == "" || s.SessionID != main) && NormalFinish(s)
+	return ReportsTurnErrors(s.Agent) && (main == "" || s.SessionID != main) && NormalFinish(s)
 }
 
 // SupervisedFinish: s, a conversation whose current turn a supervision message started (SessionView.Supervising), may go
 // unpushed now: a normal finish (NormalFinish); an error, a cut-off or a stuck turn is pushed as ever.
 func SupervisedFinish(s proto.Session, supervising bool) bool {
-	return supervising && reportsFailures(s) && NormalFinish(s)
-}
-
-// reportsFailures: s's agent tells a turn that failed on the model service. Claude Code (Agent "") writes the error
-// in its last words (CutOff); a headless Codex's node reports the failed turn/completed as TurnError (#2571). A
-// runtime's (Agent: its id, DSH…) is not known to, so its quiet task is pushed as ever.
-func reportsFailures(s proto.Session) bool {
-	return s.Agent == "" || s.Agent == "codex"
+	return supervising && ReportsTurnErrors(s.Agent) && NormalFinish(s)
 }
 
 // SessionView is what the assistant reports about one of its conversations, put on the session lists the apps get.
@@ -514,4 +562,22 @@ var ErrStaleSnapshot = errors.New("stale_snapshot: a newer snapshot came in")
 type SnapshotResult struct {
 	OK  bool   `json:"ok"`
 	Seq uint64 `json:"seq"`
+}
+
+// pushLinkMax bounds a push's link.
+const pushLinkMax = 200
+
+// PushLinkOK says whether link is a push's link as Notification.Link allows it: an app path starting with one "/",
+// at most pushLinkMax bytes, of letters, digits and "/-_.~" only (nothing to encode, no query, no scheme).
+func PushLinkOK(link string) bool {
+	if len(link) < 2 || len(link) > pushLinkMax || link[0] != '/' || link[1] == '/' {
+		return false
+	}
+	for i := 0; i < len(link); i++ {
+		c := link[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/-_.~", c) >= 0) {
+			return false
+		}
+	}
+	return !strings.Contains(link, "/../") && !strings.HasSuffix(link, "/..")
 }

@@ -11,9 +11,9 @@ import (
 func TestMeetingHandoffsKept(t *testing.T) {
 	var m recordingwire.Meeting
 	for i := range recordingwire.MeetingHandoffsKept + 3 {
-		m.AddHandoff(recordingwire.MeetingHandoff{ID: string(rune('a' + i)), State: recordingwire.HandoffSent})
+		m.AddHandoff(recordingwire.MeetingHandoff{ID: recordingwire.MeetingHandoffID(string(rune('a' + i))), State: recordingwire.HandoffSent})
 	}
-	if len(m.Handoffs) != recordingwire.MeetingHandoffsKept || m.Handoffs[0].ID != string(rune('a'+3)) {
+	if len(m.Handoffs) != recordingwire.MeetingHandoffsKept || m.Handoffs[0].ID != recordingwire.MeetingHandoffID(string(rune('a'+3))) {
 		t.Fatalf("kept %d, first %q", len(m.Handoffs), m.Handoffs[0].ID)
 	}
 }

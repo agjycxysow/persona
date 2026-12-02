@@ -92,3 +92,65 @@ func TestRoundCachedValues(t *testing.T) {
 		})
 	}
 }
+
+func TestArithmeticOverflowCachedValues(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rows    [][]any
+		formula string
+		want    string
+	}{
+		{name: "add", rows: [][]any{{"=1e308+1e308"}}, formula: "1e308+1e308", want: "#NUM!"},
+		{name: "sub", rows: [][]any{{"=-1e308-1e308"}}, formula: "-1e308-1e308", want: "#NUM!"},
+		{name: "mul", rows: [][]any{{"=1e308*2"}}, formula: "1e308*2", want: "#NUM!"},
+		{name: "div", rows: [][]any{{"=1e308/0.1"}}, formula: "1e308/0.1", want: "#NUM!"},
+		{name: "chained", rows: [][]any{{"=(1e308*2)*0"}}, formula: "(1e308*2)*0", want: "#NUM!"},
+		{name: "iferror_mul", rows: [][]any{{"=IFERROR(1e308*2,7)"}}, formula: "IFERROR(1e308*2,7)", want: "7"},
+		{name: "sum", rows: [][]any{{"=SUM(1e308,1e308)"}}, formula: "SUM(1e308,1e308)", want: "#NUM!"},
+		{name: "iferror_sum_range", rows: [][]any{{"=IFERROR(SUM(B1:C1),0)", 1e308, 1e308}}, formula: "IFERROR(SUM(B1:C1),0)", want: "0"},
+		{name: "average_same_sign", rows: [][]any{{"=AVERAGE(1e308,1e308)"}}, formula: "AVERAGE(1e308,1e308)", want: "1e308"},
+		{name: "average_mixed_sign", rows: [][]any{{"=AVERAGE(1e308,1e308,-1e308)"}}, formula: "AVERAGE(1e308,1e308,-1e308)", want: "3.33333333333333e+307"},
+		{name: "average_range", rows: [][]any{{"=AVERAGE(B1:C1)", 1e308, 1e308}}, formula: "AVERAGE(B1:C1)", want: "1e308"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := json.Marshal(workbookSpec{Sheets: []sheetSpec{{Rows: tc.rows}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := Xlsx(src, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sheet struct {
+				Cells []struct {
+					Type    string `xml:"t,attr"`
+					Formula string `xml:"f"`
+					Value   string `xml:"v"`
+				} `xml:"sheetData>row>c"`
+			}
+			if err := xml.Unmarshal([]byte(parts(t, data)["xl/worksheets/sheet1.xml"]), &sheet); err != nil {
+				t.Fatal(err)
+			}
+			if len(sheet.Cells) == 0 {
+				t.Fatal("missing A1 cell")
+			}
+			c := sheet.Cells[0]
+			if c.Formula != tc.formula {
+				t.Fatalf("cached formula %q, want %q", c.Formula, tc.formula)
+			}
+			if strings.HasPrefix(tc.want, "#") {
+				if c.Type != "e" || c.Value != tc.want {
+					t.Fatalf("cache type %q value %q, want error %s", c.Type, c.Value, tc.want)
+				}
+				return
+			}
+			got, err := strconv.ParseFloat(c.Value, 64)
+			want, _ := strconv.ParseFloat(tc.want, 64)
+			tolerance := math.Max(math.Abs(want)*1e-13, math.SmallestNonzeroFloat64)
+			if c.Type != "" || err != nil || math.IsNaN(got) || math.IsInf(got, 0) ||
+				want == 0 && got != 0 || math.Abs(got-want) > tolerance {
+				t.Fatalf("cache type %q value %q, want finite %s", c.Type, c.Value, tc.want)
+			}
+		})
+	}
+}

@@ -126,3 +126,6 @@ val LocalInboxLanding = staticCompositionLocalOf<InboxLanding?> { null }
  * for the list under an item on the host in front. True when there is a single list (another tab, a test).
  */
 val LocalInboxListActive = staticCompositionLocalOf { true }
+
+/** Whether this list itself is in front, or beside the open item in a two-pane layout. */
+val LocalInboxListVisible = staticCompositionLocalOf { false }

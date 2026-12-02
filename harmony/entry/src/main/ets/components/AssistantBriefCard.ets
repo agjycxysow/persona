@@ -1,5 +1,12 @@
 import { i18n } from '@kit.LocalizationKit';
 import { briefWaitDuration } from '../core/PhoneBrief';
+import {
+  NeedsYouTimePart,
+  NeedsYouTimeStrings,
+  NeedsYouTimeTone,
+  formatNeedsYouTimeLine,
+  isValidWaitIso
+} from '../core/NeedsYouTime';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
@@ -23,6 +30,30 @@ export struct AssistantBriefCard {
   @Event onOpenTriage: () => void = () => {};
   @Local pastOpen: boolean = false;
   @Local stageWidth: number = 0;
+  @Local private needsTimeNow: number = Date.now();
+  private lastItemId: string = '';
+  private needsTickTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.lastItemId = Wire.text(this.item, 'id');
+    this.needsTimeNow = Date.now();
+    this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
+  }
+
+  aboutToDisappear(): void {
+    if (this.needsTickTimer !== -1) {
+      clearInterval(this.needsTickTimer);
+      this.needsTickTimer = -1;
+    }
+  }
+
+  @Monitor('item') onItemChanged(): void {
+    const nextId = Wire.text(this.item, 'id');
+    if (nextId !== this.lastItemId) {
+      this.lastItemId = nextId;
+      this.pastOpen = false;
+    }
+  }
 
   @Computed get body(): Record<string, Object> { return Wire.object(this.item, 'body'); }
   @Computed get hasPastRows(): boolean { return this.rows('failed').length + this.rows('done').length > 0; }
@@ -90,6 +121,45 @@ export struct AssistantBriefCard {
 
   private language(): string {
     return this.model.language && this.model.language !== 'default' ? this.model.language : i18n.getSystemLanguage();
+  }
+
+  private needsTimeStrings(): NeedsYouTimeStrings {
+    return {
+      justNow: tr('agent_time_just_now'),
+      minutesAgo: tr('needs_time_minutes_ago'),
+      hoursAgo: tr('needs_time_hours_ago'),
+      askedPrefix: tr('needs_time_asked'),
+      dueAt: tr('needs_time_due'),
+      leftUnderMin: tr('needs_time_left_under_min'),
+      leftSpan: tr('needs_time_left_span'),
+      justOverdue: tr('needs_time_just_overdue'),
+      overdueSpan: tr('needs_time_overdue_span'),
+      stillWaiting: tr('needs_time_still_waiting'),
+      unitMinutes: tr('needs_time_unit_minutes'),
+      unitHours: tr('needs_time_unit_hours'),
+      unitDays: tr('needs_time_unit_days')
+    };
+  }
+
+  private briefDeadlineInfo(row: Record<string, Object>): NeedsYouTimePart {
+    const deadline = Wire.text(row, 'deadline') || Wire.text(row, 'deadline_at') || undefined;
+    const askedAt = Wire.text(row, 'asked_at') || Wire.text(row, 'created_at') || undefined;
+    if (!isValidWaitIso(deadline) && !isValidWaitIso(askedAt)) {
+      const empty: NeedsYouTimePart = { text: '', tone: 'normal' };
+      return empty;
+    }
+    return formatNeedsYouTimeLine({
+      since: askedAt,
+      asked: Boolean(Wire.text(row, 'asked_at')),
+      deadline,
+      holds: Wire.bool(row, 'holds', false) || Wire.text(row, 'default') === 'never'
+    }, this.needsTimeNow, this.needsTimeStrings());
+  }
+
+  private briefDeadlineTint(tone: NeedsYouTimeTone): ResourceColor {
+    if (tone === 'overdue') return Colors.danger;
+    if (tone === 'soon') return Colors.working;
+    return Colors.secondary;
   }
 
   private meta(row: Record<string, Object>): string {
@@ -208,6 +278,12 @@ export struct AssistantBriefCard {
         Column({space: 2}) {
           this.title(row)
           if (section === 'waiting') this.note(this.meta(row))
+          if (section === 'waiting' && this.briefDeadlineInfo(row).text) {
+            Text(this.briefDeadlineInfo(row).text)
+              .fontSize(12)
+              .maxFontScale(Tokens.interfaceScaleFor(12))
+              .fontColor(this.briefDeadlineTint(this.briefDeadlineInfo(row).tone))
+          }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if ((section === 'waiting' || section === 'progress') && this.destination(section, row)) {
           BriefOpenButton({title: Wire.text(row, 'title'), identity: 'assistant.brief.' + section + '.' + Wire.text(row, 'id'),
@@ -223,6 +299,12 @@ export struct AssistantBriefCard {
       }
       if (section === 'later' || section === 'accept') {
         this.note(this.meta(row))
+        if (this.briefDeadlineInfo(row).text) {
+          Text(this.briefDeadlineInfo(row).text)
+            .fontSize(12)
+            .maxFontScale(Tokens.interfaceScaleFor(12))
+            .fontColor(this.briefDeadlineTint(this.briefDeadlineInfo(row).tone))
+        }
         BriefRowActions({feed: this.feed, item: this.item, row: row, section: section, active: this.owned(),
           showsOpen: !!this.destination(section, row), onOpen: () => this.openRow(section, row)})
       }
@@ -238,7 +320,7 @@ export struct AssistantBriefCard {
       ForEach(this.rows(section), (row: Record<string, Object>) => {
         if (section !== 'accept' || this.feed.briefOutcome(section, row) !== 'completed') this.itemRow(section, row)
       },
-        (row: Record<string, Object>, index: number) => JSON.stringify([section, index, row]))
+        (row: Record<string, Object>, index: number) => section + ':' + String(index) + ':' + Wire.text(row, 'id') + ':' + Wire.text(row, 'title') + ':' + Wire.text(row, 'verdict') + ':' + Wire.text(row, 'detail'))
       this.more(this.count(section) - this.rows(section).length)
     }.width('100%').alignItems(HorizontalAlign.Start).id('assistant.brief.' + section)
   }
@@ -259,9 +341,9 @@ export struct AssistantBriefCard {
       }
       if (!this.hasPastRows || this.pastOpen) {
         ForEach(this.rows('failed'), (row: Record<string, Object>) => { this.pastRow('failed', row) },
-          (row: Record<string, Object>, index: number) => JSON.stringify([index, row]))
+          (row: Record<string, Object>, index: number) => String(index) + ':' + Wire.text(row, 'id') + ':' + Wire.text(row, 'title') + ':' + Wire.text(row, 'detail'))
         ForEach(this.rows('done'), (row: Record<string, Object>) => { this.pastRow('done', row) },
-          (row: Record<string, Object>, index: number) => JSON.stringify([index, row]))
+          (row: Record<string, Object>, index: number) => String(index) + ':' + Wire.text(row, 'id') + ':' + Wire.text(row, 'title') + ':' + Wire.text(row, 'detail'))
         this.more(this.count('failed') + this.count('done') - this.rows('failed').length - this.rows('done').length)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)

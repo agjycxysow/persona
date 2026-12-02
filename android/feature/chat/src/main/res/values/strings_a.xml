@@ -24,7 +24,6 @@
     <string name="chat_delivery_invalid">The message isn\'t valid</string>
     <string name="chat_delivery_out_of_scope">This model provider isn\'t set to run on this computer. Change where it runs in Settings › Model providers.</string>
     <string name="chat_delivery_refused">The computer didn\'t accept this message</string>
-    <string name="chat_delivery_delivered_waiting">Delivered, waiting for the chat history</string>
     <string name="chat_delivery_cancel">Cancel send</string>
     <string name="chat_delivery_edit">Edit</string>
     <string name="chat_delivery_retry">Retry</string>

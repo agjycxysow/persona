@@ -15,15 +15,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.ClaudeSetting
 import persona.core.contracts.api.MachineManagement
 import persona.core.contracts.api.SessionsRepository
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
+import persona.core.domain.models.OrchestratorRoleProblem
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Settings › Claude Code / Codex / Antigravity settings: the common options of each computer's agent ([kind]), written to
@@ -94,21 +99,59 @@ internal fun ClaudeSettingsPage(sessions: SessionsRepository, management: Machin
                 when (setting.type) {
                     "bool" -> JRow(onClick = { set(setting.key, JsonPrimitive(!setting.boolValue)) }, chevron = false, role = Role.Switch,
                         trailing = { JSwitch(setting.boolValue, null) }) { SettingTitle(setting) }
-                    "enum" -> JRow(onClick = { choosing = setting }, trailing = {
-                        Text(setting.stringValue, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink3, maxLines = 1)
-                    }, chevron = true) { SettingTitle(setting) }
+                    "enum" -> Column {
+                        val allowsDefault = setting.allowsDefaultEnum()
+                        val shownValue = setting.stringValue.ifEmpty { if (allowsDefault) stringResource(R.string.settings_src_default) else "" }
+                        JRow(onClick = { choosing = setting }, trailing = {
+                            Text(shownValue, style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink3, maxLines = 1)
+                        }, chevron = true) { SettingTitle(setting) }
+                        if (!setting.ignoredValue.isNullOrBlank()) {
+                            IgnoredSettingActions(
+                                setting = setting,
+                                modifier = Modifier.padding(start = rowPadding, end = rowPadding, bottom = Tokens.Space.m),
+                                onPick = { set(setting.key, it) },
+                            )
+                        }
+                    }
                     else -> Column(Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                         SettingTitle(setting)
                         val focus = LocalFocusManager.current
+                        val draftText = drafts[setting.key] ?: setting.stringValue
+                        val isOrchRole = setting.isOrchestratorRoleSetting()
+                        val orchValidation = if (isOrchRole) OrchestratorModelLogic.validateRole(draftText) else null
+                        val invalidModel = setting.key == "model" && draftText.trim().let { it.isNotEmpty() && ModelPanel.typedModelId(it) == null }
+                        val suggestion = if (invalidModel) {
+                            ModelPanel.suggestModelId(draftText, setting.options.orEmpty().map { AgentModel(it, it) })
+                        } else null
                         fun commit() {
                             focus.clearFocus()
-                            val value = drafts.remove(setting.key)?.trim() ?: return
+                            val value = drafts[setting.key]?.trim() ?: return
+                            if (setting.key == "model" && value.isNotEmpty() && ModelPanel.typedModelId(value) == null) return
+                            if (isOrchRole && OrchestratorModelLogic.validateRole(value).problem != null) return
+                            drafts.remove(setting.key)
                             // Emptied: back to the agent's default (the node removes the key).
                             if (value != setting.stringValue) set(setting.key, if (value.isEmpty()) JsonNull else JsonPrimitive(value))
                         }
-                        JTextField(drafts[setting.key] ?: setting.stringValue, { drafts[setting.key] = it }, Modifier.fillMaxWidth(),
+                        JTextField(draftText, { drafts[setting.key] = it }, Modifier.fillMaxWidth(),
                             placeholder = setting.placeholder.text(), singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { commit() }))
+                        if (invalidModel) {
+                            ModelIdValidationNotice(
+                                suggestion = suggestion,
+                                onUseSuggestion = { slug ->
+                                    drafts.remove(setting.key)
+                                    set(setting.key, JsonPrimitive(slug))
+                                },
+                            )
+                        }
+                        when (orchValidation?.problem) {
+                            OrchestratorRoleProblem.Recursive -> JInlineStatus(stringResource(R.string.settings_src_orch_err_recursive), tone = InlineTone.Failed)
+                            OrchestratorRoleProblem.Invalid -> JInlineStatus(stringResource(R.string.settings_src_orch_err_model_id), tone = InlineTone.Failed)
+                            null -> Unit
+                        }
+                        if (!setting.ignoredValue.isNullOrBlank()) {
+                            IgnoredSettingActions(setting = setting, onPick = { set(setting.key, it) })
+                        }
                     }
                 }
             }
@@ -147,11 +190,31 @@ internal fun ClaudeSettingsPage(sessions: SessionsRepository, management: Machin
         JAction(machine.displayName, PhIcons.Laptop, checked = machine.id == state.machineId, onClick = { model.choose(machine.id) })
     }, { picking = false }, title = stringResource(R.string.settings_src_claude_pick_machine))
     choosing?.let { setting ->
-        JActionSheet(setting.options.orEmpty().map { option ->
-            JAction(option, checked = option == setting.stringValue, onClick = { if (option != setting.stringValue) set(setting.key, JsonPrimitive(option)) })
-        }, { choosing = null }, title = setting.title.ifBlank { setting.key })
+        val actions = buildList {
+            if (setting.allowsDefaultEnum()) {
+                add(JAction(stringResource(R.string.settings_src_default), checked = setting.isDefault, onClick = {
+                    if (!setting.isDefault) set(setting.key, JsonNull)
+                }))
+            }
+            setting.visibleEnumOptions().forEach { option ->
+                add(JAction(option, checked = !setting.isDefault && option == setting.stringValue, onClick = {
+                    if (setting.isDefault || option != setting.stringValue) set(setting.key, JsonPrimitive(option))
+                }))
+            }
+        }
+        JActionSheet(actions, { choosing = null }, title = setting.title.ifBlank { setting.key })
     }
 }
+
+internal fun ClaudeSetting.isOrchestratorRoleSetting(): Boolean =
+    key == "orchestrator.planner" || key == "orchestrator.executor"
+
+internal fun ClaudeSetting.visibleEnumOptions(): List<String> =
+    if (isOrchestratorRoleSetting()) options.orEmpty().filterNot(OrchestratorModelLogic::isOrchestratorModelId)
+    else options.orEmpty()
+
+private fun ClaudeSetting.allowsDefaultEnum(): Boolean =
+    key == "model" || default == null || default is JsonNull || (default as? JsonPrimitive)?.contentOrNull == ""
 
 /** An option's title, "Default" while it is unset, and what it does. */
 @Composable
@@ -162,6 +225,72 @@ private fun SettingTitle(setting: ClaudeSetting) {
                 color = PersonaTheme.palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (setting.isDefault) JTag(stringResource(R.string.settings_src_default))
         }
-        if (setting.detail.isNotBlank()) Text(setting.detail, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+        if (!setting.ignoredValue.isNullOrBlank()) {
+            val ignoredText = if (setting.key == "model") {
+                val ignored = setting.ignoredValue.orEmpty()
+                val suggestion = ModelPanel.suggestModelId(ignored, setting.options.orEmpty().map { AgentModel(it, it) })
+                if (suggestion != null) {
+                    stringResource(R.string.settings_src_codex_model_ignored_suggest, ignored, suggestion)
+                } else {
+                    stringResource(R.string.settings_src_codex_model_ignored, ignored)
+                }
+            } else {
+                setting.detail
+            }
+            if (ignoredText.isNotBlank()) {
+                JInlineStatus(ignoredText, tone = InlineTone.Failed)
+            }
+        } else if (setting.detail.isNotBlank()) {
+            Text(setting.detail, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+        }
+    }
+}
+
+@Composable
+private fun IgnoredSettingActions(
+    setting: ClaudeSetting,
+    modifier: Modifier = Modifier,
+    onPick: (JsonElement) -> Unit,
+) {
+    val ignored = setting.ignoredValue?.takeIf(String::isNotBlank) ?: return
+    val suggestion = if (setting.key == "model") {
+        ModelPanel.suggestModelId(ignored, setting.options.orEmpty().map { AgentModel(it, it) })
+    } else null
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        suggestion?.let { slug ->
+            JButton(
+                text = stringResource(R.string.settings_src_model_use_suggestion, slug),
+                onClick = { onPick(JsonPrimitive(slug)) },
+                kind = JButtonKind.Secondary,
+                size = JButtonSize.Small,
+            )
+        }
+        JButton(
+            text = stringResource(R.string.settings_src_reset_to_default),
+            onClick = { onPick(JsonNull) },
+            kind = JButtonKind.Secondary,
+            size = JButtonSize.Small,
+        )
+    }
+}
+
+@Composable
+internal fun ModelIdValidationNotice(
+    suggestion: String?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onUseSuggestion: (String) -> Unit,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+        JInlineStatus(stringResource(R.string.settings_src_model_invalid_id), tone = InlineTone.Failed)
+        suggestion?.let { slug ->
+            JButton(
+                text = stringResource(R.string.settings_src_model_use_suggestion, slug),
+                onClick = { onUseSuggestion(slug) },
+                enabled = enabled,
+                kind = JButtonKind.Secondary,
+                size = JButtonSize.Small,
+            )
+        }
     }
 }

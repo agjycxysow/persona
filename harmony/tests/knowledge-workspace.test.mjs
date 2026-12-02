@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -19,6 +20,7 @@ registerHooks({
 });
 
 const { KnowledgeWorkspace, KnowledgeListEntry, RecordingFactsDraft } = await import('../entry/src/main/ets/models/KnowledgeWorkspace.ets');
+const createKnowledgeWorkspace = testFixture(KnowledgeWorkspace, workspace => workspace.hide());
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 
 function clone(value) { return structuredClone(value); }
@@ -155,7 +157,7 @@ function fixture(options = {}) {
 }
 
 async function opened(options = {}, row) {
-  const env = fixture(options), workspace = new KnowledgeWorkspace();
+  const env = fixture(options), workspace = createKnowledgeWorkspace();
   await workspace.open(env.client, row);
   return { ...env, workspace };
 }
@@ -196,7 +198,7 @@ test('the pushed All Meetings list keeps its filter without rewriting the Knowle
   workspace.setTag('focus');
   await workspace.refresh();
   const original = new Map(shared.views);
-  const meetings = new KnowledgeWorkspace();
+  const meetings = createKnowledgeWorkspace();
   await meetings.open(client, undefined, [], 'meetings');
   meetings.setTag('later');
   await meetings.refresh();
@@ -337,7 +339,7 @@ test('a child metadata save is reflected after the independent parent list refre
     }
     return undefined;
   } });
-  const parent = new KnowledgeWorkspace(), child = new KnowledgeWorkspace();
+  const parent = createKnowledgeWorkspace(), child = createKnowledgeWorkspace();
   const openingParent = parent.open(env.client);
   await staleListEntered.promise;
   await child.open(env.client, row);
@@ -367,7 +369,7 @@ test('a child recording delete disappears after the independent parent list refr
   const parent = env.workspace;
   parent.setKind('recordings'); await listRequested.promise; await parent.refresh();
   assert.equal(parent.entries.length, 1);
-  const child = new KnowledgeWorkspace(); await child.open(env.client, row);
+  const child = createKnowledgeWorkspace(); await child.open(env.client, row);
   assert.equal(await child.deleteRecording(), true);
 
   await parent.refresh();
@@ -494,7 +496,7 @@ test('a detail open interrupted by reconnect resumes draft and project targets o
     }
     return undefined;
   } });
-  const row = entry('projects', 'project-1', 'owner'), workspace = new KnowledgeWorkspace();
+  const row = entry('projects', 'project-1', 'owner'), workspace = createKnowledgeWorkspace();
   const draftKey = 'knowledge-draft:' + JSON.stringify(['owner', 'projects', 'project-1']);
   env.shared.views.set(env.owner.state.scope + ':' + draftKey, JSON.stringify({ importance: 'P1', relevance: '41', tags: 'saved across reconnect',
     project_kind: 'long', status: 'paused', agent_prompt: 'draft prompt', agent_launcher: 'claude', metadata_dirty: true }));
@@ -532,7 +534,7 @@ test('detail edits made after the reconnect read starts survive its saved draft 
     }
     return undefined;
   } });
-  const row = entry('projects', 'project-1', 'owner'), workspace = new KnowledgeWorkspace();
+  const row = entry('projects', 'project-1', 'owner'), workspace = createKnowledgeWorkspace();
   const opening = workspace.open(env.client, row);
   await oldEntered.promise;
   env.owner.state.generation++;
@@ -568,7 +570,7 @@ test('detail edits made during the first read survive reconnect even when their 
     }
     return undefined;
   } });
-  const row = entry('projects', 'project-1', 'owner'), workspace = new KnowledgeWorkspace();
+  const row = entry('projects', 'project-1', 'owner'), workspace = createKnowledgeWorkspace();
   const draftKey = 'knowledge-draft:' + JSON.stringify(['owner', 'projects', 'project-1']);
   const saveView = env.owner.client.saveView.bind(env.owner.client);
   env.owner.client.saveView = async (key, value, revision) => {
@@ -604,15 +606,15 @@ test('detail edits made during the first read survive reconnect even when their 
 test('Knowledge detail immutable leaves key by full content while minutes selection stays logical-id based', () => {
   const page = readFileSync(new URL('../entry/src/main/ets/components/KnowledgeWorkspacePage.ets', import.meta.url), 'utf8');
   for (const key of [
-    "JSON.stringify([index, Wire.text(match, 'id'), JSON.stringify(match)])",
-    'JSON.stringify([index, line])',
-    "JSON.stringify([index, Wire.text(moment, 'id'), JSON.stringify(moment)])",
-    "JSON.stringify([index, Wire.text(item, 'kind') + '/' + Wire.text(item, 'id'), JSON.stringify(item)])",
-    "JSON.stringify([index, Wire.text(action, 'id'), JSON.stringify(action)])",
-    'JSON.stringify([index, JSON.stringify(line)])'
+    "String(index) + ':' + Wire.text(match, 'id') + ':' + Wire.text(match, 'line')",
+    "String(index) + ':' + line",
+    "String(index) + ':' + Wire.text(moment, 'id') + ':' + Wire.text(moment, 'text')",
+    "String(index) + ':' + Wire.text(item, 'kind') + '/' + Wire.text(item, 'id') + ':' + Wire.text(item, 'title')",
+    "String(index) + ':' + Wire.text(action, 'id') + ':' + Wire.text(action, 'what')",
+    "String(index) + ':' + line.id + ':' + line.clock + ':' + line.speaker + ':' + String(line.bookmark) + ':' + line.text"
   ]) assert.ok(page.includes(key), 'missing content-sensitive native ForEach key: ' + key);
   assert.ok(page.includes("this.selectedActions.includes(Wire.text(action, 'id'))"));
-  assert.equal(page.split('JSON.stringify([index, line])').length - 1, 2, 'search snippets and timeline lines keep full-line identity');
+  assert.equal(page.split("String(index) + ':' + line").length - 1 >= 2, true, 'search snippets and timeline lines keep full-line identity');
 });
 
 test('knowledge and recording actions reserve space for an enlarged label', () => {
@@ -637,7 +639,7 @@ test('All Meetings combines imported and recorded entries by meeting id, merges 
     if(path==='/api/v1/kb/recordings')return {items:[
       {id:'rec-1',kind:'recordings',name:'Recorded review',meeting_id:'cal-1',updated:'2026-01-04T00:00:00Z'}],tags:['team','audio']};
   }});
-  const w=new KnowledgeWorkspace();
+  const w=createKnowledgeWorkspace();
   await w.open(e.client,undefined,[],'meetings');
   assert.deepEqual(w.entries.map(r=>[r.path,r.id]),[['recordings','rec-1'],['meetings','standup']]);
   assert.deepEqual(w.tags,['team','planning','audio']);
@@ -650,11 +652,11 @@ test('Meetings search excludes unrelated knowledge leads and retains independent
     if(path.startsWith('/api/v1/kb-search?'))return {results:['projects','recordings','meetings'].map(kind=>({entry:{kind,id:kind,name:kind},count:1,hits:[{line:'hit'}]}))};
     return {items:[],tags:[]};
   }});
-  const w=new KnowledgeWorkspace();await w.open(e.client,undefined,[],'recordings');
+  const w=createKnowledgeWorkspace();await w.open(e.client,undefined,[],'recordings');
   w.setQuery('review');await w.refresh();
   assert.deepEqual(w.results.map(hit=>hit.entry.path),['recordings','meetings']);
   await flush();w.hide();
-  const general=new KnowledgeWorkspace();await general.open(e.client);
+  const general=createKnowledgeWorkspace();await general.open(e.client);
   assert.equal(general.query,'');assert.equal(general.kind,'projects');
   await w.open(e.client,undefined,[],'recordings');assert.equal(w.query,'review');w.hide();
 });
@@ -666,7 +668,7 @@ test('a late meetings response cannot replace a different active category', asyn
     if(path==='/api/v1/kb/recordings')return {items:[],tags:[]};
     if(path==='/api/v1/kb/topics')return {items:[{kind:'topics',name:'Local storage',id:'storage'}],tags:['notes']};
   }});
-  const w=new KnowledgeWorkspace();const opening=w.open(e.client,undefined,[],'meetings');await requested.promise;
+  const w=createKnowledgeWorkspace();const opening=w.open(e.client,undefined,[],'meetings');await requested.promise;
   w.setKind('topics');await w.refresh();
   gate.resolve({items:[{kind:'meetings',id:'late',name:'old'}],tags:['old']});await opening;
   assert.equal(w.kind,'topics');assert.deepEqual(w.entries.map(r=>r.id),['storage']);assert.deepEqual(w.tags,['notes']);

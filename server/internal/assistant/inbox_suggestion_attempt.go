@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -321,14 +322,38 @@ func suggestionReplyTarget(it *InboxItem) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func replySuggestionTargetChanged(it *InboxItem, g *InboxSuggestion) bool {
+	return g.Kind == SuggestReply && g.SourceOf != "" && g.SourceOf != suggestionReplyTarget(it)
+}
+
+func replyTargetConflict(it *InboxItem, g *InboxSuggestion) error {
+	if it.Mail != nil || g.MailTarget != nil {
+		return errMailReplyTargetChanged
+	}
+	return errReplyTargetChanged
+}
+
 func (b *inboxBook) currentReplyAttempt(it *InboxItem, a *InboxSuggestionAttempt) bool {
+	return b.replyAttemptConflict(it, a) == nil
+}
+
+// replyAttemptConflict checks proposal identity before its target so a replacement still reports a stale version.
+func (b *inboxBook) replyAttemptConflict(it *InboxItem, a *InboxSuggestionAttempt) error {
 	if a.Proposal != nil && a.Proposal.Conversation == nil && a.Proposal.Owner != nil &&
 		(it.Agent == nil || it.Agent.MachineID != a.Proposal.Owner.MachineID || it.Agent.SessionID != a.Proposal.Owner.SessionID) {
-		return false
+		return errSuggestionStale
 	}
-	return b.items[it.ID] == it && it.open() && suggestionAttempt(it, a.Version) == a &&
-		it.Suggestion != nil && it.Suggestion.Version == a.Version && sameReplySuggestion(it.Suggestion, a.Proposal) &&
-		suggestionReplyTarget(it) == a.Target
+	if b.items[it.ID] != it || !it.open() || suggestionAttempt(it, a.Version) != a ||
+		it.Suggestion == nil || it.Suggestion.Version != a.Version || !sameReplySuggestion(it.Suggestion, a.Proposal) {
+		return errSuggestionStale
+	}
+	if suggestionReplyTarget(it) == a.Target {
+		return nil
+	}
+	if it.Mail == nil && it.Suggestion.MailTarget == nil {
+		return errReplyTargetChanged
+	}
+	return errSuggestionStale
 }
 
 func unknownSuggestionReply() error {
@@ -404,7 +429,8 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 		return out, errInboxNotPersisted
 	}
 	// Let the dedicated target check below report a changed recipient after unresolved durable outcomes take precedence.
-	if g.SourceOf == "" || g.SourceOf == suggestionReplyTarget(it) {
+	targetChanged := replySuggestionTargetChanged(it, g)
+	if !targetChanged {
 		if err := replyPolicySendGate(it, g, replyPolicy); err != nil {
 			out := it.listed()
 			b.mu.Unlock()
@@ -437,12 +463,14 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 		b.mu.Unlock()
 		return out, unknownSuggestionReply()
 	}
-	if g.SourceOf != "" && g.SourceOf != suggestionReplyTarget(it) {
-		var targetErr error = errSuggestionStale
-		if it.Mail != nil || g.MailTarget != nil {
-			targetErr = errMailReplyTargetChanged
-		}
+	if targetChanged {
+		targetErr := replyTargetConflict(it, g)
 		out := it.listed()
+		// A retained sent receipt takes precedence over the target of its old draft.
+		if targetErr == errReplyTargetChanged && a != nil && a.Status == suggestionSent {
+			b.mu.Unlock()
+			return out, errSuggestionStale
+		}
 		b.mu.Unlock()
 		if a != nil {
 			return s.finishSuggestionReply(ctx, it, a, targetErr)
@@ -611,10 +639,7 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 			return out, &rpc.Error{Code: code, Message: i18n.T("", "inbox-errors.send_failed"), Data: data}
 		}
 		if suggestionReplyTarget(it) != expectedTarget {
-			var targetErr error = errSuggestionStale
-			if it.Mail != nil || g.MailTarget != nil {
-				targetErr = errMailReplyTargetChanged
-			}
+			targetErr := replyTargetConflict(it, g)
 			out := it.listed()
 			b.mu.Unlock()
 			if a != nil {
@@ -636,6 +661,168 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 			return s.rejectReplyPolicySendLocked(ctx, it, g, a, in.ClientID, text, finalSnap, replyPolicyContentVersion(it), rev)
 		}
 		policySnap = finalSnap
+	}
+	var (
+		resolvedSender       *assistantwire.InboxOutboundOption
+		resolvedSpec         inboxOutboundSpec
+		selectedAlreadySaved bool
+	)
+	if in.SelectedSender != "" {
+		if len(g.Changes) > 0 || it.Mail != nil || g.MailTarget != nil {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errInboxInvalidSender
+		}
+		spec, eligible := extractInboxOutboundSpec(it)
+		if !eligible {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errInboxInvalidSender
+		}
+		expectedID := it.ID
+		expectedVersion := g.Version
+		expectedTarget := suggestionReplyTarget(it)
+		activeMentions := activeReplyMentions(text, g.Mentions)
+		if a != nil && (a.MentionsSet || len(a.Mentions) > 0) {
+			activeMentions = slices.Clone(a.Mentions)
+		}
+		candClientID := ""
+		if a != nil {
+			candClientID = a.ClientID
+		} else {
+			candClientID = strings.ToLower(strings.TrimSpace(in.ClientID))
+			if !validClientID(candClientID) {
+				candClientID = namedClientID(fmt.Sprintf("suggestion\n%s\n%d", it.ID, g.Version))
+			}
+		}
+		candSendID := replySendID(it.ID, text, candClientID, nil, activeMentions...)
+		b.mu.Unlock()
+		prevState, stateErr := s.userDirectSendState(ctx, candSendID)
+		if stateErr != nil {
+			b.mu.Lock()
+			var out InboxItem
+			if live := b.items[expectedID]; live != nil {
+				out = live.listed()
+			}
+			b.mu.Unlock()
+			return out, unrecordedSuggestionReply()
+		}
+		if prevState != "" && prevState != db.SendStateDelivered {
+			b.mu.Lock()
+			var out InboxItem
+			if live := b.items[expectedID]; live != nil {
+				out = live.listed()
+			}
+			b.mu.Unlock()
+			return out, unknownSuggestionReply()
+		}
+		var chosen assistantwire.InboxOutboundOption
+		if prevState == db.SendStateDelivered {
+			selectedAlreadySaved = true
+		} else {
+			var resolveErr error
+			chosen, resolveErr = s.resolveSelectedInboxSender(ctx, spec, text, activeMentions, in.SelectedSender)
+			if resolveErr != nil {
+				b.mu.Lock()
+				var out InboxItem
+				if live := b.items[expectedID]; live != nil {
+					out = live.listed()
+				}
+				b.mu.Unlock()
+				return out, resolveErr
+			}
+			if _, _, _, payloadErr := prepareInboxOutboundPayload(text, activeMentions, chosen.Connector); payloadErr != nil {
+				b.mu.Lock()
+				var out InboxItem
+				if live := b.items[expectedID]; live != nil {
+					out = live.listed()
+				}
+				b.mu.Unlock()
+				return out, errInboxInvalidSender
+			}
+		}
+		b.mu.Lock()
+		if b.items[expectedID] != it {
+			b.mu.Unlock()
+			return InboxItem{}, errNoInboxItem
+		}
+		if !it.open() {
+			b.mu.Unlock()
+			return InboxItem{}, errInboxItemDone
+		}
+		g = currentSuggestion(it)
+		if g == nil || g.Version != expectedVersion || g.Kind != SuggestReply || g.Handback || len(g.Changes) > 0 {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errSuggestionStale
+		}
+		if suggestionReplyTarget(it) != expectedTarget {
+			targetErr := errSuggestionStale
+			if it.Mail == nil && g.MailTarget == nil {
+				targetErr = errReplyTargetChanged
+			}
+			out := it.listed()
+			b.mu.Unlock()
+			return out, targetErr
+		}
+		liveSpec, liveOK := extractInboxOutboundSpec(it)
+		if !liveOK || liveSpec != spec {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errSuggestionStale
+		}
+		a = suggestionAttempt(it, expectedVersion)
+		if a != nil && (a.Status == suggestionSending || a.Status == suggestionUnknown) {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, unknownSuggestionReply()
+		}
+		if a != nil && a.Status == suggestionSent {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errSuggestionStale
+		}
+		if a != nil && text != a.Text {
+			out := it.listed()
+			b.mu.Unlock()
+			return out, errSuggestionStale
+		}
+		if a != nil && (a.Status != suggestionFailed || !a.Retryable) {
+			out := it.listed()
+			code, retryAfter := a.Code, a.RetryAfter
+			b.mu.Unlock()
+			switch code {
+			case "mail_reply_target_changed":
+				return out, errMailReplyTargetChanged
+			case "suggestion_stale":
+				return out, errSuggestionStale
+			case assistantwire.CodeInboxReplyPolicyBlocked:
+				return out, errReplyPolicyBlocked
+			case assistantwire.CodeInboxCannotReply:
+				return out, errCannotReply
+			}
+			var data json.RawMessage
+			if retryAfter > 0 {
+				data, _ = json.Marshal(map[string]int{"retry_after": retryAfter})
+			}
+			return out, &rpc.Error{Code: code, Message: i18n.T("", "inbox-errors.send_failed"), Data: data}
+		}
+		if inherited := inheritReplyUncertainty(it, g, text); inherited != nil {
+			b.touched(it.ID)
+			b.mu.Unlock()
+			s.saveInbox(context.WithoutCancel(ctx), []*InboxItem{it})
+			b.mu.Lock()
+			out := InboxItem{}
+			if live := b.items[it.ID]; live != nil {
+				out = live.listed()
+			}
+			b.mu.Unlock()
+			return out, unknownSuggestionReply()
+		}
+		if !selectedAlreadySaved {
+			resolvedSender = &chosen
+			resolvedSpec = spec
+		}
 	}
 	if a == nil {
 		id := strings.ToLower(strings.TrimSpace(in.ClientID))
@@ -686,18 +873,35 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 	}
 	livePolicy := compileReplyPolicy(freshCfg.ReplyPolicy)
 	b.mu.Lock()
-	current := b.currentReplyAttempt(it, a) && replyPolicySendGate(it, g, freshCfg.ReplyPolicy) == nil &&
+	conflict := b.replyAttemptConflict(it, a)
+	current := conflict == nil && replyPolicySendGate(it, g, freshCfg.ReplyPolicy) == nil &&
 		!inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility)
 	policyErr := verifyReplyPolicySendAttemptLocked(it, a, livePolicy)
 	b.mu.Unlock()
 	if !current {
-		return s.finishSuggestionReply(ctx, it, a, errSuggestionStale)
+		if conflict == nil {
+			conflict = errSuggestionStale
+		}
+		return s.finishSuggestionReply(ctx, it, a, conflict)
 	}
 	if policyErr != nil {
 		return s.finishSuggestionReply(ctx, it, a, errReplyPolicyBlocked)
 	}
 	sendCtx := context.WithValue(ctx, suggestionReplyOnly{}, a)
 	sendCtx = context.WithValue(sendCtx, suggestionReplyPolicyBeforeSend{}, cloneReplyPolicyForSend(freshCfg.ReplyPolicy))
+	if resolvedSender != nil || selectedAlreadySaved {
+		surface := inboxSurfaceSuggestion
+		if a.Conversation != nil {
+			surface = inboxSurfaceHandoff
+		} else if existing := inboxSelectedSenderFromCtx(ctx); existing != nil && existing.surface != "" {
+			surface = existing.surface
+		}
+		if resolvedSender != nil {
+			sendCtx = withResolvedInboxSender(sendCtx, in.SelectedSender, surface, resolvedSpec, *resolvedSender)
+		} else {
+			sendCtx = withInboxSelectedSender(sendCtx, in.SelectedSender, surface)
+		}
+	}
 	var err error
 	if target := a.Proposal.MailTarget; target != nil {
 		_, err = s.replyInboxCheckedDo(sendCtx, it.ID, a.Text, a.ClientID, false, false, &target.UID, &target.Version, a.Proposal.Changes...)
@@ -800,6 +1004,8 @@ func (s *Service) finishSuggestionReply(ctx context.Context, it *InboxItem, a *I
 		a.Status = suggestionSent
 	case errors.Is(err, errSuggestionStale):
 		a.Status, a.Code = suggestionFailed, "suggestion_stale"
+	case errors.Is(err, errReplyTargetChanged):
+		a.Status, a.Code = suggestionFailed, codeInboxReplyTargetChanged
 	case errors.Is(err, errMailReplyTargetChanged):
 		a.Status, a.Code = suggestionFailed, "mail_reply_target_changed"
 	case errors.Is(err, errReplyPolicyBlocked):
@@ -807,6 +1013,10 @@ func (s *Service) finishSuggestionReply(ctx context.Context, it *InboxItem, a *I
 	case errors.Is(err, errCannotReply):
 		a.Status = suggestionFailed
 		a.Code = assistantwire.CodeInboxCannotReply
+	case errors.Is(err, errInboxInvalidSender):
+		a.Status, a.Code, a.Retryable = suggestionFailed, "invalid_sender_selection", true
+	case errors.Is(err, errInboxSenderChanged):
+		a.Status, a.Code, a.Retryable = suggestionFailed, "outbound_sender_changed", true
 	case replyInDoubt(err):
 		a.Status, a.Code, err = suggestionUnknown, assistantwire.CodeAssistantInDoubt, unknownSuggestionReply()
 	default:

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { conversationID, todoID } from "../../../lib/ids-wire";
+import { todoRepositoryID } from "../../../lib/todo-wait-wire";
 import { act } from "react";
 import { describe, expect, it } from "vitest";
 import type { Todo, TodoBoardProjection } from "../../../lib/todos";
-import { api, clickKind, flush, host, HOUR, iso, kbProjects, NOW, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, TodosView, view, visibleTodoIds } from "../testdata/render-todos-v2";
+import { api, clickKind, flush, host, HOUR, iso, kbProjects, NOW, patchAssistant, render, remountRoot, root, sampleTodos, seed, t, testBoard, TodosView, view, visibleTodoIds } from "../testdata/render-todos-v2";
 
 describe("TodosView goal folding and blocker surfacing under todos_v2 (#14661)", () => {
   const goalTodos: Todo[] = [
@@ -572,7 +574,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       effective_direction_id: "dir-steam",
       effective_direction_name: "Steam Extension",
       pr_url: "https://github.com/nwverse/persona/pull/1446",
-      wait: { kind: "external_event", waiting_on: "PR #1446 (nwverse/persona)" },
+      primary_wait: { kind: "external_event", target_kind: "pull_request", repo_key: "github.com/nwverse/persona", pr_number: 1446, waiting_on: "PR #1446 (nwverse/persona)" },
       repo_gate: {
         state: "awaiting_review",
         target_count: 1,
@@ -624,43 +626,43 @@ describe("TodosView left-list density, direction header & readable shared blocke
         visible_count: 2,
         entries: [
           {
-            todo_id: "todo_e8acf635da201b7a",
-            folded_child_ids: ["todo_child_direct", "todo_grandchild"],
+            todo_id: todoID("todo_e8acf635da201b7a"),
+            folded_child_ids: [todoID("todo_child_direct"), todoID("todo_grandchild")],
             folded_count: 2,
           },
-          { todo_id: "todo_pr_dup" },
+          { todo_id: todoID("todo_pr_dup") },
         ],
       },
       {
         key: "pending_review",
         total_count: 1,
         visible_count: 1,
-        entries: [{ todo_id: "todo_delivered_ready" }],
+        entries: [{ todo_id: todoID("todo_delivered_ready") }],
       },
       {
         key: "done",
         total_count: 1,
         visible_count: 1,
-        entries: [{ todo_id: "todo_steam_done" }],
+        entries: [{ todo_id: todoID("todo_steam_done") }],
       },
     ],
     direction_groups: [
       {
-        direction_id: "dir-steam",
+        direction_id: conversationID("dir-steam"),
         label: "Steam Extension",
         counts: { needs_you: 0, in_progress: 3, pending_review: 1, waiting: 1, done: 1, total: 6 },
         todo_ids: [
-          "todo_e8acf635da201b7a",
-          "todo_child_direct",
-          "todo_grandchild",
-          "todo_pr_dup",
-          "todo_delivered_ready",
-          "todo_steam_done",
+          todoID("todo_e8acf635da201b7a"),
+          todoID("todo_child_direct"),
+          todoID("todo_grandchild"),
+          todoID("todo_pr_dup"),
+          todoID("todo_delivered_ready"),
+          todoID("todo_steam_done"),
         ],
       },
     ],
     sidebar_tree: [],
-    counts: {
+    counts: { can_wait: 0, todo: 0, cancelled: 0,
       needs_you: 0,
       in_progress: 3,
       pending_review: 1,
@@ -828,7 +830,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       verdict: "Ship?",
       question: "Ship now?",
       asked_at: iso(15 * 60_000),
-      options: [{ label: "Yes" }, { label: "Later" }],
+      options: [{ label: "Yes", leads_to: "" }, { label: "Later", leads_to: "" }],
     };
     const makeTodo = (id: string, title: string, patch: Partial<Todo> = {}): Todo => ({
       id,
@@ -862,6 +864,7 @@ describe("TodosView left-list density, direction header & readable shared blocke
       todosV2: true,
       grouping: "folder",
       todos: [parent, child, secondDecide, doneItem, cancelledItem],
+      todoBoard: testBoard([parent, child, secondDecide, doneItem, cancelledItem]),
       selectedId: "child",
       leaders: [dir],
       conversations: [{ machine_id: "m1", session_id: dir, title: "Core Platform" }],
@@ -1026,19 +1029,19 @@ describe("TodosView badge deduplication across direction, project, status, and c
         total_count: 3,
         visible_count: 2,
         entries: [
-          { todo_id: "dir_same_task", folded_child_ids: ["dir_same_child"], folded_count: 1 },
-          { todo_id: "dir_diff_proj" },
+          { todo_id: todoID("dir_same_task"), folded_child_ids: [todoID("dir_same_child")], folded_count: 1 },
+          { todo_id: todoID("dir_diff_proj") },
         ],
       },
       {
-        key: "not_started",
+        key: "todo",
         total_count: 4,
         visible_count: 4,
         entries: [
-          { todo_id: "dir_same_personal" },
-          { todo_id: "diff_dir_and_proj" },
-          { todo_id: "unsorted_with_dir" },
-          { todo_id: "uncat_dir_with_proj" },
+          { todo_id: todoID("dir_same_personal") },
+          { todo_id: todoID("diff_dir_and_proj") },
+          { todo_id: todoID("unsorted_with_dir") },
+          { todo_id: todoID("uncat_dir_with_proj") },
         ],
       },
       {
@@ -1046,40 +1049,43 @@ describe("TodosView badge deduplication across direction, project, status, and c
         total_count: 3,
         visible_count: 3,
         entries: [
-          { todo_id: "done_same_proj" },
-          { todo_id: "done_diff_proj" },
-          { todo_id: "done_uncat_with_proj" },
+          { todo_id: todoID("done_same_proj") },
+          { todo_id: todoID("done_diff_proj") },
+          { todo_id: todoID("done_uncat_with_proj") },
         ],
       },
     ],
     direction_groups: [
       {
-        direction_id: "dir-persona",
+        direction_id: conversationID("dir-persona"),
         label: "Persona Core",
         counts: { needs_you: 0, in_progress: 3, pending_review: 0, waiting: 1, done: 2, total: 6 },
-        todo_ids: ["dir_same_task", "dir_same_child", "dir_same_personal", "dir_diff_proj", "done_same_proj", "done_diff_proj"],
+        todo_ids: ["dir_same_task", "dir_same_child", "dir_same_personal", "dir_diff_proj", "done_same_proj", "done_diff_proj"].map(todoID),
       },
       {
-        direction_id: "dir-growth",
+        direction_id: conversationID("dir-growth"),
         label: "Growth",
         counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 0, total: 2 },
-        todo_ids: ["diff_dir_and_proj", "unsorted_with_dir"],
+        todo_ids: ["diff_dir_and_proj", "unsorted_with_dir"].map(todoID),
       },
       {
-        direction_id: "",
+        direction_id: conversationID(""),
         label: "",
         counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 1, total: 2 },
-        todo_ids: ["uncat_dir_with_proj", "done_uncat_with_proj"],
+        todo_ids: ["uncat_dir_with_proj", "done_uncat_with_proj"].map(todoID),
       },
     ],
     sidebar_tree: [],
     counts: {
       needs_you: 0,
+      can_wait: 0,
       in_progress: 3,
       pending_review: 0,
       waiting: 1,
+      todo: 4,
       someday: 0,
       done: 3,
+      cancelled: 0,
       open_total: 7,
     },
   };
@@ -1187,29 +1193,35 @@ describe("TodosView badge deduplication across direction, project, status, and c
     expect(unsortedGroup).toBeTruthy();
     expect(unsortedGroup.querySelector('[data-todo="unsorted_with_dir"] [data-testid="todo-direction-tag"]')?.textContent).toBe("Growth");
 
-    // Repo-inferred named project group ("persona") hides matching direction badge ("Persona") case-insensitively
+    // The bound repository group hides the matching direction badge even when the Agent cwd names another repo.
     await act(async () => root.unmount());
     remountRoot();
+    const repoTodos: Todo[] = [{
+      id: "repo_same_dir",
+      title: "Repo task matching direction name",
+      direction_id: "dir-repo-persona",
+      effective_direction_id: "dir-repo-persona",
+      effective_direction_name: "Persona",
+      agents: [{ machine_id: "m1", session_id: "s-repo", cwd: "/work/unrelated", linked_at: iso(2 * HOUR) }],
+      created_at: iso(3 * HOUR),
+      updated_at: iso(1 * HOUR),
+      view: view("working", "agent_running", "working", 0),
+    }];
+    const projectKey = "direction:dir-repo-persona/repositories/persona";
+    const repoBoard = testBoard(repoTodos);
     await render({
-      todos: [
-        {
-          id: "repo_same_dir",
-          title: "Repo task matching direction name",
-          direction_id: "dir-repo-persona",
-          effective_direction_id: "dir-repo-persona",
-          effective_direction_name: "Persona",
-          agents: [{ machine_id: "m1", session_id: "s-repo", cwd: "/work/persona", linked_at: iso(2 * HOUR) }],
-          created_at: iso(3 * HOUR),
-          updated_at: iso(1 * HOUR),
-          view: view("working", "agent_running", "working", 0),
-        },
-      ],
+      todos: repoTodos,
+      todoBoard: { ...repoBoard, project_groups: [{
+        key: projectKey, direction_id: conversationID("dir-repo-persona"),
+        repositories: [{ repo_id: todoRepositoryID("persona"), label: "persona" }],
+        todo_ids: [todoID("repo_same_dir")], counts: { total: 1, open: 1, needs_you: 0 },
+      }] },
       todosV2: true,
       grouping: "folder",
       leaders: ["dir-repo-persona"],
       conversations: [{ machine_id: "m1", session_id: "dir-repo-persona", title: "Persona" }],
     });
-    const repoProjGroup = host.querySelector<HTMLElement>('[data-testid="todo-group"][data-group="todos-project:persona"]')!;
+    const repoProjGroup = host.querySelector<HTMLElement>(`[data-testid="todo-group"][data-group="${projectKey}"]`)!;
     expect(repoProjGroup).toBeTruthy();
     expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-project-tag"]')).toBeNull();
     expect(repoProjGroup.querySelector('[data-todo="repo_same_dir"] [data-testid="todo-direction-tag"]')).toBeNull();

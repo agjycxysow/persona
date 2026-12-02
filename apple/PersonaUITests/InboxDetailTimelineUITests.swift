@@ -55,6 +55,34 @@ final class InboxDetailTimelineUITests: XCTestCase {
         shot(app, "try-again")
     }
 
+    /// Try Again asks the item's manager to retry the handling (#19152, `POST /api/v1/inbox/{id}/retry`), as the web does:
+    /// one retry request, no "Please try again." instruction, and the item comes back handling, its chain saying so.
+    /// It changes the mock's failed item, so it runs last in the class (the names sort that way).
+    @MainActor func testTryAgainAsksTheHubToRetryTheHandling() throws {
+        let item = "lark:oc_demo6:600"
+        let app = try open(item: item)
+        let retry = app.buttons["inbox.instruction.retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 15), "a failed item has no Try again")
+        reveal(retry, in: app)
+        let before = try mock("/mock/inbox_retry", "requests").count
+        retry.tap()
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 10), "Try again stayed: the item is not handling again:\n\(app.debugDescription)")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "请 AI 分身再试一次")).firstMatch
+                        .waitForExistence(timeout: 5), "the chain does not say a retry was asked for")
+        shot(app, "try-again-retried")
+        let retries = try mock("/mock/inbox_retry", "requests").filter { $0["id"] as? String == item }
+        XCTAssertEqual(retries.count - before, 1, "not one retry request: \(retries)")
+        let instructed = try mock("/mock/sent", "sent").filter { $0["inbox"] as? String == item && $0["action"] as? String == "instruct" }
+        XCTAssertTrue(instructed.isEmpty, "Try again sent an instruction: \(instructed)")
+    }
+
+    /// A list the mock keeps (`/mock/inbox_retry`, `/mock/sent`).
+    private func mock(_ path: String, _ key: String) throws -> [[String: Any]] {
+        let hub = try XCTUnwrap(ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"])
+        let data = try Data(contentsOf: try XCTUnwrap(URL(string: hub + path)))
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?[key] as? [[String: Any]] ?? []
+    }
+
     @MainActor private func open(item: String) throws -> XCUIApplication {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
             throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_INBOX_EVENTS=1 (PERSONA_MOCK_HUB)")

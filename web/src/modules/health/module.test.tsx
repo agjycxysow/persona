@@ -40,6 +40,8 @@ const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 const links = () => [...host.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.textContent?.trim() ?? "");
+// the pages under More, in their order (the sidebar's page list, SidebarPageList)
+const moreLinks = () => [...host.querySelectorAll<HTMLAnchorElement>('[data-page-group="more"] a')].map((a) => a.textContent?.trim() ?? "");
 const sidebar = async () => {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
@@ -48,6 +50,7 @@ const sidebar = async () => {
 beforeEach(() => {
   connectModuleHub(getState, subscribe);
   localStorage.clear();
+  localStorage.setItem("fold:pages:more", "0"); // More open: a page that waits under it is drawn
   forgetModuleSwitches();
   resetModulesForTest();
   chunk.mockClear();
@@ -71,12 +74,12 @@ afterEach(() => {
 });
 
 describe("the health module", () => {
-  it("is on by default: its entry after Inbox, its addresses routed to it, its chunk and strings loaded when drawn", async () => {
+  it("is on by default: its entry first under More (it follows Inbox in the pages' order), its addresses routed to it, its chunk and strings loaded when drawn", async () => {
     registerModule(counted());
     await sidebar();
     const pages = links();
     expect(pages).toContain(t("sidebar.nav_health"));
-    expect(pages.indexOf(t("sidebar.nav_health"))).toBe(pages.indexOf(t("sidebar.nav_inbox")) + 1);
+    expect(moreLinks()[0]).toBe(t("sidebar.nav_health"));
     // the sidebar drew it without its code or its strings
     expect(chunk).not.toHaveBeenCalled();
     expect(catalog).not.toHaveBeenCalled();

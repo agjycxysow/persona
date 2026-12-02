@@ -412,13 +412,13 @@ func TestDayAppendErrors(t *testing.T) {
 	// Expired: before the window (before not_day), or trimmed; nothing written.
 	later := now.AddDate(0, 0, 30)
 	now = later
-	if got, err := e.AppendRecording(recID, dayAppend(10, 11, 1)); err != nil || got.Status != RecordingExpired {
+	if got, err := e.AppendRecording(recID, dayAppend(10, 11, 1)); err != nil || got.Status != string(RecordingExpired) {
 		t.Errorf("expired before not_day: %+v %v", got, err)
 	}
 	if got, err := e.AppendRecording(dayID, dayAppend(0, 11, 1)); !errors.Is(err, ErrBadRecording) {
 		t.Errorf("400 before expired: %+v %v", got, err)
 	}
-	if got, err := e.AppendRecording(dayID, dayAppend(20, 30, 2, seg(5, "过期"))); err != nil || got.Status != RecordingExpired || got.Next != 2 {
+	if got, err := e.AppendRecording(dayID, dayAppend(20, 30, 2, seg(5, "过期"))); err != nil || got.Status != string(RecordingExpired) || got.Next != 2 {
 		t.Errorf("expired %+v %v", got, err)
 	}
 	if put, err := e.PutRecording(dayID, dayUpload(40, "过期"), later); err != nil || put.Status != RecordingExpired {

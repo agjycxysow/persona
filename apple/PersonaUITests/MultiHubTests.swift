@@ -282,4 +282,66 @@ final class MultiHubTests: XCTestCase {
         repair.tap()
         XCTAssertTrue(app.navigationBars["连接 hub"].waitForExistence(timeout: 5), "Pair Again did not open the pairing sheet")
     }
+
+    /// A new device whose network can only reach a member hub pairs through `via`, reads center data, survives a cold
+    /// relaunch through the saved member candidate, and switches back to the center once the center recovers (#19592).
+    /// Start two `scripts/mock/mock_hub.py` instances (center with `MOCK_HUB_ID=hub-center MOCK_PAIR_TOKEN=jp_mockpair
+    /// MOCK_MESH_CENTER=hub-center` and member with `MOCK_HUB_ID=hub-member MOCK_MESH_CENTER=hub-center
+    /// MOCK_MESH_FORWARD=<center>`) and pass TEST_RUNNER_PERSONA_PAIR_CENTER / TEST_RUNNER_PERSONA_PAIR_MEMBER.
+    @MainActor func testPairThroughMemberOnlyRoute() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let center = env["PERSONA_PAIR_CENTER"], let member = env["PERSONA_PAIR_MEMBER"] else {
+            throw XCTSkip("needs center + forwarding member mock_hub.py (PERSONA_PAIR_CENTER, PERSONA_PAIR_MEMBER)")
+        }
+        let centerPort = try XCTUnwrap(URL(string: center)?.port).description
+        let memberPort = try XCTUnwrap(URL(string: member)?.port).description
+        let token = env["PERSONA_PAIR_TOKEN"] ?? "jp_mockpair"
+        func encode(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! }
+        let pairLink = "persona://pair?url=\(encode(center))&token=\(encode(token))&hub=hub-center&via=\(encode(member))"
+
+        _ = mock(center, "/mock/down?s=180")
+        defer { _ = mock(center, "/mock/down?s=0") }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["--", "-openWelcome", "YES", "-openPairLink", pairLink,
+                               "-openAgentsFresh", "YES", "-openChatsFresh", "YES", "-dev.openChat", "", "-tab", "dev"]
+        app.launchPinned()
+        dismissNotificationPrompt()
+
+        // Pairing succeeded through the member and loaded the center's machines even while direct center access is down.
+        XCTAssertTrue(text(app, containing: "中心 MacBook").waitForExistence(timeout: 30),
+                      "center data did not load after member-only pairing:\n\(app.debugDescription)")
+        let hits = mock(member, "/mock/hits")["hits"] as? [String: Int] ?? [:]
+        XCTAssertGreaterThanOrEqual(hits["POST /api/v1/auth/tokens"] ?? 0, 1,
+                                    "pairing token exchange did not go through member hub: \(hits)")
+        shot("paired via member")
+
+        // Cold relaunch without -openPairLink while center is still down: the saved mesh route reconnects via member.
+        app.terminate()
+        let relaunch = XCUIApplication()
+        relaunch.launchArguments = ["--", "-tab", "settings", "-openHubs", "YES"]
+        relaunch.launchPinned()
+        dismissNotificationPrompt()
+        XCTAssertTrue(relaunch.navigationBars["hub"].waitForExistence(timeout: 20),
+                      "no hub page on cold relaunch:\n\(relaunch.debugDescription)")
+        let centerRow = relaunch.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'hubs.hub.' AND label CONTAINS %@", centerPort)).firstMatch
+        let memberRow = relaunch.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'hubs.mesh.hub-member' AND label CONTAINS %@", memberPort)).firstMatch
+        XCTAssertTrue(centerRow.waitForExistence(timeout: 15), "paired center row missing:\n\(relaunch.debugDescription)")
+        XCTAssertTrue(memberRow.waitForExistence(timeout: 15), "linked member row missing:\n\(relaunch.debugDescription)")
+        let inUse = NSPredicate(format: "label CONTAINS '在用'")
+        expectation(for: inUse, evaluatedWith: memberRow)
+        waitForExpectations(timeout: 20)
+        shot("cold start via member")
+
+        // Center recovers while member stays up: foregrounding picks center over member again.
+        _ = mock(center, "/mock/down?s=0")
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        relaunch.activate()
+        expectation(for: inUse, evaluatedWith: centerRow)
+        waitForExpectations(timeout: 30)
+        shot("recovered to center")
+    }
 }

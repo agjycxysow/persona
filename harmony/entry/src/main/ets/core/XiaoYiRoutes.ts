@@ -10,6 +10,7 @@ export type XiaoYiDestination =
   | 'inbox'
   | 'recording'
   | 'dictate'
+  | 'search'
   | 'settings_xiaoyi'
   | 'share';
 
@@ -41,6 +42,7 @@ const ALLOWED_DESTINATIONS: readonly XiaoYiDestination[] = [
   'inbox',
   'recording',
   'dictate',
+  'search',
   'settings_xiaoyi',
   'share'
 ];

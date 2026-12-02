@@ -4,10 +4,14 @@ import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 import persona.core.contracts.AgentState
 import persona.core.contracts.DirectionTree
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.api.AgentWorkspace
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplaySort
+import persona.core.contracts.api.SpaceOrderRef
 import persona.core.contracts.countsAsNeedsYou
 import persona.core.contracts.generated.AgentPhase
 import persona.core.contracts.state
@@ -24,7 +28,7 @@ data class AgentListSettings(
     val folded: Set<String> = emptySet(),
     val expandedIdle: Set<String> = emptySet(),
     val expandedQuiet: Set<String> = emptySet(),
-    /** "By state" (default) or "Recently updated" (iOS `AgentSort`, kept on this phone). */
+    /** "Status first" (`priority`, default), "Recently updated" (`updated`), or "Fixed order" (`structural`). */
     val sort: AgentSort = AgentSort.State,
     /** botmux's sessions hidden from this list (web #2786, kept on this phone); "Lark group" shows them again. */
     val hideBotmux: Boolean = false,
@@ -51,9 +55,20 @@ data class AgentListSettings(
     val pendingFoldedTabs: Set<String>? = null,
     /** Where rows seen during this visit stay until the next list refresh. */
     val heldSeen: Map<String, AgentSeenPlace> = emptyMap(),
+    /** Hub-computed Agents list space order (`sessions_space_order`, #19150); null on older hubs. */
+    val spaceOrder: List<SpaceOrderRef>? = null,
+    /** When enabled, agent-introduced sessions are excluded from Unread counts and the Unread quick filter. */
+    val hideAgentIntroducedUnread: Boolean = false,
+    /** Hub namespaces whose `hide_agent_introduced_unread` preference is enabled. */
+    val hideAgentIntroducedUnreadHubs: Set<String?> = emptySet(),
+    /** Per-visit inline override inside Unread to temporarily reveal hidden agent-introduced sessions. */
+    val revealAgentIntroducedUnread: Boolean = false,
 ) {
+    fun hidesAgentIntroducedUnread(session: persona.core.contracts.Session): Boolean =
+        !revealAgentIntroducedUnread && (hideAgentIntroducedUnread ||
+            (hideAgentIntroducedUnreadHubs.isNotEmpty() && GroupKeys.namespaceOf(session.machineId) in hideAgentIntroducedUnreadHubs))
     private val nativePinnedWorkspaces by lazy {
-        workspaces.filter { it.inRepositoryCatalog && it.nativePinTime != null }
+        workspaces.filter { it.inRepositoryCatalog && it.nativePin != null }
             .mapTo(mutableSetOf()) { it.repoWorkspaceKey }
     }
 
@@ -63,13 +78,32 @@ data class AgentListSettings(
 }
 
 /**
- * How the list orders its agents (iOS `AgentSort`): the state first, or the latest update only. Under "By state" the
- * sections stay the states; only the rows' order inside them is by time either way.
+ * How the list orders its agents (`display-settings.sort`, #18750/#18770): `State` (`priority`: hub `view.rank`, then
+ * latest update, then session id), `Updated` (`updated`: latest update only), or `Structural` (`structural`: stable
+ * order of computers, spaces, tabs and panes).
  */
 enum class AgentSort {
-    State, Updated;
+    State, Updated, Structural;
+
+    /** Contract wire enum for `GET/PUT /api/v1/agents/display-settings` (`sort`, #18750/#18770). */
+    val displayWire: AgentsDisplaySort get() = when (this) {
+        State -> AgentsDisplaySort.Priority
+        Updated -> AgentsDisplaySort.Updated
+        Structural -> AgentsDisplaySort.Structural
+    }
+
+    /** `sort_by_activity` is true exactly when the effective sort is `updated` (#18750/#18770). */
+    val sortByActivity: Boolean get() = this == Updated
+
     companion object {
         fun fromPreference(value: String?): AgentSort = entries.firstOrNull { it.name == value } ?: State
+
+        /** Maps a validated contract [AgentsDisplaySort] value to this domain sort. */
+        fun fromDisplayWire(value: AgentsDisplaySort): AgentSort = when (value) {
+            AgentsDisplaySort.Priority -> State
+            AgentsDisplaySort.Updated -> Updated
+            AgentsDisplaySort.Structural -> Structural
+        }
     }
 }
 
@@ -89,6 +123,18 @@ enum class AgentGrouping {
     // Retained for callers of the original list projection; a stored "Space" preference migrates to MachineSpace.
     Space;
 
+    /** Contract wire enum for `GET/PUT /api/v1/agents/display-settings` (`grouping`, #18750/#18770). */
+    val displayWire: AgentsDisplayGrouping get() = when (this) {
+        Repo -> AgentsDisplayGrouping.Repo
+        MachineSpace, Space -> AgentsDisplayGrouping.Space
+        Todo -> AgentsDisplayGrouping.Todo
+        State -> AgentsDisplayGrouping.State
+        Machine -> AgentsDisplayGrouping.Machine
+        App -> AgentsDisplayGrouping.App
+        Recent -> AgentsDisplayGrouping.Recent
+        Direction -> AgentsDisplayGrouping.Direction
+    }
+
     companion object {
         /** A phone that never chose a grouping gets "By repository" (#2252, as iOS #2108); any stored choice keeps its own. */
         fun fromPreference(value: String?): AgentGrouping = when (value) {
@@ -106,6 +152,18 @@ enum class AgentGrouping {
          * before By App / Recently Used / By pinned (#9319).
          */
         val selectable = listOf(Repo, MachineSpace, State, Todo, Machine, App, Recent, Direction)
+
+        /** Maps a validated contract [AgentsDisplayGrouping] value to this domain grouping. */
+        fun fromDisplayWire(value: AgentsDisplayGrouping): AgentGrouping = when (value) {
+            AgentsDisplayGrouping.Repo -> Repo
+            AgentsDisplayGrouping.Space -> MachineSpace
+            AgentsDisplayGrouping.Todo -> Todo
+            AgentsDisplayGrouping.State -> State
+            AgentsDisplayGrouping.Machine -> Machine
+            AgentsDisplayGrouping.App -> App
+            AgentsDisplayGrouping.Recent -> Recent
+            AgentsDisplayGrouping.Direction -> Direction
+        }
     }
 }
 
@@ -120,12 +178,13 @@ enum class AgentQuickFilter(val state: AgentState?, val source: AgentSource? = n
     BackgroundWaiting(AgentState.Working),
     /** Where the agent was opened (#2526): a botmux session (its Feishu group) or a herdr pane. */
     Feishu(null, AgentSource.Feishu), Terminal(null, AgentSource.Terminal);
-    fun matches(session: AgentSession) = when {
+    fun matches(session: AgentSession, hideAgentIntroducedUnread: Boolean = false) = when {
         source != null -> session.session.agentSource == source
         // the rows the manager counts for the owner (`view.counted`): not a muted one, a quiet task's, or one its supervisor holds
         this == NeedsYou -> session.session.countsAsNeedsYou
         this == BackgroundWaiting -> session.waitsInBackground
         this == Working -> session.state == AgentState.Working && !session.waitsInBackground
+        this == Unread -> session.state == AgentState.Unread && !(hideAgentIntroducedUnread && session.session.isAgentIntroduced)
         else -> state == null || session.state == state
     }
     companion object {
@@ -181,6 +240,8 @@ data class AgentListResult(
     val quietTitle: CoreText? = null,
     val machines: List<AgentMachineGroup> = emptyList(),
     val children: Map<String, List<AgentSession>> = emptyMap(),
+    val agentIntroducedUnreadCount: Int = 0,
+    val hiddenAgentIntroducedUnreadCount: Int = 0,
 )
 
 data class AgentMachineGroup(
@@ -304,14 +365,20 @@ fun buildFlatAgentList(
             !(settings.hideBotmux && it.session.isBotmux)
     }
     val base = scoped.filter { settings.admitsWords(it.session, query, pins, machineNames, settings.now) }
-    val counts = AgentQuickFilter.entries.filter { it != AgentQuickFilter.All }
-        .associateWith { filter ->
-            base.count { row -> !row.isNestedSubtask && filter.matches(row) &&
-                (filter != AgentQuickFilter.Feishu || settings.grouping == AgentGrouping.Recent || settings.draws(row, pins)) }
+    var agentIntroducedUnreadCount = 0; var hiddenAgentIntroducedUnreadCount = 0
+    val counts = AgentQuickFilter.entries.filter { it != AgentQuickFilter.All }.associateWith { 0 }.toMutableMap()
+    val filtered = ArrayList<AgentSession>(base.size)
+    for (row in base) {
+        val hides = settings.hidesAgentIntroducedUnread(row.session)
+        if (!row.isNestedSubtask) {
+            if (row.session.isAgentIntroduced && AgentQuickFilter.Unread.matches(row)) {
+                agentIntroducedUnreadCount++
+                if (settings.hideAgentIntroducedUnread || GroupKeys.namespaceOf(row.session.machineId) in settings.hideAgentIntroducedUnreadHubs) hiddenAgentIntroducedUnreadCount++
+            }
+            for (f in AgentQuickFilter.entries) if (f != AgentQuickFilter.All && f.matches(row, hides) && (f != AgentQuickFilter.Feishu || settings.grouping == AgentGrouping.Recent || settings.draws(row, pins))) counts[f] = (counts[f] ?: 0) + 1
         }
-    val filtered = base.map { it.placingSeenRow(settings.heldSeen[it.id], mutes) }.filter {
-        settings.quick.matches(it) || it.id in settings.kept ||
-            settings.quick == AgentQuickFilter.Unread && it.seenPlace == AgentSeenPlace.Unread
+        val placed = row.placingSeenRow(settings.heldSeen[row.id], mutes)
+        if (settings.quick.matches(placed, hides) || placed.id in settings.kept || settings.quick == AgentQuickFilter.Unread && placed.seenPlace == AgentSeenPlace.Unread) filtered += placed
     }
     val pinned = filtered.filter { it.id in pins.sessions }.sortedBy { pins.sessions.indexOf(it.id) }
     val live = filtered.filter { it.id !in pins.sessions && settings.draws(it, pins) }
@@ -319,8 +386,22 @@ fun buildFlatAgentList(
     // Under a quick filter, or sorted by "Recently updated", rows go by time only (iOS `AgentListOrder.byRank`).
     val byRank = !quick && settings.sort == AgentSort.State
     val latest = settings.sort == AgentSort.Updated
-    // the manager's rank (`view.rank`), the one order every client sorts by (docs/protocol/agent-states.md "Rank")
-    val comparator = compareBy<AgentSession> { if (byRank) it.view.rank else 0 }
+    val structural = !quick && settings.sort == AgentSort.Structural
+    val machinePlace = if (structural) machines.mapIndexed { index, m -> m.id to index }.toMap() else emptyMap()
+    // Stable structural placement matching web `machineSessionPresentation` (computers → spaces → tabs → panes).
+    val structuralComparator = compareBy<AgentSession>(
+        { machinePlace[it.session.machineId] ?: Int.MAX_VALUE },
+        { it.session.machineId },
+        { if (it.session.spaceId.isNullOrEmpty()) 1 else 0 },
+        { it.session.spaceIndex ?: Int.MAX_VALUE },
+        { it.session.spaceName?.takeIf(String::isNotEmpty) ?: it.session.spaceId.orEmpty() },
+        { it.session.spaceId.orEmpty() },
+        { if (it.session.slotId.isNullOrEmpty()) 1 else 0 },
+        { it.session.slotIndex ?: Int.MAX_VALUE },
+        { it.session.slotId.orEmpty() },
+    ).thenBy(PaneOrder) { it.session }.thenBy { it.id }
+    // Priority uses strictly the manager's `view.rank`, then latest update, then session id (docs/protocol/agent-states.md "Rank").
+    val comparator = if (structural) structuralComparator else compareBy<AgentSession> { if (byRank) it.view.rank else 0 }
         .thenByDescending { it.sortDate }.thenBy { it.session.sessionId }.thenBy { it.id }
     fun ordered(rows: List<AgentSession>) = rows.sortedWith(comparator)
     fun stays(row: AgentSession) = row.stays(mutes)
@@ -373,7 +454,7 @@ fun buildFlatAgentList(
             fun quiet(members: List<AgentSession>) = !quick && members.none(::stays)
             fun section(id: String, title: CoreText, members: List<AgentSession>, level: RepoLevel, under: String?, machineFolded: Boolean,
                         tree: AgentWorktree? = null, online: Boolean = true): AgentListGroup {
-                val nativePinned = tree?.pinnedAt != null
+                val nativePinned = tree?.pin != null
                 val carriesWorkspace = level == RepoLevel.Repository && tree?.workspace?.source == "herdr"
                 val isQuiet = !nativePinned && !carriesWorkspace && quiet(members)
                 val rows = ordered(members)
@@ -393,7 +474,7 @@ fun buildFlatAgentList(
             }
             val shownWorkspaces = live.mapNotNull { it.session.repoWorkspaceKey() }.toSet()
             val catalog = settings.workspaces.filter { w ->
-                w.inRepositoryCatalog && (settings.machineFilter.isEmpty() || w.machineId == settings.machineFilter) &&
+                (w.inRepositoryCatalog || w.isPinnedOrcaWorktree) && (settings.machineFilter.isEmpty() || w.machineId == settings.machineFilter) &&
                     ((!quick && settings.query.isEmpty()) || w.repoWorkspaceKey in shownWorkspaces)
             }
             val knownRows = roots.filter { !it.session.assistant && !it.session.archived }.groupBy { it.session.machineId }
@@ -406,9 +487,9 @@ fun buildFlatAgentList(
                 val machineFolded = "machine/${machine.id}" in settings.folded
                 // "Recently updated": the busy repositories by their latest agent (iOS `RepoTree` under `AgentSort.updated`).
                 val repos = agentRepos(members, workspaces, mapOf(machine.id to machine.home), knownRows[machine.id].orEmpty()).let { all ->
-                    if (latest) all.sortedWith(compareByDescending<AgentRepo> { it.pinnedAt }.thenBy { quiet(it.members) }
+                    if (latest) all.sortedWith(compareBy(PinsFirst) { it: AgentRepo -> it.pin }.thenBy { quiet(it.members) }
                         .thenByDescending { repo -> repo.members.mapNotNull { it.sortDate }.maxOrNull() }.thenBy { it.id })
-                    else all.sortedWith(compareByDescending<AgentRepo> { it.pinnedAt }.thenBy { quiet(it.members) })
+                    else all.sortedWith(compareBy(PinsFirst) { it: AgentRepo -> it.pin }.thenBy { quiet(it.members) })
                 }
                 if (repos.isEmpty()) return@mapNotNull null
                 val groups = repos.flatMap { repo ->
@@ -419,7 +500,7 @@ fun buildFlatAgentList(
                         val tree = repo.worktrees.single()
                         listOf(section(tree.id, repoTitle(repo.name), repo.members, RepoLevel.Repository, null, machineFolded,
                             tree = tree.takeIf { it.workspace?.source == "herdr" }, online = machine.online))
-                    } else if (repo.pinnedAt == null && repo.worktrees.none { it.workspace?.source == "herdr" } && quiet(repo.members)) {
+                    } else if (repo.pin == null && repo.worktrees.none { it.workspace?.source == "herdr" } && quiet(repo.members)) {
                         listOf(section(repo.id, repoTitle(repo.name), repo.members, RepoLevel.Repository, null, machineFolded))
                     } else listOf(AgentListGroup(repo.id, repoTitle(repo.name), emptyList(), emptyList(), repo.id in settings.folded,
                         stateCounts = stateCounts(repo.members.filter { it.seenPlace == null }),
@@ -435,7 +516,7 @@ fun buildFlatAgentList(
                     machineFolded, repoCount = repos.size, waitingInBackground = members.count { !it.isNestedSubtask && it.waitsInBackground })
             }
             return AgentListResult(counts, result, filtered.filter { it.state == AgentState.Unread }.map { it.id },
-                machines = machineGroups)
+                machines = machineGroups, agentIntroducedUnreadCount = agentIntroducedUnreadCount, hiddenAgentIntroducedUnreadCount = hiddenAgentIntroducedUnreadCount)
         }
         AgentGrouping.MachineSpace -> {
             // Keep each session in a single leaf group; machine headers only reference those leaves.
@@ -465,7 +546,7 @@ fun buildFlatAgentList(
                     machineFolded, waitingInBackground = members.count { !it.isNestedSubtask && it.waitsInBackground })
             }
             return AgentListResult(counts, result, filtered.filter { it.state == AgentState.Unread }.map { it.id },
-                machines = machineGroups)
+                machines = machineGroups, agentIntroducedUnreadCount = agentIntroducedUnreadCount, hiddenAgentIntroducedUnreadCount = hiddenAgentIntroducedUnreadCount)
         }
         AgentGrouping.State -> {
             // A section per phase, each folded from its header; Idle starts folded and its header is its one fold, with no
@@ -604,7 +685,12 @@ fun buildFlatAgentList(
             }
         }
         AgentGrouping.Space -> {
-            val spaces = agentSpaces(live, byProject = true)
+            val baseSpaces = agentSpaces(live, byProject = true)
+            val spaces = when {
+                structural -> baseSpaces.sortedWith(StructuralSpaceOrder)
+                settings.spaceOrder != null -> orderSpacesByHub(baseSpaces, settings.spaceOrder)
+                else -> baseSpaces
+            }
             // Folder metadata comes from every row the scope admits, before quick filters and pinned presentation:
             // filtering to one minority folder must not move the heading's qualifier or New Agent target.
             val projectFolders = projectFolders(agentSpaces(scoped, byProject = true), machines)
@@ -649,7 +735,7 @@ fun buildFlatAgentList(
         }
     }
     return AgentListResult(counts, result, filtered.filter { it.state == AgentState.Unread }.map { it.id }, quietTitle,
-        children = placedChildren)
+        children = placedChildren, agentIntroducedUnreadCount = agentIntroducedUnreadCount, hiddenAgentIntroducedUnreadCount = hiddenAgentIntroducedUnreadCount)
 }
 
 /** A repository's or working tree's heading: its name, "Other" for sessions without a cwd ([UnnamedRepo]). */

@@ -484,7 +484,7 @@ func TestDayRecapDue(t *testing.T) {
 	e := dayEngine(t, f, &now)
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, d DayRecap) ([]string, error) {
-		told = append(told, r.ID+" v"+strconv.Itoa(d.Version))
+		told = append(told, string(r.ID)+" v"+strconv.Itoa(d.Version))
 		return nil, nil
 	}
 	const part2, empty = "2a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d", "5a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
@@ -558,7 +558,7 @@ func TestDayRecapCutoff(t *testing.T) {
 	e := dayEngine(t, f, &now)
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, d DayRecap) ([]string, error) {
-		told = append(told, r.ID+" v"+strconv.Itoa(d.Version))
+		told = append(told, string(r.ID)+" v"+strconv.Itoa(d.Version))
 		return nil, nil
 	}
 	mustPut(t, e, dayID, dayUpload(7, "昨天的事"), now.Add(-40*time.Minute))
@@ -592,7 +592,7 @@ func TestDayRecapCutoffWaitsForUploads(t *testing.T) {
 	e := dayEngine(t, f, &now)
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, d DayRecap) ([]string, error) {
-		told = append(told, r.ID+" v"+strconv.Itoa(d.Version))
+		told = append(told, string(r.ID)+" v"+strconv.Itoa(d.Version))
 		return nil, nil
 	}
 	u := dayUpload(1)
@@ -625,7 +625,7 @@ func TestDayRecapClockAndRetell(t *testing.T) {
 	e.DayRecapClock = func() (int, int) { return 19, 45 }
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, _ DayRecap) ([]string, error) {
-		told = append(told, r.ID)
+		told = append(told, string(r.ID))
 		return nil, nil
 	}
 	mustPut(t, e, dayID, dayUpload(1, "早上开会"), now)
@@ -671,7 +671,7 @@ func TestDayRecapPushPersisted(t *testing.T) {
 	}
 	var told []int
 	e.dayRecapWritten = func(_ context.Context, got Recording, d DayRecap) ([]string, error) {
-		if cur := recordingNow(t, e, got.ID); !cur.RecapPush || cur.RecapVersion != d.Version || !got.RecapPush {
+		if cur := recordingNow(t, e, string(got.ID)); !cur.RecapPush || cur.RecapVersion != d.Version || !got.RecapPush {
 			t.Errorf("told before the push was stored: %+v", cur)
 		}
 		told = append(told, d.Version)
@@ -971,7 +971,7 @@ func TestDayRecapRepair(t *testing.T) {
 	e := dayEngine(t, f, &now)
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, _ DayRecap) ([]string, error) {
-		told = append(told, r.ID)
+		told = append(told, string(r.ID))
 		return nil, nil
 	}
 	u := dayUpload(1, "早上开会", "Bo 负责发布", "Ada 负责测试", "zebrapassword 说了不该说的")
@@ -1660,7 +1660,7 @@ func TestDayRecapPushBudget(t *testing.T) {
 	}
 	var told []string
 	e.dayRecapWritten = func(_ context.Context, r Recording, _ DayRecap) ([]string, error) {
-		told = append(told, r.ID)
+		told = append(told, string(r.ID))
 		now = now.Add(time.Minute) // each waits a minute on a destination
 		return nil, errors.New("chat: no answer")
 	}

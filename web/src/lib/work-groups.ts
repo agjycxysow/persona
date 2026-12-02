@@ -152,6 +152,11 @@ function timeline(work: Step[], answer: Step | undefined, turnStart: number | nu
     prev = stepStart(s);
   }
   flush(answer, live && !answer);
+  // The latest words can leave a single run with no narration in the disclosure.
+  const visible = out.filter((n) => n.kind === "group" || isAnswer(n.step));
+  if (visible.length === 1 && visible[0].kind === "group") {
+    return out.flatMap((n) => n.kind === "group" ? n.children : [n]);
+  }
   return out;
 }
 
@@ -405,7 +410,7 @@ export function actionSummary(g: WorkGroupNode): { text: string; icon: string | 
     let entry = kinds.get(kind);
     if (!entry) {
       const known = ["read", "edit", "run", "search"].includes(kind);
-      entry = { count: 0, paths: new Set(), icon: known ? kind === "edit" ? "write" : kind === "run" ? "terminal" : kind : "tool", ...(known ? { key: `lib-work-groups.actions_${kind}` } : { label: toolLabel(name) }) };
+      entry = { count: 0, paths: new Set(), icon: known ? (kind === "edit" ? "write" : kind === "run" ? "terminal" : kind) : "tool", ...(known ? { key: `lib-work-groups.actions_${kind}` } : { label: toolLabel(name) }) };
       kinds.set(kind, entry);
     }
     const path = (use.tool_input as Record<string, unknown> | undefined)?.file_path;
@@ -416,5 +421,7 @@ export function actionSummary(g: WorkGroupNode): { text: string; icon: string | 
     entry.count++;
   }
   const shown = [...kinds.values()].slice(0, 3);
-  return { text: shown.map((k) => k.key ? t(k.key, { count: k.count }) : k.label).join(" · "), icon: shown[0]?.icon ?? null };
+  return { text: shown.map((k) => (k.key ? t(k.key, { count: k.count }) : k.label)).join(" · "), icon: shown[0]?.icon ?? null };
 }
+
+export { liveActionLabel } from "./live-action";

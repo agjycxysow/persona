@@ -40,6 +40,9 @@ const (
 	// EventMutes is the muted spaces / agents (FleetMutes), the hub's: once after each handshake (on the manager's
 	// first word: they are in the hello's answer too, Hello.Mutes) and whenever the user changes them.
 	EventMutes = "fleet.mutes"
+	// EventPins is the pinned spaces / agents (FleetPins), the hub's: once after each handshake (on the manager's
+	// first word: they are in the hello's answer too, Hello.Pins) and whenever the user changes them (#18806).
+	EventPins = "fleet.pins"
 	// EventSeen: an app looked at a session (its WebSocket's seen) (FleetSeen).
 	EventSeen = "fleet.seen"
 	// EventInteractionSeen: an app displayed a pending interaction card to the user (FleetInteractionSeen).
@@ -111,11 +114,24 @@ type FleetApprovalDiscardResult struct {
 // elicitations ("1"): the interaction history keeps them out otherwise.
 const ElicitationHeader = "X-Persona-Elicitation"
 
-// FleetSessions is EventFleetSessions' params. Muted are the sessions whose pushes are off.
+// FleetSessions is EventFleetSessions' params. Muted are the sessions whose pushes are off. Spaces are the spaces of
+// the Agents list on the machine in the manager's order (CapabilitySessionsSpaceOrder), none when no Agent there runs;
+// an older manager sends none.
 type FleetSessions struct {
 	MachineID string          `json:"machine_id"`
 	Sessions  []proto.Session `json:"sessions"`
 	Muted     []string        `json:"muted,omitempty"`
+	Spaces    []FleetSpace    `json:"spaces,omitempty"`
+}
+
+// FleetSpace is one space of a machine's Agents list where the manager ordered it (docs/protocol/agent-states.md
+// "Space order"): Group is its rows' group attribute (space_id, else workspace_id; "" for the machine's Agents in no
+// space), which the list's space= filter takes with the machine's id. Key is where it goes among every computer's
+// spaces, lower first, compared byte by byte: the hub orders the spaces of several computers and managers by it and
+// reads nothing else in it.
+type FleetSpace struct {
+	Group string `json:"group"`
+	Key   string `json:"key"`
 }
 
 // FleetArchived is EventFleetArchived's params: all of the machine's archived rows, replacing the ones told before.
@@ -313,4 +329,17 @@ type Mutes struct {
 	Spaces   []string `json:"spaces"`
 	Sessions []string `json:"sessions"`
 	Allowed  []string `json:"allowed,omitempty"`
+}
+
+// FleetPins is fleet.pins' params. The hub keeps the pins (its settings; GET / PUT /api/v1/pins); the manager reads
+// them for Agents Highlights ranking (#18806) and leaves pinned sessions out of the space order (FleetSpace, #19150).
+type FleetPins struct {
+	// Pins are the pins now; nil from a hub before they came with the event (the manager keeps the ones it had).
+	Pins *Pins `json:"pins,omitempty"`
+}
+
+// Pins: pinned spaces ("machine/space name") and agents ("machine/session id"), preserving user order.
+type Pins struct {
+	Spaces   []string `json:"spaces"`
+	Sessions []string `json:"sessions"`
 }

@@ -805,7 +805,9 @@ struct VNCPage: View {
                       onView: { v in DispatchQueue.main.async { screenView = v; zoomed = false } }, onZoom: { zoomed = $0 })
             #endif
         case .signIn(let failed):
-            let form = VNCSignIn(name: name, account: Self.account(model.machine(ref)?.home), failed: failed) { account, password, remember in
+            let shown = model.machine(ref)
+            let form = VNCSignIn(name: name, account: Self.account(shown?.home), desktop: shown.map(AppModel.showsDesktop) ?? false,
+                                 failed: failed) { account, password, remember in
                 s.signIn(account: account, password: password, remember: remember)
             }
             if railed {
@@ -927,10 +929,13 @@ struct VNCPage: View {
         .accessibilityIdentifier("phone-screen-status")
     }
 
-    /// The Mac account's short name, from its home directory (/Users/<name>).
+    /// The account's short name, from its home directory (/Users/<name> on a Mac, /home/<name> on Linux, #18142).
     static func account(_ home: String?) -> String {
-        guard let home, home.hasPrefix("/Users/") else { return "" }
-        return String(home.dropFirst("/Users/".count).split(separator: "/").first ?? "")
+        guard let home else { return "" }
+        for prefix in ["/Users/", "/home/"] where home.hasPrefix(prefix) {
+            return String(home.dropFirst(prefix.count).split(separator: "/").first ?? "")
+        }
+        return ""
     }
 
     private var dot: Color {
@@ -1000,27 +1005,31 @@ struct VNCPage: View {
     }
 }
 
-/// The Mac's sign-in for its Screen Sharing, when this device keeps none (or the kept one was refused).
-private struct VNCSignIn: View {
+/// The Mac's sign-in for its Screen Sharing, when this device keeps none (or the kept one was refused). For a Linux
+/// computer's own VNC (`desktop`, #18142) it is the VNC server's: its password, and an account only when the server
+/// asks for one (VeNCrypt's Plain), so the account may stay empty.
+struct VNCSignIn: View {
     let name: String
     @State var account: String
+    let desktop: Bool
     let failed: String?
     let submit: (String, String, Bool) -> Void
     @State private var password = ""
     @State private var remember = true
 
-    init(name: String, account: String, failed: String?, submit: @escaping (String, String, Bool) -> Void) {
+    init(name: String, account: String, desktop: Bool = false, failed: String?, submit: @escaping (String, String, Bool) -> Void) {
         self.name = name
         _account = State(initialValue: account)
+        self.desktop = desktop
         self.failed = failed
         self.submit = submit
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            Text("Sign In to This Mac's Screen Sharing").font(Theme.Font.heading)
-            Text(remember ? String(localized: "Use your macOS account and password on \(name). They go only to that Mac; if remembered, they stay in this device’s keychain and are never uploaded.")
-                 : String(localized: "Use your macOS account and password on \(name). They go only to that Mac and aren’t saved."))
+            Text(desktop ? String(localized: "Sign In to This Computer's VNC") : String(localized: "Sign In to This Mac's Screen Sharing"))
+                .font(Theme.Font.heading)
+            Text(Self.explanation(name: name, desktop: desktop, remember: remember))
                 .font(Theme.Font.label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let failed {
                 Text(failed).font(Theme.Font.label).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
@@ -1040,7 +1049,7 @@ private struct VNCSignIn: View {
             Toggle(ScreenKeep.label, isOn: $remember).font(Theme.Font.secondary).accessibilityIdentifier("vnc-remember")
             Button(action: go) { Text("Connect [V N C Page a55741]").font(Theme.Font.labelStrong).lineLimit(1).frame(maxWidth: .infinity) }
                 .themedButton(prominent: true)
-                .disabled(account.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                .disabled(!Self.canConnect(account: account, password: password, desktop: desktop))
                 .accessibilityIdentifier("vnc-connect")
         }
         .padding(Theme.Space.l)
@@ -1049,9 +1058,24 @@ private struct VNCSignIn: View {
         .frame(maxWidth: Theme.Size.box380)
     }
 
+    /// What the form says it sends where: a Mac's account and password, or a Linux desktop's VNC sign-in.
+    static func explanation(name: String, desktop: Bool, remember: Bool) -> String {
+        switch (desktop, remember) {
+        case (true, true): String(localized: "Use the VNC password set on \(name), and its account if the server asks for one. They go only to that computer; if remembered, they stay in this device’s keychain and are never uploaded.")
+        case (true, false): String(localized: "Use the VNC password set on \(name), and its account if the server asks for one. They go only to that computer and aren’t saved.")
+        case (false, true): String(localized: "Use your macOS account and password on \(name). They go only to that Mac; if remembered, they stay in this device’s keychain and are never uploaded.")
+        case (false, false): String(localized: "Use your macOS account and password on \(name). They go only to that Mac and aren’t saved.")
+        }
+    }
+
+    /// Connect is on with a password, and an account too unless it is a Linux desktop's VNC (VNC Authentication needs none).
+    static func canConnect(account: String, password: String, desktop: Bool) -> Bool {
+        !password.isEmpty && (desktop || !account.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
+
     private func go() {
         let a = account.trimmingCharacters(in: .whitespaces)
-        guard !a.isEmpty, !password.isEmpty else { return }
+        guard Self.canConnect(account: a, password: password, desktop: desktop) else { return }
         submit(a, password, remember)
         password = ""
     }

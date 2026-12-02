@@ -36,7 +36,6 @@ func (c *countingBlockerStore) ListTodoReadinessBlockers(ctx context.Context, to
 func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	var mu sync.Mutex
@@ -165,7 +164,6 @@ func TestTodosV2BlockersDefaultExternalPRFetcherAutoWake(t *testing.T) {
 func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	st := newCountingBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	plainBlocked, err := s.createTodo(ctx, "Blocked plain task", "", "conv1", "")
@@ -219,13 +217,13 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	if len(gotBlocked.ActiveBlockers) != 1 {
 		t.Fatalf("plainBlocked.ActiveBlockers = %+v, want 1 blocker", gotBlocked.ActiveBlockers)
 	}
-	if gotBlocked.ActiveBlockers[0].Kind != assistantwire.TodoActiveBlockerKindExternalPR || gotBlocked.ActiveBlockers[0].TargetRef != prURL {
+	if gotBlocked.ActiveBlockers[0].Kind != assistantwire.TodoActiveBlockerKindExternalPr || gotBlocked.ActiveBlockers[0].TargetRef != prURL {
 		t.Fatalf("unexpected active_blocker: %+v", gotBlocked.ActiveBlockers[0])
 	}
 	if gotBlocked.View == nil || gotBlocked.View.Section != assistantwire.TodoListSectionWaiting || gotBlocked.View.Phase != assistantwire.TodoPhaseWaiting {
 		t.Fatalf("plainBlocked.View = %+v, want waiting section/phase", gotBlocked.View)
 	}
-	if gotBlocked.View.Reason != assistantwire.TodoReasonParked || gotBlocked.View.Line == nil || gotBlocked.View.Line.Key != assistantwire.TodoLineKeyParked {
+	if gotBlocked.View.Reason != assistantwire.TodoReasonParked || gotBlocked.View.Line == nil || !gotBlocked.View.Line.HasKey(assistantwire.TodoLineKeyParked) {
 		t.Fatalf("plainBlocked.View reason/line = %+v, want parked with line", gotBlocked.View)
 	}
 	if target := gotBlocked.View.Line.Args[assistantwire.TodoLineArgReason]; target != "example/upstream#101" {
@@ -258,7 +256,7 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 	for _, g := range resp.Board.StatusGroups {
 		if g.Key == boardSectionWaiting {
 			for _, e := range g.Entries {
-				if e.TodoID == plainBlocked.ID {
+				if string(e.TodoID) == plainBlocked.ID {
 					foundInWaiting = true
 				}
 			}
@@ -272,7 +270,6 @@ func TestTodosV2BlockersProjectionWaitingAndBoard(t *testing.T) {
 func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 	st := newMemBlockerStore()
 	s, f := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	e := &todoEnv{t: t, s: s, f: f}
 	first := e.create("Wait for upstream work").ID
 	second := e.create("Wait for another change").ID
@@ -321,7 +318,6 @@ func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
-	setBlockersTodosV2Flag(t, s, true, false)
 	ctx := context.Background()
 
 	prURL := "https://github.com/example/shared/pull/42"
@@ -404,19 +400,19 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 	if sb.Key != wantKey || sb.Kind != assistantwire.TodoSharedBlockerKindPullRequest || sb.Label != "example/shared#42" || sb.URL != prURL {
 		t.Fatalf("unexpected shared blocker metadata: %+v", sb)
 	}
-	if sb.Count != 4 || len(sb.TodoIDs) != 4 {
-		t.Fatalf("expected union of 4 open todos (excluding closed), got count=%d ids=%v", sb.Count, sb.TodoIDs)
+	if sb.Count != 4 || len(sb.TodoIds) != 4 {
+		t.Fatalf("expected union of 4 open todos (excluding closed), got count=%d ids=%v", sb.Count, sb.TodoIds)
 	}
 	for _, id := range []string{todo1.ID, todo2.ID, todo3.ID, todo4.ID} {
 		found := false
-		for _, gotID := range sb.TodoIDs {
+		for _, gotID := range sb.TodoIds {
 			if gotID.String() == id {
 				found = true
 				break
 			}
 		}
 		if !found {
-			t.Fatalf("missing todo %s in shared blocker TodoIDs %v", id, sb.TodoIDs)
+			t.Fatalf("missing todo %s in shared blocker TodoIds %v", id, sb.TodoIds)
 		}
 	}
 }
@@ -424,6 +420,7 @@ func TestTodosV2BlockersMergedIntoSharedBlockersAndDedup(t *testing.T) {
 func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 	st := newCountingBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	ctx := context.Background()
 
 	todoA, err := s.createTodo(ctx, "Task A", "", "conv1", "")
@@ -461,7 +458,7 @@ func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 		return w.Body.Bytes()
 	}
 
-	// 1. Flag OFF (default): zero blocker DB queries, no active_blockers, no shared_blockers, plain todo stays in todo.
+	// 1. Flag off: zero blocker DB queries, no active_blockers or shared_blockers, and plain to-dos stay in todo.
 	st.listActiveCalls.Store(0)
 	offBefore := getRaw()
 	if calls := st.listActiveCalls.Load(); calls != 0 {
@@ -502,6 +499,7 @@ func TestTodosV2BlockersProjectionFlagOffRollback(t *testing.T) {
 func TestTodosV2PrerequisiteTargetsOnListAndDetail(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
+	setTodosV2Enabled(t, s, false)
 	e := &todoEnv{t: t, s: s}
 	dep := e.create("Prepare release checklist")
 	dependent := e.create("Use the release checklist")
@@ -631,7 +629,6 @@ func TestTodosV2CanonicalTodoDoneEdgeProjectsIntoAfter(t *testing.T) {
 	e := &todoEnv{t: t, s: s}
 	dep := e.create("Prepare release checklist")
 	dependent := e.create("Use the release checklist")
-	setBlockersTodosV2Flag(t, s, true, false)
 	if _, err := s.AddTodoBlocker(t.Context(), dependent.ID, todoBlockerKindTodoDone, dep.ID, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +648,6 @@ func TestTodosV2MissingPrerequisiteUsesLocalizedLabel(t *testing.T) {
 	st := newMemBlockerStore()
 	s, _ := newQuietServiceOn(t, st)
 	e := &todoEnv{t: t, s: s}
-	setBlockersTodosV2Flag(t, s, true, false)
 	const target = "todo_missing_target"
 	for _, kind := range []string{todoBlockerKindTodoDone, todoBlockerKindManualWait} {
 		dependent := e.create("Prepare the release")
@@ -692,7 +688,6 @@ func TestTodosV2PrerequisiteTitlesRespectExtensionVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	visible := e.create("Share general notes")
-	setBlockersTodosV2Flag(t, e.s, true, false)
 	if _, err := e.s.AddTodoBlocker(t.Context(), visible.ID, todoBlockerKindTodoDone, hidden.ID, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -236,15 +236,183 @@ func TestTaskDispatchRecoversNamingPlanSavedBeforeTaskUpdate(t *testing.T) {
 	}
 }
 
+func TestTaskDispatchLinkOnlyRepoUsesLocalCheckout(t *testing.T) {
+	commit := strings.Repeat("b", 40)
+	checkLocalCheckout := func(t *testing.T, url, role, state string, legacy bool) {
+		ctx := t.Context()
+		st := newContainerWorkspaceMemStore()
+		h := newWorkspaceTestHarness(t, st)
+		h.f.nodes["task.workspace.capabilities"] = func(string, json.RawMessage) (any, error) {
+			return taskworkspace.Capabilities{Capability: taskworkspace.Capability, Start: true, LocalGit: true, EmptyRepositories: true}, nil
+		}
+		h.f.nodes["worktree.status"] = func(string, json.RawMessage) (any, error) {
+			return proto.WorktreeStatus{Path: "/code/app", Branch: "main"}, nil
+		}
+		localLookups := 0
+		h.f.nodes[taskworkspace.LocalSourceMethod] = func(_ string, raw json.RawMessage) (any, error) {
+			localLookups++
+			var in taskworkspace.LocalSourceRequest
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			return taskworkspace.LocalSource{Repository: &repositorywire.PreparationRepository{
+				RepoID: "local", DirectoryAlias: "app", RequestedRef: repository.RequestedRef{Kind: "branch", Value: "main"},
+				Local: &repositorywire.LocalCheckout{CommonDir: "/code/app/.git", Commit: commit},
+			}}, nil
+		}
+		todo, err := h.s.createTodo(ctx, "Task with PR link", "", "dispatch-chat", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := st.catalog(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := repository.MergeTaskLinkDetails(nil, []repository.LinkInput{{URL: url, Role: role}}, catalog, repository.LinkProvenanceUnbound)
+		if err != nil || len(rows) != 1 || repository.CatalogState(rows[0], catalog) != state {
+			t.Fatalf("expected a link row in catalog state %q, got %+v (%v)", state, rows, err)
+		}
+		if legacy {
+			rows[0].BindingOrigin = repository.RepositoryBindingUnknown
+		}
+		st.memRepoStore.mu.Lock()
+		st.memRepoStore.sets[todo.ID] = repository.TaskSet{SchemaVersion: 1, TodoID: todo.ID, Revision: 1, Repositories: rows}
+		st.memRepoStore.mu.Unlock()
+
+		raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
+			"todo_id": todo.ID, "title": todo.Title, "prompt": "Continue work", "machine": "box",
+			"cwd": "/code/app", "workspace": "new", "permission": "bypassPermissions",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.toolTaskPlan(ctx, "dispatch-chat", raw); err != nil {
+			t.Fatal(err)
+		}
+		plan := readonlyFeedPlan(t, h.s, "dispatch-chat")
+		if _, err := h.s.startPlan(ctx, plan.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "link-only dispatch uses local checkout", func() bool {
+			got, ok := h.s.todoNow(todo.ID)
+			return ok && (len(got.Agents) == 1 || got.StartError != "")
+		})
+		gotTodo, _ := h.s.todoNow(todo.ID)
+		if gotTodo.StartError != "" || len(gotTodo.Agents) != 1 {
+			t.Fatalf("dispatch failed: err=%q agents=%+v", gotTodo.StartError, gotTodo.Agents)
+		}
+		h.mu.Lock()
+		prepared := h.lastPrepare
+		h.mu.Unlock()
+		if localLookups == 0 {
+			t.Fatalf("expected local checkout lookup, but remote plan was prepared: %+v", prepared.Plan.Source.Repositories.Repositories)
+		}
+		repos := prepared.Plan.Source.Repositories.Repositories
+		if len(repos) != 1 || repos[0].Local == nil || repos[0].Local.Commit != commit {
+			t.Fatalf("expected local source preparation, got %+v", repos)
+		}
+	}
+	t.Run("unlisted link", func(t *testing.T) {
+		checkLocalCheckout(t, "https://github.com/example/unlisted/pull/42", "", "unlisted", false)
+	})
+	t.Run("catalog-matched reference", func(t *testing.T) {
+		checkLocalCheckout(t, "https://github.com/example/web/issues/42", repository.LinkRoleReference, "current", false)
+	})
+	t.Run("catalog-matched reference saved before binding origins", func(t *testing.T) {
+		checkLocalCheckout(t, "https://github.com/example/web/issues/42", repository.LinkRoleReference, "current", true)
+	})
+
+	t.Run("explicit binding with reference ignores sibling links", func(t *testing.T) {
+		ctx := t.Context()
+		st := newContainerWorkspaceMemStore()
+		h := newWorkspaceTestHarness(t, st)
+		h.f.nodes["task.workspace.capabilities"] = func(string, json.RawMessage) (any, error) {
+			return taskworkspace.Capabilities{Capability: taskworkspace.Capability, Start: true, LocalGit: true, EmptyRepositories: true}, nil
+		}
+		h.f.nodes[taskworkspace.LocalSourceMethod] = func(string, json.RawMessage) (any, error) {
+			return nil, errors.New("unexpected local source lookup for catalog-bound repo")
+		}
+		todo, err := h.s.createTodo(ctx, "Catalog task with external issue link", "", "dispatch-chat", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.setTodoRepositories(ctx, todo.ID, repository.SetInput{
+			ExpectedRevision:        new(int64(0)),
+			ExpectedCatalogRevision: new(int64(1)),
+			Repositories: []repository.TaskInput{{
+				RepoID: "repo_web",
+				Links:  []repository.LinkInput{{URL: "https://github.com/example/web/issues/6", Role: repository.LinkRoleReference}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := st.catalog(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur, err := st.TodoRepositories(ctx, todo.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := repository.MergeTaskLinkDetails(cur.Repositories, []repository.LinkInput{
+			{URL: "https://github.com/other/ref/issues/7", Role: repository.LinkRoleReference},
+			{URL: "https://github.com/example/api/issues/7", Role: repository.LinkRoleReference},
+		}, catalog, repository.LinkProvenanceUnbound)
+		if err != nil || len(merged) != 3 || repository.CatalogState(merged[2], catalog) != "current" {
+			t.Fatalf("expected one bound repo, one unlisted link and one catalog-matched link, got %+v (%v)", merged, err)
+		}
+		st.memRepoStore.mu.Lock()
+		st.memRepoStore.sets[todo.ID] = repository.TaskSet{SchemaVersion: 1, TodoID: todo.ID, Revision: cur.Revision + 1, Repositories: merged}
+		st.memRepoStore.mu.Unlock()
+
+		raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
+			"todo_id": todo.ID, "title": todo.Title, "prompt": "Work on web", "machine": "box",
+			"cwd": "/code/app", "workspace": "new", "permission": "bypassPermissions",
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.s.toolTaskPlan(ctx, "dispatch-chat", raw); err != nil {
+			t.Fatal(err)
+		}
+		plan := readonlyFeedPlan(t, h.s, "dispatch-chat")
+		if _, err := h.s.startPlan(ctx, plan.ID, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "catalog repo with sibling links", func() bool {
+			got, ok := h.s.todoNow(todo.ID)
+			return ok && (len(got.Agents) == 1 || got.StartError != "")
+		})
+		h.mu.Lock()
+		prepared := h.lastPrepare
+		h.mu.Unlock()
+		repos := prepared.Plan.Source.Repositories.Repositories
+		if prepared.Plan.Source.Layout != repository.LayoutRoot || len(repos) != 1 || repos[0].RepoID != "repo_web" {
+			t.Fatalf("expected only catalog repo_web in root layout, got layout=%q repos=%+v", prepared.Plan.Source.Layout, repos)
+		}
+	})
+}
+
 func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		retry   bool
-		oldLive bool
+		name          string
+		retry         bool
+		oldLive       bool
+		clean         bool
+		defaultBranch bool
+		cancelled     bool
+		dirty         bool
 	}{
 		{name: "retry frozen operation", retry: true},
 		{name: "continues with a different branch"},
 		{name: "continues cannot release a live launch", oldLive: true},
+		{name: "clean continuation default branch", clean: true, defaultBranch: true},
+		{name: "clean continuation new branch", clean: true},
+		{name: "clean continuation live owner", clean: true, oldLive: true},
+		{name: "cancelled clean continuation", clean: true, cancelled: true, defaultBranch: true},
+		{name: "cancelled clean new branch", clean: true, cancelled: true},
+		{name: "cancelled live owner", clean: true, cancelled: true, oldLive: true},
+		{name: "dirty continuation preserves ownership", clean: true, dirty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -301,9 +469,20 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.cancelled {
+				if _, err := st.MutateTaskWorkspace(ctx, todo.ID, op, use.Revision, "cancel", ""); err != nil {
+					t.Fatal(err)
+				}
+				h.mu.Lock()
+				h.physical[op].State = "cancelled"
+				h.mu.Unlock()
+			}
 			drift := taskworkspace.Failure("workspace_drift", "inspect", op, "local", prepared.Plan.RootPath)
 			h.mu.Lock()
-			h.physical[op].Error = drift
+			if !tc.clean {
+				h.physical[op].Error = drift
+			}
+			h.physical[op].Repositories[0].Dirty = tc.dirty
 			h.physical[op].Launch = &taskworkspace.Launch{UseID: oldUse, SessionID: "previous-agent", TaskDispatch: true}
 			h.mu.Unlock()
 			release := h.f.nodes["task.workspace.release"]
@@ -332,10 +511,14 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
+				var workspace any = map[string]any{"new": map[string]any{"branch": "topic/replacement"}}
+				if tc.defaultBranch {
+					workspace = "new"
+				}
 				raw, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
 					"title": todo.Title, "prompt": todo.Notes, "machine": "box", "cwd": "/code/app",
 					"continues": todo.ID, "continues_why": "The previous checkout drifted", "readonly": true,
-					"workspace": map[string]any{"new": map[string]any{"branch": "topic/replacement"}},
+					"workspace": workspace,
 				}}})
 				if err != nil {
 					t.Fatal(err)
@@ -349,7 +532,7 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 				if !ok {
 					return false
 				}
-				return len(todo.Agents) == 1 || tc.oldLive && strings.Contains(todo.StartError, "worktree_in_use")
+				return len(todo.Agents) == 1 || tc.oldLive && strings.Contains(todo.StartError, "worktree_in_use") || tc.dirty && strings.Contains(todo.StartError, "operation_conflict")
 			})
 			head, err := st.TaskWorkspace(ctx, todo.ID, "")
 			if err != nil {
@@ -359,7 +542,13 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.oldLive {
+			if tc.oldLive || tc.dirty {
+				if tc.clean && tc.oldLive {
+					errText := todoNow(h.s, todo.ID).StartError
+					if !strings.Contains(errText, "previous-agent") || !strings.Contains(errText, op) {
+						t.Fatalf("missing owner and recovery guidance: %s", errText)
+					}
+				}
 				if head.OperationID != op || len(prior.Uses) != 1 {
 					t.Fatalf("the live launch lost its workspace: head=%+v prior=%+v", head, prior)
 				}
@@ -373,7 +562,7 @@ func TestDriftedDispatchReplacesWorkspaceOnRetryAndContinuation(t *testing.T) {
 			if agent.Cwd != head.Plan.RootPath || !strings.Contains(agent.Cwd, "-retry-") {
 				t.Fatalf("agent did not start in the fresh checkout: %+v", agent)
 			}
-			if !tc.retry && head.Repositories[0].TaskBranch != "topic/replacement" {
+			if !tc.retry && !tc.defaultBranch && head.Repositories[0].TaskBranch != "topic/replacement" {
 				t.Fatalf("continuation lost the requested branch: %+v", head.Repositories)
 			}
 			if tc.retry && head.Repositories[0].TaskBranch == prior.Repositories[0].TaskBranch {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -96,6 +97,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.turnEndSeen(machine, sess, now)
+			s.noteAgentSendReplyObserved(machine, sess, now)
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
 			(sess.Status != prev || sess.Rev != was.Rev || sess.LastText != was.LastText || !sess.UpdatedAt.Equal(was.UpdatedAt)) &&
 			s.takeTaskAnswerRetry(machine, sess.SessionID):
@@ -127,6 +129,9 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	s.pruneGoneQuiet(machine)        // the verdicts and Stops of task Agents no longer listed (silent_turns.go)
 	s.pruneGoneUpstream(machine, list)
 	s.observeIdleSessions(machine, list, connected)
+	if !connected.IsZero() {
+		s.reconcileAgentSendReplyWaits(machine, list, now)
+	}
 	s.fleetKeep(machine, list, connected, unsure, before, reconnected)
 	for _, ref := range a2aIdleRefs {
 		s.inOrder(func() { s.a2aRecipientIdle(context.Background(), ref) })
@@ -143,7 +148,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		s.inOrder(func() { go s.registerInlineTurn(context.Background(), ref) })
 	}
 	for _, sess := range unsure {
-		go s.reconnectedTurnEnd(machine, sess)
+		go s.reconnectedTurnEnd(machine, sess, now)
 	}
 	s.roundsSeen(list)      // whose round each conversation is on (owner_preempt.go)
 	s.ownerRoundsSeen(list) // the owner-turn gates end with their rounds (relay_presence.go, #6394)
@@ -188,7 +193,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 // once its transcript shows that turn closed (turnEndOf): a node that started again may not know yet that a turn still
 // runs. Not closed or not read: no end. The next working → stopped edge is its end then, or the supervision sweep
 // takes up one that ended unheard (task_turns.go).
-func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session) {
+func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observedAt time.Time) {
 	items, read := s.lastTurnItems(context.Background(), machine, sess.SessionID)
 	if _, closed := turnEndOf(items); !read || !closed {
 		s.logf("agent %s/%s listed stopped as its node connected again, with no turn end in its transcript: not taken as one", machine, short(sess.SessionID))
@@ -198,6 +203,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session) {
 		return // no longer listed, or working again: that is its turn now
 	}
 	s.turnEndSeen(machine, sess, time.Now())
+	s.noteAgentSendReplyObserved(machine, sess, observedAt)
 	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
@@ -389,7 +395,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished).
 	s.noteFinishedDue(machine, finishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
 	s.attachViews(machine, list) // Session.view (fleet_views.go)
-	msg := assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list)}
+	msg := s.toldList(machine, list, &f.spaces)
 	// json.Marshal's bytes, encoded into the one buffer and compared with the list told last by length and SHA-256: a
 	// list that is the same (most of them) is not told again, and none of them is kept (#3197: 3.6 MB at 20 computers
 	// of 200 sessions, when each computer's last bytes were).
@@ -422,6 +428,15 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	s.liveChanged(false)
 	s.todoRunsChanged(machine) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
 	return list
+}
+
+// toldList is machine's list as fleet.sessions tells it the hub: its rows, those whose pushes are off, and the order of
+// the Agents list's spaces there, read off the rows' views with the hub's pins left out (spaceorder,
+// docs/protocol/agent-states.md "Space order"), which the hub merges with every other computer's by their keys. The
+// rows' views are attached; orders are the arrays the order is worked out in (the fleet's, under sentMu, or new ones).
+func (s *Service) toldList(machine string, list []proto.Session, orders *spaceorderadapt.Orders) assistantwire.FleetSessions {
+	return assistantwire.FleetSessions{MachineID: machine, Sessions: list, Muted: s.mutedSessions(machine, list),
+		Spaces: orders.FleetSpaces(machine, list, s.pinsNow())}
 }
 
 // decoratedApart is decorated told apart at mark (archiveApplied.apart): the rows the apps see, folded as the whole
@@ -641,6 +656,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			v := shown[list[i].SessionID]
 			list[i].Origin, list[i].OriginRef, list[i].OpenedBy = v.Origin, v.OriginRef, v.OpenedBy // origins.go
 			list[i].ModelPick = v.ModelPick                                                         // what its next messages run on (model_pick.go)
+			reconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after
 			// the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the
 			// turn ends, and the queue's actions are claude's (#4342).
@@ -652,6 +668,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				kept := slices.Clone(u) // the owner's messages that could not go in (undelivered.go, #10194)
 				list[i].Undelivered = &kept
 			}
+			s.applyAssistantRewindSwitch(context.Background(), &list[i])
 		} else if u := held[list[i].SessionID]; len(u) > 0 {
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
@@ -695,6 +712,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	s.decorateSubagents(context.Background(), machine, list)
 	s.decorateTodos(machine, list)
+	s.applySupervisedQuietUnread(machine, list)
 	for i := range list {
 		// The todos' alone, stripped before push to client (#762).
 		list[i].SpawnFrom, list[i].Chat, list[i].Topic, list[i].Dispatched = "", "", "", nil
@@ -704,6 +722,23 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
+}
+
+// reconcileFoldedEffort aligns row.Effort with the active folded suffix effort when the session is already running a
+// model ID carrying that suffix (for example gemini-4-neon-high with model_pick {model: "gemini-4-neon", effort: "high"}),
+// preventing an older node or stale transcript mode from displaying the previous model's effort.
+func reconcileFoldedEffort(row *proto.Session) {
+	if row == nil || row.ModelPick == nil || row.ModelPick.Effort == "" || row.Model == "" {
+		return
+	}
+	base, suffixEffort, ok := splitEffortSuffix(proto.TrimModelWindow(row.Model))
+	if !ok || suffixEffort != row.ModelPick.Effort {
+		return
+	}
+	pickModel := proto.TrimModelWindow(row.ModelPick.Model)
+	if pickModel == base || pickModel == proto.TrimModelWindow(row.Model) {
+		row.Effort = suffixEffort
+	}
 }
 
 // decoratedSession is one of the machine's sessions as the apps get it. Each row is decorated on its own, so the one
@@ -789,5 +824,74 @@ func (s *Service) decorateTodos(mid string, list []proto.Session) {
 			list[i].SetCompletedTodo(&proto.TodoRef{ID: l.TodoID, Title: l.Title, Cancelled: l.Cancelled})
 		}
 		list[i].Quiet = r.quiet[key]
+	}
+}
+
+func (s *Service) supervisedQuietUnreadEnabled() bool {
+	r := &s.fleet.rep
+	r.mu.RLock()
+	p := r.profile
+	r.mu.RUnlock()
+	if p != nil {
+		return p.SupervisedTasksQuietUnread
+	}
+	return s.supervisedTasksQuietUnread(context.Background())
+}
+
+// supervisedSessionDigested reports whether (machine, session) belongs to an assistant/leader-dispatched
+// supervised task under the opt-in supervised_tasks_quiet_unread mode and has not been replied to by the owner.
+func (s *Service) supervisedSessionDigested(machine, session string) bool {
+	if !s.supervisedQuietUnreadEnabled() || machine == "" || session == "" {
+		return false
+	}
+	key := [2]string{s.canonical(machine), session}
+	r := &s.fleet.rep
+	r.mu.RLock()
+	link, ok := r.links[key]
+	if !ok {
+		link, ok = r.completed[key]
+	}
+	r.mu.RUnlock()
+	if !ok || !link.Supervised {
+		return false
+	}
+	s.fleet.mu.Lock()
+	eng := s.fleet.engagement[key]
+	s.fleet.mu.Unlock()
+	if !eng.LastUserMsgAt.IsZero() && (link.LinkedAt.IsZero() || !eng.LastUserMsgAt.Before(link.LinkedAt)) {
+		return false
+	}
+	return true
+}
+
+// applySupervisedQuietUnread keeps opt-in supervisor-digested task sessions out of Unread while preserving
+// Needs you escalations, awaiting-reply questions, and sessions the owner personally replied to.
+func (s *Service) applySupervisedQuietUnread(mid string, list []proto.Session) {
+	if len(list) == 0 || !s.supervisedQuietUnreadEnabled() {
+		return
+	}
+	for i := range list {
+		row := &list[i]
+		if row.Assistant || row.SessionID == "" {
+			continue
+		}
+		if row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || row.Status == proto.StatusBlocked || row.AwaitsReply {
+			continue
+		}
+		if !s.supervisedSessionDigested(mid, row.SessionID) {
+			continue
+		}
+		if row.State == proto.StateUnread {
+			row.State = proto.StateIdle
+		}
+		if row.Todo != nil {
+			t := *row.Todo
+			t.Supervised = true
+			row.Todo = &t
+		} else if ct := row.CompletedTodo(); ct != nil {
+			t := *ct
+			t.Supervised = true
+			row.SetCompletedTodo(&t)
+		}
 	}
 }

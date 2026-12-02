@@ -1,4 +1,7 @@
-@file:OptIn(kotlinx.serialization.SealedSerializationApi::class)
+@file:OptIn(
+    kotlinx.serialization.ExperimentalSerializationApi::class,
+    kotlinx.serialization.SealedSerializationApi::class,
+)
 
 package persona.core.contracts.api
 
@@ -7,6 +10,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +20,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.serializer
 
@@ -109,6 +115,35 @@ data class AssistantConfig(
      * off by default (or follows manager.json); null from a hub before it.
      */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
+    /**
+     * Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766):
+     * `guided` (default) or `model_led`; null from a hub before it.
+     */
+    @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
+    /**
+     * Unified Integrations & Extensions (`integrations_v2` on `GET` / `PUT /api/v1/assistant`, #14802 / #17954):
+     * modern hubs report `true` by default (or `false` when opted out); null from an older hub that omits it.
+     */
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("integrations_v2") val integrationsV2: Boolean? = null,
+    /**
+     * Unified To-dos & Tasks workflow (`todos_v2` on `GET` / `PUT /api/v1/assistant`, #14538):
+     * modern hubs report `true` by default (or `false` when opted out); null from an older hub that omits it.
+     */
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("todos_v2") val todosV2: Boolean? = null,
+    /**
+     * Experimental chat timeline highlights (`timeline_highlights` on `GET` / `PUT /api/v1/assistant`, #18813):
+     * modern hubs report `false` by default (or `true` when opted in); null from an older hub that omits it.
+     */
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("timeline_highlights") val timelineHighlights: Boolean? = null,
+    /**
+     * Experimental Agents Highlights tab (`agents_highlights` on `GET` / `PUT /api/v1/assistant`, #18803):
+     * modern hubs report `false` by default (or `true` when opted in); null from an older hub that omits it.
+     */
+    @Serializable(with = StrictOptionalBooleanSerializer::class)
+    @SerialName("agents_highlights") val agentsHighlights: Boolean? = null,
 ) {
     /** Whether the main conversation folds its background rounds: on unless turned off, also on a hub that omits it. */
     val backgroundFolded: Boolean get() = mainBackgroundFolded ?: true
@@ -124,6 +159,22 @@ data class AssistantConfig(
     /** Choices accepted by this hub: three modes when it knows `auto_supervision_mode`, else All and Off. */
     val supervisionModeChoices: List<AutoSupervisionMode>
         get() = if (supportsSupervisionOutcomes) AutoSupervisionMode.ALL_MODES else AutoSupervisionMode.LEGACY_MODES
+
+    /** The task orchestration policy in effect, or null when absent/blank on an older hub (#18766). */
+    val effectiveOrchestrationPolicy: OrchestrationPolicy?
+        get() = orchestrationPolicy?.takeUnless { it.wire.isBlank() }
+
+    /** Whether unified Integrations & Extensions is active; safely degrades to false when omitted by an older hub. */
+    val unifiedIntegrationsEnabled: Boolean get() = integrationsV2 == true
+
+    /** Whether unified To-dos & Tasks is active; safely degrades to false when omitted by an older hub. */
+    val todosV2Enabled: Boolean get() = todosV2 == true
+
+    /** Whether chat timeline highlights are active; safely degrades to false when omitted by an older hub. */
+    val timelineHighlightsEnabled: Boolean get() = timelineHighlights == true
+
+    /** Whether the Agents Highlights tab is active; safely degrades to false when omitted by an older hub. */
+    val agentsHighlightsEnabled: Boolean get() = agentsHighlights == true
 }
 
 /**
@@ -176,9 +227,59 @@ data class AssistantConfigUpdate(
     @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
     /** Consolidate durable preferences into memory (#18472). */
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
+    /** Task orchestration policy (`guided` / `model_led`, #18766). */
+    @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
+    /** Unified Integrations & Extensions toggle (`integrations_v2`, #14802); null leaves the setting unchanged. */
+    @SerialName("integrations_v2") val integrationsV2: Boolean? = null,
+    /** Optimistic-lock expected current value for `integrations_v2`; serialized only when non-null. */
+    @SerialName("expected_integrations_v2") val expectedIntegrationsV2: Boolean? = null,
+    /** Unified To-dos & Tasks toggle (`todos_v2`, #14538); null leaves the setting unchanged. */
+    @SerialName("todos_v2") val todosV2: Boolean? = null,
+    /** Optimistic-lock expected current value for `todos_v2`; serialized only when non-null. */
+    @SerialName("expected_todos_v2") val expectedTodosV2: Boolean? = null,
+    /** Chat timeline highlights toggle (`timeline_highlights`, #18813); null leaves the setting unchanged. */
+    @SerialName("timeline_highlights") val timelineHighlights: Boolean? = null,
+    /** Optimistic-lock expected current value for `timeline_highlights`; serialized only when non-null. */
+    @SerialName("expected_timeline_highlights") val expectedTimelineHighlights: Boolean? = null,
+    /** Agents Highlights tab toggle (`agents_highlights`, #18803); null leaves the setting unchanged. */
+    @SerialName("agents_highlights") val agentsHighlights: Boolean? = null,
+    /** Optimistic-lock expected current value for `agents_highlights`; serialized only when non-null. */
+    @SerialName("expected_agents_highlights") val expectedAgentsHighlights: Boolean? = null,
 ) {
     companion object {
         const val CLEAR_MAIN = "-"
+    }
+}
+
+/** Hub 409 error code returned when an optimistic-locked Labs setting changed concurrently. */
+const val ASSISTANT_CONFIGURATION_CONFLICT_CODE = "configuration_conflict"
+
+/** Whether [error] represents a 409 `configuration_conflict` refusal from `PUT /api/v1/assistant`. */
+fun isAssistantConfigurationConflict(error: Throwable): Boolean {
+    val coded = hubCodedFailure(error)
+    if (coded != null && (coded.code == ASSISTANT_CONFIGURATION_CONFLICT_CODE || (coded.status == 409 && coded.code.isNullOrBlank()))) {
+        return true
+    }
+    return (error as? AssistantRefused)?.code == ASSISTANT_CONFIGURATION_CONFLICT_CODE
+}
+
+/**
+ * Decodes strictly boolean JSON primitives and degrades explicit null or malformed non-boolean values
+ * (strings, numbers, objects) to null so older or unexpected hub payloads never break config reads.
+ */
+private object StrictOptionalBooleanSerializer : KSerializer<Boolean?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("persona.core.contracts.api.StrictOptionalBoolean", PrimitiveKind.BOOLEAN).nullable
+
+    override fun deserialize(decoder: Decoder): Boolean? {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return if (decoder.decodeNotNullMark()) decoder.decodeBoolean() else decoder.decodeNull()
+        val element = jsonDecoder.decodeJsonElement()
+        return (element as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+    }
+
+    override fun serialize(encoder: Encoder, value: Boolean?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeBoolean(value)
     }
 }
 
@@ -267,6 +368,35 @@ object AutoSupervisionModeSerializer : KSerializer<AutoSupervisionMode> {
     override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.AutoSupervisionMode", PrimitiveKind.STRING)
     override fun deserialize(decoder: Decoder): AutoSupervisionMode = AutoSupervisionMode.fromWire(decoder.decodeString())
     override fun serialize(encoder: Encoder, value: AutoSupervisionMode) = encoder.encodeString(value.wire)
+}
+
+/**
+ * Task orchestration policy (`orchestration_policy` on `GET` / `PUT /api/v1/assistant`, #18766).
+ * Preserves unknown future hub values without coercing them to a known option.
+ */
+@Serializable(with = OrchestrationPolicySerializer::class)
+sealed interface OrchestrationPolicy {
+    val wire: String
+
+    data object Guided : OrchestrationPolicy { override val wire: String = "guided" }
+    data object ModelLed : OrchestrationPolicy { override val wire: String = "model_led" }
+    data class Unknown(override val wire: String) : OrchestrationPolicy
+
+    companion object {
+        val OPTIONS: List<OrchestrationPolicy> = listOf(Guided, ModelLed)
+
+        fun fromWire(value: String): OrchestrationPolicy = when (value) {
+            Guided.wire -> Guided
+            ModelLed.wire -> ModelLed
+            else -> Unknown(value)
+        }
+    }
+}
+
+object OrchestrationPolicySerializer : KSerializer<OrchestrationPolicy> {
+    override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.OrchestrationPolicy", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder): OrchestrationPolicy = OrchestrationPolicy.fromWire(decoder.decodeString())
+    override fun serialize(encoder: Encoder, value: OrchestrationPolicy) = encoder.encodeString(value.wire)
 }
 
 /**

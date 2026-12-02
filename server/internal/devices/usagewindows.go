@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,6 +37,10 @@ const (
 	// (usageWindowsHub.read): the apps poll every minute, twice usageHubFresh, so nearly every poll found it expired
 	// and waited for every online computer (up to usageHubAsk each, #13348).
 	usageHubKept = 3 * time.Minute
+
+	// usageHubRefreshAsk bounds one computer's usage.windows.refresh (Refresh now): the local collector's oneshot and a
+	// whole polling round, whose Claude probe alone may take claudeUsagePollTimeout on the node.
+	usageHubRefreshAsk = 90 * time.Second
 )
 
 // usageSource is a machine as the aggregator sees it.
@@ -55,7 +61,8 @@ type usageWindowsHub struct {
 	byMachine map[string]usageAnswer
 	merged    []proto.UsageAccount
 	at        time.Time
-	loading   chan struct{} // closed when the poll in flight is done
+	loading   chan struct{}      // closed when the poll in flight is done
+	manual    *usageRefreshRound // the Refresh now in flight, if loading is one: another press joins it
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
 	// balances gives the launchers' prepaid balances (usagebalance.go, #11825); nil: none.
@@ -83,7 +90,14 @@ func (u *usageWindowsHub) providers() []string {
 
 // usageSources are the machines whose node may be asked: the off switch in hub.json is honoured here as well as by
 // the node, so a machine that is off is not even called.
-func (d *Devices) usageSources() []usageSource {
+func (d *Devices) usageSources() []usageSource { return d.usageSourcesAsking(false) }
+
+// usageRefreshSources are usageSources asked usage.windows.refresh (Refresh now). A node from before it answers
+// "unknown method" (a Persona Link on another computer at a released version): its kept snapshot is read instead, so
+// it keeps its place in the answer.
+func (d *Devices) usageRefreshSources() []usageSource { return d.usageSourcesAsking(true) }
+
+func (d *Devices) usageSourcesAsking(refresh bool) []usageSource {
 	var out []usageSource
 	for _, m := range d.machinesNow() {
 		if !m.usageWindows() {
@@ -94,6 +108,13 @@ func (d *Devices) usageSources() []usageSource {
 		m.mu.Unlock()
 		out = append(out, usageSource{id: m.cfg.ID, name: m.name(), online: online, ask: func(ctx context.Context) (proto.UsageSnapshot, error) {
 			var snap proto.UsageSnapshot
+			if refresh {
+				err := m.call(ctx, "usage.windows.refresh", map[string]any{}, &snap)
+				if !unknownMethod(err) {
+					return snap, err
+				}
+				snap = proto.UsageSnapshot{}
+			}
 			err := m.call(ctx, "usage.windows", map[string]any{}, &snap)
 			return snap, err
 		}})
@@ -115,7 +136,7 @@ func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now t
 	if !busy {
 		done := make(chan struct{})
 		u.loading = done
-		go u.refresh(ctx, sources, now, done) // it detaches each machine's call from ctx, bounded by usageHubAsk
+		go u.refresh(ctx, sources, now, done, usageHubAsk) // it detaches each machine's call from ctx, bounded by usageHubAsk
 	}
 	u.mu.Unlock()
 	return kept
@@ -125,6 +146,11 @@ func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now t
 func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now time.Time) []proto.UsageAccount {
 	u.mu.Lock()
 	if u.merged != nil && !u.at.IsZero() && now.Sub(u.at) < usageHubFresh {
+		out := u.merged
+		u.mu.Unlock()
+		return out
+	}
+	if u.manual != nil && u.merged != nil { // a Refresh now asks the computers for up to usageHubRefreshAsk: keep answering
 		out := u.merged
 		u.mu.Unlock()
 		return out
@@ -143,12 +169,64 @@ func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now t
 	done := make(chan struct{})
 	u.loading = done
 	u.mu.Unlock()
-	return u.refresh(ctx, sources, now, done)
+	accounts, _ := u.refresh(ctx, sources, now, done, usageHubAsk)
+	return accounts
 }
 
-// refresh is the poll in flight that the caller marked as u.loading (done): it asks the machines, merges their answers
-// with the gateways' and balances, and closes done.
-func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, now time.Time, done chan struct{}) []proto.UsageAccount {
+// usageRefreshRound is one Refresh now: what it merged and how many computers answered, once done is closed.
+type usageRefreshRound struct {
+	done     chan struct{}
+	accounts []proto.UsageAccount
+	answered int
+}
+
+// errUsageRefreshUnanswered: no computer answered a Refresh now.
+var errUsageRefreshUnanswered = i18n.Err("devices-usagewindows.unanswered")
+
+func (r *usageRefreshRound) result() ([]proto.UsageAccount, error) {
+	if r.answered == 0 {
+		return nil, errUsageRefreshUnanswered
+	}
+	return r.accounts, nil
+}
+
+// refreshNow is Refresh now (POST /api/v1/usage/windows/refresh): every online computer is asked again whatever the
+// merged answer's age, after the poll in flight if there is one (that poll read the kept snapshots). A press while
+// another is in flight takes that one's answer. It fails when no computer answered, and the caller keeps what it showed.
+func (u *usageWindowsHub) refreshNow(ctx context.Context, sources []usageSource) ([]proto.UsageAccount, error) {
+	for {
+		u.mu.Lock()
+		if r := u.manual; r != nil {
+			u.mu.Unlock()
+			select {
+			case <-r.done:
+				return r.result()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		wait := u.loading
+		if wait == nil {
+			r := &usageRefreshRound{done: make(chan struct{})}
+			done := make(chan struct{})
+			u.loading, u.manual = done, r
+			u.mu.Unlock()
+			r.accounts, r.answered = u.refresh(ctx, sources, time.Now(), done, usageHubRefreshAsk) // it clears u.manual
+			close(r.done)
+			return r.result()
+		}
+		u.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// refresh is the poll in flight that the caller marked as u.loading (done): it asks the machines (each for up to ask),
+// merges their answers with the gateways' and balances, and closes done. It also says how many machines answered.
+func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, now time.Time, done chan struct{}, ask time.Duration) ([]proto.UsageAccount, int) {
 	answers := make([]*usageAnswer, len(sources))
 	var wg sync.WaitGroup
 	for i, s := range sources {
@@ -158,7 +236,7 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageHubAsk)
+			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), ask)
 			defer cancel()
 			snap, err := s.ask(c)
 			if err != nil { // an older node does not know usage.windows; a failed call keeps the last answer
@@ -201,7 +279,7 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 			// what a node says of where it came from is not taken: it is this machine, by the name it has now
 			acct.Local, acct.Machines, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, nil, "", ""
 			acct.Origin = id + "/" + strconv.Itoa(n)
-			acct.CodexAccountKey = sample.AccountKey
+			acct.CodexAccountKey, acct.Details = sample.AccountKey, sample.Details
 			if acct.Provider == "codex" && sample.SourceKey != "" {
 				acct.Origin = id + "/source/" + sample.SourceKey
 			}
@@ -215,9 +293,15 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		all = append(all, u.balances(now)...)
 	}
 	u.merged, u.at = mergeUsageAccounts(all, now), now
-	u.loading = nil
+	u.loading, u.manual = nil, nil // a Refresh now in flight is this load; its presses take r from refreshNow
 	close(done)
-	return u.merged
+	answered := 0
+	for _, a := range answers {
+		if a != nil {
+			answered++
+		}
+	}
+	return u.merged, answered
 }
 
 // mergeUsageAccounts makes one account of the samples that are the same account, drops what has run out and orders
@@ -289,6 +373,35 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		minutes  int
 		resets   int64
 		local    bool
+		unnamed  bool
+	}
+	planKey := func(a proto.UsageAccount, w proto.UsageWindow) key {
+		provider := canonicalUsageProvider(a.Provider)
+		k := key{provider: provider, minutes: w.WindowMinutes, resets: w.ResetsAt.Unix()}
+		if provider == antigravityUsageProvider {
+			// Reconcile local and external Antigravity windows individually in the display response.
+			k.scope, k.local = antigravityQuotaScope(a, w), a.Local
+		}
+		return k
+	}
+	// A reset second that two accounts a collector named (Details.Email) share cannot say which of them an unnamed
+	// sample is (Claude's windows often reset on the hour).
+	namedAt, sharedNamed := map[key]string{}, map[key]bool{}
+	for _, a := range live {
+		email := usageDetailsEmail(a)
+		if email == "" || a.Provider == "codex" {
+			continue
+		}
+		for _, w := range a.Windows {
+			if w.ResetsAt == nil || strings.TrimSpace(w.Model) != "" {
+				continue
+			}
+			k := planKey(a, w)
+			if e, ok := namedAt[k]; ok && e != email {
+				sharedNamed[k] = true
+			}
+			namedAt[k] = email
+		}
 	}
 	seen := map[key]int{}
 	codexAccounts := map[string]int{}
@@ -319,6 +432,30 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			balanceRefs[a.Ref] = i
 		}
 	}
+	// A local collector that names its account (Details.Email) says whose windows these are: one provider and email is
+	// one account on any computer, also after its windows rolled over, and two emails are never one
+	// (sameProviderAccountConflict).
+	type emailKey struct{ provider, email string }
+	byEmail := map[emailKey]int{}
+	for i, a := range live {
+		email := usageDetailsEmail(a)
+		if email == "" {
+			continue
+		}
+		k := emailKey{canonicalUsageProvider(a.Provider), email}
+		j, ok := byEmail[k]
+		if !ok {
+			byEmail[k] = i
+			continue
+		}
+		if left, right := find(i), find(j); left != right {
+			parent[left] = right
+			refs[right] = append(refs[right], refs[left]...)
+			delete(refs, left)
+			compMembers[right] = append(compMembers[right], compMembers[left]...)
+			delete(compMembers, left)
+		}
+	}
 	var modelOnlyInfos []modelOnlyInfo
 	for i, a := range live {
 		if a.Provider == "codex" {
@@ -331,6 +468,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			continue
 		}
+		if a.Details != nil && a.Details.Email == "" {
+			continue // a collector read an account it could not name: a reset time cannot say which named one it is
+		}
 		provider := canonicalUsageProvider(a.Provider)
 		hasPlan := slices.ContainsFunc(a.Windows, func(w proto.UsageWindow) bool { return strings.TrimSpace(w.Model) == "" })
 		if !hasPlan {
@@ -339,15 +479,22 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			continue
 		}
+		// An unnamed sample with a reset second two named accounts share could be either of them: on all its keys it
+		// groups only with other such samples, so neither it nor one grouped with it reaches a named account.
+		ambiguous := false
+		if usageDetailsEmail(a) == "" && len(sharedNamed) > 0 {
+			for _, w := range a.Windows {
+				if w.ResetsAt != nil && strings.TrimSpace(w.Model) == "" && sharedNamed[planKey(a, w)] {
+					ambiguous = true
+				}
+			}
+		}
 		for _, w := range a.Windows {
 			if w.ResetsAt == nil || strings.TrimSpace(w.Model) != "" {
 				continue
 			}
-			k := key{provider: provider, minutes: w.WindowMinutes, resets: w.ResetsAt.Unix()}
-			if provider == antigravityUsageProvider {
-				// Reconcile local and external Antigravity windows individually in the display response.
-				k.scope, k.local = antigravityQuotaScope(a, w), a.Local
-			}
+			k := planKey(a, w)
+			k.unnamed = ambiguous
 			j, ok := seen[k]
 			if !ok {
 				seen[k] = i
@@ -367,7 +514,14 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			for _, mi := range compMembers[left] {
 				for _, mj := range compMembers[right] {
-					if sameProviderAccountConflict(live[mi], live[mj]) {
+					a, b := live[mi], live[mj]
+					if provider == antigravityUsageProvider && a.Local && b.Local && sameMachineOtherOrigin(a.Origin, b.Origin) {
+						infoA, _ := buildModelOnlyInfo(mi, provider, a)
+						infoB, _ := buildModelOnlyInfo(mj, provider, b)
+						if modelOnlyConflict(infoA, infoB) {
+							conflict = true
+						}
+					} else if sameProviderAccountConflict(a, b) {
 						conflict = true
 					}
 				}
@@ -432,6 +586,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			if acct.CodexAccountKey == "" && m.CodexAccountKey != "" {
 				acct.CodexAccountKey = m.CodexAccountKey
 			}
+			if acct.Details == nil && m.Details != nil { // the newest sample whose collector named the account
+				acct.Details = m.Details
+			}
 			if acct.Plan == "" && m.Plan != "" { // the newest sample that knows the plan names the account
 				acct.Plan = m.Plan
 				if naming < 0 {
@@ -476,6 +633,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			acct.Windows = []proto.UsageWindow{} // a JSON list, not null: clients filter it as one
 		}
 		acct.Sources, acct.Machines = uniqueSorted(sources), uniqueSorted(machines)
+		acct.HasAccountDetails = acct.Details != nil
 		acct.Ref, acct.Origin = firstOf(members, func(m proto.UsageAccount) string { return m.Ref }), firstOf(members, func(m proto.UsageAccount) string { return m.Origin })
 		// Row IDs predate provider aliases and are stored by clients that pin accounts.
 		acct.ID = usageAccountID(acct)
@@ -494,13 +652,17 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 
 	out = mergeLocalIntoPassed(out, passed, now)
 
-	// Whatever still shares an id (two accounts with only per-model windows that reset together) is numbered in the
-	// order of where it was read, so that every id is a row of its own in the clients' lists (#1904).
+	// Whatever still shares an id (two accounts with only per-model windows that reset together, two seats a collector
+	// named whose windows reset together) is numbered in the order of their identity, then of where it was read, so that
+	// every id is a row of its own in the clients' lists (#1904) and a seat keeps its number however full it is.
+	identity := func(a proto.UsageAccount) string {
+		return cmp.Or(a.CodexAccountKey, antigravityAccountIdentity(a), usageDetailsEmail(a))
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ID != out[j].ID {
 			return out[i].ID < out[j].ID
 		}
-		if kA, kB := cmp.Or(out[i].CodexAccountKey, antigravityAccountIdentity(out[i])), cmp.Or(out[j].CodexAccountKey, antigravityAccountIdentity(out[j])); kA != kB {
+		if kA, kB := identity(out[i]), identity(out[j]); kA != kB {
 			return kA < kB
 		}
 		return out[i].Origin < out[j].Origin
@@ -636,6 +798,11 @@ func localPassConflict(a, b proto.UsageAccount, ia, ib passWindowIndex) bool {
 	if a.CodexAccountKey != "" && b.CodexAccountKey != "" && a.CodexAccountKey != b.CodexAccountKey {
 		return true
 	}
+	// Two seats a collector named are two accounts; a named seat and an unnamed row the merge kept apart from it (its
+	// reset seconds could be another seat's) do not meet in one extension row either.
+	if ea, eb := usageDetailsEmail(a), usageDetailsEmail(b); ea != eb && (ea != "" || eb != "") {
+		return true
+	}
 	if a.Origin != "" && b.Origin != "" && sameMachineOtherOrigin(a.Origin, b.Origin) {
 		return true
 	}
@@ -695,6 +862,9 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 	for li, a := range out {
 		if !a.Local || len(a.Sources) > 0 || isBalanceSample(a) || canonicalUsageProvider(a.Provider) == antigravityUsageProvider {
 			continue
+		}
+		if a.Details != nil && a.Details.Email == "" {
+			continue // as in mergeUsageAccounts: a reset time cannot say which account it is
 		}
 		idx := indexPassWindows(a, now)
 		if len(idx.plan) == 0 || len(idx.multiPlan) > 0 {
@@ -757,6 +927,14 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 		}
 		p.Local = true
 		p.Machines = uniqueSorted(machines)
+		if p.Details == nil { // the seat a collector named: the dialog's details still name it (the locals never conflict here)
+			for _, li := range matchedLocals {
+				if d := out[li].Details; d != nil && d.Email != "" {
+					p.Details, p.HasAccountDetails = d, true
+					break
+				}
+			}
+		}
 
 		best := out[matchedLocals[0]]
 		bestReading := usageAccountReading(best, now)
@@ -829,8 +1007,7 @@ func sameSourceOtherAccount(a, b string) bool {
 	return okA && okB && sa == sb && a != b
 }
 
-// sameMachineOtherOrigin: both origins name distinct local sources on one machine ("<machine id>/<source>"). Two
-// model-only accounts read from separate local sources on the same machine are not merged together.
+// sameMachineOtherOrigin reports whether origins name distinct local sources on one machine ("<machine id>/<source>").
 func sameMachineOtherOrigin(a, b string) bool {
 	ma, _, okA := strings.Cut(a, "/")
 	mb, _, okB := strings.Cut(b, "/")
@@ -905,7 +1082,8 @@ func modelOnlyConflict(a, b modelOnlyInfo) bool {
 		return true
 	}
 	if a.local && b.local && a.origin != "" && b.origin != "" && sameMachineOtherOrigin(a.origin, b.origin) &&
-		(a.sample.CodexAccountKey == "" || a.sample.CodexAccountKey != b.sample.CodexAccountKey) {
+		(a.sample.CodexAccountKey == "" || a.sample.CodexAccountKey != b.sample.CodexAccountKey) &&
+		!sameAntigravityAccountIdentity(a.sample, b.sample) {
 		return true
 	}
 	for slot, ra := range a.resets {
@@ -1031,7 +1209,7 @@ func mergeModelOnlyAccounts(infos []modelOnlyInfo, parent []int, find func(int) 
 	}
 }
 
-// mergeIdenticalAntigravityAccounts joins local Antigravity samples across machines that explicitly identify the same
+// mergeIdenticalAntigravityAccounts joins local Antigravity samples that explicitly identify the same
 // signed-in account (matching AccountKey or signed-in email/name) even when every window is currently untouched (no
 // ResetsAt yet), while refusing any union whose existing components conflict.
 func mergeIdenticalAntigravityAccounts(live []proto.UsageAccount, parent []int, find func(int) int) {
@@ -1154,12 +1332,57 @@ func usageRowID(provider, key string) string {
 // usageWindowRoutes: GET /api/v1/usage/windows, the accounts' windows for the sidebar's usage bars. Read-only, from
 // machines and gateways (docs/server/usage-windows.md); an empty list when no source has usage.
 // (#2432: its own block so that merges with the other route blocks stay additive.)
+//
+// The usage dialog's two routes answer only a paired user device (the hub refuses anything else before relaying,
+// hub/devices_routes.go): GET …/details is the same answer with the accounts local collectors named under the name and
+// plan they reported, and POST …/refresh (Refresh now) asks every online computer again first and answers both.
 func (d *Devices) usageWindowRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/usage/windows", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		hidden := d.usageGW.config().HiddenProviders
 		writeJSON(w, usageWindowsAnswer(hideUsageProviders(d.usageWin.read(r.Context(), d.usageSources(), now), hidden), hidden, now))
 	})
+	api.HandleFunc(devicewire.UsageDetailsRoute, func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		hidden := d.usageGW.config().HiddenProviders
+		w.Header().Set("Cache-Control", "private, no-store")
+		shown := hideUsageProviders(d.usageWin.read(r.Context(), d.usageSources(), now), hidden)
+		writeJSON(w, usageWindowsAnswer(usageAccountDetails(shown), hidden, now))
+	})
+	api.HandleFunc(devicewire.UsageRefreshRoute, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		accounts, err := d.usageWin.refreshNow(r.Context(), d.usageRefreshSources())
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		now := time.Now()
+		hidden := d.usageGW.config().HiddenProviders
+		shown := hideUsageProviders(accounts, hidden)
+		out := usageWindowsAnswer(shown, hidden, now)
+		out["details"] = usageWindowsAnswer(usageAccountDetails(shown), hidden, now)["accounts"]
+		writeJSON(w, out)
+	})
+}
+
+// usageAccountDetails is accounts for the paired device's dialog: an account a local collector named shows the email
+// and plan it reported. A copy: the merged list stays as it is.
+func usageAccountDetails(accounts []proto.UsageAccount) []proto.UsageAccount {
+	out := slices.Clone(accounts)
+	for i := range out {
+		if d := out[i].Details; d != nil {
+			out[i].Name, out[i].Plan = cmp.Or(d.Email, out[i].Name), cmp.Or(d.Plan, out[i].Plan)
+		}
+	}
+	return out
+}
+
+// usageDetailsEmail is the email a local collector reported for the sample's account, lower-cased; "" when none.
+func usageDetailsEmail(a proto.UsageAccount) string {
+	if a.Details == nil {
+		return ""
+	}
+	return strings.ToLower(a.Details.Email)
 }
 
 // usageWindowsAnswer is the body of GET /api/v1/usage/windows. hidden_providers (#13179) names the providers the owner
@@ -1169,7 +1392,8 @@ func usageWindowsAnswer(accounts []proto.UsageAccount, hidden []string, now time
 	if accounts == nil {
 		accounts = []proto.UsageAccount{}
 	}
-	out := map[string]any{"accounts": reconcileAntigravityUsage(accounts, now), "checked_at": now.UTC()}
+	// can_refresh announces Refresh now (POST /api/v1/usage/windows/refresh): a manager from before it says nothing.
+	out := map[string]any{"accounts": reconcileAntigravityUsage(accounts, now), "checked_at": now.UTC(), "can_refresh": true}
 	if len(hidden) > 0 {
 		out["hidden_providers"] = hidden
 	}

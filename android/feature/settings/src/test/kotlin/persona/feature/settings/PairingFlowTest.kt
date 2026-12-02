@@ -275,7 +275,7 @@ class PairingFlowTest {
         val open = hasText(text(R.string.settings_ready_open)) and hasClickAction()
         rule.waitUntil(5_000) { rule.onAllNodes(open).fetchSemanticsNodes().isNotEmpty() }
         rule.waitForIdle()
-        rule.onAllNodes(hasText(text(R.string.settings_ready_mark_done)) and hasClickAction()).onFirst().assertExists()
+        rule.onAllNodes(hasText("Mark done") and hasClickAction()).assertCountEquals(0)
         rule.onAllNodes(hasText(text(R.string.settings_done)) and hasClickAction()).assertCountEquals(1)
     }
 

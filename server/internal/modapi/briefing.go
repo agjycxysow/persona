@@ -23,6 +23,8 @@ type Ports struct {
 	Delivery DeliveryPort
 	DayRecap DayRecapPort
 	Prompts  PromptPort
+	// WeeklyReview is the weekly-review module's (weekly_review.go).
+	WeeklyReview WeeklyReviewPort
 }
 
 // TaskPort reads task/board/direction/metric state and weekly setup suggestions from the core.
@@ -46,8 +48,11 @@ type TaskPort interface {
 	SetupTold(setup *BriefSetup, at time.Time)
 }
 
-// TodoPort reads open progress to-dos, to-do titles and stale post-closure PR follow-ups from the core.
+// TodoPort is the module boundary of the shared to-do ledger.
 type TodoPort interface {
+	// InventoryLoaded reports whether the manager has loaded its to-dos, including an empty inventory.
+	InventoryLoaded() bool
+	Personal() PersonalTodoPort
 	OpenProgressTodos(ctx context.Context) []BriefTodoProgress
 	TodoTitle(id string) (string, bool)
 	StalePRFollowups(ctx context.Context, at time.Time, lang string) []BriefPRFollowup
@@ -90,8 +95,9 @@ type FeedPort interface {
 	AppendOnce(ctx context.Context, id, session, kind, ref string, body any) error
 }
 
-// DeliveryPort delivers briefing fallbacks and notifies acceptance holds when a briefing reaches the owner.
+// DeliveryPort posts briefing mirrors, delivers fallbacks and notifies acceptance holds when a briefing reaches the owner.
 type DeliveryPort interface {
+	PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, cards []*assistantwire.BotCard, fallbacks []string, key string, sent func())
 	SendFallback(ctx context.Context, req BriefFallbackSend)
 	MarkListed(f *BriefSnapshot)
 }
@@ -118,6 +124,8 @@ type PromptPort interface {
 type ScheduleFactsRunner interface {
 	// RenderCards builds the delivery pages, complete plain notification and IDs with visible Accept buttons.
 	RenderCards(f *BriefSnapshot, label, answer, header, openLabel, openURL string) ([]BriefCardPage, string, []string)
+	// PostMirror sends rendered pages through DeliveryPort, preserving their order, fallbacks, key and completion callback.
+	PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, pages []BriefCardPage, key string, sent func())
 	Start(ctx context.Context, task BriefTaskInfo, now time.Time) string
 	StartReport(ctx context.Context, task BriefTaskInfo, now time.Time) string
 	Sent(BriefScheduleRun)

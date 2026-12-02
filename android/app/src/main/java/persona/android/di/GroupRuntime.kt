@@ -75,6 +75,7 @@ class GroupRuntime internal constructor(
     private var reconciliationJob: Job? = null
     /** Installed by this group's repositories before exposing its chat services. */
     internal var adoptSession: (suspend (SessionKey, Session) -> Unit)? = null
+    internal var showUndelivered: (suspend (SessionKey, HeldAgentMessage) -> Unit)? = null
     internal var heldActions: ((SessionKey) -> HeldAgentActions)? = null
     private val mutableEndpointSettings = MutableStateFlow<HubEndpointSettings?>(null)
     val endpointSettings = mutableEndpointSettings.asStateFlow()
@@ -157,6 +158,10 @@ class GroupRuntime internal constructor(
         transport = HttpMessageTransport(storage, connection, scope, onSessionStarted = { previous, session ->
             if (live === connection) {
                 adoptSession?.invoke(previous, session)
+            }
+        }, onUndelivered = { session, kept ->
+            if (live === connection) {
+                showUndelivered?.invoke(session, kept)
             }
         }) {
             if (live === connection) connection.revoke()
@@ -251,6 +256,7 @@ class GroupRuntime internal constructor(
         live = null
         heldActions = null
         adoptSession = null
+        showUndelivered = null
         job.cancel()
         mutableTunnel.value = null
         mutableDiagnostics.value = ConnectionDiagnostics()

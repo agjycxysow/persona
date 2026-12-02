@@ -1,11 +1,60 @@
 # Lessons: hub / node and networking
 
+## A systemd unit stops as a whole on one OOM kill (2026-12-01, #18675)
+
+- systemd's default `OOMPolicy=stop` stops a whole service unit when the kernel OOM-kills any process in it. Agents that
+  shared herdr's transient unit (or the node's unit) were all lost when one Agent's heavy build was killed, and their
+  half-finished tool calls then ended turns with only "No response requested.".
+- `systemd-run --scope` only wraps a new command, so it cannot hold a launcher that is a shell alias or function. A start
+  file moves its own shell instead: `busctl --user call … StartTransientUnit` with `PIDs au 1 "$$"`. The move lands when the
+  job runs, after the call returns: wait until `/proc/$$/cgroup` names the scope before starting the Agent.
+- `OOMPolicy=` exists for services from systemd 243 and for scopes from 253; an older manager refuses the whole request, so
+  pass it only after reading `systemctl --version`.
+
+## A probe that kills its CLI leaves the CLI's files, and every scan pays for them (2026-12-01, #19447)
+
+A hub machine's node used 275% CPU. Read-only sampling with inotify from another process on the same kernel (directory
+`IN_OPEN` events: no attach, no signal) showed each Claude `sessions/` directory listed ~50 times a second and all 419
+project directories ~30 times a second. Four things added up:
+
+- The Claude usage probe killed its claude right after reading, so Claude Code never removed `sessions/<pid>.json` and
+  its key file (it does on a clean exit: closing stdin ends it in about 0.5 s). 77% of 6,200 files were the probe's.
+  End a helper CLI by closing its input and waiting a moment; kill only when it does not go.
+- The probe stamped its time before it ran, and "activity since the last probe" then saw the probe's own file, so every
+  directory was probed every 5 minutes for good. When a look writes where activity is measured, time it from its end.
+  File times come from a coarse clock that can lag `time.Now` by a tick: a test sets them rather than writing "now".
+- `liveClaudes` listed, stat-ed and checked `/proc` for every file on each call (45 ms at 5,400 files). A scan over a
+  directory other programs fill should cost what its live entries cost: list it again only when its modification time
+  moves (with the racy-clean rule), and drop entries by one cheap fact about the system (the pids `/proc` lists) before
+  any per-file call. Below a few hundred files the per-file checks are cheaper: keep both ways.
+- Go's `filepath.Glob` reads every directory a wildcard matches even when the last element is a literal name
+  (`projects/*/<id>.jsonl`); `Lstat` the candidates instead (`globLiteralLast`).
+
 ## Detached runner lifetime and replay
 
 Detached process hosting needs a separate lifetime boundary, not only a process group: Linux service cleanup
 reaches the entire cgroup, while Windows supervisor jobs need both explicit child breakaway and permission on
 the enclosing job. A bounded replay journal must reject an expired cursor explicitly and subscribe to live output
 under the same lock used to read the replay tail (`docs/operations/node-update.md`, "Internal runner foundation").
+
+## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
+
+`db.ConversationItems` picked a run of rows with an inlined `ORDER BY … LIMIT $6` CTE and returned
+`seq IN (SELECT seq FROM selected)`. For a conversation the table statistics did not know (a session created after
+the last `ANALYZE`: every new segment of a logical conversation after an engine switch) or whose newest sequence
+numbers were past the histogram, Postgres estimated a few rows and chose a nested-loop semi join that re-ran the
+LIMIT subquery for every row of the range: 19 s for the newest 80 rows of a 30,000-line segment, 81 s (29.9 M rows
+removed by the join filter) for an `after_seq` page, and `/items` answered 502 at the hub's 29.5 s with the node
+never asked (`result=deadline took=0s sent=false`, the fallback running on an expired context).
+
+- When the picked rows are one contiguous run, select their bounds once (`MATERIALIZED` CTE read through scalar
+  subqueries, i.e. init plans) and read the page as one index range scan; no estimate can make that re-run per row.
+  Test the plan with `EXPLAIN (ANALYZE, FORMAT JSON)` on a conversation inserted after `ANALYZE`
+  (`TestConversationItemsPlanStaysBoundedWithoutStatistics`): fresh statistics hide the bad plan.
+- A durable read made while a reader waits gets its own bound (`historyDurableReadTimeout`), shorter than the
+  reader's: a slow database then falls back to the source with time left instead of spending the whole deadline.
+- Postgres' own log says which statement ate the time (`canceling statement due to user request` at the
+  millisecond of each 502) when the manager's log only shows the call that came after it.
 
 ## Reds only Postgres or a later hour shows: NUL map keys, fixture times near today (2026-11-29, #18274, #18276)
 
@@ -546,13 +595,17 @@ Legacy images cannot consume a retained run lock: require their explicit handove
 Measure actual RPC waiting separately from signal-to-readiness: preflight and idle-process drain can take time while requests
 still succeed. Online flags and successful retries alone do not prove uninterrupted blue-green transport.
 
-## A preference clients report is not "the last one wins" (#5238)
+## A client preference is not the account language (#5238, #18161)
 
 The user language was whatever full-role client sent `client_hello.locale` last. An English test simulator paired with
-a real hub, or simply an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox
-summaries, folder names, the assistant's answers and pushes. Connecting is not choosing: remember what each device
-last reported and take only a device's own change (`server/internal/hub/locale.go`, `docs/protocol/i18n.md` "Protocol:
-telling hub the language"). Apply the same rule to any hub-wide value inferred from what several devices report.
+a real hub, or an English Mac next to a Chinese iPhone, flipped it at every reconnect, and with it the Inbox summaries,
+folder names, the assistant's answers and pushes. #5238 stopped unrelated devices from taking turns replacing it, but a
+known device's own locale change could still move the account-wide value. #18161 made the boundary explicit:
+`client_hello.locale` may seed `user_locale` only when it has never been stored; after that it scopes copy to that
+request or connection. Only the explicit `/api/v1/settings/account-language` setting changes the account language,
+generated instructions, and server-initiated notifications (`server/internal/hub/locale.go`, `locale_http.go`,
+`docs/protocol/i18n.md` "Protocol: telling hub the language"). Apply the same rule to any hub-wide value inferred from
+what several devices report: do not let a passive client report own an account-wide setting.
 
 ## Extension feature strings are not transport authority (#5258)
 
@@ -2475,6 +2528,10 @@ Go's `http.Client` follows a 301, 302 or 303 as a GET for any method but GET and
 
 `pgxpool.Pool.Close` waits until every acquired connection is released. A test that holds one (an advisory lock on a connection of its own, `KeyRotationLock`) and then fails with `t.Fatal` runs its deferred `Close` before anything releases the connection, and hangs until the 10-minute test timeout, with no output. Release a held connection in a `defer` registered after the pool's `Close` (deferred calls run last-in first-out), and wait for the backends of a closed pool to leave `pg_stat_activity` by polling, not with a fixed sleep. Also, the hub and manager migration sets share a table (`sent_messages`, created in both before the split): "does this database have the hub's tables" must test the hub set minus the manager set (`db.hubOnlyTables`), or every manager database looks like the hub's.
 
+## Read the migration receipt after waiting for the lock (#19841)
+
+A repeatable-read transaction can take its snapshot while waiting in `pg_advisory_xact_lock` and miss the previous installer's commit. Controlled migrations use explicit `READ COMMITTED` and read the ledger in a separate statement after acquiring the lock. The waiting installer then sees the committed receipt and returns it before running the transform.
+
 ## Notification choices must bind to complete, current options (#5113)
 
 - Display text is not answer data: an alert may clip labels that a runtime would silently accept as a custom answer. Carry complete labels separately, submit indexes with a revision, and map them to the current card's labels before forwarding through resolve. Hash an unambiguous encoding such as JSON; NUL-separated labels collide structurally when a label contains NUL.
@@ -3370,3 +3427,9 @@ An observation can wait behind a topology transaction and arrive after an upstre
 to the edge epoch and the observed completion under ordered to-do row locks. Lock ordering prevents deadlocks
 among overlapping edits. A dependency cycle can also arise from disjoint concurrent edits, so graph changes
 serialize before checking reachability. The wake receipt and its settlement commit together.
+
+- Turning a wire map into a generated struct changes the bytes even when every value stays (typed core P4b,
+  #15397). `encoding/json` writes a `map[string]int` in key order and a struct in field order, so `TodoCounts.sections`
+  would have moved from `can_wait, done, …` to `needs_you, can_wait, …`, changing manager answers and the ETags hashed
+  from them. Semantic fixture comparisons (decode, then `reflect.DeepEqual`) do not notice; keep the old order with a
+  `MarshalJSON` (`assistantwire/todo_counts_sections.go`) and pin the exact bytes in a test.

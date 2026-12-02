@@ -17,7 +17,8 @@ nonisolated extension RFBTransport {
     var refusedStatus: Int? { nil }
 }
 
-/// The hub's relay of the Mac's 5900 (`/api/v1/machines/{mid}/ports/5900/connect`, docs/operations/ports.md): one binary
+/// The hub's relay of the screen's port (`/api/v1/machines/{mid}/ports/{port}/connect`, docs/operations/ports.md; 5900 for
+/// a Mac, a Linux desktop's own VNC port, #18142): one binary
 /// WebSocket message a TCP read or write, through the app's own way to the hub (APIClient: its SSH tunnel, its pinned
 /// session) and with its device token.
 nonisolated final class RFBWebSocket: RFBTransport, @unchecked Sendable {
@@ -26,9 +27,14 @@ nonisolated final class RFBWebSocket: RFBTransport, @unchecked Sendable {
     /// - Parameter pair: ties this screen-sharing stream to a later video stream of the same Mac (#3954): the node follows
     ///   Screen Sharing's sign-in on it, and opens video only for a pair that signed in. Hubs and nodes from before the
     ///   video channel ignore it.
-    convenience init(api: APIClient, machine: String, pair: String? = nil, protocols: [String] = []) {
-        self.init(api: api, path: "/api/v1/machines/\(machine)/ports/5900/connect", pair: pair, protocols: protocols)
+    /// - Parameter port: the screen's port on the computer: 5900 for a Mac's Screen Sharing, a Linux desktop's reported
+    ///   VNC port (#18142).
+    convenience init(api: APIClient, machine: String, port: Int = MachineDesktop.defaultPort, pair: String? = nil, protocols: [String] = []) {
+        self.init(api: api, path: Self.path(machine: machine, port: port), pair: pair, protocols: protocols)
     }
+
+    /// The hub's relay of the computer's screen port.
+    static func path(machine: String, port: Int) -> String { "/api/v1/machines/\(machine)/ports/\(port)/connect" }
 
     /// Another of the hub's binary relays the same way: the live screen's video channel (`…/screen/video/connect`, #3954).
     /// - Parameter protocols: WebSocket subprotocols to offer (the live screen's session, #6398); `subprotocol` says
@@ -375,6 +381,7 @@ nonisolated final class RFBClient: @unchecked Sendable {
         switch type {
         case RFBAuth.ard: try await ard()
         case RFBAuth.veNCrypt: try await veNCrypt()
+        case RFBAuth.vncAuth: try await vncAuth()
         default: break
         }
         if try await reader.u32() != 0 { throw Failure.refused(try await reason()) }
@@ -433,6 +440,13 @@ nonisolated final class RFBClient: @unchecked Sendable {
         try await transport.send(RFBAuth.be32(RFBAuth.plain))
         let c = try await sign()
         try await transport.send(RFBAuth.plainCredentials(account: c.account, password: c.password))
+    }
+
+    /// VNC Authentication (#18142): the server's challenge answered with the password; the account is not sent.
+    private func vncAuth() async throws {
+        let challenge = try await reader.bytes(16)
+        let c = try await sign()
+        try await transport.send(try RFBAuth.vncResponse(challenge: challenge, password: c.password))
     }
 
     private func reason() async throws -> String {

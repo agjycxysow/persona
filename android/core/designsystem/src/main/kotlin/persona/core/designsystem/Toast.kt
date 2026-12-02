@@ -16,23 +16,32 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect as GeometryRect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -45,8 +54,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import persona.core.designsystem.icons.PersonaIcons
 
 /**
@@ -71,10 +82,18 @@ class JToastState {
     /** Bumps for every notice, so the same words shown again restart their time. */
     var serial by mutableStateOf(0)
         private set
+    /** Once a notice is drawn at the list's bottom, it stays there for the rest of its stay. */
+    var docked by mutableStateOf(false)
+        private set
 
     fun show(notice: FeedbackNotice) {
         current = notice
+        docked = false
         serial++
+    }
+
+    fun dockCurrent() {
+        if (current != null) docked = true
     }
 
     fun dismiss(notice: FeedbackNotice) {
@@ -84,6 +103,50 @@ class JToastState {
 
 @Composable
 fun rememberToastState(): JToastState = remember { JToastState() }
+
+/** The list column that can host the window's toast at its bottom. */
+@Stable
+class ToastDockState {
+    private var activeOwner by mutableStateOf<Any?>(null)
+    private var activeBounds by mutableStateOf<GeometryRect?>(null)
+    private var lastBounds by mutableStateOf<GeometryRect?>(null)
+    val active: Boolean get() = activeOwner != null
+    val bounds: GeometryRect? get() = activeBounds ?: lastBounds
+
+    fun update(owner: Any, visible: Boolean, bounds: GeometryRect?) {
+        if (visible) {
+            activeOwner = owner
+            if (bounds != null) lastBounds = bounds
+            if (activeBounds != bounds) activeBounds = bounds
+        } else if (activeOwner == owner) {
+            activeOwner = null
+            activeBounds = null
+        }
+    }
+
+    fun remove(owner: Any) {
+        if (activeOwner == owner) {
+            activeOwner = null
+            activeBounds = null
+        }
+    }
+}
+
+val LocalToastDock = staticCompositionLocalOf<ToastDockState?> { null }
+
+@Composable
+fun Modifier.inboxToastDock(dock: ToastDockState?, visible: Boolean): Modifier {
+    if (dock == null) return this
+    val owner = remember(dock) { Any() }
+    val last = remember(dock) { arrayOfNulls<GeometryRect>(1) }
+    DisposableEffect(dock, owner) { onDispose { dock.remove(owner) } }
+    SideEffect { dock.update(owner, visible, last[0]) }
+    return onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInRoot()
+        last[0] = bounds
+        dock.update(owner, visible, bounds)
+    }
+}
 
 /**
  * The least a toast with a button (Undo) stays (#18014, HIG-005): long enough to read it, find the button and press it.
@@ -149,6 +212,17 @@ private fun screenReaderFocusBounds(view: View, manager: AccessibilityManager?):
  */
 val ToastTopBarClearance: Dp get() = Tokens.Space.xxl + Tokens.Space.xxl + Tokens.Space.m
 
+/** Give the bottom host exactly the list column's bounds in the shared root. */
+private fun Modifier.toastDockBounds(bounds: GeometryRect?): Modifier =
+    if (bounds == null) fillMaxSize() else layout { measurable, constraints ->
+        val left = bounds.left.roundToInt().coerceIn(0, constraints.maxWidth)
+        val right = bounds.right.roundToInt().coerceIn(left, constraints.maxWidth)
+        val top = bounds.top.roundToInt().coerceIn(0, constraints.maxHeight)
+        val bottom = bounds.bottom.roundToInt().coerceIn(top, constraints.maxHeight)
+        val content = measurable.measure(Constraints.fixed(right - left, bottom - top))
+        layout(constraints.maxWidth, constraints.maxHeight) { content.place(left, top) }
+    }
+
 /**
  * The window's toast at the top of what it covers (iOS `ToastOverlay`): a capsule with the style's icon, the words and up
  * to two buttons, sliding in from the top over the content (it moves nothing). Only its buttons take touches; the rest of
@@ -156,7 +230,7 @@ val ToastTopBarClearance: Dp get() = Tokens.Space.xxl + Tokens.Space.xxl + Token
  * focus (or the keyboard's) is on it, its time stands still ([ToastClock], #18014).
  */
 @Composable
-fun JToastHost(state: JToastState, modifier: Modifier = Modifier) {
+fun JToastHost(state: JToastState, modifier: Modifier = Modifier, dock: ToastDockState? = null) {
     val notice = state.current
     val haptics = LocalHapticFeedback.current
     val accessibility = LocalAccessibilityManager.current
@@ -188,11 +262,16 @@ fun JToastHost(state: JToastState, modifier: Modifier = Modifier) {
     val motion = PersonaTheme.motion
     // With reduced motion it is there, or gone, at once.
     val still = PersonaTheme.reduceMotion
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+    val bottom = dock != null && (dock.active || state.docked)
+    SideEffect { if (dock?.active == true && notice != null) state.dockCurrent() }
+    val hostModifier = if (bottom) Modifier.toastDockBounds(dock.bounds)
+        .navigationBarsPadding().imePadding().padding(bottom = Tokens.Space.m) else modifier
+    Box(hostModifier.fillMaxWidth(), contentAlignment = if (bottom) Alignment.BottomCenter else Alignment.TopCenter) {
+        val direction = if (bottom) 1 else -1
         AnimatedVisibility(
             visible = notice != null,
-            enter = if (still) EnterTransition.None else slideInVertically(motion.enter()) { -it } + fadeIn(motion.enter()),
-            exit = if (still) ExitTransition.None else slideOutVertically(motion.enter()) { -it } + fadeOut(motion.enter()),
+            enter = if (still) EnterTransition.None else slideInVertically(motion.enter()) { direction * it } + fadeIn(motion.enter()),
+            exit = if (still) ExitTransition.None else slideOutVertically(motion.enter()) { direction * it } + fadeOut(motion.enter()),
         ) {
             // The last notice stays drawn while it slides away.
             val shown = remember(notice) { notice } ?: return@AnimatedVisibility

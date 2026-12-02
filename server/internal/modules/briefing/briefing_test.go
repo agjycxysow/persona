@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -58,6 +59,45 @@ func TestRules(t *testing.T) {
 	}
 	if got := waitsOf(json.RawMessage(`not json`)); got != Defaults() {
 		t.Fatalf("unreadable stored value: %+v", got)
+	}
+}
+
+func TestWaitsOfDefaultsAndFoldBounds(t *testing.T) {
+	def := Defaults()
+	if got := waitsOf(json.RawMessage(`{"stalled_minutes":30}`)); got != (Waits{
+		StalledMinutes: 30,
+		SilentMinutes:  def.SilentMinutes,
+		OrphanMinutes:  def.OrphanMinutes,
+		CardMinutes:    def.CardMinutes,
+		MaxRows:        def.MaxRows,
+	}) {
+		t.Errorf("partial stored waits = %+v", got)
+	}
+	for _, raw := range []string{`{}`, ` null `} {
+		if got := waitsOf(json.RawMessage(raw)); got != def {
+			t.Errorf("waitsOf(%s) = %+v, want defaults %+v", raw, got, def)
+		}
+	}
+	if got := waitsOf(json.RawMessage(`{"stalled_minutes":0,"silent_minutes":10081,"orphan_minutes":-5,"card_minutes":4,"max_rows":-3}`)); got != (Waits{
+		StalledMinutes: def.StalledMinutes,
+		SilentMinutes:  def.SilentMinutes,
+		OrphanMinutes:  def.OrphanMinutes,
+		CardMinutes:    4,
+		MaxRows:        def.MaxRows,
+	}) {
+		t.Errorf("out-of-range stored waits = %+v", got)
+	}
+
+	now := time.Unix(1700000000, 0).UTC()
+	d := modapi.BriefDirection{
+		Waits: []modapi.BriefWait{
+			{Kind: "stalled", Since: now, TodoID: "other-1"},
+			{Kind: "stalled", Since: now.Add(time.Minute), TodoID: "other-2"},
+		},
+	}
+	(Waits{MaxRows: -1}).FoldDirection(&d)
+	if len(d.Waits) != 0 || d.More != 2 {
+		t.Errorf("negative MaxRows fold: kept=%d more=%d, want 0 and 2", len(d.Waits), d.More)
 	}
 }
 
@@ -141,6 +181,7 @@ func (h *fakeHost) Schedule() modapi.SchedulePort                              {
 func (h *fakeHost) Feed() modapi.FeedPort                                      { return h.feed }
 func (h *fakeHost) Delivery() modapi.DeliveryPort                              { return h.delivery }
 func (h *fakeHost) DayRecap() modapi.DayRecapPort                              { return h.dayRecap }
+func (h *fakeHost) WeeklyReview() modapi.WeeklyReviewPort                      { return nil }
 func (h *fakeHost) Prompts() modapi.PromptPort                                 { return h.prompts }
 
 type fakeTasks struct {
@@ -210,6 +251,8 @@ type fakeTodos struct {
 	followups []modapi.BriefPRFollowup
 }
 
+func (f *fakeTodos) InventoryLoaded() bool                                        { return true }
+func (f *fakeTodos) Personal() modapi.PersonalTodoPort                            { return nil }
 func (f *fakeTodos) OpenProgressTodos(context.Context) []modapi.BriefTodoProgress { return f.open }
 func (f *fakeTodos) TodoTitle(id string) (string, bool)                           { v, ok := f.titles[id]; return v, ok }
 func (f *fakeTodos) StalePRFollowups(context.Context, time.Time, string) []modapi.BriefPRFollowup {
@@ -275,15 +318,61 @@ func (f *fakeFeed) AppendOnce(_ context.Context, id, session, kind, ref string, 
 	return nil
 }
 
+type fakeMirrorPost struct {
+	to        assistantwire.LarkMirror
+	lang      string
+	cards     []*assistantwire.BotCard
+	fallbacks []string
+	key       string
+	sent      func()
+}
+
 type fakeDelivery struct {
 	fallbacks []modapi.BriefFallbackSend
+	mirrors   []fakeMirrorPost
 	listed    int
+}
+
+func (f *fakeDelivery) PostMirror(_ context.Context, to assistantwire.LarkMirror, lang string, cards []*assistantwire.BotCard, fallbacks []string, key string, sent func()) {
+	f.mirrors = append(f.mirrors, fakeMirrorPost{to: to, lang: lang, cards: cards, fallbacks: fallbacks, key: key, sent: sent})
 }
 
 func (f *fakeDelivery) SendFallback(_ context.Context, req modapi.BriefFallbackSend) {
 	f.fallbacks = append(f.fallbacks, req)
 }
 func (f *fakeDelivery) MarkListed(*modapi.BriefSnapshot) { f.listed++ }
+
+func TestPostMirrorPreservesPagesAndCompletion(t *testing.T) {
+	h := newFakeHost(t)
+	r := newRunner(h)
+	first, second := &assistantwire.BotCard{}, &assistantwire.BotCard{}
+	to := assistantwire.LarkMirror{SessionRef: assistantwire.SessionRef{MachineID: "m1", SessionID: "s1"}}
+	sent := false
+	r.PostMirror(context.Background(), to, "en", []modapi.BriefCardPage{
+		{Card: first, Fallback: "first"},
+		{Card: second, Fallback: "second"},
+	}, "brief-key", func() { sent = true })
+	if len(h.delivery.mirrors) != 1 {
+		t.Fatalf("mirror posts = %d, want 1", len(h.delivery.mirrors))
+	}
+	got := h.delivery.mirrors[0]
+	if got.to.SessionRef != to.SessionRef || got.lang != "en" || got.key != "brief-key" {
+		t.Fatalf("mirror metadata changed: %+v", got)
+	}
+	if len(got.cards) != 2 || got.cards[0] != first || got.cards[1] != second {
+		t.Fatalf("mirror cards changed or reordered: %+v", got.cards)
+	}
+	if !slices.Equal(got.fallbacks, []string{"first", "second"}) {
+		t.Fatalf("mirror fallbacks = %v", got.fallbacks)
+	}
+	if sent {
+		t.Fatal("completion ran before the delivery port confirmed the send")
+	}
+	got.sent()
+	if !sent {
+		t.Fatal("completion callback was not preserved")
+	}
+}
 
 type fakeDayRecap struct{ recs []modapi.BriefDayRecording }
 

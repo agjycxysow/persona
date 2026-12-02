@@ -412,6 +412,83 @@ class ChatComposerServiceTest {
         assertNull(unnamed?.refusal?.dialog)
     }
 
+    @Test fun assistantCompactionKeptSurfacesUndeliveredForTextAttachmentsAndRetriesAndHandlesLegacyFallback() = runBlocking {
+        val scope = HubScope("test-hub", "generation")
+        val session = SessionKey("machine", "assistant-chat")
+        val onHeldEvents = mutableListOf<persona.core.contracts.HeldAgentMessage>()
+        val transportEvents = mutableListOf<persona.core.contracts.HeldAgentMessage>()
+        val order = mutableListOf<String>()
+        val transport = object : MessageTransport {
+            override val readyToSend = MutableStateFlow(true)
+            override val supportsClientOps = true
+            override suspend fun send(request: MessageRequest): MessageTransportResult = error("Unexpected delegate send")
+            override suspend fun onUndelivered(session: SessionKey, kept: persona.core.contracts.HeldAgentMessage) {
+                transportEvents += kept
+                order += "transport:${kept.id}"
+            }
+        }
+        val answers = ArrayDeque<Pair<Int, String>>()
+        val service = HttpChatComposerService(
+            scope,
+            transport,
+            request = { path, _, headers ->
+                if (path.contains("/files?")) {
+                    uploadResponse(200, """{"path":"/tmp/photo.png"}""")
+                } else {
+                    val op = headers.getValue("X-Persona-Op-Id")
+                    val (code, template) = answers.removeFirst()
+                    uploadResponse(code, template.replace("__OP__", op))
+                }
+            },
+            onRetryDelivery = { _, _, opId, result -> order += "retryDelivery:$opId:$result" },
+            onHeld = { target, message ->
+                assertEquals(session, target)
+                onHeldEvents += message
+                order += "onHeld:${message.id}"
+            },
+        )
+
+        // 1. Plain text queued during assistant compaction (computer absent).
+        answers += 202 to """{"ok":true,"queued":true,"delivered":"later","undelivered":{"id":"__OP__","text":"hello during compact","at":"2026-12-01T10:00:00Z","state":"waiting","reason":"queued"}}"""
+        assertEquals(MessageTransportResult.Kept, service.send(MessageRequest(scope, session, "hello during compact", "msg-text")))
+        assertNull("Assistant kept must not stamp Held delivery overlay", service.deliveries.value["msg-text"])
+        assertEquals(listOf("msg-text"), onHeldEvents.map { it.id })
+        assertEquals(listOf("msg-text"), transportEvents.map { it.id })
+
+        // 2. Upload image/attachment then send during compaction -> 202 delivered=later preserves attachment text & images count.
+        val temp = File.createTempFile("kept-attachment", ".png").apply { writeText("img"); deleteOnExit() }
+        val uploadedPath = service.upload(session, "photo.png", temp, "attachment")
+        assertEquals("/tmp/photo.png", uploadedPath)
+        val wireText = "<attached_file path=\"$uploadedPath\" name=\"photo.png\" kind=\"file\"/>\n\ncheck this"
+        answers += 202 to """{"ok":true,"queued":true,"delivered":"later","undelivered":{"id":"__OP__","text":"<attached_file path=\"/tmp/photo.png\" name=\"photo.png\" kind=\"file\"/>\n\ncheck this","images":1,"at":"2026-12-01T10:00:05Z","state":"waiting","reason":"queued"}}"""
+        assertEquals(MessageTransportResult.Kept, service.send(MessageRequest(scope, session, wireText, "msg-att")))
+        assertEquals(1, onHeldEvents.last().images)
+        assertTrue(onHeldEvents.last().text.contains("/tmp/photo.png"))
+
+        // 3. Refusal retry -> 202 delivered=later under new opId invokes onHeld BEFORE onRetryDelivery.
+        order.clear()
+        answers += 409 to """{"error":"draft","code":"input_draft","delivered":"none","draft":"old","clearable":"old"}"""
+        service.send(MessageRequest(scope, session, "retried prompt", "msg-retry"))
+        answers += 202 to """{"ok":true,"queued":true,"delivered":"later","undelivered":{"id":"__OP__","text":"retried prompt","state":"waiting","reason":"queued"}}"""
+        val retried = service.retryRefused("msg-retry", clearDraft = true)
+        assertEquals(DeliveryState.Held, retried.state)
+        assertEquals(4, order.size)
+        assertTrue(order[0].endsWith(":null"))
+        assertTrue(order[1].startsWith("onHeld:"))
+        assertTrue(order[2].startsWith("transport:"))
+        assertTrue(order[3].endsWith(":Kept"))
+
+        // 4. Older hub missing undelivered or blank id -> no crash, no callback invocation.
+        val countBefore = onHeldEvents.size
+        answers += 202 to """{"delivered":"later"}"""
+        assertEquals(MessageTransportResult.Held, service.send(MessageRequest(scope, session, "bare", "msg-bare")))
+        answers += 202 to """{"delivered":"later","undelivered":{"text":"no id","state":"waiting"}}"""
+        assertEquals(MessageTransportResult.Kept, service.send(MessageRequest(scope, session, "missing-id", "msg-noid")))
+        answers += 202 to """{"delivered":"later","undelivered":{"id":"","text":"blank id","state":"waiting"}}"""
+        assertEquals(MessageTransportResult.Kept, service.send(MessageRequest(scope, session, "blank-id", "msg-blankid")))
+        assertEquals(countBefore, onHeldEvents.size)
+    }
+
     private fun uploadResponse(code: Int, body: String): Response = Response.Builder()
         .request(Request.Builder().url("https://example.com/").build())
         .protocol(Protocol.HTTP_1_1).code(code).message("test").body(body.toResponseBody()).build()

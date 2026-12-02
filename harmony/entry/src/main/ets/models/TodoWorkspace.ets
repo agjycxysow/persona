@@ -198,6 +198,7 @@ export class TodoWorkspaceItem {
   project: string = '';
   priority: string = '';
   partOf: string = '';
+  childSummaryWorking: number = 0;
   hubView: TodoHubRow | undefined;
   wait: TodoWait | undefined;
   waitUnknownKind: string = '';
@@ -243,6 +244,7 @@ export class TodoWorkspaceItem {
     this.project = Wire.text(data, 'project');
     this.priority = Wire.text(data, 'priority');
     this.partOf = Wire.text(data, 'part_of');
+    this.childSummaryWorking = Math.max(0, Wire.number(Wire.object(data, 'child_summary'), 'working'));
     this.hubView = TodoHubRow.read(data);
     const parsedWait = parseTodoWait(Wire.object(data, 'wait'));
     this.wait = parsedWait?.wait;
@@ -265,6 +267,11 @@ export class TodoWorkspaceItem {
   }
 
   isDone(): boolean { return !!this.doneAt; }
+  hasActiveStepView(): boolean {
+    if (this.isDone()) return false;
+    if (this.childSummaryWorking > 0) return true;
+    return !!this.hubView && this.hubView.stepsTotal > 0 && ['working', 'waiting'].includes(this.hubView.section);
+  }
   activeAgents(): TodoWorkspaceAgent[] { return this.agents.filter((agent: TodoWorkspaceAgent) => agent.isActive()); }
   previousAgents(): TodoWorkspaceAgent[] { return this.agents.filter((agent: TodoWorkspaceAgent) => !agent.isActive()); }
   data(): Record<string, Object> { return Wire.parse(this.raw); }
@@ -370,14 +377,13 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
     if (!session) continue;
     const data = session.data();
     const state = session.state || Wire.text(data, 'state', Wire.text(data, 'status'));
-    const turnError = Wire.text(data, 'turn_error');
-    const stopped = state === 'unread' || state === 'idle';
-    const interrupted = !!turnError && stopped && Wire.text(data, 'turn_error_kind') !== 'usage_limit';
+    const work = Wire.object(data, 'work');
+    const stoppedWithError = (state === 'unread' || state === 'idle') && !!Wire.text(data, 'turn_error');
+    const usageLimit = stoppedWithError && Wire.text(data, 'turn_error_kind') === 'usage_limit';
+    const interrupted = stoppedWithError && !usageLimit && !Wire.bool(work, 'deferred');
     if (state === 'needs_you' || interrupted) needsYou = true;
-    else if (!!turnError && stopped && Wire.text(data, 'turn_error_kind') === 'usage_limit') checking = true;
-    else if (state === 'unread') checking = true;
+    else if (usageLimit || state === 'unread') checking = true;
     else {
-      const work = Wire.object(data, 'work');
       const waitingOnWork = Wire.text(work, 'phase') === 'blocked' &&
         ['agent', 'external', 'transient'].includes(Wire.text(work, 'on'));
       if (state === 'working' || state === 'waiting' || Wire.bool(data, 'starting') || Wire.bool(data, 'background_working') || waitingOnWork) working = true;
@@ -393,7 +399,16 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
     !['merge', 'deploy', 'verify'].includes(todo.stage);
   if (hasOpenPr || ['merged', 'off'].includes(deliveryState) || todo.prUrl && ['merge', 'deploy', 'verify'].includes(todo.stage)) return 'followup';
   if (working) return 'working';
+  if (!active.length && todo.hasActiveStepView()) return 'working';
   return active.length ? 'followup' : 'not_started';
+}
+
+export function activeSubtaskWorkspaceStatus(parentId: string, todos: TodoWorkspaceItem[], sessions: ResourceRow[]): string {
+  for (const child of todos) {
+    if (child.partOf !== parentId || child.id === parentId || child.isDone() || child.id.startsWith('todo_od_')) continue;
+    if (todoWorkspaceStatus(child, sessions) === 'working') return 'working';
+  }
+  return '';
 }
 
 function normalizedTitle(value: string): string {
@@ -528,13 +543,19 @@ export class TodoWorkspace {
   private groupId: string = '';
   private managerId: string = '';
   private draftWrites: Promise<void> = Promise.resolve();
+  private draftTimer: number = -1;
+  private draftDirty: boolean = false;
+  private readonly backgroundFlusher: () => Promise<void> = (): Promise<void> => this.flushSelectedDraft();
   private initialRow: ResourceRow | undefined;
   private listMode: boolean = true;
 
   async open(client: ClientModel, row?: ResourceRow, list: boolean = true): Promise<void> {
+    this.flushSelectedDraft().catch(() => undefined);
+    this.rootClient?.unregisterBackgroundFlush?.(this.backgroundFlusher);
     const revision = ++this.revision, openListRevision = ++this.listRequestRevision;
     this.active = true; this.initialRow = row; this.listMode = list; this.detailReadOnly=false; this.detailProjects=[];
     this.rootClient = client;
+    client.registerBackgroundFlush?.(this.backgroundFlusher);
     this.ownerClient = undefined;
     this.boundRepo = undefined;
     this.rootGeneration = client.connectionGeneration();
@@ -597,7 +618,14 @@ export class TodoWorkspace {
     }
   }
 
+  hide(): void {
+    this.flushSelectedDraft().catch(() => undefined);
+  }
+
   close(): void {
+    this.flushSelectedDraft().catch(() => undefined);
+    this.cancelSelectedDraftTimer();
+    this.rootClient?.unregisterBackgroundFlush?.(this.backgroundFlusher);
     this.resetCalendarMove();
     this.clearSeenActions();
     this.calendarReady=false;
@@ -926,6 +954,7 @@ export class TodoWorkspace {
     if (this.rejectGoneTarget(todo)) return;
     const owner = this.capture(undefined);
     if (!owner || !todo.id || todo.manager && todo.manager !== owner.managerId) { this.error = 'offline'; return; }
+    const flushed = this.flushSelectedDraft().catch(() => undefined);
     this.revision++;
     if (this.selected.id!==todo.id || this.selected.manager!==todo.manager) this.detailReadOnly=false;
     this.selected = todo;
@@ -936,6 +965,8 @@ export class TodoWorkspace {
     this.error = '';
     const snapshot = this.capture(todo);
     if (!snapshot) return;
+    await flushed;
+    if (!this.owns(snapshot)) return;
     try {
       const saved = Wire.parse(await snapshot.client.loadView(this.draftStorageKey(snapshot, todo)));
       if (!this.owns(snapshot)) return;
@@ -948,6 +979,7 @@ export class TodoWorkspace {
   startCreate(dueDate:string = '', dueAt:string = ''): void {
     const current = this.capture(undefined);
     if (!current) { this.error = 'offline'; return; }
+    this.flushSelectedDraft().catch(() => undefined);
     this.revision++;
     const snapshot = this.capture(undefined);
     if (!snapshot) { this.error = 'offline'; return; }
@@ -965,10 +997,17 @@ export class TodoWorkspace {
     this.openRow(todo).then(() => { if (this.isSelected(todo)) this.editorOpen = true; });
   }
 
-  closeEditor(): void { this.editorOpen = false; }
+  closeEditor(): void { this.flushSelectedDraft().catch(() => undefined); this.editorOpen = false; }
 
   setTitleDraft(value: string): void { this.titleDraft = value; this.persistSelectedDraft(); }
   setNotesDraft(value: string): void { this.notesDraft = value; this.persistSelectedDraft(); }
+
+  private cancelSelectedDraftTimer(): void {
+    if (this.draftTimer !== -1) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = -1;
+    }
+  }
 
   private draftIdentity(group:string,manager:string,todo:TodoWorkspaceItem):string[] {
     const key=[group,manager,todo.id || 'new'];
@@ -982,6 +1021,8 @@ export class TodoWorkspace {
 
   private async restoreDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem): Promise<void> {
     try {
+      await this.draftWrites.catch(() => undefined);
+      if (!this.owns(owner, false)) return;
       const saved = Wire.parse(await owner.client.loadView(this.draftStorageKey(owner, todo)));
       if (!this.owns(owner, false)) return;
       this.titleDraft = Wire.text(saved, 'title', this.titleDraft);
@@ -993,11 +1034,29 @@ export class TodoWorkspace {
   private persistSelectedDraft(): void {
     const root = this.rootClient, client = this.ownerClient;
     if (!this.draftReady || !this.active || !root || !client || root.scope() !== this.rootScope || client.scope() !== this.ownerScope) return;
+    this.draftDirty = true;
+    this.cancelSelectedDraftTimer();
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = -1;
+      this.flushSelectedDraft().catch(() => undefined);
+    }, 350);
+  }
+
+  flushSelectedDraft(): Promise<void> {
+    this.cancelSelectedDraftTimer();
+    if (!this.draftDirty) return this.draftWrites;
+    this.draftDirty = false;
+    const root = this.rootClient, client = this.ownerClient;
+    if (!this.draftReady || !this.active || !root || !client || root.scope() !== this.rootScope || client.scope() !== this.ownerScope) return this.draftWrites;
     const rootScope = this.rootScope, scope = this.ownerScope, group = this.groupId, key = 'todo:draft:' + JSON.stringify(this.draftIdentity(this.groupId,this.managerId,this.selected));
     const value = JSON.stringify(Wire.payload(['title', 'notes'], [this.titleDraft, this.notesDraft])), epoch = client.viewRevision(key);
     const current = (): boolean => root.scope() === rootScope && client.scope() === scope && root.profile.id === group;
-    this.draftWrites = this.draftWrites.catch(() => {}).then(async () => { if (current()) await client.saveView(key, value, epoch); })
+    if (!current()) return this.draftWrites;
+    // Invoke saveView synchronously while the owning profile/scope is active so viewKey(key) binds before hub/profile changes.
+    const write = client.saveView(key, value, epoch);
+    this.draftWrites = this.draftWrites.catch(() => {}).then(async () => { await write; })
       .catch(() => { if (current()) this.error = 'draft_save_failed'; });
+    return this.draftWrites;
   }
 
   private async clearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, title: string, notes: string): Promise<void> {
@@ -1091,6 +1150,9 @@ export class TodoWorkspace {
     this.titleDraft = updated.title;
     this.notesDraft = updated.notes;
     this.draftReady = true;
+    this.cancelSelectedDraftTimer();
+    this.draftDirty = false;
+    await this.draftWrites;
     try { await this.clearDraft(owner, todo, title, this.notesDraft); } catch (_) { this.error = 'draft_save_failed'; }
     return true;
   }
@@ -1228,13 +1290,13 @@ export class TodoWorkspace {
     return true;
   }
 
-  async remove(todo: TodoWorkspaceItem): Promise<boolean> {
+  async remove(todo: TodoWorkspaceItem, listRow: boolean = false): Promise<boolean> {
     if (this.rejectGoneTarget(todo)) return false;
     const owner = this.capture(todo);
     if (!owner) { this.error = 'offline'; return false; }
     const path = '/api/v1/todos/' + pathPart(todo.id) + managerQuery(todo.manager || this.managerId);
-    const result = await this.write(path, 'DELETE', Wire.payload([], []), todo);
-    if (!result || !this.owns(owner)) return false;
+    const result = await this.write(path, 'DELETE', Wire.payload([], []), todo, listRow);
+    if (!result || !this.owns(owner, !listRow)) return false;
     this.items = this.items.filter((item: TodoWorkspaceItem) => item.id !== todo.id);
     if (this.selected.id === todo.id) this.selected = new TodoWorkspaceItem();
     this.targetGone = false;
@@ -1373,7 +1435,15 @@ export class TodoWorkspace {
     return session.state || Wire.text(session.data(), 'state', Wire.text(session.data(), 'status')) || 'followup';
   }
 
-  state(todo: TodoWorkspaceItem): string { return todoWorkspaceStatus(todo, this.sessions); }
+  state(todo: TodoWorkspaceItem): string {
+    const own = todoWorkspaceStatus(todo, this.sessions);
+    if (own === 'not_started' && !todo.isDone() && activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions)) return 'working';
+    return own;
+  }
+
+  hasActiveSubtasks(todo: TodoWorkspaceItem): boolean {
+    return !todo.isDone() && (todo.hasActiveStepView() || !!activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions));
+  }
 
   stateLabelKey(todo: TodoWorkspaceItem): string { return 'todo_state_' + this.state(todo); }
 

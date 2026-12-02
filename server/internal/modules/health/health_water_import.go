@@ -222,6 +222,9 @@ func (s *Service) importHealthWater(w http.ResponseWriter, r *http.Request) {
 		}
 		if current.Last.After(reminder.Last) {
 			reminder.Last = current.Last
+			if !reminder.Snooze.After(current.Last) {
+				reminder.Snooze = current.Snooze
+			}
 		}
 	}
 	// 5–6. Publish settings and timing only after stopping, then the receipt, atomically.

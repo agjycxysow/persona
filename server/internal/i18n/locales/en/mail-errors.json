@@ -7,7 +7,7 @@
   "move_mailbox_missing": "Couldn't find one of the mailboxes for this move.",
   "move_message_missing": "Couldn't find the message in the source mailbox. Refresh the mailbox and select it again.",
   "move_validity_changed": "The mail server reassigned the message IDs in this mailbox. Refresh the mailbox and select the message again.",
-  "move_gmail_archive": "Gmail's Archive action is unavailable. You can choose another destination.",
+  "move_gmail_archive": "Gmail archive only supports moving messages from INBOX. From another folder or label, specify to_mailbox or to: \"inbox\".",
   "move_unsupported": "This mail server doesn't support moving a single message safely.",
   "move_failed": "Couldn't move the message. Check the mailboxes and try again.",
   "move_timeout": "The mail server took too long to respond before the move started. Try again.",

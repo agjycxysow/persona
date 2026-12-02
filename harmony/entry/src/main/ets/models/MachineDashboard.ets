@@ -1,4 +1,5 @@
 import { ResourceRow, Wire } from './Wire';
+import { TokenFormat } from '../core/TokenFormat';
 
 export class MachineReading {
   system: Record<string,Object>;
@@ -78,17 +79,7 @@ export function formatMachineLoad(load: number, cores: number, perCoreTemplate: 
 }
 export function machineTokens(value: number): string {
   if (value < 0 || !Number.isFinite(value)) return '—';
-  const count = Math.round(value);
-  if (count < 1000) return String(count);
-  const units = ['K','M','B'];
-  let unit = count >= 1e9 ? 2 : count >= 1e6 ? 1 : 0;
-  for (;;) {
-    const scaled = count / Math.pow(1000,unit+1);
-    const precision = scaled >= 100 ? 1 : scaled >= 10 ? 10 : 100;
-    const rounded = Math.round(scaled*precision)/precision;
-    if (rounded < 1000 || unit === units.length-1) return String(rounded)+units[unit];
-    unit++;
-  }
+  return TokenFormat.count(Math.round(value));
 }
 export function machineTokenTotal(day: Record<string,Object>): number {
   return Wire.number(day,'in') + Wire.number(day,'out') + Wire.number(day,'cache_write') + Wire.number(day,'cache_read');

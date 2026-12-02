@@ -5,7 +5,8 @@
 import { useMemo } from "react";
 import { useChosenManager, useShownManager } from "./manager-choice";
 import { installedManagers, managerOf, multiManager, ownerIn, useRoster, type Manager, type ManagerList } from "./managers";
-import { directoryVisibleCards, stateCounts, useAgentListStatus, useAgentSessions, useCounts, useFullAgentSessions, type AgentList } from "./sessions";
+import { useHideAgentIntroducedUnread } from "./agents-display";
+import { directoryVisibleCards, stateCounts, useAgentListStatus, useAgentSessions, useCounts, useFullAgentSessions, useServerAgentsBadge, type AgentList } from "./sessions";
 import { useStore } from "./store";
 import { userCards } from "./supervisor-held";
 import type { Session } from "./types";
@@ -91,11 +92,14 @@ export function useScopedCounts(): ReturnType<typeof useCounts> {
   const { sessions } = useFullAgentSessions(scope.several);
   const allInteractions = useStore((s) => s.interactions);
   const grading = useStore((s) => s.pushGrading);
+  const hideAgentIntroducedUnread = useHideAgentIntroducedUnread();
   const interactions = userCards(useScopedInteractions()).length;
-  return useMemo(
-    () => (scope.several ? { ...stateCounts(scoped(sessions, scope), allInteractions, grading), interactions, quietCounted: false } : whole),
-    [scope, sessions, allInteractions, grading, interactions, whole],
-  );
+  const serverBadge = useServerAgentsBadge(scope.id);
+  return useMemo(() => {
+    if (!scope.several) return whole;
+    const local = { ...stateCounts(scoped(sessions, scope), allInteractions, grading, hideAgentIntroducedUnread), interactions, quietCounted: false };
+    return serverBadge === undefined ? local : { ...local, needs: serverBadge, badge: serverBadge };
+  }, [scope, sessions, allInteractions, grading, hideAgentIntroducedUnread, interactions, whole, serverBadge]);
 }
 
 /** Whether the agents useScopedAgentSessions and useScopedCounts give are known, from where they come: with several

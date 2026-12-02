@@ -26,10 +26,11 @@ it.each([
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   const item: InboxItem = { id: "larkcli:example", source: "larkcli", kind: "dm", account: "larkcli", account_name: "Feishu", preview: "Synthetic message", title: "Example conversation", count: 1, tier: "action", connector: { thread: "larkcli:chat:oc_example", can_reply: canReply, open_url: url } };
   await act(async () => root.render(<InboxDetail item={item} loaded />));
-  const buttons = [...host.querySelectorAll("button")];
-  const source = buttons.filter(button => button.textContent === t(`inbox-inboxdetail.${key}`));
+  expect(host.querySelector('[data-handoff-chip="draft"]') !== null).toBe(canReply);
+  // the source's own app is a row of the item's ⋯ (the quick actions, 2026-12)
+  await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click());
+  const source = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter((row) => row.textContent?.includes(t(`inbox-inboxdetail.${key}`)));
   expect(source).toHaveLength(1);
-  expect(buttons.some(button => button.textContent === t("inbox-inboxdetail.ai_draft"))).toBe(canReply);
   await act(async () => source[0].click());
   expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noopener,noreferrer");
 });
@@ -37,6 +38,7 @@ it.each([
 it("keeps AI draft reply without inventing a source link", async () => {
   const item: InboxItem = { id: "larkcli:example", source: "larkcli", kind: "dm", account: "larkcli", account_name: "Feishu", preview: "Synthetic message", title: "Example conversation", count: 1, tier: "action", connector: { thread: "larkcli:chat:oc_example", can_reply: true } };
   await act(async () => root.render(<InboxDetail item={item} loaded />));
-  expect(host.textContent).toContain(t("inbox-inboxdetail.ai_draft"));
-  expect(host.textContent).not.toContain(t("inbox-inboxdetail.open_in_feishu"));
+  expect(host.querySelector('[data-handoff-chip="draft"]')).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!.click());
+  expect(document.body.textContent).not.toContain(t("inbox-inboxdetail.open_in_feishu"));
 });

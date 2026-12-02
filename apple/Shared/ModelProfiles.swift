@@ -77,20 +77,22 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
     var speed: String? = nil
     var permissionMode: String? = nil
     var description: String? = nil
+    var orchestrator: OrchestratorConfig? = nil
 
     enum CodingKeys: String, CodingKey {
-        case launcher, model, effort, speed, description
+        case launcher, model, effort, orchestrator, speed, description
         case permissionMode = "permission_mode"
     }
 
     init(launcher: String, model: String? = nil, effort: String? = nil, speed: String? = nil,
-         permissionMode: String? = nil, description: String? = nil) {
+         permissionMode: String? = nil, description: String? = nil, orchestrator: OrchestratorConfig? = nil) {
         self.launcher = launcher
         self.model = model
         self.effort = effort
         self.speed = speed
         self.permissionMode = permissionMode
         self.description = description
+        self.orchestrator = orchestrator
     }
 
     init(from decoder: any Decoder) throws {
@@ -98,6 +100,7 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
         launcher = try c.decodeIfPresent(String.self, forKey: .launcher) ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        orchestrator = try c.decodeIfPresent(OrchestratorConfig.self, forKey: .orchestrator)
         speed = try c.decodeIfPresent(String.self, forKey: .speed)
         permissionMode = try c.decodeIfPresent(String.self, forKey: .permissionMode)
         description = try c.decodeIfPresent(String.self, forKey: .description)
@@ -108,6 +111,7 @@ nonisolated struct ModelProfileTier: Codable, Hashable, Sendable {
         try c.encode(launcher, forKey: .launcher)
         if let model = Self.nonEmpty(model) { try c.encode(model, forKey: .model) }
         if let effort = Self.nonEmpty(effort) { try c.encode(effort, forKey: .effort) }
+        if let orchestrator = orchestrator?.normalized() { try c.encode(orchestrator, forKey: .orchestrator) }
         if let speed = Self.nonEmpty(speed), speed != "standard" { try c.encode(speed, forKey: .speed) }
         if let permissionMode = Self.nonEmpty(permissionMode) { try c.encode(permissionMode, forKey: .permissionMode) }
         if let description = Self.nonEmpty(description) { try c.encode(description, forKey: .description) }
@@ -171,6 +175,8 @@ nonisolated struct ModelProfile: Codable, Hashable, Identifiable, Sendable {
     var purposes: [String: ModelBinding] = [:]
     var launchers: [String: ModelProfileLauncherModels] = [:]
     var tiers: [String: ModelProfileTier] = [:]
+    var purposesResolved: [String: ResolvedBinding] = [:]
+    var tiersResolved: [String: ResolvedBinding] = [:]
     var updatedAt: String? = nil
     var active: Bool = false
     var changes: [String] = []
@@ -182,11 +188,14 @@ nonisolated struct ModelProfile: Codable, Hashable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, purposes, launchers, tiers, active, changes
+        case purposesResolved = "purposes_resolved"
+        case tiersResolved = "tiers_resolved"
         case updatedAt = "updated_at"
     }
 
     init(id: String, name: String = "", description: String? = nil, purposes: [String: ModelBinding] = [:],
          launchers: [String: ModelProfileLauncherModels] = [:], tiers: [String: ModelProfileTier] = [:],
+         purposesResolved: [String: ResolvedBinding] = [:], tiersResolved: [String: ResolvedBinding] = [:],
          updatedAt: String? = nil, active: Bool = false, changes: [String] = []) {
         self.id = id
         self.name = name
@@ -194,6 +203,8 @@ nonisolated struct ModelProfile: Codable, Hashable, Identifiable, Sendable {
         self.purposes = purposes
         self.launchers = launchers
         self.tiers = tiers
+        self.purposesResolved = purposesResolved
+        self.tiersResolved = tiersResolved
         self.updatedAt = updatedAt
         self.active = active
         self.changes = changes
@@ -207,6 +218,8 @@ nonisolated struct ModelProfile: Codable, Hashable, Identifiable, Sendable {
         purposes = try c.decodeIfPresent([String: ModelBinding].self, forKey: .purposes) ?? [:]
         launchers = try c.decodeIfPresent([String: ModelProfileLauncherModels].self, forKey: .launchers) ?? [:]
         tiers = try c.decodeIfPresent([String: ModelProfileTier].self, forKey: .tiers) ?? [:]
+        purposesResolved = try c.decodeIfPresent([String: ResolvedBinding].self, forKey: .purposesResolved) ?? [:]
+        tiersResolved = try c.decodeIfPresent([String: ResolvedBinding].self, forKey: .tiersResolved) ?? [:]
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
         active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
         changes = try c.decodeIfPresent([String].self, forKey: .changes) ?? []
@@ -285,16 +298,18 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
     var launchers: [String: ModelProfileLauncherModels]? = nil
     var tiers: [String: ModelProfileTier]? = nil
     var capture: Bool = false
+    var pinResolved: Bool = false
 
     /// Minimal `PUT /api/v1/model-profiles/{id}` body with `capture: true`: replaces purpose bindings and
-    /// managed launcher overrides with the hub's live configuration while preserving `name`, optional
-    /// `description`, and existing Agent presets (`tiers`).
+    /// managed launcher overrides with the hub's live configuration while pinning concrete resolved defaults and
+    /// preserving `name`, optional `description`, and existing Agent presets (`tiers`).
     static func capture(revision: Int64, name: String, description: String? = nil) -> ModelProfileSaveInput {
         ModelProfileSaveInput(
             revision: revision,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             description: description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            capture: true
+            capture: true,
+            pinResolved: true
         )
     }
 
@@ -302,10 +317,11 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
         var provider: String?
         var model: String?
         var effort: String?
+        var orchestrator: OrchestratorConfig?
         var permissionMode: String?
 
         enum CodingKeys: String, CodingKey {
-            case provider, model, effort
+            case provider, model, effort, orchestrator
             case permissionMode = "permission_mode"
         }
 
@@ -313,6 +329,7 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
             provider = Self.nonEmpty(binding.provider)
             model = Self.nonEmpty(binding.model)
             effort = Self.nonEmpty(binding.effort)
+            orchestrator = binding.orchestrator?.normalized()
             permissionMode = Self.nonEmpty(binding.permissionMode)
         }
 
@@ -321,6 +338,7 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
             if let provider { try c.encode(provider, forKey: .provider) }
             if let model { try c.encode(model, forKey: .model) }
             if let effort { try c.encode(effort, forKey: .effort) }
+            if let orchestrator { try c.encode(orchestrator, forKey: .orchestrator) }
             if let permissionMode { try c.encode(permissionMode, forKey: .permissionMode) }
         }
 
@@ -332,6 +350,7 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case revision, name, description, purposes, launchers, tiers, capture
+        case pinResolved = "pin_resolved"
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -354,6 +373,9 @@ nonisolated struct ModelProfileSaveInput: Encodable, Hashable, Sendable {
         }
         if capture {
             try c.encode(true, forKey: .capture)
+        }
+        if pinResolved {
+            try c.encode(true, forKey: .pinResolved)
         }
     }
 }
@@ -389,6 +411,20 @@ extension APIClient {
 
     func rollbackModelProfile() async throws -> ModelProfilesCatalog {
         try await post("/api/v1/model-profiles/rollback", as: ModelProfilesCatalog.self)
+    }
+
+    func deactivateModelProfile() async throws -> ModelProfilesCatalog {
+        try await post("/api/v1/model-profiles/deactivate", as: ModelProfilesCatalog.self)
+    }
+
+    func deleteModelProfile(_ id: String, revision: Int64? = nil) async throws -> ModelProfileSaveResult {
+        do {
+            let query = revision.map { ["revision": String($0)] } ?? [:]
+            let data = try await request("DELETE", Self.modelProfilePath(id), query: query)
+            return .saved(try JSON.decoder.decode(ModelProfilesCatalog.self, from: data))
+        } catch let error as APIError where error.status == 409 {
+            return .conflict
+        }
     }
 
     private static func modelProfilePath(_ id: String) -> String {

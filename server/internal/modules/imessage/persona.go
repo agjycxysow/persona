@@ -505,16 +505,7 @@ func (c *Remote) messagesText(page MessagesPage) string {
 		fmt.Fprintf(&b, "（还有更早的：before=%s）\n", page.Before)
 	}
 	for _, m := range page.Messages {
-		who := "我"
-		switch {
-		case m.Kind == "event":
-			who = "（群）"
-		case !m.FromMe && m.Sender != nil:
-			who = m.Sender.shown()
-		case !m.FromMe:
-			who = "对方"
-		}
-		fmt.Fprintf(&b, "[%s] %s：%s\n", c.when(m.At), who, MaskCodes(lineText(m)))
+		fmt.Fprintf(&b, "[%s] %s：%s\n", c.when(m.At), messageWho(m), MaskCodes(lineText(m)))
 	}
 	if len(page.Messages) == 0 {
 		b.WriteString("（没有消息）\n")
@@ -529,11 +520,21 @@ func (c *Remote) hitsText(query string, hits []Hit) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "含「%s」的消息，最新的在前：\n", query)
 	for _, h := range hits {
-		who := "我"
-		if !h.Message.FromMe && h.Message.Sender != nil {
-			who = h.Message.Sender.shown()
-		}
-		fmt.Fprintf(&b, "- [%s] 「%s」[%s] %s：%s\n", c.when(h.Message.At), h.Chat.Name, h.Chat.ID, who, MaskCodes(lineText(h.Message)))
+		fmt.Fprintf(&b, "- [%s] 「%s」[%s] %s：%s\n", c.when(h.Message.At), h.Chat.Name, h.Chat.ID, messageWho(h.Message), MaskCodes(lineText(h.Message)))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// messageWho is who a listed or found message is from, as imessage_messages and imessage_search name them: the group
+// for an event, me, its sender, or the other side when the chat does not say who sent it.
+func messageWho(m Message) string {
+	switch {
+	case m.Kind == "event":
+		return "（群）"
+	case m.FromMe:
+		return "我"
+	case m.Sender != nil:
+		return m.Sender.shown()
+	}
+	return "对方"
 }

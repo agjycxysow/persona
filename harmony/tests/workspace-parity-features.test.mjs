@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -81,6 +82,7 @@ const { isHubPageHidden } = await import('../entry/src/main/ets/core/HubModules.
 const { buildQuickCommandGroups } = await import('../entry/src/main/ets/core/QuickCommandPalette.ts');
 
 const { TodoWorkspace, TodoWorkspaceItem } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const createTodoWorkspace = testFixture(TodoWorkspace, workspace => workspace.close());
 const { DemoRepository } = await import('../entry/src/main/ets/models/DemoRepository.ets');
 
 test('TokenFormat.count matches iOS TokenUsage.swift formatting and rollover rules', () => {
@@ -241,7 +243,7 @@ test('TodoWaitText handles all wait kinds, PR blockers, overdue highlight, and s
 });
 
 test('TodoWorkspace decodes wait payloads and surfaces matching Done to-dos under a distinct Done section during search', () => {
-  const ws = new TodoWorkspace();
+  const ws = createTodoWorkspace();
   const openItem = new TodoWorkspaceItem({
     id: 't1',
     title: 'Ship release notes',

@@ -17,7 +17,7 @@ struct HealthModule: PersonaModule {
     func register(into registrar: inout ModuleRegistrar<PersonaHostApp>) {
         registrar.shellPage(id: HealthModule.page) { c in
             HealthView(disabled: c.disabled, launcher: c.$launcher, launcherModel: c.$launcherModel, mode: c.$mode,
-                       effort: c.$effort, send: c.send)
+                       effort: c.$effort, send: c.send, failed: c.failed, resend: c.resend, delete: c.delete)
         }
     }
 

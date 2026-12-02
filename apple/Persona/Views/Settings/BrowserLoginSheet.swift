@@ -136,7 +136,7 @@ private struct BrowserLoginApprovalPage: View {
                      tint: r.network == .internet ? Theme.caution : nil)
                 fact(String(localized: "Requested"), r.requestedAt.formatted(.relative(presentation: .named)))
                 fact(String(localized: "Gets"), String(localized: "The same full access as this iPhone"),
-                     note: String(localized: "You can revoke it any time in Settings › Devices"))
+                     note: String(localized: "You can revoke it any time in Settings › Advanced › Devices & Pairing › Devices"))
             }
         }
         .floatingFooter(over: Theme.groupedPage) {
@@ -276,7 +276,7 @@ private struct BrowserLoginApprovalPage: View {
         switch o {
         case .signedIn(let name):
             (Theme.Icon.successFilled, Theme.positive, String(localized: "Browser Signed In"),
-             String(localized: "“\(name)” is now in Settings › Devices."))
+             String(localized: "“\(name)” is now in Settings › Advanced › Devices & Pairing › Devices."))
         case .voided:
             (Theme.Icon.error, Theme.danger, String(localized: "The number didn't match, so this sign-in was cancelled"),
              String(localized: "Refresh the code in the browser to try again."))

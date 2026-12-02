@@ -1,0 +1,149 @@
+// Settings › Weekly review (docs/assistant/weekly-review.md "Settings"): whether Persona prepares a review on its own
+// each week and when, what it may read, Review my week, and the past reviews. Off by default; every change is the whole
+// settings object, saved at once (the hub answers the settings now in force).
+import { useEffect, useState } from "react";
+import type { ModuleSettingsProps } from "../../core/module-host";
+import { formatLocale, t } from "../../i18n";
+import { errorText } from "../../lib/api";
+import { navigate } from "../../lib/router";
+import { Button, Loading, Pill, toast } from "../../ui/atoms";
+import { Group, Row, RowFailed, settingsInputClass, Switch } from "../../views/settings/SettingsParts";
+import type { WeeklyReviewSettings, WeeklyReviewSummary } from "../../lib/weekly-review-wire";
+import { getReviewSettings, listReviews, putReviewSettings, reviewPath, startReview } from "./api";
+
+/** Monday first, as the hub numbers them (1 Monday … 7 Sunday). */
+const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
+
+export function ReviewSettings(_: ModuleSettingsProps) {
+  const [value, setValue] = useState<WeeklyReviewSettings | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    let live = true;
+    getReviewSettings().then((v) => { if (live) setValue(v); }, (e: unknown) => { if (live) setFailed(errorText(e)); });
+    return () => { live = false; };
+  }, [round]);
+
+  const save = async (next: WeeklyReviewSettings) => {
+    const before = value;
+    setValue(next); // shown at once; put back if the hub refuses it
+    setBusy(true);
+    try {
+      setValue(await putReviewSettings(next));
+    } catch (e) {
+      setValue(before);
+      toast(t("weekly-review.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <p className="mb-4 px-1 text-meta text-ink-2">{t("weekly-review.settings_intro")}</p>
+      {failed ? (
+        <Group title={t("weekly-review.settings_group")}>
+          <RowFailed text={t("weekly-review.load_failed", { error: failed })} retry={t("weekly-review.retry")} onRetry={() => { setFailed(null); setRound((n) => n + 1); }} />
+        </Group>
+      ) : !value ? (
+        <Loading />
+      ) : (
+        <>
+          <Group title={t("weekly-review.settings_group")} footer={t("weekly-review.enabled_hint")}>
+            <Row label={t("weekly-review.enabled")}>
+              <Switch on={value.enabled} disabled={busy} label={t("weekly-review.enabled")} onChange={(on) => void save({ ...value, enabled: on })} />
+            </Row>
+            <Row label={t("weekly-review.weekday")}>
+              <select className={settingsInputClass} value={value.weekday} disabled={busy || !value.enabled} aria-label={t("weekly-review.weekday")}
+                onChange={(e) => void save({ ...value, weekday: Number(e.target.value) })}>
+                {WEEKDAYS.map((d) => <option key={d} value={d}>{weekdayName(d)}</option>)}
+              </select>
+            </Row>
+            <Row label={t("weekly-review.time")}>
+              <input className={settingsInputClass} type="time" value={value.time} disabled={busy || !value.enabled} aria-label={t("weekly-review.time")}
+                onChange={(e) => { if (/^\d{2}:\d{2}$/.test(e.target.value)) void save({ ...value, time: e.target.value }); }} />
+            </Row>
+          </Group>
+          <Group title={t("weekly-review.sources_group")} footer={t("weekly-review.sources_hint")}>
+            <Row label={t("weekly-review.source_todos")} hint={t("weekly-review.source_todos_hint")}>
+              <Switch on={value.sources.todos} disabled={busy} label={t("weekly-review.source_todos")} onChange={(on) => void save({ ...value, sources: { ...value.sources, todos: on } })} />
+            </Row>
+            <Row label={t("weekly-review.source_assistant")} hint={t("weekly-review.source_assistant_hint")}>
+              <Switch on={value.sources.assistant} disabled={busy} label={t("weekly-review.source_assistant")} onChange={(on) => void save({ ...value, sources: { ...value.sources, assistant: on } })} />
+            </Row>
+            <Row label={t("weekly-review.source_conversations")} hint={t("weekly-review.source_conversations_hint")}>
+              <Switch on={value.sources.conversations} disabled={busy} label={t("weekly-review.source_conversations")} onChange={(on) => void save({ ...value, sources: { ...value.sources, conversations: on } })} />
+            </Row>
+            <Row label={t("weekly-review.source_agents")} hint={t("weekly-review.source_agents_hint")}>
+              <Switch on={value.sources.agents} disabled={busy} label={t("weekly-review.source_agents")} onChange={(on) => void save({ ...value, sources: { ...value.sources, agents: on } })} />
+            </Row>
+            <Row label={t("weekly-review.source_chats")} hint={t("weekly-review.source_chats_hint")}>
+              <Switch on={value.sources.chats} disabled={busy} label={t("weekly-review.source_chats")} onChange={(on) => void save({ ...value, sources: { ...value.sources, chats: on } })} />
+            </Row>
+            <Row label={t("weekly-review.source_knowledge")} hint={t("weekly-review.source_knowledge_hint")}>
+              <Switch on={value.sources.knowledge} disabled={busy} label={t("weekly-review.source_knowledge")} onChange={(on) => void save({ ...value, sources: { ...value.sources, knowledge: on } })} />
+            </Row>
+          </Group>
+        </>
+      )}
+      <PastReviews />
+    </div>
+  );
+}
+
+/** Review my week, then the kept reviews, newest first; each opens its presenter. */
+function PastReviews() {
+  const [list, setList] = useState<WeeklyReviewSummary[] | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [starting, setStarting] = useState(false);
+  useEffect(() => {
+    let live = true;
+    listReviews().then((v) => { if (live) setList(v.reviews ?? []); }, (e: unknown) => { if (live) setFailed(errorText(e)); });
+    return () => { live = false; };
+  }, [round]);
+  const start = async () => {
+    setStarting(true);
+    try {
+      const r = await startReview();
+      navigate(reviewPath(r.id));
+    } catch (e) {
+      toast(t("weekly-review.start_failed", { error: errorText(e) }), "error");
+    } finally {
+      setStarting(false);
+    }
+  };
+  return (
+    <Group title={t("weekly-review.past_group")} right={<Button tone="primary" icon="play" busy={starting} onClick={() => void start()}>{t("weekly-review.review_now")}</Button>}>
+      {failed ? (
+        <RowFailed text={t("weekly-review.load_failed", { error: failed })} retry={t("weekly-review.retry")} onRetry={() => { setFailed(null); setRound((n) => n + 1); }} />
+      ) : !list ? (
+        <div className="px-4 py-3"><Loading /></div>
+      ) : list.length === 0 ? (
+        <p className="px-4 py-3 text-meta text-ink-3">{t("weekly-review.none_yet")}</p>
+      ) : (
+        list.map((r) => (
+          <Row key={r.id} label={r.title} hint={rangeText(r.from, r.to)} onClick={() => navigate(reviewPath(r.id))}>
+            {r.state === "preparing" && <Pill tone="accent" size="sm">{t("weekly-review.state_preparing")}</Pill>}
+            {r.state === "failed" && <Pill tone="red" size="sm">{t("weekly-review.state_failed")}</Pill>}
+          </Row>
+        ))
+      )}
+    </Group>
+  );
+}
+
+/** Weekday d (1 Monday … 7 Sunday) in the interface language; 2024-01-01 was a Monday. */
+function weekdayName(d: number): string {
+  return new Intl.DateTimeFormat(formatLocale(), { weekday: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2024, 0, d)));
+}
+
+/** The window as its dates, the last inclusive (the day of its last instant: `to` is exclusive). */
+function rangeText(from: string, to: string): string {
+  const f = new Date(from);
+  const e = new Date(new Date(to).getTime() - 1);
+  if (Number.isNaN(f.getTime()) || Number.isNaN(e.getTime())) return "";
+  const day = new Intl.DateTimeFormat(formatLocale(), { month: "short", day: "numeric" });
+  return t("weekly-review.window", { from: day.format(f), to: day.format(e) });
+}

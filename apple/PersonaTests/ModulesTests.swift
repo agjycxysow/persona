@@ -15,7 +15,7 @@ struct ModulesTests {
     @Test func theListRegistersWithoutProblems() {
         let all = ModuleRegistry<PersonaHostApp>(modules: Modules.builtIn, isEnabled: { _ in true })
         #expect(all.problems.isEmpty)
-        #expect(all.active.map(\.id) == ["glasses", "screen-share", "health", "voice"])
+        #expect(all.active.map(\.id) == ["glasses", "screen-share", "health", "voice", "weekly-review"])
         #expect(Modules.registry.problems.isEmpty)
     }
 

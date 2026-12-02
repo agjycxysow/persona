@@ -27,10 +27,16 @@ func (m *Manager) StartPrepare(udid string) error {
 		return err
 	}
 	return m.startJob("prepare", udid, func(ctx context.Context, step func(string, string)) error {
-		ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
+		pctx, cancel := context.WithTimeout(ctx, prepareTimeout)
 		defer cancel()
 		step("mounting the developer disk image", StagePrepare)
-		if _, err := m.Call(ctx, udid, opMountDDI, json.RawMessage(`{}`)); err != nil {
+		if _, err := m.Call(pctx, udid, opMountDDI, json.RawMessage(`{}`)); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if pctx.Err() != nil {
+				return pctx.Err()
+			}
 			return err
 		}
 		rec, err := m.store.Load(udid)

@@ -1072,8 +1072,8 @@ func TestInboxReplyPolicyMirroredSendChecksRecipientBindingLegacySchema(t *testi
 			} else {
 				_, err = h.replyInboxChecked(t.Context(), it.ID, text, "synthetic-target-direct", false, nil, nil)
 			}
-			if !errors.Is(err, errSuggestionStale) {
-				t.Fatalf("mirror authorized a changed recipient: %v", err)
+			if !errors.Is(err, errReplyTargetChanged) {
+				t.Fatalf("changed recipient should report a reply target conflict: %v", err)
 			}
 			if len(lark.got) != 0 {
 				t.Fatalf("changed recipient received the approved text: %+v", lark.got)
@@ -2789,4 +2789,29 @@ func TestInboxReplyPolicyDraftAndRetryGates(t *testing.T) {
 			t.Fatalf("expected 409 reply_policy_blocked on retry, got status=%d code=%q err=%v", status, code, err)
 		}
 	})
+}
+
+func TestInboxReplyPolicyRecoveredQueueUsesSelectedActivity(t *testing.T) {
+	model, calls := replyPolicyClassifierModel(t, func(_ int, _, _ string, _ *http.Request) (int, string) {
+		return http.StatusOK, `{"category":"external_public","reason":"owner only"}`
+	})
+	cfg := assistantwire.InboxReplyPolicyConfig{Enabled: true}
+	h, _ := newReplyPolicyHub(t, cfg, model)
+	selected := replyPolicyTestItem("lark:recovered:1", "1", "Selected recovered request")
+	unrelated := replyPolicyTestItem("lark:unrelated:1", "2", "Unrelated request")
+	h.inbox.mu.Lock()
+	h.inbox.items[selected.ID] = selected
+	h.inbox.items[unrelated.ID] = unrelated
+	h.inbox.mu.Unlock()
+
+	policy := compileReplyPolicy(cfg)
+	only := []inboxMove{{selected.ID, selected.Last}, {unrelated.ID, "obsolete"}}
+	h.gateReplyPolicyQueue(context.Background(), policy, time.Time{}, only...)
+	writes := h.inbox.escalateWithPolicy(time.Time{}, time.Now(), policy, only...)
+	if calls() != 1 || selected.ReplyPolicy == nil || unrelated.ReplyPolicy != nil {
+		t.Fatalf("classification escaped the selected activity: calls=%d selected=%v unrelated=%v", calls(), selected.ReplyPolicy, unrelated.ReplyPolicy)
+	}
+	if len(writes) != 0 || selected.Agent != nil || unrelated.Agent != nil {
+		t.Fatal("policy-blocked recovery or unrelated activity was escalated")
+	}
 }

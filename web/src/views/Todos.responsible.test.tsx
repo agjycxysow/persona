@@ -119,8 +119,8 @@ describe("a to-do's responsible party (#12712)", () => {
     expect(rowResp?.dataset.kind).toBe("session");
     expect(row!.textContent).not.toContain("尚未交给 Agent");
 
-    const detailResp = document.querySelector<HTMLElement>("[data-testid=todo-detail-responsible]");
-    expect(detailResp?.textContent).toContain("deploy-watch");
+    // the page names it in its own section, not again under the title (D-6)
+    expect(document.querySelector("[data-testid=todo-detail-responsible]")).toBeNull();
 
     const section = document.querySelector<HTMLElement>("[data-testid=todo-responsible-section]");
     expect(section).toBeTruthy();

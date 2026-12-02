@@ -159,10 +159,31 @@ describe("a to-do's decisions", () => {
     expect(rows()).toBe(0);
   });
 
-  it("offer no fold-all button while there is nothing to fold", async () => {
+  it("draw no section while there is none, only a \"+\" chip that records the first, and then the section", async () => {
     await open("t3");
-    expect(section().textContent).toContain(t("todos.decisions_empty"));
-    expect(fold()).toBeNull();
+    expect(document.querySelector("[data-testid=todo-decisions]")).toBeNull();
+    const chip = document.querySelector<HTMLButtonElement>("[data-testid=todo-add-chip-decision]");
+    expect(chip?.textContent).toBe(t("todos.detail_add_decision"));
+    expect(chip?.closest("[data-testid=todo-detail-add-chips]")).toBeTruthy();
+    // the explanation the empty section showed is the chip's tip
+    expect(document.getElementById(chip!.getAttribute("aria-describedby")!)?.textContent).toBe(t("todos.decisions_empty"));
+    await click(chip);
+    const dialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+    expect(dialog).toBeTruthy();
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    for (const [id, value] of [["decision-question", "Which drive?"], ["decision-choice", "The larger one"]]) {
+      const input = dialog.querySelector<HTMLInputElement>(`#${id}`)!;
+      await act(async () => {
+        set.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await act(async () => dialog.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(rows()).toBe(1);
+    expect(section().textContent).toContain("Which drive?");
+    expect(section().textContent).toContain(t("todos.decisions_section", { count: 1 }));
+    expect(document.querySelector("[data-testid=todo-add-chip-decision]")).toBeNull();
   });
 
   it("start at the first five on another to-do, whatever the last one showed", async () => {

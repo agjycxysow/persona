@@ -166,7 +166,7 @@ export struct KnowledgeRecordingView {
           Text(ask.question).fontSize(15).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
           Text(ask.answer || tr(ask.state==='failed' ? 'phone_meeting_no_answer' : 'pending')).fontSize(15).fontColor(Colors.secondary)
         }.width('100%').alignItems(HorizontalAlign.Start).id('recordings.room.answer.'+ask.id)
-      },(ask:MeetingAsk)=>JSON.stringify([ask.id,ask.state,ask.answer]))
+      },(ask:MeetingAsk)=> ask.id + ':' + ask.state + ':' + ask.answer)
       if (this.model.captureState==='recording') Row({space:6}) {
         TextInput({text:this.roomQuestion,placeholder:tr('phone_meeting_question')}).layoutWeight(1)
           .onChange((v:string)=>this.roomQuestion=v).id('recordings.room.question')

@@ -7,7 +7,7 @@ const NEIGHBORS = 4;
 
 /** A rail owns one cache per history. Only missing positions near an explicitly previewed tick are requested. */
 export function useInputPreviews(mid: string, sid: string, scope: string, index: UserInputIndex | null,
-  ticks: NavRailTick[], historyChanged: () => void) {
+  ticks: NavRailTick[], historyChanged: () => void, highlights = false) {
   const history = index?.history;
   const cache = useMemo(() => ({
     resolved: new Map<string, UserInputPosition | undefined>(),
@@ -37,7 +37,7 @@ export function useInputPreviews(mid: string, sid: string, scope: string, index:
     }
     changed();
     try {
-      const results = await readInputPreviews(mid, sid, positions, index.history, request.signal);
+      const results = await readInputPreviews(mid, sid, positions, index.history, request.signal, highlights);
       if (request.signal.aborted || cache.unavailable) return;
       if (results === "unsupported" || results === "stale") {
         cache.unavailable = true;

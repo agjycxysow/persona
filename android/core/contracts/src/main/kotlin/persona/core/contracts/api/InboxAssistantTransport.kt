@@ -21,6 +21,12 @@ interface InboxAssistantTransport {
     val scope: String
     val replyImages: ReplyImageSource? get() = null
     suspend fun inbox(): JsonObject
+    /**
+     * The list asked with `since` (docs/protocol/protocol.md "Inbox delta"): with a `cursor` the answer names, either the
+     * whole list or, with `delta`, only the items added or changed since the list [since] names and the ones `removed`.
+     * "0" names no list. A transport or hub without deltas answers the whole list with no cursor.
+     */
+    suspend fun inbox(since: String): JsonObject = inbox()
     /** One item by its hub id, including a done item the list no longer carries; 404 means it does not exist. */
     suspend fun item(itemId: String): JsonObject = throw UnsupportedOperationException("Inbox item lookup unavailable")
     suspend fun larkConversations(cursor: String? = null): JsonObject = throw UnsupportedOperationException("Conversation metadata unavailable")

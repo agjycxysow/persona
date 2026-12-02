@@ -37,16 +37,10 @@ struct ContextUsageTests {
         #expect(ContextUsage(nil) == nil)
     }
 
-    @Test func shortNumbers() {
-        #expect(ContextUsage.short(172_000) == "172K")
-        #expect(ContextUsage.short(1_000_000) == "1M")
-        #expect(ContextUsage.short(1_260_000) == "1.3M")
-        #expect(ContextUsage.short(800) == "800")
-        // Values that round up to the next unit move to it.
-        #expect(ContextUsage.short(999) == "999")
-        #expect(ContextUsage.short(999_499) == "999K")
-        #expect(ContextUsage.short(999_500) == "1M")
-        #expect(ContextUsage.short(999_600) == "1M")
-        #expect(ContextUsage.short(1_960_000) == "2M")
+    /// The token counts read as every token count does (`TokenFormat.count`, spec/fixtures/token-count).
+    @Test func detailSaysTheTokens() {
+        #expect(ContextUsage(tokens: 172_000, window: 200_000)?.detail == "172K / 200K")
+        #expect(ContextUsage(tokens: 800, window: 1_000_000)?.detail == "800 / 1M")
+        #expect(ContextUsage(tokens: 999_600, window: 1_260_000)?.detail == "1M / 1.26M")
     }
 }

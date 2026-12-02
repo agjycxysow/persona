@@ -76,7 +76,7 @@ export struct PhoneFirstRun {
   actions() {
     this.shortcut('other', $r('sys.symbol.keyboard'), () => this.onManual())
     this.shortcut('help', $r('sys.symbol.questionmark_circle'), () => this.help())
-    this.shortcut('demo', $r('sys.symbol.play_circle_fill'), () => this.onDemo())
+    this.shortcut('demo', $r('sys.symbol.play_circle'), () => this.onDemo())
   }
 
   @Builder

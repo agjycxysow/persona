@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_labs_intro">体验仍在完善中的新功能，或在稳定版与新版体验之间自由切换。若使用不习惯，随时回到此处切回默认选项即可。</string>
+    <string name="settings_labs_scope_note">下方每一项都会说明适用范围与无损回退方式。</string>
+    <string name="settings_labs_section_assistant">%1$s 的实验功能</string>
+    <string name="settings_labs_section_device">本设备</string>
+    <string name="settings_labs_assistant_scope_caption">同步到当前选中助手，在所有设备上生效。随时可无损切换回默认设置。</string>
+    <string name="settings_labs_device_scope_caption">仅对本设备生效，随时关闭即可恢复。</string>
+    <string name="settings_labs_integrations_v2_title">统一集成与扩展</string>
+    <string name="settings_labs_integrations_v2_subtitle">默认开启。在同一页面管理连接器、渠道、收件箱来源与扩展；随时关闭即可恢复原四个独立入口，数据完整保留。</string>
+    <string name="settings_labs_todos_v2_title">新版待办与任务</string>
+    <string name="settings_labs_todos_v2_subtitle">默认开启。为当前助手启用新版待办与任务流；随时关闭即可无损返回旧版，所有数据完整保留。</string>
+    <string name="settings_labs_timeline_highlights_title">对话时间轴区分重要轮次</string>
+    <string name="settings_labs_timeline_highlights_subtitle">默认关闭。在对话时间轴上突出显示待确认、出错、已收藏、确认点与成果交付轮次；随时关闭即可恢复，不影响对话历史。</string>
+    <string name="settings_labs_agents_highlights_title">Agents 推荐视图（Highlights）</string>
+    <string name="settings_labs_agents_highlights_subtitle">默认关闭。在 Agent 列表首位增加「推荐」视图，按需要你、近期活跃、置顶与进行中工作排序；随时关闭即可隐藏，会话完整保留。</string>
+    <string name="settings_labs_unsupported">请更新当前助手以使用此设置。</string>
+    <string name="settings_labs_saved">已保存，更改已立即应用到当前助手。</string>
+    <string name="settings_labs_conflict">此设置已在其他设备上更改，已刷新并显示 Hub 上的最新状态。</string>
+    <string name="settings_labs_save_failed">未能保存此设置，请重试。</string>
+    <string name="settings_labs_save_unconfirmed">助手未确认本次更改，已刷新为 Hub 最新状态。</string>
+    <string name="settings_labs_load_failed">未能加载助手实验功能。</string>
+    <string name="settings_labs_retry">重试</string>
+    <string name="settings_labs_demo_notice">演示模式下助手实验功能为只读预览，连接 Hub 后可切换。</string>
+    <string name="settings_labs_assistant_offline">%1$s 当前离线，重新连接后可查看或更改其实验功能。</string>
+</resources>

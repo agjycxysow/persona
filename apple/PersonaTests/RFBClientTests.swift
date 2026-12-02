@@ -169,6 +169,35 @@ struct RFBClientTests {
         #expect(await seen.snapshot.states.contains(.refused("Authentication failed")))
     }
 
+    /// VNC Authentication (type 2, #18142), a Linux desktop's VNC server's default: the challenge answered with the
+    /// password under DES as openssl computes it (key "secret", bits of each byte reversed); the account is never sent.
+    @Test func vncAuthenticationAnswersTheChallenge() async throws {
+        let challenge = [UInt8](0..<16)
+        #expect(try RFBAuth.vncResponse(challenge: challenge, password: "secret") == hex("ee22539f33a5983ec12f9c2edbc995dd"))
+        #expect(try RFBAuth.vncResponse(challenge: challenge, password: "secretXXlonger") == RFBAuth.vncResponse(challenge: challenge, password: "secretXX"),
+                "only the first 8 bytes count")
+        #expect(throws: RFBAuth.Failure.crypto) { try RFBAuth.vncResponse(challenge: [1, 2, 3], password: "x") }
+        #expect(RFBAuth.reversedBits(0x01) == 0x80 && RFBAuth.reversedBits(0x73) == 0xce)
+
+        // TigerVNC offers VeNCrypt and VNC Authentication over 3.8: VeNCrypt is taken first, as before; with VNC
+        // Authentication alone the client answers it, then reads the server's result.
+        let script: [[UInt8]] = [Array("RFB 003.008\n".utf8), [1, 2], challenge,
+                                 RFBAuth.be32(1) + RFBAuth.be32(21) + Array("Authentication failed".utf8)]
+        let t = ScriptedTransport(script)
+        let seen = Seen()
+        let client = RFBClient(transport: t) { await seen.asked(); return .init(account: "", password: "secret") }
+        client.onState = { s in Task { await seen.state(s) } }
+        client.start()
+        try await seen.until { $0.ended }
+        #expect(t.sent[1] == [2], "VNC Authentication out of what the server offers")
+        #expect(t.sent[2] == hex("ee22539f33a5983ec12f9c2edbc995dd"), "16 bytes: the answer, no account")
+        #expect(await seen.snapshot.asked == 1)
+        #expect(await seen.snapshot.states.contains(.refused("Authentication failed")))
+        #expect(RFBAuth.preferred.first == RFBAuth.ard && RFBAuth.preferred.firstIndex(of: RFBAuth.veNCrypt)! < RFBAuth.preferred.firstIndex(of: RFBAuth.vncAuth)!,
+                "a Mac that also offers VNC Authentication still signs in with ARD")
+        #expect(Set(RFBAuth.preferred.map(Int.init)) == MachineDesktop.signInTypes, "the machine page's decision follows the client")
+    }
+
     /// DesktopSize (-223) mid-session (#2372): the framebuffer takes the new size, onResize says so before the frame
     /// drawn at it, and a later update draws on the new screen; the session keeps its pointer on that screen.
     @Test func desktopSizeMidSession() async throws {

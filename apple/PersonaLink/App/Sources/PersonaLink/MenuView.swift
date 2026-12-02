@@ -30,23 +30,41 @@ struct MenuView: View {
                         NSApp.activate(ignoringOtherApps: true)
                     }
                 }
+                if model.serviceRequiresApproval {
+                    MenuRow(title: linkText("Open Login Items Settings…"), symbol: "gearshape") {
+                        model.openLoginItemsSettings()
+                    }
+                }
                 if !model.serviceInstalled {
                     MenuRow(title: linkText("Install Background Service"), symbol: "square.and.arrow.down", disabled: model.serviceBusy) {
                         Task { await model.installService() }
                     }
                 } else if model.look == .down || model.look == .nodeMissing {
-                    MenuRow(title: linkText("Restart Background Service"), symbol: "arrow.counterclockwise", disabled: model.serviceBusy) {
-                        Task { await model.restartService() }
+                    if !model.serviceRequiresApproval {
+                        MenuRow(title: linkText("Restart Background Service"), symbol: "arrow.counterclockwise", disabled: model.serviceBusy) {
+                            Task { await model.restartService() }
+                        }
                     }
                 } else if let node = model.nodeService, !node.installed {
-                    MenuRow(title: linkText("Install the Local node Service"), symbol: "square.and.arrow.down") {
+                    MenuRow(title: linkText("Install the Local node Service"), symbol: "square.and.arrow.down", disabled: model.serviceBusy) {
                         Task { await model.installNode() }
                     }
                 }
-                ForEach([model.serviceNote, model.nodeNote].compactMap { $0 }, id: \.self) { note in
+                ForEach([model.serviceNote, model.nodeNote, model.updateNote].compactMap { $0 }, id: \.self) { note in
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 32).padding(.trailing, 8)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                }
+                if model.updaterConfigured {
+                    MenuRow(title: linkText("Check for Updates…"), symbol: "arrow.down.circle", disabled: !model.canCheckForUpdates) {
+                        model.checkForUpdates()
+                    }
+                    MenuRow(
+                        title: linkText("Install Updates Automatically"),
+                        symbol: model.automaticallyUpdates ? "checkmark.square" : "square"
+                    ) {
+                        model.setAutomaticallyUpdates(!model.automaticallyUpdates)
+                    }
                 }
                 MenuRow(title: linkText("Open Log Folder"), symbol: "folder") { model.openLogs() }
                 LoginRow(model: model)
@@ -219,9 +237,14 @@ struct StatusBlock: View {
                 out.append(Line(symbol: "checkmark.circle", text: linkText("The local node is online"), tint: .green))
             case "offline":
                 // The first line says it: what is wrong is on this computer, not the link.
-                out[0] = Line(symbol: "exclamationmark.triangle", text: linkText("The Persona service on this computer isn't running"), primary: true, tint: .orange)
-                out.insert(Line(symbol: "info.circle", text: linkText("Connected to the hub, but the hub can't use this computer: click “Restart Background Service” below")), at: 1)
-                if let e = s.nodeError, !e.isEmpty { out.append(Line(symbol: "info.circle", text: e)) }
+                if model.serviceSnapshot.node == .requiresApproval {
+                    out[0] = Line(symbol: "exclamationmark.shield", text: linkText("The Persona service on this computer needs approval"), primary: true, tint: .orange)
+                    out.insert(Line(symbol: "info.circle", text: linkText("Allow Persona Link in System Settings › General › Login Items, then it starts automatically.")), at: 1)
+                } else {
+                    out[0] = Line(symbol: "exclamationmark.triangle", text: linkText("The Persona service on this computer isn't running"), primary: true, tint: .orange)
+                    out.insert(Line(symbol: "info.circle", text: linkText("Connected to the hub, but the hub can't use this computer: click “Restart Background Service” below")), at: 1)
+                    if let e = s.nodeError, !e.isEmpty { out.append(Line(symbol: "info.circle", text: e)) }
+                }
             default:
                 out.append(Line(symbol: "ellipsis.circle", text: linkText("The hub is connecting to the local node…")))
             }
@@ -269,6 +292,10 @@ extension StatusBlock {
             out.append(Line(symbol: "info.circle", text: linkText("Click “Install Background Service”. It starts when you log in and keeps this Mac connected.")))
             return out
         }
+        if model.serviceRequiresApproval {
+            return [Line(symbol: "exclamationmark.shield", text: linkText("Background service needs approval"), primary: true, tint: .orange),
+                    Line(symbol: "info.circle", text: linkText("Allow Persona Link in System Settings › General › Login Items, then it starts automatically."))]
+        }
         return [Line(symbol: "exclamationmark.octagon", text: linkText("The background service isn't running"), primary: true, tint: .red),
                 Line(symbol: "info.circle", text: linkText("Click “Restart Background Service”. Its log is in the log folder."))]
     }
@@ -284,8 +311,13 @@ extension StatusBlock {
         }
         var node: [Line] = []
         if s.node == "offline" {
-            node.append(Line(symbol: "exclamationmark.triangle", text: linkText("The hub connected in, but the local node isn't running"), tint: .orange))
-            if let e = s.nodeError, !e.isEmpty { node.append(Line(symbol: "info.circle", text: e)) }
+            if model.serviceSnapshot.node == .requiresApproval {
+                node.append(Line(symbol: "exclamationmark.shield", text: linkText("The Persona service on this computer needs approval"), tint: .orange))
+                node.append(Line(symbol: "info.circle", text: linkText("Allow Persona Link in System Settings › General › Login Items, then it starts automatically.")))
+            } else {
+                node.append(Line(symbol: "exclamationmark.triangle", text: linkText("The hub connected in, but the local node isn't running"), tint: .orange))
+                if let e = s.nodeError, !e.isEmpty { node.append(Line(symbol: "info.circle", text: e)) }
+            }
         }
         switch s.state {
         case "connected":

@@ -242,7 +242,8 @@ class Case(unittest.TestCase):
     def holds(self, definition, sample, where):
         schema = DOC["$defs"][definition]
         self.assertEqual(VALIDATOR.errors(schema, sample, SCHEMA), [], where)
-        self.assertEqual(wire.walk(DOC, schema, sample, "$", set()), [], "%s: fields the schema lacks" % where)
+        self.assertEqual(wire.walk(VALIDATOR, SCHEMA, schema, sample, "$", {SCHEMA: set()}),
+                         [], "%s: fields the schema lacks" % where)
         if definition == "TodoSummary":  # the validator reads no format: every time is RFC 3339 as Go writes it
             times = [sample.get(k) for k in ("since", "next_change_at", "inactive")]
             times += [a.get(k) for a in sample.get("asks", []) for k in ("default_at", "round")]

@@ -10,30 +10,21 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.core.content.FileProvider
 import persona.core.contracts.ImageLimits
@@ -61,7 +52,6 @@ typealias ComposerAttachmentUpload = suspend (ChatComposerService, SessionKey, C
 /** How long an upload waits for the hub connection to be ready again before it fails (a setting, not measured). */
 internal const val UPLOAD_READY_WAIT_MILLIS = 15_000L
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun ChatComposer(
     session: SessionKey,
@@ -285,7 +275,7 @@ fun ChatComposer(
         try { action() } catch (_: Exception) { onNotice(resources.getString(R.string.chat_composer_picker_failed)) }
     }
 
-    // A picture on the clipboard, offered over the focused composer on Glass (iOS PasteImageChip): Paste copies it in as a photo.
+    // A picture on the clipboard, offered over the focused composer (iOS PasteImageChip): Paste or Ctrl/Meta+V copies it in as a photo.
     val clipboardImages = rememberClipboardImages(state.focused)
     fun pasteImages() {
         val clip = runCatching { clipboardImages.clipboard?.primaryClip }.getOrNull()
@@ -400,7 +390,7 @@ fun ChatComposer(
     if (AdaptiveProbe.enabled) {
         AdaptiveComposerProbe(adaptiveProbePage, state.value, state.attachments.map { it.id to it.uploadState.name }, state.draftLoaded)
     }
-    LaunchedEffect(state.focusRequest) { if (state.focusRequest > 0) focusRequester.requestFocus() }
+    LaunchedEffect(state, state.focusRequest) { if (state.focusRequest > 0) focusRequester.requestFocus() }
     // A read-only session (enabled = false) offers nothing to type with: no +, no mic, no "/" list, no send.
     // The main conversation's /clear (#5100, guarded by #18013): offered while it works too; risky clears ask first.
     val mainClear = LocalMainChatClear.current?.takeIf { enabled }
@@ -594,86 +584,54 @@ fun ChatComposer(
             )
         },
         accessory = {
-            CompactAccessoryStack(gap = Tokens.Space.xs) {
-                dictate?.let { DictationStatus(it) }
-                if (state.oldVersion) Text(stringResource(R.string.chat_composer_old_version), style = PersonaTheme.type.caption,
-                    color = PersonaTheme.palette.cautionText)
-                if (PersonaTheme.style == AppStyle.Glass && enabled && !sending && service != null && state.focused && clipboardImages.offered)
-                    PasteImageChip(onPaste = ::pasteImages, onDismiss = clipboardImages::dismiss)
-                ComposerAttachmentPreviews(state, service, sending, enabled, onEdit = ::editPhoto)
-                if (fullToolbar && (hintChips != null || modeHint != null)) {
-                    ComposerMetaStrip {
-                        hintChips?.invoke(this)
-                        modeHint?.let {
-                            ComposerMetaChip(
-                                text = it,
-                                icon = PhIcons.SlidersHorizontal,
-                                modifier = Modifier.testTag("chat-composer-mode-hint"),
-                                onClick = onPermissions?.takeIf { enabled },
-                            )
-                        }
-                    }
-                }
-                if (fullToolbar && accessory != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) { accessory.invoke(this) }
-                }
-                if (working && hasContent && enabled) Text(stringResource(R.string.chat_composer_will_queue), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
-                ComposerSuggestions(slashItems,
-                    onPick = { row ->
-                        when {
-                            row.key.startsWith("saved:") -> saved.firstOrNull { "saved:${it.id}" == row.key }?.let { state.fillSavedPrompt(it.text) }
-                            row.key.startsWith("extension:") -> quick.firstOrNull { "extension:${it.extension}/${it.id}" == row.key }?.let { state.fillQuickPrompt(it) }
-                            else -> suggestions.firstOrNull { it.word == row.key }?.let(::pick)
-                        }
-                    },
-                    modifier = Modifier.padding(vertical = Tokens.Space.xs))
-                // The @ menu: Persona's open tasks, files this chat used, the session folder's entries, then other sessions; a word
-                // that matches nothing says so. On Glass it grows in and out in iOS's state motion, rising from the field, as the
-                // lines over New chat's composer step aside for it (`NeedsStepAside`).
-                Column(Modifier.fillMaxWidth().then(if (PersonaTheme.style == AppStyle.Glass && !PersonaTheme.reduceMotion)
-                    Modifier.animateContentSize(PersonaTheme.motion.enter(), Alignment.BottomStart) else Modifier)) {
-                    ComposerSuggestions(mentionItems, onPick = ::pickMention, modifier = Modifier.padding(vertical = Tokens.Space.xs))
-                    if (mention != null && mentionItems.isEmpty()) Text(stringResource(when {
-                            browsing.reading -> R.string.chat_mention_reading_folder
-                            browsing.browse != null -> R.string.chat_mention_no_match_folder
-                            else -> R.string.chat_mention_no_match
-                        }), Modifier.padding(vertical = Tokens.Space.xs), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
-                }
-                hint?.let { Text(it.text, style = PersonaTheme.type.caption, color = if (it.missing) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2) }
-            }
+            ChatComposerAccessory(
+                dictation = dictate,
+                state = state,
+                service = service,
+                sending = sending,
+                enabled = enabled,
+                clipboardImages = clipboardImages,
+                onPasteImages = { pasteImages() },
+                onEditPhoto = ::editPhoto,
+                fullToolbar = fullToolbar,
+                hintChips = hintChips,
+                modeHint = modeHint,
+                onPermissions = onPermissions,
+                accessory = accessory,
+                working = working,
+                hasContent = hasContent,
+                slashItems = slashItems,
+                saved = saved,
+                quick = quick,
+                suggestions = suggestions,
+                onPick = ::pick,
+                mentionItems = mentionItems,
+                onPickMention = ::pickMention,
+                mention = mention,
+                browsing = browsing,
+                hint = hint,
+            )
         },
     ) {
         ReadingContent {
-            val sendFlight = LocalChatSendFlight.current
-            BasicTextField(state.value, { state.beginEdit(); state.value = it },
-                modifier = Modifier.fillMaxWidth().then(if (AdaptiveProbe.enabled) Modifier.semantics { testTagsAsResourceId = true }
-                    .testTag("chat-composer-field") else Modifier)
-                    .then(if (offersExpand) Modifier.padding(end = ComposerExpandInset) else Modifier)
-                    .then(
-                        if (sendFlight != null) Modifier.onGloballyPositioned { coords ->
-                            if (coords.isAttached) sendFlight.reportSourceBounds(coords.boundsInRoot())
-                        } else Modifier,
-                    )
-                    .focusRequester(focusRequester).onFocusChanged {
-                        state.focused = it.isFocused
-                        if (AdaptiveProbe.enabled) AdaptiveProbe.publishComposerFocus(adaptiveProbePage, it.isFocused)
-                    },
-                maxLines = growLines, onTextLayout = {
-                    lineCount = it.lineCount
-                    sendFlight?.reportComposerLineCount(it.lineCount)
-                },
-                enabled = enabled, textStyle = PersonaTheme.type.body.copy(color = PersonaTheme.palette.ink),
-                cursorBrush = SolidColor(PersonaTheme.palette.ink),
-                decorationBox = { field ->
-                    Box {
-                        if (state.value.text.isEmpty()) InterfaceContent {
-                            Text(if (working && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
-                                style = PersonaTheme.type.body, color = PersonaTheme.palette.ink3, maxLines = if (wrapPlaceholder) growLines else if (compactShell) 1 else 2,
-                                overflow = TextOverflow.Ellipsis)
-                        }
-                        field()
-                    }
-                })
+            ComposerTextField(
+                state = state,
+                enabled = enabled,
+                canSend = canSend,
+                hasContent = hasContent,
+                blocked = blockedLabel != null,
+                offersExpand = offersExpand,
+                growLines = growLines,
+                placeholder = if (working && enabled && !homeAssistant) stringResource(R.string.chat_composer_placeholder_working) else composerPlaceholder,
+                placeholderMaxLines = if (wrapPlaceholder) growLines else if (compactShell) 1 else 2,
+                adaptiveProbePage = adaptiveProbePage,
+                focusRequester = focusRequester,
+                canPasteImage = enabled && !sending && service != null,
+                clipboardImages = clipboardImages,
+                onLineCount = { lineCount = it },
+                onSend = { send() },
+                onPasteImages = { pasteImages() },
+            )
         }
         if (offersExpand) ComposerExpandButton(expanded = false, onClick = { expandedEditor = true }, modifier = Modifier.align(Alignment.TopEnd))
     }
@@ -693,6 +651,83 @@ fun ChatComposer(
         onCommand(SlashCommand.CLEAR)
     }
     if (cameraDenied) ChatComposerCameraDialog(onDismiss = { cameraDenied = false })
+}
+
+@Composable
+private fun ChatComposerAccessory(
+    dictation: DictationControl?,
+    state: ChatComposerState,
+    service: ChatComposerService?,
+    sending: Boolean,
+    enabled: Boolean,
+    clipboardImages: ClipboardImages,
+    onPasteImages: () -> Unit,
+    onEditPhoto: (ComposerAttachment) -> Unit,
+    fullToolbar: Boolean,
+    hintChips: (@Composable FlowRowScope.() -> Unit)?,
+    modeHint: String?,
+    onPermissions: (() -> Unit)?,
+    accessory: (@Composable ColumnScope.() -> Unit)?,
+    working: Boolean,
+    hasContent: Boolean,
+    slashItems: List<ComposerSuggestion>,
+    saved: List<persona.core.contracts.api.SavedPrompt>,
+    quick: List<persona.core.contracts.api.ExtensionQuickPrompt>,
+    suggestions: List<SlashCommand>,
+    onPick: (SlashCommand) -> Unit,
+    mentionItems: List<ComposerSuggestion>,
+    onPickMention: (ComposerSuggestion) -> Unit,
+    mention: MentionToken?,
+    browsing: MentionListing,
+    hint: LoopHint?,
+) {
+    CompactAccessoryStack(gap = Tokens.Space.xs) {
+        dictation?.let { DictationStatus(it) }
+        if (state.oldVersion) Text(stringResource(R.string.chat_composer_old_version), style = PersonaTheme.type.caption,
+            color = PersonaTheme.palette.cautionText)
+        if (enabled && !sending && service != null && state.focused && clipboardImages.offered)
+            PasteImageChip(onPaste = onPasteImages, onDismiss = clipboardImages::dismiss)
+        ComposerAttachmentPreviews(state, service, sending, enabled, onEdit = onEditPhoto)
+        if (fullToolbar && (hintChips != null || modeHint != null)) {
+            ComposerMetaStrip {
+                hintChips?.invoke(this)
+                modeHint?.let {
+                    ComposerMetaChip(
+                        text = it,
+                        icon = PhIcons.SlidersHorizontal,
+                        modifier = Modifier.testTag("chat-composer-mode-hint"),
+                        onClick = onPermissions?.takeIf { enabled },
+                    )
+                }
+            }
+        }
+        if (fullToolbar && accessory != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) { accessory.invoke(this) }
+        }
+        if (working && hasContent && enabled) Text(stringResource(R.string.chat_composer_will_queue), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+        ComposerSuggestions(slashItems,
+            onPick = { row ->
+                when {
+                    row.key.startsWith("saved:") -> saved.firstOrNull { "saved:${it.id}" == row.key }?.let { state.fillSavedPrompt(it.text) }
+                    row.key.startsWith("extension:") -> quick.firstOrNull { "extension:${it.extension}/${it.id}" == row.key }?.let { state.fillQuickPrompt(it) }
+                    else -> suggestions.firstOrNull { it.word == row.key }?.let(onPick)
+                }
+            },
+            modifier = Modifier.padding(vertical = Tokens.Space.xs))
+        // The @ menu: Persona's open tasks, files this chat used, the session folder's entries, then other sessions; a word
+        // that matches nothing says so. On Glass it grows in and out in iOS's state motion, rising from the field, as the
+        // lines over New chat's composer step aside for it (`NeedsStepAside`).
+        Column(Modifier.fillMaxWidth().then(if (PersonaTheme.style == AppStyle.Glass && !PersonaTheme.reduceMotion)
+            Modifier.animateContentSize(PersonaTheme.motion.enter(), Alignment.BottomStart) else Modifier)) {
+            ComposerSuggestions(mentionItems, onPick = onPickMention, modifier = Modifier.padding(vertical = Tokens.Space.xs))
+            if (mention != null && mentionItems.isEmpty()) Text(stringResource(when {
+                    browsing.reading -> R.string.chat_mention_reading_folder
+                    browsing.browse != null -> R.string.chat_mention_no_match_folder
+                    else -> R.string.chat_mention_no_match
+                }), Modifier.padding(vertical = Tokens.Space.xs), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+        }
+        hint?.let { Text(it.text, style = PersonaTheme.type.caption, color = if (it.missing) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2) }
+    }
 }
 
 @Composable

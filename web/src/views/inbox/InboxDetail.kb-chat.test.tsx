@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // An Inbox item opens its chat's knowledge page (#15356): the item's own read names the chat (kb_chat), and
-// "Knowledge page" goes to /kb/chats/<id>; an item whose read names none, an item of another assistant than the
-// knowledge pages read, and an item with no chat at all show no such button. The hub is faked; the data made up.
+// "Knowledge page" (a row of the item's ⋯ since the quick actions, 2026-12) goes to /kb/chats/<id>; an item whose read
+// names none, an item of another assistant than the knowledge pages read, and an item with no chat at all show no
+// such row. The hub is faked; the data made up.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -57,13 +58,20 @@ afterEach(async () => {
 const flush = async () => {
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 };
-const kbButton = () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-kb-chat"]');
+const kbButton = () => {
+  const more = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inbox-inboxdetail.more")}"]`)!;
+  act(() => more.click());
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((r) => r.textContent?.includes(t("inbox-inboxdetail.open_kb_chat"))) ?? null;
+  if (!row) act(() => more.click());
+  return row;
+};
 
 it("opens the chat's knowledge page from an item its read names it for", async () => {
   await act(async () => root.render(<InboxDetail item={item("larkx:c1:1")} loaded />));
   await flush();
-  expect(kbButton()?.textContent).toBe(t("inbox-inboxdetail.open_kb_chat"));
-  act(() => kbButton()!.click());
+  const row = kbButton();
+  expect(row?.textContent).toContain(t("inbox-inboxdetail.open_kb_chat"));
+  act(() => row!.click());
   expect(location.pathname).toBe("/kb/chats/larkx-c1");
   // asked once per item
   await act(async () => root.render(<InboxDetail item={{ ...item("larkx:c1:1"), preview: "newer" }} loaded />));

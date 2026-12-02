@@ -112,7 +112,6 @@
     <string name="assistant_empty_detail">メッセージを送って、Personaと話してみましょう。</string>
     <string name="assistant_no_match">一致するチャットはありません</string>
     <string name="assistant_no_match_detail">別のキーワードでお試しください。</string>
-    <string name="assistant_more">その他</string>
     <string name="assistant_back_to_main">メインチャットに戻る</string>
     <string name="assistant_todos">ToDo</string>
     <string name="assistant_open_settings">設定</string>
@@ -323,4 +322,7 @@
     <plurals name="assistant_undelivered_expired">
         <item quantity="other">%1$d 件のメッセージが届いていません。確認が必要です</item>
     </plurals>
+    <string name="assistant_sidebar_more_pages">その他</string>
+    <string name="assistant_sidebar_more_expand">その他のページを表示</string>
+    <string name="assistant_sidebar_more_collapse">その他のページを閉じる</string>
 </resources>

@@ -44,6 +44,17 @@ export struct WorkStepTimeline {
   @Event onOpenFile: (path: string) => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private openedStepIds: string[] = [];
+  private lastStepsSignature: string = '';
+
+  @Monitor('steps') stepsChanged(): void {
+    const signature = this.steps.map((step: WorkStepView) => step.id).join('\u0000');
+    if (signature === this.lastStepsSignature) return;
+    this.lastStepsSignature = signature;
+    if (this.openedStepIds.length > 0) {
+      const validIds = new Set(this.steps.map((step: WorkStepView) => step.id));
+      this.openedStepIds = this.openedStepIds.filter((id: string) => validIds.has(id));
+    }
+  }
 
   private isOpen(id: string): boolean {
     return this.openedStepIds.includes(id);
@@ -217,6 +228,7 @@ export struct WorkStepTimeline {
                     Button(tr('open'), { type: ButtonType.Capsule })
                       .height(28)
                       .padding({ left: 10, right: 10 })
+                      .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
                       .fontSize(Tokens.typeLabel)
                       .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
                       .fontColor(Colors.link)
@@ -227,6 +239,7 @@ export struct WorkStepTimeline {
                   Button(tr('copy'), { type: ButtonType.Capsule })
                     .height(28)
                     .padding({ left: 10, right: 10 })
+                    .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
                     .fontSize(Tokens.typeLabel)
                     .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
                     .fontColor(Colors.secondary)
@@ -264,6 +277,23 @@ export struct TurnChangesCard {
   @Event onOpenFile: (path: string) => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private expanded: boolean = false;
+  private lastChangesSignature: string = '';
+
+  private changesSignature(): string {
+    return String(this.changes.files.length) + ':' + this.changes.files.map((f: TurnChangedFile) => f.path).join('|');
+  }
+
+  aboutToAppear(): void {
+    this.lastChangesSignature = this.changesSignature();
+  }
+
+  @Monitor('changes') changesChanged(): void {
+    const sig = this.changesSignature();
+    if (sig !== this.lastChangesSignature) {
+      this.lastChangesSignature = sig;
+      this.expanded = false;
+    }
+  }
 
   private visibleFiles(): TurnChangedFile[] {
     if (this.expanded || this.changes.files.length <= TURN_CHANGES_INITIAL_VISIBLE) {
@@ -321,6 +351,7 @@ export struct TurnChangesCard {
           Button(tr('turn_changes_review'), { type: ButtonType.Capsule })
             .height(30)
             .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .responseRegion({ x: 0, y: -7, width: '100%', height: Tokens.controlBar })
             .fontSize(Tokens.typeCaption)
             .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
             .fontWeight(FontWeight.Medium)

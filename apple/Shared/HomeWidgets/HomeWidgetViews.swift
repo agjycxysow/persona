@@ -2,6 +2,7 @@
 import AppIntents
 import SwiftUI
 import WidgetKit
+import PersonaWire
 
 /// Persona's widgets: one widget, one job (docs/apple/home-widgets.md).
 enum HomeKind: String, CaseIterable, Codable, Sendable {
@@ -855,7 +856,7 @@ private struct HomeUsageWidget: View {
     private var tokensHero: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 0) {
-                HomeHero(text: homeShort(usage.tokensToday), font: HomeWidgetTokens.heroMedium)
+                HomeHero(text: TokenFormat.count(usage.tokensToday), font: HomeWidgetTokens.heroMedium)
                 Text("Tokens Today [Home Widgets]").font(HomeWidgetTokens.captionStrong).homeInk(.secondary)
             }
             Spacer()
@@ -1612,7 +1613,7 @@ struct HomeLockView: View {
         case .todos:
             return interfaceText("\(c.snapshot.todos?.count ?? 0) to-dos today [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
         case .usage:
-            return c.accounts.first?.name ?? interfaceText("\(homeShort(c.snapshot.usage?.tokensToday ?? 0)) tokens today [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
+            return c.accounts.first?.name ?? interfaceText("\(TokenFormat.count(c.snapshot.usage?.tokensToday ?? 0)) tokens today [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
         case .computers:
             return interfaceText("\(c.machines.filter(\.online).count) of \(c.machines.count) online [Home Widgets]") // perf-ok: drawn once per timeline entry, in the widget extension
         case .record:

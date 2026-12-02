@@ -66,6 +66,8 @@ fun mapOperationFailure(
         "machine_pending" -> result(FailureReason.MachinePending, FailureAction.ConfirmComputer)
         // The computer is asleep or its Persona Link is off: the hub itself answered, so never "cannot reach hub".
         "node_unreachable" -> result(FailureReason.ComputerOffline, FailureAction.WakeComputer)
+        // The link to the computer just dropped and is reconnecting: nothing was sent, retry shortly.
+        "node_reconnecting" -> result(FailureReason.NotDelivered, FailureAction.Retry)
         "claude_missing" -> result(FailureReason.ClaudeMissing, FailureAction.InstallClaude)
         "launcher_missing" -> result(FailureReason.LauncherMissing, FailureAction.ConnectModel)
         "not_logged_in" -> result(FailureReason.NotLoggedIn, FailureAction.ConnectModel)

@@ -114,22 +114,12 @@ impl Input {
     }
 
     fn muted(&self, session: &Session) -> bool {
-        let (_, mutes) = self.preferences(
-            session.app_hub_group.as_deref().unwrap_or(""),
-            session.manager.as_deref(),
-        );
-        if mutes.sessions.iter().any(|id| session.matches_preference(id)) {
-            return true;
-        }
-        if mutes.allowed.iter().any(|id| session.matches_preference(id)) {
-            return false;
-        }
-        let space = format!(
-            "{}/{}",
-            session.machine_id,
-            session.space_name.clone().unwrap_or_else(|| folder_name(&session.cwd))
-        );
-        mutes.spaces.contains(&space)
+        let (_, mutes) = self.preferences(session.app_hub_group.as_deref().unwrap_or(""), session.manager.as_deref());
+        if mutes.sessions.iter().any(|id| session.matches_preference(id)) { return true; }
+        if mutes.allowed.iter().any(|id| session.matches_preference(id)) { return false; }
+        if mutes.spaces.is_empty() { return false; }
+        let space_name = session.space_name.as_deref().unwrap_or_else(|| folder_name_str(&session.cwd));
+        mutes.spaces.iter().any(|s| s.strip_prefix(session.machine_id.as_str()).and_then(|r| r.strip_prefix('/')) == Some(space_name))
     }
 
     fn pinned_space(&self, space: &Space<'_>) -> bool {
@@ -218,6 +208,10 @@ pub struct Settings {
     /// out of the idle folds until its chat is left (#2213).
     #[serde(default)]
     pub held: Option<String>,
+    /// Rows the list showed as Unread or Just finished during this visit (#12514, #12583): full session id to
+    /// `unread` or `just_finished`. When supplied, every emitted `Group` includes `held_seen`.
+    #[serde(default)]
+    pub held_seen: Option<BTreeMap<String, HeldPlace>>,
     /// Read the five-phase `Session.view` (#15397, P5d): By Status groups by phase, every list orders by `rank`, and
     /// Needs you counts `counted`. A session without one, from an older manager, gets the core's fallback
     /// (`state::legacy_views_with`). Without this the list keeps the nine legacy sections of `spec/fixtures/sort`.
@@ -227,6 +221,16 @@ pub struct Settings {
     /// The projection itself never reads a clock; without this field `since:` matches nothing.
     #[serde(default)]
     pub now: Option<String>,
+    /// Opt-in quiet mode: hide Agent-introduced sessions from Unread quick filter & counts (#19545). Off by default.
+    #[serde(default)]
+    pub hide_agent_introduced_unread: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldPlace {
+    Unread,
+    JustFinished,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize)]
@@ -296,6 +300,8 @@ pub struct Counts {
     pub working: usize,
     #[serde(rename = "backgroundWaiting")]
     pub background_waiting: usize,
+    #[serde(rename = "agentIntroducedUnread", skip_serializing_if = "is_zero")]
+    pub agent_introduced_unread: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -326,6 +332,8 @@ pub struct Group {
     pub state_counts: Option<StateCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spoken: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_seen: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -363,18 +371,20 @@ struct Row {
     is_waiting: bool,
     background_waiting: bool,
     nested_subtask: bool,
+    agent_introduced: bool,
     space_kind: String,
     pane_id: Option<String>,
     pane_index: Option<i64>,
     pinned: bool,
-    /// The open agent that was Unread when opened (`AppModel.heldInList`): keeps its rank-1 position,
-    /// stays visible, and prevents its space from folding into quiet spaces (#2213).
-    held: bool,
+    /// Where this row stays while seen during the visit (`held` or `held_seen`, #2213 / #12514 / #12583).
+    held_place: Option<HeldPlace>,
     muted: bool,
     awaits_reply: bool,
     just_finished: bool,
     space_id: String,
     space_name: String,
+    /// Its directory: By Project gathers agents in no space by it (`space_groups`).
+    cwd: String,
     slot_index: Option<i64>,
     slot_id: String,
     /// The five-phase view, present only with `Settings::agent_view`.
@@ -382,11 +392,11 @@ struct Row {
 }
 
 impl Row {
-    fn new(session: Session, input: &Input, view: Option<AgentView>) -> Self {
+    fn new(session: &Session, input: &Input, view: Option<AgentView>) -> Self {
         let state = AgentState::from_client(session.state.as_deref(), session.status.as_deref());
         let short_id = format!("{}/{}", session.machine_id, session.session_id);
-        let pinned = input.pinned(&session);
-        let muted = input.muted(&session);
+        let pinned = input.pinned(session);
+        let muted = input.muted(session);
         let space_name = session.space_name.clone().unwrap_or_else(|| folder_name(&session.cwd));
         let group = session.app_hub_group.as_deref().unwrap_or("");
         let machine_path = machine_path(
@@ -394,18 +404,23 @@ impl Row {
             session.manager.as_deref(),
             &session.machine_id,
         );
-        let prefix = if group.is_empty() {
-            String::new()
-        } else {
-            format!("{group}|")
-        };
         let row_id = if session.manager.as_deref().is_some_and(|manager| !manager.is_empty()) {
             format!("{}|{}", machine_path, session.session_id)
+        } else if group.is_empty() {
+            short_id.clone()
         } else {
-            format!("{prefix}{short_id}")
+            format!("{group}|{short_id}")
         };
         // iOS compares the complete SessionKey.path; a hub-less short id must not hold a same-named row in another hub.
-        let held = input.settings.held.as_deref() == Some(row_id.as_str());
+        let held_place = if input.settings.held.as_deref() == Some(row_id.as_str()) {
+            Some(HeldPlace::Unread)
+        } else {
+            input
+                .settings
+                .held_seen
+                .as_ref()
+                .and_then(|held| held.get(row_id.as_str()).copied())
+        };
         let sort_date = if state == AgentState::Working {
             session.state_since.as_deref().or(session.updated_at.as_deref())
         } else {
@@ -442,16 +457,18 @@ impl Row {
                         .is_none_or(|children| children.working == 0 && children.needs_you == 0)
             },
             nested_subtask: session.nested_subtask,
+            agent_introduced: session.is_agent_introduced(),
             space_kind: session.space_kind.clone().unwrap_or_default(),
             pane_id: session.pane_id.clone(),
             pane_index: session.pane_index,
             pinned,
-            held,
+            held_place,
             muted,
             awaits_reply: session.awaits_reply,
             just_finished: session.work.as_ref().is_some_and(|work| work.just_finished),
             space_id: session.space_id.clone().unwrap_or_else(|| "-".to_owned()),
             space_name,
+            cwd: session.cwd.clone(),
             slot_index: session.slot_index,
             slot_id: session.slot_id.clone().unwrap_or_default(),
             view,
@@ -474,15 +491,69 @@ impl Row {
         self.phase() == Some(&AgentPhase::Error)
     }
 
-    /// The By Status section key and title of the five-phase list. An open agent held in the list keeps the Done
-    /// place it was shown in until its chat is left (#2213).
+    fn held_unread(&self) -> bool {
+        self.held_place == Some(HeldPlace::Unread)
+    }
+
+    fn held_just_finished(&self) -> bool {
+        self.held_place == Some(HeldPlace::JustFinished) && !self.muted
+    }
+
+    /// Matches iOS `AgentView.isQuiet` (`apple/Shared/AgentViewText.swift`): idle (except `not_running`),
+    /// unknown, or `done` with `just_finished` or seen `asks`.
+    fn view_quiet(&self) -> bool {
+        let Some(view) = &self.view else {
+            return self.state.is_quiet();
+        };
+        match view.phase {
+            AgentPhase::Idle => !matches!(view.reason, Some(AgentReason::NotRunning(_))),
+            AgentPhase::Done => match &view.reason {
+                Some(AgentReason::JustFinished(_)) => true,
+                Some(AgentReason::Asks(asks)) => asks.unseen != Some(true),
+                _ => false,
+            },
+            AgentPhase::NeedsYou | AgentPhase::Working | AgentPhase::Error => false,
+            _ => true,
+        }
+    }
+
+    fn view_needs_seen(&self) -> bool {
+        self.unseen()
+            || matches!(
+                self.view.as_ref().and_then(|v| v.reason.as_ref()),
+                Some(AgentReason::JustFinished(_))
+            )
+            || self.just_finished
+    }
+
+    /// A held row that is seen now and still drawn in the place it was held in (`#12514`, `#12583`).
+    fn is_held_seen(&self) -> bool {
+        let Some(place) = self.held_place else {
+            return false;
+        };
+        let quiet_and_seen = if self.view.is_some() {
+            self.view_quiet() && !self.view_needs_seen()
+        } else {
+            self.state.is_quiet() && !self.just_finished
+        };
+        if !quiet_and_seen {
+            return false;
+        }
+        match place {
+            HeldPlace::Unread => true,
+            HeldPlace::JustFinished => !self.muted,
+        }
+    }
+
+    /// The By Status section key and title of the five-phase list. An open or visit-held agent keeps the Done
+    /// place it was shown in until its chat is left or the list is refreshed (#2213, #12583).
     fn phase_section(&self) -> usize {
         match self.phase() {
-            Some(AgentPhase::NeedsYou) => 0,
-            Some(AgentPhase::Error) => 1,
-            Some(AgentPhase::Working) => 2,
-            Some(AgentPhase::Done) => 3,
-            _ if self.held => 3,
+            Some(AgentPhase::Error) => 0,
+            Some(AgentPhase::NeedsYou) => 1,
+            Some(AgentPhase::Done) => 2,
+            Some(AgentPhase::Working) => 3,
+            _ if self.held_unread() || self.held_just_finished() => 2,
             _ => 4,
         }
     }
@@ -491,17 +562,43 @@ impl Row {
     fn order(&self) -> i64 {
         self.view.as_ref().map_or_else(
             || i64::try_from(self.rank()).unwrap_or(i64::MAX),
-            |view| if self.held && self.view_idle() { 30 } else { view.rank },
+            |view| {
+                if !self.view_quiet() {
+                    return view.rank;
+                }
+                match self.held_place {
+                    Some(HeldPlace::Unread) => {
+                        if self.muted {
+                            29
+                        } else {
+                            20
+                        }
+                    }
+                    Some(HeldPlace::JustFinished) => {
+                        if self.muted {
+                            view.rank
+                        } else {
+                            22
+                        }
+                    }
+                    None => view.rank,
+                }
+            },
         )
     }
 
     fn stays(&self) -> bool {
         if self.view.is_some() {
-            return !self.view_idle() || self.pinned || self.held || self.is_waiting || self.archived;
+            return !self.view_idle()
+                || self.pinned
+                || self.held_unread()
+                || self.held_just_finished()
+                || self.is_waiting
+                || self.archived;
         }
         !self.state.is_quiet()
             || self.pinned
-            || self.held
+            || self.held_unread()
             || self.is_waiting
             || self.awaits_reply()
             || self.just_finished()
@@ -513,7 +610,8 @@ impl Row {
     }
 
     fn just_finished(&self) -> bool {
-        self.state == AgentState::Idle && self.just_finished && !self.muted
+        let held_jf = self.held_place == Some(HeldPlace::JustFinished) && self.state.is_quiet();
+        (self.state == AgentState::Idle && self.just_finished || held_jf) && !self.muted
     }
 
     fn counted_state(&self) -> AgentState {
@@ -550,7 +648,7 @@ impl Row {
         if self.state == AgentState::NeedsYou {
             return 0;
         }
-        let unread = self.state == AgentState::Unread || (self.held && self.state.is_quiet());
+        let unread = self.state == AgentState::Unread || (self.held_unread() && self.state.is_quiet());
         let live = self.state == AgentState::Working || unread || self.is_waiting;
         if live && self.muted {
             return 7;
@@ -677,35 +775,14 @@ impl Query {
                 .any(|subtask| self.matches(subtask, input))
     }
 
+    fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.machines.is_empty() && self.projects.is_empty() && self.harnesses.is_empty()
+            && self.models.is_empty() && self.states.is_empty() && !self.pinned_only && !self.errors_only && self.since_hours.is_none()
+    }
+
     fn matches_one(&self, session: &Session, input: &Input) -> bool {
         if session.assistant {
             return false;
-        }
-        let machine = input.machines.iter().find(|machine| {
-            machine.id == session.machine_id
-                && machine.group.as_deref().unwrap_or("") == session.app_hub_group.as_deref().unwrap_or("")
-                && machine.manager.as_deref() == session.manager.as_deref()
-        });
-        let machine_name = machine.map_or("", |machine| machine.name.as_str()).to_lowercase();
-        let machine_path = machine_path(
-            session.app_hub_group.as_deref(),
-            session.manager.as_deref(),
-            &session.machine_id,
-        );
-        if !input.settings.machine_filter.is_empty() && machine_path != input.settings.machine_filter {
-            let legacy = session
-                .app_hub_group
-                .as_deref()
-                .map_or(session.machine_id.clone(), |group| {
-                    if group.is_empty() {
-                        session.machine_id.clone()
-                    } else {
-                        format!("{group}|{}", session.machine_id)
-                    }
-                });
-            if legacy != input.settings.machine_filter {
-                return false;
-            }
         }
         if input.settings.multi_hub
             && !input.settings.hub_filter.is_empty()
@@ -713,11 +790,18 @@ impl Query {
         {
             return false;
         }
-        if session.nested_match {
-            // A child admitted the query for this prepared root. Query predicates belong to that child; the ordinary
-            // parent still had to pass the assistant and selected-machine/hub scopes above.
-            return true;
+        let mut cached_mp: Option<String> = None;
+        if !input.settings.machine_filter.is_empty() {
+            let mp = machine_path(session.app_hub_group.as_deref(), session.manager.as_deref(), &session.machine_id);
+            if mp != input.settings.machine_filter {
+                let legacy = session.app_hub_group.as_deref().filter(|g| !g.is_empty()).map_or_else(|| session.machine_id.clone(), |g| format!("{g}|{}", session.machine_id));
+                if legacy != input.settings.machine_filter { return false; }
+            }
+            cached_mp = Some(mp);
         }
+        if session.nested_match || self.is_empty() { return true; }
+        let machine_name = input.machines.iter().find(|m| m.id == session.machine_id && m.group.as_deref().unwrap_or("") == session.app_hub_group.as_deref().unwrap_or("") && m.manager.as_deref() == session.manager.as_deref()).map_or("", |m| m.name.as_str()).to_lowercase();
+        let machine_path = cached_mp.unwrap_or_else(|| machine_path(session.app_hub_group.as_deref(), session.manager.as_deref(), &session.machine_id));
         let machine_path = machine_path.to_lowercase();
         if !self
             .machines
@@ -892,24 +976,43 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
         .filter(|(_, session)| query.matches(session, input))
         .map(|(index, session)| {
             let view = views.as_mut().and_then(|views| views[index].take());
-            Row::new(session.clone(), input, view)
+            Row::new(session, input, view)
         })
         .collect();
-    let counts = counts(&base);
+    let hide_agent_unread = input.settings.hide_agent_introduced_unread;
     let quick = input.settings.quick;
-    let matching: HashSet<&str> = if quick == Quick::All {
-        HashSet::new()
-    } else {
-        base.iter()
-            .filter(|row| quick_matches(row, quick))
-            .map(|row| row.id.as_str())
-            .collect()
-    };
-    let kept: HashSet<&str> = input.settings.kept.iter().map(String::as_str).collect();
-    let filtered: Vec<&Row> = base
-        .iter()
-        .filter(|row| quick == Quick::All || matching.contains(row.id.as_str()) || kept.contains(row.id.as_str()))
-        .collect();
+    let want_filter_counts = input.settings.include_filter_counts;
+    let kept: Option<HashSet<&str>> = (!input.settings.kept.is_empty())
+        .then(|| input.settings.kept.iter().map(String::as_str).collect());
+    let mut counts = Counts::default();
+    let mut filter_totals = Counts::default();
+    let mut filtered: Vec<&Row> = Vec::with_capacity(base.len());
+    for row in &base {
+        let cs = row.counted_state();
+        let needs_match = if row.view.is_some() { cs == AgentState::NeedsYou } else { row.state == AgentState::NeedsYou };
+        let unread_unmuted = cs == AgentState::Unread && !row.muted;
+        let agent_unread = unread_unmuted && row.agent_introduced;
+        let unread_match = unread_unmuted && (!hide_agent_unread || !row.agent_introduced);
+        let working_match = cs == AgentState::Working && !row.muted;
+        let bg_match = row.background_waiting && !row.muted;
+        if !row.nested_subtask {
+            match cs {
+                AgentState::NeedsYou if row.view.is_some() => counts.needs_you += usize::from(row.view.as_ref().is_some_and(|v| v.counted == Some(true))),
+                AgentState::NeedsYou => counts.needs_you += 1,
+                AgentState::Unread => { counts.agent_introduced_unread += usize::from(agent_unread); counts.unread += usize::from(!(hide_agent_unread && agent_unread)); }
+                AgentState::Working => counts.working += 1,
+                _ => {}
+            }
+            counts.background_waiting += usize::from(bg_match);
+        }
+        if want_filter_counts {
+            filter_totals.needs_you += usize::from(needs_match); filter_totals.unread += usize::from(unread_match);
+            filter_totals.working += usize::from(working_match); filter_totals.background_waiting += usize::from(bg_match);
+            filter_totals.agent_introduced_unread += usize::from(agent_unread);
+        }
+        let matched = match quick { Quick::All => true, Quick::NeedsYou => needs_match, Quick::Unread => unread_match, Quick::Working => working_match, Quick::BackgroundWaiting => bg_match };
+        if matched || kept.as_ref().is_some_and(|k| k.contains(row.id.as_str())) { filtered.push(row); }
+    }
     let filtered_ids = input
         .settings
         .inventory
@@ -932,6 +1035,7 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
             parent: None,
             state_counts: None,
             spoken: None,
+            held_seen: held_seen_ids(&pinned, &input.settings),
         });
     }
     let unpinned: Vec<&Row> = filtered.into_iter().filter(|row| !row.pinned).collect();
@@ -965,7 +1069,7 @@ fn project_impl(input: &Input, oldest_first: bool) -> Projection {
         .then(|| tab_rows(&unpinned, &groups, &input.settings));
     Projection {
         counts,
-        filter_counts: input.settings.include_filter_counts.then(|| filter_counts(&base)),
+        filter_counts: want_filter_counts.then_some(filter_totals),
         groups,
         rows,
         unread_shown,
@@ -1021,50 +1125,6 @@ fn agent_views(input: &Input) -> Vec<Option<AgentView>> {
 #[doc(hidden)]
 pub fn project_with_order(input: &Input) -> Projection {
     project_impl(input, true)
-}
-
-fn counts(base: &[Row]) -> Counts {
-    let mut counts = Counts::default();
-    for row in base.iter().filter(|row| !row.nested_subtask) {
-        match row.counted_state() {
-            // The five-phase list counts the manager's `counted`, which leaves muted, quiet and held rows out.
-            AgentState::NeedsYou if row.view.is_some() => {
-                counts.needs_you += usize::from(row.view.as_ref().is_some_and(|view| view.counted == Some(true)));
-            }
-            // ChatsView.count(_:) counts by countedState without excluding mutes (the filter bar's
-            // `filterCounts` is a separate predicate, AgentFilter.matches, which does exclude them).
-            AgentState::NeedsYou => counts.needs_you += 1,
-            AgentState::Unread => counts.unread += 1,
-            AgentState::Working => counts.working += 1,
-            _ => {}
-        }
-        if row.background_waiting && !row.muted {
-            counts.background_waiting += 1;
-        }
-    }
-    counts
-}
-
-fn quick_matches(row: &Row, quick: Quick) -> bool {
-    match quick {
-        Quick::All => true,
-        Quick::NeedsYou if row.view.is_some() => row.counted_state() == AgentState::NeedsYou,
-        Quick::NeedsYou => row.state == AgentState::NeedsYou,
-        Quick::Unread => row.counted_state() == AgentState::Unread && !row.muted,
-        Quick::Working => row.counted_state() == AgentState::Working && !row.muted,
-        Quick::BackgroundWaiting => row.background_waiting && !row.muted,
-    }
-}
-
-fn filter_counts(base: &[Row]) -> Counts {
-    let mut totals = Counts::default();
-    for row in base {
-        totals.needs_you += usize::from(quick_matches(row, Quick::NeedsYou));
-        totals.unread += usize::from(quick_matches(row, Quick::Unread));
-        totals.working += usize::from(quick_matches(row, Quick::Working));
-        totals.background_waiting += usize::from(quick_matches(row, Quick::BackgroundWaiting));
-    }
-    totals
 }
 
 fn ordered<'a>(rows: impl IntoIterator<Item = &'a Row>, by_rank: bool) -> Vec<&'a Row> {
@@ -1123,10 +1183,10 @@ fn background_waits(view: &AgentView) -> bool {
 
 /// The five-phase By Status sections, in phase order (`docs/protocol/agent-states.md`, "Rank").
 const PHASE_SECTIONS: [(&str, &str); 5] = [
-    ("needs", "需要你"),   // i18n-ignore
     ("error", "出错"),     // i18n-ignore
-    ("working", "工作中"), // i18n-ignore
+    ("needs", "需要你"),   // i18n-ignore
     ("done", "已完成"),    // i18n-ignore
+    ("working", "工作中"), // i18n-ignore
     ("idle", "已看"),      // i18n-ignore
 ];
 
@@ -1249,7 +1309,17 @@ fn plain_group(
         parent: None,
         state_counts: None,
         spoken: None,
+        held_seen: held_seen_ids(&members, settings),
     }
+}
+
+fn held_seen_ids(rows: &[&Row], settings: &Settings) -> Option<Vec<String>> {
+    settings.held_seen.as_ref().map(|_| {
+        rows.iter()
+            .filter(|row| row.is_held_seen())
+            .map(|row| row.id.clone())
+            .collect()
+    })
 }
 
 struct Space<'a> {
@@ -1266,37 +1336,86 @@ struct Space<'a> {
     muted: bool,
 }
 
+/// Adds `row` to the space keyed `id`, opening it named after the row.
+fn add_to_space<'a>(spaces: &mut BTreeMap<String, Space<'a>>, id: String, row: &'a Row) {
+    let space = spaces.entry(id.clone()).or_insert_with(|| Space {
+        id,
+        machine_id: row.machine_id.clone(),
+        group: row.group.clone(),
+        manager: row.manager.clone(),
+        name: row.space_name.clone(),
+        members: Vec::new(),
+        priority: u8::MAX,
+        sort_date: None,
+        quiet: true,
+        pinned: false,
+        muted: false,
+    });
+    let row_priority = row.view.as_ref().map_or_else(
+        || priority(row.counted_state()),
+        |view| u8::try_from(view.rank.clamp(0, 2_550) / 10).unwrap_or(u8::MAX),
+    );
+    space.priority = space.priority.min(row_priority);
+    space.sort_date = space.sort_date.max(row.sort_date);
+    space.quiet &= if row.view.is_some() {
+        row.view_idle() && !row.is_waiting && !row.held_unread() && !row.held_just_finished()
+    } else {
+        row.state.is_quiet()
+            && !row.is_waiting
+            && !row.awaits_reply()
+            && !row.just_finished()
+            && !row.held_unread()
+    };
+    space.members.push(row);
+}
+
+/// The directory most of a space's agents run in (ties: the first by name); None when none says one.
+fn main_cwd(members: &[&Row]) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in members.iter().filter(|row| !row.cwd.is_empty()) {
+        *counts.entry(row.cwd.as_str()).or_default() += 1;
+    }
+    // BTreeMap iterates by name: the first of the most common wins a tie.
+    let top = counts.values().copied().max()?;
+    counts
+        .into_iter()
+        .find(|(_, n)| *n == top)
+        .map(|(cwd, _)| cwd.to_owned())
+}
+
 fn space_groups(rows: &[&Row], input: &Input, quick: Quick, recent_sort: bool) -> (Vec<Group>, bool) {
     let mut spaces: BTreeMap<String, Space> = BTreeMap::new();
+    let mut loose: Vec<&Row> = Vec::new();
     for row in rows.iter().copied().filter(|row| row.listed) {
-        let machine_path = row.machine_path.clone();
-        let space = spaces
-            .entry(format!("{}/{}", machine_path, row.space_id))
-            .or_insert_with(|| Space {
-                id: format!("{}/{}", machine_path, row.space_id),
-                machine_id: row.machine_id.clone(),
-                group: row.group.clone(),
-                manager: row.manager.clone(),
-                name: row.space_name.clone(),
-                members: Vec::new(),
-                priority: u8::MAX,
-                sort_date: None,
-                quiet: true,
-                pinned: false,
-                muted: false,
-            });
-        let row_priority = row.view.as_ref().map_or_else(
-            || priority(row.counted_state()),
-            |view| u8::try_from(view.rank.clamp(0, 2_550) / 10).unwrap_or(u8::MAX),
-        );
-        space.priority = space.priority.min(row_priority);
-        space.sort_date = space.sort_date.max(row.sort_date);
-        space.quiet &= if row.view.is_some() {
-            row.view_idle() && !row.is_waiting && !row.held
-        } else {
-            row.state.is_quiet() && !row.is_waiting && !row.awaits_reply() && !row.just_finished() && !row.held
-        };
-        space.members.push(row);
+        // By Project (#19119): an agent in no space (outside any terminal) belongs to its directory's project, below.
+        if row.space_id == "-" || row.space_id.is_empty() {
+            loose.push(row);
+            continue;
+        }
+        add_to_space(&mut spaces, format!("{}/{}", row.machine_path, row.space_id), row);
+    }
+    if !loose.is_empty() {
+        // It joins the one space on its computer whose main directory that is; a directory two spaces share is
+        // neither's. Otherwise each directory's agents are a group of their own, and those with none the computer's.
+        let mut owners: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+        for space in spaces.values() {
+            if let (Some(row), Some(cwd)) = (space.members.first(), main_cwd(&space.members)) {
+                owners
+                    .entry((row.machine_path.clone(), cwd))
+                    .and_modify(|owner| *owner = None)
+                    .or_insert_with(|| Some(space.id.clone()));
+            }
+        }
+        for row in loose {
+            let id = if row.cwd.is_empty() {
+                format!("{}/-", row.machine_path)
+            } else if let Some(Some(owner)) = owners.get(&(row.machine_path.clone(), row.cwd.clone())) {
+                owner.clone()
+            } else {
+                format!("{}/-/{}", row.machine_path, row.cwd)
+            };
+            add_to_space(&mut spaces, id, row);
+        }
     }
     let mut spaces: Vec<Space> = spaces.into_values().collect();
     for space in &mut spaces {
@@ -1491,8 +1610,8 @@ fn make_space(space: Space, quiet: bool, input: &Input, quick: Quick, by_time: b
             },
         )
     };
-    let rows = if quiet {
-        ids(&ordered(space.members.iter().copied(), quick == Quick::All && !by_time))
+    let ordered_rows: Vec<&Row> = if quiet {
+        ordered(space.members.iter().copied(), quick == Quick::All && !by_time)
     } else if input.settings.presentation_rows {
         let mut by_tab: BTreeMap<String, Vec<&Row>> = BTreeMap::new();
         for row in &space.members {
@@ -1525,10 +1644,12 @@ fn make_space(space: Space, quiet: bool, input: &Input, quick: Quick, by_time: b
             });
             output.extend(panes);
         }
-        ids(&output)
+        output
     } else {
-        ids(&ordered(space.members.iter().copied(), quick == Quick::All && !by_time))
+        ordered(space.members.iter().copied(), quick == Quick::All && !by_time)
     };
+    let held_seen = held_seen_ids(&ordered_rows, &input.settings);
+    let rows = ids(&ordered_rows);
     Group {
         id: space.id,
         title: space.name,
@@ -1538,6 +1659,7 @@ fn make_space(space: Space, quiet: bool, input: &Input, quick: Quick, by_time: b
         parent: quiet.then(|| "quiet".to_owned()),
         spoken: Some(spoken(&state_counts, background_waiting)),
         state_counts: Some(state_counts),
+        held_seen,
     }
 }
 
@@ -1746,6 +1868,10 @@ fn ids(rows: &[&Row]) -> Vec<String> {
     rows.iter().map(|row| row.id.clone()).collect()
 }
 
+fn folder_name_str(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
 fn folder_name(path: &str) -> String {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned()
+    folder_name_str(path).to_owned()
 }

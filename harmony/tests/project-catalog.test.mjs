@@ -939,3 +939,14 @@ test('the compact project quick bar opens the real grouping menu and restores a 
   assert.deepEqual([catalog.browser.query,catalog.browser.searchGrouping,catalog.browser.machine],['','machine','owner-scoped']);
   catalog.browser.clear();assert.deepEqual([catalog.browser.searchActive,catalog.browser.searchQuick,catalog.browser.searchGrouping,catalog.browser.machine],[false,'','','']);
 });
+
+test('worktrees pinned in Orca come first in the server pin order, their repository ahead of an older hub pin time (#19323)', () => {
+  const trip = { project_id: 'trip', project_name: 'Trip' };
+  const projects = projectDirectory([workspace('plain', trip), workspace('second', { ...trip, pin_order: 2 }),
+    workspace('main', { ...trip, is_main: true }), workspace('first', { ...trip, pin_order: 1 }), workspace('zero', { ...trip, pin_order: 0 }),
+    workspace('legacy', { source: 'paseo', project_id: 'notes', project_name: 'Notes', pinned_at: '2026-02-02T09:00:00Z' })], [], [machine]);
+  assert.deepEqual(projects.map(p => p.title), ['Trip', 'Notes']);
+  assert.deepEqual(projects[0].roots.map(t => t.sourceId), ['first', 'second', 'main', 'plain', 'zero']);
+  assert.deepEqual(projects[0].roots.map(t => t.pinnedAt > 0), [true, true, false, false, false]);
+  assert.ok(projects[1].roots[0].pinnedAt > 0);
+});

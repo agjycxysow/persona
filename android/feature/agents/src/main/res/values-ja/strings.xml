@@ -313,6 +313,8 @@
     <string name="agents_new_preset_left_out">このプリセットの一部はここでは適用されません：</string>
     <string name="agents_new_opens_orca_chat">%1$s で開きます。このコンピューターは新しい Agent を Orca チャットで開始する設定です。</string>
     <string name="agents_new_opens_orca_chat_own">%1$s で、Orca 自身のモデルを使って開きます。このコンピューターは新しい Agent を Orca チャットで開始する設定です。</string>
+    <string name="agents_new_host_dropped">%2$s では %1$s を使えないため、%2$s のデフォルトに戻しました。</string>
+    <string name="agents_new_error_host_launchers">%1$s のランチャーを読み込めませんでした。もう一度お試しください</string>
     <string name="agents_new_preset_left_out_model">モデル「%1$s」はここでは使えません。ランチャーのモデルで実行します。</string>
     <string name="agents_new_preset_left_out_effort">思考の強さ「%1$s」はここでは使えません。ランチャーまたはモデル自身の設定で実行します。</string>
     <string name="agents_new_type_other">その他のエージェント</string>
@@ -580,6 +582,7 @@
     <string name="agents_menu_sort">並び順：%1$s</string>
     <string name="agents_sort_state">状態優先</string>
     <string name="agents_sort_updated">最近の更新</string>
+    <string name="agents_sort_structural">固定順</string>
     <string name="agents_empty_search_title">「%1$s」は見つかりません</string>
     <string name="agents_empty_search_hint">スペース、タブ、セッションのタイトルと内容を検索できます。別の言葉で試してください。</string>
     <string name="agents_empty_first_title">最初の開発セッションを始めましょう</string>
@@ -802,4 +805,30 @@
     <string name="agents_worktree_branch_pattern">ブランチ名に Git で使えない並びが含まれています</string>
     <string name="agents_worktree_branch_edges">ブランチ名の先頭または末尾が正しくありません</string>
     <string name="agents_worktree_branch_parts">ブランチ名の各部分は . で始まったり .lock で終わったりできません</string>
+    <string name="agents_orch_section">Orchestrator</string>
+    <string name="agents_orch_planner">プランナーモデル</string>
+    <string name="agents_orch_executor">実行モデル</string>
+    <string name="agents_orch_planner_short">Planner</string>
+    <string name="agents_orch_executor_short">Executor</string>
+    <string name="agents_orch_role_effort">思考の深さ</string>
+    <string name="agents_orch_hint">この Orchestrator モデルで計画と実行に使うモデルを個別に選びます。推論の深さが複数あるモデルでは段階も選べます。</string>
+    <string name="agents_orch_follow_default">既定に従う</string>
+    <string name="agents_orch_follow_resolved">既定（%1$s）</string>
+    <string name="agents_orch_custom_action">カスタムモデル ID を入力…</string>
+    <string name="agents_orch_custom_placeholder">モデル ID（省略可）</string>
+    <string name="agents_orch_err_recursive">Planner と Executor に Orchestrator モデルは指定できません。</string>
+    <string name="agents_orch_err_model_id">Orchestrator ロールモデル ID が無効です。</string>
+    <plurals name="agents_agent_introduced_unread_hidden">
+        <item quantity="other">エージェント開始 %d 件を非表示</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_shown">
+        <item quantity="other">エージェント開始 %d 件を表示中</item>
+    </plurals>
+    <plurals name="agents_agent_introduced_unread_hint">
+        <item quantity="other">未読セッション %d 件はエージェントが開始しました。</item>
+    </plurals>
+    <string name="agents_agent_introduced_unread_show">表示</string>
+    <string name="agents_agent_introduced_unread_hide">非表示</string>
+    <string name="agents_agent_introduced_unread_enable">未読から隠す</string>
+    <string name="agents_agent_introduced_unread_dismiss">ヒントを閉じる</string>
 </resources>

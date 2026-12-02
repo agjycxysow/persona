@@ -12,8 +12,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -49,6 +49,12 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 	n.mu.Lock()
 	p := n.procs[id]
 	n.mu.Unlock()
+	if p.cacheWarmTripped() {
+		if !n.recycleTrippedCacheWarm(p, false) {
+			return cacheWarmBusy(ctx)
+		}
+		p = nil
+	}
 	if p != nil && p.alive() {
 		p.mu.Lock()
 		busy, compacting := p.busy, p.compacting
@@ -120,6 +126,9 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			if held := n.takeAssistant(id); held != nil {
 				stopAndWait([]*assistantProc{held})
 			}
+		} else if agentKind == "claude" && st.Guest == nil && current.MainCompactWindow > 0 {
+			// An older or unavailable hub leaves the saved window in effect.
+			execution.MainCompactWindow = n.mainWindowOn(launcher, current.MainCompactWindow)
 		}
 		if current.SupervisionResolved {
 			execution.SupervisionInstructions = current.SupervisionInstructions
@@ -170,6 +179,7 @@ func (n *Node) compactAssistantProc(ctx context.Context, p *assistantProc, start
 	n.forgetCacheWarm(id)
 	p.mu.Lock()
 	p.compacting, p.compacted, p.manual = true, true, true
+	p.compactLang, p.compactCanceled = i18n.From(ctx), false
 	p.lastActive = startedAt
 	p.mu.Unlock()
 	n.setCompaction(id, &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt})
@@ -249,8 +259,11 @@ func (n *Node) sweepCompactions() {
 	}
 }
 
-// compactFailure is what a /compact that ended without a boundary is shown as: claude's own words when it gave any.
-func compactFailure(isError bool, result string, details ...string) string {
+// claudeCompactionCanceled is the local command source emitted in stream-json by Claude Code 2.1.326 and 2.1.329.
+const claudeCompactionCanceled = "<local-command-stdout>Compaction canceled.</local-command-stdout>"
+
+// compactFailure describes a /compact that ended without a boundary.
+func compactFailure(lang i18n.Lang, canceled, isError bool, result string, details ...string) string {
 	result = strings.TrimSpace(result)
 	if result == "" {
 		if isError {
@@ -258,6 +271,9 @@ func compactFailure(isError bool, result string, details ...string) string {
 				return snippet(detail)
 			}
 			return "压缩出错了"
+		}
+		if canceled {
+			return i18n.T(lang, "node-assistant-compact.canceled")
 		}
 		return "没有压缩：对话太短，或者 Claude Code 没有执行 /compact"
 	}
@@ -328,9 +344,6 @@ func lastCompactSummary(r io.Reader) (summary string, at int) {
 	return summary, at
 }
 
-// anyContextRe is every block Persona put before a message (the snapshot, an earlier handoff, a relay's note).
-var anyContextRe = lazyre.New(`(?s)<` + compat.ContextPattern() + `[^>]*>.*?</` + compat.ContextPattern() + `>\s*`)
-
 // recentTurns are the text of the user's and the assistant's messages after line `after`, the newest last, within
 // handoffTurns messages and handoffRecentMax characters.
 func recentTurns(items []proto.Item, after int) []HandoffTurn {
@@ -339,7 +352,7 @@ func recentTurns(items []proto.Item, after int) []HandoffTurn {
 		if it.Seq <= after || it.Kind != proto.KindText || (it.Role != "user" && it.Role != "assistant") {
 			continue
 		}
-		text := strings.TrimSpace(anyContextRe.ReplaceAllString(it.Text, ""))
+		text := strings.TrimSpace(compat.StripContextBlocks(it.Text, "", true))
 		if text == "" {
 			continue
 		}

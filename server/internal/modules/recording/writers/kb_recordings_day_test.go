@@ -21,7 +21,7 @@ func TestDayAppendTrimmed(t *testing.T) {
 	}
 	now = dayClock.Add(time.Hour)
 	e.RecordingDaysFunc = func() int { return 60 } // back in the window: still expired
-	if got, err := e.AppendRecording(dayID, dayAppend(10, 11, 1, seg(70, "二"))); err != nil || got.Status != recordingwire.RecordingExpired {
+	if got, err := e.AppendRecording(dayID, dayAppend(10, 11, 1, seg(70, "二"))); err != nil || got.Status != string(recordingwire.RecordingExpired) {
 		t.Errorf("append %+v %v", got, err)
 	}
 	if err := e.AskMinutes(dayID); !errors.Is(err, ErrTranscriptExpired) {

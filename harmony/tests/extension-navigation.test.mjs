@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -19,6 +20,7 @@ registerHooks({
   }
 });
 const { ExtensionNavigation } = await import('../entry/src/main/ets/models/ExtensionNavigation.ets');
+const createNavigation = testFixture(ExtensionNavigation, navigation => navigation.dispose());
 const { Wire } = await import('../entry/src/main/ets/models/Wire.ets');
 const entry = (id='page') => ({extension:'example',id,title:id,placement:'nav_page',icon:'chart'});
 function fixture() {
@@ -28,7 +30,7 @@ function fixture() {
     connectionGeneration:()=>generation,owns:(g,s)=>g===generation&&s===`hub:${manager}`,
     repo:()=>({call:async path=>{calls.push(path);if(f.reader)return f.reader();if(f.error)throw Error('offline');return f.result;}}),
     observeEvents:handler=>{handlers.add(handler);return()=>handlers.delete(handler);}};
-  f.model=new ExtensionNavigation();f.calls=calls;
+  f.model=createNavigation();f.calls=calls;
   f.switch=()=>{manager='other';generation++;f.client.profile={id:'hub',manager};};
   f.reconnect=()=>{generation++;f.client.features=[];f.client.connected=false;};
   f.event=data=>{for(const handler of handlers)handler(JSON.stringify(data),data.type);};
@@ -97,7 +99,6 @@ test('a newly installed application is discovered without a lifecycle event',asy
 test('ordinary Hub events reuse the decoded type and leave extension navigation alone', async t => {
   const f=fixture();
   f.model.bind(f.client);
-  t.after(()=>f.model.dispose());
   await f.model.refresh();
   const current=f.model.entries[0], parse=t.mock.method(Wire,'parse');
   for(const type of ['sessions','items','machine','items_replace','interaction_resolved','todo','inbox'])

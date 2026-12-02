@@ -83,12 +83,29 @@ class Fixture(unittest.TestCase):
             ("go", "server/internal/newthing/x.go", SETTINGS),
             ("apple", "apple/Persona/NewThing/X.swift", SETTINGS),
             ("web", "web/src/views/newthing/x.tsx", SETTINGS),
+            ("web", "web/src/views/chat/newthing/x.tsx", SETTINGS),
             ("gradle", None, SETTINGS + 'include(":feature:newthing")\n'),
         ]:
             with self.subTest(kind=kind):
                 found = check(files=FILES + ([extra] if extra else []), settings=settings)
                 self.assertEqual(1, len(found), found)
                 self.assertTrue(found[0].startswith(f"unclassified {kind} unit "), found)
+
+    def test_a_module_root_classifies_nested_web_directories(self):
+        text = FIXTURE + "web web/src/modules core\nweb web/src/modules/*/... *\n"
+        found = check(text=text, files=FILES + ["web/src/modules/voice/chat/x.tsx"])
+        self.assertEqual([], found)
+
+    def test_an_unclassified_new_apple_module_fails(self):
+        fixture = "module health\n" + FIXTURE + (
+            "apple apple/Modules core\n"
+            "apple apple/Modules/Health health\n"
+        )
+        files = FILES + ["apple/Modules/Health/Health.swift"]
+        self.assertEqual([], check(fixture, files))
+        found = check(fixture, files + ["apple/Modules/NewThing/NewThing.swift"])
+        self.assertEqual(1, len(found), found)
+        self.assertTrue(found[0].startswith("unclassified apple unit apple/Modules/NewThing"), found)
 
     def test_a_stale_line_fails(self):
         for line in ["go server/internal/gone core", "apple apple/Persona/Gone core", "web web/src/gone core",

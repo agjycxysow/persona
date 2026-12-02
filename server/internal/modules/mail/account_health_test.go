@@ -26,8 +26,8 @@ func accountStatus(t *testing.T, s *Service) (status, reason string) {
 		t.Fatal(err)
 	}
 	for _, a := range accts {
-		if a.ID == "acc_test" {
-			return a.Status, a.Error
+		if a.ID.String() == "acc_test" {
+			return string(a.Status), a.Error
 		}
 	}
 	t.Fatalf("acc_test not listed: %s", body["accounts"])

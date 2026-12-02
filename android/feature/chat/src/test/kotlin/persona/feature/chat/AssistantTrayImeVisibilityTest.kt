@@ -55,7 +55,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import persona.core.contracts.AskOption
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.Interaction
@@ -146,9 +146,9 @@ class AssistantTrayImeVisibilityTest {
             whyOwner = "irreversible",
             background = "From your earlier message. The build passed unit tests and awaits rollout confirmation.",
             options = listOf(
-                AskOption("Release now", "Everyone gets 2.4 today; the crash fix follows in 2.4.1"),
-                AskOption("Wait for the crash fix", "2.4 goes out with the fix, about two days later"),
-                AskOption("Release to 10% first", "A staged rollout; widen it once the crash rate is known"),
+                TodoDecisionOption(label = "Release now", leadsTo = "Everyone gets 2.4 today; the crash fix follows in 2.4.1"),
+                TodoDecisionOption(label = "Wait for the crash fix", leadsTo = "2.4 goes out with the fix, about two days later"),
+                TodoDecisionOption(label = "Release to 10% first", leadsTo = "A staged rollout; widen it once the crash rate is known"),
             ),
             costOfWaiting = "The importer fix in 2.4 stays unreleased",
             default = "never",
@@ -165,8 +165,8 @@ class AssistantTrayImeVisibilityTest {
             askedAt = recentIso,
             question = "Publish the changelog alongside the release?",
             options = listOf(
-                AskOption("Publish together", "Post the changelog right after the build goes live"),
-                AskOption("Hold for review", "Keep the draft ready until after rollout"),
+                TodoDecisionOption(label = "Publish together", leadsTo = "Post the changelog right after the build goes live"),
+                TodoDecisionOption(label = "Hold for review", leadsTo = "Keep the draft ready until after rollout"),
             ),
         ),
     )

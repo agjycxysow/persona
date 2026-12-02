@@ -47,8 +47,11 @@ class HttpAgentCreationService(
     }
     private fun request(vararg segments: String) = Request.Builder().url(url(*segments)).header("Authorization", "Bearer $token")
     override suspend fun launchers(machineId: String): List<AgentLauncher> = launcherList(machineId).launchers
-    override suspend fun launcherList(machineId: String): AssistantLaunchers {
-        val body = read(request("api", "v1", "machines", machineId, "launchers").build())
+    override suspend fun launcherList(machineId: String): AssistantLaunchers = launcherList(machineId, null)
+    override suspend fun launcherList(machineId: String, host: String?): AssistantLaunchers {
+        val url = url("api", "v1", "machines", machineId, "launchers").newBuilder()
+            .apply { if (!host.isNullOrEmpty()) addQueryParameter("host", host) }.build()
+        val body = read(request().url(url).build())
         // Additions to New Agent's answer are independently optional: an unreadable one costs none of the launchers.
         val unavailable = try { JsonCodec.decodeFromJsonElement<List<UnavailableLauncher>>(body["unavailable"] ?: JsonArray(emptyList())) }
             catch (_: IllegalArgumentException) { emptyList() }

@@ -3,18 +3,55 @@ import Testing
 @testable import Persona
 import PersonaWire
 
-/// Token counts in K / M / B, the same rules as the web's formatTokens (#4973), and the usage API's shapes.
+/// Token counts in K / M / B / T, the same rules as the hub's i18n.TokenCount and the web's formatTokens (#4973, #19301),
+/// and the usage API's shapes.
 struct TokenUsageTests {
-    @Test func formatsTokenCounts() {
-        let cases: [(Int64, String)] = [
-            (0, "0"), (7, "7"), (999, "999"),
-            (1_000, "1K"), (1_250, "1.25K"), (1_999, "2K"), (12_340, "12.3K"), (31_000, "31K"), (999_499, "999K"),
-            (999_500, "1M"), (1_000_000, "1M"), (2_960_000, "2.96M"), (178_000_000, "178M"), (999_999_999, "1B"),
-            (1_170_000_000, "1.17B"), (25_000_000_000, "25B"), (-1_250, "-1.25K"),
-        ]
-        for (n, want) in cases {
-            #expect(TokenFormat.count(n) == want, "\(n)")
+    private static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    private struct Fixture: Decodable {
+        struct Case: Decodable {
+            struct Input: Decodable { var tokens: Int64 }
+            struct Expected: Decodable { var text: String }
+            var name: String
+            var input: Input
+            var expected: Expected
         }
+        var cases: [Case]
+    }
+
+    /// spec/fixtures/token-count, which the hub and the web replay too (docs/design/DESIGN_SYSTEM.md "Token counts").
+    @Test func formatsTokenCountsAsEveryClientDoes() throws {
+        let data = try Data(contentsOf: Self.repo.appending(path: "spec/fixtures/token-count/cases.json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+        #expect(!fixture.cases.isEmpty)
+        for c in fixture.cases {
+            #expect(TokenFormat.count(c.input.tokens) == c.expected.text, "\(c.name)")
+        }
+    }
+
+    /// A Chinese or Japanese string about tokens with a ten-thousand or hundred-million unit in it counts them in the
+    /// language's own units, where every client says K / M / B: pass the count through `TokenFormat.count` instead.
+    @Test func tokenStringsUseNoLocalUnits() throws {
+        let data = try Data(contentsOf: Self.repo.appending(path: "apple/Shared/Localization/Localizable.xcstrings"))
+        let strings = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["strings"] as? [String: Any])
+        func values(_ node: Any) -> [String] {
+            if let d = node as? [String: Any] {
+                return d.flatMap { key, value in key == "value" ? [value as? String].compactMap { $0 } : values(value) }
+            }
+            return (node as? [Any])?.flatMap(values) ?? []
+        }
+        var hits: [String] = []
+        for (key, entry) in strings {
+            let localizations = (entry as? [String: Any])?["localizations"] as? [String: Any] ?? [:]
+            for language in ["zh-Hans", "ja"] {
+                for text in values(localizations[language] ?? [:]) {
+                    let about = (key + " " + text).range(of: "token|トークン", options: [.regularExpression, .caseInsensitive]) != nil
+                    if about, text.range(of: "[万亿億]", options: .regularExpression) != nil { hits.append("\(language) \(key): \(text)") }
+                }
+            }
+        }
+        #expect(hits.isEmpty, "\(hits)")
     }
 
     @Test func decodesAMachinesUsage() throws {

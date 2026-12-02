@@ -8,6 +8,7 @@ internal/aiwire
 internal/assistantwire
 internal/buswire
 internal/cliwire
+internal/collabwire
 internal/connectorwire
 internal/devicewire
 internal/dialogwire

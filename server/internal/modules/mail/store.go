@@ -172,7 +172,7 @@ func (s *store) loadLocked() ([]*MailAccount, error) {
 
 func (r accountRecord) account() *MailAccount {
 	a := &MailAccount{
-		ID:           r.ID,
+		ID:           MailAccountID(r.ID),
 		Name:         r.Name,
 		Email:        r.Email,
 		Provider:     r.Provider,
@@ -184,10 +184,10 @@ func (r accountRecord) account() *MailAccount {
 		SMTPHost:     r.SMTPHost,
 		SMTPPort:     r.SMTPPort,
 		SMTPSecurity: r.SMTPSecurity,
-		Status:       r.Status,
+		Status:       MailAccountStatus(r.Status),
 	}
 	if a.Status == "" {
-		a.Status = "ok"
+		a.Status = MailAccountStatusOK
 	}
 	return a
 }
@@ -201,7 +201,7 @@ func (s *store) save(accounts []*MailAccount) error {
 	f := accountFile{Accounts: make([]accountRecord, 0, len(accounts))}
 	for _, a := range accounts {
 		r := accountRecord{
-			ID:           a.ID,
+			ID:           a.ID.String(),
 			Name:         a.Name,
 			Email:        a.Email,
 			Provider:     a.Provider,
@@ -213,7 +213,7 @@ func (s *store) save(accounts []*MailAccount) error {
 			SMTPHost:     a.SMTPHost,
 			SMTPPort:     a.SMTPPort,
 			SMTPSecurity: a.SMTPSecurity,
-			Status:       a.Status,
+			Status:       string(a.Status),
 		}
 		if a.Password != "" {
 			enc, err := s.encrypt([]byte(a.Password))

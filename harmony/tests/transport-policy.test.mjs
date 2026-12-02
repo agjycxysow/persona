@@ -59,3 +59,58 @@ test('only the known mutation routes expose bounded public Hub feedback',()=>{
   }
   assert.equal(transport.publicMutationError('PUT',direction,409,JSON.stringify({error:'a'.repeat(800)})).length,512);
 });
+
+test('hubUserMessage prefers localized hub explanations and attaches HTTP status/request ID on 5xx',()=>{
+  const msg='Studio couldn’t complete this request. Check the Agent or terminal on Studio, then try again.';
+  assert.equal(
+    transport.hubUserMessage(502,JSON.stringify({code:'internal',error:'Request failed',machine_name:'Studio',user_message:' '+msg+' '}),'84907326'),
+    `${msg} (HTTP 502, 84907326)`,
+  );
+  assert.equal(
+    transport.hubUserMessage(503,JSON.stringify({code:'node_unreachable',error:'offline',user_message:msg}),''),
+    `${msg} (HTTP 503)`,
+  );
+  const reconnectingBody=JSON.stringify({
+    code:'node_reconnecting',
+    delivered:'none',
+    retryable:true,
+    machine_name:'Studio',
+    error:'The connection to this computer just dropped and is reconnecting.',
+    user_message:'The connection to Studio just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again.',
+  });
+  assert.equal(
+    transport.hubUserMessage(503,reconnectingBody,'84907326'),
+    'The connection to Studio just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again. (HTTP 503, 84907326)',
+  );
+  assert.equal(transport.writeResultUnknown(503,reconnectingBody),false);
+  assert.equal(
+    transport.hubUserMessage(409,JSON.stringify({code:'modes_not_running',error:'not running',user_message:'Studio 上这个 Agent 已退出，请先恢复后再切换。'}),'req-9'),
+    'Studio 上这个 Agent 已退出，请先恢复后再切换。',
+  );
+  for(const invalid of ['','not json','{}','{"user_message":"   "}','{"user_message":42}',' '.repeat(65536)]) {
+    assert.equal(transport.hubUserMessage(502,invalid,'req-1'),'');
+  }
+  assert.equal(transport.hubUserMessage(200,JSON.stringify({user_message:'ignored'}),'req-1'),'');
+});
+
+test('plan start 409 plan_overlap exposes user message and existing to-do link metadata', () => {
+  const path = '/api/v1/task-plans/plan_1/start';
+  const msg = 'This work is already covered by “Fix parser edge cases”.';
+  const body = JSON.stringify({
+    code: 'plan_overlap',
+    error: msg,
+    retryable: false,
+    todo_id: 'todo_existing_1',
+    todo_title: 'Fix parser edge cases',
+    todo_url: 'https://hub.example.com/todos/todo_existing_1',
+  });
+  assert.equal(transport.publicMutationError('POST', path, 409, body), msg);
+  assert.deepEqual(transport.planOverlapRef('POST', path, 409, body), {
+    todoId: 'todo_existing_1',
+    todoTitle: 'Fix parser edge cases',
+    todoUrl: 'https://hub.example.com/todos/todo_existing_1',
+  });
+  assert.equal(transport.publicMutationError('POST', path, 409, JSON.stringify({ code: 'conflict', error: 'internal' })), '');
+  assert.equal(transport.planOverlapRef('POST', path, 400, body), undefined);
+  assert.equal(transport.planOverlapRef('GET', path, 409, body), undefined);
+});

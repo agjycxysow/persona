@@ -1,0 +1,68 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "ask_persona",
+      "label": "$string:shortcut_ask_persona",
+      "icon": "$media:layered_image",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcut": "ask_persona"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "pending_approvals",
+      "label": "$string:shortcut_pending_approvals",
+      "icon": "$media:layered_image",
+      "visible": false,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcut": "pending_approvals"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "quick_search",
+      "label": "$string:shortcut_quick_search",
+      "icon": "$media:layered_image",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcut": "quick_search"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "voice_recording",
+      "label": "$string:shortcut_voice_recording",
+      "icon": "$media:layered_image",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcut": "voice_recording"
+          }
+        }
+      ]
+    }
+  ]
+}

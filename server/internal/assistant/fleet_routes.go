@@ -76,6 +76,19 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 		if r.Header.Get(RoleHeader) == roleExtension {
 			by = db.EndedByExtension
 		}
+		if notOwnerAnswer(r) {
+			// An extension's token or a scoped credential makes no standing grant: its "Always" allows this card once
+			// (a kept grant would allow later owner-only cards unseen). It may only decline or dismiss a card the owner
+			// alone decides (owner_only_cards.go); /choose comes here as a resolve too. Refused before anything is
+			// claimed: the card stays pending for the owner.
+			res.Always = false
+			if ix, open := s.openForAnswer(id); open {
+				if card := extensionAnswerRefused(ix, res); card.ownerOnly() {
+					s.refuseOwnerOnly(w, r, ix, card, "resolve")
+					return
+				}
+			}
+		}
 		if err := s.resolveApprovedAt(db.WithEndedBy(r.Context(), by), id, res, approver, expected); err != nil {
 			switch {
 			case errors.Is(err, errCodexAnswerQueued):
@@ -102,7 +115,7 @@ func (s *Service) fleetHandler(next http.Handler) http.Handler {
 			case errors.Is(err, errNotPending):
 				s.writeEnded(r.Context(), w, id, res, err, r.Header.Get(RoleHeader) == roleExtension)
 			case errors.Is(err, errInvalidElicitation), errors.Is(err, errInvalidQuestionCancel), errors.Is(err, errInvalidEditedAnswer),
-				errors.Is(err, errMissingAllow), errors.Is(err, errMissingApprove):
+				errors.Is(err, errInvalidSenderSelection), errors.Is(err, errMissingAllow), errors.Is(err, errMissingApprove):
 				apierr.Write(w, http.StatusBadRequest, err)
 			default:
 				var refusal *commandInputRefusal
@@ -306,6 +319,7 @@ func (s *Service) localFleetDeviceCall(ctx context.Context, p DeviceCall) (json.
 			if d, found := s.decoratedSession(m.ID, a.SessionID); found {
 				sess.State, sess.PendingInteractions, sess.StateSince = d.State, d.PendingInteractions, d.StateSince
 			}
+			s.applyAssistantRewindSwitch(ctx, &sess)
 		}
 		out, err := json.Marshal(map[string]any{"session": sess, "ok": ok})
 		return out, true, err
@@ -406,6 +420,9 @@ func (s *Service) channelResolveAt(ctx context.Context, ch, id string, r proto.R
 	}
 	if !editedAnswerAllowed(ix, r) {
 		return nil, errInvalidEditedAnswer
+	}
+	if err := validateSenderSelection(ix, r); err != nil {
+		return nil, err
 	}
 	params := map[string]any{"interaction_id": id, "action": action, "channel": ch, "kind": ix.Kind}
 	if expected != nil {

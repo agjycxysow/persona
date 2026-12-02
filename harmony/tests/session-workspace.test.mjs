@@ -10,6 +10,8 @@ registerHooks({
       if (specifier === './ClientModel') return { url: 'persona-session:client', shortCircuit: true };
       if (specifier === './HubRepository') return { url: 'persona-session:repository', shortCircuit: true };
       if (specifier === '../platform/HubTransport') return { url: 'persona-session:transport', shortCircuit: true };
+      if (specifier === '../core/FilePermissions') return { url: new URL('../core/FilePermissions.ts', context.parentURL).href, shortCircuit: true };
+      if (specifier === '../core/TerminalFit') return { url: new URL('../core/TerminalFit.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -49,7 +51,7 @@ function machine(fields = {}) {
   return ResourceRow.from({ id: 'm1', manager: 'work', name: 'MacBook', online: true, trust: '', ...fields }, 'machine');
 }
 
-function fixture(options = {}) {
+function fixture(t, options = {}) {
   const state = { scope: 'hub:work', generation: 3, calls: [], attempts: [], uploads: [], blocked: [], beforeDispatch: undefined,
     handle: options.handle, features: options.features || ['file_edit', 'upload_dir', 'file_download', 'git_write', 'terminal_control', 'preview'] };
   const repository = {
@@ -114,12 +116,13 @@ function fixture(options = {}) {
     machineName: () => 'MacBook'
   };
   const workspace = new SessionWorkspace();
+  t.after(() => workspace.hide());
   workspace.bind(client); workspace.show();
   return { state, client, repository, workspace };
 }
 
-test('an unsupported terminal keeps its page subscription until the polling page leaves', async () => {
-  const { state, repository, workspace } = fixture({ features: ['terminal_stream', 'terminal_control'] });
+test('an unsupported terminal keeps its page subscription until the polling page leaves', async (t) => {
+  const { state, repository, workspace } = fixture(t, { features: ['terminal_stream', 'terminal_control'] });
   const sent = [];
   repository.transport = { send: (raw) => sent.push(JSON.parse(raw)) };
   try {
@@ -139,8 +142,8 @@ test('an unsupported terminal keeps its page subscription until the polling page
   }
 });
 
-test('file changes use the registered rename, move, trash and restore routes with exact bodies', async () => {
-  const { state, workspace } = fixture();
+test('file changes use the registered rename, move, trash and restore routes with exact bodies', async (t) => {
+  const { state, workspace } = fixture(t);
   await waitForTurn();
   assert.equal(workspace.canEditFiles(), true);
 
@@ -158,9 +161,9 @@ test('file changes use the registered rename, move, trash and restore routes wit
   workspace.hide();
 });
 
-test('file conflict is recoverable, while an uncertain write blocks further file edits', async () => {
+test('file conflict is recoverable, while an uncertain write blocks further file edits', async (t) => {
   let uncertain = false;
-  const { state, workspace } = fixture({ handle(call) {
+  const { state, workspace } = fixture(t, { handle(call) {
     if (call.method === 'POST' && call.path.endsWith('/files/move')) throw new HttpFailure(409, 'exists');
     if (uncertain && call.method === 'POST' && call.path.endsWith('/files/rename')) throw new HttpFailure(0, 'result_unknown', true);
     return undefined;
@@ -175,8 +178,8 @@ test('file conflict is recoverable, while an uncertain write blocks further file
   workspace.hide();
 });
 
-test('a target switch between journal admission and dispatch prevents stale file and upload writes', async () => {
-  const { state, client, workspace } = fixture();
+test('a target switch between journal admission and dispatch prevents stale file and upload writes', async (t) => {
+  const { state, client, workspace } = fixture(t);
   await waitForTurn();
   state.beforeDispatch = async () => { client.selected = session('s2'); };
   assert.equal(await workspace.renameFile('/repo/a.txt', 'stale.txt'), false);
@@ -191,9 +194,9 @@ test('a target switch between journal admission and dispatch prevents stale file
   workspace.hide();
 });
 
-test('git writes use registered bodies and stay acknowledged when the follow-up status read fails', async () => {
+test('git writes use registered bodies and stay acknowledged when the follow-up status read fails', async (t) => {
   let failStatus = false;
-  const { state, workspace } = fixture({ handle(call) {
+  const { state, workspace } = fixture(t, { handle(call) {
     if (failStatus && call.method === 'GET' && call.path.includes('/git/status')) throw new Error('status_offline');
     return undefined;
   } });
@@ -220,8 +223,8 @@ test('git writes use registered bodies and stay acknowledged when the follow-up 
   workspace.hide();
 });
 
-test('unknown git and terminal key outcomes remain blocked without a replay', async () => {
-  const { state, workspace } = fixture({ handle(call) {
+test('unknown git and terminal key outcomes remain blocked without a replay', async (t) => {
+  const { state, workspace } = fixture(t, { handle(call) {
     if (call.method === 'POST' && (call.path.endsWith('/git/commit') || call.path.endsWith('/keys')))
       throw new HttpFailure(0, 'result_unknown', true);
     return undefined;
@@ -243,26 +246,26 @@ test('unknown git and terminal key outcomes remain blocked without a replay', as
   workspace.hide();
 });
 
-test('workspace mutations are disabled for an unconfirmed, offline, or read-only session', async () => {
-  const pending = fixture({ machine: { trust: 'pending' } });
+test('workspace mutations are disabled for an unconfirmed, offline, or read-only session', async (t) => {
+  const pending = fixture(t, { machine: { trust: 'pending' } });
   await waitForTurn();
   assert.equal(pending.workspace.canEditFiles(), false);
   assert.equal(pending.workspace.canWriteGit(), false);
   pending.workspace.hide();
 
-  const offline = fixture({ machine: { online: false } });
+  const offline = fixture(t, { machine: { online: false } });
   await waitForTurn();
   assert.equal(offline.workspace.canEditFiles(), false);
   offline.workspace.hide();
 
-  const readOnly = fixture({ session: { read_only: true } });
+  const readOnly = fixture(t, { session: { read_only: true } });
   await waitForTurn();
   assert.equal(readOnly.workspace.canEditFiles(), false);
   readOnly.workspace.hide();
 });
 
-test('the terminal screen is read-only by default and sends keys only after explicit enablement', async () => {
-  const { state, workspace } = fixture();
+test('the terminal screen is read-only by default and sends keys only after explicit enablement', async (t) => {
+  const { state, workspace } = fixture(t);
   await waitForTurn();
   workspace.selectTab(3); await waitForTurn();
   assert.equal(workspace.screenText, 'terminal screen');
@@ -277,8 +280,8 @@ test('the terminal screen is read-only by default and sends keys only after expl
   workspace.hide();
 });
 
-test('dev preview opens the authorized native stream without putting the Hub token in its URL', async () => {
-  const { state, workspace } = fixture();
+test('dev preview opens the authorized native stream without putting the Hub token in its URL', async (t) => {
+  const { state, workspace } = fixture(t);
   await waitForTurn();
   workspace.selectTab(4); await waitForTurn();
   assert.equal(await workspace.openPreview(5173, '/guide', 'web'), true);
@@ -287,8 +290,8 @@ test('dev preview opens the authorized native stream without putting the Hub tok
   workspace.hide();
 });
 
-test('file transfer follows late capabilities of the captured connection and immediately revokes them',async()=>{
-  const {client,state,workspace}=fixture({features:[]});
+test('file transfer follows late capabilities of the captured connection and immediately revokes them',async(t)=>{
+  const {client,state,workspace}=fixture(t, {features:[]});
   const entry={name:'sample.txt',path:'/repo/sample.txt',directory:false,symlink:false,size:20,ignored:false};
   try {
     assert.equal(workspace.canSendFile(entry),false);
@@ -337,8 +340,8 @@ test('a measured breadcrumb keeps the current folder in view without moving a ma
   assert.match(source,/listDirection\(Axis.Horizontal\)\.stackFromEnd\(true\)\.alignListItem\(ListItemAlign.Center\)/);
 });
 
-test('folder history traverses above the session folder, clears stale rows and invalidates forward on a new branch',async()=>{
-  const {workspace,state}=fixture();
+test('folder history traverses above the session folder, clears stale rows and invalidates forward on a new branch',async(t)=>{
+  const {workspace,state}=fixture(t);
   await waitForTurn();
   state.handle=async call=>{
     if (call.path.includes('/fs?')) {
@@ -364,8 +367,8 @@ test('folder history traverses above the session folder, clears stale rows and i
   workspace.hide();
 });
 
-test('recursive file search preserves relative scope, derives folders, respects hidden files, and drops a stale response after navigation',async()=>{
-  const {workspace,state}=fixture();await waitForTurn();let resolve;
+test('recursive file search preserves relative scope, derives folders, respects hidden files, and drops a stale response after navigation',async(t)=>{
+  const {workspace,state}=fixture(t);await waitForTurn();let resolve;
   state.handle=async call=>{
     if (call.path.includes('/fs/find')) return new Promise(r=>{ resolve=r; });
     if (call.path.includes('/fs?')) return {path:new URL(call.path,'https://test.invalid').searchParams.get('path'),entries:[]};
@@ -381,8 +384,8 @@ test('recursive file search preserves relative scope, derives folders, respects 
   assert.equal(findWorkspaceFiles(idx,'readme',1)[0].relative,'readme');workspace.hide();
 });
 
-test('a status refresh retains the commit page only for the same history, and commit inspection drops the previous selection',async()=>{
-  const {workspace,state}=fixture();
+test('a status refresh retains the commit page only for the same history, and commit inspection drops the previous selection',async(t)=>{
+  const {workspace,state}=fixture(t);
   const sha=n=>n.toString(16).padStart(40,'0');
   let base=1, release, oldShow;
   state.handle=async call=>{
@@ -405,8 +408,8 @@ test('a status refresh retains the commit page only for the same history, and co
   assert.equal(workspace.gitCommits[0].hash,sha(70));assert.ok(state.calls.every(call=>call.method==='GET'));workspace.hide();
 });
 
-test('switching between staged and working-tree patches cannot display the wrong half, and line numbers restart at each hunk',async()=>{
-  const {workspace,state}=fixture();const pending=[];
+test('switching between staged and working-tree patches cannot display the wrong half, and line numbers restart at each hunk',async(t)=>{
+  const {workspace,state}=fixture(t);const pending=[];
   state.handle=async call=>{
     if(call.path.includes('/git/status'))return {is_repo:true,branch:'main',files:[{path:'Sources/App.swift',index:'M',worktree:'M'}],commits:[]};
     if(call.path.includes('/git/diff?'))return new Promise(r=>pending.push({staged:new URL(call.path,'https://test.invalid').searchParams.get('staged'),resolve:r}));
@@ -424,8 +427,8 @@ test('switching between staged and working-tree patches cannot display the wrong
   assert.ok(state.calls.every(call=>call.method==='GET'));workspace.hide();
 });
 
-test('folder changes replace names, symlink targets and modification times as one listing even when the previous folder returns late',async()=>{
-  const {workspace,state}=fixture();
+test('folder changes replace names, symlink targets and modification times as one listing even when the previous folder returns late',async(t)=>{
+  const {workspace,state}=fixture(t);
   await waitForTurn();let finishOld;
   state.handle=async call=>{
     if (!call.path.includes('/fs?')) return;
@@ -470,13 +473,13 @@ test('commit file navigation selects the matching immutable patch, including mis
   assert.equal(patchLines(added)[0].kind,'meta');
 });
 
-test('file and folder marks use the first changed descendant in this repository and expire with its owner', async () => {
+test('file and folder marks use the first changed descendant in this repository and expire with its owner', async (t) => {
   const files = [
     {path: 'Sources/Sub/App.swift', index: '.', worktree: 'M'},
     {path: 'Sources/Other.swift', index: 'A', worktree: '.'},
     {path: 'Readme.md', index: '?', worktree: '?'}
   ];
-  const {workspace, state} = fixture({handle: ({path}) => path.includes('/git/status') ? {is_repo:true, root:'/repo', files} : undefined});
+  const {workspace, state} = fixture(t, {handle: ({path}) => path.includes('/git/status') ? {is_repo:true, root:'/repo', files} : undefined});
   await waitForTurn();
   assert.equal(workspace.fileGitMark({path:'/repo/Sources'}), 'M');
   assert.equal(workspace.fileGitMark({path:'/repo/Sources/Sub'}), 'M');
@@ -493,9 +496,9 @@ test('file and folder marks use the first changed descendant in this repository 
   workspace.hide();
 });
 
-test('a branch pull request is owner-scoped, cached by pushed head and creatable only from a confirmed pushed branch', async () => {
+test('a branch pull request is owner-scoped, cached by pushed head and creatable only from a confirmed pushed branch', async (t) => {
   let branch = 'feature', ahead = 1, currentPR = null;
-  const {workspace, state} = fixture({handle: (call) => {
+  const {workspace, state} = fixture(t, {handle: (call) => {
     if (call.path.includes('/git/status')) return {is_repo:true, root:'/repo', branch, upstream:'origin/'+branch, ahead, head:{hash:branch}, files:[], commits:[]};
     if (call.path.includes('/git/pr?')) return {branch, pr:currentPR};
     if (call.path.endsWith('/git/pr') && call.method==='POST') {
@@ -530,10 +533,10 @@ test('a branch pull request is owner-scoped, cached by pushed head and creatable
   workspace.hide();
 });
 
-test('the Git footer stages every reported path once and unstages only when all changes were already staged',async()=>{
+test('the Git footer stages every reported path once and unstages only when all changes were already staged',async(t)=>{
   let files=[{path:'a',index:'M',worktree:'.'},{path:'b',index:'M',worktree:'M'}];
   const status=()=>({is_repo:true,root:'/repo',branch:'main',files,commits:[]});
-  const {workspace,state}=fixture({handle(call){
+  const {workspace,state}=fixture(t, {handle(call){
     if (call.method==='POST' && call.path.endsWith('/git/stage')) {
       files=files.map(file=>({...file,index:call.body.unstage ? '.' : 'M',worktree:call.body.unstage ? 'M' : '.'}));
       return {status:status()};
@@ -550,10 +553,10 @@ test('the Git footer stages every reported path once and unstages only when all 
   workspace.hide();
 });
 
-test('pull uses the tracked checkout, installs the returned status, and works on Hubs predating git_write',async()=>{
+test('pull uses the tracked checkout, installs the returned status, and works on Hubs predating git_write',async(t)=>{
   let behind=2;
   const status=()=>({is_repo:true,root:'/repo',branch:'main',upstream:'origin/main',behind,files:[],commits:[{hash:behind?'old':'new'}]});
-  const {workspace,state}=fixture({features:[],handle:call=>{
+  const {workspace,state}=fixture(t, {features:[],handle:call=>{
     if(call.path.includes('/git/status')) return status();
     if(call.path.endsWith('/git/pull')){
       assert.equal(call.method,'POST');assert.deepEqual(call.body,{cwd:'/repo'});
@@ -568,15 +571,15 @@ test('pull uses the tracked checkout, installs the returned status, and works on
   assert.equal(state.calls.filter(c=>c.path.endsWith('/git/pull')).length,2);
 });
 
-test('pull rejects missing and deleted upstreams, read-only sessions and a branch changed before dispatch',async()=>{
-  const {workspace,state}=fixture();
+test('pull rejects missing and deleted upstreams, read-only sessions and a branch changed before dispatch',async(t)=>{
+  const {workspace,state}=fixture(t);
   workspace.selectTab(1);await waitForTurn();
   const tracked={is_repo:true,root:'/repo',branch:'main',upstream:'origin/main',files:[],commits:[]};
   for(const change of [{upstream:''},{gone:true},{branch:''}]){
     workspace.gitStatus={...tracked,...change};assert.equal(await workspace.pullGit(),false);
   }
   workspace.gitStatus=tracked;
-  const readOnly=fixture({session:{read_only:true}});
+  const readOnly=fixture(t, {session:{read_only:true}});
   readOnly.workspace.selectTab(1);await waitForTurn();readOnly.workspace.gitStatus=tracked;
   assert.equal(await readOnly.workspace.pullGit(),false);
   state.beforeDispatch=()=>{workspace.gitStatus={...tracked,branch:'another',upstream:'origin/another'};};
@@ -584,10 +587,10 @@ test('pull rejects missing and deleted upstreams, read-only sessions and a branc
   assert.equal(state.calls.filter(c=>c.path.endsWith('/git/pull')).length,0);
 });
 
-test('pull reports a refused dirty checkout and cannot apply an in-flight reply to another branch',async()=>{
+test('pull reports a refused dirty checkout and cannot apply an in-flight reply to another branch',async(t)=>{
   const tracked={is_repo:true,root:'/repo',branch:'main',upstream:'origin/main',files:[],commits:[]};
   let pending,first=true;
-  const {workspace,state}=fixture({handle:call=>{
+  const {workspace,state}=fixture(t, {handle:call=>{
     if(call.path.includes('/git/status')) return tracked;
     if(call.path.endsWith('/git/pull')){
       if(first){first=false;throw new HttpFailure(409,'dirty_worktree');}
@@ -605,10 +608,10 @@ test('pull reports a refused dirty checkout and cannot apply an in-flight reply 
   assert.equal(state.calls.filter(c=>c.path.endsWith('/git/pull')).length,2);
 });
 
-test('pull rechecks dirty files on the original checkout before dispatching a write',async()=>{
+test('pull rechecks dirty files on the original checkout before dispatching a write',async(t)=>{
   let files=[{path:'owned.txt',index:'.',worktree:'M'}];
   const status=()=>({is_repo:true,root:'/repo',branch:'main',upstream:'origin/main',files,commits:[]});
-  const {workspace,state}=fixture({handle:call=>{
+  const {workspace,state}=fixture(t, {handle:call=>{
     if(call.path.includes('/git/status')) return status();
     if(call.path.endsWith('/git/pull')) return {updated:false,status:status()};
   }});
@@ -623,11 +626,11 @@ test('pull rechecks dirty files on the original checkout before dispatching a wr
   assert.equal(state.calls.filter(c=>c.path.endsWith('/git/pull')).length,1);
 });
 
-test('branch feedback distinguishes a definite refusal from an unconfirmed pull',async()=>{
+test('branch feedback distinguishes a definite refusal from an unconfirmed pull',async(t)=>{
   let branch='main';
   const status=()=>({is_repo:true,root:'/repo',branch,upstream:'origin/'+branch,files:[],commits:[]});
   let denied=true;
-  const {workspace,state}=fixture({handle:call=>{
+  const {workspace,state}=fixture(t, {handle:call=>{
     if (call.path.includes('/git/status')) return status();
     if (call.path.endsWith('/git/pull')) {
       if (denied) throw new HttpFailure(409,'not_fast_forward');
@@ -648,4 +651,36 @@ test('branch feedback distinguishes a definite refusal from an unconfirmed pull'
   assert.equal(workspace.canPullGit(),false);
   assert.equal(await workspace.pullGit(),false);
   assert.equal(state.calls.filter(call=>call.path.endsWith('/git/pull')).length,2);
+});
+
+test('terminal_control handles Hub state "fitted" and "taken" with server error cleanly', async (t) => {
+  const { repository, workspace } = fixture(t, { features: ['terminal_stream', 'terminal_control', 'terminal_fit'] });
+  const sent = [];
+  repository.transport = { send: (raw) => sent.push(JSON.parse(raw)) };
+  try {
+    workspace.onConnected();
+    workspace.selectTab(2);
+    workspace.setTerminalControl(true);
+    const sub = sent.filter((m) => m.type === 'terminal_subscribe').pop();
+    assert.equal(sub?.fit, true);
+
+    workspace.onEvent({ type: 'terminal_control', machine_id: 'm1', session_id: 's1', state: 'fitted', cols: 44, rows: 28 });
+    await waitForTurn();
+    assert.equal(workspace.terminalControlState, 'fitted');
+    assert.equal(workspace.terminalFitted, true);
+    assert.equal(workspace.terminalFitCols, 44);
+    assert.equal(workspace.terminalFitRows, 28);
+    assert.equal(workspace.terminalTakenBack, false);
+
+    workspace.onEvent({ type: 'terminal_control', machine_id: 'm1', session_id: 's1', state: 'taken', error: 'Control taken at desktop' });
+    assert.equal(workspace.terminalTakenBack, true);
+    assert.equal(workspace.terminalControlRequested, false);
+    assert.equal(workspace.terminalControlState, 'taken');
+    assert.equal(workspace.terminalFitted, false);
+    assert.equal(workspace.terminalFitCols, 0);
+    assert.equal(workspace.terminalFitRows, 0);
+    assert.equal(workspace.terminalError, 'Control taken at desktop');
+  } finally {
+    workspace.hide();
+  }
 });

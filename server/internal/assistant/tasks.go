@@ -51,6 +51,11 @@ type PlanTask struct {
 	// Context supplies relevant facts the manager cannot resolve from the project.
 	Context string `json:"context,omitempty"`
 	Machine string `json:"machine"`
+	// ForceMachine and ForceReason explicitly override an active blocked scheduler verdict; both are audited.
+	ForceMachine          bool   `json:"force_machine,omitempty"`
+	ForceReason           string `json:"force_reason,omitempty"`
+	schedulerWarnings     []string
+	schedulerForceAudited bool
 	// InboxItem explicitly names the handed-off item this task is for, never the conversation's latest item.
 	InboxItem string `json:"inbox_item,omitempty"`
 	// InboxHandoff is the hub-owned operation validated when the plan was made.
@@ -87,7 +92,7 @@ type PlanTask struct {
 	Effort             string `json:"effort,omitempty"`
 	Speed              string `json:"speed,omitempty"`
 	Tier               string `json:"tier,omitempty"`
-	// Pool names an execution pool (execution_pools.go) that resolves the target machine and execution spec.
+	// Pool names an execution pool (internal/modules/execution-pools) that resolves the target machine and execution spec.
 	Pool       string `json:"pool,omitempty"`
 	Permission string `json:"permission,omitempty"`
 	// Dispatch is the hub's record of the candidate the tier gave the task's latest start (tier_pick.go, #14700):
@@ -151,9 +156,14 @@ type PlanTask struct {
 	Reroute *PlanReroute `json:"reroute,omitempty"`
 	// DoneWhen: what done means, criteria the supervisor checks before it accepts the work. ExpectMinutes is an optional
 	// override of the hub-selected estimate; EstimateSource records which automatic estimate the brief owns (#11685).
-	DoneWhen         []string              `json:"done_when,omitempty"`
-	ExpectMinutes    int                   `json:"expect_minutes,omitempty"`
-	EstimateSource   string                `json:"estimate_source,omitempty"`
+	DoneWhen       []string `json:"done_when,omitempty"`
+	ExpectMinutes  int      `json:"expect_minutes,omitempty"`
+	EstimateSource string   `json:"estimate_source,omitempty"`
+	// Due: the to-do's deadline as task_plan's due gave it (todo_create's forms, kept as a day or an RFC 3339 moment),
+	// and once the task started the deadline its to-do has; DueSource says whose it is (plan_due.go): "explicit" from
+	// due, "kept" from the reused to-do, "auto" from the estimate. DueSource is the hub's, never the tool call's.
+	Due              string                `json:"due,omitempty"`
+	DueSource        string                `json:"due_source,omitempty"`
 	EstimateEvidence *TaskEstimateEvidence `json:"estimate_evidence,omitempty"`
 	// EstimateCalibration is set only by task_plan and stored with the task.
 	// Direct owner starts and older plans have no calibration provenance.
@@ -163,14 +173,15 @@ type PlanTask struct {
 	// round), for ContinuesWhy: it keeps that to-do and its brief instead of creating another. Brief is
 	// the hub's: the brief as it will be kept, shown on the plan card so that "Start" confirms it; never what the tool
 	// call or a card's edit says.
-	Goal               string             `json:"goal,omitempty"`
-	OutOfBounds        []string           `json:"out_of_bounds,omitempty"`
-	Continues          string             `json:"continues,omitempty"`
-	ContinuesWhy       string             `json:"continues_why,omitempty"`
-	HandoffID          string             `json:"handoff_id,omitempty"`
-	HandoffOperationID string             `json:"handoff_operation_id,omitempty"`
-	ScopeRevision      string             `json:"scope_revision,omitempty"`
-	DistinctFrom       []TaskDistinctFrom `json:"distinct_from,omitempty"`
+	Goal                        string             `json:"goal,omitempty"`
+	OutOfBounds                 []string           `json:"out_of_bounds,omitempty"`
+	Continues                   string             `json:"continues,omitempty"`
+	ContinuesWhy                string             `json:"continues_why,omitempty"`
+	HandoffID                   string             `json:"handoff_id,omitempty"`
+	HandoffOperationID          string             `json:"handoff_operation_id,omitempty"`
+	ScopeRevision               string             `json:"scope_revision,omitempty"`
+	DistinctFrom                []TaskDistinctFrom `json:"distinct_from,omitempty"`
+	RepositoryDuplicateWarnings []string           `json:"-"`
 	// StartedWhy: why the assistant starts this on its own, when the owner did not just ask for it.
 	StartedWhy string     `json:"started_why,omitempty"`
 	Brief      *TaskBrief `json:"brief,omitempty"`
@@ -222,6 +233,8 @@ type PlanTask struct {
 	Error     string            `json:"error,omitempty"`
 	ErrorCode string            `json:"error_code,omitempty"`
 	ErrorArgs map[string]string `json:"error_args,omitempty"`
+	// An automatic attempt stopped before admission. Persisted separately from the client task.
+	automaticStartFailed bool
 	// RetryWith: when its start failed because of its launcher on that computer, the other launchers there a retry may
 	// start it with (start_retry_launcher.go, #10365), plain claude first: what a card's "Use <launcher> instead" and
 	// task_retry's launcher offer. The hub's, set with the failure and cleared by the next start; never what a tool call
@@ -236,6 +249,8 @@ type PlanTask struct {
 	// defaulted: Launcher was filled in from a default by an earlier try of this start (startTaskAgent), not named by
 	// whoever planned the task, so a retry may still swap it for one its computer has (launcher_fit.go).
 	defaulted bool
+	// autoRetrying: this try is the hub's automatic retry of a passing failure (start_auto_retry.go).
+	autoRetrying bool
 	// inPane: the kept tab this try starts in (task_retry), "" for a new one.
 	inPane    string
 	planID    string
@@ -336,7 +351,7 @@ const (
 	feedTask     = "task"     // ref: the todo id; body: taskCardBody, a wake for a task that did not start its Agent (taskCard)
 	feedAnswered = "answered" // ref: the todo id; body: answeredBody (answered.go)
 	feedReceipt  = "receipt"  // ref: the todo id; body: title, state, summary, pr, machine
-	feedRouted   = "routed"   // ref: the todo id; body: text, interrupted (agent_interrupt stopped its turn first), from
+	feedRouted   = "routed"   // ref: the todo id; body: text, interrupted (agent_interrupt stopped its turn first), from, relay, answer
 	feedReport   = "report"   // ref: the todo id; body: reportBody (a supervised task's agent reported, agent_control.go)
 	feedMessage  = "message"  // ref: the inbox item id; body: MessageCard (a message about a task, with its draft reply)
 )
@@ -355,6 +370,7 @@ func (s *Service) settleDelay(ctx context.Context) time.Duration {
 }
 
 type tasksState struct {
+	agentSendWaits agentSendWaitTracker
 	mu             sync.Mutex
 	closedTurnLogs []closedTurnLog // least recently seen first, protected by mu
 	// recoverBefore excludes starts admitted by this service before its background loops begin.
@@ -517,10 +533,11 @@ func (s *Service) conversationPlans(ctx context.Context, conversation string) ([
 	return plans, nil
 }
 
-// storedPlanTask keeps the dispatch guard across queue reloads without adding it to client plans.
+// storedPlanTask keeps the dispatch guard and admission failure provenance out of client plans.
 type storedPlanTask struct {
 	PlanTask
-	Run *db.TodoRun `json:"todo_run,omitempty"`
+	Run                  *db.TodoRun `json:"todo_run,omitempty"`
+	AutomaticStartFailed bool        `json:"automatic_start_failed,omitempty"`
 }
 
 func marshalPlanTasks(tasks []PlanTask) json.RawMessage {
@@ -528,7 +545,7 @@ func marshalPlanTasks(tasks []PlanTask) json.RawMessage {
 	if tasks != nil {
 		stored = make([]storedPlanTask, len(tasks))
 		for i, task := range tasks {
-			stored[i] = storedPlanTask{PlanTask: task, Run: task.run}
+			stored[i] = storedPlanTask{PlanTask: task, Run: task.run, AutomaticStartFailed: task.automaticStartFailed}
 		}
 	}
 	raw, _ := json.Marshal(stored)
@@ -544,13 +561,20 @@ func planFromRow(row db.TaskPlanRow) *TaskPlan {
 		for i, task := range stored {
 			p.Tasks[i] = task.PlanTask
 			p.Tasks[i].run = task.Run
+			p.Tasks[i].automaticStartFailed = task.AutomaticStartFailed
 		}
 	}
 	return p
 }
 
 // movePlan moves p from state from to its State with its Tasks; false when someone else moved it first.
-func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (moved bool, err error) {
+func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (bool, error) {
+	return s.movePlanVersion(ctx, p, from, nil)
+}
+
+// A retry can replace the contents of a settled plan without changing its state. In that case, fence the write on
+// the version read before checking admission, even across manager processes.
+func (s *Service) movePlanVersion(ctx context.Context, p *TaskPlan, from string, previous *time.Time) (moved bool, err error) {
 	if from == planOpen && p.State != planOpen {
 		// the card is decided (started, not started, withdrawn): its push leaves the phones it went to (planPushOver)
 		defer func() {
@@ -565,7 +589,7 @@ func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (moved
 		s.tasks.mu.Lock()
 		defer s.tasks.mu.Unlock()
 		cur := s.tasks.plans[p.ID]
-		if cur == nil || cur.State != from {
+		if cur == nil || cur.State != from || previous != nil && !cur.UpdatedAt.Equal(*previous) {
 			return false, nil
 		}
 		cp := *p
@@ -574,6 +598,15 @@ func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (moved
 		return true, nil
 	}
 	raw := marshalPlanTasks(p.Tasks)
+	if previous != nil {
+		writer, ok := st.(interface {
+			UpdateTaskPlanIfUnchanged(context.Context, string, string, string, json.RawMessage, time.Time, time.Time) (bool, error)
+		})
+		if !ok {
+			return false, errors.New("task plan store does not support versioned retry")
+		}
+		return writer.UpdateTaskPlanIfUnchanged(ctx, p.ID, from, p.State, raw, p.UpdatedAt, *previous)
+	}
 	return st.UpdateTaskPlan(ctx, p.ID, from, p.State, raw, p.UpdatedAt)
 }
 
@@ -747,6 +780,7 @@ func (s *Service) feedItems(ctx context.Context, conversation string, since time
 	}
 	s.settleCards(ctx, items)
 	s.fileCards(ctx, items)
+	items = s.filterArchivedFeed(ctx, conversation, items)
 	return s.resolveInterruptions(ctx, conversation, items), nil
 }
 
@@ -1312,10 +1346,14 @@ func (s *Service) taskRoutes() {
 		}
 		p, err := s.startPlan(ctx, r.PathValue("id"), in.Tasks, in.Remember)
 		if err != nil {
-			planErr(w, err)
+			s.writePlanStartErr(w, r, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), p)})
+		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}
+		if warnings := placementSchedulerWarnings(p.Tasks); len(warnings) > 0 {
+			out["warnings"] = warnings
+		}
+		apierr.WriteJSON(w, out)
 	})
 	s.handle("POST /api/v1/task-plans/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
@@ -1388,7 +1426,8 @@ func (s *Service) taskRoutes() {
 		// view_blocks, and main pending plans) that page 1 already delivered. Honored only with cursor so
 		// first-page reads and legacy clients without snapshot=0 stay unchanged.
 		skipSnapshot := query.Has("cursor") && query.Get("snapshot") == "0"
-		ext := r.Header.Get(RoleHeader) == roleExtension
+		role := r.Header.Get(RoleHeader)
+		ext := role == roleExtension || role == "readonly"
 		if ext && s.feedHiddenFromExtension(r.Context(), r.PathValue("id")) { // feed_scope.go
 			apierr.Write(w, http.StatusNotFound, errNoSuchConversation)
 			return

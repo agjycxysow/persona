@@ -214,3 +214,128 @@ data class TodoWait(
      */
     val step: String? = null,
 )
+
+/**
+ * A bound repository ID, or the canonical host and path of an unbound repository. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class TodoRepositoryID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * One persisted blocker edge. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class TodoBlockerID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * The identity selected for the primary wait. A value this app does not know decodes to Unknown with the raw value,
+ * and encodes back as it came.
+ */
+@Serializable(with = TodoWaitTargetKindSerializer::class)
+sealed interface TodoWaitTargetKind {
+    val raw: String
+
+    data object PullRequest : TodoWaitTargetKind { override val raw: String = "pull_request" }
+    data object Todo : TodoWaitTargetKind { override val raw: String = "todo" }
+    data object Blocker : TodoWaitTargetKind { override val raw: String = "blocker" }
+    data object ExternalTarget : TodoWaitTargetKind { override val raw: String = "external_target" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : TodoWaitTargetKind
+
+    companion object {
+        val ALL: List<TodoWaitTargetKind> = listOf(TodoWaitTargetKind.PullRequest, TodoWaitTargetKind.Todo, TodoWaitTargetKind.Blocker, TodoWaitTargetKind.ExternalTarget)
+
+        fun of(raw: String): TodoWaitTargetKind = when (raw) {
+            "pull_request" -> TodoWaitTargetKind.PullRequest
+            "todo" -> TodoWaitTargetKind.Todo
+            "blocker" -> TodoWaitTargetKind.Blocker
+            "external_target" -> TodoWaitTargetKind.ExternalTarget
+            else -> TodoWaitTargetKind.Unknown(raw)
+        }
+    }
+}
+
+object TodoWaitTargetKindSerializer : KSerializer<TodoWaitTargetKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.TodoWaitTargetKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): TodoWaitTargetKind {
+        val raw = decoder.decodeString()
+        val value = TodoWaitTargetKind.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: TodoWaitTargetKind) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * The manager-selected wait with its exact identity. The canonical repo_key and pr_number distinguish equal pull
+ * request numbers in different repositories.
+ */
+@Serializable
+data class TodoPrimaryWait(
+    /**
+     * What kind of wait holds the to-do.
+     */
+    val kind: TodoWaitKind = TodoWaitKind.Unknown(""),
+    /**
+     * Who or what target the to-do waits on (person or reviewer name, PR label, external target, another Agent,
+     * linked to-do title, or run title); absent when none is named.
+     */
+    @SerialName("waiting_on") val waitingOn: String? = null,
+    /**
+     * Plain one-line description of what the to-do waits for; absent when kind and waiting_on say it alone.
+     */
+    val reason: String? = null,
+    /**
+     * Observable event, check, or follow-up trigger that wakes the to-do; absent when none is recorded.
+     */
+    @SerialName("wake_condition") val wakeCondition: String? = null,
+    /**
+     * Absolute RFC 3339 UTC time when the hub or limit is next scheduled to wake the to-do; absent for purely
+     * event-driven waits with no scheduled wake before their deadline.
+     */
+    @SerialName("wake_at") val wakeAt: String? = null,
+    /**
+     * Absolute RFC 3339 UTC deadline or fallback check-in time; absent when there is no deadline.
+     */
+    val until: String? = null,
+    /**
+     * Absolute RFC 3339 UTC time when the current wait began; absent when unknown.
+     */
+    val since: String? = null,
+    /**
+     * Link to the pull request, review, issue, or external source; absent when none.
+     */
+    val url: String? = null,
+    /**
+     * Linked to-do ID that this task waits on when kind is todo_handoff; absent otherwise.
+     */
+    @SerialName("handoff_todo_id") val handoffTodoId: TodoID? = null,
+    /**
+     * Sent request details backing a person_reply or merge_review wait; absent otherwise.
+     */
+    val contact: TodoWaitContact? = null,
+    /**
+     * Structured reasons an open PR is still waiting to merge (when kind is pr_merge); absent when none are reported.
+     */
+    @SerialName("pr_blockers") val prBlockers: List<TodoWaitPRBlocker>? = null,
+    /**
+     * Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
+     */
+    val step: String? = null,
+    @SerialName("target_kind") val targetKind: TodoWaitTargetKind = TodoWaitTargetKind.Unknown(""),
+    @SerialName("repo_id") val repoId: TodoRepositoryID? = null,
+    @SerialName("repo_key") val repoKey: String? = null,
+    @SerialName("pr_number") val prNumber: Int? = null,
+    @SerialName("todo_id") val todoId: TodoID? = null,
+    @SerialName("blocker_id") val blockerId: TodoBlockerID? = null,
+)

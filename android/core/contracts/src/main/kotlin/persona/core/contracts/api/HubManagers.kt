@@ -235,6 +235,8 @@ data class HubManager(
     val hide: Boolean = false,
     /** That choice in effect now (the hub's word: [hide], not the default, owns no computer): the switcher leaves it out. */
     val hidden: Boolean = false,
+    /** This connected assistant publishes a canonical counts view (`counts` WS messages); absent while offline or on older builds. */
+    @SerialName("counts_view") val countsView: Boolean? = null,
 ) {
     val isInstalling: Boolean get() = !installing.isNullOrBlank()
 }

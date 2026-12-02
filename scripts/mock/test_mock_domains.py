@@ -447,12 +447,16 @@ MOVED = {
     "meeting_finishing_mock": ("#13537", ("MEETING_FINISHING",)),
     "extension_scene_mock": ("#12544", ("SCENE_MODE", "_HOME_DRAWS", "_home_scene_component", "_home_scene_downgrade",
                                         "_home_scene_view", "mock_home_scene")),
+    "todo_calendar_mock": ("#18961", ("_CALENDAR_TODOS", "_todo_calendar_fixture")),
     "todo_wait_reasons_mock": ("#16168", ("_wr_work_sid", "_wr_todo")),
     "command_input_mock": ("#14527", ("COMMAND_INPUT", "COMMAND_INPUT_PROMPT", "COMMAND_INPUT_CARD", "MOCK_COMMAND_INPUT")),
     "plan_start_mock": ("#18546", ()),
     "feishu_group_access_mock": ("#18546", ("FEISHU_GROUP_ACCESS",)),
     "sent_shapes_mock": ("#18546", ("SENT_SHAPE_COLORS",)),
     "viewer_shapes_mock": ("#18546", ("_viewer_shape",)),
+    "guard_switches_mock": ("#19405", ("SPACE_CLOSE_DIRTY", "SPACE_CLOSE_PLANS", "SPACE_CLOSE_UNDOS",
+                                       "space_close_route")),
+    "everyday_screens_mock": ("#19554", ("_follow_todo",)),
 }
 
 

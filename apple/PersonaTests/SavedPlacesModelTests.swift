@@ -138,7 +138,7 @@ struct SavedPlacesModelTests {
     @Test func theMapOpensOnThePlaceOrOnTheUserWhenAllowed() {
         #expect(SavedPlaceText.opening(located: true, location: .denied) == .place)
         #expect(SavedPlaceText.opening(located: false, location: .granted) == .user)
-        for status in [PhoneAuthStatus.notDetermined, .denied, .limited, .notNeeded] {
+        for status in [PhoneAuthStatus.notDetermined, .denied, .limited, .notNeeded, .unavailable] {
             #expect(SavedPlaceText.opening(located: false, location: status) == .anywhere, "\(status)")
         }
     }

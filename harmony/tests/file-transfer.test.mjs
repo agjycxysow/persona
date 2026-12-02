@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { testFixture } from './support/test-resources.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -35,6 +36,7 @@ registerHooks({
 });
 
 const { FileTransfer } = await import('../entry/src/main/ets/models/FileTransfer.ets');
+const createTransfer = testFixture(FileTransfer, transfer => transfer.hide());
 const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { HttpFailure } = await import('persona-file-transfer:transport');
 let fixtureSerial = 0;
@@ -144,7 +146,7 @@ function fixture(options = {}) {
     }
   });
   const client = makeClient();
-  const transfer = new FileTransfer();
+  const transfer = createTransfer();
   transfer.bind(client, 'source', 'manager-a');
   return { state, client, makeClient, transfer };
 }
@@ -216,7 +218,7 @@ test('an idless create remains unknown across rebind and acknowledgement is loca
   const transferRequestCount = state.calls.filter((call) => call.path.includes('/files/transfer')).length;
   transfer.hide();
 
-  const restored = new FileTransfer();
+  const restored = createTransfer();
   restored.bind(client, 'source', 'manager-a');
   await restored.show();
   assert.equal(restored.records[0].state, 'unknown');
@@ -240,7 +242,7 @@ test('known ids reconcile by GET and events must match manager, id, source, and 
   await transfer.setEnabled('source', true);
   await transfer.setEnabled('target', true);
   const record = await transfer.start('target');
-  const restored = new FileTransfer();
+  const restored = createTransfer();
   restored.bind(client, 'source', 'manager-a');
   await restored.show();
   assert.equal(state.calls.some((call) => call.method === 'GET' && call.path.endsWith('/transfer/transfer-1')), true);
@@ -279,7 +281,7 @@ for (const code of ['file_changed', 'file_transfer_disabled']) test(`a running t
   assert.equal(record.bytes, 40);
   transfer.hide();
   state.generation++;
-  const restored = new FileTransfer();
+  const restored = createTransfer();
   restored.bind(client, 'source', 'manager-a');
   await openReadySource(restored);
   const retained = restored.records.find(item => item.key === record.key);
@@ -330,7 +332,7 @@ test('an unknown transfer cannot be cancelled and a 404 remains unknown', async 
   await known.transfer.start('target');
   known.transfer.hide();
   known.state.getTransfer = async () => { throw new HttpFailure(404, 'unknown_transfer'); };
-  const restored = new FileTransfer();
+  const restored = createTransfer();
   restored.bind(known.client, 'source', 'manager-a');
   await restored.show();
   assert.equal(restored.records[0].state, 'unknown');
@@ -362,7 +364,7 @@ test('a second file-transfer view shares the pending create and cannot POST a du
   const firstStart = transfer.start('target');
   await postEntered;
 
-  const second = new FileTransfer();
+  const second = createTransfer();
   second.bind(client, 'source', 'manager-a');
   await openReadySource(second);
   assert.equal(second.records[0].state, 'creating');
@@ -404,7 +406,7 @@ test('same-scope file-transfer clients share the journal while the original POST
 
   const otherClient = makeClient();
   assert.notEqual(otherClient, client);
-  const second = new FileTransfer();
+  const second = createTransfer();
   second.bind(otherClient, 'source', 'manager-a');
   await openReadySource(second);
   assert.equal(second.records[0].state, 'creating');
@@ -553,7 +555,7 @@ for (const interruption of ['selection', 'reconnect', 'hide']) {
     assert.equal(record.state, 'running');
     assert.equal(JSON.parse(state.journal).records[0].id, `captured-${interruption}`);
     if (interruption === 'selection') client.selected = original;
-    const restored = new FileTransfer();
+    const restored = createTransfer();
     restored.bind(client, 'source', 'manager-a');
     await restored.show();
     assert.equal(restored.records[0].id, `captured-${interruption}`);
@@ -616,7 +618,7 @@ test('captured view purge epochs prevent a late POST response from repopulating 
   state.journal = '';
   releasePost();
   await firstStart;
-  const restored = new FileTransfer();
+  const restored = createTransfer();
   restored.bind(client, 'source', 'manager-a');
   await restored.show();
   assert.equal(restored.records.length, 0);
@@ -649,7 +651,7 @@ test('hiding during the initial journal read does not resubscribe or reconcile a
 test('random local keys stay distinct with a fixed clock and concurrent different files', async () => {
   const { state, client, transfer } = fixture();
   await enableTransfer(transfer);
-  const second = new FileTransfer();
+  const second = createTransfer();
   second.bind(client, 'source', 'manager-a');
   await openReadySource(second);
   await second.openSource('/work/another.pdf', 'another.pdf', '/work');
@@ -693,7 +695,7 @@ test('a retained native target binding receives renamed computers and loses revo
 for (const machine of ['source', 'target']) test(`reopening waits for the ${machine} switch write and cannot authorize an old GET`, async () => {
   const { state, client, transfer } = fixture();
   await enableTransfer(transfer);
-  const second = new FileTransfer();
+  const second = createTransfer();
   second.bind(client, 'source', 'manager-a');
   await openReadySource(second);
   assert.equal(second.canStart('target'), true);
@@ -754,7 +756,7 @@ test('a late failed status read cannot overwrite an acknowledged terminal event'
 for (const machine of ['source', 'target']) test(`a ${machine} setting write during journal staging revokes dispatch`, async () => {
   const { state, client, transfer } = fixture();
   await enableTransfer(transfer);
-  const second = new FileTransfer(); second.bind(client, 'source', 'manager-a'); await openReadySource(second);
+  const second = createTransfer(); second.bind(client, 'source', 'manager-a'); await openReadySource(second);
   let releaseJournal, enteredJournal, releasePut, enteredPut;
   const journalEntered = new Promise(resolve => { enteredJournal = resolve; });
   const putEntered = new Promise(resolve => { enteredPut = resolve; });
@@ -797,7 +799,7 @@ for (const change of ['manager', 'trust', 'online']) test(`a target ${change} ch
 
 for (const machine of ['source', 'target']) test(`a hidden staged request cannot outlive a settled ${machine} setting mutation`, async () => {
   const { state, client, transfer } = fixture(); await enableTransfer(transfer);
-  const second = new FileTransfer(); second.bind(client, 'source', 'manager-a'); await openReadySource(second);
+  const second = createTransfer(); second.bind(client, 'source', 'manager-a'); await openReadySource(second);
   let releaseJournal, enteredJournal; const entered = new Promise(resolve => { enteredJournal = resolve; }); let first = true;
   state.writeJournal = async () => {
     if (!first) return;

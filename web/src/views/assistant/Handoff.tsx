@@ -22,6 +22,8 @@ import { t } from "../../i18n";
 // off the cold first screen (src/startup-preload.ts FIRST_SCREEN_BUDGET).
 const LazyHandoffGroup = lazy(() => import("./HandoffGroup").then((m) => ({ default: m.HandoffGroup })));
 const LazyHandoffFeedRunImpl = lazy(() => import("./HandoffGroup").then((m) => ({ default: m.HandoffFeedRun })));
+// The action and its strings load only for a task that has a report.
+const LazyTaskResultStatus = lazy(() => import("./TaskResultStatus").then((m) => ({ default: m.TaskResultStatus })));
 
 /** How the Agent came to the task (a `task` feed item's `wake`): started for it (New), running already when the task
  *  took it over (Already active), or closed and resumed by the hand-off's message (Resumed). A plan can start a new Agent (Started)
@@ -94,6 +96,7 @@ export interface Handoff {
   /** Why the task did not start (no Agent), as the hub said it; the card says it in plain words. */
   failure?: string;
   placementWait?: string;
+  quotaNote?: string;
   /** The task has no Agent and never will: closed before one started, or removed since (no `todo`). */
   ended?: boolean;
 }
@@ -104,15 +107,15 @@ export interface Handoff {
  *  card shows the to-do's latest rather than starting for ever. `loaded`: the to-do list is in, so a to-do it lacks is
  *  gone rather than on its way. `since`: the card's feed line's time; `slack`: how long before it its Agents may be linked
  *  (TASK_LINE_SLACK_MS for a standalone task line, none for a plan's). */
-export function taskHandoffs(todo: Todo | undefined, planned: { key: string; title: string; error?: string; todoId?: string; superseded?: boolean; placementWait?: string } | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, since?: string, slack = 0): Handoff[] {
+export function taskHandoffs(todo: Todo | undefined, planned: { key: string; title: string; error?: string; todoId?: string; superseded?: boolean; placementWait?: string; quotaNote?: string } | undefined, wake: HandoffWake, plans: Record<string, TaskPlan>, loaded = true, since?: string, slack = 0): Handoff[] {
   // a task made of a running Agent, or resumed: its Agent may be linked before the line; one a plan started never is
   const shown = handoffAgents(todo?.agents ?? [], since, wake === "active" || wake === "resumed" || Boolean(planned?.superseded), slack);
   if (todo && shown.length > 0) {
-    return shown.map((a) => ({ key: `${a.machine_id}/${a.session_id}`, title: todo.title, wake, mid: a.machine_id, sid: a.session_id, agentTitle: a.title, todo: todo.id }));
+    return shown.map((a) => ({ key: `${a.machine_id}/${a.session_id}`, title: todo.title, wake, mid: a.machine_id, sid: a.session_id, agentTitle: a.title, todo: todo.id, quotaNote: planned?.quotaNote }));
   }
   const failure = ((todo ? whyNotStarted(todo, plans) : undefined) ?? planned?.error)?.trim();
   const ended = !failure && (todo ? Boolean(todo.done_at) : Boolean(planned?.todoId) && loaded);
-  return [{ key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"), title: todo?.title ?? planned?.title ?? "", wake: wake === "started" ? "created" : wake, todo: todo?.id, failure: failure || undefined, ended: ended || undefined, placementWait: !ended && !failure ? planned?.placementWait : undefined }];
+  return [{ key: todo ? `todo:${todo.id}` : (planned?.key ?? "task"), title: todo?.title ?? planned?.title ?? "", wake: wake === "started" ? "created" : wake, todo: todo?.id, failure: failure || undefined, ended: ended || undefined, placementWait: !ended && !failure ? planned?.placementWait : undefined, quotaNote: failure ? undefined : planned?.quotaNote }];
 }
 
 /** cindy's short id: the first 8 and last 4 characters ("83639512…7ed0"). Only in the card's tooltip: the Assistant's
@@ -143,12 +146,15 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const agent = mid && sid ? { mid, sid } : undefined;
   const session = useStore((s) => (agent ? sessionIn(s, agent.mid, agent.sid) : undefined));
   const todoItem = useStore((s) => (todo ? s.todos.find((x) => x.id === todo) : undefined));
+  const result = todoItem?.result_report;
   const closed = Boolean(todoItem?.done_at);
   const linkedAgent = agent ? todoItem?.agents?.find((a) => a.machine_id === agent.mid && a.session_id === agent.sid) : undefined;
   useNow(60_000, Boolean(agent)); // "last active" moves on by the minute
   const title = session?.title?.trim() || handoff.agentTitle?.trim() || handoff.title || t("assistant-tasks.task_fallback");
-  const badge = t(`assistant-tasks.handoff_wake_${wake}`);
   const interactive = Boolean(agent || todo);
+  const badge = failure && !interactive && (wake === "created" || wake === "started")
+    ? undefined
+    : t(`assistant-tasks.handoff_wake_${wake}`);
   const open = () => {
     if (agent) openAgent(agent.mid, agent.sid);
     else if (todo) openTask(todo);
@@ -210,18 +216,21 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-sm leading-5 font-semibold text-ink">{title}</span>
-          <span
-            data-handoff-wake={wake}
-            className={cx(
-              "shrink-0 rounded-full px-2 py-[2px] text-[10px] leading-4 font-medium tracking-[0.4px] whitespace-nowrap uppercase",
-              // Only Already active is outlined.
-              wake === "active" ? "border border-ink bg-surface text-ink" : "bg-ink text-surface",
-            )}
-          >
-            {badge}
-          </span>
+          {badge && (
+            <span
+              data-handoff-wake={wake}
+              className={cx(
+                "shrink-0 rounded-full px-2 py-[2px] text-[10px] leading-4 font-medium tracking-[0.4px] whitespace-nowrap uppercase",
+                // Only Already active is outlined.
+                wake === "active" ? "border border-ink bg-surface text-ink" : "bg-ink text-surface",
+              )}
+            >
+              {badge}
+            </span>
+          )}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5">{meta}</span>
+        {!result && <span className="flex min-w-0 items-center gap-1.5">{meta}</span>}
+        {handoff.quotaNote && <span className="break-words text-label text-ink-2">{handoff.quotaNote}</span>}
       </span>
       {interactive && (
         <span className="flex size-6 shrink-0 items-center justify-center">
@@ -234,16 +243,27 @@ export function HandoffCard({ handoff }: { handoff: Handoff }) {
   const look = "flex w-full min-w-0 items-center gap-3 rounded-card bg-surface p-3 text-left shadow-card sm:gap-3.5 sm:p-4";
   const data = { "data-handoff-card": agent ? `${agent.mid}/${agent.sid}` : todo ? `todo:${todo}` : handoff.key };
   if (!interactive) return <div {...data} className={look}>{body}</div>;
-  return (
+  const card = (
     <button
       type="button"
       {...data}
       title={agent ? `${title} · ${shortSessionId(agent.sid)}` : title}
       onClick={open}
-      className={cx(look, "group card-interactive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-canvas")}
+      className={cx(look, result && "shadow-none", "group card-interactive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-canvas")}
     >
       {body}
     </button>
+  );
+  if (!result || !todoItem) return card;
+  return (
+    <div data-task-result-surface="card" className="min-w-0 rounded-card bg-surface shadow-card">
+      {card}
+      <div className="px-3 pb-3 pl-14 sm:pl-16">
+        <Suspense fallback={result.reason && <span className="text-label text-ink-2">{result.reason}</span>}>
+          <LazyTaskResultStatus todo={todoItem} />
+        </Suspense>
+      </div>
+    </div>
   );
 }
 

@@ -105,4 +105,64 @@ class OperationFeedbackTest {
         val bare = operationFeedback(HubFailure(HubError.Server, "HTTP 409", status = 409, code = "launcher_own_service", retryable = false))
         assertEquals(UiText.Res(R.string.designsystem_feedback_provider_out_of_scope), bare.text)
     }
+
+    @Test fun hubUserMessageOverridesGeneric5xxAndKeepsStatusAndRequestIdAsDetails() {
+        val um = "Studio couldn’t complete this request. Check the Agent or terminal on Studio, then try again."
+        val withReq = HubFailure(
+            HubError.Server, "Request failed", status = 502, code = "internal", retryable = true,
+            requestId = "84907326", userMessage = um, machineName = "Studio",
+        )
+        val feedback = operationFeedback(withReq)
+        assertEquals(UiText.Plain("$um (HTTP 502, 84907326)"), feedback.text)
+        assertEquals(UiText.Plain("$um (HTTP 502, 84907326)"), failureReasonText(withReq))
+        assertEquals(FailureAction.Retry, feedback.action)
+        assertTrue(failureDetail(withReq).contains(um))
+        assertTrue(failureDetail(withReq).contains("HTTP 502"))
+        assertTrue(failureDetail(withReq).contains("Request: 84907326"))
+
+        val noReq = HubFailure(
+            HubError.Server, "rpc: closed", status = 503, code = "node_unreachable", retryable = true,
+            delivered = "none", userMessage = "Studio is offline.", machineName = "Studio",
+        )
+        val offlineFeedback = operationFeedback(noReq)
+        assertEquals(UiText.Plain("Studio is offline. (HTTP 503)"), offlineFeedback.text)
+        assertEquals(FailureAction.WakeComputer, offlineFeedback.action)
+
+        val reconnectingMsg = "The connection to Studio just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again."
+        val reconnecting = HubFailure(
+            HubError.Server, "reconnecting", status = 503, code = "node_reconnecting", retryable = true,
+            delivered = "none", requestId = "84907326", userMessage = reconnectingMsg, machineName = "Studio",
+        )
+        val reconnectingFeedback = operationFeedback(reconnecting)
+        assertEquals(UiText.Plain("$reconnectingMsg (HTTP 503, 84907326)"), reconnectingFeedback.text)
+        assertEquals(FailureAction.Retry, reconnectingFeedback.action)
+
+        val mode409 = HubFailure(
+            HubError.Server, "This agent isn’t running.", status = 409, code = "modes_not_running",
+            retryable = false, delivered = "none",
+            userMessage = "This Agent on Studio has exited. Resume it first, then switch its permission mode.",
+            machineName = "Studio",
+        )
+        assertEquals(
+            UiText.Plain("This Agent on Studio has exited. Resume it first, then switch its permission mode."),
+            operationFeedback(mode409).text,
+        )
+    }
+
+    @Test fun planOverlapKeepsLocalizedHubWords() {
+        val words = "This work is already covered by “Fix parser edge cases”."
+        val failure = HubFailure(
+            HubError.Server,
+            words,
+            status = 409,
+            code = "plan_overlap",
+            retryable = false,
+            todoId = "todo_existing_1",
+            todoTitle = "Fix parser edge cases",
+            todoUrl = "https://hub.example.com/todos/todo_existing_1",
+        )
+        val feedback = operationFeedback(failure)
+        assertEquals(UiText.Plain(words), feedback.text)
+        assertEquals(FailureAction.None, feedback.action)
+    }
 }

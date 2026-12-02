@@ -20,6 +20,8 @@ import persona.core.contracts.DevProbe
 class DevHttpInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        // Skip wrapper/buffer allocations on every HTTP call while diagnostics recording is off.
+        if (!DevProbe.isActive) return chain.proceed(request)
         // The socket listener owns its upgrade and frames; counting it here as well would double every socket connection.
         if (request.header("Upgrade").equals("websocket", ignoreCase = true)) return chain.proceed(request)
         val started = System.nanoTime()

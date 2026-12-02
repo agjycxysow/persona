@@ -235,9 +235,10 @@ test('Fleet lifecycle step, immediate Needs-You clearing (#8636), and stale-rene
   assert.equal(isFleetWorthUpdating(needs, 1000, needs, 1000 + FLEET_STALE_RENEW_MS), true);
 });
 
-test('NativeLiveView starts, deduplicates, recovers 1003500006/1003500009, persists prefs, and stops on Forget Hub', async () => {
+test('NativeLiveView starts, deduplicates, recovers 1003500006/1003500009, persists prefs, and stops on Forget Hub', async (t) => {
   resetLiveMocks();
   const controller = new NativeLiveView();
+  t.after(() => controller.stopNow());
   const storage = {
     async get(k) { return liveState.storage.get(k); },
     async put(k, v) { liveState.storage.set(k, v); }

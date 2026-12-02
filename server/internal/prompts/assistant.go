@@ -52,6 +52,7 @@ type AssistantMachine struct {
 // AssistantClaudeMD is the assistant directory's CLAUDE.md (assistant/claude_md).
 type AssistantClaudeMD struct {
 	WorkGuide    bool
+	ModelLed     bool
 	Owner        string // "" is "user"
 	Machines     []AssistantMachine
 	Notes        string // Settings › Assistant › About me, trimmed
@@ -324,12 +325,12 @@ type SnapshotOpenTodo struct {
 }
 
 // SnapshotReport is a supervised task's agent's latest report: its kind (progress, question, blocked, done), the step
-// of how many (0: not said), what it said in a line and how many minutes ago.
+// of how many (0: not said), what it said in a line, and when it was recorded in the user's zone.
 type SnapshotReport struct {
 	Kind        string
 	Step, Steps int
 	Text        string
-	Minutes     int
+	At          time.Time
 }
 
 // SnapshotWorkflow is a Claude Code workflow run still running in an agent's background (#2935): the agent's turn
@@ -365,11 +366,12 @@ type SnapshotTier struct {
 
 // Snapshot is the live context a starting assistant gets in its system prompt.
 type Snapshot struct {
-	ModelProfile  *SnapshotProfile // nil: none in use; always refreshed outside the cached sources
-	Now           time.Time        // in the user's zone
-	Zone          string
-	Machines      []SnapshotMachine
-	Needs, Unread []SnapshotAgent
+	ModelProfile       *SnapshotProfile // nil: none in use; always refreshed outside the cached sources
+	DefaultCodingAgent string           // resolved Coding (agent.new) launcher/provider summary for main chat dispatch
+	Now                time.Time        // in the user's zone
+	Zone               string
+	Machines           []SnapshotMachine
+	Needs, Unread      []SnapshotAgent
 	// Waiting: stopped on something the hub waits out for them (a retry, a deploy, another agent); Done: finished
 	// within a day. Their details stay out of the snapshot; Done renders only a count and agents_list state=done.
 	// Unread (finished, the result not looked at) renders its count and agents_list state=unread too, with rows only
@@ -497,6 +499,7 @@ func RenderSnapshotWorkflow(w SnapshotWorkflow) string {
 // saying so first (assistant/context). Node puts what changed of it at the start of each message (TurnContext).
 type AssistantContext struct {
 	ScheduledWorkPlan bool // Inline instructions for a granted scheduled round when the manager uses persona-work.
+	ModelLed          bool
 	Main              bool
 	Leader            bool // a direction lead supervises its planned tasks and explicitly assigned Agents
 	Owner             string
@@ -546,6 +549,8 @@ type TaskRun struct {
 	// InboxWorthy, InboxEvery: the task's inbox setting (#6430): a run puts a row in the Inbox only when it finds something
 	// worth a look (inbox_post), or the manager puts one after every run.
 	InboxWorthy, InboxEvery bool
+	// DirectionTodos is the current unassigned work for a run sent back to a direction's lead conversation.
+	DirectionTodos string
 	// Facts: the run's facts Persona worked out (RenderBriefFacts), above the task's prompt; "" for a task without them.
 	Facts string
 	State string // formatted scheduled-task state and update instructions
@@ -888,6 +893,8 @@ type SuperviseEntry struct {
 	ParentCloseout string
 	// OutageRecovery: localized coalesced recovery summary after a provider-wide outage held interrupted/unjudged signals (#13158).
 	OutageRecovery string
+	// AgentSendIncomplete marks a reply batch with targets that settled without a reply.
+	AgentSendIncomplete bool
 }
 
 // SuperviseTodoReady describes an open, unstarted to-do ready to advance once all of its after prerequisites are met.

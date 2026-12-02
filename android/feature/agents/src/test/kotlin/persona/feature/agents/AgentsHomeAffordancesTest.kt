@@ -114,7 +114,7 @@ class AgentsHomeAffordancesTest {
     @Test fun sortIsOfferedUnderOtherGroupings() {
         showScreen()
         rule.reselectAgentsTab()
-        rule.onAllNodes(androidx.compose.ui.test.hasText("Sort:", substring = true)).assertCountEquals(2)
+        rule.onAllNodes(androidx.compose.ui.test.hasText("Sort:", substring = true)).assertCountEquals(3)
     }
 
     @Test fun sortIsNotOfferedUnderByStatus() {

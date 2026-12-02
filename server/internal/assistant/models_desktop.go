@@ -47,7 +47,9 @@ func (s *Service) claudeDesktopProvider(ctx context.Context, zshrc []zshrcLaunch
 	p := ModelProvider{ID: id, Name: mc(s.requestCtxLang(ctx), "provider_claude_desktop"), Kind: "launcher",
 		Source: proto.SourceClaudeDesktop, Agent: "claude", Hidden: slices.Contains(s.hiddenLaunchers(ctx), claudeDesktopLauncher)}
 	for _, m := range zshrc {
-		if slices.ContainsFunc(m.Launchers, desktopAppEntry) && !slices.Contains(p.Machines, m.MachineID) {
+		if slices.ContainsFunc(m.Launchers, func(l proto.Launcher) bool {
+			return desktopAppEntry(l) && s.isDiscoveredAllowed(ctx, m.MachineID, l)
+		}) && !slices.Contains(p.Machines, m.MachineID) {
 			p.Machines = append(p.Machines, m.MachineID)
 		}
 	}
@@ -100,5 +102,5 @@ func (s *Service) desktopDefaultHere(ctx context.Context, m Device, def map[stri
 	if slices.ContainsFunc(here, func(l proto.Launcher) bool { return l.Name == name }) {
 		return def
 	}
-	return launcherPickerBinding(ModelBinding{Provider: launcherProvider(launcherInstead(m, here))})
+	return launcherPickerBinding(ModelBinding{Provider: launcherProvider(launcherInsteadForFamily(m, here, "claude"))})
 }

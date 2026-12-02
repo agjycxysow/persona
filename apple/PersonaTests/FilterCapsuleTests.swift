@@ -125,4 +125,24 @@ import Testing
             }
         }
     }
+
+    /// The experimental Highlights chip paints its whole name in en / zh-Hans / ja and keeps its width when chosen (#18885).
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
+    func highlightsChipPaintsWholeNameAndKeepsWidth(size: DynamicTypeSize) throws {
+        for language in Self.languages {
+            let catalog = try Self.catalog(language)
+            let title = try #require(catalog["Highlights [Agent Highlights]"], "\(language) missing Highlights [Agent Highlights]")
+            if language == "zh-Hans" { #expect(AgentHighlightsTab.title == title) }
+            #expect(!title.contains("…") && !title.contains("..."), "\(language) Highlights")
+            let distance = try ink(name(title), size).distance(to: ink(chip(title), size))
+            #expect(distance < Self.sameAtMost, "\(language) \(title) at \(size): \(distance)")
+
+            let item = CapsuleFilterItemData(id: AgentHighlightsTab.id, title: title, count: nil, tone: nil, symbol: Theme.Icon.highlights)
+            func width(selected: Bool) -> CGFloat {
+                UIHostingController(rootView: CapsuleFilterItem(item: item, selected: selected) {}.fixedSize())
+                    .sizeThatFits(in: CGSize(width: 10_000, height: 1_000)).width
+            }
+            #expect(abs(width(selected: false) - width(selected: true)) <= 1, "\(language) \(title)")
+        }
+    }
 }

@@ -294,4 +294,54 @@ class PersonaModelPanelTest {
         assertEquals(PersonaModelPanel.Source.Default, PersonaModelPanel.setup(leaderChat, info).source)
         assertEquals(PersonaModelPanel.Source.Own, PersonaModelPanel.setup(sideChat, info).source)
     }
+
+    // A main chat switched from Antigravity to Claude Code on the same model: the pill must name the runtime that runs.
+    private val runtimes = AssistantLaunchers(
+        launchers = listOf(
+            AgentLauncher("claude", source = "builtin"),
+            AgentLauncher("agy", agentType = "agy", displayName = "Antigravity CLI", source = "agy", assistant = true),
+        ),
+        default = LauncherDefault("agy", "claude-opus-5-5", "high"),
+    )
+    private val onAgy = chat.copy(agent = "agy", launcher = "agy", sourceKind = "runtime", sourceInstanceId = "agy")
+    private val onClaude = chat.copy(agent = "claude", launcher = "claude", rev = 7L)
+
+    private fun pillOf(session: Session, page: ModelPick? = null): PillSetup {
+        val c = of(session, main = true)
+        val setup = PersonaModelPanel.setup(page?.let { of(session.copy(modelPick = it), main = true) } ?: c, runtimes)
+        return PersonaModelPanel.pill(page?.let { of(session.copy(modelPick = it), main = true) } ?: c, setup, runtimes, ModelList()).setup
+    }
+
+    @Test fun theMainChatPillNamesTheRuntimeItRunsOnBeforeAndAfterASwitch() {
+        val before = pillOf(onAgy)
+        val after = pillOf(onClaude)
+        assertEquals("Antigravity CLI", before.provider)
+        assertEquals("agy", before.engine)
+        assertEquals("Claude Code", after.provider)
+        assertEquals("claude", after.engine)
+        // the same model on both runtimes: only the runtime tells them apart
+        assertEquals(before.model, after.model)
+    }
+
+    @Test fun aPickLeftOnTheOldRuntimeDoesNotNameItAfterTheSwitch() {
+        val stale = ModelPick("agy", "claude-opus-5-5", "high")
+        val setup = PersonaModelPanel.setup(of(onClaude.copy(modelPick = stale), main = true), runtimes)
+        assertEquals(PersonaModelPanel.Source.Own, setup.source)
+        assertEquals("claude", setup.provider)
+        assertEquals("Claude Code", pillOf(onClaude, stale).provider)
+        // a pick the running runtime reaches without an explicit switch is still the next message's
+        val reachable = ModelPick("claude", "opus", "high")
+        assertEquals(PersonaModelPanel.Source.Pick, PersonaModelPanel.setup(of(onClaude.copy(modelPick = reachable), main = true), runtimes).source)
+    }
+
+    @Test fun aRequestedSwitchIsDrawnUntilTheConversationRunsOnItsLauncher() {
+        val target = ModelPick("claude", "opus", "high")
+        assertFalse(PersonaModelPanel.switchSettled(onAgy, target.launcher))
+        assertTrue(PersonaModelPanel.switchSettled(onClaude, target.launcher))
+        assertTrue(PersonaModelPanel.switchSettled(onClaude, "launcher.claude"))
+        assertFalse(PersonaModelPanel.switchSettled(null, target.launcher))
+        val pending = PersonaModelPanel.pendingPill(of(onAgy, main = true), target, runtimes, ModelList())
+        assertEquals("Claude Code", pending.provider)
+        assertEquals("claude", pending.engine)
+    }
 }

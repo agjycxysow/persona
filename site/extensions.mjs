@@ -119,7 +119,7 @@ export async function catalogData(env, ctx) {
     if (cache) {
       const put = cache.put(CACHE_KEY, new Response(JSON.stringify(data), {
         headers: { "content-type": "application/json", "cache-control": `public, max-age=${KEEP_SECONDS}` },
-      }));
+      })).catch(() => {});
       ctx?.waitUntil ? ctx.waitUntil(put) : await put;
     }
     return data;

@@ -54,6 +54,9 @@ type Plan struct {
 	Self string
 	// MemoryMB and CPUPercent cap it (Linux, with a systemd user scope).
 	MemoryMB, CPUPercent int
+	// OOMScoreAdj raises Linux /proc/self/oom_score_adj before bwrap starts (0: unset, 1..1000: positive eviction priority).
+	// Applied prior to bwrap so the child inherits it across bwrap's read-only /proc bind mount.
+	OOMScoreAdj int
 	// Scope: wrap it in systemd-run --user --scope for the caps.
 	Scope bool
 	// Env is the hub's environment, for what systemd-run needs to reach the user's manager.
@@ -306,13 +309,21 @@ func Linux(bwrap string, plan Plan) (string, []string, []string) {
 	if plan.Strict {
 		env = ProxyEnv("")
 	} // the adapter explicitly addresses the fixed-identity broker
+	adj := ClampOOMScoreAdj(plan.OOMScoreAdj)
 	if !plan.Scope {
+		if adj > 0 && plan.Self != "" {
+			wrap := append([]string{RunCommand, "--oom-score-adj", strconv.Itoa(adj), "--", bwrap}, args...)
+			return plan.Self, wrap, env
+		}
 		return bwrap, args, env
 	}
 	unit := fmt.Sprintf("persona-ext-%s-%d", plan.ID, time.Now().UnixNano())
 	launcher := []string{bwrap}
 	if plan.Strict {
 		launcher = []string{plan.Self, RunCommand, "--resource-check", strconv.Itoa(plan.MemoryMB), strconv.Itoa(plan.CPUPercent), unit + ".scope", "--", bwrap}
+	}
+	if adj > 0 && plan.Self != "" {
+		launcher = append([]string{plan.Self, RunCommand, "--oom-score-adj", strconv.Itoa(adj), "--"}, launcher...)
 	}
 	scope := []string{"--user", "--scope", "--quiet", "--collect", "--unit", unit,
 		"-p", "MemoryMax=" + strconv.Itoa(plan.MemoryMB) + "M", "-p", "MemorySwapMax=0",
@@ -492,9 +503,14 @@ func linksOn(p string) []string {
 	return links
 }
 
+var verifyResources = VerifyResources
+
 // Run is RunCommand: carry the sandbox's loopback port to the proxy's socket, run the program with this process's
 // stdin, stdout and stderr, pass on the signals the hub sends, and exit as it does.
 func Run(args []string, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "--oom-score-adj" {
+		return runOOMScoreAdjExec(args[1:], stderr)
+	}
 	if len(args) > 0 && args[0] == "--development-exec" {
 		return runDevelopmentExec(args[1:], stderr)
 	}
@@ -507,17 +523,11 @@ func Run(args []string, stderr io.Writer) int {
 		if mErr != nil || cErr != nil {
 			return 2
 		}
-		if err := VerifyResources(memory, cpu, args[3]); err != nil {
+		if err := verifyResources(memory, cpu, args[3]); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		cmd := exec.Command(args[5], args[6:]...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, stderr
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		return 0
+		return runSupervised(args[5], args[6:], stderr, stderr)
 	}
 	var sock, listen string
 	var dev []string
@@ -558,20 +568,38 @@ func Run(args []string, stderr io.Writer) int {
 	if dev != nil {
 		return runDevelopmentChild(append(dev, args...), SelfPath, stderr)
 	}
-	cmd := exec.Command(args[1], args[2:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(stderr, "sandbox: %v\n", err)
-		return 127
-	}
+	return runSupervised(args[1], args[2:], os.Stderr, stderr)
+}
+
+func runSupervised(name string, args []string, childStderr, errOut io.Writer) int {
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	cmd := exec.Command(name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, childStderr
+	if err := cmd.Start(); err != nil {
+		signal.Stop(sigs)
+		fmt.Fprintf(errOut, "sandbox: %v\n", err)
+		return 127
+	}
+	proc := cmd.Process
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
 	go func() {
-		for s := range sigs {
-			_ = cmd.Process.Signal(s)
+		defer wg.Done()
+		for {
+			select {
+			case s := <-sigs:
+				_ = proc.Signal(s)
+			case <-done:
+				return
+			}
 		}
 	}()
-	err = cmd.Wait()
+	err := cmd.Wait()
+	signal.Stop(sigs)
+	close(done)
+	wg.Wait()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		if st, ok := exit.Sys().(syscall.WaitStatus); ok && st.Signaled() {
@@ -580,6 +608,7 @@ func Run(args []string, stderr io.Writer) int {
 		return exit.ExitCode()
 	}
 	if err != nil {
+		fmt.Fprintf(errOut, "sandbox: %v\n", err)
 		return 1
 	}
 	return 0

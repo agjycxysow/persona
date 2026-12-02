@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -15,8 +18,14 @@ import persona.core.contracts.api.ReadinessStep
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
+import persona.core.designsystem.GroupPosition
+import persona.core.designsystem.JBadge
 import persona.core.designsystem.JCard
+import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JIcon
+import persona.core.designsystem.JRow
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.ReadinessActionId
 import persona.core.designsystem.Status
 import persona.core.designsystem.StatusLabel
@@ -129,4 +138,91 @@ private fun okDetail(readiness: AssistantReadiness, step: ReadinessStep): String
     ReadinessStep.MODEL -> if (step.state == ReadinessStep.OK) stringResource(R.string.settings_ready_step_model_ok) else null
     ReadinessStep.FIRST_MESSAGE -> if (step.state == ReadinessStep.OK) stringResource(R.string.settings_ready_step_first_message_ok) else null
     else -> null
+}
+
+
+/**
+ * Renders one phone readiness item backed strictly by real OS permission state:
+ * - `satisfied == true` clears automatically to Done;
+ * - `satisfied == false` offers the OS permission prompt or Settings jump plus optional Skip;
+ * - `satisfied == null` (vendor settings the OS cannot expose) renders honest optional guidance with Open settings only
+ *   (no manual "Mark done" toggle).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReadinessItemCard(
+    item: ReadyItem,
+    skipped: Boolean,
+    requestNotifications: Boolean,
+    onOpen: () -> Unit,
+    onToggleSkip: () -> Unit,
+) {
+    val status = when (item.satisfied) {
+        true -> Status.Unread
+        false -> Status.NeedsYou
+        null -> Status.Unknown
+    }
+    JCard(Modifier.padding(bottom = Tokens.Space.m).testTag("readiness-item-${item.id}"), status = status) {
+        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            Text(item.title, style = PersonaTheme.type.headline, color = PersonaTheme.palette.ink)
+            StatusLabel(
+                status,
+                text = stringResource(
+                    when (item.satisfied) {
+                        true -> R.string.settings_ready_satisfied
+                        false -> R.string.settings_ready_needs_setup
+                        null -> R.string.settings_ready_optional_guide
+                    },
+                ),
+            )
+            if (skipped && item.satisfied == false) {
+                SettingsCaption(stringResource(R.string.settings_ready_skipped_note))
+            }
+            SettingsCaption(item.detail)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                Action(stringResource(if (requestNotifications) R.string.settings_ready_allow_notifications else R.string.settings_ready_open)) {
+                    onOpen()
+                }
+                if (item.satisfied == false) {
+                    Action(stringResource(if (skipped) R.string.settings_ready_unskip else R.string.settings_ready_skip)) {
+                        onToggleSkip()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Progressive disclosure toggle for secondary battery, background, and vendor settings during initial setup. */
+@Composable
+internal fun ReadinessBackgroundDisclosure(
+    deferredItems: List<ReadyItem>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val needsSetupCount = deferredItems.count { it.satisfied == false }
+    JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.m)) {
+        JRow(
+            title = stringResource(R.string.settings_ready_background_more),
+            subtitle = stringResource(R.string.settings_ready_background_more_hint),
+            modifier = Modifier.testTag("readiness-background-toggle"),
+            onClick = onToggle,
+            chevron = false,
+            trailing = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                ) {
+                    if (!expanded && needsSetupCount > 0) JBadge(needsSetupCount)
+                    JIcon(
+                        if (expanded) PersonaIcons.collapse else PersonaIcons.expand,
+                        contentDescription = null,
+                    )
+                }
+            },
+        )
+    }
 }

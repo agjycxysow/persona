@@ -74,6 +74,9 @@ import java.util.Locale
 class MainChatWidgetTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val mainKey = SessionKey("hub", "main-chat")
+    private fun runtimeRefreshHooks() = WidgetRefreshHooks(
+        refreshMainChat = {}, refreshPersona = {}, refreshAskPersona = {}, refreshTile = {},
+    )
 
     @After
     fun tearDown() {
@@ -893,7 +896,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, onlineWarmupGraceMillis = 120L)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, onlineWarmupGraceMillis = 120L, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
             withTimeout(5_000) {
@@ -963,7 +966,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
             // Wait past the 300ms debounce window while offline and repositories remain unpopulated.
@@ -1046,7 +1049,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
             withTimeout(5_000) {
@@ -1141,7 +1144,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, onlineWarmupGraceMillis = 120L)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, onlineWarmupGraceMillis = 120L, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
             withTimeout(5_000) {
@@ -1208,7 +1211,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
             val prefs = context.getSharedPreferences(MainChatWidgetStore.PREFS_NAME, Context.MODE_PRIVATE)
@@ -1275,7 +1278,7 @@ class MainChatWidgetTest {
             override suspend fun resolve(id: String, resolution: Resolution) = Unit
         }
 
-        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions)
+        val runtime = SurfacesRuntime(context, feed, sessions, assistant, interactions, refreshHooks = runtimeRefreshHooks())
         try {
             runtime.start()
 

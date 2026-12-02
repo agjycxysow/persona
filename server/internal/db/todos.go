@@ -843,7 +843,7 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 // AutoDoneTodo delivers a task while the judged work still belongs to the open round. A final guard can roll back
 // activity arriving during the write.
 func (d *DB) AutoDoneTodo(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, runs ...*TodoRun) (row *TodoRow, closed bool, err error) {
-	err = d.Transaction(ctx, func(tx pgx.Tx) error {
+	err = d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
 		if err != nil {
 			return err
@@ -914,19 +914,23 @@ func CloseMergedTodoTx(ctx context.Context, tx pgx.Tx, source, target string, at
 	return row, err
 }
 
-// DeleteTodo deletes a todo by id. Cascading deletes remove its todo_agents.
+// DeleteTodo removes a todo and its owned rows. Incoming prerequisite edges keep
+// their target_ref, and prior settlements for waiting dependents become invalid.
 func (d *DB) DeleteTodo(ctx context.Context, id string) error {
-	var deleted bool
-	err := d.pool.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
-		remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after ON CONFLICT DO NOTHING)
-		SELECT EXISTS (SELECT 1 FROM removed)`, id).Scan(&deleted)
-	if err != nil {
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		var deleted bool
+		err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
+			remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after ON CONFLICT DO NOTHING)
+			SELECT EXISTS (SELECT 1 FROM removed)`, id).Scan(&deleted)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return ErrTodoNotFound
+		}
+		_, err = reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, id, nil, time.Now().UTC())
 		return err
-	}
-	if !deleted {
-		return ErrTodoNotFound
-	}
-	return nil
+	})
 }
 
 func (d *DB) DeletedRequestGates(ctx context.Context) (map[string]bool, error) {
@@ -1434,12 +1438,14 @@ func (d *DB) UnlinkTodoAgent(ctx context.Context, todoID, machineID, sessionID s
 	})
 }
 
-// UpdateTodoAgentSnapshot updates the title and start_error snapshot of an active agent link.
+// UpdateTodoAgentSnapshot updates the title and start_error snapshot of an active agent link. A link already holding
+// them is not rewritten (no dead tuple, no WAL).
 func (d *DB) UpdateTodoAgentSnapshot(ctx context.Context, machineID, sessionID, title, startError string) error {
 	_, err := d.pool.Exec(ctx, `UPDATE todo_agents SET
 		title = CASE WHEN $3 != '' THEN $3 ELSE title END,
 		start_error = $4
-		WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL`,
+		WHERE machine_id = $1 AND session_id = $2 AND released_at IS NULL
+		AND (title, start_error) IS DISTINCT FROM (CASE WHEN $3 != '' THEN $3 ELSE title END, $4)`,
 		machineID, sessionID, title, startError)
 	return err
 }

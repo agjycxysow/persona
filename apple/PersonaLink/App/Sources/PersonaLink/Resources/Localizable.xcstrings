@@ -323,6 +323,29 @@
         }
       }
     },
+    "Allow Persona Link in System Settings › General › Login Items, then it starts automatically." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Persona Link in System Settings › General › Login Items, then it starts automatically."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定 › 一般 › ログイン項目 で Persona Link を許可すると、自動的に起動します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在 系统设置 › 通用 › 登录项 中允许 Persona Link，之后会自动启动。"
+          }
+        }
+      }
+    },
     "Allow it in System Settings › General › Login Items" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -411,6 +434,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等你确认"
+          }
+        }
+      }
+    },
+    "Background service needs approval" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background service needs approval"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドサービスに承認が必要です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后台服务需要批准"
           }
         }
       }
@@ -829,6 +875,75 @@
         }
       }
     },
+    "Could not switch to the bundled background service (%@); restored the previous service." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not switch to the bundled background service (%1$@); restored the previous service."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリ付属のバックグラウンドサービスに切り替えられませんでした（%1$@）。元のサービスを復元しました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法切换到内置后台服务（%1$@），已恢复原来的服务。"
+          }
+        }
+      }
+    },
+    "Could not switch to the bundled background service (%@); restoring the previous service reported: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not switch to the bundled background service (%1$@); restoring the previous service reported: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アプリ付属のバックグラウンドサービスに切り替えられませんでした（%1$@）。元のサービスの復元でもエラーが出ました：%2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法切换到内置后台服务（%1$@），恢复原服务时也出错：%2$@"
+          }
+        }
+      }
+    },
+    "Couldn't restart the background service: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't restart the background service: %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドサービスを再起動できませんでした：%1$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能重启后台服务：%1$@"
+          }
+        }
+      }
+    },
     "Couldn't send data to persona-link: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -848,6 +963,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法把数据交给 persona-link：%1$@"
+          }
+        }
+      }
+    },
+    "Couldn't set up the local node service: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't set up the local node service: %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac の node サービスを設定できませんでした：%1$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能设置本机 node 服务：%1$@"
           }
         }
       }
@@ -1427,6 +1565,29 @@
         }
       }
     },
+    "Multiple Persona data folders are active (%@). Keep or remove the extra service first before migrating." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Multiple Persona data folders are active (%1$@). Keep or remove the extra service first before migrating."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "複数の Persona データフォルダーが有効です（%1$@）。移行する前に余分なサービスを整理してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前有多个运行中的 Persona 数据目录（%1$@）。请先保留一个或移除多余的服务后再迁移。"
+          }
+        }
+      }
+    },
     "Name on the hub" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1607,6 +1768,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开日志文件夹"
+          }
+        }
+      }
+    },
+    "Open Login Items Settings…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Login Items Settings…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ログイン項目の設定を開く…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开登录项设置…"
           }
         }
       }
@@ -2416,6 +2600,29 @@
         }
       }
     },
+    "The Persona service on this computer needs approval" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Persona service on this computer needs approval"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコンピューター上の Persona サービスに承認が必要です"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑上的 Persona 服务需要批准"
+          }
+        }
+      }
+    },
     "The SSH server (%@) refused authentication; check your key, ssh-agent, or ~/.ssh/config." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2853,6 +3060,29 @@
         }
       }
     },
+    "This computer also hosts a Persona hub or manager, so its existing service was kept as is." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This computer also hosts a Persona hub or manager, so its existing service was kept as is."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコンピューターでは Persona ハブまたはマネージャーも稼働しているため、既存のサービス設定をそのまま維持しました。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑同时运行着 Persona hub 或 manager，因此保留了现有服务未做替换。"
+          }
+        }
+      }
+    },
     "This computer is named “%@” on the hub" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3148,6 +3378,167 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%1$@」"
+          }
+        }
+      }
+    },
+    "Automatic updates are not configured in this local build." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic updates are not configured in this local build."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このローカルビルドでは自動アップデートが設定されていません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前本地构建未配置自动更新。"
+          }
+        }
+      }
+    },
+    "Check for Updates…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check for Updates…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデートを確認…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查更新…"
+          }
+        }
+      }
+    },
+    "Install Updates Automatically" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Updates Automatically"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデートを自動的にインストール"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动安装更新"
+          }
+        }
+      }
+    },
+    "The background node did not finish restarting after update; check logs if offline." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The background node did not finish restarting after update; check logs if offline."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデート後のバックグラウンドノードの再起動が完了しませんでした。オフラインの場合はログを確認してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新后后台节点未完成重启；如处于离线状态，请检查日志。"
+          }
+        }
+      }
+    },
+    "The local node could not prepare for update." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The local node could not prepare for update."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルノードでアップデートの準備ができませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地节点无法准备更新。"
+          }
+        }
+      }
+    },
+    "Update paused while assistant work stays active. Try again when idle." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Update paused while assistant work stays active. Try again when idle."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アシスタント処理が実行中のためアップデートを一時停止しました。待機状態になってから再試行してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由于助手仍在执行任务，更新已暂停。请在空闲后重试。"
+          }
+        }
+      }
+    },
+    "Waiting for active assistant work to finish before installing update: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for active assistant work to finish before installing update: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アップデートのインストール前に実行中のアシスタント処理の完了を待機しています: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待进行中的助手任务完成后再安装更新：%@"
           }
         }
       }

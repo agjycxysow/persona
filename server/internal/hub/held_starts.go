@@ -116,7 +116,7 @@ func (h *Hub) tryHoldStart(ctx context.Context, w http.ResponseWriter, r *http.R
 			case devicewire.CodeMachineOnline:
 				return false // computer reconnected: proceed to live start
 			case devicewire.CodeHeldStartFull:
-				callErr(w, err)
+				callErr(w, r, err)
 				return true
 			}
 		}
@@ -213,7 +213,7 @@ func (h *Hub) busReplayHeldStart(ctx context.Context, c *busConn, req devicewire
 	}
 	if !tracker.nodeCalled {
 		code := errorCodeOf(body)
-		if status == http.StatusServiceUnavailable && (code == "assistant_offline" || code == "node_unreachable" || code == "") {
+		if status == http.StatusServiceUnavailable && (code == "assistant_offline" || code == "node_unreachable" || code == "node_reconnecting" || code == "") {
 			return devicewire.ReplayHeldStartReply{Outcome: devicewire.ReplayOutcomeNotSent}, nil
 		}
 		return devicewire.ReplayHeldStartReply{

@@ -78,7 +78,7 @@ func TestSendSucceedsWhenQuitFailsAfterDelivery(t *testing.T) {
 	a := srv.testAccount()
 	a.SMTPHost, a.SMTPPort, a.SMTPSecurity = host, port, "none"
 	s.mu.Lock()
-	s.accts[a.ID] = a
+	s.accts[a.ID.String()] = a
 	s.mu.Unlock()
 
 	ctx := context.Background()

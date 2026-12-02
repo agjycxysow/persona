@@ -49,11 +49,13 @@ const (
 // each is answered by (interaction: a card that lands after the run came to ask changes how its row answers it), its
 // marks (Inactive, Can wait, seen) and its steps' count. Comparable: two rows filed alike are ==.
 type todoClass struct {
-	phase, section, reason string
-	asks                   string // the ids, each with its card's, in order, one per line
-	inactive               int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
-	canWait, seen          bool
-	steps                  assistantwire.TodoStepCount
+	phase         assistantwire.TodoPhase
+	section       assistantwire.TodoListSection
+	reason        assistantwire.TodoReason
+	asks          string // the ids, each with its card's, in order, one per line
+	inactive      int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
+	canWait, seen bool
+	steps         assistantwire.TodoStepCount
 }
 
 // todoClassOf is the classification of view v.
@@ -68,7 +70,7 @@ func todoClassOf(v assistantwire.TodoSummary) todoClass {
 	if len(v.Asks) > 0 {
 		ids := make([]string, len(v.Asks))
 		for i, a := range v.Asks {
-			ids[i] = a.ID + " " + a.Interaction
+			ids[i] = a.ID + " " + string(a.Interaction)
 		}
 		c.asks = strings.Join(ids, "\n")
 	}
@@ -78,10 +80,10 @@ func todoClassOf(v assistantwire.TodoSummary) todoClass {
 // todoViewBook is what the apps were told of the views and when the views are looked at next.
 type todoViewBook struct {
 	mu     sync.Mutex
-	gen    uint64               // the {"type":"todos"} gone out so far
-	told   map[string]todoClass // by to-do id, since the last of them
-	listed map[string]todoClass // the latest stable classes, kept across pushes for todoRevisionCurrent
-	next   map[string]time.Time // each to-do's next_change_at, as last worked out
+	gen    uint64                     // the {"type":"todos"} gone out so far
+	told   map[string]todoClass       // by to-do id, since the last of them
+	listed map[string]todoListedClass // the latest stable views, kept across pushes for revision reads
+	next   map[string]time.Time       // each to-do's next_change_at, as last worked out
 
 	machines   map[string]bool // the computers whose runs changed, waiting for todoViewSettle
 	differs    bool            // a list read found a row that reads differently, waiting for todoViewSettle
@@ -98,6 +100,11 @@ type todoViewBook struct {
 	runs  sync.WaitGroup                  // real-clock callbacks scheduled or running: fixtures wait before closing
 	now   func() time.Time                // tests: a fake clock
 	after func(d time.Duration, f func()) // tests: a fake clock's timers
+}
+
+type todoListedClass struct {
+	view todoClass
+	task [32]byte
 }
 
 // clock is the views' now.
@@ -191,10 +198,10 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 		b.told = make(map[string]todoClass, len(p.facts))
 	}
 	if ids == nil {
-		b.listed = make(map[string]todoClass, len(p.facts))
+		b.listed = make(map[string]todoListedClass, len(p.facts))
 	} else {
 		if b.listed == nil {
-			b.listed = make(map[string]todoClass, len(p.facts))
+			b.listed = make(map[string]todoListedClass, len(p.facts))
 		}
 		for id := range ids {
 			delete(b.listed, id)
@@ -206,7 +213,11 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 			changed = true
 		}
 		b.told[p.facts[i].ID] = c
-		b.listed[p.facts[i].ID] = c
+		listed := todoListedClass{view: c}
+		if p.tasksKernel {
+			listed.task = s.taskFingerprint(p, i)
+		}
+		b.listed[p.facts[i].ID] = listed
 	}
 	if ids == nil || b.next == nil {
 		b.next = make(map[string]time.Time, len(p.facts))

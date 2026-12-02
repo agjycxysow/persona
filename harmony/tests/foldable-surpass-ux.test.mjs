@@ -102,6 +102,12 @@ test('QuickCommandPalette respects workspace visibility and workbench/LiveView f
   assert.equal(wsIdsHidden.includes('workspace:todos'), false);
   const actionIdsHidden = hidden.find((g) => g.category === 'actions').entries.map((e) => e.id);
   assert.deepEqual(actionIdsHidden, ['action:open_token_usage', 'action:open_xiaoyi', 'action:toggle_theme']);
+
+  const compactActions = buildQuickCommandGroups('', [], {
+    showWorkbench: true,
+    showShortcuts: false
+  }).find((g) => g.category === 'actions').entries;
+  assert.equal(compactActions.some((e) => e.subtitle.includes('Ctrl/⌘')), false);
 });
 
 test('Smart book_half_open posture and Ctrl/Meta+K open_palette shortcut work cleanly alongside hover_tabletop', () => {

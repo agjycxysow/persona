@@ -444,3 +444,17 @@ the same cause. Recheck scrolling, folding and layout separately with synthetic 
   with zero gray dropout across Stage Manager switches (`DIPS = 0` in dark, light, and runtime Default -> Glass
   toggles), while `[data-desktop-glass="1"]` suppresses redundant CSS `backdrop-filter` across the document (`<main>`, split panel `<aside>`, and overlays) so Chromium
   never needs `transparent: true` to composite cleanly.
+
+- The kernel's process name is not `ps`'s (2026-12-01, #19101). `kern.proc` / `proc_pidinfo` give `p_comm`, the executable's file name cut to 16 bytes;
+  `ps -o comm` prints `argv[0]`. Claude Code's native install runs a file named for its version, so `p_comm` says `2.1.330` where `ps` says `claude`,
+  and Node.js programs that set `process.title` (`npm exec vite …`) differ the same way. Code that matches agents by name needs `argv[0]`
+  (`kern.procargs2`); reading it for every process is what makes `ps -A` cost ~0.19 s of CPU on a busy Mac, so keep it per process (pid + start time +
+  `p_comm`: an exec changes `p_comm` without changing pid or start time). A non-root process cannot read another user's arguments, while `ps` (setuid
+  root) can: compare such tables with `ps` only over the user's own processes. The size query of `kern.procargs2` returns that process's real size
+  (a few KB); a buffer smaller than it returns the wrong bytes, not an error.
+- `kern.procargs2` holds more than the arguments (2026-12-01, #19113): after the executable path, padding and the argc arguments come the environment
+  strings up to the first empty one, then padding and the kernel's own strings (`ptr_munge=`, `executable_file=`, `main_stack=`…). Read the environment
+  up to that empty string, and only for the processes that need it (the node reads it for claude / codex only and never logs it). `ps -E` joins
+  arguments and environment with spaces, so a value parsed out of its line runs into the environment when its option is the last argument
+  (`psMCPConfigs`); argv from `kern.procargs2` has no such edge.
+

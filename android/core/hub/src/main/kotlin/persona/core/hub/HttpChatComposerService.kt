@@ -81,7 +81,7 @@ class HttpChatComposerService internal constructor(
         require(message.scope == hubScope)
         if (!readyToSend.value) return MessageTransportResult.NotSent
         val body = buildJsonObject {
-            put("text", persona.core.contracts.ProtocolCompatibility.messageForHub(message.text))
+            put("text", persona.core.contracts.ProtocolCompatibility.messageForHub(message.text, features()))
             put("client_msg_id", message.opId)
             message.clearDraft?.let { put("clear_draft", it) }
             message.launcher?.let { put("launcher", it) }
@@ -98,21 +98,20 @@ class HttpChatComposerService internal constructor(
                         return@use MessageTransportResult.NoReceipt
                     }
                     if (fields?.get("delivered")?.jsonPrimitive?.contentOrNull == "later") {
-                        val kept = (fields["undelivered"] as? JsonObject)?.let {
-                            runCatching { JsonCodec.decodeFromJsonElement<HeldAgentMessage>(it) }.getOrNull()
-                        }
-                        if (kept == null || !kept.computer.isNullOrBlank()) {
-                            refused.remove(message.clientMessageId)
-                            record(message, ComposerDelivery(DeliveryState.Held))
-                            if (kept?.id == message.opId) {
-                                try { onHeld(message.session, kept) }
-                                catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { /* A later session snapshot also carries the queue. */ }
-                            }
-                            return@use MessageTransportResult.Held
-                        }
+                        val later = decodeLaterReply(fields, message.opId)
                         refused.remove(message.clientMessageId)
-                        return@use MessageTransportResult.Kept
+                        if (later.result == MessageTransportResult.Held) {
+                            record(message, ComposerDelivery(DeliveryState.Held))
+                        }
+                        later.undelivered?.let { kept ->
+                            try { onHeld(message.session, kept) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { /* A later session snapshot also carries the queue. */ }
+                            try { transport.onUndelivered(message.session, kept) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { /* A later session snapshot also carries the queue. */ }
+                        }
+                        return@use later.result
                     }
                     try { transport.onAccepted(message.session, fields) }
                     catch (cancelled: CancellationException) { throw cancelled }

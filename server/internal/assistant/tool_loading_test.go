@@ -280,17 +280,14 @@ func TestWorkGuideLoadingScopeAndScheduledGrant(t *testing.T) {
 	set := func(on, all bool) { setSettings(t, s, func(v *Settings) { v.WorkGuide = &on; v.LoadAllTools = &all }) }
 	ctx := t.Context()
 	tools := []proto.Tool{{Name: "todo_get"}, {Name: "task_plan"}, {Name: "todo_extension"}, {Name: "ask_user"}}
-	set(false, false)
-	baseline := s.withToolLoading(ctx, "ordinary", tools, true)
 	s.noteCleanRound("scheduled", "task-1")
-	set(true, false)
 	for _, tc := range []struct {
 		name                  string
 		ctx                   context.Context
 		self                  string
 		assistant, todo, plan bool
 	}{
-		{"assistant", ctx, "ordinary", true, true, true},
+		{"assistant with guide unset", ctx, "ordinary", true, true, true},
 		{"agent or guest", ctx, "ordinary", false, false, false},
 		{"background supervision", withToolSet(ctx, json.RawMessage(`{"tool_set":"supervise"}`)), "ordinary", true, false, false},
 		{"scheduled first plan", ctx, "scheduled", true, true, false},
@@ -302,6 +299,8 @@ func TestWorkGuideLoadingScopeAndScheduledGrant(t *testing.T) {
 			}
 		})
 	}
+	set(false, false)
+	baseline := s.withToolLoading(ctx, "ordinary", tools, true)
 	set(true, true)
 	if !s.withToolLoading(ctx, "ordinary", tools, true)[0].WorkGuideTool {
 		t.Fatal("full-loading preference overrode lab")
@@ -328,13 +327,13 @@ func TestWorkGuideScheduledPreflightKeepsOriginalTools(t *testing.T) {
 	for name := range grantSafeTools {
 		tools = append(tools, proto.Tool{Name: name})
 	}
-	before := s.withToolLoading(ctx, "grant", tools, true)
-	setSettings(t, s, func(v *Settings) { v.WorkGuide = ptr(true) })
-	after := s.withToolLoading(ctx, "grant", tools, true)
-	b, _ := json.Marshal(before)
-	a, _ := json.Marshal(after)
-	if string(b) != string(a) {
-		t.Fatalf("grant preflight changed: %s -> %s", b, a)
+	on := s.withToolLoading(ctx, "grant", tools, true)
+	setSettings(t, s, func(v *Settings) { v.WorkGuide = ptr(false) })
+	off := s.withToolLoading(ctx, "grant", tools, true)
+	onJSON, _ := json.Marshal(on)
+	offJSON, _ := json.Marshal(off)
+	if string(onJSON) != string(offJSON) {
+		t.Fatalf("grant preflight differs between default and opt-out: %s vs %s", onJSON, offJSON)
 	}
 	if grantSafeTools["work_tools_search"] {
 		t.Fatal("discovery should not authorize a scheduled dispatch")

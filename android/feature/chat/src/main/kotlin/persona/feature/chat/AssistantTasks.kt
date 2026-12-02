@@ -226,13 +226,17 @@ private fun FeedLine(item: FeedItem, host: AssistantTaskHost) {
                 todos.firstOrNull { it.id == item.ref }?.let { todo -> { openTask(host, todo) } })
             "report" -> if (glass) ReportExchange(item, title, openTodo) else ReportCard(item, title, openTodo)
             // Persona's own message to the task's agent is folded, never the user's bubble (#1542, #1623).
-            "routed" -> if (item.sentByPersona) { if (glass) RoutedExchange(item, title, openTodo) else SentLine(item, title, openTodo) }
-            else if (glass) UserRoutedExchange(item, title)
-            else Column(Modifier.fillMaxWidth().padding(start = Tokens.Space.xxl).testTag("routed-owner"), horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Text(stringResource(R.string.chat_tasks_routed_to, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.accent, maxLines = 1)
-                Text(item.field("text").orEmpty(), Modifier.clip(PersonaTheme.shapes.controlShape).background(PersonaTheme.palette.surfaceStrong)
-                    .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+            // Hub-relayed answers to decision/conclusion/acceptance cards render as a compact expandable capsule (#19825).
+            "routed" -> when {
+                item.sentByPersona -> if (glass) RoutedExchange(item, title, openTodo) else SentLine(item, title, openTodo)
+                item.relayedAnswer -> AnsweredLine(item, title, openTodo)
+                glass -> UserRoutedExchange(item, title)
+                else -> Column(Modifier.fillMaxWidth().padding(start = Tokens.Space.xxl).testTag("routed-owner"), horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                    Text(stringResource(R.string.chat_tasks_routed_to, title), style = PersonaTheme.type.caption, color = PersonaTheme.palette.accent, maxLines = 1)
+                    Text(item.field("text").orEmpty(), Modifier.clip(PersonaTheme.shapes.controlShape).background(PersonaTheme.palette.surfaceStrong)
+                        .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+                }
             }
             "today" -> TodayCard(item, host, todos)
             "brief" -> BriefCard(item, host)
@@ -247,22 +251,34 @@ private fun FeedLine(item: FeedItem, host: AssistantTaskHost) {
 }
 
 /**
- * A card of a task's agent the user dealt with, kept as a line "✓ task · answer". Tap it for every question with its
- * answer in full (#1231), selectable, and again to fold it; the task's name opens the task.
+ * A card of a task's agent the user dealt with (`answered`), or a hub-relayed decision/conclusion/acceptance answer
+ * (`routed` with `relay == "answer"`, #19825), kept as a line "✓ task · answer". Tap it for the full details (every
+ * question with its answer for `answered`, or the full relayed prompt text for `routed`), selectable, and again to fold
+ * it; the task's name opens the task.
  */
 @Composable
 internal fun AnsweredLine(item: FeedItem, title: String, onOpenTask: (() -> Unit)?) {
     var open by rememberSaveable(item.id) { mutableStateOf(false) }
     val edge = rememberOpenEdge(item.id)
     val revealing = edge.revealing(open)
-    val items = remember(item) { item.answeredItems() }
+    val relay = item.relayedAnswer
+    val (items, summary) = remember(item) {
+        if (relay) {
+            val detail = item.relayedAnswerDetail()?.let { listOf(persona.core.contracts.AnsweredItem(question = "", answer = it)) }.orEmpty()
+            detail to item.relayedAnswerSummary()
+        } else {
+            item.answeredItems() to item.field("answer")
+        }
+    }
     val expandable = items.isNotEmpty()
     val shape = if (open) PersonaTheme.shapes.cardShape else CircleShape
     val toggleLabel = stringResource(if (open) R.string.chat_tasks_collapse else R.string.chat_tasks_expand)
     val toggleState = stringResource(if (open) R.string.chat_tasks_expanded else R.string.chat_tasks_collapsed)
     val openTaskLabel = stringResource(R.string.chat_tasks_open_task)
     // Opened answers fade in place (iOS AnsweredLine, TaskViews.swift:587, ChatPin.swift:707-726). The same on iPhone and iPad.
-    Column(Modifier.then(if (open) Modifier.fillMaxWidth() else Modifier).clip(shape).background(PersonaTheme.palette.surfaceStrong)) {
+    Column(Modifier.then(if (open) Modifier.fillMaxWidth() else Modifier)
+        .then(if (relay) Modifier.testTag("relayed-answer-line") else Modifier)
+        .clip(shape).background(PersonaTheme.palette.surfaceStrong)) {
         Row(Modifier.then(if (expandable) Modifier.clickable(onClickLabel = toggleLabel) { open = !open } else Modifier)
             .semantics { if (expandable) stateDescription = toggleState }
             .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xs),
@@ -271,7 +287,7 @@ internal fun AnsweredLine(item: FeedItem, title: String, onOpenTask: (() -> Unit
             Text(title, (if (onOpenTask != null) Modifier.clickable(onClickLabel = openTaskLabel, onClick = onOpenTask) else Modifier)
                 .weight(1f, fill = false), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("· ${item.field("answer") ?: stringResource(R.string.chat_tasks_answered_default)}", Modifier.weight(1f, fill = false), style = PersonaTheme.type.caption,
+            Text("· ${summary ?: stringResource(R.string.chat_tasks_answered_default)}", Modifier.weight(1f, fill = false), style = PersonaTheme.type.caption,
                 color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (expandable) JIcon(PhIcons.CaretRight, decorative = true, size = Tokens.Space.m, tint = PersonaTheme.palette.ink3,
                 modifier = Modifier.rotate(if (open) 90f else 0f))

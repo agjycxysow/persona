@@ -120,16 +120,57 @@ cdhash. Builds made elsewhere (the Docker image, Linux release workers) keep `a.
 
 The `darwin-cli-sign` job in `release.yml` signs `personad`, `persona-node`,
 `persona-link`, `persona-hub` and `persona-manager` for both darwin architectures
-under fixed `com.nwverse.<program>` identifiers on stable and prerelease version
-tags. It uses the existing Developer ID certificate in the protected
+under fixed `com.nwverse.<program>` identifiers on standalone stable and prerelease
+version tags. For formal release PRs (`release-pr.yml` → `release-publish.yml`),
+`release.yml`'s `publish` job synchronously resolves any merged `release:` PR owner via
+`scripts/operations/release_pr.py` (`find-release-pr`) so `darwin-cli-sign` never races.
+In `release-publish.yml`, `darwin-sign-gate` first checks boolean secret presence in
+`persona-desktop-release` for all five signing and notarization credentials (`MAC_CSC_LINK`,
+`MAC_CSC_KEY_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`): when any
+secret is absent, `darwin-sign` is skipped with a notice and `cli-web` publishes the
+verified `release-pr-verified-...` artifacts unchanged; once all five are configured,
+`darwin-sign` runs fail-closed (`sign_darwin_cli.py --notarize`, rebuilt `SHA256SUMS` and
+`latest.json`, and `rebind-signed-darwin` auditing every unchanged non-Darwin digest)
+before `cli-web` attaches the signed `release-pr-signed-...` artifacts.
+On standalone tags, `darwin-cli-sign` uses the existing Developer ID certificate in the protected
 `persona-desktop-release` environment, never an ad-hoc signature. Its availability
 check needs only `MAC_CSC_LINK` and `MAC_CSC_KEY_PASSWORD`, independently of the
 desktop package version gate and its notarization credentials. If either is
-missing, the gate reports `Darwin CLI signing blocked` and the job does not build
-or upload. `sign_darwin_cli.py` verifies each signature and rejects a remaining
-ad-hoc `cdhash`; the downloads are then recompressed from the signed binaries and
-the manifest is rebuilt before upload, so a release feed never carries stale
-ad-hoc bytes or a mismatched binary digest. When this job is enabled, it produces
+missing, the gate reports `Darwin CLI signing blocked` with the missing secret
+names and the job does not build or upload. `sign_darwin_cli.py` signs with
+Hardened Runtime and a secure Apple timestamp (`--options runtime --timestamp`),
+verifies each signature and rejects a remaining ad-hoc `cdhash`, and runs
+`xcrun notarytool submit --wait` (`--notarize`) when `APPLE_API_KEY`,
+`APPLE_API_KEY_ID`, and `APPLE_API_ISSUER` are supplied; the downloads are then
+recompressed from the signed binaries and the manifest is rebuilt before upload, so
+a release feed never carries stale ad-hoc bytes or a mismatched binary digest.
+
+On the same version tags, when the `Persona Link` secrets in `persona-desktop-release`
+(`PERSONA_LINK_BUNDLE_ID`, `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_API_KEY`,
+`APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `SPARKLE_EDDSA_PRIVATE_KEY`,
+`SPARKLE_PUBLIC_ED_KEY`) are present, `.github/workflows/release.yml`'s
+`persona-link-mac` job runs `scripts/app/mac-link.sh` (`release` subcommand):
+
+1. **Inside-out Developer ID signing** (`--options runtime --timestamp`, never `--deep`):
+   nested `Sparkle.framework` XPC services (`Downloader.xpc`, `Installer.xpc` with
+   `--preserve-metadata=entitlements`), `Autoupdate` (re-signed without upstream
+   `org.sparkle-project.Sparkle.Autoupdate` entitlements), `Updater.app`, and
+   `Sparkle.framework` (verified with `codesign --verify --strict --verbose=2`),
+   followed by `Contents/Helpers/persona-link`, `Contents/Helpers/persona-node`,
+   `Persona Screen.app`, `Persona Input.app`, and finally `Persona Link.app` itself.
+2. **Notarization and stapling**: archives the `.app` with `ditto`, submits to `xcrun notarytool`,
+   staples and assesses via `xcrun stapler` and `spctl --assess --type execute`, then builds,
+   signs, notarizes, and staples the universal `.dmg`.
+3. **Sparkle 2 rolling feeds & appcast generation**: `persona-link-mac` embeds the rolling feed URL
+   in `Info.plist` (`releases/download/beta-channel/appcast-beta.xml` for `-beta.*`,
+   `releases/latest/download/appcast.xml` for stable) while pinning `<enclosure url>` downloads to
+   `$RELEASE_TAG`. `scripts/release/sparkle_appcast.py` signs the stapled universal `.zip` with
+   `SPARKLE_EDDSA_PRIVATE_KEY` (verified against `SPARKLE_PUBLIC_ED_KEY`) and emits `appcast.xml`
+   or `appcast-beta.xml`. `desktop-publish` uploads packages before tag appcast XML files, and
+   then runs `sparkle_appcast.py merge` to retain both the highest stable and highest beta item on
+   the `beta-channel` prerelease's `appcast-beta.xml` (verified by remote SHA-256 digest).
+
+When this job is enabled, it produces
 CI's artifact set: every non-Windows archive, `install.sh`, `VERSION` and the
 staging `ci-latest.json` and `ci-SHA256SUMS`, without `--clobber`. An existing asset with the same
 digest is skipped, a missing one is uploaded and read back for digest

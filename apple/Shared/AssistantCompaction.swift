@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 /// Compacting the main conversation on demand and starting a new one (#1727, docs/assistant/assistant.md「Manual compaction」「新建主对话」):
 /// the hub's features, what the chat shows while a compaction runs, and the words the actions use.
@@ -64,28 +65,12 @@ nonisolated enum MainConversationActions {
 }
 
 nonisolated extension Compaction {
-    /// The divider's words, as the web and Android draw it: 「以上内容已压缩 · 手动 · 压缩前 18.1 万 token」 (the parts known).
+    /// The divider's words, as the web and Android draw it: 「以上内容已压缩 · 手动 · 压缩前 181K token」 (the parts known).
     var dividerTitle: String {
         var parts = [String(localized: "Earlier messages compacted")]
         if let source { parts.append(source) }
-        if let t = preTokens, t > 0 { parts.append(String(localized: "\(Self.tokens(t)) tokens before")) }
+        if let t = preTokens, t > 0 { parts.append(String(localized: "\(TokenFormat.count(t)) tokens before")) }
         return parts.joined(separator: " · ")
-    }
-
-    /// 「18.1 万」, 8,500.
-    static func tokens(_ n: Int) -> String {
-        // Chinese counts in 「万」 (as the web and Android); other languages in their own compact form (181K, 「18万」).
-        if n >= 10_000, LanguageStore.shared.launched != "zh-Hans" {
-            return n.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(.interface))
-        }
-        if n >= 10_000 {
-            let s = String(format: "%.1f", Double(n) / 10_000)
-            return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + " 万" // i18n-ignore: Chinese-only unit, other languages return above
-        }
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.locale = Locale(identifier: "en_US")
-        return f.string(from: NSNumber(value: n)) ?? String(n)
     }
 }
 

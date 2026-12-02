@@ -97,4 +97,18 @@ class HeldAgentMessageContractTest {
         assertTrue(deleteOnly.canDelete)
         assertFalse(deleteOnly.canRetry)
     }
+
+    @Test fun mergeUndeliveredMessagesDeduplicatesCaseInsensitivelyAndSkipsBlankIds() {
+        val existing = UndeliveredMessage("Msg-1", "first", state = "waiting", reason = UndeliveredReason.QUEUED)
+        val duplicateCase = UndeliveredMessage("msg-1", "first-dup", state = "waiting", reason = UndeliveredReason.QUEUED)
+        val second = UndeliveredMessage("msg-2", "second", images = 1, state = "waiting", reason = UndeliveredReason.QUEUED)
+        val blank = UndeliveredMessage("   ", "ignored", state = "waiting")
+
+        val merged = mergeUndeliveredMessages(listOf(existing), listOf(duplicateCase, blank, second))
+        assertEquals(listOf(existing, second), merged)
+
+        assertNull(mergeUndeliveredMessages(null, listOf(blank)))
+        assertNull(mergeUndeliveredMessages(emptyList(), emptyList()))
+        assertEquals(listOf(second), mergeUndeliveredMessages(null, listOf(second, second.copy(id = "MSG-2"))))
+    }
 }

@@ -708,6 +708,9 @@ static int check_sort(const char *fixtures) {
 
     static const char *const manifest[] = {
         "held_quiet_row_keeps_unread_state_section", "held_quiet_space_stays_active", "held_row_stays_out_of_quiet_idle_fold",
+        "held_set_rows_keep_unread_section_by_status", "held_set_just_finished_keeps_its_section",
+        "held_set_quiet_space_stays_active", "held_set_unread_filter_by_status",
+        "held_set_rows_that_move_on", "held_set_machine_section_shows_read_rows",
     };
     snprintf(path, sizeof(path), "%s/sort/held.json", fixtures);
     doc = load_json(path);
@@ -1871,6 +1874,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "c-abi-smoke: FAIL %d check(s)\n", failures);
         return 1;
     }
-    puts("c-abi-smoke: ok independently compiled C client; sort empty+3 held, answer 15+9, stream 21, stream_repair 80 complete objects, plain_open_fence 35 complete objects plus negative controls, turns 57 (+overlay), task_index 5+receipt, transport 20 shared-scalar refusals, viewed ordinary+fold, recents 21; malformed inputs and wrong expectations rejected");
+    puts("c-abi-smoke: ok independently compiled C client; sort empty+9 held, answer 15+9, stream 21, stream_repair 80 complete objects, plain_open_fence 35 complete objects plus negative controls, turns 57 (+overlay), task_index 5+receipt, transport 20 shared-scalar refusals, viewed ordinary+fold, recents 21; malformed inputs and wrong expectations rejected");
     return 0;
 }

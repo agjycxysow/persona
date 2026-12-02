@@ -45,6 +45,14 @@ describe("addresses", () => {
     ]);
     expect(badAddresses(raw)).toEqual([]);
   });
+
+  it("splits on CR separators and normalizes multiline quoted display names", () => {
+    expect(parseAddresses('a@example.com\rb@example.com\r\n"Doe,\r\n  Jane" <jane@example.com>')).toEqual([
+      { email: "a@example.com" },
+      { email: "b@example.com" },
+      { name: "Doe, Jane", email: "jane@example.com" },
+    ]);
+  });
 });
 
 describe("replyDraft", () => {
@@ -69,6 +77,26 @@ describe("replyDraft", () => {
 
   it("does not stack Re:", () => {
     expect(replyDraft("acc1", { ...msg, subject: "RE: 下周的分享" }).subject).toBe("RE: 下周的分享");
+  });
+
+  it("validates From via recipientEmail and deduplicates trimmed References", () => {
+    expect(replyDraft("acc1", { ...msg, from: { email: " lucy@example.com " } }).to).toBe("lucy@example.com");
+    expect(replyDraft("acc1", { ...msg, from: { email: "lucy@example.com, extra@example.com" } }).to).toBe("");
+    expect(replyDraft("acc1", { ...msg, from: { email: "lucy@example.com\r\nBcc: hidden@example.com" } }).to).toBe("");
+    const dup = replyDraft("acc1", {
+      ...msg,
+      message_id: " <m501@example.com> ",
+      references: [" <m400@example.com> ", "<m501@example.com>", "   "],
+    });
+    expect(dup.inReplyTo).toBe("<m501@example.com>");
+    expect(dup.references).toEqual(["<m400@example.com>", "<m501@example.com>"]);
+    expect(sendBody(dup)).toMatchObject({ in_reply_to: "<m501@example.com>", references: "<m400@example.com> <m501@example.com>" });
+
+    const blankId = replyDraft("acc1", { ...msg, message_id: "   ", references: ["   "] });
+    expect(blankId.inReplyTo).toBeUndefined();
+    expect(blankId.references).toEqual([]);
+    expect(sendBody(blankId)).not.toHaveProperty("in_reply_to");
+    expect(sendBody(blankId)).not.toHaveProperty("references");
   });
 });
 

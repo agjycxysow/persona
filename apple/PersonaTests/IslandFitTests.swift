@@ -1,6 +1,7 @@
 import SwiftUI
 import Testing
 @testable import Persona
+import PersonaWire
 
 /// The Dynamic Island's pieces fit the room the system gives them, with one, two, three and four digits
 /// (docs/apple/live-activity.md「Sharing the Dynamic Island with other apps」). Each view is drawn at its own size (outside limited mode the island
@@ -143,7 +144,7 @@ struct IslandFitTests {
     @Test(arguments: ["en", "zh-Hans", "ja"])
     func statsLineFitsTheExpandedCorner(_ language: String) throws {
         let load = Self.words("\("MacBook Pro") \(FleetText.perCore(percent: 140)) per core", language)
-        let tokens = Self.words(LocalizedStringResource("\(FleetText.short(42_000_000)) today", comment: "Tokens today"), language)
+        let tokens = Self.words(LocalizedStringResource("\(TokenFormat.count(42_000_000)) today", comment: "Tokens today"), language)
         if language == "zh-Hans" { // the words the line draws in the test host's language
             #expect(load == FleetText.stat(.load(name: "MacBook Pro", percent: 140)))
             #expect(tokens == FleetText.stat(.tokens(42_000_000)))

@@ -125,6 +125,9 @@ func TestRequestPrerequisitesDispatch(t *testing.T) {
 		requestTestIdle(t, env.s)
 		requestTestBlockers(t, env.s, plan.ID, 2, second.ID)
 		reviewTask(t, env.s, second.ID, map[string]any{"verdict": reviewAccepted, "note": "Checked the UI output"})
+		// The accept's wake starts the dependent at once: let it land on this service before another takes over the
+		// database, whose recovery and sweeps must then not start it again (#18842).
+		requestTestIdle(t, env.s)
 		if database != nil {
 			env.s = newServiceOn(t, env.f, database)
 			if err := env.s.recoverTaskStarts(ctx, time.Now().UTC()); err != nil {
@@ -152,6 +155,7 @@ func TestRequestPrerequisitesMissingCancelledAndLegacy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			env := newTodoEnv(t, nil)
+			setTodosV2Enabled(t, env.s, false)
 			root := requestTestSetup(t, env)
 			if strict {
 				env.must(http.MethodPatch, "/api/v1/todos/"+root.ID, `{"require_accepted_after":true}`)

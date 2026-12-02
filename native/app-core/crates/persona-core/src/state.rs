@@ -599,7 +599,7 @@ fn waiting(cards: i64, counted: bool, held: bool) -> AgentView {
         phase: AgentPhase::NeedsYou,
         reason: Some(reason),
         counted: counted.then_some(true),
-        rank: if counted { 0 } else { 1 },
+        rank: if counted { 10 } else { 11 },
     }
 }
 
@@ -610,13 +610,13 @@ fn turn_view(session: &LegacySession, state: &str) -> AgentView {
     }
     if state == "working" {
         if !session.background_working {
-            return view(AgentPhase::Working, AgentReason::Turn(ReasonTurn {}), 20);
+            return view(AgentPhase::Working, AgentReason::Turn(ReasonTurn {}), 30);
         }
         let waits = session.background_waiting;
         let reason = AgentReason::Background(ReasonBackground {
             waiting: waits.then_some(true),
         });
-        return view(AgentPhase::Working, reason, if waits { 22 } else { 21 });
+        return view(AgentPhase::Working, reason, if waits { 32 } else { 31 });
     }
     if !matches!(state, "idle" | "unread" | "offline") && session.status.as_deref() == Some("interrupted") {
         let resumable = session
@@ -626,14 +626,14 @@ fn turn_view(session: &LegacySession, state: &str) -> AgentView {
         let reason = AgentReason::RestartInterrupted(ReasonRestartInterrupted {
             resumable: resumable.then_some(true),
         });
-        return view(AgentPhase::Error, reason, 10);
+        return view(AgentPhase::Error, reason, 0);
     }
     if text(&session.start_error).is_some() || text(&session.start_error_code).is_some() {
         let reason = AgentReason::StartRefused(ReasonStartRefused {
             code: text(&session.start_error_code).map(str::to_owned),
             args: session.start_error_args.clone().filter(|args| !args.is_empty()),
         });
-        return view(AgentPhase::Error, reason, 10);
+        return view(AgentPhase::Error, reason, 0);
     }
     if text(&session.turn_error).is_some() && session.turn_error_kind.as_deref() != Some("stopped") {
         if session.turn_error_kind.as_deref() == Some("usage_limit") {
@@ -642,12 +642,12 @@ fn turn_view(session: &LegacySession, state: &str) -> AgentView {
                 resets_at: text(&session.turn_error_resets_at).map(str::to_owned),
                 resumes: resumes.then_some(true),
             });
-            return view(AgentPhase::Error, reason, if resumes { 11 } else { 10 });
+            return view(AgentPhase::Error, reason, if resumes { 1 } else { 0 });
         }
         let reason = AgentReason::Model(ReasonModel {
             code: text(&session.turn_error_code).map(str::to_owned),
         });
-        return view(AgentPhase::Error, reason, 10);
+        return view(AgentPhase::Error, reason, 0);
     }
     if matches!(state, "unread" | "idle") && session.awaits_reply {
         let unseen = state == "unread";
@@ -660,12 +660,12 @@ fn turn_view(session: &LegacySession, state: &str) -> AgentView {
                 .map(str::to_owned),
             unseen: unseen.then_some(true),
         });
-        return view(AgentPhase::Done, reason, if unseen { 30 } else { 31 });
+        return view(AgentPhase::Done, reason, if unseen { 20 } else { 21 });
     }
     match state {
-        "unread" => view(AgentPhase::Done, AgentReason::Unseen(ReasonUnseen {}), 30),
+        "unread" => view(AgentPhase::Done, AgentReason::Unseen(ReasonUnseen {}), 20),
         "idle" if session.work.as_ref().is_some_and(|work| work.just_finished) => {
-            view(AgentPhase::Done, AgentReason::JustFinished(ReasonJustFinished {}), 32)
+            view(AgentPhase::Done, AgentReason::JustFinished(ReasonJustFinished {}), 22)
         }
         "idle" => view(AgentPhase::Idle, AgentReason::Seen(ReasonSeen {}), 40),
         "offline" => view(AgentPhase::Idle, AgentReason::NotRunning(ReasonNotRunning {}), 42),
@@ -835,7 +835,7 @@ pub fn legacy_views_with(
                 )
             } else if let Some(own) = own {
                 if own.total == own.supervised {
-                    self::view(AgentPhase::Working, AgentReason::Turn(ReasonTurn {}), 20)
+                    self::view(AgentPhase::Working, AgentReason::Turn(ReasonTurn {}), 30)
                 } else {
                     waiting(own.total, false, !own.has_owner_card)
                 }

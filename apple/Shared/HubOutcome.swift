@@ -89,6 +89,21 @@ nonisolated enum HubAddressScope {
         return false
     }
 
+    /// Whether the address names this machine itself: `localhost`, `127.0.0.0/8`, `::1`, or `::ffff:127.0.0.0/104`.
+    /// Used only in DEBUG builds to allow loopback `http://` `via` pairing candidates against `mock_hub.py` (#19592).
+    static func isLoopback(_ url: URL) -> Bool {
+        guard var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if let zone = host.firstIndex(of: "%") { host = String(host[..<zone]) }
+        if host == "localhost" { return true }
+        if let v4 = ipv4(host) { return v4[0] == 127 }
+        if let v6 = ipv6(host) {
+            if v6[0..<15].allSatisfy({ $0 == 0 }) && v6[15] == 1 { return true }
+            if v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xff && v6[11] == 0xff { return v6[12] == 127 }
+        }
+        return false
+    }
+
     private static func ipv4(_ host: String) -> [UInt8]? {
         var addr = in_addr()
         guard host.contains("."), !host.contains(":"), inet_pton(AF_INET, host, &addr) == 1 else { return nil }

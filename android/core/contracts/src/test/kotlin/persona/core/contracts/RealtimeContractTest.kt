@@ -47,8 +47,10 @@ class RealtimeContractTest {
         assertFalse((terminal[0] as TerminalEvent).streamEnded)
         assertEquals("active", ((terminal[1] as TerminalControlEvent).state).zhAny())
         assertEquals("taken", ((terminal[2] as TerminalControlEvent).state).zhAny())
-        assertTrue((terminal[3] as TerminalEvent).streamEnded)
-        assertTrue((terminal[3] as TerminalEvent).unsupported)
+        assertEquals("fitted", ((terminal[3] as TerminalControlEvent).state).zhAny())
+        assertEquals(44, (terminal[3] as TerminalControlEvent).cols)
+        assertTrue((terminal[4] as TerminalEvent).streamEnded)
+        assertTrue((terminal[4] as TerminalEvent).unsupported)
 
         // Shared HTTP errors use the same flat body when sent over WebSocket.
         shared("errors").forEach { fixture ->

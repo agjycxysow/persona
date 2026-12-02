@@ -13,16 +13,17 @@ import {
 } from '../core/EdgeScrub';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Haptics } from '../platform/Haptics';
+import type { EffectiveHandSide } from '../core/HandPreference';
 
 /**
- * Right-edge conversation scrubber overlay matching iOS `ChatEdgeScrub.swift` (#1666).
- * Long-press along the right edge band to scrub across user turns with per-tick haptics;
- * release to jump directly to the selected turn.
+ * Edge conversation scrubber overlay matching iOS `ChatEdgeScrub.swift` (#1666)
+ * and adapting to active one-handed reach preference.
  */
 @ComponentV2
 export struct ChatEdgeScrubOverlay {
   @Require @Param marks: EdgeScrubMark[];
   @Param viewportHeight: number = 0;
+  @Param side: EffectiveHandSide = 'right';
   @Event onJump: (mark: EdgeScrubMark) => void = () => {};
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private active: boolean = false;
@@ -93,8 +94,8 @@ export struct ChatEdgeScrubOverlay {
 
   build() {
     if (this.marks.length >= 2 && this.viewportHeight > 120) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        // Narrow invisible right-edge hold strip (never steals normal scrolls or horizontal swipes)
+      Stack({ alignContent: this.side === 'left' ? Alignment.TopStart : Alignment.TopEnd }) {
+        // Narrow invisible edge hold strip (never steals normal scrolls or horizontal swipes)
         Row()
           .width(EDGE_SCRUB_BAND_VP)
           .height('100%')
@@ -128,15 +129,15 @@ export struct ChatEdgeScrubOverlay {
           .id('chat.edgeScrub.band')
 
         if (this.active && this.column) {
-          Stack({ alignContent: Alignment.TopEnd }) {
+          Stack({ alignContent: this.side === 'left' ? Alignment.TopStart : Alignment.TopEnd }) {
             ForEach(this.activeIndices(), (idx: number) => {
               Row()
                 .width(idx === this.pickedIndex ? 18 : 9)
                 .height(3)
                 .borderRadius(2)
                 .backgroundColor(idx === this.pickedIndex ? Colors.link : Colors.tertiary)
-                .position({ x: '100%', y: edgeScrubYOf(this.column!, idx) })
-                .translate({ x: idx === this.pickedIndex ? -24 : -15 })
+                .position({ x: this.side === 'left' ? 0 : '100%', y: edgeScrubYOf(this.column!, idx) })
+                .translate({ x: this.side === 'left' ? 6 : (idx === this.pickedIndex ? -24 : -15) })
                 .animation(Motion.state(this.env.reduceMotion))
             }, (idx: number) => String(idx))
 
@@ -154,10 +155,10 @@ export struct ChatEdgeScrubOverlay {
                 .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.divider, radius: 14 })
                 .shadow(PhoneStyle.cardElevation(this.env.dark))
                 .position({
-                  x: '100%',
+                  x: this.side === 'left' ? 0 : '100%',
                   y: Math.max(12, Math.min(this.viewportHeight - 64, edgeScrubYOf(this.column!, this.pickedIndex) - 18))
                 })
-                .translate({ x: -264 })
+                .translate({ x: this.side === 'left' ? 34 : -264 })
                 .id('chat.edgeScrub.preview')
             }
           }

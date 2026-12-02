@@ -254,9 +254,9 @@ describe("a mail item's actions with mail off", () => {
   it("keeps the Inbox's own (Hand to AI, Done) and leaves out drafting a reply", async () => {
     await act(async () => root.render(<InboxDetail item={mailItem()} loaded />));
     await flush();
-    expect(button(t("inbox-inboxdetail.hand_to_ai"))).not.toBeNull();
+    expect(host.querySelector("[data-handoff-chip][data-handoff-chip='summarize']")).not.toBeNull();
     expect(button(t("inbox-inboxdetail.done"))).not.toBeNull();
-    expect(button(t("inbox-inboxdetail.ai_draft"))).toBeNull();
+    expect(host.querySelector('[data-handoff-chip="draft"]')).toBeNull();
     expect(notice()).not.toBeNull();
     expect(mailCalls()).toEqual([]);
   });
@@ -306,8 +306,8 @@ describe.skipIf(!descriptor).each(["on", "noMarker", "noHello"] as const)("a mai
   it("keeps drafting and sending a reply", async () => {
     await act(async () => root.render(<InboxDetail item={mailItem()} loaded />));
     await flush();
-    expect(button(t("inbox-inboxdetail.ai_draft"))).not.toBeNull();
-    expect(button(t("inbox-inboxdetail.hand_to_ai"))).not.toBeNull();
+    expect(host.querySelector('[data-handoff-chip="draft"]')).not.toBeNull();
+    expect(host.querySelector("[data-handoff-chip='summarize']")).not.toBeNull();
     const drafted = mailItem({ agent: { state: "drafted", draft: "Thanks, Thursday works." } });
     await act(async () => root.render(<DraftCard it={drafted} onEdit={() => {}} onSend={() => {}} />));
     expect(button(t("inbox-inboxparts.send"))).not.toBeNull();

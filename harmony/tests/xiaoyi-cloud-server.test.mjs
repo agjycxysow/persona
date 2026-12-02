@@ -171,6 +171,7 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
       pollCount = 0;
     },
     async listen() {
+      test.after(() => this.close());
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       return `http://127.0.0.1:${server.address().port}`;
     },
@@ -302,6 +303,7 @@ test('healthz, agent-card.json (fallback & publicBaseUrl), 401 fail-closed auth,
     hubUrl,
     hubToken: 'hub-secret'
   });
+  test.after(() => cloudFallback.close());
   const { origin } = await cloudFallback.listen();
 
   try {
@@ -401,6 +403,7 @@ test('POST /a2a handles commands, approval refusal, #15985 recording guard, SSE 
     manager: 'work',
     askTimeoutMs: 4000
   });
+  test.after(() => cloud.close());
   const { origin } = await cloud.listen();
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -597,6 +600,7 @@ test('POST /mcp handles initialize, notifications/initialized, tools/list, and t
     hubToken: 'hub-secret',
     askTimeoutMs: 4000
   });
+  test.after(() => cloud.close());
   const { origin } = await cloud.listen();
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -740,6 +744,7 @@ test('POST /mcp handles initialize, notifications/initialized, tools/list, and t
     hubUrl: recOnHubUrl,
     hubToken: 'hub-secret'
   });
+  test.after(() => recOnCloud.close());
   const { origin: recOnOrigin } = await recOnCloud.listen();
   try {
     const a2aRecOn = await fetch(`${recOnOrigin}/a2a`, {

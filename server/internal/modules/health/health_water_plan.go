@@ -72,7 +72,7 @@ func scheduleWater(c healthWaterSettings, s waterReminderState, rows []assistant
 			next = candidate
 		}
 	}
-	if !s.Snooze.IsZero() {
+	if !s.Snooze.IsZero() && (last.IsZero() || s.Snooze.After(last)) {
 		next = s.Snooze.In(loc)
 		if next.Before(waterAt(now, start)) {
 			next = waterAt(now, start)

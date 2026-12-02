@@ -32,12 +32,14 @@ class HubChatTransport internal constructor(
     private val resolveRetryMillis: Long = RESOLVE_RETRY_MILLIS,
     private val hierarchy: () -> Boolean = { false },
     private val crossMachineHierarchy: () -> Boolean = { false },
+    private val spaceOrder: () -> Boolean = { false },
 ) : ChatTransport {
     constructor(connection: OkHttpHubConnection) : this(
         { path, method, body, headers -> connection.request(path, method, body, headers) },
         { timeout -> withTimeoutOrNull(timeout) { connection.state.first { it == ConnectionState.Online } } != null },
         hierarchy = { "sessions_hierarchy" in connection.serverFeatures.value },
         crossMachineHierarchy = { SESSIONS_CROSS_MACHINE_HIERARCHY in connection.serverFeatures.value },
+        spaceOrder = { SESSIONS_SPACE_ORDER in connection.serverFeatures.value },
     )
 
     /** Fixed origins are only available to tests in this module. */
@@ -78,6 +80,7 @@ class HubChatTransport internal constructor(
             addQueryParameter("summary", if (complete) "0" else "1")
             addQueryParameter("limit", if (complete) "200" else "50")
             if (counts) addQueryParameter("counts", "1")
+            if (!counts && spaceOrder()) addQueryParameter("with_space_order", "1")
             if (hierarchy()) {
                 val cross = crossMachineHierarchy()
                 if (filter.parentSessionId != null) {
@@ -264,6 +267,19 @@ class HubChatTransport internal constructor(
 
     override suspend fun fullItem(session: SessionKey, itemId: String): Item =
         get(api("sessions", session.machineId, session.sessionId, "items", itemId, "full"), ToolViewsHeader)
+
+    override suspend fun branch(session: SessionKey, branchId: String): ConversationBranch {
+        require(session.machineId.isNotBlank() && session.sessionId.isNotBlank() && branchId.isNotBlank())
+        val url = path("assistant", "conversations", session.machineId, session.sessionId, "branches", branchId)
+            .addQueryParameter("fold_work", "1")
+            .addQueryParameter("lazy_images", "1")
+            .build()
+        return send(url.encodedPath + "?" + url.encodedQuery, "GET", null, ToolViewsHeader).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            try { JsonCodec.decodeFromString<ConversationBranch>(response.body!!.string()) }
+            catch (error: Exception) { throw HubFailure(HubError.Protocol, retryable = false, cause = error) }
+        }
+    }
 
     companion object {
         private val ToolViewsHeader = mapOf("X-Persona-Features" to ExtensionHubCapability.TOOL_VIEWS)

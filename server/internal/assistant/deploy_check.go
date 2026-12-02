@@ -218,12 +218,14 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 			r.State = deployNotIn // as far as the file goes, not deployed
 		}
 	}
-	p.mu.Lock()
-	if p.cache == nil || len(p.cache) > 500 {
-		p.cache = map[string]deployCached{}
+	if !(r.State == deployUnknown && errors.Is(r.Err, errGitHubUnconfigured)) {
+		p.mu.Lock()
+		if p.cache == nil || len(p.cache) > 500 {
+			p.cache = map[string]deployCached{}
+		}
+		p.cache[key] = deployCached{r: r, at: time.Now(), hasList: hasList}
+		p.mu.Unlock()
 	}
-	p.cache[key] = deployCached{r: r, at: time.Now(), hasList: hasList}
-	p.mu.Unlock()
 	return r
 }
 
@@ -242,6 +244,11 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 	}
 	r := s.compareGitHubNow(ctx, repo, number, hub)
 	if r.State == deployUnknown && !errors.Is(r.Err, errForgeNotFound) && !errors.Is(r.Err, errForgeUnprocessable) {
+		if errors.Is(r.Err, errGitHubUnconfigured) {
+			// Missing local GitHub authentication is not evidence that GitHub is down; allow immediate recovery once connected.
+			s.logf("deploy verification unavailable: %v; no global pause for unconfigured authentication", r.Err)
+			return r
+		}
 		var response *githubReadError
 		if errors.As(r.Err, &response) && response.kind == "permission" {
 			// Authorization failures are not evidence that GitHub is down for other PRs.
@@ -479,6 +486,7 @@ func (s *Service) sweepDeploys(now time.Time) {
 		s.logf("deploys: the hub's health: %v", err)
 		return
 	}
+	defer s.sweepParkDeployments(now, hub)
 	s.sweepPRs(ctx, now, hub, watches)
 	if len(watches) == 0 {
 		return
@@ -620,7 +628,11 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 	}
 	checksReason := i18n.T(s.lang(ctx), "assistant-reports.pr_checks_pending")
 	brief, _ := s.committedBriefOfTodo(t.ID)
-	_, err := s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
+	excluded, err := s.stagePRExclusions(ctx, t.ID)
+	if err != nil || excluded[normalizePRKey(pr)] {
+		return err
+	}
+	_, err = s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
 		if !st.hasTaskRuntime() || st.PR != t.PRURL ||
 			st.PR == "" && (len(st.PRs) != 1 || st.PRs[0] != pr) {
 			return false, nil
@@ -630,17 +642,17 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 			return false, nil
 		}
 		merged := r.mergeKnown(old != nil && old.PR == pr && old.Merged)
-		if p := st.runtimePR(); p != nil && p.URL == pr && p.State == "merged" {
+		if p := st.runtimePR(excluded); p != nil && p.URL == pr && p.State == "merged" {
 			merged = true
 		}
 		if r.State == deployNotIn && !merged || r.State == deployUnmerged && (old == nil || old.PR != pr || old.State != deployIn) {
 			return false, nil // an unknown deployment or an ordinary open PR adds no deployment evidence
 		}
 		st.Deploy = &deployWatch{PR: pr, Since: at.UTC(), Hub: r.Hub, State: r.State, Merged: merged, CheckedAt: at.UTC(), Gate: reason}
-		if r.State == deployIn && st.runtimeDeploy(st.runtimePR()) == st.Deploy && stageIndex(st.Stage) < stageIndex("deploy") {
+		if r.State == deployIn && st.runtimeDeploy(st.runtimePR(excluded)) == st.Deploy && stageIndex(st.Stage) < stageIndex("deploy") {
 			st.Stage = "deploy"
 		}
-		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false)
+		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false, excluded)
 		return true, nil
 	})
 	return err

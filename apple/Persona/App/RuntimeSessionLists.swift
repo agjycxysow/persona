@@ -99,6 +99,8 @@ import Observation
                 // A filtered root still needs every quick-filter count, not only the selected state's membership.
                 // Its separate counts read clears state below; an unfiltered root can use counts with the page.
                 api.sessionsPageCounts = api.sessionsPageCounts && query.state.isEmpty
+                // The Agents list draws its spaces in the hub's order (#19150); a section's pages need none.
+                api.sessionsSpaceOrder = link.features.contains(SpaceOrder.feature)
                 return try await api.sessionListPage(query, cursor: cursor, since: since)
             }, counts: { [weak link] query in
                 guard let link else { throw CancellationError() }
@@ -154,6 +156,18 @@ import Observation
     }
 
     func isPaged(_ group: String) -> Bool { lists[group]?.paged == true }
+
+    /// The space order each hub's Agents list draws its spaces in (#19150): the last its list read, from a hub whose
+    /// hello has `SpaceOrder.feature` now. A hub without it (an older one, or one with an older manager) is not here, and
+    /// the list orders that hub's spaces itself (`SpaceGroup.build`).
+    var spaceOrders: [String: SpaceOrder] {
+        guard let model else { return [:] }
+        var orders: [String: SpaceOrder] = [:]
+        for (group, list) in lists {
+            if let order = list.spaceOrder, model.features(group).contains(SpaceOrder.feature) { orders[group] = order }
+        }
+        return orders
+    }
 
     func hasCompleteSessions(_ group: String) -> Bool {
         guard let list = lists[group] else { return false }
@@ -249,8 +263,10 @@ import Observation
                             cleared += 1
                         }
                     }
-                    if cleared > 0 {
-                        result[.unread] = max(0, (result[.unread] ?? 0) - cleared)
+                    let hiddenAgentUnread = model.hideAgentIntroducedUnreadGroups.contains(link.group) ? (counts.agentIntroducedUnread ?? 0) : 0
+                    let drop = cleared + hiddenAgentUnread
+                    if drop > 0 {
+                        result[.unread] = max(0, (result[.unread] ?? 0) - drop)
                     }
                 } else {
                     unreadAtCounts[link.group] = nil
@@ -258,8 +274,9 @@ import Observation
             } else {
                 let rows = legacyBase(link.group)
                 result[.all, default: 0] += rows.count
+                let hideAgentUnread = model.hideAgentIntroducedUnreadGroups.contains(link.group)
                 for filter in [AgentFilter.needsYou, .working, .unread] {
-                    result[filter, default: 0] += rows.filter { filter.matches($0, muted: model.isMuted($0)) }.count
+                    result[filter, default: 0] += rows.filter { filter.matches($0, muted: model.isMuted($0), hideAgentIntroducedUnread: hideAgentUnread) }.count
                 }
             }
         }
@@ -336,9 +353,13 @@ import Observation
         }
     }
 
-    /// A `sessions_list` hint: `revision` is the hub's list revision it carries; what already holds it reads nothing.
-    func invalidate(_ group: String, revision: String? = nil) {
-        lists[group]?.invalidate(revision: revision)
+    /// A `sessions_list` hint: `revision` is the hub's list revision it carries; what already holds it reads nothing,
+    /// but the Agents list when the hint says the space order changed (`spaceOrder`, #19150) and its hub sends the
+    /// order (one without the feature: the app orders the spaces, so there is nothing to read). The sections and the
+    /// counts read nothing for it: their rows did not change.
+    func invalidate(_ group: String, revision: String? = nil, spaceOrder: Bool = false) {
+        let reordered = spaceOrder && model?.features(group).contains(SpaceOrder.feature) == true
+        lists[group]?.invalidate(revision: revision, spaceOrder: reordered)
         for (scope, page) in sections where scope.hub == group { page.invalidate(revision: revision) }
         // A hint without a revision asks for every scope; one with a revision only for the counts not at it.
         if let held = countsHints[group] { countsHints[group] = held == nil || revision == nil ? .some(nil) : revision }

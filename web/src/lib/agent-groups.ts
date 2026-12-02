@@ -16,17 +16,23 @@ export interface HeldOrderOptions {
   held?: string | null;
   /** The open held row was Just finished when opened. */
   heldJustFinished?: boolean;
-  /** Rows this visit showed as Unread or Just finished (`held_seen` in spec/fixtures/sort/next/held_set.json). */
+  /** Rows this visit showed as Unread or Just finished (`held_seen` in spec/fixtures/sort/held.json). */
   heldSeen?: HeldSeenMap;
 }
 
-export type AgentGrouping = "repo" | "space" | "state" | "machine" | "todo";
+export type OrdinaryAgentGrouping = "repo" | "space" | "state" | "machine" | "todo";
+export type AgentGrouping = "highlights" | OrdinaryAgentGrouping;
+export const HIGHLIGHTS_GROUPING: { key: "highlights"; label: string; short: string } = {
+  key: "highlights",
+  label: t("lib-agent-groups.by_highlights"),
+  short: t("lib-agent-groups.seg_highlights"),
+};
 // "By to-do" leads and is the default for a browser that never picked one (#2812); a grouping picked before stays. The
 // sidebar shows them in this order as segments, the paged list and the complete list alike (#6662), and the
 // switch-grouping shortcut goes round them in it. "By machine" is herdr's own layout (machine → workspace → tab,
 // lib/herdr-tree.ts). `short` is the segment's label, `label` the full name. "By pinned" (#4352) is gone (#6662): the
 // sidebar's 常驻 rows unfold to the same tree, so a picked one reads as By to-do.
-export const AGENT_GROUPINGS: { key: AgentGrouping; label: string; short: string }[] = [
+export const AGENT_GROUPINGS: { key: OrdinaryAgentGrouping; label: string; short: string }[] = [
   { key: "todo", label: t("lib-agent-groups.by_todo"), short: t("lib-agent-groups.seg_todo") },
   { key: "machine", label: t("lib-agent-groups.by_machine"), short: t("lib-agent-groups.seg_machine") },
   { key: "repo", label: t("lib-agent-groups.by_repo"), short: t("lib-agent-groups.seg_repo") },
@@ -35,7 +41,7 @@ export const AGENT_GROUPINGS: { key: AgentGrouping; label: string; short: string
 ];
 
 // the grouping this browser chose last (persona.agentGrouping, #1836); by todo until it chooses (#2812, was by machine, #1990)
-export function agentGrouping(value: string | null): AgentGrouping {
+export function agentGrouping(value: string | null): OrdinaryAgentGrouping {
   return AGENT_GROUPINGS.find((g) => g.key === value)?.key ?? "todo";
 }
 
@@ -236,6 +242,6 @@ export function buildAgentGroups(all: Session[], machines: Machine[], _grouping:
     group.sessions.sort((a, b) => viewOf(a).rank - viewOf(b).rank || compareSessions(a, b));
     if (held) group.heldSeen = group.sessions.filter((s) => isHeldSeen(s, mutes, held));
   }
-  const order: AgentPhase[] = ["needs_you", "error", "working", "done", "idle"];
+  const order: AgentPhase[] = ["error", "needs_you", "done", "working", "idle"];
   return order.flatMap((phase) => groups.get(phase) ?? []);
 }

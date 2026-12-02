@@ -39,6 +39,15 @@ class SettingsSheetNavigatorTest {
         assertEquals(listOf(SettingsRoute, SettingsPageRoute(SettingsPage.Connectors), SettingsPageRoute(SettingsPage.Sent)), pages)
         sheet.back()
         sheet.back()
+        sheet.navigate(SettingsPageRoute(SettingsPage.Integrations))
+        sheet.navigate(SettingsPageRoute(SettingsPage.Sent))
+        assertEquals(listOf(SettingsRoute, SettingsPageRoute(SettingsPage.Integrations), SettingsPageRoute(SettingsPage.Sent)), pages)
+        sheet.back()
+        assertEquals(listOf(SettingsRoute, SettingsPageRoute(SettingsPage.Integrations)), pages)
+        sheet.navigate(ChannelRoute("wechat"))
+        sheet.back()
+        assertEquals(listOf(SettingsRoute, SettingsPageRoute(SettingsPage.Integrations)), pages)
+        sheet.back()
         sheet.navigate(ConnectionSettingsRoute)
         assertEquals(listOf(SettingsRoute, SettingsPageRoute(SettingsPage.Diagnostics)), pages)
     }
@@ -51,6 +60,10 @@ class SettingsSheetNavigatorTest {
             override fun back() = Unit
         }
         val sheet = SettingsSheetNavigator(pages, { error("Closed before returning to Settings") }, outside)
+        sheet.navigate(SavedPromptsRoute)
+        assertEquals(listOf(SettingsRoute, SavedPromptsRoute), pages)
+        sheet.back()
+        assertEquals(listOf(SettingsRoute), pages)
         sheet.navigate(AssistantSettingsRoute)
         assertEquals(listOf(SettingsRoute, AssistantSettingsRoute), pages)
         sheet.navigate(ModelPurposeRoute("chat"))

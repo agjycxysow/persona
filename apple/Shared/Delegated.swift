@@ -221,7 +221,7 @@ nonisolated enum Delegated {
             case 403: return String(localized: "This device can only answer with a card's own choices, so it can't change answers")
             case 409: return String(localized: "The assistant didn't answer this question, so its answer can't be changed here")
             case 400: return String(localized: "Choose an answer first")
-            case 502: return String(localized: "Couldn't send the new answer to the agent: \(e.message)")
+            case 502: return e.userMessage != nil ? e.localizedDescription : String(localized: "Couldn't send the new answer to the agent: \(e.message)")
             case 503 where e.code == "assistant_offline": return String(localized: "The assistant is offline. Try again shortly")
             case 404 where e.code == nil: return String(localized: "This hub can't change answers yet. Update the hub first")
             default: break

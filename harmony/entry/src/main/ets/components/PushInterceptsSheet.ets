@@ -42,6 +42,7 @@ export struct PushInterceptsSheet {
   @Local private togglingMode: boolean = false;
   @Local private loading: boolean = false;
   @Local private refreshing: boolean = false;
+  @Local private pressedItemId: string = '';
   @Local private failed: boolean = false;
   @Local private failureMessage: string = '';
   @Local private groups: PushInterceptGroups = { p1: [], p2: [], total: 0 };
@@ -261,24 +262,21 @@ export struct PushInterceptsSheet {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        Column({ space: Tokens.spaceXs }) {
-          Text(formatInterceptTime(item.timestampMs))
-            .fontSize(Tokens.typeCaption)
-            .fontFeature('tnum 1')
-            .fontColor(Colors.secondary)
-          if (this.destinationFor(item)) {
-            SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
-          }
+        Text(formatInterceptTime(item.timestampMs))
+          .fontSize(Tokens.typeCaption)
+          .fontFeature('tnum 1')
+          .fontColor(Colors.secondary)
+        if (this.destinationFor(item)) {
+          SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary]).flexShrink(0)
         }
-        .alignItems(HorizontalAlign.End)
       }
       .width('100%')
       .constraintSize({ minHeight: Tokens.controlBar })
-      .alignItems(VerticalAlign.Top)
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding(Tokens.spaceL)
-    .backgroundColor(Colors.sheetCard)
+    .backgroundColor(this.pressedItemId === item.id ? Colors.pressOverlay : Colors.sheetCard)
     .borderRadius(PhoneStyle.cardRadius)
     .border({
       width: PhoneStyle.surfaceEdgeWidth(0.5),
@@ -286,6 +284,12 @@ export struct PushInterceptsSheet {
       radius: PhoneStyle.cardRadius
     })
     .shadow(PhoneStyle.cardElevation(this.env.dark))
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) this.pressedItemId = item.id;
+      else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        if (this.pressedItemId === item.id) this.pressedItemId = '';
+      }
+    })
     .onClick(() => {
       const dest = this.destinationFor(item);
       if (dest) this.openDestination(dest);
@@ -297,7 +301,7 @@ export struct PushInterceptsSheet {
     Column({ space: 0 }) {
       PersonaSheetHeader({
         title: tr('push_intercepts_title'),
-        subtitle: this.groups.total > 0 ? String(this.groups.total) : '',
+        subtitle: this.groups.total > 0 ? tr('push_intercepts_count_held').replace('{count}', String(this.groups.total)) : '',
         closeIdentity: 'push.intercepts.close',
         trailingLabel: this.supported ? tr('refresh') : '',
         trailingIdentity: 'push.intercepts.refresh',

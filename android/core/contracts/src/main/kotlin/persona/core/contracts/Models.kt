@@ -451,6 +451,8 @@ data class SessionCapabilities(
     val rewind: Boolean? = null,
     /** A rewind may put the files back too ("Code and conversation"); null from an older node: as its [rewind] rule says. */
     @SerialName("rewind_code") val rewindCode: Boolean? = null,
+    /** Server supports in-place editing with collapsed read-only history branches (#18238); null on older hubs. */
+    @SerialName("edit_in_place") val editInPlace: Boolean? = null,
     /**
      * The permission modes it takes when its agent is not Claude Code (#8261, Paseo's Grok, OpenCode or Codex): `default`,
      * its own approval, and `bypassPermissions` where it has an Allow everything. With two the chat offers a switch
@@ -485,6 +487,8 @@ data class WorkState(
     val artifacts: List<WorkArtifact>? = null,
     /** What the agent said of its own work as the turn ended (#3612); null without one and from an older hub. */
     val closeout: Closeout? = null,
+    /** The owner put off the work-card decision. */
+    val deferred: Boolean = false,
 )
 
 /** One thing a turn produced: [kind] pr, commit, branch, doc, build or url (kept as sent), [ref] its link or name. */
@@ -592,6 +596,9 @@ data class ServiceTier(
 /** Hub hello feature advertising cross-machine subagent folding, orphan filtering, and parent_machine_id queries. */
 const val SESSIONS_CROSS_MACHINE_HIERARCHY = "sessions_cross_machine_hierarchy"
 
+/** Hub hello feature advertising server-computed Agents list space order (`with_space_order=1`, #19150). */
+const val SESSIONS_SPACE_ORDER = "sessions_space_order"
+
 @KeepGeneratedSerializer
 @Serializable(with = SessionSerializer::class)
 data class Session(
@@ -637,6 +644,8 @@ data class Session(
     @SerialName("parent_machine_id") val parentMachineId: String? = null,
     @SerialName("root_session_id") val rootSessionId: String? = null,
     @SerialName("is_subagent") val isSubagent: Boolean = false,
+    /** Introduced by an agent (Codex, Antigravity, Claude, or Persona manager) rather than opened directly by the user. */
+    @SerialName("agent_introduced") val agentIntroduced: Boolean = false,
     @SerialName("asking_parent_session_id") val askingParentSessionId: String? = null,
     /** The listed ancestor whose chat owns this child (sessions_hierarchy). */
     @SerialName("folded_under") val foldedUnder: String? = null,
@@ -679,11 +688,18 @@ data class Session(
      * Until then the session still runs in [permissionMode]. False from older hubs.
      */
     @SerialName("bypass_pending") val bypassPending: Boolean = false,
+    /**
+     * The node or runtime degraded an explicit `auto` permission request into `bypassPermissions` because Auto mode
+     * is unavailable on this agent/machine (#17279). False on older hubs and for native/explicit `bypassPermissions`.
+     */
+    @SerialName("auto_degraded") val autoDegraded: Boolean = false,
     @SerialName("assistant") val assistant: Boolean = false,
     /** The hub says the session matches an Agent directory hide rule. Older hubs leave this out. */
     @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
     /** An assistant conversation put away (POST /api/v1/assistant/conversations/{id}/archive): kept, not listed. */
     @SerialName("archived") val archived: Boolean = false,
+    /** Guest assistant room (never rewindable; degrades edit to Edit as new, #18238). */
+    @SerialName("guest") val guest: Boolean = false,
     /** User-defined labels; null on an older hub and where the hub omits an empty set. */
     @SerialName("tags") val tags: List<String>? = null,
     /** The manager it belongs to (docs/assistant/managers.md「Ownership」); null from an older hub: the default manager. */
@@ -896,6 +912,8 @@ data class Session(
     @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
+    /** True when the session was introduced by an agent or Persona manager rather than opened directly by the user. */
+    val isAgentIntroduced: Boolean get() = agentIntroduced || isSubagent
     /** The listed ancestor's key (`folded_under_machine_id` when cross-machine, else `machine_id`); null when not folded. */
     val foldedUnderKey: SessionKey?
         get() = foldedUnder?.takeIf(String::isNotBlank)?.let {
@@ -928,7 +946,8 @@ data class Session(
         else -> agentState
     }
     /** Stopped on a model API error ([turnError]): cut off, not finished (#1516). */
-    val interrupted: Boolean get() = !turnError.isNullOrBlank() && (agentState == AgentState.Unread || agentState == AgentState.Idle)
+    val interrupted: Boolean get() = work?.deferred != true && !turnError.isNullOrBlank() &&
+        (agentState == AgentState.Unread || agentState == AgentState.Idle)
 
     /**
      * Stopped on a subscription usage limit whose reset is still ahead, or not known (#8237). A known reset more than
@@ -1170,6 +1189,72 @@ data class Item(
     @SerialName("tool_views") val toolViews: List<ExtensionView> = emptyList(),
     /** What a BotMux-wrapped message or `botmux send` call says without its wrapper ([Botmux]); older nodes omit it. */
     val botmux: Botmux? = null,
+    /** Earlier than the latest context compaction boundary (#18238); cannot rewind or edit in place. */
+    @SerialName("before_compact") val beforeCompact: Boolean = false,
+    /** Belongs to a retired logical segment before an engine/machine switch (#18238); cannot rewind or edit in place. */
+    @SerialName("retired_segment") val retiredSegment: Boolean = false,
+    /** Prior edited/rewound versions anchored at this user message (#18238); absent on unedited items and older hubs. */
+    @SerialName("branch_group") val branchGroup: BranchGroup? = null,
+)
+
+/** One selectable entry inside a [BranchGroup] version switcher (`‹ 1/2 ›`, #18238). */
+@KeepGeneratedSerializer
+@Serializable(with = BranchVersionSerializer::class)
+data class BranchVersion(
+    @SerialName("version_index") val versionIndex: Int = 1,
+    @SerialName("branch_id") val branchId: String? = null,
+    val current: Boolean = false,
+    @SerialName("item_id") val itemId: String? = null,
+    val kind: String? = null,
+    val preview: String? = null,
+    @SerialName("item_count") val itemCount: Int? = null,
+    @WireTime @SerialName("created_at") val createdAt: String? = null,
+    val source: String? = null,
+)
+
+/** Overlaid on an active user [Item] when prior edited or rewound versions exist at its anchor (#18238). */
+@KeepGeneratedSerializer
+@Serializable(with = BranchGroupSerializer::class)
+data class BranchGroup(
+    @SerialName("group_id") val groupId: String = "",
+    @SerialName("anchor_item_id") val anchorItemId: String = "",
+    @SerialName("current_index") val currentIndex: Int = 1,
+    val total: Int = 1,
+    val versions: List<BranchVersion> = emptyList(),
+)
+
+/** Detached read-only branch from a pure "Rewind to here" with no replacement message yet (#18238). */
+@KeepGeneratedSerializer
+@Serializable(with = TailBranchSerializer::class)
+data class TailBranch(
+    @SerialName("branch_id") val branchId: String = "",
+    @SerialName("group_id") val groupId: String = "",
+    @SerialName("anchor_item_id") val anchorItemId: String = "",
+    val kind: String = "rewind",
+    val preview: String? = null,
+    @SerialName("item_count") val itemCount: Int = 0,
+    @WireTime @SerialName("created_at") val createdAt: String? = null,
+    val source: String? = null,
+)
+
+/** Lazy-loaded historical branch snapshot (`GET /api/v1/assistant/conversations/{mid}/{sid}/branches/{branch_id}`, #18238). */
+@KeepGeneratedSerializer
+@Serializable(with = ConversationBranchSerializer::class)
+data class ConversationBranch(
+    @SerialName("branch_id") val branchId: String = "",
+    @SerialName("group_id") val groupId: String = "",
+    @SerialName("anchor_item_id") val anchorItemId: String = "",
+    @SerialName("replaced_item_id") val replacedItemId: String = "",
+    @SerialName("superseded_by_item_id") val supersededByItemId: String = "",
+    @SerialName("version_index") val versionIndex: Int = 1,
+    val kind: String = "edit",
+    val source: String? = null,
+    @SerialName("read_only") val readOnly: Boolean = true,
+    val partial: Boolean = false,
+    @SerialName("item_count") val itemCount: Int = 0,
+    @WireTime @SerialName("created_at") val createdAt: String? = null,
+    val items: List<Item> = emptyList(),
+    val feed: List<FeedItem> = emptyList(),
 )
 
 /**
@@ -1722,6 +1807,10 @@ object SessionSerializer : WireSerializer<Session>(Session.generatedSerializer()
 object WorkStateSerializer : WireSerializer<WorkState>(WorkState.generatedSerializer())
 object WorkAgentSerializer : WireSerializer<WorkAgent>(WorkAgent.generatedSerializer())
 object ImagePayloadSerializer : WireSerializer<ImagePayload>(ImagePayload.generatedSerializer())
+object BranchVersionSerializer : WireSerializer<BranchVersion>(BranchVersion.generatedSerializer())
+object BranchGroupSerializer : WireSerializer<BranchGroup>(BranchGroup.generatedSerializer())
+object TailBranchSerializer : WireSerializer<TailBranch>(TailBranch.generatedSerializer())
+object ConversationBranchSerializer : WireSerializer<ConversationBranch>(ConversationBranch.generatedSerializer())
 object ItemSerializer : WireSerializer<Item>(Item.generatedSerializer())
 object QuestionOptionSerializer : WireSerializer<QuestionOption>(QuestionOption.generatedSerializer())
 object QuestionSerializer : WireSerializer<Question>(Question.generatedSerializer())

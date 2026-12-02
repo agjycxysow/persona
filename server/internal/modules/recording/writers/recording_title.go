@@ -101,11 +101,11 @@ func (e *engine) RenameRecording(rawID, title string, now time.Time) (*Recording
 		r.RenamedAt = &at
 	}
 	r.Name = e.recordingName(r)
-	if err := st.putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+	if err := st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 		return nil, err
 	}
-	st.notify(KindRecording, r.ID, "metadata")
-	e.index(KindRecording, r.ID, r.Name, r.Tagging, r.OneLine, r.StartedAt)
+	st.notify(KindRecording, string(r.ID), "metadata")
+	e.index(KindRecording, string(r.ID), r.Name, r.Tagging, r.OneLine, r.StartedAt)
 	return r, nil
 }
 
@@ -143,7 +143,7 @@ func (e *engine) TitleRecordings(ctx context.Context, max int) int {
 		if calls >= max || ctx.Err() != nil {
 			break
 		}
-		called, err := e.titleRecording(ctx, r.ID, now)
+		called, err := e.titleRecording(ctx, string(r.ID), now)
 		if called {
 			calls++
 		}
@@ -212,11 +212,11 @@ func (e *engine) titleRecording(ctx context.Context, id string, now time.Time) (
 		}
 	}
 	cur.Name = e.recordingName(cur)
-	if perr := st.putEntity(KindRecording, cur.ID, cur, &cur.Tagging, false); perr != nil {
+	if perr := st.putEntity(KindRecording, string(cur.ID), cur, &cur.Tagging, false); perr != nil {
 		return true, perr
 	}
-	st.notify(KindRecording, cur.ID, "metadata")
-	e.index(KindRecording, cur.ID, cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
+	st.notify(KindRecording, string(cur.ID), "metadata")
+	e.index(KindRecording, string(cur.ID), cur.Name, cur.Tagging, cur.OneLine, cur.StartedAt)
 	return true, err
 }
 

@@ -72,7 +72,7 @@ func (e *engine) putTranscriptionFields(id string, m *Meeting, u *RecordingUploa
 // when none) and why it is not the one asked for: problem when the upload had one (TranscriptionUnavailable when it
 // decided device for want of the hub), else TranscriptionNotMeeting for hub asked of a note or a day with no mode, and
 // TranscriptionUnavailable for hub asked of a recording that has another (the mode never changes mid-recording).
-func transcriptionOf(m *Meeting, asked, kind, problem string) (mode, why string) {
+func transcriptionOf(m *Meeting, asked string, kind recordingwire.RecordingKind, problem string) (mode, why string) {
 	mode = TranscriptionDevice
 	if m != nil && m.Transcription != nil && m.Transcription.Mode != "" {
 		mode = m.Transcription.Mode

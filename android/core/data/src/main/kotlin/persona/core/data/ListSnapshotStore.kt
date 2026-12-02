@@ -117,6 +117,12 @@ class ListSnapshotStore(private val directory: File) {
             Unit
         } finally { temp.delete() }
     } }
+
+    suspend fun delete(key: String) = withContext(Dispatchers.IO) { lock.withLock {
+        val file = File(directory, snapshotHash(key))
+        if (file.exists()) file.delete()
+        Unit
+    } }
 }
 
 internal fun snapshotHash(value: String): String = MessageDigest.getInstance("SHA-256")

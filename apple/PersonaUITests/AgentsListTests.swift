@@ -594,33 +594,34 @@ final class AgentsListTests: XCTestCase {
         }
     }
 
-    /// By Status: Seen starts folded and its header is its one fold — one tap shows its agents, with no "N more idle" row to
-    /// tap as well (2026-10-31: it took two taps where the other states take one); a second tap folds it again.
+    /// By Status: Idle, where seen agents go (the five phases, #18385), starts folded and its header is its one fold — one
+    /// tap shows its agents, with no "N more idle" row to tap as well (2026-10-31: it took two taps where the other states
+    /// take one); a second tap folds it again.
     @MainActor func testStateGroupingOpensSeenInOneTap() throws {
         app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-dev.openChat", "", "-tab", "dev", "-openAgentsFresh", "YES", "-dev.grouping", "state"]
         app.launchPinned()
         see(filter("all"), "the quick filters", timeout: 15)
-        // Seen is the last section, under every other agent (~120 in the mock).
-        for _ in 0..<20 where !(header("已看").exists && header("已看").isHittable) { app.swipeUp(velocity: .fast) }
-        let seen = see(header("已看"), "已看's header")
-        XCTAssertTrue(seen.label.contains("已折叠"), "已看 starts folded: \(seen.label)")
-        seen.tap()
-        wait("已看 opens") { self.header("已看").label.contains("已展开") }
+        // Idle is the last section, under every other agent (~120 in the mock).
+        for _ in 0..<20 where !(header("空闲").exists && header("空闲").isHittable) { app.swipeUp(velocity: .fast) }
+        let idle = see(header("空闲"), "空闲's header")
+        XCTAssertTrue(idle.label.contains("已折叠"), "空闲 starts folded: \(idle.label)")
+        idle.tap()
+        wait("空闲 opens") { self.header("空闲").label.contains("已展开") }
         // Its agents come right under the header (the list builds them as they scroll in).
         app.swipeUp(velocity: .slow)
-        let top = header("已看").exists ? header("已看").frame.maxY : 0
+        let top = header("空闲").exists ? header("空闲").frame.maxY : 0
         let under = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["agents.row", "agents.compactRow"]))
             .allElementsBoundByIndex.filter { $0.exists && $0.frame.minY > top }
-        XCTAssertFalse(under.isEmpty, "no agents under 已看 after one tap")
+        XCTAssertFalse(under.isEmpty, "no agents under 空闲 after one tap")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "展开 ")).firstMatch.exists,
-                       "a 还有 N 个空闲 row inside 已看")
+                       "a 还有 N 个空闲 row inside 空闲")
         shot("agents-state-seen-open")
         // The swipe may have taken the header off the top: back to it before folding.
-        for _ in 0..<5 where !(header("已看").exists && header("已看").isHittable) { app.swipeDown(velocity: .slow) }
-        header("已看").tap()
-        wait("已看 folds again") { self.header("已看").label.contains("已折叠") }
+        for _ in 0..<5 where !(header("空闲").exists && header("空闲").isHittable) { app.swipeDown(velocity: .slow) }
+        header("空闲").tap()
+        wait("空闲 folds again") { self.header("空闲").label.contains("已折叠") }
     }
 
     // MARK: Rows read during a visit (#12514)
@@ -696,16 +697,16 @@ final class AgentsListTests: XCTestCase {
         see(filter("all"), "the quick filters", timeout: 15)
     }
 
-    /// By Status: five rows read from Unread one after another (#12514's acceptance) stay in Unread, drawn as Seen, and
-    /// leave its count, so the next one is still right below; a pull to refresh lets them all go, and the section's Clear
-    /// Seen lets a read row go too.
+    /// By Status: five unread rows read from Done one after another (#12514's acceptance; Unread is Done's first rows since
+    /// the five phases, #18385) stay in Done, drawn as Seen, and leave its count, so the next one is still right below; a
+    /// pull to refresh lets them all go, and the section's Clear Seen lets a read row go too.
     @MainActor func testReadRowsStayInUnreadUntilRefreshed() throws {
         launchByStatusOnTheStudio()
         // High on the screen: six rows fit under the header.
-        raise(reach(header("完成未看"), "完成未看's header"), to: 0.2)
-        let first = rowTitles(under: "完成未看", 6)
+        raise(reach(header("已完成"), "已完成's header"), to: 0.2)
+        let first = rowTitles(under: "已完成", 6)
         XCTAssertEqual(first.count, 6, "six unread rows to read")
-        let unread = try XCTUnwrap(count(of: "完成未看"), header("完成未看").label)
+        let unread = try XCTUnwrap(count(of: "已完成"), header("已完成").label)
         shot("agents-state-before-reading")
 
         let five = Array(first.prefix(5))
@@ -718,33 +719,33 @@ final class AgentsListTests: XCTestCase {
         gone(notice, "the notice, closed")
         for title in five.dropFirst() { readAndGoBack(title, steady: true) }
         wait("the hub hears of all five (\(seen()))") { seen().count == 5 }
-        XCTAssertEqual(rowTitles(under: "完成未看", 6), first, "the read rows keep their places, the next one below them")
+        XCTAssertEqual(rowTitles(under: "已完成", 6), first, "the read rows keep their places, the next one below them")
         for title in five {
             XCTAssertTrue(agentRow(title).label.contains("已看"), "\(title) is drawn as Seen: \(agentRow(title).label)")
         }
         XCTAssertTrue(agentRow(first[5]).label.contains("完成未看"), agentRow(first[5]).label)
-        wait("完成未看 counts what is still unread (\(header("完成未看").label))") { self.count(of: "完成未看") == unread - 5 }
-        XCTAssertEqual(see(app.buttons["agents.clearSeen"], "完成未看's Clear Seen").label, "清理已看（5）")
+        wait("已完成 counts what is still unread (\(header("已完成").label))") { self.count(of: "已完成") == unread - 5 }
+        XCTAssertEqual(see(app.buttons["agents.clearSeen"], "已完成's Clear Seen").label, "清理已看（5）")
         shot("agents-state-read-rows-held")
 
         // A pull to refresh lets every read row go.
         pullToRefresh()
-        raise(reach(header("完成未看"), "完成未看's header after the refresh"))
+        raise(reach(header("已完成"), "已完成's header after the refresh"))
         XCTAssertFalse(app.buttons["agents.clearSeen"].exists, "a pull to refresh lets the read rows go")
-        XCTAssertEqual(count(of: "完成未看"), unread - 5, header("完成未看").label)
-        let after = rowTitles(under: "完成未看", 6)
+        XCTAssertEqual(count(of: "已完成"), unread - 5, header("已完成").label)
+        let after = rowTitles(under: "已完成", 6)
         XCTAssertEqual(after.first, first[5], "the sixth is the first unread row now")
-        XCTAssertTrue(Set(after).isDisjoint(with: five), "none of the five is left in 完成未看: \(after)")
+        XCTAssertTrue(Set(after).isDisjoint(with: five), "none of the five is left in 已完成: \(after)")
 
         // The section's Clear Seen lets a read row go too.
         readAndGoBack(first[5], steady: true)
         let clear = see(app.buttons["agents.clearSeen"], "Clear Seen for the sixth")
         XCTAssertEqual(clear.label, "清理已看（1）")
-        XCTAssertEqual(rowTitles(under: "完成未看", 1), [first[5]], "the sixth keeps its place")
+        XCTAssertEqual(rowTitles(under: "已完成", 1), [first[5]], "the sixth keeps its place")
         clear.tap()
         gone(app.buttons["agents.clearSeen"], "Clear Seen leaves with the row it let go")
-        wait("the sixth left 完成未看") { !self.rowTitles(under: "完成未看", 6).contains(first[5]) }
-        XCTAssertEqual(count(of: "完成未看"), unread - 6, header("完成未看").label)
+        wait("the sixth left 已完成") { !self.rowTitles(under: "已完成", 6).contains(first[5]) }
+        XCTAssertEqual(count(of: "已完成"), unread - 6, header("已完成").label)
     }
 
     /// The changed default is said once (a notice over the list, here under the Unread filter, where read rows stay

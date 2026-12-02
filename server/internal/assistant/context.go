@@ -57,7 +57,8 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		// Leader sessions: attach bound-project extension memory and active scoped user decisions on start/resume/compaction.
 		snapshot = s.withLeaderMemory(ctx, p.MachineID, p.SessionID, snapshot)
 	}
-	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), Snapshot: snapshot, Owner: s.owner(ctx),
+	modelLed := s.modelLedOrchestration(ctx)
+	c := prompts.AssistantContext{ScheduledWorkPlan: cleanRound && s.settings(ctx).workGuideOn(), ModelLed: modelLed, Snapshot: snapshot, Owner: s.owner(ctx),
 		Main: s.isMain(ctx, p.SessionID), Leader: s.isLeader(ctx, p.SessionID), Background: background}
 	switch {
 	case c.Main:
@@ -73,7 +74,13 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		c.LeaderName = s.leaderNames(ctx, []string{p.SessionID})[p.SessionID]
 		c.LeaderStatus = s.directionStatus(ctx, p.SessionID)
 	}
-	return s.contextResult(ctx, p, prompts.RenderAssistantContext(c), c.BackgroundStarted, cleanRound)
+	text := prompts.RenderAssistantContext(c)
+	if modelLed && (cleanRound || s.runsScheduledTask(ctx, p.SessionID)) {
+		if q := s.scheduledWorkQueueBlock(ctx, p.SessionID); q != "" {
+			text = strings.TrimRight(text, "\n") + "\n\n" + q
+		}
+	}
+	return s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
 }
 
 // contextResult is Context's answer with text as its <persona-context> text: with the view errors to report, the
@@ -154,11 +161,48 @@ func (s *Service) contextSnapshot(ctx context.Context, scope string, background 
 	if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
 		out.ModelProfile.Lookup = lookup()
 	}
+	out.DefaultCodingAgent = s.defaultCodingAgentSummary(ctx)
 	out = scopeSnapshot(out, scope)
 	if background {
 		out = backgroundSnapshot(out)
 	}
 	return fitSnapshot(out)
+}
+
+// defaultCodingAgentSummary describes the configured Coding (agent.new) default for the snapshot line using stored
+// bindings and managed metadata only (never RPCs), so main chat and orchestrators honor it instead of guessing.
+func (s *Service) defaultCodingAgentSummary(ctx context.Context) string {
+	b, err := s.resolveModel(ctx, "agent.new")
+	if err != nil || b.Provider == "" {
+		return ""
+	}
+	name, ok := strings.CutPrefix(b.Provider, "launcher.")
+	if !ok || name == "" {
+		return ""
+	}
+	label := name
+	if managed, ok := s.managedNamed(ctx, name); ok {
+		display := cmp.Or(managed.DisplayName, name)
+		if agent := agentDisplayName(managed.AgentType()); agent != "" && !strings.EqualFold(display, agent) {
+			label = display + " (" + agent + ")"
+		} else {
+			label = display
+		}
+	} else if agent := agentDisplayName(inferAgentFromLauncherName(name)); agent != "" {
+		if strings.EqualFold(name, agent) {
+			label = agent
+		} else {
+			label = agent + " (" + name + ")"
+		}
+	}
+	parts := []string{label}
+	if b.Model != "" {
+		parts = append(parts, b.Model)
+	}
+	if b.Effort != "" && !proto.IsOrchestratorModelID(b.Model) {
+		parts = append(parts, b.Effort)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // backgroundSnapshot is snap for the background supervisor (#7315): without what only the main conversation acts on,
@@ -531,7 +575,7 @@ func runningWorkflows(c proto.Session, now time.Time) []prompts.SnapshotWorkflow
 		if !w.Running {
 			continue
 		}
-		sw := prompts.SnapshotWorkflow{Name: cmp.Or(w.Name, w.Summary, w.TaskID), Phase: w.Phase, PhaseIndex: w.PhaseIndex,
+		sw := prompts.SnapshotWorkflow{Name: cmp.Or(w.Name, w.Summary, w.TaskID.String()), Phase: w.Phase.String(), PhaseIndex: w.PhaseIndex,
 			Phases: len(w.Phases), Done: w.AgentsDone, Started: w.AgentsStarted}
 		if d := now.Sub(w.StartedAt); !w.StartedAt.IsZero() && d >= time.Minute {
 			sw.For = humanDuration(d)

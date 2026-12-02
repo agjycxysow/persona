@@ -67,7 +67,7 @@ func TestProjectionStructuredWaitKinds(t *testing.T) {
 				views, waits := ViewsAndWaits([]Facts{f}, at)
 				v, w := views[0], waits[0]
 				if v.Phase != assistantwire.TodoPhaseWaiting || v.Section != assistantwire.TodoListSectionWaiting ||
-					v.Line == nil || v.Line.Key != assistantwire.TodoLineKeyParked || len(v.Asks) != 0 {
+					v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyParked) || len(v.Asks) != 0 {
 					t.Fatalf("todos_v2=%t has unexpected view: %+v", enabled, v)
 				}
 				if w == nil || w.Kind != tc.kind || w.WaitingOn != tc.label || w.HandoffTodoID.String() != tc.handoff ||
@@ -101,7 +101,7 @@ func TestProjectionRuntimeWaitOnActivePrerequisite(t *testing.T) {
 			Reason: "Waiting for " + target, Until: at.Add(time.Hour),
 		},
 		ActiveBlockers: []assistantwire.TodoActiveBlocker{{
-			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetOpen,
+			TargetRef: target, TargetTitle: title, TargetStatus: assistantwire.TodoBlockerTargetStatusOpen,
 		}},
 	}
 	if got := Wait(f, at); got == nil || got.Kind != assistantwire.TodoWaitKindExternalEvent || got.WaitingOn != target || got.Reason != f.WaitState.Reason {

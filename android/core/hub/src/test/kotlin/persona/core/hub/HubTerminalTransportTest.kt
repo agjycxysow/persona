@@ -25,6 +25,15 @@ class HubTerminalTransportTest {
             terminalMessage("terminal_unsubscribe", key))
     }
 
+    // docs/integrations/terminal.md "32. Orca terminals at the phone's size": the page can drive a terminal read by screen.
+    @Test fun aPageThatCanDriveAFittedTerminalSaysSo() {
+        val key = SessionKey("desk", "s-1")
+        assertEquals(Json.parseToJsonElement("""{"type":"terminal_subscribe","machine_id":"desk","session_id":"s-1","control":{"cols":44,"rows":30},"fit":true}"""),
+            subscribeMessage(key, null, 0, TerminalSize(44, 30), false, fit = true))
+        assertEquals(Json.parseToJsonElement("""{"type":"terminal_subscribe","machine_id":"desk","session_id":"s-1"}"""),
+            subscribeMessage(key, null, 0, null, false, fit = true)) // no grid: only watching, nothing to fit
+    }
+
     // docs/protocol/protocol.md "Terminal stream": a pane with no session goes by `pane:<pane id>` where the session id goes.
     @Test fun aPaneWithoutASessionIsAddressedByPane() {
         val key = TerminalAddress.key("desk", "pane:w1:p2")

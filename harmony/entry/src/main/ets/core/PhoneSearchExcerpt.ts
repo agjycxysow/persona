@@ -33,6 +33,15 @@ export function phoneSearchExcerpt(text: string, ranges: number[][], scale: numb
   const lead = scale <= 1 ? 8 : scale <= 21/17 ? 5 : 2;
   const first = boundaries.indexOf(valid[0][0]);
   let offset = first > lead+1 ? boundaries[first-lead] : 0;
+  if (offset > 0 && offset < valid[0][0]) {
+    const isLatinWord = (ch: string): boolean => /[A-Za-z0-9_']/.test(ch);
+    if (isLatinWord(text.charAt(offset - 1)) && isLatinWord(text.charAt(offset))) {
+      let snapped = offset;
+      while (snapped < valid[0][0] && isLatinWord(text.charAt(snapped))) snapped++;
+      while (snapped < valid[0][0] && /\s/.test(text.charAt(snapped))) snapped++;
+      if (snapped < valid[0][0]) offset = snapped;
+    }
+  }
   const parts: SearchTextPart[] = [];
   const append = (value: string, matched: boolean) => {
     if (!value) return;

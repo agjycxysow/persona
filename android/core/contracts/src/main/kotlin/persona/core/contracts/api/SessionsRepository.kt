@@ -1,5 +1,6 @@
 package persona.core.contracts.api
 
+import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -23,11 +24,14 @@ data class SessionListStatus(
     val counts: SessionListCounts = SessionListCounts(),
     val machineCounts: SessionListCounts = SessionListCounts(),
     val filter: SessionListFilter = SessionListFilter(),
+    /** Hub-computed Agents list space order (`sessions_space_order`, #19150); null when unsupported or unread. */
+    val spaceOrder: List<SpaceOrderRef>? = null,
 )
 
 private val legacySessionListStatus: StateFlow<SessionListStatus> = MutableStateFlow(SessionListStatus(loaded = true))
 private val noAdoptedSessions: StateFlow<List<Session>> = MutableStateFlow(emptyList())
 private val noStartedThreads: StateFlow<Map<SessionKey, Session>> = MutableStateFlow(emptyMap())
+private val noOptimisticUndelivered: StateFlow<Map<SessionKey, List<HeldAgentMessage>>> = MutableStateFlow(emptyMap())
 
 interface SessionsRepository {
     val machines: StateFlow<List<Machine>>
@@ -36,6 +40,12 @@ interface SessionsRepository {
     val adoptedSessions: StateFlow<List<Session>> get() = noAdoptedSessions
     /** Confirmed first-message handoffs, keyed by the exact waiting session that received the message. */
     val startedThreads: StateFlow<Map<SessionKey, Session>> get() = noStartedThreads
+    /** Optimistic kept/held messages returned by HTTP 202 `delivered: "later"`, keyed by session until reconciled. */
+    val optimisticUndelivered: StateFlow<Map<SessionKey, List<HeldAgentMessage>>> get() = noOptimisticUndelivered
+    /** Monotonic version incremented when an optimistic undelivered entry is added; pass to [reconcileUndelivered]. */
+    fun optimisticUndeliveredVersion(machineId: String? = null): Long = 0L
+    /** Reconciles optimistic undelivered entries against authoritative complete rows fetched after [upToVersion]. */
+    suspend fun reconcileUndelivered(rows: List<Session>, upToVersion: Long) {}
     val listStatus: StateFlow<SessionListStatus> get() = legacySessionListStatus
     /** Capabilities of the hub owning this machine; merged lists must not borrow the selected hub's. */
     fun supportsFeature(machineId: String, feature: String): Boolean = false

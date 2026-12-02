@@ -52,7 +52,7 @@ func TestSearchKind(t *testing.T) {
 	// The summarizer tags recordings: an older one tagged higher still comes after a newer one (kb_list's order).
 	if r := recordingNow(t, e, matched); true {
 		r.Tagging = Tagging{Importance: "P0", Relevance: 95}
-		if err := ws(e.Store).putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+		if err := ws(e.Store).putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 			t.Fatal(err)
 		}
 	}

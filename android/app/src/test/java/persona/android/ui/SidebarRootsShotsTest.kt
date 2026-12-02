@@ -294,11 +294,11 @@ class SidebarRootsShotsTest {
                     assertNoVisibleChevron(popEnd, "$size $styleName $tone re-pick", overlay)
                     val inboxShade = sample(popEnd, "Inbox", nextStyle)
                     val todosShade = sample(popEnd, "To-dos", nextStyle)
-                    val scheduleShade = sample(popEnd, "Scheduled tasks", nextStyle)
+                    val moreShade = sample(popEnd, "More", nextStyle)
                     assertTrue("$size $styleName $tone inbox row ($inboxShade) is shaded and To-dos ($todosShade) is not",
                         channelDelta(inboxShade, todosShade) > 8)
-                    assertTrue("$size $styleName $tone inbox row ($inboxShade) differs from Scheduled tasks ($scheduleShade)",
-                        channelDelta(inboxShade, scheduleShade) > 8)
+                    assertTrue("$size $styleName $tone inbox row ($inboxShade) differs from More ($moreShade)",
+                        channelDelta(inboxShade, moreShade) > 8)
                 }
 
                 reveal(overlay)
@@ -318,11 +318,11 @@ class SidebarRootsShotsTest {
                 else {
                     val inboxShade = sample(swapEnd, "Inbox", nextStyle)
                     val todosShade = sample(swapEnd, "To-dos", nextStyle)
-                    val scheduleShade = sample(swapEnd, "Scheduled tasks", nextStyle)
+                    val moreShade = sample(swapEnd, "More", nextStyle)
                     assertTrue("$size $styleName $tone only To-dos is shaded ($todosShade) not Inbox ($inboxShade)",
                         channelDelta(todosShade, inboxShade) > 8)
-                    assertTrue("$size $styleName $tone To-dos ($todosShade) differs from Scheduled tasks ($scheduleShade)",
-                        channelDelta(todosShade, scheduleShade) > 8)
+                    assertTrue("$size $styleName $tone To-dos ($todosShade) differs from More ($moreShade)",
+                        channelDelta(todosShade, moreShade) > 8)
                 }
                 val pageMid = if (overlay) mask(shot("page-todos"), 320, swapMid.height) else pageBesideColumn(swapMid)
                 val pageEnd = if (overlay) mask(shot("page-todos"), 320, swapEnd.height) else pageBesideColumn(swapEnd)

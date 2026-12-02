@@ -56,7 +56,7 @@ func mustPut(t *testing.T, e *testEngine, id string, u RecordingUpload, now time
 func mustAppend(t *testing.T, e *testEngine, id string, a RecordingAppend) RecordingAppended {
 	t.Helper()
 	got, err := e.AppendRecording(id, a)
-	if err != nil || got.Status != recordingwire.RecordingStored {
+	if err != nil || got.Status != string(recordingwire.RecordingStored) {
 		t.Fatalf("append %s: %+v %v", id, got, err)
 	}
 	return got

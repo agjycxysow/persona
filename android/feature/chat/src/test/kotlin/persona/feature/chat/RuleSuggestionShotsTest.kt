@@ -43,7 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import persona.core.contracts.AskOption
+import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.Interaction
@@ -104,7 +104,7 @@ class RuleSuggestionShotsTest {
         "open", suggestion = suggestion)
     private fun decision(suggestion: RuleSuggestion? = merge, forBriefing: Boolean = true) = Todo("t1", "Merge the importer fix", origin = "main",
         manager = "work", ask = TodoAsk("decide", "Needs your decision: merge the importer fix?", "Merge", askedAt,
-            question = "Merge the PR now?", options = listOf(AskOption("Merge", "The fix is on main today"), AskOption("Wait", "It stays open until you say so")),
+            question = "Merge the PR now?", options = listOf(TodoDecisionOption(label = "Merge", leadsTo = "The fix is on main today"), TodoDecisionOption(label = "Wait", leadsTo = "It stays open until you say so")),
             default = "never", forBriefing = forBriefing, suggestion = suggestion))
     private fun question(suggestion: RuleSuggestion? = delegate) = Interaction("q1", machineId = "example-node", sessionId = "agent1",
         kind = "question", questions = listOf(Question("Rerun the flaky test?", options = listOf(QuestionOption("Rerun"), QuestionOption("Skip")))),

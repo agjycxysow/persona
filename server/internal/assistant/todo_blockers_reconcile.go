@@ -365,8 +365,8 @@ func (s *Service) blockerObservation(ctx context.Context, edge db.TodoBlockerRow
 	at := time.Now().UTC()
 	switch edge.Kind {
 	case topology.TodoDone:
-		dep, ok := s.todoNow(edge.TargetRef)
-		if !ok || dep.StartError != "" || dep.Cancelled() {
+		dep, available := s.todoBlockerPrerequisite(edge.TargetRef)
+		if !available {
 			break
 		}
 		ready := dep.DoneAt != nil
@@ -396,6 +396,11 @@ func (s *Service) blockerObservation(ctx context.Context, edge db.TodoBlockerRow
 		}
 	}
 	return time.Time{}, nil, nil
+}
+
+func (s *Service) todoBlockerPrerequisite(id string) (Todo, bool) {
+	todo, ok := s.todoNow(id)
+	return todo, ok && todo.StartError == "" && !todo.Cancelled()
 }
 
 func (s *Service) observeBlocker(ctx context.Context, edge db.TodoBlockerRow, at time.Time, basis *db.TodoRow) (*db.TodoBlockerRow, error) {
@@ -451,15 +456,24 @@ func (s *Service) collectUpstreamPRURLs(ctx context.Context, todoID string, extr
 		if !ok {
 			return
 		}
-		if dep.PRStatus != nil {
-			addURL(dep.PRStatus.URL)
+		excluded, err := s.stagePRExclusions(ctx, depID)
+		if err != nil {
+			return
 		}
-		addURL(dep.PRURL)
+		addDelivery := func(raw string) {
+			if !excluded[normalizePRKey(raw)] {
+				addURL(raw)
+			}
+		}
+		if dep.PRStatus != nil {
+			addDelivery(dep.PRStatus.URL)
+		}
+		addDelivery(dep.PRURL)
 		for _, u := range dep.PRs {
-			addURL(u)
+			addDelivery(u)
 		}
 		for _, other := range dep.OtherPRs {
-			addURL(other.URL)
+			addDelivery(other.URL)
 		}
 	}
 

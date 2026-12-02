@@ -18,10 +18,12 @@ vi.mock("../../lib/api", async (orig) => {
 import { t } from "../../i18n";
 import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
-import { applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
+import { ACCENT_PRESETS, applyLook, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setSurfaceStyle } from "../../ui/look";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
-import { AgentIconStyleRows, FontRows, SurfaceStyleRow, ThemeColorPicker } from "./LookSettings";
+import { AgentIconStyleRows, ConversationTopicsBarRow, FontRows, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
 import { setAgentEngineBadgeShown, setAgentIconBackdrop } from "../../lib/agent-avatar-style";
+import { setTurnLoadingIcon, setTurnLoadingSurface } from "../../lib/turn-loading-style";
+import { conversationTopicsBarShown, setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // preload() waits on <img> loads, which jsdom never fires
@@ -38,6 +40,62 @@ const pack = (rev: string, accent?: string): PersonaInfo => ({
   },
 });
 const list = (...p: PersonaInfo[]) => ({ personas: p });
+
+it("shows the light and the dark tone in the same place whatever the scheme, and marks the one in use", async () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const layout = () => [...host.querySelectorAll('[role="radiogroup"]')].map((g) => [g.getAttribute("aria-label"), g.querySelectorAll('[role="radio"]').length]);
+  try {
+    act(() => root.render(<ToneRow />));
+    const before = layout();
+    expect(before).toEqual([[t("ui-look.tone_light_label"), 5], [t("ui-look.tone_dark_label"), 5]]);
+    const inUse = () => [...host.querySelectorAll("[data-tone-scheme]")].filter((s) => s.textContent?.includes(t("ui-look.tone_in_use"))).map((s) => s.getAttribute("data-tone-scheme"));
+    expect(inUse()).toEqual(["light"]);
+    await act(async () => document.documentElement.classList.add("dark"));
+    expect(layout()).toEqual(before);
+    expect(inUse()).toEqual(["dark"]);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    document.documentElement.classList.remove("dark");
+  }
+});
+
+it("picks each scheme's tone on its own and can return to Default", () => {
+  localStorage.clear();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<ToneRow />));
+    const [light, dark] = [...host.querySelectorAll('[role="radiogroup"]')].map((g) => g.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect([...light].map((radio) => radio.textContent)).toEqual(
+      ["default", "graphite", "dimmed", "warm", "midnight"].map((tone) => t(`ui-look.tone_${tone}`)),
+    );
+    expect(light[0].getAttribute("aria-label")).toBe(t("ui-look.tone_option", { scheme: t("ui-look.tone_light_label"), name: t("ui-look.tone_default") }));
+    expect([light[0], dark[0]].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    act(() => light[3].click());
+    act(() => dark[1].click());
+    expect([light[3], dark[1]].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+    expect(localStorage.getItem("persona.lightTheme")).toBe("warm");
+    expect(localStorage.getItem("persona.darkTheme")).toBe("graphite");
+    expect(document.documentElement.dataset.lightTheme).toBe("warm");
+    expect(document.documentElement.dataset.darkTheme).toBe("graphite");
+    act(() => light[0].click());
+    expect(light[0].getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("persona.lightTheme")).toBeNull();
+    expect(document.documentElement.dataset.lightTheme).toBeUndefined();
+    expect(document.documentElement.dataset.darkTheme).toBe("graphite");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    delete document.documentElement.dataset.darkTheme;
+    delete document.documentElement.dataset.lightTheme;
+  }
+});
 
 describe("the persona store keeps 跟随形象's accent", () => {
   beforeEach(() => {
@@ -96,21 +154,21 @@ describe("主题色's options", () => {
 
   it("has no 跟随形象 while the persona brings no colors", async () => {
     const radios = await draw();
-    expect(radios).toHaveLength(6);
+    expect(radios).toHaveLength(1 + ACCENT_PRESETS.length);
     expect(radios.some((r) => r.getAttribute("aria-label")?.startsWith("跟随形象"))).toBe(false);
   });
 
   it("offers 跟随形象 when the persona brings an accent", async () => {
     setPersonaAccent({ light: "#94600a", dark: "#b47a0c" });
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     expect(radios[1]!.getAttribute("aria-label")).toMatch(/^跟随形象/);
   });
 
   it("keeps 跟随形象 in sight once chosen, saying this persona has none", async () => {
     setAccentChoice("persona");
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
     expect(radios[1]!.getAttribute("aria-label")).toBe("跟随形象，该形象未设置");
   });
@@ -134,7 +192,7 @@ describe("主题色's options", () => {
     await refreshPersonas();
     expect(savedPersonaAccent()).toEqual({ light: "#2255a0", dark: "#6ba0e8" });
     const radios = await draw();
-    expect(radios).toHaveLength(7);
+    expect(radios).toHaveLength(2 + ACCENT_PRESETS.length);
     const matchAvatar = radios[1] as HTMLButtonElement;
     expect(matchAvatar.getAttribute("aria-label")).toBe("跟随形象，Mikan");
     await act(async () => matchAvatar.click());
@@ -288,5 +346,121 @@ describe("Agent icon presentation controls", () => {
     const bareBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === t("ui-look.agent_icon_backdrop_none"))!;
     await act(async () => bareBtn.click());
     expect(localStorage.getItem("persona.agent-icon-backdrop")).toBeNull();
+  });
+});
+
+describe("Turn loading indicator and capsule controls", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setTurnLoadingIcon("auto");
+    setTurnLoadingSurface("plain");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<TurnLoadingStyleRows />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+  });
+
+  it("updates loading icon and capsule background preferences and refreshes live preview", async () => {
+    const previewRoot = host.querySelector<HTMLElement>("[data-turn-loading-preview]")!;
+    const previewCapsules = () => [...previewRoot.querySelectorAll<HTMLElement>(".turn-capsule")];
+    expect(previewRoot.querySelectorAll("button")).toHaveLength(0);
+    expect(previewCapsules()).toHaveLength(2);
+    expect(previewCapsules().every((el) => el.dataset.expandable === "false")).toBe(true);
+    expect(previewCapsules().map((el) => el.dataset.surface)).toEqual(["plain", "plain"]);
+    expect(previewCapsules().map((el) => el.dataset.lead)).toEqual(["avatar", "mark"]);
+
+    const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-row="turn-loading-icon"] [role="radio"]')];
+    expect(radios().map((r) => r.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+
+    const gridRadio = host.querySelector<HTMLButtonElement>(`[data-settings-row="turn-loading-icon"] [role="radio"][aria-label="${t("ui-look.turn_loading_icon_grid")}"]`)!;
+    await act(async () => gridRadio.click());
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBe("grid");
+    expect(previewCapsules().map((el) => el.dataset.lead)).toEqual(["mark", "mark"]);
+
+    await act(async () => gridRadio.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBe("pulse");
+    expect(document.activeElement).toBe(radios()[5]);
+
+    await act(async () => radios()[5].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBeNull();
+    expect(document.activeElement).toBe(radios()[0]);
+
+    const surfaceRadios = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-row="turn-loading-surface"] [role="radio"]')];
+    expect(surfaceRadios().map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    expect(surfaceRadios().every((r) => r.className.includes("pointer-coarse:min-h-11"))).toBe(true);
+    expect(host.querySelector('[data-settings-row="turn-loading-icon"] [role="radiogroup"]')?.className).toContain("md:grid-cols-6");
+    expect(radios().every((r) => !r.innerHTML.includes("whitespace-nowrap"))).toBe(true);
+
+    const glowBtn = surfaceRadios().find((b) => b.textContent === t("ui-look.turn_loading_surface_glow"))!;
+    await act(async () => glowBtn.click());
+    expect(localStorage.getItem("persona.turn-loading-surface")).toBe("glow");
+    expect(previewCapsules().map((el) => el.dataset.surface)).toEqual(["glow", "glow"]);
+    expect(previewCapsules().map((el) => el.dataset.tone)).toEqual(["warm", "warm"]);
+
+    await act(async () => glowBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(localStorage.getItem("persona.turn-loading-icon")).toBeNull();
+    expect(localStorage.getItem("persona.turn-loading-surface")).toBeNull();
+    expect(document.activeElement).toBe(surfaceRadios()[0]);
+  });
+});
+
+describe("Top conversation topics bar setting", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    setConversationTopicsBarShown(true);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<ConversationTopicsBarRow />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    setConversationTopicsBarShown(true);
+  });
+
+  it("defaults to on, persists browser-local toggle changes, and syncs across tabs", async () => {
+    const sw = host.querySelector<HTMLButtonElement>('[data-settings-row="conversation-topics-bar"] [role="switch"]')!;
+    expect(sw).not.toBeNull();
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(conversationTopicsBarShown()).toBe(true);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(conversationTopicsBarShown()).toBe(false);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("false");
+
+    await act(async () => sw.click());
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(conversationTopicsBarShown()).toBe(true);
+    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+
+    // Cross-tab storage sync
+    localStorage.setItem("persona.conversation-topics-bar", "false");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
+    });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+
+    localStorage.setItem("persona.conversation-topics-bar", "true");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
+    });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 });

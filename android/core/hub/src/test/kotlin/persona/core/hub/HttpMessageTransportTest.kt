@@ -362,4 +362,111 @@ class HttpMessageTransportTest {
             }
         }
     }
+
+    @Test fun sendAndReconcileSurfaceOptimisticUndeliveredForKeptAndHeldAndHandleLegacyFallback() = runBlocking {
+        val certificate = HeldCertificate.Builder().commonName("example.com").build()
+        val fingerprint = Base64.getUrlEncoder().withoutPadding().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(certificate.certificate.publicKey.encoded))
+        val ready = CompletableDeferred<Unit>()
+        val responses = Channel<MockResponse>(Channel.UNLIMITED)
+        val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        val jobs = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        MockWebServer().use { server ->
+            server.useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory(), false)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
+                    "/api/v1/health" -> MockResponse().setBody("""{"ok":true,"hub_id":"test-hub"}""")
+                    "/api/v1/ws" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send("""{"type":"hello","hub_id":"test-hub","features":["client_ops"]}""")
+                        }
+                    })
+                    else -> {
+                        requests.trySend(request)
+                        runBlocking { responses.receive() }
+                    }
+                }
+            }
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val origin = server.url("/").newBuilder().host(InetAddress.getLoopbackAddress().hostAddress!!).build().toString()
+            val surfaced = mutableListOf<Pair<SessionKey, persona.core.contracts.HeldAgentMessage>>()
+            lateinit var transport: HttpMessageTransport
+            OkHttpHubConnection(HubConnectionConfig("test-hub", fingerprint, "test-token",
+                listOf(Endpoint(origin, "lan")), "test"), HubNetwork("initial", available = false),
+                onReady = { transport.onReady(); ready.complete(Unit) }).use { connection ->
+                try {
+                    val pairing = HubScope("test-hub", "generation")
+                    transport = HttpMessageTransport(
+                        pairing,
+                        connection,
+                        jobs,
+                        onUndelivered = { session, kept -> surfaced += session to kept },
+                    )
+                    val session = SessionKey("machine", "assistant-1")
+                    val message = MessageRequest(pairing, session, "during compaction", "stable-id")
+                    connection.updateNetwork(HubNetwork("online"))
+                    withTimeout(5000) { ready.await(); transport.readyToSend.first { it } }
+
+                    // 1. Assistant compaction 202 (computer omitted): returns Kept AND invokes onUndelivered before return.
+                    responses.send(MockResponse().setResponseCode(202).setBody(
+                        """{"ok":true,"queued":true,"delivered":"later","undelivered":{"id":"STABLE-ID","text":"during compaction","at":"2026-12-01T10:00:00Z","state":"waiting","reason":"queued"}}"""
+                    ))
+                    assertEquals(MessageTransportResult.Kept, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+                    assertEquals(1, surfaced.size)
+                    assertEquals(session, surfaced.single().first)
+                    assertEquals("STABLE-ID", surfaced.single().second.id)
+                    assertEquals("queued", surfaced.single().second.reason)
+
+                    // 2. Explicit null computer still classifies as Kept and surfaces undelivered.
+                    surfaced.clear()
+                    responses.send(MockResponse().setResponseCode(202).setBody(
+                        """{"delivered":"later","undelivered":{"id":"stable-id","text":"during compaction","computer":null,"state":"waiting","reason":"queued"}}"""
+                    ))
+                    assertEquals(MessageTransportResult.Kept, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+                    assertEquals(1, surfaced.size)
+
+                    // 3. Offline Agent (computer non-blank): returns Held AND invokes onUndelivered.
+                    surfaced.clear()
+                    responses.send(MockResponse().setResponseCode(202).setBody(
+                        """{"delivered":"later","undelivered":{"id":"stable-id","text":"offline agent","computer":"Studio Mac","state":"waiting"}}"""
+                    ))
+                    assertEquals(MessageTransportResult.Held, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+                    assertEquals(1, surfaced.size)
+                    assertEquals("Studio Mac", surfaced.single().second.computer)
+
+                    // 4. Older hub / missing undelivered or missing/blank/mismatched id: safe fallback, no crash, no callback.
+                    surfaced.clear()
+                    responses.send(MockResponse().setResponseCode(202).setBody("""{"delivered":"later"}"""))
+                    assertEquals(MessageTransportResult.Held, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+
+                    responses.send(MockResponse().setResponseCode(202).setBody("""{"delivered":"later","undelivered":{"text":"no id","state":"waiting"}}"""))
+                    assertEquals(MessageTransportResult.Kept, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+
+                    responses.send(MockResponse().setResponseCode(202).setBody("""{"delivered":"later","undelivered":{"id":"   ","text":"blank id","state":"waiting"}}"""))
+                    assertEquals(MessageTransportResult.Kept, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+
+                    responses.send(MockResponse().setResponseCode(202).setBody("""{"delivered":"later","undelivered":{"id":"other-op","text":"wrong id","state":"waiting"}}"""))
+                    assertEquals(MessageTransportResult.Kept, transport.send(message))
+                    withTimeout(5000) { requests.receive() }
+                    assertTrue("Invalid/legacy replies must never inject broken entries", surfaced.isEmpty())
+
+                    // 5. Reconciling a saved done 202 kept receipt surfaces undelivered before returning Receipt(Kept).
+                    val keptBody = Base64.getEncoder().encodeToString(
+                        """{"delivered":"later","undelivered":{"id":"stable-id","text":"reconciled","state":"waiting","reason":"queued"}}""".toByteArray()
+                    )
+                    responses.send(MockResponse().setBody("""{"state":"done","result":{"status":202,"body":"$keptBody"}}"""))
+                    assertEquals(MessageEvidence.Receipt(MessageTransportResult.Kept), transport.reconcile(message, 0))
+                    withTimeout(5000) { requests.receive() }
+                    assertEquals(1, surfaced.size)
+                    assertEquals("reconciled", surfaced.single().second.text)
+                } finally { jobs.cancel() }
+            }
+        }
+    }
 }

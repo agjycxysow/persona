@@ -240,3 +240,198 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         self.step = try c.decodeIfPresent(String.self, forKey: .step)
     }
 }
+
+/// A bound repository ID, or the canonical host and path of an unbound repository.
+/// It encodes as the bare string.
+public nonisolated struct TodoRepositoryID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One persisted blocker edge.
+/// It encodes as the bare string.
+public nonisolated struct TodoBlockerID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// The identity selected for the primary wait.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TodoWaitTargetKind: Codable, Hashable, Sendable {
+    case pullRequest
+    case todo
+    case blocker
+    case externalTarget
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TodoWaitTargetKind] = [.pullRequest, .todo, .blocker, .externalTarget]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "pull_request": self = .pullRequest
+        case "todo": self = .todo
+        case "blocker": self = .blocker
+        case "external_target": self = .externalTarget
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .pullRequest: "pull_request"
+        case .todo: "todo"
+        case .blocker: "blocker"
+        case .externalTarget: "external_target"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// The manager-selected wait with its exact identity. The canonical repo_key and pr_number distinguish equal pull
+/// request numbers in different repositories.
+public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
+    /// What kind of wait holds the to-do.
+    public var kind: TodoWaitKind
+    /// Who or what target the to-do waits on (person or reviewer name, PR label, external target, another Agent,
+    /// linked to-do title, or run title); absent when none is named.
+    public var waitingOn: String?
+    /// Plain one-line description of what the to-do waits for; absent when kind and waiting_on say it alone.
+    public var reason: String?
+    /// Observable event, check, or follow-up trigger that wakes the to-do; absent when none is recorded.
+    public var wakeCondition: String?
+    /// Absolute RFC 3339 UTC time when the hub or limit is next scheduled to wake the to-do; absent for purely
+    /// event-driven waits with no scheduled wake before their deadline.
+    public var wakeAt: String?
+    /// Absolute RFC 3339 UTC deadline or fallback check-in time; absent when there is no deadline.
+    public var until: String?
+    /// Absolute RFC 3339 UTC time when the current wait began; absent when unknown.
+    public var since: String?
+    /// Link to the pull request, review, issue, or external source; absent when none.
+    public var url: String?
+    /// Linked to-do ID that this task waits on when kind is todo_handoff; absent otherwise.
+    public var handoffTodoId: TodoID?
+    /// Sent request details backing a person_reply or merge_review wait; absent otherwise.
+    public var contact: TodoWaitContact?
+    /// Structured reasons an open PR is still waiting to merge (when kind is pr_merge); absent when none are
+    /// reported.
+    public var prBlockers: [TodoWaitPRBlocker]?
+    /// Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
+    public var step: String?
+    public var targetKind: TodoWaitTargetKind
+    public var repoId: TodoRepositoryID?
+    public var repoKey: String?
+    public var prNumber: Int?
+    public var todoId: TodoID?
+    public var blockerId: TodoBlockerID?
+
+    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, targetKind: TodoWaitTargetKind = .unknown(""), repoId: TodoRepositoryID? = nil, repoKey: String? = nil, prNumber: Int? = nil, todoId: TodoID? = nil, blockerId: TodoBlockerID? = nil) {
+        self.kind = kind
+        self.waitingOn = waitingOn
+        self.reason = reason
+        self.wakeCondition = wakeCondition
+        self.wakeAt = wakeAt
+        self.until = until
+        self.since = since
+        self.url = url
+        self.handoffTodoId = handoffTodoId
+        self.contact = contact
+        self.prBlockers = prBlockers
+        self.step = step
+        self.targetKind = targetKind
+        self.repoId = repoId
+        self.repoKey = repoKey
+        self.prNumber = prNumber
+        self.todoId = todoId
+        self.blockerId = blockerId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case waitingOn = "waiting_on"
+        case reason
+        case wakeCondition = "wake_condition"
+        case wakeAt = "wake_at"
+        case until
+        case since
+        case url
+        case handoffTodoId = "handoff_todo_id"
+        case contact
+        case prBlockers = "pr_blockers"
+        case step
+        case targetKind = "target_kind"
+        case repoId = "repo_id"
+        case repoKey = "repo_key"
+        case prNumber = "pr_number"
+        case todoId = "todo_id"
+        case blockerId = "blocker_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = (try? c.decodeIfPresent(TodoWaitKind.self, forKey: .kind)) ?? .unknown("")
+        self.waitingOn = try? c.decodeIfPresent(String.self, forKey: .waitingOn)
+        self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        self.wakeCondition = try? c.decodeIfPresent(String.self, forKey: .wakeCondition)
+        self.wakeAt = try? c.decodeIfPresent(String.self, forKey: .wakeAt)
+        self.until = try? c.decodeIfPresent(String.self, forKey: .until)
+        self.since = try? c.decodeIfPresent(String.self, forKey: .since)
+        self.url = try? c.decodeIfPresent(String.self, forKey: .url)
+        self.handoffTodoId = try? c.decodeIfPresent(TodoID.self, forKey: .handoffTodoId)
+        self.contact = try? c.decodeIfPresent(TodoWaitContact.self, forKey: .contact)
+        self.prBlockers = try? c.decodeIfPresent([TodoWaitPRBlocker].self, forKey: .prBlockers)
+        self.step = try? c.decodeIfPresent(String.self, forKey: .step)
+        self.targetKind = (try? c.decodeIfPresent(TodoWaitTargetKind.self, forKey: .targetKind)) ?? .unknown("")
+        self.repoId = try? c.decodeIfPresent(TodoRepositoryID.self, forKey: .repoId)
+        self.repoKey = try? c.decodeIfPresent(String.self, forKey: .repoKey)
+        self.prNumber = try? c.decodeIfPresent(Int.self, forKey: .prNumber)
+        self.todoId = try? c.decodeIfPresent(TodoID.self, forKey: .todoId)
+        self.blockerId = try? c.decodeIfPresent(TodoBlockerID.self, forKey: .blockerId)
+    }
+}

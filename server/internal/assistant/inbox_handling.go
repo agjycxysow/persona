@@ -3,6 +3,7 @@ package assistant
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 )
 
@@ -64,6 +65,8 @@ type InboxSuggestion struct {
 	Mentions    []InboxMention `json:"mentions,omitempty"`
 	Changes     []DocChange    `json:"changes,omitempty"`
 	At          time.Time      `json:"at"`
+	// TargetStale is set on the listed copy when this non-mail reply answers an earlier source position or destination.
+	TargetStale bool `json:"target_stale,omitempty"`
 	// Cwd is where an agent suggestion's Agent starts (the tool's cwd; "" home): kept, not listed.
 	Cwd string `json:"cwd,omitempty"`
 	// MailTarget is the message a reply suggestion answered when it was created: kept, not listed. Reading that mail
@@ -93,6 +96,8 @@ type InboxSuggestion struct {
 	ReplyPublicationPending bool `json:"reply_publication_pending,omitempty"`
 	// ReplyPolicy binds an accepted reply suggestion to the compiled upstream policy snapshot; persisted, not listed.
 	ReplyPolicy *InboxReplyPolicySnapshot `json:"reply_policy,omitempty"`
+	// InboxSuggestionOffers are the card's buttons (actions, inbox_offers.go, #19151): listed only, written by listed().
+	assistantwire.InboxSuggestionOffers
 }
 
 // InboxHandoff is one hand-off of the event to Persona's main conversation (POST /api/v1/inbox/{id}/handoff): that

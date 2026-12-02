@@ -61,7 +61,7 @@ func TestFeishuKeepsTheServersThatSignIn(t *testing.T) {
 			if err != nil || len(accts) != 1 {
 				t.Fatalf("ListAccounts = %v, %v", accts, err)
 			}
-			a, err := s.account(accts[0].ID)
+			a, err := s.account(accts[0].ID.String())
 			if err != nil {
 				t.Fatal(err)
 			}

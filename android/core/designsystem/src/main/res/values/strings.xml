@@ -313,6 +313,8 @@
     <string name="designsystem_model_none_detail">Try another name or ID.</string>
     <string name="designsystem_model_use">Use “%1$s”</string>
     <string name="designsystem_model_use_detail">Not in the list; saved with this ID</string>
+    <string name="designsystem_model_invalid_id">Use a model ID, not spaces or shell punctuation.</string>
+    <string name="designsystem_model_suggestion_detail">Did you mean this model ID?</string>
     <string name="designsystem_selected">Selected</string>
     <!-- Page titles -->
     <string name="designsystem_greeting_summary">%1$s. %2$s</string>

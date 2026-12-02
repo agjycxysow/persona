@@ -32,6 +32,16 @@ import { assistantBoardRows, assistantTrayRows, TaskTrayRow, TrayRequest } from 
 import { ButtonStyles } from '../design/Controls';
 import { tr } from '../design/Strings';
 import { projectAssistantReceipt, AssistantReceiptProjection, AssistantReceiptCriterion } from '../models/AssistantReceipt';
+import { fastTextHash } from '../core/StreamMarkdown';
+import {
+  NeedsYouTimePart,
+  NeedsYouTimeStrings,
+  NeedsYouTimeTone,
+  formatNeedsYouTimeLine,
+  interactionNeedsYouTime,
+  sessionNeedsYouTime,
+  todoAskNeedsYouTime
+} from '../core/NeedsYouTime';
 
 // The Hub accepts bypassPermissions for writable task plans; read-only tasks
 // are locked to plan mode and cannot be upgraded from this editor.
@@ -272,6 +282,49 @@ export struct AssistantCards {
     return tr(bucket==='needs' ? 'needs_you' : bucket==='working' ? 'working' : bucket==='failed' ? 'tray_did_not_start' :
       bucket==='done' ? 'done' : bucket==='unread' ? 'agent_task_state_unread' : 'todo_state_followup');
   }
+  private needsYouTimeStrings(): NeedsYouTimeStrings {
+    return {
+      justNow: tr('agent_time_just_now'),
+      minutesAgo: tr('needs_time_minutes_ago'),
+      hoursAgo: tr('needs_time_hours_ago'),
+      askedPrefix: tr('needs_time_asked'),
+      dueAt: tr('needs_time_due'),
+      leftUnderMin: tr('needs_time_left_under_min'),
+      leftSpan: tr('needs_time_left_span'),
+      justOverdue: tr('needs_time_just_overdue'),
+      overdueSpan: tr('needs_time_overdue_span'),
+      stillWaiting: tr('needs_time_still_waiting'),
+      unitMinutes: tr('needs_time_unit_minutes'),
+      unitHours: tr('needs_time_unit_hours'),
+      unitDays: tr('needs_time_unit_days')
+    };
+  }
+  private needsTimeInfo(entry: TaskTrayRow): NeedsYouTimePart {
+    if (entry.bucket !== 'needs' && entry.status !== 'needs_you') {
+      const empty: NeedsYouTimePart = { text: '', tone: 'normal' };
+      return empty;
+    }
+    let model = entry.kind === 'todo' ? todoAskNeedsYouTime(entry.data) : undefined;
+    if (!model && entry.kind === 'question') {
+      const card = this.requests.cards.find((c: AgentDecisionCard) => c.request.id === entry.id);
+      if (card) model = interactionNeedsYouTime(Wire.parse(card.request.raw));
+    }
+    if (!model && entry.kind === 'agent') model = sessionNeedsYouTime(entry.data);
+    if (!model && entry.kind === 'plan') {
+      const created = Wire.text(entry.data, 'created_at');
+      if (created) model = { since: created, asked: false, holds: false };
+    }
+    if (!model && entry.kind === 'message') {
+      const at = Wire.text(entry.data, 'at');
+      if (at) model = { since: at, asked: false, holds: false };
+    }
+    return formatNeedsYouTimeLine(model, this.needsTimeNow, this.needsYouTimeStrings());
+  }
+  private needsTimeTint(tone: NeedsYouTimeTone): ResourceColor {
+    if (tone === 'overdue') return Colors.danger;
+    if (tone === 'soon') return Colors.working;
+    return Colors.secondary;
+  }
   private rowNote(entry: TaskTrayRow): string { return entry.waitingForOwner ? tr('tray_waiting_answer') : entry.note; }
   private trayDetail(entry: TaskTrayRow): string {
     const state=entry.kind==='message' ? tr('tray_draft_reply') : entry.status==='needs_you' ? tr('needs_you') : this.rowState(entry);
@@ -354,8 +407,18 @@ export struct AssistantCards {
   }
   @Local receiptView: AssistantReceiptProjection = projectAssistantReceipt({}, {}, false);
   @Local receiptViewStamp: string = '';
-  aboutToAppear(): void { this.updateReceiptView(); this.syncRequests(); }
-  aboutToDisappear():void { this.hideFailure(); if (this.dockOnly) this.onDockVisibility(false); this.offRequests?.(); this.offRequests=undefined; this.requests.clear(); this.subscribedOwner=''; this.requestModel=undefined; }
+  @Local private needsTimeNow: number = Date.now();
+  private needsTickTimer: number = -1;
+  aboutToAppear(): void {
+    this.updateReceiptView();
+    this.syncRequests();
+    this.needsTimeNow = Date.now();
+    this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
+  }
+  aboutToDisappear():void {
+    if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; }
+    this.hideFailure(); if (this.dockOnly) this.onDockVisibility(false); this.offRequests?.(); this.offRequests=undefined; this.requests.clear(); this.subscribedOwner=''; this.requestModel=undefined;
+  }
   @Monitor('item', 'feed.items', 'feed.todos', 'feed.todosReady', 'feed.todoError', 'feed.busyKeys', 'feed.uncertainKeys', 'model.sessions', 'model.machines', 'model.unresolvedWrites', 'model.selected', 'model.profile', 'model.pendingDecisions', 'model.decision', 'model.connected')
   receiptFactsChanged(): void { this.updateReceiptView(); }
   private updateReceiptView(): void {
@@ -514,7 +577,7 @@ export struct AssistantCards {
         }.width('100%')
         ForEach(this.planTasks(item), (task: Record<string, Object>, index: number) => {
           this.plannedTask(task, index)
-        }, (task: Record<string, Object>, index: number) => String(index) + ':' + JSON.stringify(task))
+        }, (task: Record<string, Object>, index: number) => this.planTaskKey(task, index))
         if (this.planState(item) === 'open') {
           ComposeListItemV2({ contentItemV2: new ContentItemV2({ primaryText: tr('assistant_feed_remember') }),
             operateItemV2: new OperateItemV2({ checkbox: new OperateCheckV2({ isCheck: this.feed.rememberPlan(this.planId(item)),
@@ -543,13 +606,38 @@ export struct AssistantCards {
           }
         }
         if (this.feed.planActionError(this.planId(item)) && this.feed.planIsFresh(this.planId(item))) Row({ space: Tokens.gap }) {
-          Text(tr(this.feed.planActionError(this.planId(item)))).fontSize(Tokens.meta).fontColor(Colors.needs).layoutWeight(1)
-          Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('refresh')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('refresh', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('refresh')).bindTips(tr('refresh')).enabled(!this.feed.planLoading(this.planId(item)))
-            .onClick(() => this.feed.refreshPlan(this.planId(item))).accessibilityText(tr('refresh'))
+          Text(this.feed.planActionMessage(this.planId(item)) || tr(this.feed.planActionError(this.planId(item)))).fontSize(Tokens.meta).fontColor(Colors.needs).layoutWeight(1)
+          if (this.feed.planActionTodoId(this.planId(item))) {
+            Button(tr('assistant_detail_open_task'), { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.TEXTUAL })
+              .fontSize(Tokens.meta).fontColor(Colors.link)
+              .onClick(() => this.openTodo(this.feed.planActionTodoId(this.planId(item))))
+              .id('assistant.plan.overlap.open')
+          } else {
+            Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('refresh')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('refresh', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('refresh')).bindTips(tr('refresh')).enabled(!this.feed.planLoading(this.planId(item)))
+              .onClick(() => this.feed.refreshPlan(this.planId(item))).accessibilityText(tr('refresh'))
+          }
         }.width('100%')
       }
     }.width('100%').padding(Tokens.page).alignItems(HorizontalAlign.Start)
       .backgroundColor(Colors.canvas)
+  }
+
+  private planTaskKey(task: Record<string, Object>, index: number): string {
+    return String(index) + ':' + Wire.text(task, 'id') + ':' + fastTextHash([
+      Wire.text(task, 'title'),
+      Wire.text(task, 'machine'),
+      Wire.text(task, 'cwd'),
+      String(Wire.bool(task, 'readonly')),
+      Wire.text(task, 'permission'),
+      Wire.text(task, 'why'),
+      this.taskGoal(task),
+      this.taskOutOfBounds(task).join('\u001f'),
+      this.taskDoneWhen(task).join('\u001f'),
+      this.taskBriefSource(task).join('\u001f'),
+      Wire.text(task, 'launcher'),
+      Wire.text(task, 'prompt'),
+      Wire.text(task, 'error')
+    ].join('\u001e'));
   }
 
   @Builder plannedTask(task: Record<string, Object>, index: number) {
@@ -640,6 +728,16 @@ export struct AssistantCards {
             }.width('100%')
             if (this.rowNote(entry)) Text(this.rowNote(entry)).fontSize(Tokens.typeCaption).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
               .fontColor(Colors.secondary).textAlign(TextAlign.Start).width('100%').maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+            if (this.needsTimeInfo(entry).text) {
+              Text(this.needsTimeInfo(entry).text)
+                .fontSize(Tokens.typeLabel)
+                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                .fontColor(this.needsTimeTint(this.needsTimeInfo(entry).tone))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+                .id('chat.tasks.time.' + entry.kind + '.' + entry.id)
+            }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           SymbolGlyph(this.expandedEntry===entry.key() ? Symbols.down : Symbols.expand).fontSize(11).fontColor([Colors.tertiary])
         }.width('100%').padding({left:12,right:12,top:7,bottom:7}).constraintSize({minHeight:this.rowNote(entry) ? 54 : 40})
@@ -702,6 +800,14 @@ export struct AssistantCards {
                               if (row.kind==='agent') SymbolGlyph(Symbols.agents).fontSize(13).fontColor([Colors.secondary])
                               Text(row.note).fontColor(Colors.secondary).fontSize(Tokens.typeCaption).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption)).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
                             }.constraintSize({minHeight:14})
+                            if (this.needsTimeInfo(row).text) {
+                              Text(this.needsTimeInfo(row).text)
+                                .fontSize(Tokens.typeLabel)
+                                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                                .fontColor(this.needsTimeTint(this.needsTimeInfo(row).tone))
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            }
                           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                           SymbolGlyph(Symbols.expand).fontSize(11).fontColor([Colors.tertiary])
                         }.width('100%').padding({left:20,right:20,top:14,bottom:14}).constraintSize({minHeight:row.note ? 67.5 : 66})
@@ -757,7 +863,7 @@ export struct AssistantCards {
               .fontWeight(FontWeight.Medium).fontColor(Colors.secondary).textAlign(TextAlign.Start)
               .padding({left:12,top:6,bottom:2}).width('100%').constraintSize({minHeight:24}).id('chat.tasks.group.'+row.groupHeading)
             this.taskRow(row)
-          },(row:TaskTrayRow) => JSON.stringify([row.key(),row.title,row.status,row.note,row.groupHeading,row.agentCount,row.waitingForOwner]))
+          },(row:TaskTrayRow) => row.key() + ':' + row.title + ':' + row.status + ':' + row.note + ':' + row.groupHeading + ':' + String(row.agentCount) + ':' + String(row.waitingForOwner))
           if (!this.trayRows.some((row:TaskTrayRow) => row.bucket===this.trayBucket)) Text(tr('empty')).fontSize(Tokens.typeCaption).fontColor(Colors.secondary).padding(16)
           if (this.feed.todoError) Text(tr(this.feed.todoError)).fontSize(Tokens.typeCaption).fontColor(Colors.danger)
         }.width('100%').onAreaChange((_old:Area,area:Area) => {this.trayContentHeight=Number(area.height);})
@@ -782,6 +888,9 @@ export struct AssistantCards {
     // its line limit follow the preceding layout when the outer scroll viewport resized.
     const below = this.actionBarHeight + Tokens.page + 2 * Tokens.fine;
     const free = Math.max(44,this.mainDockSpace-below-Tokens.gap-(Tokens.gap+1));
+    if (this.dockRoom < 680) {
+      return Math.min(free, Math.min(Math.round(this.dockRoom * 0.44), Math.max(180, free - 156)));
+    }
     return Math.min(free,Math.max(this.dockRoom/2,free-72));
   }
   private dockHeightLimit():number {
@@ -789,7 +898,10 @@ export struct AssistantCards {
     // and a strip of conversation visible as the keyboard and the real window change size.
     const rest=Math.max(0,this.composerHeight)+this.actionBarHeight+20+Tokens.gap*3;
     const free=Math.max(44,this.dockRoom-rest-Tokens.gap-1);
-    const fallback=this.environment.keyboardHeightPx>0 ? free : Math.min(free,Math.max(this.dockRoom/2,free-72));
+    const compactCap = this.dockRoom < 680
+      ? Math.min(Math.round(this.dockRoom * 0.44), Math.max(180, free - 156))
+      : Math.max(this.dockRoom / 2, free - 72);
+    const fallback=this.environment.keyboardHeightPx>0 ? free : Math.min(free,compactCap);
     if (this.environment.keyboardHeightPx>0) return fallback;
     if (deviceFeatures.boundTo(this.model) && deviceFeatures.voiceActive) return Math.min(free,Math.max(44,this.dockRoom/2));
     const tallest=this.tallestDock(), shortest=Math.min(150,tallest);
@@ -929,7 +1041,7 @@ export struct AssistantCards {
       if (this.shownDecisions.length && this.decisionIds.length > 1) this.decisionNavigation()
       ForEach(this.shownDecisions,(request:Decision) => {
         this.questionCard(request,this.supervised(request),this.trayScope())
-      },(request:Decision) => JSON.stringify([this.trayScope(),request.id,request.raw]))
+      },(request:Decision) => this.trayScope() + ':' + request.id + ':' + request.revision + ':' + request.status + ':' + fastTextHash(request.raw))
       Stack({ alignContent: Alignment.End }) {
         Scroll() {
           Row({space:8}) {
@@ -1072,7 +1184,7 @@ export struct AssistantCards {
         Text(tr('assistant_detail_criteria_met') + ' ' + String(projection.metCount) + ' / ' + String(projection.criteria.length))
           .fontSize(Tokens.meta).fontColor(Colors.secondary).width('100%')
         ForEach(projection.criteria, (criterion: AssistantReceiptCriterion) => this.receiptCriteriaRow(criterion),
-          (criterion: AssistantReceiptCriterion) => JSON.stringify(criterion))
+          (criterion: AssistantReceiptCriterion) => criterion.criterion + ':' + criterion.state + ':' + criterion.evidence + ':' + criterion.change)
       }
       if (projection.criteriaMore > 0) Text(tr('assistant_detail_criteria_more') + ' ' + String(projection.criteriaMore))
         .fontSize(Tokens.meta).fontColor(Colors.secondary).width('100%')

@@ -22,7 +22,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -148,6 +150,13 @@ class LarkMessagesShellShotsTest {
                                 layout = sidebarLayout
                             }
                             rule.waitForIdle()
+                            if (rule.onAllNodesWithText("Computers").fetchSemanticsNodes().isEmpty()) {
+                                if (sidebarLayout == SidebarLayout.Merged) {
+                                    rule.onNodeWithTag("merged-sidebar-list").performScrollToNode(hasTestTag("sidebar-more-toggle"))
+                                }
+                                rule.onNodeWithTag("sidebar-more-toggle").performClick()
+                                rule.waitForIdle()
+                            }
                             if (sidebarLayout == SidebarLayout.Merged) {
                                 rule.onNodeWithTag("merged-sidebar-list").performScrollToNode(hasText("Computers"))
                             }

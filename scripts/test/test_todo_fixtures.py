@@ -453,7 +453,8 @@ class TodoDetail(unittest.TestCase):
                 self.assertEqual(loose.errors(summary, view, SCHEMA.name), [])
                 newer = strict.errors(summary, view, SCHEMA.name)
                 self.assertEqual(bool(newer), c["name"] in NEWER_HUB, newer or "a value this version does not know")
-                self.assertEqual(wire.walk(self.schema, summary, view, "$", set()), [], "fields the schema lacks")
+                self.assertEqual(wire.walk(strict, SCHEMA.name, summary, view, "$", {SCHEMA.name: set()}),
+                                 [], "fields the schema lacks")
                 if "line" in view:
                     self.assertIn(view["line"]["key"], keys)
                 own = {run_ref(a) for a in todo["agents"]}

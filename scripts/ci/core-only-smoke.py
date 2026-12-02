@@ -286,6 +286,19 @@ def module_ids():
     return sorted(p.parent.name for p in (SERVER / "internal/modules").glob("*/module.json"))
 
 
+def opt_in_ids():
+    """The opt-in modules (modapi.OptInModules): off on a new hub until the modules row's enabled list names them."""
+    src = (SERVER / "internal/modapi/modapi.go").read_text()
+    body = re.search(r"func OptInModules\(\) \[\]string \{\s*return \[\]string\{([^}]*)\}", src)
+    check(body, "no OptInModules list in internal/modapi/modapi.go")
+    return re.findall(r'"([a-z0-9-]+)"', body.group(1))
+
+
+def modules_row(off):
+    """The modules settings row that switches off exactly the ids in off: every opt-in module not in off is enabled."""
+    return {"disabled": off, "enabled": [i for i in opt_in_ids() if i not in off]}
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -489,9 +502,10 @@ def expect(base, token, loaded, present, absent, programs, connectors, module_ex
 
 
 def set_modules_off(container, ids):
-    """Write the `modules` settings row ({"disabled": ids}; [] clears it) into every database of the container that
-    has the manager's settings table (the manager's own, or the hub's when it shares it)."""
-    value = json.dumps({"disabled": ids})
+    """Write the `modules` settings row that switches off exactly ids (modules_row; [] turns every module on, the
+    opt-in ones included) into every database of the container that has the manager's settings table (the manager's
+    own, or the hub's when it shares it)."""
+    value = json.dumps(modules_row(ids))
     dbs = run([DOCKER, "exec", container, "psql", "-U", "persona", "-d", "persona", "-Atc",
                "select datname from pg_database where not datistemplate"], 30).stdout.split()
     wrote = []
@@ -551,8 +565,10 @@ def main():
         print(f"hub healthy on 127.0.0.1:{port}, modules loaded: {', '.join(loaded) or 'none'}", flush=True)
         ids = module_ids()
         if default:
+            # a new hub: every module on but the opt-in ones (modapi.OptInModules), which wait for the enabled list
             check(loaded, "a default build's manager loaded no module")
-            expect(base, token, loaded, ids, [], programs, connectors, module_exts)
+            opt_in = opt_in_ids()
+            expect(base, token, loaded, [i for i in ids if i not in opt_in], opt_in, programs, connectors, module_exts)
         else:
             check(not loaded, f"a core-only manager loaded modules: {loaded}")
             expect(base, token, loaded, [], ids, programs, connectors, module_exts, flags=False)
@@ -575,7 +591,7 @@ def main():
                 again = check_kept(base, token, "recording" in loaded, home)
                 if "recording" in off:
                     check(again == opened, f"the stored recording's detail differs ({phase}): {json.dumps(again)[:400]} / {json.dumps(opened)[:400]}")
-                print(f"restarted with modules {json.dumps({'disabled': disabled})} (in {', '.join(dbs)}): "
+                print(f"restarted with modules {json.dumps(modules_row(disabled))} (in {', '.join(dbs)}): "
                       f"modules loaded: {', '.join(loaded) or 'none'}", flush=True)
         stop_hub(hub, bindir)
         hub = None

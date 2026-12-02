@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/host"
@@ -421,6 +422,19 @@ func (s *Service) creationLinkRun(id string) (*db.TodoRun, bool) {
 	return b.stages[id].CreationRun, true
 }
 
+// todoAgentTitle is a session's title as a to-do's agent snapshot keeps it: without the status mark a terminal
+// title starts with while the agent works or waits (Claude Code's turning quarter circle or braille dot, ✳). Nodes
+// strip it from the panes they list (stripSpinner in internal/node), but an older node or another engine may not:
+// compared as sent, every frame of the animation was a new title, so a working agent rewrote its todo_agents row
+// and pushed {"type":"todos"} on every session list, and every app read the whole list again each time.
+func todoAgentTitle(title string) string {
+	r := []rune(strings.TrimSpace(title))
+	if len(r) >= 2 && r[1] == ' ' && r[0] > unicode.MaxASCII && !unicode.IsLetter(r[0]) && !unicode.IsDigit(r[0]) {
+		return strings.TrimSpace(string(r[2:]))
+	}
+	return string(r)
+}
+
 // updateTodoAgentSnapshots keeps the title and start error of the agents that work for todos as their sessions now
 // say (written in the background, once per agent at a time).
 func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, list []proto.Session) {
@@ -439,11 +453,12 @@ func (s *Service) updateTodoAgentSnapshots(ctx context.Context, machine string, 
 		}
 		for _, a := range t.Agents {
 			if a.MachineID == machine && a.SessionID == c.SessionID && a.ReleasedAt == nil {
-				titleChanged := c.Title != "" && c.Title != a.Title
+				title := todoAgentTitle(c.Title)
+				titleChanged := title != "" && title != a.Title
 				if startError := startErrors.of(c); titleChanged || startError != a.StartError {
 					newTitle := a.Title
 					if titleChanged {
-						newTitle = c.Title
+						newTitle = title
 					}
 					s.todos.snapshotSyncing[key] = true
 					needUpdate = append(needUpdate, update{c.SessionID, newTitle, startError})
@@ -733,10 +748,32 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 	now := time.Now()
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
+	supervisedTask := func(t *Todo) bool {
+		return t != nil && t.Origin != "" && t.Supervision != nil && t.Supervision.Supervisor != ""
+	}
+	linkedAtOf := func(t *Todo, mid, sid string) time.Time {
+		var latest time.Time
+		for _, a := range t.Agents {
+			if a.MachineID == mid && a.SessionID == sid && a.DismissedAt == nil {
+				if at := a.LinkedAt.UTC().Round(0); at.After(latest) {
+					latest = at
+				}
+			}
+		}
+		if latest.IsZero() && !t.CreatedAt.IsZero() {
+			latest = t.CreatedAt.UTC().Round(0)
+		}
+		return latest
+	}
 	r := &TodoReport{Links: []TodoLink{}}
 	for key, id := range s.todos.activeBySession {
 		if t := s.todos.todos[id]; t != nil && t.DoneAt == nil {
-			r.Links = append(r.Links, TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Task: t.Origin != ""})
+			link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Task: t.Origin != ""}
+			if supervisedTask(t) {
+				link.Supervised = true
+				link.LinkedAt = linkedAtOf(t, key[0], key[1])
+			}
+			r.Links = append(r.Links, link)
 		}
 	}
 	completed := map[[2]string]*Todo{}
@@ -757,7 +794,12 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 		}
 	}
 	for key, t := range completed {
-		r.Completed = append(r.Completed, TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Cancelled: t.Cancelled()})
+		link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Cancelled: t.Cancelled()}
+		if supervisedTask(t) && t.DoneAt != nil && now.Sub(*t.DoneAt) <= quietKeep {
+			link.Supervised = true
+			link.LinkedAt = linkedAtOf(t, key[0], key[1])
+		}
+		r.Completed = append(r.Completed, link)
 	}
 	for key := range s.quietSessionsLocked(now) {
 		r.Quiet = append(r.Quiet, SessionRef{MachineID: key[0], SessionID: key[1]})

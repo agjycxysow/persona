@@ -1,4 +1,5 @@
 import SwiftUI
+import PersonaWire
 
 /// Persona' agent colors: the dots of StatusPalette (Shared/StatusPalette.swift, which the extension builds too; it does
 /// not build the app's Theme). Shared by the widget and the island preview in Settings › Notifications › Dynamic Island.
@@ -72,8 +73,8 @@ struct IslandPair {
         case let .needsYou(n): self.init(symbol: FleetSymbol.needsYou, text: "\(n)", tint: FleetPalette.needsYou, number: FleetPalette.needsYou)
         case let .working(n): self.init(symbol: FleetSymbol.working, text: "\(n)", tint: FleetPalette.working, number: FleetPalette.working)
         case let .unread(n): self.init(symbol: FleetSymbol.unread, text: "\(n)", tint: FleetPalette.unread, number: FleetPalette.unread, dot: true)
-        case let .tpm(n): self.init(symbol: FleetSymbol.tpm, text: FleetText.short(n), tint: FleetPalette.coral)
-        case let .tokens(n): self.init(symbol: FleetSymbol.tokens, text: FleetText.short(n), tint: FleetPalette.coral)
+        case let .tpm(n): self.init(symbol: FleetSymbol.tpm, text: TokenFormat.count(n), tint: FleetPalette.coral)
+        case let .tokens(n): self.init(symbol: FleetSymbol.tokens, text: TokenFormat.count(n), tint: FleetPalette.coral)
         case let .requests(n): self.init(symbol: FleetSymbol.requests, text: FleetText.short(n), tint: FleetPalette.coral)
         // Load per core beside the CPU symbol ("1.1"), as Machines writes it: "110%" read as CPU use (#12519).
         case let .load(_, p):

@@ -45,7 +45,13 @@ extension AppModel {
             let old = paired.config
             let hubID = paired.hubID
             let replaces = await Task.detached { PreviousDeviceCredentials.lookup(.device, hubID: hubID, url: old.url) }.value
-            guard let t = try? await APIClient(config: old).createToken(name: UIDevice.current.name, kind: Self.credentialKind, replaces: replaces), t.role == "full" else { continue }
+            let client: APIClient = if registry.primary(paired.group)?.id == paired.id,
+                                       let active = link(paired.group), active.config.token == old.token {
+                active.api
+            } else {
+                APIClient(config: old)
+            }
+            guard let t = try? await client.createToken(name: UIDevice.current.name, kind: Self.credentialKind, replaces: replaces), t.role == "full" else { continue }
             adoptDeviceToken(hub: paired.id, old: old.token, token: t.token, deviceID: t.id)
         }
         #if canImport(WatchConnectivity)
@@ -55,7 +61,8 @@ extension AppModel {
                 let hubID = primary.hubID
                 let url = primary.config.url
                 let priorWatch = await Task.detached { PreviousDeviceCredentials.lookup(.watch, hubID: hubID, url: url) }.value
-                guard let t = try? await DeviceCredentialTrade.issueWatchToken(for: primary, api: APIClient(config: primary.config), replaces: priorWatch),
+                let watchAPI = link(g)?.api ?? APIClient(config: primary.config)
+                guard let t = try? await DeviceCredentialTrade.issueWatchToken(for: primary, api: watchAPI, replaces: priorWatch),
                       let updated = DeviceCredentialTrade.watchRegistry(registry, expected: primary, token: t) else { continue }
                 registry = updated
                 saveRegistry(updated)

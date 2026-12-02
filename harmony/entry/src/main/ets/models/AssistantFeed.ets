@@ -94,6 +94,8 @@ export class AssistantFeedModel {
   @Trace freshPlanIds: string[] = [];
   @Trace loadingPlanIds: string[] = [];
   @Trace planActionErrors: Record<string, Object> = {};
+  @Trace planActionMessages: Record<string, Object> = {};
+  @Trace planActionTodoIds: Record<string, Object> = {};
   @Trace taskCards: Record<string, Object>[] = [];
   @Trace todos: Record<string, Object>[] = [];
   @Trace directoryTodos: Record<string,Object>[] = [];
@@ -157,7 +159,7 @@ export class AssistantFeedModel {
   private clearState(): void {
     this.loading = false; this.loadingMore = false; this.error = ''; this.todoError = ''; this.todosReady = false; this.itemLookupStatus = '';
     this.machineId = ''; this.mainPendingIds = undefined; this.pageRead = 0; this.lastPlanPage = 0;
-    this.conversationId = ''; this.owner = ''; this.items = []; this.plans = {}; this.freshPlanIds = []; this.loadingPlanIds = []; this.planActionErrors = {}; this.taskCards = []; this.todos = []; this.directoryTodos = [];
+    this.conversationId = ''; this.owner = ''; this.items = []; this.plans = {}; this.freshPlanIds = []; this.loadingPlanIds = []; this.planActionErrors = {}; this.planActionMessages = {}; this.planActionTodoIds = {}; this.taskCards = []; this.todos = []; this.directoryTodos = [];
     this.views = {}; this.viewActions = {}; this.viewBlocks = []; this.nextCursor = ''; this.hasLoaded = false; this.feedUnavailable = false;
     this.editing = false; this.editingPlanId = ''; this.editingPlanVersion = ''; this.editTasks = []; this.rememberPlans = [];
     this.busyKeys = []; this.uncertainKeys = []; this.pendingMessageIds = []; this.messageDrafts = {};
@@ -687,16 +689,36 @@ export class AssistantFeedModel {
   planState(id: string): string { return Wire.text(this.plan(id), 'state', 'unknown'); }
   planIsFresh(id: string): boolean { return hasId(this.freshPlanIds, id); }
   planLoading(id: string): boolean { return hasId(this.loadingPlanIds, id); }
-  private setPlanActionError(id: string, error: string): void {
+  private setPlanActionError(id: string, error: string, message: string = '', todoId: string = ''): void {
     const next: Record<string, Object> = {};
     Object.keys(this.planActionErrors).filter((key: string) => key !== id || !!error)
       .forEach((key: string) => next[key] = this.planActionErrors[key]);
     if (error) next[id] = error;
     this.planActionErrors = next;
+
+    const nextMessages: Record<string, Object> = {};
+    Object.keys(this.planActionMessages).filter((key: string) => key !== id || !!message)
+      .forEach((key: string) => nextMessages[key] = this.planActionMessages[key]);
+    if (message) nextMessages[id] = message;
+    this.planActionMessages = nextMessages;
+
+    const nextTodos: Record<string, Object> = {};
+    Object.keys(this.planActionTodoIds).filter((key: string) => key !== id || !!todoId)
+      .forEach((key: string) => nextTodos[key] = this.planActionTodoIds[key]);
+    if (todoId) nextTodos[id] = todoId;
+    this.planActionTodoIds = nextTodos;
   }
   planActionError(id: string): string {
     const error = this.planActionErrors[id];
     return typeof error === 'string' ? error as string : '';
+  }
+  planActionMessage(id: string): string {
+    const message = this.planActionMessages[id];
+    return typeof message === 'string' ? message as string : '';
+  }
+  planActionTodoId(id: string): string {
+    const todoId = this.planActionTodoIds[id];
+    return typeof todoId === 'string' ? todoId as string : '';
   }
   private planAllowsWrites(): boolean { return !!this.client && this.client.canApprove(); }
   planCanStart(id: string): boolean {
@@ -825,6 +847,15 @@ export class AssistantFeedModel {
       return true;
     } catch (error) {
       if (!this.current(run)) return false;
+      const data = error as Object as Record<string, Object>;
+      if (data['code'] === 'plan_overlap') {
+        const userMessage = typeof data['userMessage'] === 'string' ? (data['userMessage'] as string).trim() : '';
+        const todoId = typeof data['todoId'] === 'string' ? (data['todoId'] as string).trim() : '';
+        this.error = 'plan_overlap';
+        this.setPlanActionError(id, 'plan_overlap', userMessage, todoId);
+        if (this.current(run)) await this.refreshTodos(run);
+        return false;
+      }
       this.error = this.errorKey(error as Error);
       this.setPlanActionError(id, this.error);
       if (this.error === 'result_unknown') {
@@ -1051,6 +1082,7 @@ export class AssistantFeedModel {
     const error = Wire.text(lead, 'turn_error');
     if (!error || !['idle', 'unread'].includes(state)) return false;
     const work = Wire.object(lead, 'work');
+    if (Wire.bool(work, 'deferred')) return false;
     const autoContinues = Wire.bool(lead, 'turn_error_resumes') ||
       Wire.text(work, 'phase') === 'blocked' && !!Wire.text(work, 'resets_at') && !!Wire.text(work, 'wake_at');
     const resetAtValue = Wire.text(lead, 'turn_error_resets_at') || Wire.text(work, 'resets_at');

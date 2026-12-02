@@ -1,9 +1,11 @@
 {
+  "by_highlights": "Highlights",
   "by_machine": "By machine",
   "by_repo": "By repo",
   "by_project": "By project",
   "by_state": "By status",
   "by_todo": "By to-do",
+  "seg_highlights": "Highlights",
   "seg_todo": "To-do",
   "seg_machine": "Machine",
   "seg_repo": "Repo",

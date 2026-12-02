@@ -282,7 +282,7 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
               disabled={busy}
               onClick={() => (setF((x) => ({ ...x, kind: k.k })), setTried(false), setError(""))}
               className={cx(
-                "flex h-7 flex-1 items-center justify-center whitespace-nowrap rounded-[7px] px-2.5 text-[12.5px] transition-[background-color,color] duration-150",
+                "flex h-7 flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-2.5 text-[12.5px] transition-[background-color,color] duration-150",
                 f.kind === k.k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
               )}
             >
@@ -290,6 +290,10 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
             </button>
           ))}
         </div>
+
+        <p data-initial-sync-scope="mail" className="rounded-control bg-inset px-3 py-2.5 text-xs leading-relaxed text-ink-2 shadow-hairline">
+          {t("settings-connectors.mail_initial_sync")}
+        </p>
 
         {f.kind === "gmail" && !gmailAppPassword ? (
           <Note title={t("settings-connectors.gmail_title")} body={t("settings-connectors.gmail_body")} />

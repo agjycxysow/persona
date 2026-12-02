@@ -122,6 +122,19 @@ nonisolated extension TodoItem {
     }
 }
 
+nonisolated extension TodoSummary {
+    /// Rolled-up active task state when the hub's canonical projection reports open working or waiting steps.
+    var activeStepTaskState: TaskState? {
+        guard (steps?.total ?? 0) > 0 else { return nil }
+        if phase == .working || section == .working { return .working }
+        if phase == .waiting || section == .waiting { return .waiting }
+        return nil
+    }
+
+    /// Whether the server's view reports active (working or waiting) child steps for this to-do.
+    var hasActiveStepView: Bool { activeStepTaskState != nil }
+}
+
 nonisolated extension TaskState {
     var todoLabel: String {
         switch self {
@@ -319,7 +332,7 @@ nonisolated enum TodosLogic {
      * 5. Follow-up: every attached agent is idle (seen, not running, or failed to start)
      * 6. Not started: no attached agent
      */
-    public static func todoStatus(_ todo: TodoItem, lookup: SessionLookup? = nil) -> TaskState {
+    public static func todoStatus(_ todo: TodoItem, lookup: SessionLookup? = nil, view: TodoSummary? = nil) -> TaskState {
         var waiting = false
         let states: [AgentState] = todo.agents.filter { $0.releasedAt == nil }.compactMap { agent in
             if let error = agent.startError, !error.isEmpty { return .idle }
@@ -329,7 +342,106 @@ nonisolated enum TodosLogic {
             if session.waitsToBeWoken { waiting = true; return nil }
             return session.state
         }
-        return TaskState(todo: todo, agents: states, waiting: waiting)
+        let state = TaskState(todo: todo, agents: states, waiting: waiting)
+        if state == .notStarted, !todo.isDone, !todo.isCancelled, let rolled = view?.activeStepTaskState {
+            return rolled
+        }
+        return state
+    }
+
+    /// Active status rolled up from open direct `part_of` subtasks when a parent to-do has no direct agents yet.
+    /// `.working` takes precedence over `.waiting`; `needs_you` is never absorbed because it surfaces on its own row.
+    public static func activeSubtaskStatus(
+        for parentID: String,
+        in todos: [TodoItem],
+        lookup: SessionLookup? = nil,
+        views: [String: TodoSummary] = [:]
+    ) -> TaskState? {
+        var rolled: TaskState?
+        for child in todos {
+            guard child.partOf == parentID, child.id != parentID,
+                  !child.isDone, !child.isCancelled, !child.id.hasPrefix("todo_od_") else { continue }
+            let status = todoStatus(child, lookup: lookup, view: views[child.id])
+            if status == .working { return .working }
+            if status == .waiting || child.wait != nil { rolled = .waiting }
+        }
+        return rolled
+    }
+
+    /// One-pass map of parent to-do ID → rolled-up active subtask state (`.working` beats `.waiting`), combining
+    /// server `hasActiveStepView` projections with open direct `part_of` children.
+    public static func activeSubtaskStatuses(
+        in todos: [TodoItem],
+        lookup: SessionLookup? = nil,
+        views: [String: TodoSummary] = [:]
+    ) -> [String: TaskState] {
+        var out: [String: TaskState] = [:]
+        for td in todos where !td.isDone && !td.isCancelled {
+            if let step = views[td.id]?.activeStepTaskState {
+                out[td.id] = step
+            }
+        }
+        for child in todos {
+            guard let parentID = child.partOf, !parentID.isEmpty, parentID != child.id,
+                  !child.isDone, !child.isCancelled, !child.id.hasPrefix("todo_od_") else { continue }
+            let status = todoStatus(child, lookup: lookup, view: views[child.id])
+            if status == .working {
+                out[parentID] = .working
+            } else if (status == .waiting || child.wait != nil), out[parentID] != .working {
+                out[parentID] = .waiting
+            }
+        }
+        return out
+    }
+
+    /// Open direct `part_of` subtasks currently working or waiting, working first then most recently moved.
+    public static func activeSubtasks(
+        for parentID: String,
+        in todos: [TodoItem],
+        lookup: SessionLookup? = nil,
+        views: [String: TodoSummary] = [:]
+    ) -> [(todo: TodoItem, state: TaskState)] {
+        todos.compactMap { child -> (todo: TodoItem, state: TaskState)? in
+            guard child.partOf == parentID, child.id != parentID,
+                  !child.isDone, !child.isCancelled, !child.id.hasPrefix("todo_od_") else { return nil }
+            let status = todoStatus(child, lookup: lookup, view: views[child.id])
+            if status == .working { return (child, .working) }
+            if status == .waiting || child.wait != nil { return (child, .waiting) }
+            return nil
+        }.sorted { a, b in
+            if a.state != b.state { return a.state == .working }
+            let ta = a.todo.updatedAt ?? a.todo.createdAt ?? .distantPast
+            let tb = b.todo.updatedAt ?? b.todo.createdAt ?? .distantPast
+            if ta != tb { return ta > tb }
+            return a.todo.id < b.todo.id
+        }
+    }
+
+    /// Whether an open parent to-do has active (working or waiting) child steps via server `view` or `part_of` subtasks.
+    public static func hasActiveSubtasks(
+        _ todo: TodoItem,
+        in todos: [TodoItem],
+        lookup: SessionLookup? = nil,
+        views: [String: TodoSummary] = [:]
+    ) -> Bool {
+        guard !todo.isDone, !todo.isCancelled else { return false }
+        if views[todo.id]?.hasActiveStepView == true { return true }
+        return activeSubtaskStatus(for: todo.id, in: todos, lookup: lookup, views: views) != nil
+    }
+
+    /// Resolves a to-do's displayed status, lifting an open parent with no direct agents when subtasks are working/waiting.
+    public static func resolvedTodoStatus(
+        _ todo: TodoItem,
+        in todos: [TodoItem],
+        lookup: SessionLookup? = nil,
+        views: [String: TodoSummary] = [:]
+    ) -> TaskState {
+        let own = todoStatus(todo, lookup: lookup)
+        guard own == .notStarted, !todo.isDone, !todo.isCancelled else { return own }
+        let viewState = views[todo.id]?.activeStepTaskState
+        let childState = activeSubtaskStatus(for: todo.id, in: todos, lookup: lookup, views: views)
+        if childState == .working || viewState == .working { return .working }
+        return childState ?? viewState ?? own
     }
 
     /**
@@ -441,9 +553,10 @@ nonisolated enum TodosLogic {
         return 5
     }
 
-    /// An agent opened by hand in herdr: not started by Persona (nor spawned through it).
-    static func isManualHerdr(_ s: Session) -> Bool {
-        s.spaceKind == "herdr" && !s.startedByPersona
+    /// An agent opened by hand in herdr or Orca (its terminals and its own chats, #17056): not started by Persona (nor
+    /// spawned through it). Android's `isOpenedByHand`.
+    static func isOpenedByHand(_ s: Session) -> Bool {
+        (s.spaceKind == "herdr" || s.spaceKind == "orca") && !s.startedByPersona
     }
 
     private static func byDate(_ a: Session, _ b: Session) -> Bool {
@@ -455,7 +568,8 @@ nonisolated enum TodosLogic {
     /**
      * Pure grouping for the Agents sidebar, by todo:
      * - one section per open todo with attached agents; the header shows the todo title and status, and tapping it opens the todo
-     * - agents with no todo opened by hand in the terminal get their own section, "Started Manually", before Unassigned (#2608, #2917)
+     * - agents with no todo opened by hand (a terminal, or Orca's own chats, #17056) get their own section, "Started Manually",
+     *   before Unassigned (#2608, #2917)
      * - the other agents with no todo go into the last section, "Unassigned"
      * - both start folded below todos unless one of their agents needs you (unread alone stays folded, many lists always
      *   have some); with no todo above they are the whole list, open (#1836, #6458). Each says what it holds (`hint`);
@@ -528,13 +642,13 @@ nonisolated enum TodosLogic {
         }
         let rest = live.filter { !assignedSessionKeys.contains("\($0.machineID)/\($0.sessionID)") }
 
-        // Opened by hand in the terminal and on no todo: no auto-link rule knows them (not spawned, their space is on no
-        // todo), so they get a section of their own before Unassigned (#2608, #2917).
+        // Opened by hand in herdr or Orca and on no todo: no auto-link rule knows them (not spawned, their space is on no
+        // todo), so they get a section of their own before Unassigned (#2608, #2917, #17056).
         let below = !groups.isEmpty
-        let manual = rest.filter(isManualHerdr).sorted(by: byRank)
-        let unassigned = rest.filter { !isManualHerdr($0) }.sorted(by: byRank)
+        let manual = rest.filter(isOpenedByHand).sorted(by: byRank)
+        let unassigned = rest.filter { !isOpenedByHand($0) }.sorted(by: byRank)
         for (key, name, hint, list) in [
-            ("todo:manual", String(localized: "Started Manually"), String(localized: "Agents you opened yourself in the terminal, on no to-do. Touch and hold one › Link to To-do… to file it."), manual),
+            ("todo:manual", String(localized: "Started Manually"), String(localized: "Agents you opened yourself on your computer, not on any to-do. Touch and hold one › Link to To-do… to file it."), manual),
             ("todo:none", String(localized: "Unassigned"), String(localized: "On no to-do; often started from Lark, the phone or elsewhere. Touch and hold one › Link to To-do… to file it."), unassigned),
         ] where !list.isEmpty || keepEmpty {
             groups.append(TodoAgentGroup(key: key, name: name, sessions: list, todoID: nil, todoStatus: nil,

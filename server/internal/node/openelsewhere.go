@@ -80,30 +80,52 @@ func literalGlobPathForOS(path, goos string) string {
 	return globEscapes.Replace(path)
 }
 
-// Made once: the session list escapes every config directory on each rebuild, and a Replacer builds its table anew
-// each time it is made (#2826's allocation bound).
+// Made once: a Replacer builds its table anew each time it is made (#2826's allocation bound).
 var (
 	windowsGlobEscapes = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
 	globEscapes        = strings.NewReplacer(`\`, `\\`, "[", `\[`, "*", `\*`, "?", `\?`)
 )
 
+// runningPIDsFrom is how many sessions/<pid>.json make liveClaudes read the running pids first: about where a read of
+// /proc (0.9 ms with 450 processes) costs what checking that many files one by one does.
+var runningPIDsFrom = 200 // a variable so tests can take the list for a few files
+
 // liveClaudes reads the sessions/<pid>.json of every claude still running, in every config directory, once per pid.
-// The list calls it on every rebuild (once a second): a file is read again only once it changed (claudefiles.go).
+// The list calls it on every rebuild (once a second): a directory is listed again only once it changed, and a file is
+// read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
+// whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
+	n.liveClaudeScans.Add(1)
 	var out []claudeProc
 	seen := map[int]bool{}
 	var dirs []string
 	for _, dir := range n.existingClaudeDirs() {
 		dirs = append(dirs, filepath.Join(dir, "sessions"))
 	}
+	names := make([][]string, len(dirs))
+	files := 0
+	for i, sessions := range dirs {
+		names[i] = n.cfiles.jsonNames(sessions)
+		files += len(names[i])
+	}
+	// Read after the directories: a file listed above was written by a process already started then, so this has its pid
+	// for as long as it runs. nil where processes are not listed this way, and for a few files, which cost less checked
+	// one by one than a read of /proc: every file is checked as before.
+	var running map[int]bool
+	if files >= runningPIDsFrom {
+		running = runningPIDs()
+	}
 	listed := map[string]bool{}
-	for _, sessions := range dirs {
-		files, _ := filepath.Glob(filepath.Join(literalGlobPath(sessions), "*.json"))
-		for _, f := range files {
-			p, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(f), ".json"))
+	for i, sessions := range dirs {
+		for _, name := range names[i] {
+			p, err := strconv.Atoi(strings.TrimSuffix(name, ".json"))
 			if err != nil || p <= 0 || seen[p] {
 				continue
 			}
+			if running != nil && !running[p] {
+				continue // no process has that pid: a claude that exited left it (sameProcess would say so)
+			}
+			f := filepath.Join(sessions, name)
 			st, err := os.Stat(f)
 			if err != nil || st.Size() > claudeFileMaxBytes {
 				continue
@@ -123,6 +145,86 @@ func (n *Node) liveClaudes() []claudeProc {
 	}
 	n.cfiles.keep(dirs, listed)
 	return out
+}
+
+// liveClaudesIn returns liveClaudes() at most once per list pass when pass is non-nil.
+func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
+	if pass == nil {
+		return n.liveClaudes()
+	}
+	if !pass.liveClaudesSet {
+		pass.liveClaudes = n.liveClaudes()
+		pass.liveClaudesSet = true
+	}
+	return pass.liveClaudes
+}
+
+// liveClaudeByIDIn looks up session id in the pass's cached liveClaudes() scan, indexing by session id on first lookup.
+func (n *Node) liveClaudeByIDIn(id string, pass *codexListPass) (claudeProc, bool) {
+	if pass == nil {
+		for _, c := range n.liveClaudes() {
+			if c.SessionID == id {
+				return c, true
+			}
+		}
+		return claudeProc{}, false
+	}
+	live := n.liveClaudesIn(pass)
+	if pass.liveClaudeByID == nil && len(live) > 0 {
+		pass.liveClaudeByID = make(map[string]claudeProc, len(live))
+		for _, c := range live {
+			if _, exists := pass.liveClaudeByID[c.SessionID]; !exists {
+				pass.liveClaudeByID[c.SessionID] = c
+			}
+		}
+	}
+	c, ok := pass.liveClaudeByID[id]
+	return c, ok
+}
+
+// liveClaudeForPID locates and verifies a single live Claude process's sessions/<pid>.json,
+// checking pid's own CLAUDE_CONFIG_DIR first (so alias/wrapper launchers with custom config
+// directories or non-claude binary names work immediately without waiting for the 30s scan),
+// then known config directories and the default directory.
+func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
+	if pid <= 0 {
+		return claudeProc{}, false
+	}
+	name := filepath.Join("sessions", strconv.Itoa(pid)+".json")
+	var dirs []string
+	if n.sessionScope != nil {
+		dirs = []string{n.sessionScope.claude}
+	} else {
+		if dir := n.procConfigDirOf(pid); dir != "" {
+			dirs = append(dirs, dir)
+		}
+		dirs = append(dirs, n.existingClaudeDirs()...)
+		if def := n.defaultClaudeDir(); def != "" {
+			dirs = append(dirs, def)
+		}
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		f := n.claudeSessionFileIn(dir, name)
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		st, err := os.Stat(f)
+		if err != nil || st.Size() > claudeFileMaxBytes {
+			continue
+		}
+		c, ok := n.cfiles.parse(f, st)
+		if !ok || c.Spare || c.SessionID == "" {
+			continue
+		}
+		c.pid, c.dir = pid, filepath.Dir(f)
+		if !sameProcess(pid, claudeFileStart(c.ProcStart)) {
+			continue
+		}
+		return c, true
+	}
+	return claudeProc{}, false
 }
 
 // Where a claude outside Persona's panes has a session open: the open_elsewhere refusal's `where`, which the hub says

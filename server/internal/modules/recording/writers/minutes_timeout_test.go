@@ -41,7 +41,7 @@ func minutesWaitOver(t *testing.T, e *testEngine, id string) {
 		t.Fatalf("recording %s is gone", id)
 	}
 	r.MinutesRetryAt = time.Now().Add(-time.Second)
-	if err := ws(st).putEntity(KindRecording, r.ID, r, &r.Tagging, false); err != nil {
+	if err := ws(st).putEntity(KindRecording, string(r.ID), r, &r.Tagging, false); err != nil {
 		t.Fatal(err)
 	}
 }

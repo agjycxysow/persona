@@ -61,13 +61,13 @@ class UsageAccountBarsShotsTest {
         UsageAccount("x2", "codex", "Codex 2", plan = "Team", sampledAt = sampled(45), windows = listOf(five(0.0, 4.0, null), week(83.0, 18.0, null))),
     )
 
-    private fun shoot(lang: String, expected: List<String>, described: List<String>) {
+    private fun shoot(lang: String, expected: List<String>, described: List<String>, heightDp: Int = 2300) {
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         var hidden by mutableStateOf(emptySet<String>())
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
-                Box(Modifier.testTag("shot").width(400.dp).height(2300.dp).background(PersonaTheme.palette.background).padding(horizontal = 16.dp)) {
+                Box(Modifier.testTag("shot").width(400.dp).height(heightDp.dp).background(PersonaTheme.palette.background).padding(horizontal = 16.dp)) {
                     LazyColumn { usageWindows(accounts, now, hidden) { provider, show -> hidden = if (show) hidden - provider else hidden + provider } }
                 }
             }
@@ -89,4 +89,7 @@ class UsageAccountBarsShotsTest {
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h2300dp-xhdpi")
     @Test fun english() = shoot("en", listOf("Subscription limits", "Claude", "5 accounts", "Reset timeline", "Account types shown"), listOf("Protect 98%"))
+
+    @Config(sdk = [35], qualifiers = "zh-w400dp-h3400dp-xhdpi", fontScale = 1.5f)
+    @Test fun chineseLargeText() = shoot("zh-1.5x", listOf("订阅额度", "Claude", "5 个账号", "重置时间线", "显示的账号类型"), listOf("保护 98%"), heightDp = 3400)
 }

@@ -22,6 +22,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -149,6 +150,13 @@ class DashboardsDrawerShotsTest {
                 } }
                 all.forEachIndexed { index, (name, places) ->
                     rule.runOnIdle { case = index }
+                    rule.waitUntil(5_000) {
+                        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("sidebar-more-toggle")).fetchSemanticsNodes().isNotEmpty()
+                    }
+                    if (rule.onAllNodes(androidx.compose.ui.test.hasText(w.machines)).fetchSemanticsNodes().isEmpty()) {
+                        rule.onNodeWithTag("sidebar-more-toggle").performClick()
+                        rule.waitForIdle()
+                    }
                     places.lastOrNull()?.let { last -> rule.waitUntil(5_000) {
                         rule.onAllNodes(androidx.compose.ui.test.hasText(last.title)).fetchSemanticsNodes().isNotEmpty()
                     } }

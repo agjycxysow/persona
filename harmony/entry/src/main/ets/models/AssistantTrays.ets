@@ -43,22 +43,42 @@ export class TaskTrayRow {
 function statusOf(todo:TodoWorkspaceItem, agents:TodoWorkspaceAgent[], lookup:Map<string,ResourceRow>):string {
   if (todo.startError) return 'failed';
   if (todo.isDone()) return 'done';
-  if (!agents.length) return 'not_started';
+  if (!agents.length) {
+    if (todo.childSummaryWorking > 0) return 'working';
+    if (todo.hubView && todo.hubView.stepsTotal > 0) {
+      if (todo.hubView.section === 'working' || todo.hubView.phase === 'working') return 'working';
+      if (todo.hubView.section === 'waiting' || todo.hubView.phase === 'waiting') return 'waiting';
+    }
+    return 'not_started';
+  }
   const states=new Set<string>();
   for (const a of agents) {
     const row=lookup.get(pair(a.machineId,a.sessionId));
     if (!row || a.startError) continue;
     const data=row.data(), state=row.state, work=Wire.object(data,'work');
+    const stoppedWithError=(state==='idle' || state==='unread') && !!Wire.text(data,'turn_error');
     if (state==='needs_you') return 'needs_you';
-    if (['unread','idle'].includes(state) && Wire.text(data,'turn_error'))
-      states.add(Wire.text(data,'turn_error_kind')==='usage_limit' ? 'usage_limit' : 'interrupted');
+    if (stoppedWithError && Wire.text(data,'turn_error_kind')==='usage_limit') states.add('usage_limit');
+    else if (stoppedWithError && !Wire.bool(work,'deferred')) states.add('interrupted');
     else if (state==='working' || Wire.bool(data,'starting')) states.add('working');
+    else if (state==='unread') states.add('unread');
     else if (state==='waiting' || Wire.bool(data,'background_working') || Wire.text(work,'phase')==='blocked' &&
       ['agent','external','transient'].includes(Wire.text(work,'on'))) states.add('waiting');
     else states.add(state);
   }
   if (states.has('interrupted') && !states.has('working') && !states.has('waiting') && Wire.text(todo.supervision,'state')!=='parked') return 'interrupted';
   return ['usage_limit','unread','working','waiting'].find((key:string) => states.has(key)) || 'followup';
+}
+
+function activeChildTrayStatus(parentId:string, todos:TodoWorkspaceItem[], lookup:Map<string,ResourceRow>):string {
+  let rolled='';
+  for (const child of todos) {
+    if (child.partOf!==parentId || child.id===parentId || child.isDone() || child.id.startsWith('todo_od_')) continue;
+    const st=statusOf(child,child.activeAgents(),lookup);
+    if (st==='working') return 'working';
+    if (st==='waiting') rolled='waiting';
+  }
+  return rolled;
 }
 
 function lastMoved(todo:TodoWorkspaceItem, lookup:Map<string,ResourceRow>):number {
@@ -189,6 +209,10 @@ export function assistantBoardRows(directory: Fields[], sessions: ResourceRow[],
     const ownPlan=Wire.record(plans[todo.planId]);
     const planned=Wire.rows(ownPlan,'tasks').find((task:Fields) => Wire.text(task,'todo_id')===todo.id) || planTasks.get(todo.id) || {};
     let status=statusOf(todo,active,lookup);
+    if (status==='not_started' && !todo.isDone()) {
+      const rolled=activeChildTrayStatus(todo.id,todos,lookup);
+      if (rolled) status=rolled;
+    }
     if (status==='not_started' && !todo.agents.length && Wire.text(planned,'error')) status='failed';
     else if (!todo.isDone() && status!=='failed' && Wire.text(todo.ask,'asked_at')) status='needs_you';
     const linked:ResourceRow[]=[];
@@ -262,6 +286,10 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
   for (const todo of included) {
     const active=todo.isDone() ? [] : todo.activeAgents(), own=active.filter((a:TodoWorkspaceAgent) => home.get(pair(a.machineId,a.sessionId))===todo.id);
     let status=statusOf(todo,active,lookup);
+    if (status==='not_started' && !todo.isDone()) {
+      const rolled=activeChildTrayStatus(todo.id,todos,lookup);
+      if (rolled) status=rolled;
+    }
     if (status==='not_started' && !todo.agents.length && Wire.text(todoPlans.get(todo.id) || {},'error')) status='failed';
     if (status==='needs_you' && own.length<active.length) {
       const ownStatus=statusOf(todo,own,lookup); status=ownStatus==='not_started' ? 'working' : ownStatus;

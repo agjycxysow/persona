@@ -44,7 +44,7 @@ fun worktreeLine(tree: AgentWorktree, quiet: Boolean, agents: Int, online: Boole
         else -> null
     },
     offline = !online || tree.workspace?.online == false || tree.workspace?.available == false,
-    pinned = tree.pinnedAt != null,
+    pinned = tree.pin != null,
 )
 
 /**

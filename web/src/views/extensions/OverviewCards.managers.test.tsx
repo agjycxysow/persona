@@ -52,13 +52,12 @@ vi.mock("../../lib/store", async (original) => {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// Overview's own sections (lib/overview-cards.ts SECTIONS), none of them drawn
 const NONE = {
-  needs_you: null,
-  waiting_on_computer: null,
-  in_progress: null,
-  working: null,
-  unread: null,
   computers: null,
+  tokens: null,
+  knowledge: null,
+  persona: null,
 };
 
 const cardPlace = (extension: string, id: string, title: string, opens?: string): UIPlace => ({

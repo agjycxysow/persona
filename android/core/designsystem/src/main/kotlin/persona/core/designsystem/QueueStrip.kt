@@ -66,8 +66,8 @@ fun queueListCap(rowsHeight: Int, count: Int): Int? =
  * ([initiallyExpanded] opens it from the start: catalog, screenshots); opened, each message sits in a well and about
  * [QUEUE_VISIBLE_ROWS] show before it scrolls. Its line carries [sendNow], a text button folded or open, for
  * [onSendNow] (iOS Send Now). [sendNowDescription], when set, is spoken with that button and is not drawn. Brief (a paper
- * card) and the board (a bordered ticket) stay always open, without Send now (the alignment plan's ground rules: no new
- * alignment work outside Glass). In every style a row with a note in [notes]
+ * card) and the board (a bordered ticket) stay always open, carrying the same [sendNow] text button on their title line
+ * (replaced by the spinner while [busy]). In every style a row with a note in [notes]
  * (by index) says it in the caption size under its words (iOS's "Arrives when this chat is free" under a message
  * relayed from another conversation); without notes Brief and Board draw as before. Glass also says how many photos a row's
  * message carries ([photos] by index, iOS's "N images" under the words); a row whose [items] words are empty draws just that.
@@ -97,7 +97,7 @@ fun QueueStrip(
 ) {
     if (items.isEmpty() && relayedItems.isEmpty()) return
     if (PersonaTheme.style == AppStyle.Glass) GlassQueueStrip(title, items, onItem, modifier, busy, enabled, sendNow, sendNowDescription, onSendNow, notes, initiallyExpanded, photos, relayedItems, relayedSummary, onRelayedItem)
-    else PlainQueueStrip(title, items, onItem, modifier, busy, enabled, notes, relayedItems, relayedSummary, onRelayedItem)
+    else PlainQueueStrip(title, items, onItem, modifier, busy, enabled, sendNow, sendNowDescription, onSendNow, notes, relayedItems, relayedSummary, onRelayedItem)
 }
 
 /** iOS's strip: the title line in the label size, then the rows as wells, about three of them before it scrolls. */
@@ -185,10 +185,11 @@ private fun GlassQueueStrip(
     }
 }
 
-/** Brief and Board: their card and ticket as before, always open; a row's note under its words. */
+/** Brief and Board: their card and ticket, always open, with Send now on the title line when eligible; a row's note under its words. */
 @Composable
 private fun PlainQueueStrip(
-    title: String, items: List<String>, onItem: (Int) -> Unit, modifier: Modifier, busy: Boolean, enabled: Boolean, notes: List<String?>,
+    title: String, items: List<String>, onItem: (Int) -> Unit, modifier: Modifier, busy: Boolean, enabled: Boolean,
+    sendNow: String?, sendNowDescription: String?, onSendNow: () -> Unit, notes: List<String?>,
     relayedItems: List<RelayedQueueItem>, relayedSummary: String?, onRelayedItem: (Int) -> Unit,
 ) {
     var relayedExpanded by remember { mutableStateOf(false) }
@@ -202,14 +203,28 @@ private fun PlainQueueStrip(
             .clip(shape).background(palette.surface).border(1.dp, palette.line, shape)
     }
     val active = enabled && !busy
-    Column(modifier.fillMaxWidth().then(outer).padding(top = Tokens.Space.sm, bottom = Tokens.Space.xxs)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.m), verticalAlignment = Alignment.CenterVertically) {
+    val sendNowLabel = sendNow?.takeIf { enabled }
+    val hasSendNow = sendNowLabel != null
+    Column(
+        modifier.fillMaxWidth().then(outer)
+            .then(if (hasSendNow) Modifier.padding(bottom = Tokens.Space.xxs) else Modifier.padding(top = Tokens.Space.sm, bottom = Tokens.Space.xxs)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .then(if (hasSendNow) Modifier.heightIn(min = Tokens.MinTouch.android) else Modifier)
+                .padding(horizontal = Tokens.Space.m),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
             JIcon(PhIcons.Tray, null, size = 16.dp, tint = palette.ink2)
-            Spacer(Modifier.width(Tokens.Space.s))
             Text(title, style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (busy) JSpinner(Modifier.size(14.dp), stroke = 1.8.dp)
+            else sendNowLabel?.let { SendNowButton(it, sendNowDescription, PersonaTheme.type.labelSmall, onSendNow) }
         }
-        Column(Modifier.fillMaxWidth().heightIn(max = 184.dp).verticalScroll(rememberScrollState()).padding(top = Tokens.Space.xxs)) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 184.dp).verticalScroll(rememberScrollState())
+                .then(if (hasSendNow) Modifier else Modifier.padding(top = Tokens.Space.xxs)),
+        ) {
             val itemActions = stringResource(R.string.designsystem_queue_actions)
             items.forEachIndexed { index, text ->
                 val note = notes.getOrNull(index)
@@ -297,8 +312,8 @@ private fun RelayedBlock(
 }
 
 /**
- * Send Now on Glass's title line: the accent's words, as iOS's plain button, with the platform's touch target around
- * them. [description] is the button's spoken state (what a confirmation used to say) and is not drawn (#7170).
+ * Send Now on the queue strip's title line: the accent's words, as iOS's plain button, with the platform's touch target
+ * around them. [description] is the button's spoken state (what a confirmation used to say) and is not drawn (#7170).
  */
 @Composable
 private fun SendNowButton(label: String, description: String?, style: TextStyle, onClick: () -> Unit) {

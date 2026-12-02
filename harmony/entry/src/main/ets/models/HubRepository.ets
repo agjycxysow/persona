@@ -124,8 +124,18 @@ export class HubRepository {
     return this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/items?lines=80&fold_work=1&lazy_images=1');
   }
   async cards(row: ResourceRow): Promise<Record<string, Object>> { return this.call('/api/v1/assistant/conversations/' + segment(row.id) + '/feed'); }
-  async send(row: ResourceRow, text: string, op: string, context: string, images: Object[] = [], admit?: () => boolean, messageRequestBytes?: number): Promise<Record<string, Object>> {
-    const body = Wire.payload(['text', 'client_msg_id'], [text, op]); if (images.length) body['images'] = images;
+  async branch(row: ResourceRow, branchId: string, admit?: () => boolean): Promise<Record<string, Object>> {
+    const path = '/api/v1/assistant/conversations/' + segment(row.machine) + '/' + segment(row.session || row.id) +
+      '/branches/' + segment(branchId) + '?fold_work=1&lazy_images=1';
+    return this.call(path, 'GET', {}, '', admit);
+  }
+  async send(row: ResourceRow, text: string, op: string, context: string, images: Object[] = [], admit?: () => boolean, messageRequestBytes?: number,
+    editGroupId: string = '', reuseImagesFromItemId: string = '', clearDraft: string = ''): Promise<Record<string, Object>> {
+    const body = Wire.payload(['text', 'client_msg_id'], [text, op]);
+    if (images.length) body['images'] = images;
+    if (editGroupId) body['edit_group_id'] = editGroupId;
+    if (reuseImagesFromItemId) body['reuse_images_from_item_id'] = reuseImagesFromItemId;
+    if (clearDraft) body['clear_draft'] = clearDraft;
     return this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/messages', 'POST', body, op, admit, true, undefined, false, messageRequestBytes);
   }
   async stop(row: ResourceRow, admit?: () => boolean): Promise<void> { await this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(row.session || row.id) + '/interrupt', 'POST', {}, '', admit); }

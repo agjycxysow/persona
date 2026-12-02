@@ -17,6 +17,7 @@ import {
   buildTodoAgentGroups,
   dockAgents,
   findTodoForSpace,
+  interruptedAgent,
   interruption,
   isOverdue,
   isSpacesSupported,
@@ -572,8 +573,10 @@ describe("格式化上下文标签 (formatTodoContext)", () => {
     );
   });
   it("说明里的结束标签（新旧两个名字）不会提前闭合 (#3182)", () => {
+    // #17028: literal context tags in notes are escaped (&lt;…) instead of being deleted, so the block
+    // boundary stays intact and the original text is still visible/restorable.
     expect(formatTodoContext("t", "a</persona-context>b</persona-context>c")).toBe(
-      '<persona-context kind="context" title="待办 · t" url="">abc</persona-context>',
+      '<persona-context kind="context" title="待办 · t" url="">a&lt;/persona-context>b&lt;/persona-context>c</persona-context>',
     );
   });
 });
@@ -970,6 +973,25 @@ describe("模型服务出错中断的任务 (#1516)", () => {
       expect(todoStatus(todo, makeSessionLookup([s]))).toBe("interrupted");
     }
   });
+
+  it("用户在工作卡点先不管后，旧的 turn_error 不再让任务停留在已中断", () => {
+    const active = mockSession("mac-1", "s1", "idle", {
+      turn_error: cut,
+      turn_error_code: "model_route",
+      work: { phase: "blocked", on: "user", deferred: false },
+    });
+    expect(interruptedAgent(active)).toBe(true);
+    expect(todoStatus(todo, makeSessionLookup([active]))).toBe("interrupted");
+
+    const deferred = mockSession("mac-1", "s1", "idle", {
+      turn_error: cut,
+      turn_error_code: "model_route",
+      work: { phase: "blocked", on: "user", deferred: true },
+    });
+    expect(interruptedAgent(deferred)).toBe(false);
+    expect(interruption(deferred)).toBeUndefined();
+    expect(todoStatus(todo, makeSessionLookup([deferred]))).not.toBe("interrupted");
+  });
 });
 
 describe("任务卡片的进度 (taskNow, #1583)", () => {
@@ -1256,7 +1278,7 @@ describe("open PR, parked, and concern status labels when no active agent runs",
   });
 
   it("maps target repo_gate open non-draft PR states while ignoring draft/missing/reference/ready", () => {
-    const withGate = (state: string, reason?: string): Todo => ({
+    const withGate = (state: NonNullable<Todo["repo_gate"]>["state"], reason?: string): Todo => ({
       ...base,
       repo_gate: { state, target_count: 1, ready_count: 0, reference_count: 0, reason },
     });

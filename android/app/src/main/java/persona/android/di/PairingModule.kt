@@ -10,6 +10,7 @@ import dagger.hilt.components.SingletonComponent
 import persona.android.PersonaApp
 import persona.android.platform.parsedPairingLink
 import persona.core.contracts.HubScope
+import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.data.HubCredentials
 import persona.core.data.HubDataStore
@@ -42,7 +43,7 @@ object PairingModule {
         hubUpdates: HubUpdates, managers: HubManagers, sent: HubSent, translation: TranslationSettings, triage: AgentTriage, knowledgeSelection: KnowledgeSelection, capsule: persona.android.capsule.CapsuleRuntime,
         digitalAssistantModel: persona.android.assist.AssistModelRuntime,
         attempts: PairingAttempts, application: Application, readiness: AssistantReadinessSource, feishuBot: FeishuBotSettings,
-        standing: StandingAuthorizationsSource, extensionTrust: ExtensionTrustSource,
+        standing: StandingAuthorizationsSource, extensionTrust: ExtensionTrustSource, stacks: GroupStacks,
     ) = SettingsServices(pairing, connection, sessions, updates, diagnostics, binding = devices.binding,
         // Explicit: the runtime cannot be a ConnectionEndpoints itself (its HubConnection.state has another type).
         disconnect = { pairing.unpair() }, endpoints = runtime.endpoints, machines = machines, models = models, execution = execution, extensions = extensions, providers = providers,
@@ -52,7 +53,37 @@ object PairingModule {
         digitalAssistantModel = digitalAssistantModel, pairingAttempts = attempts, readiness = readiness,
         standing = standing, extensionTrust = extensionTrust, developing = (application as PersonaApp).developingPersona,
         appUpdateStore = persona.feature.settings.AppUpdateStore(application, updates, devices.binding),
-        desktops = (application as PersonaApp).desktops, clearCacheFiles = { files -> persona.core.data.CacheClearing.delete(files) })
+        desktops = (application as PersonaApp).desktops, clearCacheFiles = { files -> persona.core.data.CacheClearing.delete(files) },
+        assistantManagement = SelectedGroupAssistantSettings(stacks))
+}
+
+/** Selected-group fallback [AssistantManagement] for standalone Settings entries outside [persona.android.ui.PersonaShell]. */
+private class SelectedGroupAssistantSettings(
+    private val stacks: GroupStacks,
+    private val pinnedManager: String? = null,
+) : AssistantManagement {
+    private fun api(): AssistantManagement {
+        val base = stacks.selected.value?.bindings?.assistantManagement
+            ?: throw HubFailure(HubError.NoNetwork)
+        return if (pinnedManager == null) base else base.forManager(pinnedManager)
+    }
+    override fun forManager(manager: String?): AssistantManagement =
+        SelectedGroupAssistantSettings(stacks, manager.orEmpty())
+    override suspend fun warm() = api().warm()
+    override suspend fun config() = api().config()
+    override suspend fun updateConfig(update: AssistantConfigUpdate) = api().updateConfig(update)
+    override suspend fun endConversation(session: SessionKey) = api().endConversation(session)
+    override suspend fun tasks() = api().tasks()
+    override suspend fun saveTask(task: ScheduledTask) = api().saveTask(task)
+    override suspend fun deleteTask(id: String) = api().deleteTask(id)
+    override suspend fun runTask(id: String) = api().runTask(id)
+    override suspend fun freshTask(id: String) = api().freshTask(id)
+    override suspend fun runs() = api().runs()
+    override suspend fun notes() = api().notes()
+    override suspend fun setNotes(text: String) = api().setNotes(text)
+    override suspend fun memory() = api().memory()
+    override suspend fun saveMemory(name: String, content: String) = api().saveMemory(name, content)
+    override suspend fun deleteMemory(name: String) = api().deleteMemory(name)
 }
 
 /** Pairs with pinned probing and hands verified credentials to the connection runtime, which stores and connects. */

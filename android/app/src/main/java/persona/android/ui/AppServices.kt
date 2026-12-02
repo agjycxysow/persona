@@ -69,6 +69,12 @@ class ShellSession(
     /** Latest reported host abilities from `GET /machines/{mid}/panes` (#17053). */
     val hostAbilities: StateFlow<persona.core.domain.engines.HostAbilitiesSnapshot> =
         MutableStateFlow(persona.core.domain.engines.HostAbilitiesSnapshot.EMPTY),
+    /** Hub-synced sidebar page arrangement (`/api/v1/navigation`), cached per hub group. */
+    val sidebarNavigation: SidebarNavigationStore? = null,
+    /** Hub-relayed canonical counts views (`counts_view`), scoped to the selected hub group. */
+    val countsViews: CountsViewStore? = null,
+    /** Selected hub group assistant management API (`GET`/`PUT /api/v1/assistant`); null in demo mode. */
+    val assistantManagement: AssistantManagement? = null,
 ) {
     val agents = object : AgentsDependencies {
         override fun sessions() = this@ShellSession.sessions
@@ -186,7 +192,8 @@ class AppServices @Inject constructor(
                     modules = moduleServices, features = socket.serverFeatures, groups = hubGroups, tasks = tasksStore, hubUpdates = hubUpdates,
                     hubAddresses = { listOf(data.credentials.hubAddress) + data.credentials.candidateAddresses + socket.knownAddresses() },
                     computers = computers, listAdapter = app.agentListAdapter, knowledgeNamespace = stack.namespace,
-                    savedPromptsConnection = socket, hostAbilities = shell.hostAbilities)
+                    savedPromptsConnection = socket, hostAbilities = shell.hostAbilities, sidebarNavigation = stack.sidebarNavigation,
+                    countsViews = stack.countsViews, assistantManagement = stack.bindings.assistantManagement)
                 try {
                     coroutineScope {
                         launch {
@@ -262,7 +269,8 @@ class AppServices @Inject constructor(
         val conversations = RealAssistantRepository(demo.inboxConnection, local.sessions, scope, snapshots, localPreferences)
         mode.edit().putBoolean("demo", true).apply()
         mutableSession.value = ShellSession(demo.hubScope.path, demo, local.sessions, local.chats, local.interactions,
-            messages, conversations, localInbox.forPages(), AgentsPreferences(listPreferences, localPreferences), demo = demo)
+            messages, conversations, localInbox.forPages(), AgentsPreferences(listPreferences, localPreferences), demo = demo,
+            sidebarNavigation = SidebarNavigationRepository(api = null, connection = null, scope = scope, snapshots = snapshots))
         scope.launch { demo.notices.collect { feedback.notice(it) } }
         scope.launch {
             try { awaitCancellation() }
@@ -296,6 +304,8 @@ class AppServices @Inject constructor(
         override val events = runtime.events
         override fun subscribe(key: SessionKey, epoch: String?, after: Int, size: TerminalSize?, takeover: Boolean) =
             routed(key).let { (terminal, plain) -> terminal.subscribe(plain, epoch, after, size, takeover) }
+        override fun subscribeFit(key: SessionKey, epoch: String?, after: Int, size: TerminalSize, takeover: Boolean) =
+            routed(key).let { (terminal, plain) -> terminal.subscribeFit(plain, epoch, after, size, takeover) }
         override fun unsubscribe(key: SessionKey) {
             runCatching { routed(key) }.getOrNull()?.let { (terminal, plain) -> terminal.unsubscribe(plain) }
         }

@@ -181,8 +181,9 @@ nonisolated struct NativeTemplateItem: Identifiable, Equatable, Sendable {
         var out: [NativeTemplateItem] = []
         // One native shell choice covers the four web looks. External is a segment inside Agents, not its own tab.
         if b?.phoneNav != nil || b?.mainChat != nil || b?.agentsView != nil || b?.settingsView != nil || b?.sidebarView != nil {
+            // Unchanged only when it is on already (the template turns it on); `!enabled` is the default template's case.
             out.append(item("console", String(localized: "Agent console"), enabled ? String(localized: "On") : String(localized: "Off"),
-                            String(localized: "On"), !enabled,
+                            String(localized: "On"), enabled,
                             String(localized: "Main chat, Agents and Settings. Running and external conversations are together in Agents.")))
         }
         if b?.mainChat == "plain" {

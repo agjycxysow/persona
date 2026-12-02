@@ -27,18 +27,18 @@ const makeSession = (patch: Partial<Session> & { machine_id: string; session_id:
 });
 
 describe("classifyTodoDetailTemplate", () => {
-  it.each(["personal", "quick", "concern"])("keeps explicit %s items personal even with execution signals", (item_type) => {
+  it.each(["personal", "quick", "concern"] as const)("keeps explicit %s items personal even with execution signals", (item_type) => {
     const todo = baseTodo({ item_type, origin: "conv-1", plan_id: "plan-1", audience: "autonomous" });
     expect(classifyTodoDetailTemplate(todo)).toBe("personal");
   });
 
-  it.each(["task", "goal"])("uses the work template for an explicit %s without execution signals", (item_type) => {
+  it.each(["task", "goal"] as const)("uses the work template for an explicit %s without execution signals", (item_type) => {
     expect(classifyTodoDetailTemplate(baseTodo({ item_type, audience: "human" }))).toBe("work_goal");
   });
 
   it("uses structural signals for an unfamiliar item type", () => {
-    expect(classifyTodoDetailTemplate(baseTodo({ item_type: "future" }))).toBe("personal");
-    expect(classifyTodoDetailTemplate(baseTodo({ item_type: "future", origin: "conv-1" }))).toBe("work_goal");
+    expect(classifyTodoDetailTemplate(baseTodo({ item_type: "future" as Todo["item_type"] }))).toBe("personal");
+    expect(classifyTodoDetailTemplate(baseTodo({ item_type: "future" as Todo["item_type"], origin: "conv-1" }))).toBe("work_goal");
   });
 
   it("keeps a legacy personal item personal when it has a PR or other personal planning fields", () => {

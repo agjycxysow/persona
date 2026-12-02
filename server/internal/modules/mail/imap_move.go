@@ -42,12 +42,23 @@ var (
 	moveUnknown          = moveError{"mail_move_unknown", "move_unknown", http.StatusConflict}
 )
 
+func isGmailAccount(a *MailAccount) bool {
+	if a == nil {
+		return false
+	}
+	if a.Provider == ProviderGmail {
+		return true
+	}
+	host := strings.TrimSpace(a.IMAPHost)
+	return strings.EqualFold(host, "imap.gmail.com") || strings.EqualFold(host, "imap.googlemail.com")
+}
+
 func (s *Service) moveAccount(accountID string, uid uint32, req MoveRequest) (*MailAccount, error) {
 	if accountID == "" || uid == 0 || req.UIDValidity == 0 || req.Mailbox == "" ||
 		(req.To == "") == (req.ToMailbox == "") || strings.ContainsRune(req.Mailbox+req.ToMailbox, 0) {
 		return nil, invalidMove
 	}
-	switch req.To {
+	switch MailboxRole(req.To) {
 	case "", RoleArchive, RoleJunk, RoleTrash, RoleInbox:
 	default:
 		return nil, invalidMove
@@ -55,14 +66,7 @@ func (s *Service) moveAccount(accountID string, uid uint32, req MoveRequest) (*M
 	if sameMailbox(req.Mailbox, req.ToMailbox) {
 		return nil, sameMoveMailbox
 	}
-	a, err := s.account(accountID)
-	if err != nil {
-		return nil, err
-	}
-	if req.To == RoleArchive && (a.Provider == ProviderGmail || strings.EqualFold(a.IMAPHost, "imap.gmail.com")) {
-		return nil, moveGmailArchive
-	}
-	return a, nil
+	return s.account(accountID)
 }
 
 // Only INBOX is case-insensitive in IMAP. Preserve the exact name for every other mailbox.
@@ -70,9 +74,39 @@ func sameMailbox(a, b string) bool {
 	return a == b || strings.EqualFold(a, "INBOX") && strings.EqualFold(b, "INBOX")
 }
 
+func isSelectableMailbox(box *imap.ListData) bool {
+	return !hasAttr(box.Attrs, imap.MailboxAttrNoSelect) && !hasAttr(box.Attrs, imap.MailboxAttrNonExistent)
+}
+
+func selectableMailbox(boxes []*imap.ListData, name string) (*imap.ListData, bool) {
+	for _, box := range boxes {
+		if !isSelectableMailbox(box) {
+			continue
+		}
+		if sameMailbox(name, box.Mailbox) {
+			return box, true
+		}
+	}
+	return nil, false
+}
+
+// gmailAllMail resolves Gmail's All Mail mailbox strictly by the RFC 6154 \All SPECIAL-USE attribute so localized
+// All Mail names work without ever falling back to a user-created "Archive" label.
+func gmailAllMail(boxes []*imap.ListData) (string, bool) {
+	for _, box := range boxes {
+		if !isSelectableMailbox(box) {
+			continue
+		}
+		if hasAttr(box.Attrs, imap.MailboxAttrAll) {
+			return box.Mailbox, true
+		}
+	}
+	return "", false
+}
+
 func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 	var attr imap.MailboxAttr
-	switch req.To {
+	switch MailboxRole(req.To) {
 	case RoleArchive:
 		attr = imap.MailboxAttrArchive
 	case RoleJunk:
@@ -82,7 +116,7 @@ func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 	}
 	var fallback string
 	for _, box := range boxes {
-		if hasAttr(box.Attrs, imap.MailboxAttrNoSelect) || hasAttr(box.Attrs, imap.MailboxAttrNonExistent) {
+		if !isSelectableMailbox(box) {
 			continue
 		}
 		if req.ToMailbox != "" {
@@ -94,7 +128,7 @@ func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 		if attr != "" && hasAttr(box.Attrs, attr) {
 			return box.Mailbox, nil
 		}
-		if fallback == "" && roleOf(box.Mailbox, box.Attrs) == req.To {
+		if fallback == "" && roleOf(box.Mailbox, box.Attrs) == MailboxRole(req.To) {
 			fallback = box.Mailbox
 		}
 	}
@@ -102,6 +136,30 @@ func moveDestination(boxes []*imap.ListData, req MoveRequest) (string, error) {
 		return fallback, nil
 	}
 	return "", moveMailboxMissing
+}
+
+func resolveMoveDestination(boxes []*imap.ListData, source *imap.ListData, req MoveRequest, gmail bool) (string, error) {
+	if gmail && MailboxRole(req.To) == RoleArchive {
+		dest, ok := gmailAllMail(boxes)
+		if hasAttr(source.Attrs, imap.MailboxAttrAll) || (ok && sameMailbox(source.Mailbox, dest)) {
+			return "", sameMoveMailbox
+		}
+		if !sameMailbox(source.Mailbox, "INBOX") {
+			return "", moveGmailArchive
+		}
+		if !ok {
+			return "", moveMailboxMissing
+		}
+		return dest, nil
+	}
+	destination, err := moveDestination(boxes, req)
+	if err != nil {
+		return "", err
+	}
+	if sameMailbox(source.Mailbox, destination) {
+		return "", sameMoveMailbox
+	}
+	return destination, nil
 }
 
 func moveCapabilities(c *imapclient.Client) (imap.CapSet, error) {
@@ -117,24 +175,21 @@ func moveCapabilities(c *imapclient.Client) (imap.CapSet, error) {
 
 // checkMove runs on the same selected connection as the write. For an approval preview it examines the mailbox
 // read-only and only fetches the envelope needed to show the owner which message will move.
-func checkMove(c *imapclient.Client, caps imap.CapSet, uid uint32, req MoveRequest, preview bool) (destination, subject string, err error) {
+func checkMove(c *imapclient.Client, caps imap.CapSet, gmail bool, uid uint32, req MoveRequest, preview bool) (destination, subject string, err error) {
 	boxes, err := c.List("", "*", listOptions(caps, nil)).Collect()
 	if err != nil {
 		return "", "", failedAt("list move destinations", err)
 	}
 	// Require a name from LIST so an alternate spelling accepted by SELECT cannot bypass the same-mailbox check.
-	source, err := moveDestination(boxes, MoveRequest{ToMailbox: req.Mailbox})
+	source, ok := selectableMailbox(boxes, req.Mailbox)
+	if !ok {
+		return "", "", moveMailboxMissing
+	}
+	destination, err = resolveMoveDestination(boxes, source, req, gmail)
 	if err != nil {
 		return "", "", err
 	}
-	destination, err = moveDestination(boxes, req)
-	if err != nil {
-		return "", "", err
-	}
-	if sameMailbox(source, destination) {
-		return "", "", sameMoveMailbox
-	}
-	selected, err := c.Select(source, &imap.SelectOptions{ReadOnly: preview}).Wait()
+	selected, err := c.Select(source.Mailbox, &imap.SelectOptions{ReadOnly: preview}).Wait()
 	if err != nil {
 		return "", "", failedAt("select move source", err)
 	}
@@ -170,7 +225,7 @@ func (s *Service) moveMessage(ctx context.Context, accountID string, uid uint32,
 		if err != nil {
 			return err
 		}
-		dest, _, err := checkMove(c, caps, uid, req, false)
+		dest, _, err := checkMove(c, caps, isGmailAccount(a), uid, req, false)
 		if err != nil {
 			return err
 		}

@@ -96,6 +96,57 @@ class NeedsYouAutoOpenSettingTest {
         assertFalse(prefs().contains("needs_you_auto_open"))
     }
 
+    @Test fun returnKeySendsDefaultsOffPersistsOnRemovesOptInOnOffAndHandlesCorruptStorage() {
+        val fresh = AppStyleStore(rule.activity)
+        assertFalse(fresh.returnKeySends.value)
+        assertFalse(prefs().contains("return_key_sends"))
+
+        fresh.setReturnKeySends(true)
+        assertTrue(fresh.returnKeySends.value)
+        assertTrue(AppStyleStore(rule.activity).returnKeySends.value)
+
+        fresh.setReturnKeySends(false)
+        assertFalse(fresh.returnKeySends.value)
+        assertFalse("turning off clears stored opt-in", prefs().contains("return_key_sends"))
+        assertFalse(AppStyleStore(rule.activity).returnKeySends.value)
+
+        prefs().edit().putString("return_key_sends", "not-a-boolean").commit()
+        assertFalse(AppStyleStore(rule.activity).returnKeySends.value)
+    }
+
+    @Test fun appearanceSettingsReturnKeySendsToggleUpdatesPreferenceAcrossAllThreeStyles() {
+        val store = AppStyleStore(rule.activity)
+        var style by mutableStateOf(AppStyle.Glass)
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(style = style, reduceMotion = true) {
+                    AppearanceSettings()
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        for (s in AppStyle.entries) {
+            rule.runOnIdle { style = s }
+            rule.waitForIdle()
+            rule.onNodeWithText("Return Key Sends").assertExists()
+            rule.onNodeWithText("Send with Return; Shift-Return starts a new line").assertExists()
+            rule.onNodeWithTag("settings-return-key-sends").assertIsOff()
+        }
+
+        rule.onNodeWithTag("settings-return-key-sends").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings-return-key-sends").assertIsOn()
+        assertTrue(store.returnKeySends.value)
+        assertTrue(AppStyleStore(rule.activity).returnKeySends.value)
+
+        rule.onNodeWithTag("settings-return-key-sends").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings-return-key-sends").assertIsOff()
+        assertFalse(store.returnKeySends.value)
+        assertFalse(prefs().contains("return_key_sends"))
+    }
+
     @Test fun settingsHomeSearchFindsAppearanceAndAssistantProfileByNewAliases() {
         val services = demoSettingsServices(rule.activity.resources).copy(demo = false)
         var query by mutableStateOf("")
@@ -127,6 +178,14 @@ class NeedsYouAutoOpenSettingTest {
         }
 
         rule.runOnIdle { query = "Needs you" }
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithText("Appearance").fetchSemanticsNodes().isNotEmpty())
+
+        rule.runOnIdle { query = "return enter" }
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithText("Appearance").fetchSemanticsNodes().isNotEmpty())
+
+        rule.runOnIdle { query = "keyboard send" }
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithText("Appearance").fetchSemanticsNodes().isNotEmpty())
 

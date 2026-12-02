@@ -118,7 +118,7 @@ describe("repo-gate presentation helpers (#15757, #17938)", () => {
     ).toBe("Repos 2/2 ready");
 
     const multiBlocked = {
-      state: "blocked_ci",
+      state: "blocked_ci" as const,
       target_count: 3,
       ready_count: 2,
       reference_count: 1,

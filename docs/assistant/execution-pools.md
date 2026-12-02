@@ -5,9 +5,24 @@ An **execution pool** bundles member computers, one or more ordered `ExecutionSp
 one stable pool ID. It builds directly on [Execution spec](execution-spec.md) (`proto.ExecutionSpec`, managed
 channels, and `execDecl.judge`).
 
-Server code: `server/internal/proto/execpool.go` (contract), `server/internal/assistant/execution_pools.go` (storage,
-and ledger), `execution_pools_resolve.go` (cross-machine resolver, sticky affinity, and
-`task_plan` hook), `execution_pools_routes.go` (HTTP routes).
+Server code: `server/internal/proto/execpool.go` (contract), `server/internal/execpoolhost` (seam),
+`server/internal/assistant/execpool_layer.go` (core glue), and `server/internal/modules/execution-pools`
+(`pools.go` storage and ledger, `resolve.go` cross-machine resolver, reservations, admission cap and `task_plan` hook,
+`routes.go` HTTP routes, `topology.go` zones and project routes).
+
+## Off by default: the execution-pools module
+
+Pools are the opt-in built-in module `execution-pools` (`server/internal/modules/execution-pools`,
+`modapi.OptInModules`; docs/architecture/core-and-modules.md "The switch"). A new hub runs without it: the model
+configuration alone decides what an Agent runs on. The owner turns it on with the `modules` setting
+(`{"enabled": ["execution-pools"]}` through `persona_settings`); like every module switch it applies at the next
+manager start. A hub that already had saved pools keeps the module on.
+
+While the module is off (`server/internal/assistant/execpool_layer.go`): every route below answers 404, `execution.pool_resolve` and
+`execution.pool_reserve` are refused, a `task_plan` step or Agent start naming a `pool` fails with "Execution pools are
+off", no pool caps admission, and the hello leaves out `execution_pools` and `execution_pool_reserve`, so the web app
+hides the pools card. The saved pools, their state and the ledger stay stored and return when the module is back on.
+The entity link routes are the core's and stay.
 
 ## Kinds and membership
 

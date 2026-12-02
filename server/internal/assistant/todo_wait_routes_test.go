@@ -17,6 +17,7 @@ import (
 // parked rows and omit it on non-waiting rows (#16168).
 func TestTodosRoutesEmitTypedWait(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Second)
 		sentAt := now.Add(-20 * time.Minute)
@@ -134,7 +135,7 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 		{
 			Todo: Todo{ID: "t1", Title: "Deploy release"},
 			ActiveBlockers: []assistantwire.TodoActiveBlocker{
-				{ID: "b1", Kind: assistantwire.TodoActiveBlockerKindExternalPR, TargetRef: "https://github.com/example/app/pull/77", State: assistantwire.TodoBlockerStateActive},
+				{ID: "b1", Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/app/pull/77", State: assistantwire.TodoBlockerStateActive},
 			},
 		},
 		{
@@ -160,7 +161,7 @@ func TestActiveBlockerWaitEmitsTypedTodoWait(t *testing.T) {
 		waits[1].WaitingOn != "Upstream CDN rollout" {
 		t.Fatalf("unexpected external blocker wait: %+v", waits[1])
 	}
-	if line := views[1].Line; line == nil || line.Key != assistantwire.TodoLineKeyParked ||
+	if line := views[1].Line; !line.HasKey(assistantwire.TodoLineKeyParked) ||
 		line.Args[assistantwire.TodoLineArgReason] != "Upstream CDN rollout" || line.Args["remaining"] != "1" {
 		t.Fatalf("external blocker did not send a target and separate count: %+v", line)
 	}

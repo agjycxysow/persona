@@ -16,9 +16,11 @@ enum PersonaHostApp: ModuleHost {
     typealias SettingsInfo = SettingsEntry
 
     /// What a module's shell page shares with the assistant's own pages (`ModuleSlot.shellPlaces`): a new conversation's
-    /// launcher, model, mode and effort as picked in the shell composer, whether a start is under way, and how to start one.
+    /// launcher, model, mode and effort as picked in the shell composer, whether a start is under way, how to start one,
+    /// and the page's own first message that did not start one.
     struct ShellContext {
-        /// A conversation is being started.
+        /// A conversation is being started, or the page's own first message did not start one (`failed`): the page's
+        /// composer sends nothing.
         var disabled: Bool
         @Binding var launcher: String?
         @Binding var launcherModel: String?
@@ -26,6 +28,11 @@ enum PersonaHostApp: ModuleHost {
         @Binding var effort: String
         /// Starts a conversation in the page's space with the message.
         var send: (String, [ImagePayload]) -> Void
+        /// The page's own first message whose start failed (`FailedStart`, #19500), drawn over its composer as Persona's
+        /// page draws its own, with Resend and Delete; nil when there is none.
+        var failed: FailedStart.Message? = nil
+        var resend: () -> Void = {}
+        var delete: () -> Void = {}
     }
 
     /// Where a module's views go, each in one slot.
@@ -114,6 +121,9 @@ enum Modules {
         #endif
         #if PERSONA_MODULE_VOICE
         list.append(VoiceModule())
+        #endif
+        #if PERSONA_MODULE_WEEKLY_REVIEW
+        list.append(WeeklyReviewModule())
         #endif
         return list
     }

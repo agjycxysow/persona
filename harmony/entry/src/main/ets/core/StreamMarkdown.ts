@@ -1,4 +1,4 @@
-import { MarkdownBlock, parseMarkdown } from './Markdown';
+import { MarkdownBlock, MarkdownInline, MarkdownTableRow, parseMarkdown } from './Markdown';
 
 export interface StreamChunkSplit {
   done: string[];
@@ -159,6 +159,40 @@ export function fastTextHash(value: string): string {
   return hash.toString(36) + ':' + String(value.length);
 }
 
+/** Deterministic content key for nested inline Markdown nodes (prevents ForEach from skipping streaming/recycled spans). */
+export function inlineNodeContentKey(node: MarkdownInline): string {
+  if (!node.children.length) {
+    return node.kind + ':' + node.url + ':' + fastTextHash(node.source || node.text);
+  }
+  const childSig = node.children.map((child: MarkdownInline) => inlineNodeContentKey(child)).join(',');
+  return node.kind + ':' + node.url + ':' + fastTextHash((node.source || node.text) + '\u001f' + childSig);
+}
+
+/** Deterministic content key for nested quote/list Markdown blocks inside Repeat-reused containers. */
+export function markdownBlockContentKey(block: MarkdownBlock): string {
+  if (block.source) {
+    return block.kind + ':' + block.marker + ':' + block.language + ':' + fastTextHash(block.source);
+  }
+  const inlineSig = block.inlines.map((n: MarkdownInline) => inlineNodeContentKey(n)).join('|');
+  const childSig = block.children.map((c: MarkdownBlock) => markdownBlockContentKey(c)).join('|');
+  const itemSig = block.items.map((item: MarkdownBlock) => markdownBlockContentKey(item)).join('|');
+  const rowSig = block.rows.map((r: MarkdownTableRow) => markdownTableRowKey(r)).join('|');
+  return block.kind + ':' + block.marker + ':' + block.language + ':' +
+    fastTextHash([block.text, inlineSig, childSig, itemSig, rowSig].join('\u001e'));
+}
+
+export function markdownTableCellKey(cell: MarkdownInline[]): string {
+  return fastTextHash(cell.map((n: MarkdownInline) => inlineNodeContentKey(n)).join('|'));
+}
+
+export function markdownTableRowKey(row: MarkdownTableRow): string {
+  return (row.header ? 'h:' : 'b:') + fastTextHash(row.cells.map((cell: MarkdownInline[]) => markdownTableCellKey(cell)).join('||'));
+}
+
+export function isMarkdownMessageReplacement(prevText: string, nextText: string): boolean {
+  return prevText.length > 0 && !nextText.startsWith(prevText);
+}
+
 class CachedChunk {
   source: string;
   entries: KeyedMarkdownBlock[];
@@ -168,10 +202,14 @@ class CachedChunk {
   }
 }
 
-function keyedBlocks(prefix: string, blocks: MarkdownBlock[]): KeyedMarkdownBlock[] {
+function keyedBlocks(prefix: string, blocks: MarkdownBlock[], includeHash: boolean = true): KeyedMarkdownBlock[] {
   const result: KeyedMarkdownBlock[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+    if (!includeHash) {
+      result.push({ key: prefix + '.' + String(i) + '.' + block.kind, block: block });
+      continue;
+    }
     const body = block.source || block.text || '';
     result.push({ key: prefix + '.' + String(i) + '.' + block.kind + '.' + fastTextHash(body), block: block });
   }
@@ -221,7 +259,7 @@ export class IncrementalMarkdownCache {
       this.tailSource = split.tail;
       if (split.tail) {
         this.parseCountValue++;
-        this.tailEntries = keyedBlocks('t' + String(nextDone.length), parseMarkdown(split.tail));
+        this.tailEntries = keyedBlocks('t' + String(nextDone.length), parseMarkdown(split.tail), false);
       } else {
         this.tailEntries = [];
       }

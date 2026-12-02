@@ -24,10 +24,10 @@ func TestAttachmentDownloadRangeAndIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(message.Attachments) != 1 || message.Attachments[0].ID == "" || message.Attachments[0].Size != 10 {
+	if len(message.Attachments) != 1 || message.Attachments[0].ID.String() == "" || message.Attachments[0].Size != 10 {
 		t.Fatalf("attachments: %+v", message.Attachments)
 	}
-	path := "/api/v1/mail/messages/acc_test/" + itoa(uid) + "/attachments/" + message.Attachments[0].ID + "?mailbox=INBOX"
+	path := "/api/v1/mail/messages/acc_test/" + itoa(uid) + "/attachments/" + message.Attachments[0].ID.String() + "?mailbox=INBOX"
 	for _, test := range []struct {
 		rangeHeader        string
 		status             int
@@ -50,7 +50,7 @@ func TestAttachmentDownloadRangeAndIdentity(t *testing.T) {
 	}
 	for _, invalidPath := range []string{
 		strings.Replace(path, "acc_test", "missing", 1),
-		strings.Replace(path, message.Attachments[0].ID, "1-"+strings.Repeat("0", 64), 1),
+		strings.Replace(path, message.Attachments[0].ID.String(), "1-"+strings.Repeat("0", 64), 1),
 	} {
 		response := httptest.NewRecorder()
 		service.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, invalidPath, nil))
@@ -59,7 +59,7 @@ func TestAttachmentDownloadRangeAndIdentity(t *testing.T) {
 		}
 	}
 	again, err := service.GetMessage(context.Background(), "acc_test", uid, "INBOX")
-	if err != nil || again.Seen || again.Attachments[0].ID != message.Attachments[0].ID {
+	if err != nil || again.Seen || again.Attachments[0].ID.String() != message.Attachments[0].ID.String() {
 		t.Fatalf("download changed flags or identity: %+v %v", again, err)
 	}
 }
@@ -88,30 +88,30 @@ func TestFetchAttachmentForSaving(t *testing.T) {
 	}
 	pdf := msg.Attachments[1]
 	for _, a := range msg.Attachments {
-		if !strings.Contains(out, " id="+a.ID+"\n") {
+		if !strings.Contains(out, " id="+a.ID.String()+"\n") {
 			t.Fatalf("mail_read does not list the id of %s:\n%s", a.Filename, out)
 		}
 	}
-	if !strings.Contains(out, "- statement.pdf (application/pdf, 10 bytes) id="+pdf.ID+"\n") {
+	if !strings.Contains(out, "- statement.pdf (application/pdf, 10 bytes) id="+pdf.ID.String()+"\n") {
 		t.Fatalf("mail_read:\n%s", out)
 	}
 
-	a, data, err := service.FetchAttachment(ctx, "acc_test", uid, "", pdf.ID, MaxSavedAttachment)
+	a, data, err := service.FetchAttachment(ctx, "acc_test", uid, "", pdf.ID.String(), MaxSavedAttachment)
 	if err != nil || string(data) != "0123456789" || a.Filename != "statement.pdf" || a.Mime != "application/pdf" || a.Size != 10 {
 		t.Fatalf("fetch: %+v %q %v", a, data, err)
 	}
-	if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", pdf.ID, 9); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
+	if _, data, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", pdf.ID.String(), 9); !errors.Is(err, ErrAttachmentTooLarge) || data != nil {
 		t.Fatalf("over the limit: %q %v", data, err)
 	}
-	for _, id := range []string{msg.Attachments[0].ID[:10], "2-" + strings.Repeat("0", 64), "../1"} {
+	for _, id := range []string{msg.Attachments[0].ID.String()[:10], "2-" + strings.Repeat("0", 64), "../1"} {
 		if _, _, err := service.FetchAttachment(ctx, "acc_test", uid, "INBOX", id, MaxSavedAttachment); err == nil {
 			t.Fatalf("id %q fetched", id)
 		}
 	}
-	if _, _, err := service.FetchAttachment(ctx, "missing", uid, "INBOX", pdf.ID, MaxSavedAttachment); err == nil {
+	if _, _, err := service.FetchAttachment(ctx, "missing", uid, "INBOX", pdf.ID.String(), MaxSavedAttachment); err == nil {
 		t.Fatal("unknown account fetched")
 	}
-	if _, _, err := service.FetchAttachment(ctx, "acc_test", 0, "INBOX", pdf.ID, MaxSavedAttachment); err == nil {
+	if _, _, err := service.FetchAttachment(ctx, "acc_test", 0, "INBOX", pdf.ID.String(), MaxSavedAttachment); err == nil {
 		t.Fatal("uid 0 fetched")
 	}
 	if again, err := service.GetMessage(ctx, "acc_test", uid, "INBOX"); err != nil || again.Seen {

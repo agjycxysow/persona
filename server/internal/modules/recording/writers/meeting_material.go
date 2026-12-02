@@ -71,7 +71,7 @@ func (e *engine) MeetingMaterial(rawID, question string) (MeetingMaterial, error
 			m.Asks = append(m.Asks, a)
 		}
 	}
-	m.Photos = latestPhotos(e.PhotoTexts(r.ID), materialPhotoRunes)
+	m.Photos = latestPhotos(e.PhotoTexts(string(r.ID)), materialPhotoRunes)
 	if m.EarlierAvailable {
 		m.Earlier = e.earlierMeetings(&r, question)
 	}
@@ -156,13 +156,13 @@ func (e *engine) earlierMeetings(r *Recording, question string) []EarlierMeeting
 		if o.ID == r.ID || !o.IsMeeting() || !o.MarkedNotPrivate() {
 			continue
 		}
-		mins, err := e.Store.ReadMinutes(o.ID)
+		mins, err := e.Store.ReadMinutes(string(o.ID))
 		if err != nil {
 			continue
 		}
 		minutesSpanOf(mins, o, zone)
 		// Named by its minutes only: the recording's name may be the summary's title, made from the transcript.
-		em := EarlierMeeting{ID: o.ID, Name: cmp.Or(mins.Title, mins.When), When: mins.When, Start: mins.Start, End: mins.End,
+		em := EarlierMeeting{ID: string(o.ID), Name: cmp.Or(mins.Title, mins.When), When: mins.When, Start: mins.Start, End: mins.End,
 			Minutes:  materialMinutes(mins),
 			Projects: e.materialProjects(o.Projects)}
 		all = append(all, ranked{m: em, score: here.score(&em), r: o})

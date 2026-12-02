@@ -196,6 +196,6 @@ export struct PersonaSectionLabel {
       }
     }
     .width('100%')
-    .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceS, bottom: Tokens.spaceXs })
+    .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs, top: Tokens.spaceSm, bottom: Tokens.spaceSm })
   }
 }

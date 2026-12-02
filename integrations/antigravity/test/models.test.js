@@ -560,12 +560,12 @@ test('a discovery that times out reports an expired sign-in', async (t) => {
 
 // #11106: discoveries that keep timing out back off, doubling the wait; one that answers brings the usual pace back.
 test('periodic discovery backs off while it keeps timing out', { timeout: 30_000 }, async (t) => {
-  const { catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogEveryMs: 250, catalogMaxMs: 10_000 })
-  await until('startup discovery finishes', () => modelsCalls().length === 1)
+  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogEveryMs: 1000, catalogMaxMs: 10_000 })
+  await until('startup discovery finishes', () => modelsCalls().length === 1 && n.last('runtime.launchers')?.launchers[0].models.length === entries.length)
   catalog({ hang: true })
   await until('four periodic discoveries', () => modelsCalls().length >= 5, 20_000)
   const at = modelsCalls()
-  // at[0] is the start's own discovery; each periodic one that times out doubles the next wait (250, 500, 1000, 2000 ms).
+  // at[0] is the start's own discovery; each periodic one that times out doubles the next wait (1s, 2s, 4s, 8s).
   const gaps = [at[2] - at[1], at[3] - at[2], at[4] - at[3]]
   assert.ok(gaps[1] > gaps[0] * 1.4 && gaps[2] > gaps[1] * 1.4, `gaps grow: ${gaps.join(', ')}`)
   catalog({ models: entries })
@@ -573,7 +573,7 @@ test('periodic discovery backs off while it keeps timing out', { timeout: 30_000
   await until('a discovery answers', () => modelsCalls().length > before, 20_000)
   await until('the usual pace again', () => modelsCalls().length >= before + 2, 20_000)
   const after = modelsCalls()
-  assert.ok(after.at(-1) - after.at(-2) < 1000, `back to every 250 ms: ${after.at(-1) - after.at(-2)} ms`)
+  assert.ok(after.at(-1) - after.at(-2) < 1500, `back to every 1000 ms: ${after.at(-1) - after.at(-2)} ms`)
 })
 
 test('default runtime discovers models once at startup and refreshes on demand without periodic background polling', async (t) => {
@@ -976,5 +976,158 @@ test('older agy without session/set_mode (-32601) still rejects auto instead of 
   await assert.rejects(
     f.n.peer.call('session.start', { cwd: f.home, permission_mode: 'auto' }),
     /too old to switch to the "auto" mode.*Please update agy/,
+  )
+})
+
+const orchEntries = [
+  { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+  { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+  { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+  { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+  { modelId: 'gemini-4-argon-xhigh', name: 'Gemini 4 Argon (XHigh)' },
+  { modelId: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+  { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+  { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+  { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+  { modelId: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+]
+
+test('mapModels marks Orchestrator models with empty efforts and family default planner/executor (#18756)', () => {
+  const mapped = mapModels(orchEntries)
+  const neon = mapped.find((m) => m.id === 'gemini-pro-orchestrator-neon')
+  const carbon = mapped.find((m) => m.id === 'gemini-pro-orchestrator')
+  const argon = mapped.find((m) => m.id === 'gemini-pro-orchestrator-argon')
+  assert.deepEqual(neon?.efforts, [])
+  assert.equal(neon?.default_effort, undefined)
+  assert.deepEqual(neon?.orchestrator, {
+    default_planner: 'gemini-4-neon-high',
+    default_executor: 'gemini-4-hydrogen-high',
+  })
+  assert.deepEqual(carbon?.orchestrator, {
+    default_planner: 'gemini-4-carbon-high',
+    default_executor: 'gemini-4-hydrogen-high',
+  })
+  assert.deepEqual(argon?.orchestrator, {
+    default_planner: 'gemini-4-argon-xhigh',
+    default_executor: 'gemini-4-hydrogen-high',
+  })
+})
+
+test('session.start accepts Orchestrator model without orchestrator override and skips thought_level (#18756)', async (t) => {
+  const f = await fixture(t, { noStart: true })
+  f.catalog({ models: orchEntries })
+  f.settings({ model: 'Gemini 4 Neon (High)', agentMode: 'default' })
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.home,
+    model: 'gemini-pro-orchestrator-neon',
+    effort: 'high',
+  })
+  assert.equal(session.model, 'gemini-pro-orchestrator-neon')
+  assert.equal(session.effort, undefined)
+  assert.equal(
+    f.calls().some((c) => c.method === 'session/set_config_option' && c.params?.configId === 'thought_level'),
+    false,
+  )
+})
+
+test('session.start succeeds when orchestrator matches settings.json by ID or display name (#18756)', async (t) => {
+  const f = await fixture(t, { noStart: true })
+  f.catalog({ models: orchEntries })
+  f.settings({
+    model: 'Gemini 4 Neon (High)',
+    agentMode: 'default',
+    orchestrator: {
+      planner: 'Gemini 4 Neon (XHigh)',
+      executor: 'Gemini 4 Hydrogen (Medium)',
+    },
+  })
+  const first = await f.n.peer.call('session.start', {
+    cwd: f.home,
+    model: 'gemini-pro-orchestrator-neon',
+    orchestrator: { planner: 'gemini-4-neon-xhigh', executor: 'gemini-4-hydrogen-medium' },
+  })
+  assert.equal(first.session.model, 'gemini-pro-orchestrator-neon')
+
+  const second = await f.n.peer.call('session.start', {
+    cwd: f.home,
+    model: 'gemini-pro-orchestrator-neon',
+    orchestrator: { planner: 'Gemini 4 Neon (XHigh)', executor: 'Gemini 4 Hydrogen (Medium)' },
+  })
+  assert.equal(second.session.model, 'gemini-pro-orchestrator-neon')
+})
+
+test('session.start fails closed on mismatched ACP orchestrator override and closes aborted session (#18756)', async (t) => {
+  const f = await fixture(t, { noStart: true })
+  f.catalog({ models: orchEntries })
+  f.settings({
+    model: 'Gemini 4 Neon (High)',
+    agentMode: 'default',
+    orchestrator: { planner: 'Gemini 4 Neon (High)', executor: 'Gemini 4 Hydrogen (High)' },
+  })
+  await assert.rejects(
+    f.n.peer.call('session.start', {
+      cwd: f.home,
+      model: 'gemini-pro-orchestrator-neon',
+      orchestrator: { planner: 'gemini-4-neon-xhigh', executor: 'gemini-4-hydrogen-high' },
+    }),
+    (err) => err?.code === 'orchestrator_override_unsupported' && /ACP does not support per-session Orchestrator/.test(err.message),
+  )
+  assert.equal(f.calls().some((c) => c.method === 'session/close'), true)
+  assert.equal(f.n.last('runtime.sessions')?.sessions?.length ?? 0, 0)
+})
+
+test('session.modes rolls back model and persisted .persona-model when ACP orchestrator override is unsupported (#18756)', async (t) => {
+  const f = await fixture(t, { noStart: true })
+  f.catalog({ models: orchEntries })
+  f.settings({
+    model: 'Gemini 4 Neon (High)',
+    agentMode: 'default',
+    orchestrator: { planner: 'Gemini 4 Neon (High)', executor: 'Gemini 4 Hydrogen (High)' },
+  })
+  const rawId = '11111111-2222-3333-4444-555555555555'
+  mkdirSync(join(f.home, 'settings', 'brain', rawId), { recursive: true })
+  const { session } = await f.n.peer.call('session.start', {
+    cwd: f.home,
+    model: 'gemini-4-neon-medium',
+  })
+  const modelFile = join(f.home, 'settings', 'brain', session.session_id.replace(/^agy-/, ''), '.persona-model')
+  assert.equal(readFileSync(modelFile, 'utf8').trim(), 'gemini-4-neon-medium')
+
+  await assert.rejects(
+    f.n.peer.call('session.modes', {
+      session_id: session.session_id,
+      model: 'gemini-pro-orchestrator-neon',
+      orchestrator: { planner: 'gemini-4-argon-xhigh', executor: 'gemini-4-hydrogen-high' },
+    }),
+    (err) => err?.code === 'orchestrator_override_unsupported',
+  )
+  await until(
+    'rolled back model published in runtime.sessions',
+    () => f.n.last('runtime.sessions')?.sessions?.find((s) => s.session_id === session.session_id)?.model === 'gemini-4-neon-medium',
+  )
+  assert.equal(readFileSync(modelFile, 'utf8').trim(), 'gemini-4-neon-medium')
+  const setModels = f.calls().filter((c) => c.method === 'session/set_model').map((c) => c.params?.modelId)
+  assert.equal(setModels.at(-1), 'gemini-4-neon-medium')
+})
+
+test('recursive orchestrator planner or executor model fails closed with invalid_orchestrator_model (#18756)', async (t) => {
+  const f = await fixture(t, { noStart: true })
+  f.catalog({ models: orchEntries })
+  f.settings({ model: 'Gemini 4 Neon (High)', agentMode: 'default' })
+  await assert.rejects(
+    f.n.peer.call('session.start', {
+      cwd: f.home,
+      model: 'gemini-pro-orchestrator-neon',
+      orchestrator: { planner: 'gemini-pro-orchestrator-neon' },
+    }),
+    (err) => err?.code === 'invalid_orchestrator_model' && /cannot be an Orchestrator model/.test(err.message),
+  )
+  await assert.rejects(
+    f.n.peer.call('session.start', {
+      cwd: f.home,
+      model: 'gemini-pro-orchestrator-neon',
+      orchestrator: { executor: 'Orchestrator (Carbon)' },
+    }),
+    (err) => err?.code === 'invalid_orchestrator_model' && /cannot be an Orchestrator model/.test(err.message),
   )
 })

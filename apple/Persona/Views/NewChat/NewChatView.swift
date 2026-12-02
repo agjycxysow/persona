@@ -91,6 +91,8 @@ struct NewChatView: View {
     @State private var defaultLauncher = ""
     /// Model Settings › New Agent's model: what runs with no pick when its launcher does.
     @State private var configuredModel = ""
+    @State private var configuredOrchestrator: OrchestratorConfig? = nil
+    @State private var orchestrator: OrchestratorConfig? = nil
     @State private var mode = ""   // "" = whatever the launcher uses
     /// The mode picked for a launcher that takes its own modes, not Claude Code's (`StartModes.limited`: Paseo's Grok,
     /// OpenCode or Codex): Allow Everything or its own, picked on this sheet and never remembered. The remembered `mode`
@@ -183,10 +185,11 @@ struct NewChatView: View {
 
     /// The launcher runs Codex: it starts with its first message (Codex makes the thread then) and the start waits for it.
     private var codex: Bool { launchers.first(where: { $0.name == runLauncher })?.isCodex == true }
-    /// The launcher runs omp (docs/integrations/omp.md): no modes, effort, ultracode or model (`StartModes`), and its
-    /// first message goes with the start, which the node types into omp's command; sent afterwards, a message to an omp
-    /// whose extension has not connected yet is refused, and the first message would be lost.
-    private var omp: Bool { runEntry?.isOmp == true }
+    /// The launcher starts omp natively (`Launcher.startsOmp`, docs/integrations/omp.md "Starting from the apps"): no modes,
+    /// effort or ultracode (`StartModes`), the model picked for it if any (#11964), and its first message goes with the
+    /// start, which the node types into omp's command; sent afterwards, a message to an omp whose extension has not
+    /// connected yet is refused, and the first message would be lost.
+    private var omp: Bool { runEntry?.startsOmp == true }
     /// The first message goes with the start, as text only: a Codex's or an omp's.
     private var inlineFirst: Bool { codex || omp }
 
@@ -208,14 +211,50 @@ struct NewChatView: View {
     private var modelsLoading: Bool { modelList.key == modelKey && modelList.loading }
     private var modelsError: String? { modelList.key == modelKey ? modelList.error : nil }
 
+    private var followsModelSettings: Bool {
+        unifiedModels && runLauncher == defaultLauncher && (launcher.isEmpty || runEntry?.startsOmp != true)
+    }
+
     private var startModelChoice: LauncherModelChoice {
-        let followsModelSettings = unifiedModels && runLauncher == defaultLauncher && (launcher.isEmpty || runEntry?.startsOmp != true)
         return LauncherModelChoice(list: models ?? LauncherModels(agent: startAgent, models: []),
                                    picked: pickedModel, configured: followsModelSettings ? configuredModel : "",
                                    presetDefault: pickedTier != nil, startLauncher: runEntry,
                                    startsInOmpModelHost: machine?.supportsOmpStartModel(host: targetPreset?.host) == true)
     }
     private var modelChoice: LauncherModelChoice? { models == nil ? nil : startModelChoice }
+
+    private var activeOrchestratorModelID: String {
+        let picked = pickedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !picked.isEmpty { return picked }
+        if followsModelSettings && !configuredModel.isEmpty { return configuredModel }
+        return models?.models.first(where: \.isDefault)?.id ?? ""
+    }
+
+    private var isOrchestratorActive: Bool {
+        startAgent == "agy" && OrchestratorModelLogic.isOrchestratorModelID(activeOrchestratorModelID)
+    }
+
+    private var sentOrchestrator: OrchestratorConfig? {
+        isOrchestratorActive ? orchestrator?.normalized() : nil
+    }
+
+    private var orchestratorDefaults: OrchestratorConfig? {
+        OrchestratorModelLogic.resolveRoleDefaults(
+            models: models?.models ?? [],
+            selectedModel: activeOrchestratorModelID,
+            inherited: followsModelSettings ? (configuredOrchestrator ?? model.launcherDefaults[ref]?.orchestrator) : nil,
+            localDefault: models?.localDefault?.orchestrator
+        )
+    }
+
+    private var orchestratorValidationProblems: [String] {
+        guard isOrchestratorActive else { return [] }
+        return OrchestratorModelLogic.validationProblems(
+            for: orchestrator,
+            selectedModel: activeOrchestratorModelID,
+            models: models?.models ?? []
+        )
+    }
 
     /// Whether this preset needs its model list to check what a start can pass on.
     private func presetNeedsList(_ tier: AgentPreset?) -> Bool {
@@ -230,6 +269,7 @@ struct NewChatView: View {
 
     /// The effort the corresponding start path sends, used to explain a preset field that cannot run.
     private var presetSentEffort: String? {
+        if isOrchestratorActive { return nil }
         if codex { return listsModes ? providerEffortSent : nil }
         return limitedModes ? providerEffortSent : (effort.isEmpty ? nil : effort)
     }
@@ -245,6 +285,9 @@ struct NewChatView: View {
         if let id = tier.effort, !id.isEmpty, presetSentEffort != id {
             omitted.append(String(localized: "Effort \(id) [Agent Preset Compatibility]"))
         }
+        if let tierOrch = tier.orchestrator?.normalized(), (!isOrchestratorActive || sentOrchestrator != tierOrch) {
+            omitted.append(String(localized: "Orchestrator [Agent Preset Compatibility]"))
+        }
         guard !omitted.isEmpty else { return nil }
         return String(localized: "Not used here: \(omitted.joined(separator: " · ")). The launcher or model's own settings apply. [Agent Preset Compatibility]")
     }
@@ -254,7 +297,6 @@ struct NewChatView: View {
 
     /// The `model` the start sends: the pick (from the list or typed), or an ID typed while the list couldn't be read.
     private var sentModel: String? {
-        if omp { return nil } // omp's own config picks its model; the node refuses a start that names one
         if let c = modelChoice { return c.sent }
         return typesWithoutList && ModelID.isValid(pickedModel) ? pickedModel : nil
     }
@@ -280,10 +322,11 @@ struct NewChatView: View {
     private var offersModes: Bool { !StartModes.modes(for: runEntry).isEmpty }
     /// Permissions & Thinking is shown: Claude Code's modes and efforts, or a limited launcher's that has a choice to
     /// make; never a Codex that lists no modes, which keeps its own.
-    private var modesShown: Bool { (!codex || listsModes) && (offersModes || !effortOptions.isEmpty || ultracodeShown) }
+    private var modesShown: Bool { (!codex || listsModes) && (offersModes || (!isOrchestratorActive && !effortOptions.isEmpty) || ultracodeShown) }
     /// The effort a limited launcher's start sends: its pick, when its model lists it.
     private var providerEffortSent: String? {
-        providerEffort.isEmpty || !effortOptions.contains(where: { $0.id == providerEffort }) ? nil : providerEffort
+        guard !isOrchestratorActive else { return nil }
+        return providerEffort.isEmpty || !effortOptions.contains(where: { $0.id == providerEffort }) ? nil : providerEffort
     }
 
     /// What the launcher that will run starts: its model list's agent, else the launcher's; Claude Code by default.
@@ -297,7 +340,7 @@ struct NewChatView: View {
 
     /// The ultracode row (#1307): Claude Code whose effort can be set here, on a hub that has the switch.
     private var ultracodeShown: Bool {
-        !codex && !effortOptions.isEmpty && Ultracode.startOffered(features: model.features(ref.group), agent: startAgent)
+        !codex && !isOrchestratorActive && !effortOptions.isEmpty && Ultracode.startOffered(features: model.features(ref.group), agent: startAgent)
     }
 
     /// Why this computer can't start with it (its Claude Code is known to be too old); nil when it can.
@@ -325,7 +368,7 @@ struct NewChatView: View {
     /// Nothing missing for Start Chat, and the machine's own launchers and directories are in.
     private var ready: Bool {
         machine?.online == true && defaultsFor == machineID && (!cwd.isEmpty || desktopScratch) && (!launcher.isEmpty || unifiedModels)
-            && !codexNeedsMessage && attachmentsHold == nil
+            && !codexNeedsMessage && attachmentsHold == nil && orchestratorValidationProblems.isEmpty
     }
 
     private var codexNeedsMessage: Bool {
@@ -354,6 +397,7 @@ struct NewChatView: View {
         if cwd.isEmpty && !desktopScratch { return String(localized: "Choose a directory first") }
         if launcher.isEmpty && !unifiedModels { return launchers.isEmpty ? String(localized: "This computer has no launchers") : String(localized: "Choose a launcher first") }
         if codexNeedsMessage { return String(localized: "Codex needs a first message") }
+        if let orchError = orchestratorValidationProblems.first { return orchError }
         return attachmentsHold
     }
 
@@ -536,6 +580,19 @@ struct NewChatView: View {
                     }
                     .accessibilityIdentifier("newChat.launcher")
                     if startModelChoice.startAllowsModel || startModelChoice.showsLocked { modelRow }
+                    if isOrchestratorActive {
+                        OrchestratorPickerSection(
+                            value: Binding(
+                                get: { orchestrator },
+                                set: { next in clearPickedTier(); orchestrator = next }
+                            ),
+                            models: models?.models ?? [],
+                            defaults: orchestratorDefaults,
+                            disabled: loading || starting,
+                            showHint: false,
+                            accessibilityPrefix: "newChat.orchestrator"
+                        )
+                    }
                     if let pickedTier {
                         if let problem = presetProblem {
                             Label(problem, systemImage: Theme.Icon.error)
@@ -566,7 +623,7 @@ struct NewChatView: View {
                                 ForEach(StartModes.modes(for: runEntry)) { o in Label(o.title, systemImage: o.symbol).tag(o.id) }
                             } label: { Label { Text("Permission Mode") } icon: { ThemedIcon(Theme.Icon.permissions).foregroundStyle(Theme.accent) } }
                         }
-                        if !effortOptions.isEmpty {
+                        if !isOrchestratorActive && !effortOptions.isEmpty {
                             Picker(selection: effortByHand) {
                                 Text("Use Launcher's").tag("")
                                 ForEach(effortOptions) { o in Label(o.title, systemImage: o.symbol).tag(o.id) }
@@ -802,11 +859,22 @@ struct NewChatView: View {
     }
 
     private var launcherByHand: Binding<String> {
-        Binding(get: { launcher }, set: { clearPickedTier(); launcher = $0 })
+        Binding(get: { launcher }, set: { clearPickedTier(); if launcher != $0 { orchestrator = nil }; launcher = $0 })
     }
 
     private var modelByHand: Binding<String> {
-        Binding(get: { pickedModel }, set: { clearPickedTier(); pickedModel = $0 })
+        Binding(get: { pickedModel }, set: { next in
+            clearPickedTier()
+            pickedModel = next
+            if OrchestratorModelLogic.isOrchestratorModelID(next) {
+                effort = ""
+                providerEffort = ""
+            } else if !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                orchestrator = nil
+            } else if !isOrchestratorActive {
+                orchestrator = nil
+            }
+        })
     }
 
     private var effortByHand: Binding<String> {
@@ -826,9 +894,11 @@ struct NewChatView: View {
     private func pickTier(_ tier: AgentPreset) {
         pickedTier = tier
         launcher = tier.launcher
+        let isOrch = OrchestratorModelLogic.isOrchestratorModelID(tier.model)
         let limited = StartModes.limited(launchers.first { $0.name == tier.launcher })
-        effort = limited ? "" : tier.effort ?? ""
-        providerEffort = limited ? tier.effort ?? "" : ""
+        effort = isOrch || limited ? "" : tier.effort ?? ""
+        providerEffort = isOrch ? "" : (limited ? tier.effort ?? "" : "")
+        orchestrator = isOrch ? tier.orchestrator?.normalized() : nil
         restore(model: tier.model ?? "")
         let expected = modelList.catalogKey(ref, launcher: tier.launcher, host: modelHost)
         presetLoading = presetNeedsList(tier) && (modelList.key != expected || modelsLoading)
@@ -888,6 +958,7 @@ struct NewChatView: View {
     private func apply(_ fill: RecentSetupCard.Fill) {
         pendingFill = nil
         clearPickedTier()
+        orchestrator = nil
         pickedWorkspace = nil
         cwd = fill.cwd
         cwdPicked = !fill.cwd.isEmpty
@@ -1013,6 +1084,7 @@ struct NewChatView: View {
                         ? String(provider.dropFirst("launcher.".count)) : provider
                 } ?? ""
                 configuredModel = purpose.effective.model ?? ""
+                configuredOrchestrator = purpose.effective.orchestrator?.normalized()
                 unifiedModels = true
             } else {
                 // 404: an older hub without model configuration.
@@ -1030,7 +1102,7 @@ struct NewChatView: View {
                 let saved = UserDefaults.standard.string(forKey: "launcher.\(machineID)")
                 mode = UserDefaults.standard.string(forKey: "mode.\(machineID)") ?? ""
                 effort = UserDefaults.standard.string(forKey: "effort.\(machineID)") ?? ""
-                if unifiedModels { launcher = ""; effort = "" }
+                if unifiedModels { launcher = ""; effort = ""; orchestrator = nil }
                 else { launcher = LauncherChoices.initial(saved: saved, in: ls) }
                 if let preset = targetPreset {
                     cwd = preset.cwd
@@ -1071,6 +1143,7 @@ struct NewChatView: View {
         providerMode = ""
         providerEffort = ""
         effort = ""
+        orchestrator = nil
         restoredModel = nil
         defaultsFor = ""
         loading = false
@@ -1081,6 +1154,7 @@ struct NewChatView: View {
             unifiedModels = false
             defaultLauncher = ""
             configuredModel = ""
+            configuredOrchestrator = nil
             purposeGroup = nil
         }
     }
@@ -1181,7 +1255,10 @@ struct NewChatView: View {
                 return
             }
         }
-        if modelList.key != key { pickedModel = "" }
+        if modelList.key != key {
+            pickedModel = ""
+            if restoredModel == nil && pickedTier == nil { orchestrator = nil }
+        }
         // A recent setup's or preset's model, or the machine's (#2134): picked before the list comes, so its efforts show.
         if let r = restoredModel, r.key == key {
             pickedModel = r.id
@@ -1271,9 +1348,10 @@ struct NewChatView: View {
                 let s = try await api.start(.init(machineID: ref.id, cwd: dir, launcher: launcher, prompt: contextBlock == nil ? prompt : outgoing,
                                                   workspaceID: targetPreset?.workspaceID, host: targetPreset?.host,
                                                   permissionMode: listsModes ? StartModes.sent(providerMode, for: runEntry) : nil,
-                                                  effort: listsModes ? providerEffortSent : nil,
+                                                  effort: listsModes && !isOrchestratorActive ? providerEffortSent : nil,
                                                   model: sentModel, tabName: name.isEmpty ? nil : name,
-                                                  nameHint: nameHint ?? (p.isEmpty ? nil : p), todoID: todoID))
+                                                  nameHint: nameHint ?? (p.isEmpty ? nil : p), todoID: todoID,
+                                                  orchestrator: sentOrchestrator))
                 UserDefaults.standard.set(launcher, forKey: "launcher.\(machineID)")
                 UserDefaults.standard.set(cwd, forKey: "cwd.\(machineID)")
                 record(setup)
@@ -1289,10 +1367,11 @@ struct NewChatView: View {
             let s = try await api.start(.init(machineID: ref.id, cwd: dir, launcher: launcher, prompt: nil,
                                               workspaceID: targetPreset?.workspaceID, host: targetPreset?.host,
                                               permissionMode: StartModes.sent(startMode, for: runEntry),
-                                              effort: limitedModes ? providerEffortSent : (effort.isEmpty ? nil : effort),
+                                              effort: isOrchestratorActive ? nil : (limitedModes ? providerEffortSent : (effort.isEmpty ? nil : effort)),
                                               model: sentModel, tabName: name.isEmpty ? nil : name,
                                               async: true, nameHint: nameHint ?? (p.isEmpty ? nil : p), todoID: todoID,
-                                              ultracode: sendsUltracode ? true : nil))
+                                              ultracode: sendsUltracode ? true : nil,
+                                              orchestrator: sentOrchestrator))
             if !unifiedModels {
                 UserDefaults.standard.set(launcher, forKey: "launcher.\(machineID)")
                 // The remembered effort is Claude Code's: a limited launcher's start leaves it as it was (#8261).
@@ -1399,8 +1478,10 @@ struct AgentPresetPicker: View {
     }
 
     private func runs(_ tier: AgentPreset) -> String {
-        let effort = tier.effort.flatMap { $0.isEmpty ? nil : SessionModes.effortLabel($0) ?? $0 }
-        return [tier.launcher, tier.model, effort].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        let isOrch = OrchestratorModelLogic.isOrchestratorModelID(tier.model)
+        let effort = isOrch ? nil : tier.effort.flatMap { $0.isEmpty ? nil : SessionModes.effortLabel($0) ?? $0 }
+        let orch = isOrch ? OrchestratorModelLogic.formatSummary(tier.orchestrator) : nil
+        return [tier.launcher, tier.model, effort, orch].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
     }
 }
 

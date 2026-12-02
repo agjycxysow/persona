@@ -65,9 +65,9 @@ func TestGmailThroughProxy(t *testing.T) {
 	}
 
 	accts, _ := s.ListAccounts()
-	id := accts[0].ID
+	id := accts[0].ID.String()
 	// Only Gmail accounts use the proxy.
-	if _, err := s.ListMessages(context.Background(), ListOptions{AccountID: id}); err != nil {
+	if _, err := s.ListMessages(context.Background(), ListOptions{AccountID: MailAccountID(id)}); err != nil {
 		t.Fatal(err)
 	}
 	if n := atomic.LoadInt32(tunnels); n != 0 {
@@ -78,7 +78,7 @@ func TestGmailThroughProxy(t *testing.T) {
 	s.accts[id].Provider = ProviderGmail
 	s.mu.Unlock()
 	s.dropConn(id)
-	res, err := s.ListMessages(context.Background(), ListOptions{AccountID: id})
+	res, err := s.ListMessages(context.Background(), ListOptions{AccountID: MailAccountID(id)})
 	if err != nil {
 		t.Fatalf("list through proxy: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestGmailThroughProxy(t *testing.T) {
 	// Wrong credentials surface as a proxy error.
 	_ = s.SetGoogleProxy("http://user:nope@" + addr)
 	s.dropConn(id)
-	if _, err := s.ListMessages(context.Background(), ListOptions{AccountID: id}); err == nil || !strings.Contains(err.Error(), "407") {
+	if _, err := s.ListMessages(context.Background(), ListOptions{AccountID: MailAccountID(id)}); err == nil || !strings.Contains(err.Error(), "407") {
 		t.Fatalf("bad proxy auth: %v", err)
 	}
 }
